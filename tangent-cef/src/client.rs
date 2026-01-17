@@ -1,12 +1,14 @@
 //! CEF Client interface.
 //!
-//! The CefClient provides callback handlers for browser events.
+//! The CefClient is a high-level manager for browser instances and callbacks.
+//! For low-level CEF client handlers (FFI), see handlers.rs.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::browser::{BrowserId, CefBrowser};
 use crate::types::{BrowserSettings, FrameBuffer, PaintElementType, Rect};
+use crate::CefError;
 
 /// Callback for paint events (off-screen rendering)
 pub type PaintCallback = Box<dyn Fn(BrowserId, PaintElementType, &[Rect], &[u8], u32, u32) + Send>;
@@ -23,16 +25,18 @@ pub type LoadStartCallback = Box<dyn Fn(BrowserId) + Send>;
 /// Callback for load end
 pub type LoadEndCallback = Box<dyn Fn(BrowserId, i32) + Send>; // status code
 
-/// CEF client that manages browser instances
+/// High-level CEF client that manages browser instances
 ///
 /// The client is responsible for:
 /// - Creating and managing browser instances
 /// - Handling callbacks from CEF (paint, navigation, etc.)
 /// - Forwarding events to the application
+///
+/// Note: This is different from the low-level `ClientHandler` in handlers.rs
+/// which implements the CEF callback interface.
 pub struct CefClient {
     browsers: HashMap<BrowserId, CefBrowser>,
-    frame_buffers: HashMap<BrowserId, Arc<Mutex<FrameBuffer>>>,
-    next_browser_id: u32,
+    next_browser_id: i32,
 
     // Callbacks
     on_paint: Option<PaintCallback>,
@@ -47,7 +51,6 @@ impl CefClient {
     pub fn new() -> Self {
         Self {
             browsers: HashMap::new(),
-            frame_buffers: HashMap::new(),
             next_browser_id: 1,
             on_paint: None,
             on_title_change: None,
@@ -82,31 +85,29 @@ impl CefClient {
         self.on_load_end = Some(callback);
     }
 
-    /// Create a new browser instance
-    pub fn create_browser(&mut self, settings: BrowserSettings) -> BrowserId {
-        let id = BrowserId(self.next_browser_id);
-        self.next_browser_id += 1;
-
-        let frame_buffer = FrameBuffer::new(settings.width, settings.height);
-        let browser = CefBrowser::new(id, settings);
-
-        log::info!("Creating browser {}", id.0);
-
+    /// Create a new browser instance via CEF
+    pub fn create_browser(&mut self, settings: BrowserSettings) -> Result<BrowserId, CefError> {
+        let browser = CefBrowser::create(settings)?;
+        let id = browser.id();
+        
+        log::info!("Created browser with ID {}", id.0);
         self.browsers.insert(id, browser);
-        self.frame_buffers
-            .insert(id, Arc::new(Mutex::new(frame_buffer)));
-
-        // TODO: Actual CEF browser creation via FFI
-
+        
+        Ok(id)
+    }
+    
+    /// Add an externally created browser to this client
+    pub fn add_browser(&mut self, browser: CefBrowser) -> BrowserId {
+        let id = browser.id();
+        self.browsers.insert(id, browser);
         id
     }
 
     /// Close a browser instance
     pub fn close_browser(&mut self, id: BrowserId) {
         if self.browsers.remove(&id).is_some() {
-            self.frame_buffers.remove(&id);
             log::info!("Closing browser {}", id.0);
-            // TODO: Actual CEF browser close via FFI
+            // The browser's Drop impl will handle CEF cleanup
         }
     }
 
@@ -122,7 +123,7 @@ impl CefClient {
 
     /// Get the frame buffer for a browser
     pub fn get_frame_buffer(&self, id: BrowserId) -> Option<Arc<Mutex<FrameBuffer>>> {
-        self.frame_buffers.get(&id).cloned()
+        self.browsers.get(&id).map(|b| b.frame_buffer())
     }
 
     /// Get all browser IDs
@@ -142,16 +143,6 @@ impl CefClient {
         width: u32,
         height: u32,
     ) {
-        // Update frame buffer
-        if let Some(fb) = self.frame_buffers.get(&browser_id) {
-            if let Ok(mut fb) = fb.lock() {
-                if fb.width == width && fb.height == height {
-                    fb.data.copy_from_slice(buffer);
-                    fb.dirty_rects = dirty_rects.to_vec();
-                }
-            }
-        }
-
         // Call user callback
         if let Some(callback) = &self.on_paint {
             callback(browser_id, element_type, dirty_rects, buffer, width, height);

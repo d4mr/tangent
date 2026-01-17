@@ -1,7 +1,11 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use gpui::{
-    div, prelude::*, px, size, App, Application, Bounds, Context, ElementId, Entity, Window,
-    WindowBounds, WindowOptions,
+    div, prelude::*, px, size, App, Application, Bounds, Context, ElementId, Entity,
+    WeakEntity, AsyncApp, Window, WindowBounds, WindowOptions,
 };
+use tangent_cef::{Cef, CefSettings, BrowserSettings};
 
 mod state;
 mod ui;
@@ -10,9 +14,31 @@ use state::BrowserState;
 use ui::colors::Colors;
 use ui::webview::WebView;
 
+/// Global CEF instance - must live for the duration of the application
+static mut CEF_INSTANCE: Option<Arc<Cef>> = None;
+
 struct TangentApp {
     browser_state: BrowserState,
     webview: Option<Entity<WebView>>,
+    cef: Option<Arc<Cef>>,
+}
+
+impl TangentApp {
+    fn pump_cef_messages(&self, cx: &mut Context<Self>) {
+        if let Some(ref cef) = self.cef {
+            cef.do_message_loop_work();
+        }
+        
+        // Schedule next pump
+        cx.spawn(async |this: WeakEntity<TangentApp>, cx: &mut AsyncApp| {
+            // Pump CEF messages at ~60fps
+            cx.background_executor().timer(Duration::from_millis(16)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.pump_cef_messages(cx);
+                cx.notify();
+            });
+        }).detach();
+    }
 }
 
 impl Render for TangentApp {
@@ -29,7 +55,27 @@ impl Render for TangentApp {
 
         // Create webview if it doesn't exist
         if self.webview.is_none() {
-            let webview = cx.new(|cx| WebView::new(url.clone(), 800, 600, cx));
+            let cef = self.cef.clone();
+            let webview_url = url.clone();
+            let webview = cx.new(|cx| {
+                let mut webview = WebView::new(webview_url.clone(), 800, 600, cx);
+                
+                // If CEF is available, create a browser
+                if let Some(ref cef) = cef {
+                    let settings = BrowserSettings::new(&webview_url).with_size(800, 600);
+                    match cef.create_browser(settings) {
+                        Ok(browser) => {
+                            log::info!("Created CEF browser for URL: {}", webview_url);
+                            webview.set_cef_browser(browser);
+                        }
+                        Err(e) => {
+                            log::error!("Failed to create CEF browser: {}", e);
+                        }
+                    }
+                }
+                
+                webview
+            });
             self.webview = Some(webview);
         }
 
@@ -239,8 +285,49 @@ fn nav_button(id: &'static str, label: &'static str) -> impl IntoElement {
 fn main() {
     env_logger::init();
 
-    Application::new().run(|cx: &mut App| {
+    // TODO: CEF initialization requires a helper subprocess on macOS.
+    // For now, we skip CEF initialization and run without it.
+    // To enable CEF:
+    // 1. Build a CEF helper app (see CEF documentation)
+    // 2. Set browser_subprocess_path in CefSettings
+    // 3. Uncomment the CEF initialization below
+    
+    log::info!("Initializing application (CEF disabled - needs helper app)...");
+    
+    // Disabled CEF initialization for now
+    let cef: Option<Arc<Cef>> = None;
+    
+    /*
+    log::info!("Initializing CEF...");
+    let cef_settings = CefSettings {
+        log_severity: tangent_cef::LogSeverity::Info,
+        remote_debugging_port: 9222, // Enable remote debugging
+        ..Default::default()
+    };
+    
+    let cef = match Cef::initialize(cef_settings) {
+        Ok(cef) => {
+            log::info!("CEF initialized successfully");
+            Some(Arc::new(cef))
+        }
+        Err(e) => {
+            log::warn!("Failed to initialize CEF: {}. Running without CEF.", e);
+            None
+        }
+    };
+    */
+    
+    // Store in static for lifetime management
+    unsafe {
+        CEF_INSTANCE = cef.clone();
+    }
+    
+    log::info!("Starting GPUI application...");
+
+    Application::new().run(move |cx: &mut App| {
+        log::info!("Inside GPUI run closure");
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+        let cef_for_window = cef.clone();
 
         cx.open_window(
             WindowOptions {
@@ -259,14 +346,27 @@ fn main() {
                 browser_state.create_tab("https://google.com".to_string());
                 browser_state.active_tab = Some(tab1.id);
 
-                cx.new(|_| TangentApp {
-                    browser_state,
-                    webview: None,
-                })
+                let app = cx.new(|cx| {
+                    let app = TangentApp {
+                        browser_state,
+                        webview: None,
+                        cef: cef_for_window,
+                    };
+                    
+                    // Start pumping CEF messages
+                    app.pump_cef_messages(cx);
+                    
+                    app
+                });
+                
+                app
             },
         )
         .unwrap();
 
         cx.activate(true);
     });
+    
+    // CEF will be shut down when the Arc is dropped
+    log::info!("Application exiting");
 }

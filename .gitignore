@@ -2,6 +2,9 @@
 /target/
 */target/
 
+# Development symlinks for CEF framework
+gpui-shell/target/Frameworks/
+
 # CEF distribution (large binary)
 /cef/cef_binary_*/
 /cef/*.tar.bz2

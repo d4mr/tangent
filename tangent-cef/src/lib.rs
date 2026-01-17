@@ -36,9 +36,9 @@ pub mod types;
 mod handlers;
 
 pub use app::CefApp;
-pub use browser::CefBrowser;
+pub use browser::{CefBrowser, BrowserId};
 pub use client::CefClient;
-pub use types::{BrowserSettings, FrameBuffer, Rect};
+pub use types::{BrowserSettings, FrameBuffer, Rect, KeyModifiers, MouseButton, MouseEvent, MouseEventType, KeyEvent};
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -75,10 +75,49 @@ impl Default for CefSettings {
             .unwrap_or_default();
         let app_support = home.join("Library/Application Support/Tangent");
 
-        // Get the framework path relative to the executable
-        let framework_dir_path = std::env::current_dir()
-            .unwrap_or_default()
-            .join("cef/current/Release/Chromium Embedded Framework.framework");
+        // Try multiple paths to find the framework:
+        // 1. TANGENT_CEF_PATH environment variable
+        // 2. Relative to CARGO_MANIFEST_DIR (compile time)
+        // 3. Relative to the executable
+        // 4. Relative to current directory
+        // 5. Project root (from gpui-shell)
+        let framework_dir_path = std::env::var("TANGENT_CEF_PATH")
+            .map(PathBuf::from)
+            .ok()
+            .filter(|p| p.exists())
+            .or_else(|| {
+                // Try relative to cargo manifest dir (for development)
+                std::env::var("CARGO_MANIFEST_DIR")
+                    .map(|m| PathBuf::from(m).parent().unwrap().join("cef/current/Release/Chromium Embedded Framework.framework"))
+                    .ok()
+                    .filter(|p| p.exists())
+            })
+            .or_else(|| {
+                // Try relative to executable
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|p| p.to_owned()))
+                    .map(|p| p.join("../../../cef/current/Release/Chromium Embedded Framework.framework"))
+                    .filter(|p| p.exists())
+            })
+            .or_else(|| {
+                // Try current directory
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.join("cef/current/Release/Chromium Embedded Framework.framework"))
+                    .filter(|p| p.exists())
+            })
+            .or_else(|| {
+                // Try parent of current directory (running from gpui-shell)
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.join("../cef/current/Release/Chromium Embedded Framework.framework"))
+                    .filter(|p| p.exists())
+            })
+            .unwrap_or_else(|| {
+                // Fallback - may not exist
+                PathBuf::from("cef/current/Release/Chromium Embedded Framework.framework")
+            });
 
         Self {
             framework_dir_path,
@@ -210,8 +249,13 @@ impl Cef {
         }
 
         log::info!("Initializing CEF with framework: {:?}", settings.framework_dir_path);
+        log::info!("CEF settings: no_sandbox={}, windowless={}, external_pump={}", 
+            cef_settings.no_sandbox, 
+            cef_settings.windowless_rendering_enabled, 
+            cef_settings.external_message_pump);
 
         // Initialize CEF
+        log::info!("Calling cef_initialize...");
         let result = unsafe {
             ffi::cef_initialize(
                 &main_args,
@@ -220,6 +264,7 @@ impl Cef {
                 std::ptr::null_mut(), // No sandbox info
             )
         };
+        log::info!("cef_initialize returned: {}", result);
 
         if result == 0 {
             return Err(CefError::InitializationFailed(
@@ -246,6 +291,18 @@ impl Cef {
                 ffi::cef_do_message_loop_work();
             }
         }
+    }
+    
+    /// Create a new browser instance.
+    ///
+    /// The browser is created asynchronously. The returned CefBrowser will
+    /// initially not be ready (`is_ready()` returns false) until CEF finishes
+    /// creating it.
+    pub fn create_browser(&self, settings: BrowserSettings) -> Result<CefBrowser, CefError> {
+        if !CEF_INITIALIZED.load(Ordering::SeqCst) {
+            return Err(CefError::NotInitialized);
+        }
+        CefBrowser::create(settings)
     }
 }
 

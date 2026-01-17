@@ -3,13 +3,14 @@
 //! This component displays web content rendered by CEF in an off-screen buffer.
 
 use gpui::{
-    canvas, div, prelude::*, px, App, Context, Element, ElementId, Entity, FocusHandle,
+    canvas, div, prelude::*, App, Context, FocusHandle,
     Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, Pixels, Point, Render, ScrollWheelEvent, Window,
 };
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
 use std::sync::{Arc, Mutex};
+use tangent_cef::{CefBrowser, FrameBuffer as CefFrameBuffer, KeyModifiers, MouseEvent, MouseEventType, MouseButton as CefMouseButton};
 
 /// A WebView component that displays CEF-rendered content.
 pub struct WebView {
@@ -25,6 +26,8 @@ pub struct WebView {
     focus_handle: FocusHandle,
     /// Whether the mouse is currently over this view
     hovered: bool,
+    /// The CEF browser instance (if CEF is initialized)
+    cef_browser: Option<CefBrowser>,
 }
 
 /// Frame buffer containing rendered web content.
@@ -66,6 +69,14 @@ impl FrameBuffer {
         let frame = Frame::new(image_buffer);
         Some(Arc::new(gpui::RenderImage::new(SmallVec::from_elem(frame, 1))))
     }
+    
+    /// Update from a CEF frame buffer
+    pub fn update_from_cef(&mut self, cef_fb: &CefFrameBuffer) {
+        if cef_fb.width == self.width && cef_fb.height == self.height && cef_fb.data.len() == self.data.len() {
+            self.data.copy_from_slice(&cef_fb.data);
+            self.dirty = true;
+        }
+    }
 }
 
 impl WebView {
@@ -83,6 +94,50 @@ impl WebView {
             frame_buffer,
             focus_handle: cx.focus_handle(),
             hovered: false,
+            cef_browser: None,
+        }
+    }
+    
+    /// Create a new WebView backed by a CEF browser.
+    pub fn with_cef_browser(url: String, width: u32, height: u32, browser: CefBrowser, cx: &mut Context<Self>) -> Self {
+        // Create our own frame buffer that we'll sync from CEF
+        let frame_buffer = Arc::new(Mutex::new(FrameBuffer::new(width, height)));
+        
+        // Initially create test pattern
+        Self::create_test_pattern(&frame_buffer, width, height);
+
+        Self {
+            url,
+            width,
+            height,
+            frame_buffer,
+            focus_handle: cx.focus_handle(),
+            hovered: false,
+            cef_browser: Some(browser),
+        }
+    }
+    
+    /// Set the CEF browser for this webview
+    pub fn set_cef_browser(&mut self, browser: CefBrowser) {
+        self.cef_browser = Some(browser);
+    }
+    
+    /// Check if we have a CEF browser
+    pub fn has_cef_browser(&self) -> bool {
+        self.cef_browser.is_some()
+    }
+    
+    /// Update our frame buffer from CEF's frame buffer
+    pub fn sync_frame_buffer(&mut self) {
+        if let Some(ref browser) = self.cef_browser {
+            let cef_fb = browser.frame_buffer();
+            let result = cef_fb.lock();
+            if let Ok(cef_data) = result {
+                let our_result = self.frame_buffer.lock();
+                if let Ok(mut our_data) = our_result {
+                    our_data.update_from_cef(&cef_data);
+                }
+            }
         }
     }
 
@@ -128,6 +183,11 @@ impl WebView {
             *fb = FrameBuffer::new(width, height);
         }
         Self::create_test_pattern(&self.frame_buffer, width, height);
+        
+        // Resize the CEF browser too
+        if let Some(ref mut browser) = self.cef_browser {
+            browser.resize(width, height);
+        }
     }
 
     /// Convert Pixels to f32 for logging.
@@ -146,7 +206,23 @@ impl WebView {
             Self::pixels_to_f32(local_y),
             event.button
         );
-        // TODO: Forward to CEF
+        
+        // Forward to CEF
+        if let Some(ref mut browser) = self.cef_browser {
+            let button = match event.button {
+                MouseButton::Left => CefMouseButton::Left,
+                MouseButton::Right => CefMouseButton::Right,
+                MouseButton::Middle => CefMouseButton::Middle,
+                _ => CefMouseButton::Left,
+            };
+            browser.send_mouse_event(MouseEvent {
+                x: Self::pixels_to_f32(local_x) as i32,
+                y: Self::pixels_to_f32(local_y) as i32,
+                event_type: MouseEventType::Down,
+                button: Some(button),
+                modifiers: KeyModifiers::default(),
+            });
+        }
     }
 
     /// Handle mouse up event.
@@ -159,7 +235,23 @@ impl WebView {
             Self::pixels_to_f32(local_y),
             event.button
         );
-        // TODO: Forward to CEF
+        
+        // Forward to CEF
+        if let Some(ref mut browser) = self.cef_browser {
+            let button = match event.button {
+                MouseButton::Left => CefMouseButton::Left,
+                MouseButton::Right => CefMouseButton::Right,
+                MouseButton::Middle => CefMouseButton::Middle,
+                _ => CefMouseButton::Left,
+            };
+            browser.send_mouse_event(MouseEvent {
+                x: Self::pixels_to_f32(local_x) as i32,
+                y: Self::pixels_to_f32(local_y) as i32,
+                event_type: MouseEventType::Up,
+                button: Some(button),
+                modifiers: KeyModifiers::default(),
+            });
+        }
     }
 
     /// Handle mouse move event.
@@ -171,7 +263,17 @@ impl WebView {
             Self::pixels_to_f32(local_x),
             Self::pixels_to_f32(local_y)
         );
-        // TODO: Forward to CEF
+        
+        // Forward to CEF
+        if let Some(ref mut browser) = self.cef_browser {
+            browser.send_mouse_event(MouseEvent {
+                x: Self::pixels_to_f32(local_x) as i32,
+                y: Self::pixels_to_f32(local_y) as i32,
+                event_type: MouseEventType::Move,
+                button: None,
+                modifiers: KeyModifiers::default(),
+            });
+        }
     }
 
     /// Handle scroll wheel event.
@@ -184,7 +286,28 @@ impl WebView {
             Self::pixels_to_f32(local_y),
             event.delta
         );
-        // TODO: Forward to CEF
+        
+        // Forward to CEF
+        if let Some(ref mut browser) = self.cef_browser {
+            let (delta_x, delta_y) = match event.delta {
+                gpui::ScrollDelta::Lines(lines) => {
+                    // Convert lines to pixels (typical: 40 pixels per line)
+                    (lines.x as i32 * 40, lines.y as i32 * 40)
+                }
+                gpui::ScrollDelta::Pixels(pixels) => {
+                    let x: f32 = pixels.x.into();
+                    let y: f32 = pixels.y.into();
+                    (x as i32, y as i32)
+                }
+            };
+            browser.send_mouse_wheel(
+                Self::pixels_to_f32(local_x) as i32,
+                Self::pixels_to_f32(local_y) as i32,
+                delta_x,
+                delta_y,
+                KeyModifiers::default(),
+            );
+        }
     }
 
     /// Handle key down event.
@@ -194,7 +317,13 @@ impl WebView {
             event.keystroke,
             event.is_held
         );
-        // TODO: Forward to CEF
+        
+        // Forward to CEF
+        if let Some(ref mut browser) = self.cef_browser {
+            // TODO: Proper key code mapping from GPUI to CEF
+            // For now, just log
+            log::debug!("Would send key event to CEF");
+        }
     }
 }
 
@@ -206,6 +335,9 @@ impl Focusable for WebView {
 
 impl Render for WebView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Sync from CEF frame buffer if available
+        self.sync_frame_buffer();
+        
         let frame_buffer = self.frame_buffer.clone();
 
         // Create the canvas element that will render the frame buffer
