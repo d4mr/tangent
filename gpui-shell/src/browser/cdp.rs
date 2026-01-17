@@ -697,8 +697,9 @@ impl CdpClient {
         Ok(())
     }
 
-    /// Get page info from a specific session
+    /// Get page info from a specific session (title, URL, favicon)
     pub async fn get_page_info_session(&self, session_id: &str) -> Result<(String, String), String> {
+        // Simple version that just gets title and URL
         let result = self.send_to_session(
             session_id,
             "Runtime.evaluate",
@@ -731,6 +732,69 @@ impl CdpClient {
             .to_string();
         
         Ok((title, url))
+    }
+
+    /// Get page info including favicon from a specific session
+    /// Returns (title, URL, favicon_url)
+    pub async fn get_page_info_with_favicon_session(&self, session_id: &str) -> Result<(String, String, Option<String>), String> {
+        // JavaScript to extract page info including favicon
+        // Tries: 1) link[rel="icon"], 2) link[rel="shortcut icon"], 3) default /favicon.ico
+        let js_code = r#"
+            (function() {
+                let favicon = null;
+                // Try link elements with rel containing "icon"
+                const links = document.querySelectorAll('link[rel*="icon"]');
+                if (links.length > 0) {
+                    // Prefer the last one (often higher quality) or first if only one
+                    favicon = links[links.length - 1].href;
+                }
+                // Fall back to default favicon.ico location
+                if (!favicon) {
+                    favicon = new URL('/favicon.ico', window.location.origin).href;
+                }
+                return JSON.stringify({
+                    title: document.title,
+                    url: window.location.href,
+                    favicon: favicon
+                });
+            })()
+        "#;
+        
+        let result = self.send_to_session(
+            session_id,
+            "Runtime.evaluate",
+            Some(serde_json::json!({
+                "expression": js_code,
+                "returnByValue": true
+            }))
+        ).await?;
+        
+        // Extract the result value
+        if let Some(exception) = result.get("exceptionDetails") {
+            return Err(format!("JavaScript error: {:?}", exception));
+        }
+        
+        let value = result.get("result")
+            .and_then(|r| r.get("value"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "No value in evaluation result".to_string())?;
+        
+        let info: serde_json::Value = serde_json::from_str(value)
+            .map_err(|e| format!("Failed to parse page info: {}", e))?;
+        
+        let title = info.get("title")
+            .and_then(|t| t.as_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        let url = info.get("url")
+            .and_then(|u| u.as_str())
+            .unwrap_or("about:blank")
+            .to_string();
+        let favicon = info.get("favicon")
+            .and_then(|f| f.as_str())
+            .map(|s| s.to_string());
+        
+        Ok((title, url, favicon))
     }
 
     /// Go back in history for a specific session

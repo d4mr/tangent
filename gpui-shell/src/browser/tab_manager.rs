@@ -32,13 +32,15 @@ pub struct ManagedTab {
     pub title: String,
     /// Whether this tab is loading
     pub loading: bool,
+    /// Favicon URL
+    pub favicon_url: Option<String>,
 }
 
 /// Events emitted by the tab manager
 #[derive(Debug, Clone)]
 pub enum TabManagerEvent {
-    /// A tab's info has been updated (tab_id, title, url)
-    TabUpdated(TabId, String, String),
+    /// A tab's info has been updated (tab_id, title, url, favicon_url)
+    TabUpdated(TabId, String, String, Option<String>),
     /// A tab finished loading
     TabLoaded(TabId),
     /// A tab was closed
@@ -131,6 +133,7 @@ impl TabManager {
             url: url.to_string(),
             title: "Loading...".to_string(),
             loading: true,
+            favicon_url: None,
         };
         
         // Store tab info
@@ -321,22 +324,22 @@ impl TabManager {
                 };
                 
                 for (tab_id, session_id) in tabs_snapshot {
-                    // Get page info from this session
+                    // Get page info with favicon from this session
                     let page_info = {
                         let cdp_guard = cdp.lock().await;
                         if let Some(client) = cdp_guard.as_ref() {
-                            Some(client.get_page_info_session(&session_id).await)
+                            Some(client.get_page_info_with_favicon_session(&session_id).await)
                         } else {
                             None
                         }
                     };
                     
-                    if let Some(Ok((title, url))) = page_info {
+                    if let Some(Ok((title, url, favicon))) = page_info {
                         // Check if changed
                         let changed = {
                             let tabs_guard = tabs.read().await;
                             if let Some(tab) = tabs_guard.get(&tab_id) {
-                                tab.title != title || tab.url != url
+                                tab.title != title || tab.url != url || tab.favicon_url != favicon
                             } else {
                                 false
                             }
@@ -349,12 +352,13 @@ impl TabManager {
                                 if let Some(tab) = tabs_guard.get_mut(&tab_id) {
                                     tab.title = title.clone();
                                     tab.url = url.clone();
+                                    tab.favicon_url = favicon.clone();
                                     tab.loading = false;
                                 }
                             }
                             
                             // Notify UI
-                            let _ = event_tx.send(TabManagerEvent::TabUpdated(tab_id, title, url));
+                            let _ = event_tx.send(TabManagerEvent::TabUpdated(tab_id, title, url, favicon));
                         }
                     }
                 }
@@ -401,6 +405,7 @@ impl TabManager {
             url,
             title,
             loading: false,
+            favicon_url: None, // Will be fetched by polling
         };
         
         self.tabs.write().await.insert(tab_id, managed_tab);

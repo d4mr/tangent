@@ -26,8 +26,8 @@ use ui::InputEvent;
 enum BrowserMessage {
     /// New frame available (BGRA data, width, height)
     Frame(Vec<u8>, u32, u32),
-    /// Page info updated (tab_id, title, URL)
-    PageInfo(TabId, String, String),
+    /// Page info updated (tab_id, title, URL, favicon_url)
+    PageInfo(TabId, String, String, Option<String>),
     /// Error occurred
     Error(String),
     /// Browser connected
@@ -77,7 +77,7 @@ enum BrowserCommand {
 impl From<(String, String)> for BrowserMessage {
     fn from((title, url): (String, String)) -> Self {
         // Use a nil UUID as placeholder - the polling loop will apply to active tab
-        BrowserMessage::PageInfo(uuid::Uuid::nil(), title, url)
+        BrowserMessage::PageInfo(uuid::Uuid::nil(), title, url, None)
     }
 }
 
@@ -241,8 +241,9 @@ impl TangentApp {
                                 cx.notify();
                             });
                         }
-                        BrowserMessage::PageInfo(tab_id, title, url) => {
-                            log::debug!("Page info for tab {}: title='{}', url='{}'", tab_id, title, url);
+                        BrowserMessage::PageInfo(tab_id, title, url, favicon_url) => {
+                            log::debug!("Page info for tab {}: title='{}', url='{}', favicon={:?}", 
+                                tab_id, title, url, favicon_url);
                             let _ = this.update(cx, |app, cx| {
                                 // If tab_id is nil (from old single-tab polling), use active tab
                                 let effective_tab_id = if tab_id.is_nil() {
@@ -260,6 +261,8 @@ impl TangentApp {
                                         if !url.is_empty() {
                                             tab.url = url.clone();
                                         }
+                                        // Update favicon URL
+                                        tab.favicon_url = favicon_url;
                                     }
                                     
                                     // Update URL bar only if this is the active tab
@@ -1031,8 +1034,8 @@ fn spawn_chromium_browser(
                     tokio::spawn(async move {
                         while let Some(event) = tab_event_rx.recv().await {
                             match event {
-                                TabManagerEvent::TabUpdated(tab_id, title, url) => {
-                                    let _ = tx_events.send(BrowserMessage::PageInfo(tab_id, title, url));
+                                TabManagerEvent::TabUpdated(tab_id, title, url, favicon) => {
+                                    let _ = tx_events.send(BrowserMessage::PageInfo(tab_id, title, url, favicon));
                                 }
                                 TabManagerEvent::TabLoaded(tab_id) => {
                                     log::debug!("Tab {} finished loading", tab_id);
@@ -1207,6 +1210,7 @@ fn main() {
                     loading: true,
                     can_go_back: false,
                     can_go_forward: false,
+                    favicon_url: None,
                 });
                 browser_state.active_tab = Some(initial_tab_id);
 

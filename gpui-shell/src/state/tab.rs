@@ -14,6 +14,9 @@ pub struct Tab {
     pub loading: bool,
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    /// Favicon URL (if available)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favicon_url: Option<String>,
 }
 
 impl Tab {
@@ -26,6 +29,7 @@ impl Tab {
             loading: false,
             can_go_back: false,
             can_go_forward: false,
+            favicon_url: None,
         }
     }
     
