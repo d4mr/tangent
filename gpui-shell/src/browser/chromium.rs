@@ -551,6 +551,33 @@ impl ChromiumBrowser {
             let _ = process.wait();
         }
     }
+
+    pub fn cdp_client(&self) -> Arc<Mutex<Option<CdpClient>>> {
+        self.cdp.clone()
+    }
+
+    /// Get the initial page target info (for registering with TabManager)
+    pub async fn get_initial_target(&self) -> Result<(String, String, String, String), String> {
+        let cdp_guard = self.cdp.lock().await;
+        let cdp = cdp_guard.as_ref().ok_or("Not connected")?;
+        
+        // Get page info
+        let (title, url) = cdp.get_page_info().await?;
+        
+        // Get targets to find our page
+        let targets = cdp.get_targets().await?;
+        
+        // Find the page target
+        for target in targets {
+            if target.target_type == "page" {
+                // Attach to get a session ID
+                let session_id = cdp.attach_to_target(&target.target_id).await?;
+                return Ok((target.target_id, session_id, title, url));
+            }
+        }
+        
+        Err("No page target found".to_string())
+    }
 }
 
 impl Drop for ChromiumBrowser {

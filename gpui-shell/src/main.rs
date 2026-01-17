@@ -10,7 +10,7 @@ mod platform;
 mod state;
 mod ui;
 
-use browser::{ChromiumBrowser, ChromiumConfig, WindowCapture};
+use browser::{ChromiumBrowser, ChromiumConfig, WindowCapture, TabManager, TabManagerEvent};
 use state::tab::TabId;
 use state::BrowserState;
 use ui::colors::Colors;
@@ -46,8 +46,8 @@ enum BrowserCommand {
     GoForward,
     /// Reload active tab
     Reload,
-    /// Create a new tab with URL
-    NewTab(String),
+    /// Create a new tab with URL and specified tab ID
+    NewTab(TabId, String),
     /// Close a tab
     CloseTab(TabId),
     /// Switch to a tab
@@ -489,14 +489,15 @@ impl Render for TangentApp {
                 else if keystroke.key.as_str() == "t" && keystroke.modifiers.platform {
                     log::info!("Cmd+T pressed, creating new tab");
                     let new_tab = this.browser_state.create_tab("about:blank".to_string());
-                    this.browser_state.active_tab = Some(new_tab.id);
+                    let new_tab_id = new_tab.id;
+                    this.browser_state.active_tab = Some(new_tab_id);
                     if let Some(url_bar) = &this.url_bar {
                         url_bar.update(cx, |bar, cx| {
                             bar.set_url("about:blank", cx);
                         });
                     }
                     if let Some(tx) = &this.browser_cmd_tx {
-                        let _ = tx.send(BrowserCommand::NewTab("about:blank".to_string()));
+                        let _ = tx.send(BrowserCommand::NewTab(new_tab_id, "about:blank".to_string()));
                     }
                     cx.notify();
                 }
@@ -670,7 +671,8 @@ impl Render for TangentApp {
                                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _event, _window, cx| {
                                         // Create a new tab in local state
                                         let new_tab = this.browser_state.create_tab("about:blank".to_string());
-                                        this.browser_state.active_tab = Some(new_tab.id);
+                                        let new_tab_id = new_tab.id;
+                                        this.browser_state.active_tab = Some(new_tab_id);
                                         
                                         // Update URL bar
                                         if let Some(url_bar) = &this.url_bar {
@@ -681,7 +683,7 @@ impl Render for TangentApp {
                                         
                                         // Send command to browser
                                         if let Some(tx) = &this.browser_cmd_tx {
-                                            let _ = tx.send(BrowserCommand::NewTab("about:blank".to_string()));
+                                            let _ = tx.send(BrowserCommand::NewTab(new_tab_id, "about:blank".to_string()));
                                         }
                                         
                                         cx.notify();
@@ -845,8 +847,10 @@ where
 }
 
 /// Spawn Chromium browser in a background thread with its own Tokio runtime
+/// Now uses TabManager for proper multi-tab support via CDP Target API
 fn spawn_chromium_browser(
     initial_url: String,
+    initial_tab_id: TabId,
     tx: mpsc::UnboundedSender<BrowserMessage>,
     mut cmd_rx: mpsc::UnboundedReceiver<BrowserCommand>,
 ) {
@@ -940,14 +944,49 @@ fn spawn_chromium_browser(
                     log::info!("Chromium launched successfully");
                     let _ = tx.send(BrowserMessage::Connected);
 
-                    // Navigate to the initial URL
-                    if let Err(e) = browser.navigate(&initial_url).await {
-                        log::error!("Failed to navigate: {}", e);
+                    // Create TabManager event channel
+                    let (tab_event_tx, mut tab_event_rx) = mpsc::unbounded_channel();
+                    
+                    // Create TabManager with CDP client
+                    let cdp_client = browser.cdp_client();
+                    let tab_manager = std::sync::Arc::new(TabManager::new(cdp_client.clone(), tab_event_tx));
+                    
+                    // Initialize TabManager (enable Target domain)
+                    if let Err(e) = tab_manager.initialize().await {
+                        log::error!("Failed to initialize TabManager: {}", e);
                         let _ = tx.send(BrowserMessage::Error(e));
                     }
-
-                    // Wait for page to load
-                    tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
+                    
+                    // Register the initial tab (Chrome creates one page on launch)
+                    match browser.get_initial_target().await {
+                        Ok((target_id, session_id, title, url)) => {
+                            log::info!("Registering initial tab: target={}, session={}", target_id, session_id);
+                            if let Err(e) = tab_manager.register_existing_tab(
+                                initial_tab_id,
+                                target_id,
+                                session_id,
+                                url.clone(),
+                                title.clone(),
+                            ).await {
+                                log::error!("Failed to register initial tab: {}", e);
+                            } else {
+                                // Navigate to the initial URL if it's different
+                                if url != initial_url {
+                                    if let Err(e) = tab_manager.navigate(initial_tab_id, &initial_url).await {
+                                        log::error!("Failed to navigate initial tab: {}", e);
+                                    }
+                                }
+                                let _ = tx.send(BrowserMessage::TabCreated(initial_tab_id));
+                            }
+                        }
+                        Err(e) => {
+                            log::error!("Failed to get initial target: {}", e);
+                            let _ = tx.send(BrowserMessage::Error(e));
+                        }
+                    }
+                    
+                    // Start TabManager's page info polling
+                    tab_manager.start_page_info_polling();
 
                     // Start window capture polling (macOS native capture)
                     log::info!("Starting window capture...");
@@ -982,57 +1021,93 @@ fn spawn_chromium_browser(
                     });
                     log::info!("Window capture started");
 
-                    // Start page info polling
-                    log::info!("Starting page info polling...");
-                    browser.start_page_info_polling(tx.clone()).await;
-                    log::info!("Page info polling started");
+                    // Clone tab_manager for the event handler task
+                    let tx_events = tx.clone();
+                    tokio::spawn(async move {
+                        while let Some(event) = tab_event_rx.recv().await {
+                            match event {
+                                TabManagerEvent::TabUpdated(tab_id, title, url) => {
+                                    let _ = tx_events.send(BrowserMessage::PageInfo(tab_id, title, url));
+                                }
+                                TabManagerEvent::TabLoaded(tab_id) => {
+                                    log::debug!("Tab {} finished loading", tab_id);
+                                }
+                                TabManagerEvent::TabClosed(tab_id) => {
+                                    let _ = tx_events.send(BrowserMessage::TabClosed(tab_id));
+                                }
+                                TabManagerEvent::TabError(tab_id, error) => {
+                                    log::error!("Tab {} error: {}", tab_id, error);
+                                }
+                            }
+                        }
+                    });
 
-                    // Main loop: handle commands and keep browser alive
+                    // Main loop: handle commands through TabManager
                     loop {
                         tokio::select! {
                             cmd = cmd_rx.recv() => {
                                 match cmd {
                                     Some(BrowserCommand::Navigate(url)) => {
                                         log::info!("Navigation command received: {}", url);
-                                        if let Err(e) = browser.navigate(&url).await {
-                                            log::error!("Failed to navigate: {}", e);
+                                        if let Some(tab_id) = tab_manager.active_tab().await {
+                                            if let Err(e) = tab_manager.navigate(tab_id, &url).await {
+                                                log::error!("Failed to navigate: {}", e);
+                                            }
+                                        } else {
+                                            log::warn!("No active tab for navigation");
                                         }
                                     }
                                     Some(BrowserCommand::GoBack) => {
                                         log::info!("Go back command received");
-                                        if let Err(e) = browser.go_back().await {
-                                            log::warn!("Failed to go back: {}", e);
+                                        if let Some(tab_id) = tab_manager.active_tab().await {
+                                            if let Err(e) = tab_manager.go_back(tab_id).await {
+                                                log::warn!("Failed to go back: {}", e);
+                                            }
                                         }
                                     }
                                     Some(BrowserCommand::GoForward) => {
                                         log::info!("Go forward command received");
-                                        if let Err(e) = browser.go_forward().await {
-                                            log::warn!("Failed to go forward: {}", e);
+                                        if let Some(tab_id) = tab_manager.active_tab().await {
+                                            if let Err(e) = tab_manager.go_forward(tab_id).await {
+                                                log::warn!("Failed to go forward: {}", e);
+                                            }
                                         }
                                     }
                                     Some(BrowserCommand::Reload) => {
                                         log::info!("Reload command received");
-                                        if let Err(e) = browser.reload(false).await {
-                                            log::error!("Failed to reload: {}", e);
+                                        if let Some(tab_id) = tab_manager.active_tab().await {
+                                            if let Err(e) = tab_manager.reload(tab_id, false).await {
+                                                log::error!("Failed to reload: {}", e);
+                                            }
                                         }
                                     }
-                                    Some(BrowserCommand::NewTab(url)) => {
-                                        log::info!("New tab command received: {}", url);
-                                        // For now, just navigate to the URL
-                                        // TODO: Implement proper multi-tab via Target API
-                                        if let Err(e) = browser.navigate(&url).await {
-                                            log::error!("Failed to create new tab: {}", e);
+                                    Some(BrowserCommand::NewTab(tab_id, url)) => {
+                                        log::info!("New tab command received: {} -> {}", tab_id, url);
+                                        match tab_manager.create_tab_with_id(tab_id, &url).await {
+                                            Ok(()) => {
+                                                log::info!("Created new tab: {}", tab_id);
+                                                let _ = tx.send(BrowserMessage::TabCreated(tab_id));
+                                                // Activate the new tab
+                                                if let Err(e) = tab_manager.switch_to_tab(tab_id).await {
+                                                    log::warn!("Failed to switch to new tab: {}", e);
+                                                }
+                                            }
+                                            Err(e) => {
+                                                log::error!("Failed to create new tab: {}", e);
+                                            }
                                         }
                                     }
                                     Some(BrowserCommand::CloseTab(tab_id)) => {
                                         log::info!("Close tab command received: {}", tab_id);
-                                        // TODO: Implement tab closing via Target API
-                                        // For now, closing a tab is handled in the UI state only
+                                        if let Err(e) = tab_manager.close_tab(tab_id).await {
+                                            log::error!("Failed to close tab: {}", e);
+                                        }
                                     }
                                     Some(BrowserCommand::SwitchTab(tab_id)) => {
                                         log::info!("Switch tab command received: {}", tab_id);
-                                        // TODO: Implement tab switching via Target API
-                                        // For now, switching is handled in the UI state only
+                                        if let Err(e) = tab_manager.switch_to_tab(tab_id).await {
+                                            log::error!("Failed to switch tab: {}", e);
+                                        }
                                     }
                                     Some(BrowserCommand::MouseEvent { event_type, x, y, button, click_count }) => {
                                         log::debug!("Mouse event: {} at ({}, {})", event_type, x, y);
@@ -1057,6 +1132,7 @@ fn spawn_chromium_browser(
                                     }
                                     None => {
                                         log::info!("Command channel closed");
+                                        tab_manager.shutdown().await;
                                         break;
                                     }
                                 }
@@ -1064,6 +1140,7 @@ fn spawn_chromium_browser(
                             _ = tokio::time::sleep(tokio::time::Duration::from_secs(1)) => {
                                 if !browser.is_connected().await {
                                     log::warn!("Browser disconnected");
+                                    tab_manager.shutdown().await;
                                     break;
                                 }
                             }
@@ -1097,8 +1174,13 @@ fn main() {
         let (browser_tx, browser_rx) = mpsc::unbounded_channel();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
-        // Spawn Chromium in a background thread
-        spawn_chromium_browser("https://example.com".to_string(), browser_tx, cmd_rx);
+        // Create initial tab ID before spawning browser
+        // This ensures UI state and browser state are in sync
+        let initial_tab_id = uuid::Uuid::new_v4();
+        let initial_url = "https://example.com".to_string();
+
+        // Spawn Chromium in a background thread with TabManager
+        spawn_chromium_browser(initial_url.clone(), initial_tab_id, browser_tx, cmd_rx);
 
         cx.open_window(
             WindowOptions {
@@ -1112,10 +1194,16 @@ fn main() {
             },
             |_, cx| {
                 let mut browser_state = BrowserState::new();
-                // Create initial tabs
-                let tab1 = browser_state.create_tab("https://example.com".to_string());
-                browser_state.create_tab("https://google.com".to_string());
-                browser_state.active_tab = Some(tab1.id);
+                // Create initial tab with the same ID used by the browser
+                browser_state.tabs.insert(initial_tab_id, state::tab::Tab {
+                    id: initial_tab_id,
+                    title: "Loading...".to_string(),
+                    url: initial_url,
+                    loading: true,
+                    can_go_back: false,
+                    can_go_forward: false,
+                });
+                browser_state.active_tab = Some(initial_tab_id);
 
                 cx.new(|cx| {
                     let mut app = TangentApp::new(browser_state, browser_rx, cmd_tx);

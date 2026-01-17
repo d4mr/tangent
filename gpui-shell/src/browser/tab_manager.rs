@@ -94,7 +94,13 @@ impl TabManager {
     /// Returns the internal TabId
     pub async fn create_tab(&self, url: &str) -> Result<TabId, String> {
         let tab_id = Uuid::new_v4();
-        
+        self.create_tab_with_id(tab_id, url).await?;
+        Ok(tab_id)
+    }
+
+    /// Create a new tab with a specified ID and URL
+    /// Used when the UI has already created a tab locally
+    pub async fn create_tab_with_id(&self, tab_id: TabId, url: &str) -> Result<(), String> {
         let (target_id, session_id) = {
             let cdp_guard = self.cdp.lock().await;
             let cdp = cdp_guard.as_ref().ok_or("Not connected")?;
@@ -131,7 +137,7 @@ impl TabManager {
         }
         
         log::info!("Tab {} created successfully", tab_id);
-        Ok(tab_id)
+        Ok(())
     }
 
     /// Close a tab
