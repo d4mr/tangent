@@ -291,6 +291,36 @@ impl ChromiumBrowser {
         }
     }
 
+    /// Go back in history
+    pub async fn go_back(&self) -> Result<(), String> {
+        let cdp = self.cdp.lock().await;
+        if let Some(client) = cdp.as_ref() {
+            client.go_back().await
+        } else {
+            Err("Not connected to browser".to_string())
+        }
+    }
+
+    /// Go forward in history
+    pub async fn go_forward(&self) -> Result<(), String> {
+        let cdp = self.cdp.lock().await;
+        if let Some(client) = cdp.as_ref() {
+            client.go_forward().await
+        } else {
+            Err("Not connected to browser".to_string())
+        }
+    }
+
+    /// Reload the current page
+    pub async fn reload(&self, ignore_cache: bool) -> Result<(), String> {
+        let cdp = self.cdp.lock().await;
+        if let Some(client) = cdp.as_ref() {
+            client.reload(ignore_cache).await
+        } else {
+            Err("Not connected to browser".to_string())
+        }
+    }
+
     /// Start screencast for continuous frame capture
     pub async fn start_screencast(&self) -> Result<(), String> {
         let cdp = self.cdp.lock().await;

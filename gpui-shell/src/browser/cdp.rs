@@ -436,6 +436,64 @@ impl CdpClient {
         Ok(())
     }
 
+    /// Go back in history
+    pub async fn go_back(&self) -> Result<(), String> {
+        // First get navigation history
+        let history = self.send("Page.getNavigationHistory", None).await?;
+        let current_index = history.get("currentIndex")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        
+        if current_index > 0 {
+            let entries = history.get("entries")
+                .and_then(|v| v.as_array())
+                .ok_or("No history entries")?;
+            
+            if let Some(entry) = entries.get((current_index - 1) as usize) {
+                if let Some(entry_id) = entry.get("id").and_then(|v| v.as_i64()) {
+                    self.send("Page.navigateToHistoryEntry", Some(serde_json::json!({
+                        "entryId": entry_id
+                    }))).await?;
+                    return Ok(());
+                }
+            }
+        }
+        Err("Cannot go back - at start of history".to_string())
+    }
+
+    /// Go forward in history
+    pub async fn go_forward(&self) -> Result<(), String> {
+        // First get navigation history
+        let history = self.send("Page.getNavigationHistory", None).await?;
+        let current_index = history.get("currentIndex")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        
+        let entries = history.get("entries")
+            .and_then(|v| v.as_array())
+            .ok_or("No history entries")?;
+        
+        if (current_index as usize) < entries.len() - 1 {
+            if let Some(entry) = entries.get((current_index + 1) as usize) {
+                if let Some(entry_id) = entry.get("id").and_then(|v| v.as_i64()) {
+                    self.send("Page.navigateToHistoryEntry", Some(serde_json::json!({
+                        "entryId": entry_id
+                    }))).await?;
+                    return Ok(());
+                }
+            }
+        }
+        Err("Cannot go forward - at end of history".to_string())
+    }
+
+    /// Reload the current page
+    pub async fn reload(&self, ignore_cache: bool) -> Result<(), String> {
+        self.send("Page.reload", Some(serde_json::json!({
+            "ignoreCache": ignore_cache
+        }))).await?;
+        Ok(())
+    }
+
     /// Set the viewport size
     pub async fn set_viewport(&self, width: i32, height: i32, device_scale_factor: f64) -> Result<(), String> {
         self.send("Emulation.setDeviceMetricsOverride", Some(serde_json::json!({

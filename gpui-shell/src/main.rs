@@ -355,15 +355,37 @@ impl Render for TangentApp {
                             .border_b_1()
                             .border_color(Colors::border_subtle())
                             // Navigation buttons
-                            .child(
+                            .child({
+                                let cmd_tx_back = self.browser_cmd_tx.clone();
+                                let cmd_tx_forward = self.browser_cmd_tx.clone();
+                                let cmd_tx_reload = self.browser_cmd_tx.clone();
+                                
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .child(nav_button("back-btn", "<"))
-                                    .child(nav_button("forward-btn", ">"))
-                                    .child(nav_button("reload-btn", "R")),
-                            )
+                                    .child(
+                                        nav_button_clickable("back-btn", "<", move || {
+                                            if let Some(tx) = &cmd_tx_back {
+                                                let _ = tx.send(BrowserCommand::GoBack);
+                                            }
+                                        })
+                                    )
+                                    .child(
+                                        nav_button_clickable("forward-btn", ">", move || {
+                                            if let Some(tx) = &cmd_tx_forward {
+                                                let _ = tx.send(BrowserCommand::GoForward);
+                                            }
+                                        })
+                                    )
+                                    .child(
+                                        nav_button_clickable("reload-btn", "R", move || {
+                                            if let Some(tx) = &cmd_tx_reload {
+                                                let _ = tx.send(BrowserCommand::Reload);
+                                            }
+                                        })
+                                    )
+                            })
                             // URL bar
                             .child(
                                 if let Some(url_bar) = &self.url_bar {
@@ -464,7 +486,22 @@ impl Render for TangentApp {
     }
 }
 
-fn nav_button(id: &'static str, label: &'static str) -> impl IntoElement {
+fn nav_button(_id: &'static str, label: &'static str) -> impl IntoElement {
+    div()
+        .size(px(28.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.0))
+        .cursor_pointer()
+        .hover(|el| el.bg(Colors::bg_hover()))
+        .child(div().text_sm().text_color(Colors::text_muted()).child(label))
+}
+
+fn nav_button_clickable<F>(id: &'static str, label: &'static str, on_click: F) -> impl IntoElement
+where
+    F: Fn() + 'static,
+{
     div()
         .id(id)
         .size(px(28.0))
@@ -474,6 +511,9 @@ fn nav_button(id: &'static str, label: &'static str) -> impl IntoElement {
         .rounded(px(6.0))
         .cursor_pointer()
         .hover(|el| el.bg(Colors::bg_hover()))
+        .on_mouse_down(gpui::MouseButton::Left, move |_event, _window, _cx| {
+            on_click();
+        })
         .child(div().text_sm().text_color(Colors::text_muted()).child(label))
 }
 
@@ -577,15 +617,21 @@ fn spawn_chromium_browser(
                                     }
                                     Some(BrowserCommand::GoBack) => {
                                         log::info!("Go back command received");
-                                        // TODO: Implement with browser.go_back()
+                                        if let Err(e) = browser.go_back().await {
+                                            log::warn!("Failed to go back: {}", e);
+                                        }
                                     }
                                     Some(BrowserCommand::GoForward) => {
                                         log::info!("Go forward command received");
-                                        // TODO: Implement with browser.go_forward()
+                                        if let Err(e) = browser.go_forward().await {
+                                            log::warn!("Failed to go forward: {}", e);
+                                        }
                                     }
                                     Some(BrowserCommand::Reload) => {
                                         log::info!("Reload command received");
-                                        // TODO: Implement with browser.reload()
+                                        if let Err(e) = browser.reload(false).await {
+                                            log::error!("Failed to reload: {}", e);
+                                        }
                                     }
                                     None => {
                                         log::info!("Command channel closed");
