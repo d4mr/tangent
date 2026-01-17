@@ -1,0 +1,52 @@
+use uuid::Uuid;
+use serde::{Deserialize, Serialize};
+
+pub type TabId = Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Tab {
+    pub id: TabId,
+    pub url: String,
+    pub title: String,
+    pub loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+}
+
+impl Tab {
+    pub fn new(url: String) -> Self {
+        let title = Self::title_from_url(&url);
+        Self {
+            id: Uuid::new_v4(),
+            url,
+            title,
+            loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+        }
+    }
+    
+    fn title_from_url(url: &str) -> String {
+        if url == "about:blank" {
+            return "New Tab".to_string();
+        }
+        
+        // Extract domain as title placeholder
+        url::Url::parse(url)
+            .ok()
+            .and_then(|u| u.host_str().map(|s| s.to_string()))
+            .unwrap_or_else(|| url.to_string())
+    }
+    
+    pub fn set_title(&mut self, title: String) {
+        self.title = title;
+    }
+    
+    pub fn set_url(&mut self, url: String) {
+        self.url = url;
+    }
+    
+    pub fn set_loading(&mut self, loading: bool) {
+        self.loading = loading;
+    }
+}

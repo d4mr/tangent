@@ -1,0 +1,28 @@
+# Build artifacts
+/target/
+*/target/
+
+# CEF distribution (large binary)
+/cef/cef_binary_*/
+/cef/*.tar.bz2
+
+# Rust
+**/*.rs.bk
+Cargo.lock
+
+# macOS
+.DS_Store
+*.dSYM/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs
+*.log
+
+# Local environment
+.env
+.env.local
