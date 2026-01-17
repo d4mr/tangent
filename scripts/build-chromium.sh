@@ -13,6 +13,13 @@ BUILD_DIR="out/Tangent"
 # Add depot_tools to PATH
 export PATH="$DEPOT_TOOLS:$PATH"
 
+# Use Xcode (required for Chromium build, not just CommandLineTools)
+# This allows the build to work without requiring sudo xcode-select -s
+if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+    export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+    echo "Using Xcode from: $DEVELOPER_DIR"
+fi
+
 echo "=== Tangent: Building Chromium ==="
 echo "Chromium source: $CHROMIUM_SRC"
 echo "Build directory: $BUILD_DIR"
@@ -44,6 +51,7 @@ is_component_build = true  # Faster incremental builds
 # macOS specific
 target_os = "mac"
 target_cpu = "arm64"  # Change to "x64" for Intel Macs
+use_system_xcode = true  # Use system Xcode instead of hermetic
 
 # Enable features we need
 enable_nacl = false  # We don't need NaCl
