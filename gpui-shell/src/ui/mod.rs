@@ -1,4 +1,5 @@
 pub mod colors;
+pub mod command_bar;
 pub mod url_bar;
 pub mod webview;
 
@@ -10,3 +11,4 @@ pub use url_bar::UrlBar;
 pub use webview::WebView;
 // Input events for forwarding to browser
 pub use webview::InputEvent;
+pub use command_bar::{CommandBar, CommandBarMode};

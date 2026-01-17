@@ -10,10 +10,11 @@ mod platform;
 mod state;
 mod ui;
 
-use browser::{ChromiumBrowser, ChromiumConfig, TabManagerEvent, WindowCapture};
+use browser::{ChromiumBrowser, ChromiumConfig, WindowCapture};
 use state::tab::TabId;
 use state::BrowserState;
 use ui::colors::Colors;
+use ui::command_bar::CommandBar;
 use ui::url_bar::UrlBar;
 use ui::webview::WebView;
 use ui::InputEvent;
@@ -83,6 +84,10 @@ struct TangentApp {
     webview: Option<Entity<WebView>>,
     /// URL bar entity
     url_bar: Option<Entity<UrlBar>>,
+    /// Command bar entity (Cmd+L)
+    command_bar: Option<Entity<CommandBar>>,
+    /// Whether command bar is visible
+    command_bar_visible: bool,
     /// Channel to receive messages from Chromium
     browser_rx: Option<mpsc::UnboundedReceiver<BrowserMessage>>,
     /// Channel to send commands to Chromium
@@ -106,6 +111,8 @@ impl TangentApp {
             browser_state,
             webview: None,
             url_bar: None,
+            command_bar: None,
+            command_bar_visible: false,
             browser_rx: Some(browser_rx),
             browser_cmd_tx: Some(browser_cmd_tx),
             browser_connected: Arc::new(AtomicBool::new(false)),
@@ -114,7 +121,29 @@ impl TangentApp {
         }
     }
 
+    /// Show the command bar
+    fn show_command_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.command_bar_visible = true;
+        if let Some(command_bar) = &self.command_bar {
+            // Get current URL as initial text
+            let initial_url = self.browser_state.active_tab()
+                .map(|t| t.url.clone());
+            
+            command_bar.update(cx, |bar, cx| {
+                bar.show(initial_url.as_deref(), window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Hide the command bar
+    fn hide_command_bar(&mut self, cx: &mut Context<Self>) {
+        self.command_bar_visible = false;
+        cx.notify();
+    }
+
     /// Send a navigation command to the browser
+    #[allow(dead_code)]
     fn navigate(&self, url: &str) {
         if let Some(tx) = &self.browser_cmd_tx {
             let _ = tx.send(BrowserCommand::Navigate(url.to_string()));
@@ -405,11 +434,94 @@ impl Render for TangentApp {
             self.url_bar = Some(url_bar);
         }
 
+        // Create command bar if it doesn't exist
+        if self.command_bar.is_none() {
+            let cmd_tx = self.browser_cmd_tx.clone();
+            // We need to get a WeakEntity to notify the app when command bar dismisses
+            // For now, just create without dismiss callback (will add later with proper entity communication)
+            let command_bar = cx.new(|cx| {
+                let mut bar = CommandBar::new(cx);
+                // Set up navigation callback
+                if let Some(tx) = cmd_tx {
+                    bar.set_on_navigate(move |url| {
+                        log::info!("Command bar navigate to: {}", url);
+                        let _ = tx.send(BrowserCommand::Navigate(url.to_string()));
+                    });
+                }
+                bar
+            });
+            self.command_bar = Some(command_bar);
+        }
+        
+        // Check if command bar was dismissed (focus lost) and hide it
+        // This is a workaround until we have proper entity communication
+        if self.command_bar_visible {
+            if let Some(command_bar) = &self.command_bar {
+                // Read the command bar and check its internal focus handle
+                let cb = command_bar.read(cx);
+                // Get App from context via deref
+                let is_focused = gpui::Focusable::focus_handle(&*cb, cx).is_focused(window);
+                if !is_focused {
+                    // Command bar lost focus, hide it
+                    self.command_bar_visible = false;
+                }
+            }
+        }
+
+        // Get command bar visibility for rendering
+        let command_bar_visible = self.command_bar_visible;
+        let command_bar_entity = self.command_bar.clone();
+
         div()
             .id("tangent-window")
             .size_full()
             .bg(Colors::bg_primary())
             .text_color(Colors::text_primary())
+            // Handle global keyboard shortcuts
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                let keystroke = &event.keystroke;
+                // Cmd+L to open command bar
+                if keystroke.key.as_str() == "l" && keystroke.modifiers.platform {
+                    log::info!("Cmd+L pressed, opening command bar");
+                    this.show_command_bar(window, cx);
+                }
+                // Cmd+T for new tab
+                else if keystroke.key.as_str() == "t" && keystroke.modifiers.platform {
+                    log::info!("Cmd+T pressed, creating new tab");
+                    let new_tab = this.browser_state.create_tab("about:blank".to_string());
+                    this.browser_state.active_tab = Some(new_tab.id);
+                    if let Some(url_bar) = &this.url_bar {
+                        url_bar.update(cx, |bar, cx| {
+                            bar.set_url("about:blank", cx);
+                        });
+                    }
+                    if let Some(tx) = &this.browser_cmd_tx {
+                        let _ = tx.send(BrowserCommand::NewTab("about:blank".to_string()));
+                    }
+                    cx.notify();
+                }
+                // Cmd+W to close current tab
+                else if keystroke.key.as_str() == "w" && keystroke.modifiers.platform {
+                    if let Some(tab_id) = this.browser_state.active_tab {
+                        log::info!("Cmd+W pressed, closing tab");
+                        if let Some(tx) = &this.browser_cmd_tx {
+                            let _ = tx.send(BrowserCommand::CloseTab(tab_id));
+                        }
+                        this.browser_state.close_tab(tab_id);
+                        // Update URL bar if we still have an active tab
+                        if let Some(active_tab) = this.browser_state.active_tab() {
+                            let tab_url = active_tab.url.clone();
+                            if let Some(url_bar) = &this.url_bar {
+                                url_bar.update(cx, |bar, cx| {
+                                    bar.set_url(&tab_url, cx);
+                                });
+                            }
+                        }
+                        cx.notify();
+                    }
+                }
+            }))
+            .relative()
             .flex()
             .flex_row()
             // Sidebar
@@ -702,6 +814,14 @@ impl Render for TangentApp {
                             ),
                     ),
             )
+            // Command bar overlay (rendered on top when visible)
+            .when(command_bar_visible, |el| {
+                if let Some(command_bar) = command_bar_entity {
+                    el.child(command_bar)
+                } else {
+                    el
+                }
+            })
     }
 }
 

@@ -29,6 +29,8 @@ objc = "0.2"
 cocoa = "0.26"
 # async timers (GPUI uses smol internally)
 smol = "2"
+# URL encoding for search queries
+urlencoding = "2"
 
 [dev-dependencies]
 
