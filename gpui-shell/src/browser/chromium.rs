@@ -106,12 +106,26 @@ impl ChromiumBrowser {
 
         let mut cmd = Command::new(&self.config.chromium_path);
         
+        // Determine if we're using full Chrome (not Content Shell)
+        let is_full_chrome = self.config.chromium_path
+            .to_string_lossy()
+            .contains("Chromium.app");
+        
         // Common arguments
         cmd.arg(format!("--remote-debugging-port={}", self.config.debugging_port))
            .arg("--disable-gpu-sandbox")
            .arg("--no-first-run")
            .arg("--no-default-browser-check")
            .arg(format!("--window-size={},{}", self.config.width, self.config.height));
+        
+        // IMPORTANT: Full Chrome requires --single-process mode for remote debugging
+        // to work properly on macOS. Without this, the browser process blocks during
+        // initialization before the DevTools server can start.
+        // Content Shell doesn't need this workaround.
+        if is_full_chrome {
+            log::info!("Using --single-process mode for full Chrome (required for remote debugging on macOS)");
+            cmd.arg("--single-process");
+        }
 
         // Headless mode
         if self.config.headless {
