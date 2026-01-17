@@ -15,6 +15,7 @@ use browser::{ChromiumBrowser, ChromiumConfig, WindowCapture, TabManager, TabMan
 #[allow(unused_imports)]
 use browser::cdp::CdpClient;
 use state::tab::TabId;
+use state::space::{SpaceId, SpaceIcon};
 use state::BrowserState;
 use ui::colors::Colors;
 use ui::command_bar::CommandBar;
@@ -397,7 +398,7 @@ impl Render for TangentApp {
             ("New Tab".to_string(), "about:blank".to_string())
         };
 
-        // Split tabs into pinned and unpinned
+        // Split tabs into pinned and unpinned (from current space)
         let pinned_tabs: Vec<_> = self.browser_state.pinned_tabs().into_iter().cloned().collect();
         let unpinned_tabs: Vec<_> = self.browser_state.unpinned_tabs().into_iter().cloned().collect();
         let active_tab_id = self.browser_state.active_tab;
@@ -405,6 +406,13 @@ impl Render for TangentApp {
         let browser_connected = self.browser_connected.load(Ordering::SeqCst);
         let sidebar_collapsed = self.sidebar_collapsed;
         let sidebar_width = if sidebar_collapsed { px(52.0) } else { px(260.0) };
+        
+        // Get spaces for the space switcher
+        let spaces: Vec<_> = self.browser_state.spaces_ordered()
+            .into_iter()
+            .map(|s| (s.id, s.name.clone(), s.icon.clone(), s.tab_count()))
+            .collect();
+        let active_space_id = self.browser_state.active_space;
 
         // Create webview if it doesn't exist
         if self.webview.is_none() {
@@ -631,6 +639,111 @@ impl Render for TangentApp {
                                             .child(if sidebar_collapsed { ">" } else { "<" })
                                     )
                             )
+                    )
+                    .child(
+                        div()
+                            .id("space-switcher")
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(8.0))
+                            .flex()
+                            .when(sidebar_collapsed, |el| el.flex_col().items_center().gap(px(4.0)))
+                            .when(!sidebar_collapsed, |el| el.flex_row().gap(px(4.0)))
+                            .border_b_1()
+                            .border_color(Colors::border_subtle())
+                            .children(spaces.iter().map(|(space_id, name, icon, tab_count)| {
+                                let space_id = *space_id;
+                                let is_active = active_space_id == Some(space_id);
+                                let icon_text = match icon {
+                                    SpaceIcon::Emoji(e) => e.clone(),
+                                    SpaceIcon::Symbol(s) => s.clone(),
+                                };
+                                let name = name.clone();
+                                let tab_count = *tab_count;
+                                
+                                if sidebar_collapsed {
+                                    // Collapsed: just show icon
+                                    div()
+                                        .id(ElementId::Name(format!("space-{}", space_id).into()))
+                                        .size(px(32.0))
+                                        .rounded(px(8.0))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(is_active, |el| el.bg(Colors::accent()).text_color(Colors::bg_primary()))
+                                        .when(!is_active, |el| el.hover(|e| e.bg(Colors::bg_hover())))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                            this.browser_state.switch_space(space_id);
+                                            // Update URL bar if active tab changed
+                                            if let Some(tab) = this.browser_state.active_tab() {
+                                                let tab_url = tab.url.clone();
+                                                if let Some(url_bar) = &this.url_bar {
+                                                    url_bar.update(cx, |bar, cx| {
+                                                        bar.set_url(&tab_url, cx);
+                                                    });
+                                                }
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .child(icon_text)
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    // Expanded: show icon, name, and tab count
+                                    div()
+                                        .id(ElementId::Name(format!("space-{}", space_id).into()))
+                                        .flex_1()
+                                        .h(px(36.0))
+                                        .px(px(8.0))
+                                        .rounded(px(8.0))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .when(is_active, |el| el.bg(Colors::accent()).text_color(Colors::bg_primary()))
+                                        .when(!is_active, |el| el.hover(|e| e.bg(Colors::bg_hover())))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                            this.browser_state.switch_space(space_id);
+                                            // Update URL bar if active tab changed
+                                            if let Some(tab) = this.browser_state.active_tab() {
+                                                let tab_url = tab.url.clone();
+                                                if let Some(url_bar) = &this.url_bar {
+                                                    url_bar.update(cx, |bar, cx| {
+                                                        bar.set_url(&tab_url, cx);
+                                                    });
+                                                }
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .child(icon_text)
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .text_sm()
+                                                .text_ellipsis()
+                                                .overflow_hidden()
+                                                .when(is_active, |el| el.text_color(Colors::bg_primary()))
+                                                .when(!is_active, |el| el.text_color(Colors::text_primary()))
+                                                .child(name)
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .when(is_active, |el| el.text_color(Colors::bg_secondary()))
+                                                .when(!is_active, |el| el.text_color(Colors::text_muted()))
+                                                .child(format!("{}", tab_count))
+                                        )
+                                        .into_any_element()
+                                }
+                            }))
                     )
                     // Pinned tabs section (compact icons)
                     .when(!pinned_tabs.is_empty(), |el| {
@@ -1509,7 +1622,13 @@ fn main() {
                     favicon_url: None,
                     pinned: false,
                 });
+                browser_state.tab_order.push(initial_tab_id);
                 browser_state.active_tab = Some(initial_tab_id);
+                
+                // Add initial tab to the active space
+                if let Some(space) = browser_state.active_space_mut() {
+                    space.add_tab(initial_tab_id);
+                }
 
                 cx.new(|cx| {
                     let mut app = TangentApp::new(browser_state, browser_rx, cmd_tx);
