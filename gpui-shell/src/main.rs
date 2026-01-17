@@ -1,6 +1,6 @@
 use gpui::{
     div, prelude::*, px, size, App, Application, Bounds, Context, ElementId, Entity,
-    MouseButton, Window, WindowBounds, WindowOptions,
+    MouseButton, Pixels, Point, Window, WindowBounds, WindowOptions,
 };
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use tokio::sync::mpsc;
@@ -21,6 +21,49 @@ use ui::command_bar::CommandBar;
 use ui::url_bar::UrlBar;
 use ui::webview::WebView;
 use ui::InputEvent;
+
+/// Data transferred during tab drag operations
+#[derive(Clone)]
+struct DraggedTab {
+    tab_id: TabId,
+    title: String,
+    favicon_letter: String,
+}
+
+/// Render implementation for drag preview
+impl Render for DraggedTab {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.0))
+            .py(px(6.0))
+            .bg(Colors::bg_active())
+            .border_1()
+            .border_color(Colors::accent())
+            .rounded(px(6.0))
+            .shadow_lg()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .size(px(16.0))
+                    .rounded(px(4.0))
+                    .bg(Colors::bg_tertiary())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(Colors::text_primary())
+                    .child(self.favicon_letter.clone()),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(Colors::text_primary())
+                    .child(self.title.clone()),
+            )
+    }
+}
 
 /// Message sent from Chromium to update the UI
 enum BrowserMessage {
@@ -688,16 +731,41 @@ impl Render for TangentApp {
 
                                 if sidebar_collapsed {
                                     // Collapsed: show only icon
+                                    let drag_data = DraggedTab {
+                                        tab_id,
+                                        title: tab_title.clone(),
+                                        favicon_letter: favicon_letter.clone(),
+                                    };
+                                    
                                     div()
                                         .id(ElementId::Name(format!("tab-{}", tab.id).into()))
                                         .size(px(32.0))
                                         .rounded(px(8.0))
-                                        .cursor_pointer()
+                                        .cursor_grab()
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .when(is_active, |el| el.bg(Colors::bg_active()))
                                         .hover(|el| el.bg(Colors::bg_hover()))
+                                        // Drag-drop support
+                                        .on_drag(drag_data, |data, _offset: Point<Pixels>, _window, cx| {
+                                            cx.new(|_| data.clone())
+                                        })
+                                        .drag_over::<DraggedTab>(|style, _, _, _| {
+                                            style
+                                                .bg(Colors::bg_hover())
+                                                .border_l_2()
+                                                .border_color(Colors::accent())
+                                        })
+                                        .on_drop(cx.listener(move |this, dragged: &DraggedTab, _window, cx| {
+                                            if let Some(target_index) = this.browser_state.tab_order
+                                                .iter()
+                                                .position(|id| *id == tab_id) 
+                                            {
+                                                this.browser_state.reorder_tab(dragged.tab_id, target_index);
+                                                cx.notify();
+                                            }
+                                        }))
                                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event, _window, cx| {
                                             this.browser_state.active_tab = Some(tab_id);
                                             if let Some(tab) = this.browser_state.tabs.get(&tab_id) {
@@ -732,6 +800,12 @@ impl Render for TangentApp {
                                         .into_any_element()
                                 } else {
                                     // Expanded: show full row with title and buttons
+                                    let drag_data = DraggedTab {
+                                        tab_id,
+                                        title: tab_title.clone(),
+                                        favicon_letter: favicon_letter.clone(),
+                                    };
+                                    
                                     div()
                                         .id(ElementId::Name(format!("tab-{}", tab.id).into()))
                                         .w_full()
@@ -741,9 +815,30 @@ impl Render for TangentApp {
                                         .items_center()
                                         .gap(px(8.0))
                                         .rounded(px(6.0))
-                                        .cursor_pointer()
+                                        .cursor_grab()
                                         .when(is_active, |el| el.bg(Colors::bg_active()))
                                         .hover(|el| el.bg(Colors::bg_hover()))
+                                        // Drag-drop support
+                                        .on_drag(drag_data, |data, _offset: Point<Pixels>, _window, cx| {
+                                            cx.new(|_| data.clone())
+                                        })
+                                        .drag_over::<DraggedTab>(|style, _, _, _| {
+                                            style
+                                                .bg(Colors::bg_hover())
+                                                .border_t_2()
+                                                .border_color(Colors::accent())
+                                        })
+                                        .on_drop(cx.listener(move |this, dragged: &DraggedTab, _window, cx| {
+                                            // Find the index of the drop target tab
+                                            if let Some(target_index) = this.browser_state.tab_order
+                                                .iter()
+                                                .position(|id| *id == tab_id) 
+                                            {
+                                                // Reorder the dragged tab to this position
+                                                this.browser_state.reorder_tab(dragged.tab_id, target_index);
+                                                cx.notify();
+                                            }
+                                        }))
                                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event, _window, cx| {
                                             // Update local state
                                             this.browser_state.active_tab = Some(tab_id);
