@@ -91,6 +91,8 @@ struct TangentApp {
     command_bar: Option<Entity<CommandBar>>,
     /// Whether command bar is visible
     command_bar_visible: bool,
+    /// Whether sidebar is collapsed (narrow icon-only mode)
+    sidebar_collapsed: bool,
     /// Channel to receive messages from Chromium
     browser_rx: Option<mpsc::UnboundedReceiver<BrowserMessage>>,
     /// Channel to send commands to Chromium
@@ -116,6 +118,7 @@ impl TangentApp {
             url_bar: None,
             command_bar: None,
             command_bar_visible: false,
+            sidebar_collapsed: false,
             browser_rx: Some(browser_rx),
             browser_cmd_tx: Some(browser_cmd_tx),
             browser_connected: Arc::new(AtomicBool::new(false)),
@@ -357,6 +360,8 @@ impl Render for TangentApp {
         let active_tab_id = self.browser_state.active_tab;
         let _status_message = self.status_message.clone();
         let browser_connected = self.browser_connected.load(Ordering::SeqCst);
+        let sidebar_collapsed = self.sidebar_collapsed;
+        let sidebar_width = if sidebar_collapsed { px(52.0) } else { px(260.0) };
 
         // Create webview if it doesn't exist
         if self.webview.is_none() {
@@ -531,6 +536,12 @@ impl Render for TangentApp {
                         cx.notify();
                     }
                 }
+                // Cmd+B to toggle sidebar
+                else if keystroke.key.as_str() == "b" && keystroke.modifiers.platform {
+                    log::info!("Cmd+B pressed, toggling sidebar");
+                    this.sidebar_collapsed = !this.sidebar_collapsed;
+                    cx.notify();
+                }
             }))
             .relative()
             .flex()
@@ -540,14 +551,44 @@ impl Render for TangentApp {
                 div()
                     .id("sidebar")
                     .h_full()
-                    .w(px(260.0))
+                    .w(sidebar_width)
                     .bg(Colors::bg_secondary())
                     .border_r_1()
                     .border_color(Colors::border_subtle())
                     .flex()
                     .flex_col()
-                    // Traffic light space
-                    .child(div().h(px(52.0)).w_full())
+                    // Traffic light space with collapse toggle
+                    .child(
+                        div()
+                            .h(px(52.0))
+                            .w_full()
+                            .flex()
+                            .items_end()
+                            .justify_end()
+                            .px(px(8.0))
+                            .pb(px(4.0))
+                            .child(
+                                div()
+                                    .id("sidebar-toggle")
+                                    .size(px(24.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(|el| el.bg(Colors::bg_hover()))
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                        this.sidebar_collapsed = !this.sidebar_collapsed;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(Colors::text_muted())
+                                            .child(if sidebar_collapsed { ">" } else { "<" })
+                                    )
+                            )
+                    )
                     // Pinned tabs section (compact icons)
                     .when(!pinned_tabs.is_empty(), |el| {
                         el.child(
@@ -627,8 +668,8 @@ impl Render for TangentApp {
                             .px(px(8.0))
                             .py(px(4.0))
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
+                            .when(sidebar_collapsed, |el| el.flex_col().items_center().gap(px(4.0)))
+                            .when(!sidebar_collapsed, |el| el.flex_col().gap(px(2.0)))
                             .children(unpinned_tabs.iter().map(|tab| {
                                 let is_active = Some(tab.id) == active_tab_id;
                                 let tab_title = tab.title.clone();
@@ -645,128 +686,176 @@ impl Render for TangentApp {
                                     })
                                     .unwrap_or_else(|| "?".to_string());
 
-                                div()
-                                    .id(ElementId::Name(format!("tab-{}", tab.id).into()))
-                                    .w_full()
-                                    .h(px(32.0))
-                                    .px(px(12.0))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .when(is_active, |el| el.bg(Colors::bg_active()))
-                                    .hover(|el| el.bg(Colors::bg_hover()))
-                                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event, _window, cx| {
-                                        // Update local state
-                                        this.browser_state.active_tab = Some(tab_id);
-                                        
-                                        // Also update URL bar to show this tab's URL
-                                        if let Some(tab) = this.browser_state.tabs.get(&tab_id) {
-                                            let tab_url = tab.url.clone();
-                                            if let Some(url_bar) = &this.url_bar {
-                                                url_bar.update(cx, |bar, cx| {
-                                                    bar.set_url(&tab_url, cx);
-                                                });
+                                if sidebar_collapsed {
+                                    // Collapsed: show only icon
+                                    div()
+                                        .id(ElementId::Name(format!("tab-{}", tab.id).into()))
+                                        .size(px(32.0))
+                                        .rounded(px(8.0))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(is_active, |el| el.bg(Colors::bg_active()))
+                                        .hover(|el| el.bg(Colors::bg_hover()))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event, _window, cx| {
+                                            this.browser_state.active_tab = Some(tab_id);
+                                            if let Some(tab) = this.browser_state.tabs.get(&tab_id) {
+                                                let tab_url = tab.url.clone();
+                                                if let Some(url_bar) = &this.url_bar {
+                                                    url_bar.update(cx, |bar, cx| {
+                                                        bar.set_url(&tab_url, cx);
+                                                    });
+                                                }
                                             }
-                                        }
-                                        
-                                        // Send command to browser
-                                        if let Some(tx) = &this.browser_cmd_tx {
-                                            let _ = tx.send(BrowserCommand::SwitchTab(tab_id));
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        // Favicon placeholder with domain initial
-                                        div()
-                                            .size(px(16.0))
-                                            .rounded(px(4.0))
-                                            .bg(Colors::bg_tertiary())
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_xs()
-                                            .text_color(Colors::text_muted())
-                                            .child(favicon_letter),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .text_sm()
-                                            .text_color(if is_active {
-                                                Colors::text_primary()
-                                            } else {
-                                                Colors::text_secondary()
-                                            })
-                                            .child(tab_title),
-                                    )
-                                    // Pin button
-                                    .child(
-                                        div()
-                                            .id(ElementId::Name(format!("pin-tab-{}", tab_id).into()))
-                                            .size(px(16.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .hover(|el| el.bg(Colors::bg_tertiary()))
-                                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
-                                                // Toggle pin state
-                                                this.browser_state.toggle_pin(tab_id);
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(Colors::text_muted())
-                                                    .child("📌")
-                                            )
-                                    )
-                                    // Close button
-                                    .child(
-                                        div()
-                                            .id(ElementId::Name(format!("close-tab-{}", tab_id).into()))
-                                            .size(px(16.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .hover(|el| el.bg(Colors::bg_tertiary()))
-                                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
-                                                // Close button was clicked
-                                                
-                                                // Send command to browser first
-                                                if let Some(tx) = &this.browser_cmd_tx {
-                                                    let _ = tx.send(BrowserCommand::CloseTab(tab_id));
+                                            if let Some(tx) = &this.browser_cmd_tx {
+                                                let _ = tx.send(BrowserCommand::SwitchTab(tab_id));
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .size(px(20.0))
+                                                .rounded(px(4.0))
+                                                .bg(Colors::bg_tertiary())
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .text_color(if is_active {
+                                                    Colors::text_primary()
+                                                } else {
+                                                    Colors::text_secondary()
+                                                })
+                                                .child(favicon_letter),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    // Expanded: show full row with title and buttons
+                                    div()
+                                        .id(ElementId::Name(format!("tab-{}", tab.id).into()))
+                                        .w_full()
+                                        .h(px(32.0))
+                                        .px(px(12.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .rounded(px(6.0))
+                                        .cursor_pointer()
+                                        .when(is_active, |el| el.bg(Colors::bg_active()))
+                                        .hover(|el| el.bg(Colors::bg_hover()))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event, _window, cx| {
+                                            // Update local state
+                                            this.browser_state.active_tab = Some(tab_id);
+                                            
+                                            // Also update URL bar to show this tab's URL
+                                            if let Some(tab) = this.browser_state.tabs.get(&tab_id) {
+                                                let tab_url = tab.url.clone();
+                                                if let Some(url_bar) = &this.url_bar {
+                                                    url_bar.update(cx, |bar, cx| {
+                                                        bar.set_url(&tab_url, cx);
+                                                    });
                                                 }
-                                                
-                                                // Update local state
-                                                this.browser_state.close_tab(tab_id);
-                                                
-                                                // Update URL bar if we still have an active tab
-                                                if let Some(active_tab) = this.browser_state.active_tab() {
-                                                    let tab_url = active_tab.url.clone();
-                                                    if let Some(url_bar) = &this.url_bar {
-                                                        url_bar.update(cx, |bar, cx| {
-                                                            bar.set_url(&tab_url, cx);
-                                                        });
+                                            }
+                                            
+                                            // Send command to browser
+                                            if let Some(tx) = &this.browser_cmd_tx {
+                                                let _ = tx.send(BrowserCommand::SwitchTab(tab_id));
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            // Favicon placeholder with domain initial
+                                            div()
+                                                .size(px(16.0))
+                                                .rounded(px(4.0))
+                                                .bg(Colors::bg_tertiary())
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .text_color(Colors::text_muted())
+                                                .child(favicon_letter),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .text_sm()
+                                                .text_color(if is_active {
+                                                    Colors::text_primary()
+                                                } else {
+                                                    Colors::text_secondary()
+                                                })
+                                                .child(tab_title),
+                                        )
+                                        // Pin button
+                                        .child(
+                                            div()
+                                                .id(ElementId::Name(format!("pin-tab-{}", tab_id).into()))
+                                                .size(px(16.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(px(4.0))
+                                                .cursor_pointer()
+                                                .hover(|el| el.bg(Colors::bg_tertiary()))
+                                                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                                    // Toggle pin state
+                                                    this.browser_state.toggle_pin(tab_id);
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(Colors::text_muted())
+                                                        .child("📌")
+                                                )
+                                        )
+                                        // Close button
+                                        .child(
+                                            div()
+                                                .id(ElementId::Name(format!("close-tab-{}", tab_id).into()))
+                                                .size(px(16.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded(px(4.0))
+                                                .cursor_pointer()
+                                                .hover(|el| el.bg(Colors::bg_tertiary()))
+                                                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                                    // Close button was clicked
+                                                    
+                                                    // Send command to browser first
+                                                    if let Some(tx) = &this.browser_cmd_tx {
+                                                        let _ = tx.send(BrowserCommand::CloseTab(tab_id));
                                                     }
-                                                }
-                                                
-                                                cx.notify();
-                                            }))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(Colors::text_muted())
-                                                    .child("x")
-                                            )
-                                    )
+                                                    
+                                                    // Update local state
+                                                    this.browser_state.close_tab(tab_id);
+                                                    
+                                                    // Update URL bar if we still have an active tab
+                                                    if let Some(active_tab) = this.browser_state.active_tab() {
+                                                        let tab_url = active_tab.url.clone();
+                                                        if let Some(url_bar) = &this.url_bar {
+                                                            url_bar.update(cx, |bar, cx| {
+                                                                bar.set_url(&tab_url, cx);
+                                                            });
+                                                        }
+                                                    }
+                                                    
+                                                    cx.notify();
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(Colors::text_muted())
+                                                        .child("x")
+                                                )
+                                        )
+                                        .into_any_element()
+                                }
                             })),
                     )
                     // New tab button
@@ -777,15 +866,14 @@ impl Render for TangentApp {
                             .px(px(8.0))
                             .flex()
                             .items_center()
+                            .when(sidebar_collapsed, |el| el.justify_center())
                             .child(
                                 div()
                                     .id("new-tab-button")
-                                    .w_full()
-                                    .h(px(32.0))
-                                    .px(px(12.0))
+                                    .when(sidebar_collapsed, |el| el.size(px(32.0)).justify_center())
+                                    .when(!sidebar_collapsed, |el| el.w_full().h(px(32.0)).px(px(12.0)).gap(px(8.0)))
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
                                     .rounded(px(6.0))
                                     .cursor_pointer()
                                     .hover(|el| el.bg(Colors::bg_hover()))
@@ -813,7 +901,7 @@ impl Render for TangentApp {
                                         div()
                                             .text_sm()
                                             .text_color(Colors::text_secondary())
-                                            .child("+ New Tab"),
+                                            .child(if sidebar_collapsed { "+" } else { "+ New Tab" }),
                                     ),
                             ),
                     ),
