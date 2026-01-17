@@ -2,21 +2,127 @@ use gpui::{
     div, prelude::*, px, size, App, Application, Bounds, Context, ElementId, Entity,
     Window, WindowBounds, WindowOptions,
 };
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use tokio::sync::mpsc;
 
+mod browser;
 mod state;
 mod ui;
 
+use browser::{ChromiumBrowser, ChromiumConfig};
 use state::BrowserState;
 use ui::colors::Colors;
 use ui::webview::WebView;
 
+/// Message sent from Chromium to update the UI
+enum BrowserMessage {
+    /// New frame available (JPEG data, width, height)
+    Frame(Vec<u8>, u32, u32),
+    /// Navigation completed
+    NavigationComplete(String),
+    /// Error occurred
+    Error(String),
+    /// Browser connected
+    Connected,
+}
+
 struct TangentApp {
     browser_state: BrowserState,
     webview: Option<Entity<WebView>>,
+    /// Channel to receive messages from Chromium
+    browser_rx: Option<mpsc::UnboundedReceiver<BrowserMessage>>,
+    /// Whether Chromium is connected
+    browser_connected: Arc<AtomicBool>,
+}
+
+impl TangentApp {
+    fn new(browser_state: BrowserState, browser_rx: mpsc::UnboundedReceiver<BrowserMessage>) -> Self {
+        Self {
+            browser_state,
+            webview: None,
+            browser_rx: Some(browser_rx),
+            browser_connected: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Start polling for browser messages
+    fn start_browser_polling(&mut self, cx: &mut Context<Self>) {
+        if let Some(mut rx) = self.browser_rx.take() {
+            let connected = self.browser_connected.clone();
+            
+            cx.spawn(async move |this, cx| {
+                while let Some(msg) = rx.recv().await {
+                    match msg {
+                        BrowserMessage::Frame(jpeg_data, width, height) => {
+                            log::info!("Received frame: {}x{}, {} bytes", width, height, jpeg_data.len());
+                            // Decode JPEG and update the webview
+                            if let Ok(decoded) = decode_jpeg(&jpeg_data) {
+                                log::debug!("Decoded frame to {} bytes BGRA", decoded.len());
+                                let _ = this.update(cx, |app, cx| {
+                                    if let Some(webview) = &app.webview {
+                                        let decoded_for_webview = decoded.clone();
+                                        webview.update(cx, |wv, cx| {
+                                            // Update frame buffer with BGRA data
+                                            if let Ok(mut fb) = wv.frame_buffer().lock() {
+                                                if fb.width == width && fb.height == height {
+                                                    fb.data = decoded_for_webview;
+                                                    fb.dirty = true;
+                                                }
+                                            }
+                                            cx.notify();
+                                        });
+                                    }
+                                });
+                            }
+                        }
+                        BrowserMessage::Connected => {
+                            connected.store(true, Ordering::SeqCst);
+                            log::info!("Browser connected notification received");
+                            let _ = this.update(cx, |_app, cx| {
+                                cx.notify();
+                            });
+                        }
+                        BrowserMessage::NavigationComplete(url) => {
+                            log::info!("Navigation complete: {}", url);
+                        }
+                        BrowserMessage::Error(e) => {
+                            log::error!("Browser error: {}", e);
+                        }
+                    }
+                }
+            }).detach();
+        }
+    }
+}
+
+/// Decode JPEG data to BGRA
+fn decode_jpeg(jpeg_data: &[u8]) -> Result<Vec<u8>, String> {
+    use image::io::Reader as ImageReader;
+    use std::io::Cursor;
+    
+    let reader = ImageReader::new(Cursor::new(jpeg_data))
+        .with_guessed_format()
+        .map_err(|e| format!("Failed to guess format: {}", e))?;
+    
+    let img = reader.decode()
+        .map_err(|e| format!("Failed to decode: {}", e))?;
+    
+    let rgba = img.to_rgba8();
+    
+    // Convert RGBA to BGRA for GPUI
+    let mut bgra: Vec<u8> = Vec::with_capacity(rgba.len());
+    for chunk in rgba.chunks(4) {
+        bgra.push(chunk[2]); // B
+        bgra.push(chunk[1]); // G
+        bgra.push(chunk[0]); // R
+        bgra.push(chunk[3]); // A
+    }
+    
+    Ok(bgra)
 }
 
 impl Render for TangentApp {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.browser_state.active_tab();
         let (title, url) = if let Some(tab) = active_tab {
             (tab.title.clone(), tab.url.clone())
@@ -26,6 +132,7 @@ impl Render for TangentApp {
 
         let tabs: Vec<_> = self.browser_state.tabs.values().cloned().collect();
         let active_tab_id = self.browser_state.active_tab;
+        let browser_connected = self.browser_connected.load(Ordering::SeqCst);
 
         // Create webview if it doesn't exist
         if self.webview.is_none() {
@@ -185,6 +292,18 @@ impl Render for TangentApp {
                                             .overflow_hidden()
                                             .child(url),
                                     ),
+                            )
+                            // Connection status
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .text_xs()
+                                    .text_color(if browser_connected {
+                                        Colors::text_secondary()
+                                    } else {
+                                        Colors::text_muted()
+                                    })
+                                    .child(if browser_connected { "Connected" } else { "Connecting..." }),
                             ),
                     )
                     // Web content area with WebView
@@ -239,6 +358,105 @@ fn nav_button(id: &'static str, label: &'static str) -> impl IntoElement {
         .child(div().text_sm().text_color(Colors::text_muted()).child(label))
 }
 
+/// Spawn Chromium browser in a background thread with its own Tokio runtime
+fn spawn_chromium_browser(
+    initial_url: String,
+    tx: mpsc::UnboundedSender<BrowserMessage>,
+) {
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("Failed to create Tokio runtime");
+
+        rt.block_on(async move {
+            // Configure Chromium
+            let mut config = ChromiumConfig::default();
+            config.initial_url = initial_url.clone();
+            config.width = 1280;
+            config.height = 720;
+            // Content Shell doesn't support headless mode properly
+            // It will show a window, but we use screencast to capture frames
+            config.headless = false;
+
+            // Adjust path to be relative to the project root
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|p| p.to_path_buf()));
+            
+            // Try multiple possible locations for Content Shell
+            let possible_paths = [
+                // From cargo run in gpui-shell directory
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.join("../chromium/src/out/Tangent/Content Shell.app/Contents/MacOS/Content Shell")),
+                // From project root
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.join("chromium/src/out/Tangent/Content Shell.app/Contents/MacOS/Content Shell")),
+                // Relative to executable
+                exe_dir.map(|p| p.join("../../chromium/src/out/Tangent/Content Shell.app/Contents/MacOS/Content Shell")),
+            ];
+
+            for path in possible_paths.iter().flatten() {
+                if path.exists() {
+                    config.chromium_path = path.clone();
+                    log::info!("Found Chromium at: {:?}", path);
+                    break;
+                }
+            }
+
+            log::info!("Launching Chromium with config: path={:?}, url={}", 
+                config.chromium_path, config.initial_url);
+
+            let mut browser = ChromiumBrowser::new(config);
+
+            // Set up frame callback
+            let tx_frame = tx.clone();
+            browser.on_frame(move |data, width, height| {
+                let _ = tx_frame.send(BrowserMessage::Frame(data, width, height));
+            });
+
+            // Launch the browser
+            match browser.launch().await {
+                Ok(()) => {
+                    log::info!("Chromium launched successfully");
+                    let _ = tx.send(BrowserMessage::Connected);
+
+                    // Navigate to the initial URL
+                    if let Err(e) = browser.navigate(&initial_url).await {
+                        log::error!("Failed to navigate: {}", e);
+                        let _ = tx.send(BrowserMessage::Error(e));
+                    }
+
+                    // Wait for page to load
+                    tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
+
+                    // Use screenshot polling instead of screencast
+                    // (screencast requires the window to be visible, which doesn't work well)
+                    log::info!("Starting screenshot polling...");
+                    browser.start_screenshot_polling(100).await; // ~10 FPS
+                    log::info!("Screenshot polling started");
+
+                    // Keep the browser alive
+                    loop {
+                        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                        if !browser.is_connected().await {
+                            log::warn!("Browser disconnected");
+                            break;
+                        }
+                    }
+                }
+                Err(e) => {
+                    log::error!("Failed to launch Chromium: {}", e);
+                    let _ = tx.send(BrowserMessage::Error(e));
+                }
+            }
+        });
+    });
+}
+
 fn main() {
     env_logger::init();
 
@@ -248,6 +466,12 @@ fn main() {
         log::info!("Inside GPUI run closure");
         
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+
+        // Create channel for browser communication
+        let (browser_tx, browser_rx) = mpsc::unbounded_channel();
+
+        // Spawn Chromium in a background thread
+        spawn_chromium_browser("https://example.com".to_string(), browser_tx);
 
         cx.open_window(
             WindowOptions {
@@ -266,11 +490,10 @@ fn main() {
                 browser_state.create_tab("https://google.com".to_string());
                 browser_state.active_tab = Some(tab1.id);
 
-                cx.new(|_cx| {
-                    TangentApp {
-                        browser_state,
-                        webview: None,
-                    }
+                cx.new(|cx| {
+                    let mut app = TangentApp::new(browser_state, browser_rx);
+                    app.start_browser_polling(cx);
+                    app
                 })
             },
         )
