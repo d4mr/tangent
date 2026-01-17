@@ -1,3 +1,6 @@
+// Some methods are reserved for future use (direct setters, etc.)
+#![allow(dead_code)]
+
 use uuid::Uuid;
 use serde::{Deserialize, Serialize};
 

@@ -1,5 +1,8 @@
 //! Command Bar component for Tangent browser
 
+// Some methods and variants reserved for future use (search mode, command mode)
+#![allow(dead_code)]
+
 use gpui::{
     div, prelude::*, px, App, Context, FocusHandle,
     Focusable, IntoElement, KeyDownEvent, Render, Window,

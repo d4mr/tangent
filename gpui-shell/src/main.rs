@@ -11,6 +11,9 @@ mod state;
 mod ui;
 
 use browser::{ChromiumBrowser, ChromiumConfig, WindowCapture, TabManager, TabManagerEvent};
+
+#[allow(unused_imports)]
+use browser::cdp::CdpClient;
 use state::tab::TabId;
 use state::BrowserState;
 use ui::colors::Colors;
@@ -137,6 +140,7 @@ impl TangentApp {
     }
 
     /// Hide the command bar
+    #[allow(dead_code)]
     fn hide_command_bar(&mut self, cx: &mut Context<Self>) {
         self.command_bar_visible = false;
         cx.notify();
@@ -189,7 +193,7 @@ impl TangentApp {
                             // Only log every 100th frame to reduce noise
                             static FRAME_LOG_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                             let count = FRAME_LOG_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            if count % 100 == 0 {
+                            if count.is_multiple_of(100) {
                                 log::debug!("Received frame #{}: {}x{}, {} bytes", count, width, height, bgra_data.len());
                             }
                             // Update the webview with BGRA data directly
@@ -296,9 +300,10 @@ impl TangentApp {
     }
 }
 
-/// Decode JPEG data to BGRA
+/// Decode JPEG data to BGRA (used for CDP screenshot/screencast)
+#[allow(dead_code)]
 fn decode_jpeg(jpeg_data: &[u8]) -> Result<Vec<u8>, String> {
-    use image::io::Reader as ImageReader;
+    use image::ImageReader;
     use std::io::Cursor;
     
     let reader = ImageReader::new(Cursor::new(jpeg_data))
@@ -337,7 +342,7 @@ impl Render for TangentApp {
         log::debug!("TangentApp::render called, has_frame={}, webview={}", 
             self.has_frame, self.webview.is_some());
         let active_tab = self.browser_state.active_tab();
-        let (title, url) = if let Some(tab) = active_tab {
+        let (_title, url) = if let Some(tab) = active_tab {
             (tab.title.clone(), tab.url.clone())
         } else {
             ("New Tab".to_string(), "about:blank".to_string())
@@ -345,7 +350,7 @@ impl Render for TangentApp {
 
         let tabs: Vec<_> = self.browser_state.tabs.values().cloned().collect();
         let active_tab_id = self.browser_state.active_tab;
-        let status_message = self.status_message.clone();
+        let _status_message = self.status_message.clone();
         let browser_connected = self.browser_connected.load(Ordering::SeqCst);
 
         // Create webview if it doesn't exist
@@ -382,15 +387,15 @@ impl Render for TangentApp {
                                     click_count: None,
                                 });
                             }
-                            InputEvent::Scroll { x, y, delta_x, delta_y } => {
+                            InputEvent::Scroll { x, y, delta_x: _, delta_y: _ } => {
                                 // Scroll is sent as mouseWheel event
+                                // Note: CDP uses deltaX/deltaY in the event, we'd need to extend BrowserCommand
                                 let _ = tx.send(BrowserCommand::MouseEvent {
                                     event_type: "mouseWheel".to_string(),
                                     x, y,
                                     button: None,
                                     click_count: None,
                                 });
-                                // Note: CDP uses deltaX/deltaY differently, would need to add scroll parameters
                             }
                             InputEvent::KeyDown { key, code, text } => {
                                 let _ = tx.send(BrowserCommand::KeyEvent {
@@ -460,7 +465,7 @@ impl Render for TangentApp {
                 // Read the command bar and check its internal focus handle
                 let cb = command_bar.read(cx);
                 // Get App from context via deref
-                let is_focused = gpui::Focusable::focus_handle(&*cb, cx).is_focused(window);
+                let is_focused = gpui::Focusable::focus_handle(cb, cx).is_focused(window);
                 if !is_focused {
                     // Command bar lost focus, hide it
                     self.command_bar_visible = false;
@@ -1008,7 +1013,7 @@ fn spawn_chromium_browser(
                         loop {
                             if let Some((width, height, data)) = capture.capture() {
                                 frame_count += 1;
-                                if frame_count % 100 == 0 {
+                                if frame_count.is_multiple_of(100) {
                                     log::debug!("Captured {} frames, {}x{}", frame_count, width, height);
                                 }
                                 if tx_capture.send(BrowserMessage::Frame(data, width, height)).is_err() {

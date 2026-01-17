@@ -1,3 +1,6 @@
+// Some methods are reserved for future use (tab reordering, etc.)
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use super::tab::{Tab, TabId};

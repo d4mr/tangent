@@ -11,4 +11,5 @@ pub use url_bar::UrlBar;
 pub use webview::WebView;
 // Input events for forwarding to browser
 pub use webview::InputEvent;
+#[allow(unused_imports)]
 pub use command_bar::{CommandBar, CommandBarMode};

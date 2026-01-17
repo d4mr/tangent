@@ -3,6 +3,9 @@
 //! This component displays web content rendered by the browser engine.
 //! Currently shows a placeholder until Chromium integration is complete.
 
+// Some methods and variants reserved for future use
+#![allow(dead_code)]
+
 use gpui::{
     canvas, div, prelude::*, App, Context, FocusHandle,
     Focusable, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
@@ -248,7 +251,7 @@ impl WebView {
         // Get delta from scroll wheel event
         let (delta_x, delta_y) = match &event.delta {
             gpui::ScrollDelta::Pixels(p) => (p.x.into(), p.y.into()),
-            gpui::ScrollDelta::Lines(l) => (l.x as f32 * 40.0, l.y as f32 * 40.0),
+            gpui::ScrollDelta::Lines(l) => (l.x * 40.0, l.y * 40.0),
         };
         
         log::debug!("WebView scroll at ({}, {}), delta: ({}, {})", x, y, delta_x, delta_y);
@@ -287,7 +290,7 @@ impl Render for WebView {
         // Log render call for debugging
         static RENDER_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let render_count = RENDER_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if render_count % 60 == 0 {
+        if render_count.is_multiple_of(60) {
             log::info!("WebView::render #{}", render_count);
         }
         
@@ -314,7 +317,7 @@ impl Render for WebView {
                         // Only log every 100th frame to reduce noise
                         static FRAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                         let count = FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if count % 100 == 0 {
+                        if count.is_multiple_of(100) {
                             log::info!("WebView canvas paint #{}: fb {}x{}, {} bytes, dirty={}", 
                                 count, fb.width, fb.height, fb.data.len(), fb.dirty);
                         }

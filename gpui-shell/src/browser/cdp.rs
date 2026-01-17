@@ -1,6 +1,9 @@
 // Chrome DevTools Protocol (CDP) Client
 // This provides the communication layer with Chromium via WebSocket
 
+// Many CDP methods are reserved for future use (screencast, screenshot, etc.)
+#![allow(dead_code)]
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;

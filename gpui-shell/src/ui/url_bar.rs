@@ -2,6 +2,9 @@
 //!
 //! A simple editable text input for URL entry and navigation.
 
+// Some methods reserved for future use
+#![allow(dead_code)]
+
 use gpui::{
     div, prelude::*, px, App, Context, FocusHandle,
     Focusable, IntoElement, KeyDownEvent, Render, Window,

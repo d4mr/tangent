@@ -1,3 +1,6 @@
+// Some colors are reserved for future use
+#![allow(dead_code)]
+
 use gpui::Rgba;
 
 /// Color palette for Tangent

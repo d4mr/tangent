@@ -6,6 +6,9 @@
 // - Closing tabs (Target.closeTarget)
 // - Polling for page info updates per tab
 
+// Some methods and variants are reserved for future use
+#![allow(dead_code)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex, RwLock};

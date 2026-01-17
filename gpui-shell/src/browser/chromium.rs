@@ -1,6 +1,9 @@
 // Chromium Browser Process Management
 // Handles spawning Chromium and establishing CDP connection
 
+// Some methods are reserved for future use (direct navigation, screencast, etc.)
+#![allow(dead_code)]
+
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
