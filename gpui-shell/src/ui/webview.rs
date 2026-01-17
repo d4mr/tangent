@@ -12,20 +12,46 @@ use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
 use std::sync::{Arc, Mutex};
 
+/// Input event callback type
+pub type InputCallback = Arc<dyn Fn(InputEvent) + Send + Sync>;
+
+/// Input events that can be forwarded to the browser
+#[derive(Debug, Clone)]
+pub enum InputEvent {
+    /// Mouse down event
+    MouseDown { x: f64, y: f64, button: String },
+    /// Mouse up event
+    MouseUp { x: f64, y: f64, button: String },
+    /// Mouse move event
+    MouseMove { x: f64, y: f64 },
+    /// Scroll wheel event
+    Scroll { x: f64, y: f64, delta_x: f64, delta_y: f64 },
+    /// Key down event
+    KeyDown { key: String, code: String, text: Option<String> },
+    /// Key up event
+    KeyUp { key: String, code: String },
+}
+
 /// A WebView component that displays web content.
 pub struct WebView {
     /// The URL being displayed
+    #[allow(dead_code)]
     url: String,
     /// Width in pixels
+    #[allow(dead_code)]
     width: u32,
     /// Height in pixels
+    #[allow(dead_code)]
     height: u32,
     /// The frame buffer containing the rendered content (BGRA format)
     frame_buffer: Arc<Mutex<FrameBuffer>>,
     /// Focus handle for keyboard input
     focus_handle: FocusHandle,
     /// Whether the mouse is currently over this view
+    #[allow(dead_code)]
     hovered: bool,
+    /// Callback for input events
+    input_callback: Option<InputCallback>,
 }
 
 /// Frame buffer containing rendered web content.
@@ -83,6 +109,22 @@ impl WebView {
             frame_buffer,
             focus_handle: cx.focus_handle(),
             hovered: false,
+            input_callback: None,
+        }
+    }
+
+    /// Set the callback for input events.
+    pub fn set_input_callback<F>(&mut self, callback: F)
+    where
+        F: Fn(InputEvent) + Send + Sync + 'static,
+    {
+        self.input_callback = Some(Arc::new(callback));
+    }
+
+    /// Send an input event to the callback.
+    fn send_input(&self, event: InputEvent) {
+        if let Some(cb) = &self.input_callback {
+            cb(event);
         }
     }
 
@@ -139,65 +181,92 @@ impl WebView {
         p.into()
     }
 
+    /// Map GPUI mouse button to CDP button name
+    fn button_to_string(button: MouseButton) -> String {
+        match button {
+            MouseButton::Left => "left".to_string(),
+            MouseButton::Right => "right".to_string(),
+            MouseButton::Middle => "middle".to_string(),
+            _ => "left".to_string(),
+        }
+    }
+
     /// Handle mouse down event.
     fn handle_mouse_down(&mut self, event: &MouseDownEvent, bounds_origin: Point<Pixels>) {
         let local_x = event.position.x - bounds_origin.x;
         let local_y = event.position.y - bounds_origin.y;
-        log::debug!(
-            "WebView mouse down at ({}, {}), button: {:?}",
-            Self::pixels_to_f32(local_x),
-            Self::pixels_to_f32(local_y),
-            event.button
-        );
-        // TODO: Forward to Chromium when integrated
+        let x = Self::pixels_to_f32(local_x) as f64;
+        let y = Self::pixels_to_f32(local_y) as f64;
+        log::debug!("WebView mouse down at ({}, {}), button: {:?}", x, y, event.button);
+        
+        self.send_input(InputEvent::MouseDown {
+            x,
+            y,
+            button: Self::button_to_string(event.button),
+        });
     }
 
     /// Handle mouse up event.
     fn handle_mouse_up(&mut self, event: &MouseUpEvent, bounds_origin: Point<Pixels>) {
         let local_x = event.position.x - bounds_origin.x;
         let local_y = event.position.y - bounds_origin.y;
-        log::debug!(
-            "WebView mouse up at ({}, {}), button: {:?}",
-            Self::pixels_to_f32(local_x),
-            Self::pixels_to_f32(local_y),
-            event.button
-        );
-        // TODO: Forward to Chromium when integrated
+        let x = Self::pixels_to_f32(local_x) as f64;
+        let y = Self::pixels_to_f32(local_y) as f64;
+        log::debug!("WebView mouse up at ({}, {}), button: {:?}", x, y, event.button);
+        
+        self.send_input(InputEvent::MouseUp {
+            x,
+            y,
+            button: Self::button_to_string(event.button),
+        });
     }
 
     /// Handle mouse move event.
     fn handle_mouse_move(&mut self, event: &MouseMoveEvent, bounds_origin: Point<Pixels>) {
         let local_x = event.position.x - bounds_origin.x;
         let local_y = event.position.y - bounds_origin.y;
-        log::trace!(
-            "WebView mouse move at ({}, {})",
-            Self::pixels_to_f32(local_x),
-            Self::pixels_to_f32(local_y)
-        );
-        // TODO: Forward to Chromium when integrated
+        let x = Self::pixels_to_f32(local_x) as f64;
+        let y = Self::pixels_to_f32(local_y) as f64;
+        
+        // Only send move events occasionally to avoid flooding
+        self.send_input(InputEvent::MouseMove { x, y });
     }
 
     /// Handle scroll wheel event.
     fn handle_scroll(&mut self, event: &ScrollWheelEvent, bounds_origin: Point<Pixels>) {
         let local_x = event.position.x - bounds_origin.x;
         let local_y = event.position.y - bounds_origin.y;
-        log::debug!(
-            "WebView scroll at ({}, {}), delta: {:?}",
-            Self::pixels_to_f32(local_x),
-            Self::pixels_to_f32(local_y),
-            event.delta
-        );
-        // TODO: Forward to Chromium when integrated
+        let x = Self::pixels_to_f32(local_x) as f64;
+        let y = Self::pixels_to_f32(local_y) as f64;
+        
+        // Get delta from scroll wheel event
+        let (delta_x, delta_y) = match &event.delta {
+            gpui::ScrollDelta::Pixels(p) => (p.x.into(), p.y.into()),
+            gpui::ScrollDelta::Lines(l) => (l.x as f32 * 40.0, l.y as f32 * 40.0),
+        };
+        
+        log::debug!("WebView scroll at ({}, {}), delta: ({}, {})", x, y, delta_x, delta_y);
+        
+        self.send_input(InputEvent::Scroll { 
+            x, y, 
+            delta_x: delta_x as f64, 
+            delta_y: delta_y as f64 
+        });
     }
 
     /// Handle key down event.
     fn handle_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<Self>) {
-        log::debug!(
-            "WebView key down: {:?}, held: {}",
-            event.keystroke,
-            event.is_held
-        );
-        // TODO: Forward to Chromium when integrated
+        let key = event.keystroke.key.clone();
+        log::debug!("WebView key down: {:?}, held: {}", key, event.is_held);
+        
+        // Don't send held keys repeatedly (browser handles repeat)
+        if !event.is_held {
+            self.send_input(InputEvent::KeyDown {
+                key: key.clone(),
+                code: key.clone(), // For now, use same as key
+                text: if key.len() == 1 { Some(key) } else { None },
+            });
+        }
     }
 }
 

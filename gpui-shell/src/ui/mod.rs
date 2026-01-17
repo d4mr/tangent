@@ -8,3 +8,5 @@ pub use url_bar::UrlBar;
 // WebView will be used when frame capture works
 #[allow(unused_imports)]
 pub use webview::WebView;
+// Input events for forwarding to browser
+pub use webview::InputEvent;

@@ -14,6 +14,7 @@ use state::BrowserState;
 use ui::colors::Colors;
 use ui::url_bar::UrlBar;
 use ui::webview::WebView;
+use ui::InputEvent;
 
 /// Message sent from Chromium to update the UI
 enum BrowserMessage {
@@ -45,6 +46,21 @@ enum BrowserCommand {
     GoForward,
     /// Reload
     Reload,
+    /// Mouse event (type, x, y, button, click_count)
+    MouseEvent {
+        event_type: String,
+        x: f64,
+        y: f64,
+        button: Option<String>,
+        click_count: Option<i32>,
+    },
+    /// Key event (type, key, text, code)
+    KeyEvent {
+        event_type: String,
+        key: Option<String>,
+        text: Option<String>,
+        code: Option<String>,
+    },
 }
 
 struct TangentApp {
@@ -204,14 +220,72 @@ impl Render for TangentApp {
         let tabs: Vec<_> = self.browser_state.tabs.values().cloned().collect();
         let active_tab_id = self.browser_state.active_tab;
         let status_message = self.status_message.clone();
-        let has_frame = self.has_frame;
         let browser_connected = self.browser_connected.load(Ordering::SeqCst);
 
         // Create webview if it doesn't exist
         if self.webview.is_none() {
             let webview_url = url.clone();
+            let cmd_tx_input = self.browser_cmd_tx.clone();
             let webview = cx.new(|cx| {
-                WebView::new(webview_url, 800, 600, cx)
+                let mut wv = WebView::new(webview_url, 800, 600, cx);
+                // Set up input forwarding
+                if let Some(tx) = cmd_tx_input {
+                    wv.set_input_callback(move |event| {
+                        match event {
+                            InputEvent::MouseDown { x, y, button } => {
+                                let _ = tx.send(BrowserCommand::MouseEvent {
+                                    event_type: "mousePressed".to_string(),
+                                    x, y,
+                                    button: Some(button),
+                                    click_count: Some(1),
+                                });
+                            }
+                            InputEvent::MouseUp { x, y, button } => {
+                                let _ = tx.send(BrowserCommand::MouseEvent {
+                                    event_type: "mouseReleased".to_string(),
+                                    x, y,
+                                    button: Some(button),
+                                    click_count: Some(1),
+                                });
+                            }
+                            InputEvent::MouseMove { x, y } => {
+                                let _ = tx.send(BrowserCommand::MouseEvent {
+                                    event_type: "mouseMoved".to_string(),
+                                    x, y,
+                                    button: None,
+                                    click_count: None,
+                                });
+                            }
+                            InputEvent::Scroll { x, y, delta_x, delta_y } => {
+                                // Scroll is sent as mouseWheel event
+                                let _ = tx.send(BrowserCommand::MouseEvent {
+                                    event_type: "mouseWheel".to_string(),
+                                    x, y,
+                                    button: None,
+                                    click_count: None,
+                                });
+                                // Note: CDP uses deltaX/deltaY differently, would need to add scroll parameters
+                            }
+                            InputEvent::KeyDown { key, code, text } => {
+                                let _ = tx.send(BrowserCommand::KeyEvent {
+                                    event_type: "keyDown".to_string(),
+                                    key: Some(key),
+                                    text,
+                                    code: Some(code),
+                                });
+                            }
+                            InputEvent::KeyUp { key, code } => {
+                                let _ = tx.send(BrowserCommand::KeyEvent {
+                                    event_type: "keyUp".to_string(),
+                                    key: Some(key),
+                                    text: None,
+                                    code: Some(code),
+                                });
+                            }
+                        }
+                    });
+                }
+                wv
             });
             self.webview = Some(webview);
         }
@@ -425,7 +499,7 @@ impl Render for TangentApp {
                                     .child(if browser_connected { "Connected" } else { "Connecting..." }),
                             ),
                     )
-                    // Web content area with WebView
+                    // Web content area
                     .child(
                         div()
                             .id("web-content")
@@ -433,51 +507,42 @@ impl Render for TangentApp {
                             .w_full()
                             .overflow_hidden()
                             .child(
-                                if has_frame {
-                                    // Show the webview when we have frames
-                                    if let Some(webview) = &self.webview {
-                                        webview.clone().into_any_element()
-                                    } else {
-                                        div().into_any_element()
-                                    }
-                                } else {
-                                    // Show status when no frames yet
-                                    div()
-                                        .size_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(Colors::bg_tertiary())
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .items_center()
-                                                .gap(px(16.0))
-                                                .max_w(px(500.0))
-                                                .child(
-                                                    div()
-                                                        .text_xl()
-                                                        .text_color(Colors::text_primary())
-                                                        .child(title.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(Colors::text_muted())
-                                                        .text_center()
-                                                        .line_height(px(20.0))
-                                                        .child(status_message),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(Colors::text_muted())
-                                                        .child("Content Shell visible in separate window"),
-                                                ),
-                                        )
-                                        .into_any_element()
-                                }
+                                // Show status and instructions
+                                // WebView is not rendered until we have frame capture
+                                div()
+                                    .size_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(Colors::bg_tertiary())
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .items_center()
+                                            .gap(px(16.0))
+                                            .max_w(px(500.0))
+                                            .child(
+                                                div()
+                                                    .text_xl()
+                                                    .text_color(Colors::text_primary())
+                                                    .child(title.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(Colors::text_muted())
+                                                    .text_center()
+                                                    .line_height(px(20.0))
+                                                    .child(status_message),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(Colors::text_muted())
+                                                    .child("Content Shell visible in separate window"),
+                                            ),
+                                    ),
                             ),
                     ),
             )
@@ -645,6 +710,27 @@ fn spawn_chromium_browser(
                                         log::info!("Reload command received");
                                         if let Err(e) = browser.reload(false).await {
                                             log::error!("Failed to reload: {}", e);
+                                        }
+                                    }
+                                    Some(BrowserCommand::MouseEvent { event_type, x, y, button, click_count }) => {
+                                        log::debug!("Mouse event: {} at ({}, {})", event_type, x, y);
+                                        if let Err(e) = browser.send_mouse_event(
+                                            &event_type, x, y, 
+                                            button.as_deref(), 
+                                            click_count
+                                        ).await {
+                                            log::warn!("Failed to send mouse event: {}", e);
+                                        }
+                                    }
+                                    Some(BrowserCommand::KeyEvent { event_type, key, text, code }) => {
+                                        log::debug!("Key event: {} key={:?}", event_type, key);
+                                        if let Err(e) = browser.send_key_event(
+                                            &event_type,
+                                            key.as_deref(),
+                                            text.as_deref(),
+                                            code.as_deref()
+                                        ).await {
+                                            log::warn!("Failed to send key event: {}", e);
                                         }
                                     }
                                     None => {
