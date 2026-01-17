@@ -12,43 +12,252 @@
 //!
 //! For off-screen rendering (OSR), CEF renders to a buffer that we then
 //! composite into our GPUI views.
+//!
+//! # Usage
+//!
+//! ```no_run
+//! use tangent_cef::{Cef, CefSettings};
+//!
+//! // Initialize CEF with settings
+//! let settings = CefSettings::default();
+//! let cef = Cef::initialize(settings).expect("Failed to initialize CEF");
+//!
+//! // In your main loop, pump CEF messages
+//! cef.do_message_loop_work();
+//!
+//! // CEF is automatically shut down when `cef` is dropped
+//! ```
 
+pub mod ffi;
 pub mod app;
 pub mod browser;
 pub mod client;
 pub mod types;
+mod handlers;
 
 pub use app::CefApp;
 pub use browser::CefBrowser;
 pub use client::CefClient;
+pub use types::{BrowserSettings, FrameBuffer, Rect};
 
-/// Initialize CEF. Must be called before any other CEF operations.
-///
-/// # Safety
-///
-/// This function must be called from the main thread and only once.
-pub fn initialize() -> Result<(), CefError> {
-    // TODO: Implement CEF initialization
-    log::info!("CEF initialization placeholder");
-    Ok(())
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Once;
+
+static CEF_INITIALIZED: AtomicBool = AtomicBool::new(false);
+static CEF_INIT: Once = Once::new();
+
+/// CEF settings for initialization
+#[derive(Debug, Clone)]
+pub struct CefSettings {
+    /// Path to the CEF framework directory
+    pub framework_dir_path: PathBuf,
+    /// Cache path for browser data
+    pub cache_path: Option<PathBuf>,
+    /// Root cache path
+    pub root_cache_path: Option<PathBuf>,
+    /// Log severity
+    pub log_severity: LogSeverity,
+    /// Enable windowless rendering (required for off-screen rendering)
+    pub windowless_rendering_enabled: bool,
+    /// Use external message pump (integrate with GPUI event loop)
+    pub external_message_pump: bool,
+    /// Disable sandbox (required on macOS without helper app)
+    pub no_sandbox: bool,
+    /// Remote debugging port (0 to disable)
+    pub remote_debugging_port: u16,
 }
 
-/// Shutdown CEF. Must be called before application exit.
-///
-/// # Safety
-///
-/// This function must be called from the main thread.
-pub fn shutdown() {
-    // TODO: Implement CEF shutdown
-    log::info!("CEF shutdown placeholder");
+impl Default for CefSettings {
+    fn default() -> Self {
+        let home = std::env::var("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let app_support = home.join("Library/Application Support/Tangent");
+
+        // Get the framework path relative to the executable
+        let framework_dir_path = std::env::current_dir()
+            .unwrap_or_default()
+            .join("cef/current/Release/Chromium Embedded Framework.framework");
+
+        Self {
+            framework_dir_path,
+            cache_path: Some(app_support.join("Cache")),
+            root_cache_path: Some(app_support.clone()),
+            log_severity: LogSeverity::Info,
+            windowless_rendering_enabled: true,
+            external_message_pump: true,
+            no_sandbox: true,  // Required without helper app
+            remote_debugging_port: 0,
+        }
+    }
 }
 
-/// Run the CEF message loop for a single iteration.
+/// Log severity levels
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LogSeverity {
+    Verbose,
+    Debug,
+    #[default]
+    Info,
+    Warning,
+    Error,
+    Fatal,
+    Disable,
+}
+
+impl From<LogSeverity> for ffi::cef_log_severity_t {
+    fn from(severity: LogSeverity) -> Self {
+        match severity {
+            LogSeverity::Verbose => ffi::cef_log_severity_t::LOGSEVERITY_VERBOSE,
+            LogSeverity::Debug => ffi::cef_log_severity_t::LOGSEVERITY_VERBOSE,
+            LogSeverity::Info => ffi::cef_log_severity_t::LOGSEVERITY_INFO,
+            LogSeverity::Warning => ffi::cef_log_severity_t::LOGSEVERITY_WARNING,
+            LogSeverity::Error => ffi::cef_log_severity_t::LOGSEVERITY_ERROR,
+            LogSeverity::Fatal => ffi::cef_log_severity_t::LOGSEVERITY_FATAL,
+            LogSeverity::Disable => ffi::cef_log_severity_t::LOGSEVERITY_DISABLE,
+        }
+    }
+}
+
+/// Main CEF handle - manages CEF lifecycle
 ///
-/// In a GPUI application, we don't use CEF's own message loop.
-/// Instead, we integrate CEF's message processing into GPUI's event loop.
-pub fn do_message_loop_work() {
-    // TODO: Implement message loop integration
+/// CEF is automatically shut down when this is dropped.
+pub struct Cef {
+    _private: (), // Prevent construction outside this module
+}
+
+impl Cef {
+    /// Initialize CEF with the given settings.
+    ///
+    /// This must be called from the main thread before creating any browsers.
+    /// CEF can only be initialized once per process.
+    pub fn initialize(settings: CefSettings) -> Result<Self, CefError> {
+        let mut initialized = false;
+        let mut error: Option<CefError> = None;
+
+        CEF_INIT.call_once(|| {
+            match Self::do_initialize(&settings) {
+                Ok(()) => {
+                    CEF_INITIALIZED.store(true, Ordering::SeqCst);
+                    initialized = true;
+                }
+                Err(e) => {
+                    error = Some(e);
+                }
+            }
+        });
+
+        if let Some(e) = error {
+            return Err(e);
+        }
+
+        if !initialized && !CEF_INITIALIZED.load(Ordering::SeqCst) {
+            return Err(CefError::InitializationFailed(
+                "CEF already initialized".to_string(),
+            ));
+        }
+
+        Ok(Self { _private: () })
+    }
+
+    fn do_initialize(settings: &CefSettings) -> Result<(), CefError> {
+        // Verify framework exists
+        if !settings.framework_dir_path.exists() {
+            return Err(CefError::FrameworkNotFound);
+        }
+
+        // Create cache directories
+        if let Some(ref cache_path) = settings.cache_path {
+            std::fs::create_dir_all(cache_path).ok();
+        }
+        if let Some(ref root_cache_path) = settings.root_cache_path {
+            std::fs::create_dir_all(root_cache_path).ok();
+        }
+
+        // Build main args
+        let args = std::env::args()
+            .map(|s| std::ffi::CString::new(s).unwrap())
+            .collect::<Vec<_>>();
+        let mut argv: Vec<*mut std::os::raw::c_char> = args
+            .iter()
+            .map(|s| s.as_ptr() as *mut _)
+            .collect();
+
+        let main_args = ffi::cef_main_args_t {
+            argc: argv.len() as i32,
+            argv: argv.as_mut_ptr(),
+        };
+
+        // Build CEF settings
+        let mut cef_settings = ffi::cef_settings_t::new();
+        cef_settings.no_sandbox = if settings.no_sandbox { 1 } else { 0 };
+        cef_settings.windowless_rendering_enabled = if settings.windowless_rendering_enabled { 1 } else { 0 };
+        cef_settings.external_message_pump = if settings.external_message_pump { 1 } else { 0 };
+        cef_settings.log_severity = settings.log_severity.into();
+        cef_settings.remote_debugging_port = settings.remote_debugging_port as i32;
+
+        // Set framework path
+        let framework_path = settings.framework_dir_path.to_string_lossy();
+        cef_settings.framework_dir_path = ffi::cef_string_t::from_str(&framework_path);
+
+        // Set cache paths
+        if let Some(ref cache_path) = settings.cache_path {
+            cef_settings.cache_path = ffi::cef_string_t::from_str(&cache_path.to_string_lossy());
+        }
+        if let Some(ref root_cache_path) = settings.root_cache_path {
+            cef_settings.root_cache_path = ffi::cef_string_t::from_str(&root_cache_path.to_string_lossy());
+        }
+
+        log::info!("Initializing CEF with framework: {:?}", settings.framework_dir_path);
+
+        // Initialize CEF
+        let result = unsafe {
+            ffi::cef_initialize(
+                &main_args,
+                &cef_settings,
+                std::ptr::null_mut(), // No custom app handler for now
+                std::ptr::null_mut(), // No sandbox info
+            )
+        };
+
+        if result == 0 {
+            return Err(CefError::InitializationFailed(
+                "cef_initialize returned 0".to_string(),
+            ));
+        }
+
+        log::info!("CEF initialized successfully");
+        Ok(())
+    }
+
+    /// Check if CEF is initialized
+    pub fn is_initialized() -> bool {
+        CEF_INITIALIZED.load(Ordering::SeqCst)
+    }
+
+    /// Run a single iteration of the CEF message loop.
+    ///
+    /// Call this from your main application loop to process CEF messages.
+    /// This is required when using external_message_pump mode.
+    pub fn do_message_loop_work(&self) {
+        if CEF_INITIALIZED.load(Ordering::SeqCst) {
+            unsafe {
+                ffi::cef_do_message_loop_work();
+            }
+        }
+    }
+}
+
+impl Drop for Cef {
+    fn drop(&mut self) {
+        if CEF_INITIALIZED.swap(false, Ordering::SeqCst) {
+            log::info!("Shutting down CEF");
+            unsafe {
+                ffi::cef_shutdown();
+            }
+        }
+    }
 }
 
 /// Error type for CEF operations
@@ -58,19 +267,25 @@ pub enum CefError {
     BrowserCreationFailed(String),
     NavigationFailed(String),
     FrameworkNotFound,
+    NotInitialized,
 }
 
 impl std::fmt::Display for CefError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CefError::InitializationFailed(msg) => write!(f, "CEF initialization failed: {}", msg),
-            CefError::BrowserCreationFailed(msg) => {
-                write!(f, "CEF browser creation failed: {}", msg)
-            }
+            CefError::BrowserCreationFailed(msg) => write!(f, "CEF browser creation failed: {}", msg),
             CefError::NavigationFailed(msg) => write!(f, "CEF navigation failed: {}", msg),
             CefError::FrameworkNotFound => write!(f, "CEF framework not found"),
+            CefError::NotInitialized => write!(f, "CEF not initialized"),
         }
     }
 }
 
 impl std::error::Error for CefError {}
+
+// Re-export for convenience
+pub use ffi::{
+    cef_paint_element_type_t as PaintElementType,
+    cef_rect_t as CefRect,
+};

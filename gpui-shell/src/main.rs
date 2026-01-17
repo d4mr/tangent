@@ -1,5 +1,5 @@
 use gpui::{
-    div, prelude::*, px, size, App, Application, Bounds, Context, ElementId, Window,
+    div, prelude::*, px, size, App, Application, Bounds, Context, ElementId, Entity, Window,
     WindowBounds, WindowOptions,
 };
 
@@ -8,13 +8,15 @@ mod ui;
 
 use state::BrowserState;
 use ui::colors::Colors;
+use ui::webview::WebView;
 
 struct TangentApp {
     browser_state: BrowserState,
+    webview: Option<Entity<WebView>>,
 }
 
 impl Render for TangentApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active_tab = self.browser_state.active_tab();
         let (title, url) = if let Some(tab) = active_tab {
             (tab.title.clone(), tab.url.clone())
@@ -24,6 +26,12 @@ impl Render for TangentApp {
 
         let tabs: Vec<_> = self.browser_state.tabs.values().cloned().collect();
         let active_tab_id = self.browser_state.active_tab;
+
+        // Create webview if it doesn't exist
+        if self.webview.is_none() {
+            let webview = cx.new(|cx| WebView::new(url.clone(), 800, 600, cx));
+            self.webview = Some(webview);
+        }
 
         div()
             .id("tangent-window")
@@ -176,28 +184,39 @@ impl Render for TangentApp {
                                     ),
                             ),
                     )
-                    // Web content placeholder
+                    // Web content area with WebView
                     .child(
                         div()
                             .id("web-content")
                             .flex_1()
                             .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
+                            .overflow_hidden()
                             .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .gap(px(16.0))
-                                    .child(div().text_xl().text_color(Colors::text_primary()).child(title))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(Colors::text_muted())
-                                            .child("Web content will render here via CEF"),
-                                    ),
+                                if let Some(webview) = &self.webview {
+                                    webview.clone().into_any_element()
+                                } else {
+                                    // Fallback placeholder
+                                    div()
+                                        .size_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .items_center()
+                                                .gap(px(16.0))
+                                                .child(div().text_xl().text_color(Colors::text_primary()).child(title))
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(Colors::text_muted())
+                                                        .child("Web content will render here via CEF"),
+                                                ),
+                                        )
+                                        .into_any_element()
+                                }
                             ),
                     ),
             )
@@ -240,7 +259,10 @@ fn main() {
                 browser_state.create_tab("https://google.com".to_string());
                 browser_state.active_tab = Some(tab1.id);
 
-                cx.new(|_| TangentApp { browser_state })
+                cx.new(|_| TangentApp {
+                    browser_state,
+                    webview: None,
+                })
             },
         )
         .unwrap();
