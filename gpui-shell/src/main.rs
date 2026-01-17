@@ -18,12 +18,20 @@ use ui::webview::WebView;
 enum BrowserMessage {
     /// New frame available (JPEG data, width, height)
     Frame(Vec<u8>, u32, u32),
+    /// Page info updated (title, URL)
+    PageInfo(String, String),
     /// Navigation completed
     NavigationComplete(String),
     /// Error occurred
     Error(String),
     /// Browser connected
     Connected,
+}
+
+impl From<(String, String)> for BrowserMessage {
+    fn from((title, url): (String, String)) -> Self {
+        BrowserMessage::PageInfo(title, url)
+    }
 }
 
 struct TangentApp {
@@ -33,6 +41,10 @@ struct TangentApp {
     browser_rx: Option<mpsc::UnboundedReceiver<BrowserMessage>>,
     /// Whether Chromium is connected
     browser_connected: Arc<AtomicBool>,
+    /// Whether we've received at least one frame
+    has_frame: bool,
+    /// Status message for web content area
+    status_message: String,
 }
 
 impl TangentApp {
@@ -42,6 +54,8 @@ impl TangentApp {
             webview: None,
             browser_rx: Some(browser_rx),
             browser_connected: Arc::new(AtomicBool::new(false)),
+            has_frame: false,
+            status_message: "Connecting to Chromium...".to_string(),
         }
     }
 
@@ -59,6 +73,8 @@ impl TangentApp {
                             if let Ok(decoded) = decode_jpeg(&jpeg_data) {
                                 log::debug!("Decoded frame to {} bytes BGRA", decoded.len());
                                 let _ = this.update(cx, |app, cx| {
+                                    app.has_frame = true;
+                                    app.status_message = "Rendering...".to_string();
                                     if let Some(webview) = &app.webview {
                                         let decoded_for_webview = decoded.clone();
                                         webview.update(cx, |wv, cx| {
@@ -72,13 +88,28 @@ impl TangentApp {
                                             cx.notify();
                                         });
                                     }
+                                    cx.notify();
                                 });
                             }
                         }
                         BrowserMessage::Connected => {
                             connected.store(true, Ordering::SeqCst);
                             log::info!("Browser connected notification received");
-                            let _ = this.update(cx, |_app, cx| {
+                            let _ = this.update(cx, |app, cx| {
+                                app.status_message = "Connected. Waiting for frames...\n\nNote: Content Shell has limited screenshot support.\nBuild full Chrome for frame capture:\n./scripts/build-chromium.sh chrome".to_string();
+                                cx.notify();
+                            });
+                        }
+                        BrowserMessage::PageInfo(title, url) => {
+                            log::info!("Page info: title='{}', url='{}'", title, url);
+                            let _ = this.update(cx, |app, cx| {
+                                // Update the active tab with the new page info
+                                if let Some(tab_id) = app.browser_state.active_tab {
+                                    if let Some(tab) = app.browser_state.tabs.get_mut(&tab_id) {
+                                        tab.title = title;
+                                        tab.url = url;
+                                    }
+                                }
                                 cx.notify();
                             });
                         }
@@ -87,6 +118,10 @@ impl TangentApp {
                         }
                         BrowserMessage::Error(e) => {
                             log::error!("Browser error: {}", e);
+                            let _ = this.update(cx, |app, cx| {
+                                app.status_message = format!("Error: {}", e);
+                                cx.notify();
+                            });
                         }
                     }
                 }
@@ -132,6 +167,8 @@ impl Render for TangentApp {
 
         let tabs: Vec<_> = self.browser_state.tabs.values().cloned().collect();
         let active_tab_id = self.browser_state.active_tab;
+        let status_message = self.status_message.clone();
+        let has_frame = self.has_frame;
         let browser_connected = self.browser_connected.load(Ordering::SeqCst);
 
         // Create webview if it doesn't exist
@@ -314,27 +351,47 @@ impl Render for TangentApp {
                             .w_full()
                             .overflow_hidden()
                             .child(
-                                if let Some(webview) = &self.webview {
-                                    webview.clone().into_any_element()
+                                if has_frame {
+                                    // Show the webview when we have frames
+                                    if let Some(webview) = &self.webview {
+                                        webview.clone().into_any_element()
+                                    } else {
+                                        div().into_any_element()
+                                    }
                                 } else {
-                                    // Fallback placeholder
+                                    // Show status when no frames yet
                                     div()
                                         .size_full()
                                         .flex()
                                         .items_center()
                                         .justify_center()
+                                        .bg(Colors::bg_tertiary())
                                         .child(
                                             div()
                                                 .flex()
                                                 .flex_col()
                                                 .items_center()
                                                 .gap(px(16.0))
-                                                .child(div().text_xl().text_color(Colors::text_primary()).child(title))
+                                                .max_w(px(500.0))
+                                                .child(
+                                                    div()
+                                                        .text_xl()
+                                                        .text_color(Colors::text_primary())
+                                                        .child(title.clone()),
+                                                )
                                                 .child(
                                                     div()
                                                         .text_sm()
                                                         .text_color(Colors::text_muted())
-                                                        .child("Web content will render here via Chromium"),
+                                                        .text_center()
+                                                        .line_height(px(20.0))
+                                                        .child(status_message),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(Colors::text_muted())
+                                                        .child("Content Shell visible in separate window"),
                                                 ),
                                         )
                                         .into_any_element()
@@ -438,6 +495,11 @@ fn spawn_chromium_browser(
                     log::info!("Starting screenshot polling...");
                     browser.start_screenshot_polling(100).await; // ~10 FPS
                     log::info!("Screenshot polling started");
+
+                    // Start page info polling
+                    log::info!("Starting page info polling...");
+                    browser.start_page_info_polling(tx.clone()).await;
+                    log::info!("Page info polling started");
 
                     // Keep the browser alive
                     loop {

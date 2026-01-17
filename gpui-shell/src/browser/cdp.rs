@@ -193,8 +193,13 @@ impl CdpClient {
         Ok(())
     }
 
-    /// Send a CDP command and wait for a response
+    /// Send a CDP command and wait for a response with timeout
     pub async fn send(&self, method: &str, params: Option<Value>) -> Result<Value, String> {
+        self.send_with_timeout(method, params, std::time::Duration::from_secs(10)).await
+    }
+
+    /// Send a CDP command and wait for a response with custom timeout
+    pub async fn send_with_timeout(&self, method: &str, params: Option<Value>, timeout: std::time::Duration) -> Result<Value, String> {
         let tx = self.command_tx.as_ref()
             .ok_or_else(|| "Not connected".to_string())?;
 
@@ -211,17 +216,34 @@ impl CdpClient {
         let request = CdpRequest {
             id,
             method: method.to_string(),
-            params,
+            params: params.clone(),
             session_id: None,
         };
 
+        log::debug!("CDP request {} (id={}): {:?}", method, id, params);
         tx.send(request).await.map_err(|e| format!("Failed to send: {}", e))?;
 
-        // Wait for response
-        match response_rx.await {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(error)) => Err(format!("CDP error {}: {}", error.code, error.message)),
-            Err(_) => Err("Response channel closed".to_string()),
+        // Wait for response with timeout
+        match tokio::time::timeout(timeout, response_rx).await {
+            Ok(Ok(Ok(result))) => {
+                log::debug!("CDP response {} (id={}): success", method, id);
+                Ok(result)
+            },
+            Ok(Ok(Err(error))) => {
+                log::warn!("CDP error {} (id={}): {} - {}", method, id, error.code, error.message);
+                Err(format!("CDP error {}: {}", error.code, error.message))
+            },
+            Ok(Err(_)) => {
+                log::error!("CDP response channel closed for {} (id={})", method, id);
+                Err("Response channel closed".to_string())
+            },
+            Err(_) => {
+                // Timeout - clean up pending request
+                let mut pending = self.pending_requests.lock().await;
+                pending.remove(&id);
+                log::warn!("CDP request {} (id={}) timed out after {:?}", method, id, timeout);
+                Err(format!("Request '{}' timed out after {:?}", method, timeout))
+            }
         }
     }
 
@@ -268,13 +290,19 @@ impl CdpClient {
     }
 
     /// Capture a single screenshot (works even when window is not visible)
+    /// Note: This may timeout on Content Shell - full Chrome build required for reliable screenshots
     pub async fn capture_screenshot(&self, format: &str, quality: i32) -> Result<String, String> {
-        let result = self.send("Page.captureScreenshot", Some(serde_json::json!({
-            "format": format,
-            "quality": quality,
-            "fromSurface": true,
-            "captureBeyondViewport": false
-        }))).await?;
+        // Use a shorter timeout for screenshots since they should be fast
+        let result = self.send_with_timeout(
+            "Page.captureScreenshot", 
+            Some(serde_json::json!({
+                "format": format,
+                "quality": quality,
+                "fromSurface": true,
+                "captureBeyondViewport": false
+            })),
+            std::time::Duration::from_secs(2)
+        ).await?;
         
         // Extract the base64-encoded data from the result
         result.get("data")
@@ -358,5 +386,70 @@ impl CdpClient {
     /// Check if connected
     pub async fn is_connected(&self) -> bool {
         *self.connected.lock().await
+    }
+
+    /// Execute JavaScript in the page context
+    pub async fn evaluate(&self, expression: &str) -> Result<Value, String> {
+        let result = self.send("Runtime.evaluate", Some(serde_json::json!({
+            "expression": expression,
+            "returnByValue": true
+        }))).await?;
+        
+        // Extract the result value
+        if let Some(exception) = result.get("exceptionDetails") {
+            return Err(format!("JavaScript error: {:?}", exception));
+        }
+        
+        result.get("result")
+            .and_then(|r| r.get("value"))
+            .cloned()
+            .ok_or_else(|| "No value in evaluation result".to_string())
+    }
+
+    /// Get page info (title, URL)
+    pub async fn get_page_info(&self) -> Result<(String, String), String> {
+        // Get document info
+        let result = self.evaluate("JSON.stringify({title: document.title, url: window.location.href})").await?;
+        
+        if let Some(s) = result.as_str() {
+            let info: serde_json::Value = serde_json::from_str(s)
+                .map_err(|e| format!("Failed to parse page info: {}", e))?;
+            
+            let title = info.get("title")
+                .and_then(|t| t.as_str())
+                .unwrap_or("Untitled")
+                .to_string();
+            let url = info.get("url")
+                .and_then(|u| u.as_str())
+                .unwrap_or("about:blank")
+                .to_string();
+            
+            Ok((title, url))
+        } else {
+            Err("Invalid page info response".to_string())
+        }
+    }
+
+    /// Bring the page to front (may help with screencast visibility)
+    pub async fn bring_to_front(&self) -> Result<(), String> {
+        self.send("Page.bringToFront", None).await?;
+        Ok(())
+    }
+
+    /// Set the viewport size
+    pub async fn set_viewport(&self, width: i32, height: i32, device_scale_factor: f64) -> Result<(), String> {
+        self.send("Emulation.setDeviceMetricsOverride", Some(serde_json::json!({
+            "width": width,
+            "height": height,
+            "deviceScaleFactor": device_scale_factor,
+            "mobile": false
+        }))).await?;
+        Ok(())
+    }
+
+    /// Clear the viewport override
+    pub async fn clear_viewport(&self) -> Result<(), String> {
+        self.send("Emulation.clearDeviceMetricsOverride", None).await?;
+        Ok(())
     }
 }

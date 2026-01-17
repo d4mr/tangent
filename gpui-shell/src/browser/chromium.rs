@@ -143,6 +143,20 @@ impl ChromiumBrowser {
                             // Enable required domains
                             client.enable_page().await?;
                             client.enable_runtime().await?;
+                            
+                            // Bring page to front and set viewport
+                            // This may help with screenshot capture
+                            if let Err(e) = client.bring_to_front().await {
+                                log::debug!("Could not bring page to front: {}", e);
+                            }
+                            
+                            if let Err(e) = client.set_viewport(
+                                self.config.width as i32, 
+                                self.config.height as i32, 
+                                1.0
+                            ).await {
+                                log::debug!("Could not set viewport: {}", e);
+                            }
 
                             // Set up screencast frame handler
                             self.setup_screencast_handler(&client).await;
@@ -345,7 +359,7 @@ impl ChromiumBrowser {
     }
 
     /// Start polling for screenshots (alternative to screencast)
-    /// This works even when the Content Shell window is not visible
+    /// Note: Content Shell has limited screenshot support - may timeout
     pub async fn start_screenshot_polling(&self, interval_ms: u64) {
         let cdp = self.cdp.clone();
         let frame_callback = self.frame_callback.clone();
@@ -353,11 +367,13 @@ impl ChromiumBrowser {
         let height = self.config.height;
 
         tokio::spawn(async move {
-            log::info!("Screenshot polling loop started");
+            log::info!("Screenshot polling loop started (interval={}ms)", interval_ms);
             let interval = tokio::time::Duration::from_millis(interval_ms);
+            let mut consecutive_failures = 0u32;
+            let max_failures = 5;
+            
             loop {
                 tokio::time::sleep(interval).await;
-                log::trace!("Attempting screenshot capture");
                 
                 // Capture screenshot result and release lock before processing
                 let capture_result = {
@@ -371,6 +387,7 @@ impl ChromiumBrowser {
                 
                 match capture_result {
                     Some(Ok(base64_data)) => {
+                        consecutive_failures = 0;
                         log::debug!("Screenshot captured: {} bytes base64", base64_data.len());
                         if let Some(ref callback) = frame_callback {
                             match base64::Engine::decode(
@@ -387,10 +404,70 @@ impl ChromiumBrowser {
                         }
                     }
                     Some(Err(e)) => {
-                        log::debug!("Screenshot capture failed: {}", e);
+                        consecutive_failures += 1;
+                        if consecutive_failures == 1 {
+                            log::warn!("Screenshot capture failed: {}. Content Shell may not support Page.captureScreenshot reliably.", e);
+                            log::warn!("Consider building full Chrome: ./scripts/build-chromium.sh chrome");
+                        } else if consecutive_failures <= max_failures {
+                            log::debug!("Screenshot capture failed ({}/{}): {}", consecutive_failures, max_failures, e);
+                        }
+                        
+                        if consecutive_failures >= max_failures {
+                            log::error!("Screenshot polling disabled after {} consecutive failures", max_failures);
+                            log::error!("Page.captureScreenshot is not working with Content Shell.");
+                            log::error!("To enable frame capture, build full Chrome: ./scripts/build-chromium.sh chrome");
+                            break;
+                        }
                     }
                     None => {
                         log::warn!("No CDP client available for screenshot polling");
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Start polling for page info (title, URL)
+    /// This provides UI feedback even when screenshot capture doesn't work
+    pub async fn start_page_info_polling<F>(&self, sender: tokio::sync::mpsc::UnboundedSender<F>)
+    where
+        F: From<(String, String)> + Send + 'static,
+    {
+        let cdp = self.cdp.clone();
+        
+        tokio::spawn(async move {
+            log::info!("Page info polling loop started");
+            let interval = tokio::time::Duration::from_millis(500);
+            let mut last_title = String::new();
+            let mut last_url = String::new();
+            
+            loop {
+                tokio::time::sleep(interval).await;
+                
+                let page_info = {
+                    let cdp_guard = cdp.lock().await;
+                    if let Some(client) = cdp_guard.as_ref() {
+                        Some(client.get_page_info().await)
+                    } else {
+                        None
+                    }
+                };
+                
+                match page_info {
+                    Some(Ok((title, url))) => {
+                        // Only send if changed
+                        if title != last_title || url != last_url {
+                            last_title = title.clone();
+                            last_url = url.clone();
+                            let _ = sender.send((title, url).into());
+                        }
+                    }
+                    Some(Err(e)) => {
+                        log::debug!("Failed to get page info: {}", e);
+                    }
+                    None => {
+                        log::warn!("No CDP client available for page info polling");
                         break;
                     }
                 }
