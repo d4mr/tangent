@@ -258,11 +258,26 @@ impl CdpClient {
     }
 
     /// Navigate to a URL
+    /// Note: We don't wait for the full navigation to complete (which can take a long time),
+    /// we just initiate it. Use Page events to track loading state.
     pub async fn navigate(&self, url: &str) -> Result<(), String> {
-        self.send("Page.navigate", Some(serde_json::json!({
-            "url": url
-        }))).await?;
-        Ok(())
+        // Use a short timeout - we just need to initiate the navigation
+        // The actual page load completes asynchronously
+        let result = self.send_with_timeout(
+            "Page.navigate", 
+            Some(serde_json::json!({ "url": url })),
+            std::time::Duration::from_secs(2)
+        ).await;
+        
+        // Ignore timeout - navigation was initiated
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) if e.contains("timed out") => {
+                log::debug!("Navigation initiated (response pending): {}", url);
+                Ok(())
+            },
+            Err(e) => Err(e),
+        }
     }
 
     /// Start screencast to receive continuous frames
@@ -292,16 +307,14 @@ impl CdpClient {
     /// Capture a single screenshot (works even when window is not visible)
     /// Note: This may timeout on Content Shell - full Chrome build required for reliable screenshots
     pub async fn capture_screenshot(&self, format: &str, quality: i32) -> Result<String, String> {
-        // Use a shorter timeout for screenshots since they should be fast
+        // Use a slightly longer timeout - first screenshot can take a while
         let result = self.send_with_timeout(
             "Page.captureScreenshot", 
             Some(serde_json::json!({
                 "format": format,
-                "quality": quality,
-                "fromSurface": true,
-                "captureBeyondViewport": false
+                "quality": quality
             })),
-            std::time::Duration::from_secs(2)
+            std::time::Duration::from_secs(5)
         ).await?;
         
         // Extract the base64-encoded data from the result

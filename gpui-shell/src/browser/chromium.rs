@@ -29,24 +29,25 @@ impl Default for ChromiumConfig {
     fn default() -> Self {
         let project_root = std::env::current_dir().unwrap_or_default();
         
-        // Try full Chrome first (supports screenshot capture)
-        let chrome_path = project_root
-            .join("chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium");
-        
-        // Fall back to Content Shell
+        // Use Content Shell for now - it has better network support than
+        // full Chrome in single-process mode on macOS
         let content_shell_path = project_root
             .join("chromium/src/out/Tangent/Content Shell.app/Contents/MacOS/Content Shell");
         
-        let chromium_path = if chrome_path.exists() {
-            log::info!("Found full Chromium build - screenshot capture will work");
-            chrome_path
-        } else if content_shell_path.exists() {
-            log::warn!("Using Content Shell - screenshot capture may not work");
-            log::warn!("Build full Chrome for frame capture: ./scripts/build-chromium.sh chrome");
+        // Full Chrome path (for reference - has network issues in single-process mode)
+        let chrome_path = project_root
+            .join("chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium");
+        
+        let chromium_path = if content_shell_path.exists() {
+            log::info!("Using Content Shell");
             content_shell_path
-        } else {
-            // Default to Chrome path even if not found (will error later)
+        } else if chrome_path.exists() {
+            log::warn!("Content Shell not found, using full Chrome (may have network issues)");
+            log::warn!("Build Content Shell for better compatibility: ./scripts/build-chromium.sh content_shell");
             chrome_path
+        } else {
+            // Default to Content Shell path even if not found (will error later)
+            content_shell_path
         };
 
         Self {
@@ -56,7 +57,7 @@ impl Default for ChromiumConfig {
             width: 1280,
             height: 720,
             // Content Shell doesn't support headless mode properly
-            // We'll use off-screen rendering via screencast instead
+            // We'll use the visible window for now
             headless: false,
         }
     }
@@ -113,7 +114,7 @@ impl ChromiumBrowser {
         
         // Common arguments
         cmd.arg(format!("--remote-debugging-port={}", self.config.debugging_port))
-           .arg("--disable-gpu-sandbox")
+           .arg("--no-sandbox")  // Required for Content Shell
            .arg("--no-first-run")
            .arg("--no-default-browser-check")
            .arg(format!("--window-size={},{}", self.config.width, self.config.height));
@@ -121,9 +122,11 @@ impl ChromiumBrowser {
         // IMPORTANT: Full Chrome requires --single-process mode for remote debugging
         // to work properly on macOS. Without this, the browser process blocks during
         // initialization before the DevTools server can start.
-        // Content Shell doesn't need this workaround.
+        // However, single-process mode has network issues (AIA cert errors).
+        // Content Shell doesn't need --single-process and works better.
         if is_full_chrome {
             log::info!("Using --single-process mode for full Chrome (required for remote debugging on macOS)");
+            log::warn!("Note: Full Chrome in single-process mode may have network issues");
             cmd.arg("--single-process");
         }
 

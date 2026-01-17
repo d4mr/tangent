@@ -18,11 +18,10 @@ use ui::webview::WebView;
 /// Message sent from Chromium to update the UI
 enum BrowserMessage {
     /// New frame available (JPEG data, width, height)
+    #[allow(dead_code)]
     Frame(Vec<u8>, u32, u32),
     /// Page info updated (title, URL)
     PageInfo(String, String),
-    /// Navigation completed
-    NavigationComplete(String),
     /// Error occurred
     Error(String),
     /// Browser connected
@@ -50,6 +49,7 @@ enum BrowserCommand {
 
 struct TangentApp {
     browser_state: BrowserState,
+    #[allow(dead_code)]
     webview: Option<Entity<WebView>>,
     /// URL bar entity
     url_bar: Option<Entity<UrlBar>>,
@@ -60,6 +60,7 @@ struct TangentApp {
     /// Whether Chromium is connected
     browser_connected: Arc<AtomicBool>,
     /// Whether we've received at least one frame
+    #[allow(dead_code)]
     has_frame: bool,
     /// Status message for web content area
     status_message: String,
@@ -127,7 +128,7 @@ impl TangentApp {
                             connected.store(true, Ordering::SeqCst);
                             log::info!("Browser connected notification received");
                             let _ = this.update(cx, |app, cx| {
-                                app.status_message = "Connected to Chromium\n\nNavigation works - try typing a URL and press Enter.\nBack/Forward/Reload buttons work.\n\nNote: Content Shell has limited screenshot support.\nTo see web content rendered here, build full Chrome:\n./scripts/build-chromium.sh chrome".to_string();
+                                app.status_message = "Connected to Chromium\n\nBrowser controls work:\n- Type URL in the bar and press Enter\n- Use Back/Forward/Reload buttons\n\nChrome window is visible alongside this UI.\n(Frame capture in GPUI coming soon)".to_string();
                                 cx.notify();
                             });
                         }
@@ -150,9 +151,6 @@ impl TangentApp {
                                 }
                                 cx.notify();
                             });
-                        }
-                        BrowserMessage::NavigationComplete(url) => {
-                            log::info!("Navigation complete: {}", url);
                         }
                         BrowserMessage::Error(e) => {
                             log::error!("Browser error: {}", e);
@@ -486,18 +484,6 @@ impl Render for TangentApp {
     }
 }
 
-fn nav_button(_id: &'static str, label: &'static str) -> impl IntoElement {
-    div()
-        .size(px(28.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(6.0))
-        .cursor_pointer()
-        .hover(|el| el.bg(Colors::bg_hover()))
-        .child(div().text_sm().text_color(Colors::text_muted()).child(label))
-}
-
 fn nav_button_clickable<F>(id: &'static str, label: &'static str, on_click: F) -> impl IntoElement
 where
     F: Fn() + 'static,
@@ -536,8 +522,8 @@ fn spawn_chromium_browser(
             config.initial_url = initial_url.clone();
             config.width = 1280;
             config.height = 720;
-            // Content Shell doesn't support headless mode properly
-            // It will show a window, but we use screencast to capture frames
+            // GUI mode - Chrome window will be visible
+            // Frame capture via screencast or screenshot
             config.headless = false;
 
             // Adjust path to be relative to the project root
@@ -545,20 +531,7 @@ fn spawn_chromium_browser(
                 .ok()
                 .and_then(|p| p.parent().map(|p| p.to_path_buf()));
             
-            // Try multiple possible locations - prefer full Chrome over Content Shell
-            let chrome_paths = [
-                // From cargo run in gpui-shell directory
-                std::env::current_dir()
-                    .ok()
-                    .map(|p| p.join("../chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium")),
-                // From project root
-                std::env::current_dir()
-                    .ok()
-                    .map(|p| p.join("chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium")),
-                // Relative to executable
-                exe_dir.clone().map(|p| p.join("../../chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium")),
-            ];
-            
+            // Content Shell paths - preferred for now (better network support)
             let content_shell_paths = [
                 // From cargo run in gpui-shell directory
                 std::env::current_dir()
@@ -569,27 +542,41 @@ fn spawn_chromium_browser(
                     .ok()
                     .map(|p| p.join("chromium/src/out/Tangent/Content Shell.app/Contents/MacOS/Content Shell")),
                 // Relative to executable
-                exe_dir.map(|p| p.join("../../chromium/src/out/Tangent/Content Shell.app/Contents/MacOS/Content Shell")),
+                exe_dir.clone().map(|p| p.join("../../chromium/src/out/Tangent/Content Shell.app/Contents/MacOS/Content Shell")),
+            ];
+            
+            // Full Chrome paths - fallback (has network issues in single-process mode)
+            let chrome_paths = [
+                // From cargo run in gpui-shell directory
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.join("../chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium")),
+                // From project root
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.join("chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium")),
+                // Relative to executable
+                exe_dir.map(|p| p.join("../../chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium")),
             ];
 
-            // First try full Chrome (supports screenshot capture)
-            let mut found_chrome = false;
-            for path in chrome_paths.iter().flatten() {
+            // First try Content Shell (better network support, no single-process needed)
+            let mut found_shell = false;
+            for path in content_shell_paths.iter().flatten() {
                 if path.exists() {
                     config.chromium_path = path.clone();
-                    log::info!("Found full Chromium at: {:?}", path);
-                    found_chrome = true;
+                    log::info!("Found Content Shell at: {:?}", path);
+                    found_shell = true;
                     break;
                 }
             }
             
-            // Fall back to Content Shell if Chrome not found
-            if !found_chrome {
-                for path in content_shell_paths.iter().flatten() {
+            // Fall back to full Chrome if Content Shell not found
+            if !found_shell {
+                for path in chrome_paths.iter().flatten() {
                     if path.exists() {
                         config.chromium_path = path.clone();
-                        log::warn!("Found Content Shell at: {:?}", path);
-                        log::warn!("Screenshot capture may not work. Build full Chrome: ./scripts/build-chromium.sh chrome");
+                        log::warn!("Found full Chrome at: {:?}", path);
+                        log::warn!("Note: Full Chrome may have network issues in single-process mode");
                         break;
                     }
                 }
@@ -621,11 +608,10 @@ fn spawn_chromium_browser(
                     // Wait for page to load
                     tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
 
-                    // Use screenshot polling instead of screencast
-                    // (screencast requires the window to be visible, which doesn't work well)
-                    log::info!("Starting screenshot polling...");
-                    browser.start_screenshot_polling(100).await; // ~10 FPS
-                    log::info!("Screenshot polling started");
+                    // NOTE: Screenshot/screencast capture doesn't work in single-process mode
+                    // on macOS. For now, Chrome's window is visible alongside GPUI.
+                    // Future: Implement macOS window capture via ScreenCaptureKit.
+                    log::info!("Frame capture not available (single-process mode limitation)");
 
                     // Start page info polling
                     log::info!("Starting page info polling...");
