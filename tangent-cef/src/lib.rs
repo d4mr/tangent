@@ -52,6 +52,8 @@ static CEF_INIT: Once = Once::new();
 pub struct CefSettings {
     /// Path to the CEF framework directory
     pub framework_dir_path: PathBuf,
+    /// Path to the browser subprocess (helper app) executable
+    pub browser_subprocess_path: Option<PathBuf>,
     /// Cache path for browser data
     pub cache_path: Option<PathBuf>,
     /// Root cache path
@@ -60,6 +62,8 @@ pub struct CefSettings {
     pub log_severity: LogSeverity,
     /// Enable windowless rendering (required for off-screen rendering)
     pub windowless_rendering_enabled: bool,
+    /// Use multi-threaded message loop (CEF runs its own message loop thread)
+    pub multi_threaded_message_loop: bool,
     /// Use external message pump (integrate with GPUI event loop)
     pub external_message_pump: bool,
     /// Disable sandbox (required on macOS without helper app)
@@ -119,16 +123,74 @@ impl Default for CefSettings {
                 PathBuf::from("cef/current/Release/Chromium Embedded Framework.framework")
             });
 
+        // Try to find the helper subprocess
+        let browser_subprocess_path = Self::find_helper_path();
+
         Self {
             framework_dir_path,
+            browser_subprocess_path,
             cache_path: Some(app_support.join("Cache")),
             root_cache_path: Some(app_support.clone()),
             log_severity: LogSeverity::Info,
             windowless_rendering_enabled: true,
-            external_message_pump: true,
-            no_sandbox: true,  // Required without helper app
+            multi_threaded_message_loop: false, // macOS doesn't support multi-threaded message loop
+            external_message_pump: true, // We pump messages manually via cef_do_message_loop_work
+            no_sandbox: true,  // Still required - sandbox needs code signing
             remote_debugging_port: 0,
         }
+    }
+}
+
+impl CefSettings {
+    /// Try to find the helper subprocess path
+    fn find_helper_path() -> Option<PathBuf> {
+        // Check TANGENT_CEF_HELPER_PATH environment variable first
+        if let Ok(path) = std::env::var("TANGENT_CEF_HELPER_PATH") {
+            let p = PathBuf::from(path);
+            if p.exists() {
+                return Some(p);
+            }
+        }
+
+        // Try relative to the executable (development mode)
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                // Same directory as executable (cargo build output)
+                let helper = exe_dir.join("tangent-cef-helper");
+                if helper.exists() {
+                    return Some(helper);
+                }
+
+                // In target/debug/ relative to project root
+                let helper = exe_dir.join("../../tangent-cef-helper/target/debug/tangent-cef-helper");
+                if helper.exists() {
+                    return Some(helper.canonicalize().ok()?);
+                }
+            }
+        }
+
+        // Try relative to current directory
+        if let Ok(cwd) = std::env::current_dir() {
+            // tangent-cef-helper in project root target
+            let helper = cwd.join("target/debug/tangent-cef-helper");
+            if helper.exists() {
+                return Some(helper);
+            }
+
+            // tangent-cef-helper crate's target
+            let helper = cwd.join("../tangent-cef-helper/target/debug/tangent-cef-helper");
+            if helper.exists() {
+                return Some(helper.canonicalize().ok()?);
+            }
+
+            // Direct path from project root
+            let helper = cwd.join("tangent-cef-helper/target/debug/tangent-cef-helper");
+            if helper.exists() {
+                return Some(helper.canonicalize().ok()?);
+            }
+        }
+
+        None
     }
 }
 
@@ -232,6 +294,7 @@ impl Cef {
         let mut cef_settings = ffi::cef_settings_t::new();
         cef_settings.no_sandbox = if settings.no_sandbox { 1 } else { 0 };
         cef_settings.windowless_rendering_enabled = if settings.windowless_rendering_enabled { 1 } else { 0 };
+        cef_settings.multi_threaded_message_loop = if settings.multi_threaded_message_loop { 1 } else { 0 };
         cef_settings.external_message_pump = if settings.external_message_pump { 1 } else { 0 };
         cef_settings.log_severity = settings.log_severity.into();
         cef_settings.remote_debugging_port = settings.remote_debugging_port as i32;
@@ -248,10 +311,19 @@ impl Cef {
             cef_settings.root_cache_path = ffi::cef_string_t::from_str(&root_cache_path.to_string_lossy());
         }
 
+        // Set browser subprocess path (helper app)
+        if let Some(ref subprocess_path) = settings.browser_subprocess_path {
+            log::info!("Using helper subprocess: {:?}", subprocess_path);
+            cef_settings.browser_subprocess_path = ffi::cef_string_t::from_str(&subprocess_path.to_string_lossy());
+        } else {
+            log::warn!("No helper subprocess path configured. CEF may hang on initialization.");
+        }
+
         log::info!("Initializing CEF with framework: {:?}", settings.framework_dir_path);
-        log::info!("CEF settings: no_sandbox={}, windowless={}, external_pump={}", 
+        log::info!("CEF settings: no_sandbox={}, windowless={}, mt_loop={}, external_pump={}", 
             cef_settings.no_sandbox, 
-            cef_settings.windowless_rendering_enabled, 
+            cef_settings.windowless_rendering_enabled,
+            cef_settings.multi_threaded_message_loop,
             cef_settings.external_message_pump);
 
         // Initialize CEF
@@ -324,6 +396,7 @@ pub enum CefError {
     BrowserCreationFailed(String),
     NavigationFailed(String),
     FrameworkNotFound,
+    HelperNotFound,
     NotInitialized,
 }
 
@@ -334,6 +407,7 @@ impl std::fmt::Display for CefError {
             CefError::BrowserCreationFailed(msg) => write!(f, "CEF browser creation failed: {}", msg),
             CefError::NavigationFailed(msg) => write!(f, "CEF navigation failed: {}", msg),
             CefError::FrameworkNotFound => write!(f, "CEF framework not found"),
+            CefError::HelperNotFound => write!(f, "CEF helper subprocess not found. Build tangent-cef-helper first."),
             CefError::NotInitialized => write!(f, "CEF not initialized"),
         }
     }

@@ -1,0 +1,11 @@
+[package]
+name = "tangent-cef-helper"
+version = "0.1.0"
+edition = "2021"
+description = "CEF helper subprocess for Tangent browser"
+
+[[bin]]
+name = "tangent-cef-helper"
+path = "src/main.rs"
+
+[dependencies]

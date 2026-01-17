@@ -21,10 +21,25 @@ struct TangentApp {
     browser_state: BrowserState,
     webview: Option<Entity<WebView>>,
     cef: Option<Arc<Cef>>,
+    cef_init_attempted: bool,
 }
 
 impl TangentApp {
-    fn pump_cef_messages(&self, cx: &mut Context<Self>) {
+    fn pump_cef_messages(&mut self, cx: &mut Context<Self>) {
+        // NOTE: CEF initialization is currently disabled due to macOS app bundle requirements.
+        // CEF will be enabled once proper app bundle structure is set up.
+        // For now, the UI works but web content doesn't render (shows test pattern).
+        
+        // Skip CEF initialization for now - it hangs without proper app bundle
+        // if !self.cef_init_attempted && self.cef.is_none() {
+        //     self.cef_init_attempted = true;
+        //     log::info!("First pump - initializing CEF...");
+        //     let cef = initialize_cef();
+        //     unsafe { CEF_INSTANCE = cef.clone(); }
+        //     self.cef = cef;
+        // }
+        
+        // Pump CEF messages if CEF is available
         if let Some(ref cef) = self.cef {
             cef.do_message_loop_work();
         }
@@ -282,30 +297,24 @@ fn nav_button(id: &'static str, label: &'static str) -> impl IntoElement {
         .child(div().text_sm().text_color(Colors::text_muted()).child(label))
 }
 
-fn main() {
-    env_logger::init();
-
-    // TODO: CEF initialization requires a helper subprocess on macOS.
-    // For now, we skip CEF initialization and run without it.
-    // To enable CEF:
-    // 1. Build a CEF helper app (see CEF documentation)
-    // 2. Set browser_subprocess_path in CefSettings
-    // 3. Uncomment the CEF initialization below
-    
-    log::info!("Initializing application (CEF disabled - needs helper app)...");
-    
-    // Disabled CEF initialization for now
-    let cef: Option<Arc<Cef>> = None;
-    
-    /*
+/// Initialize CEF.
+fn initialize_cef() -> Option<Arc<Cef>> {
     log::info!("Initializing CEF...");
+    
     let cef_settings = CefSettings {
         log_severity: tangent_cef::LogSeverity::Info,
-        remote_debugging_port: 9222, // Enable remote debugging
+        remote_debugging_port: 0, // Disable remote debugging for now to avoid KVO conflicts
         ..Default::default()
     };
     
-    let cef = match Cef::initialize(cef_settings) {
+    // Log helper path for debugging
+    if let Some(ref helper) = cef_settings.browser_subprocess_path {
+        log::info!("CEF helper path: {:?}", helper);
+    } else {
+        log::warn!("No CEF helper found. Build with: cd tangent-cef-helper && cargo build");
+    }
+    
+    match Cef::initialize(cef_settings) {
         Ok(cef) => {
             log::info!("CEF initialized successfully");
             Some(Arc::new(cef))
@@ -314,20 +323,21 @@ fn main() {
             log::warn!("Failed to initialize CEF: {}. Running without CEF.", e);
             None
         }
-    };
-    */
-    
-    // Store in static for lifetime management
-    unsafe {
-        CEF_INSTANCE = cef.clone();
     }
-    
-    log::info!("Starting GPUI application...");
+}
 
+fn main() {
+    env_logger::init();
+
+    log::info!("Starting application...");
+    
+    // IMPORTANT: On macOS, CEF must be initialized from the main thread but we can't block
+    // the GPUI run closure. We start without CEF and initialize it lazily.
+    
     Application::new().run(move |cx: &mut App| {
         log::info!("Inside GPUI run closure");
+        
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
-        let cef_for_window = cef.clone();
 
         cx.open_window(
             WindowOptions {
@@ -346,20 +356,21 @@ fn main() {
                 browser_state.create_tab("https://google.com".to_string());
                 browser_state.active_tab = Some(tab1.id);
 
-                let app = cx.new(|cx| {
-                    let app = TangentApp {
+                let app_entity = cx.new(|cx| {
+                    let mut app = TangentApp {
                         browser_state,
                         webview: None,
-                        cef: cef_for_window,
+                        cef: None, // Will be initialized on first message pump
+                        cef_init_attempted: false,
                     };
                     
-                    // Start pumping CEF messages
+                    // Start CEF message pump (will also initialize CEF on first call)
                     app.pump_cef_messages(cx);
                     
                     app
                 });
                 
-                app
+                app_entity
             },
         )
         .unwrap();
