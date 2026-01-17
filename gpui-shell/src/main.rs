@@ -9,7 +9,7 @@ mod browser;
 mod state;
 mod ui;
 
-use browser::{ChromiumBrowser, ChromiumConfig};
+use browser::{ChromiumBrowser, ChromiumConfig, WindowCapture};
 use state::BrowserState;
 use ui::colors::Colors;
 use ui::url_bar::UrlBar;
@@ -18,8 +18,7 @@ use ui::InputEvent;
 
 /// Message sent from Chromium to update the UI
 enum BrowserMessage {
-    /// New frame available (JPEG data, width, height)
-    #[allow(dead_code)]
+    /// New frame available (BGRA data, width, height)
     Frame(Vec<u8>, u32, u32),
     /// Page info updated (title, URL)
     PageInfo(String, String),
@@ -115,30 +114,53 @@ impl TangentApp {
             cx.spawn(async move |this, cx| {
                 while let Some(msg) = rx.recv().await {
                     match msg {
-                        BrowserMessage::Frame(jpeg_data, width, height) => {
-                            log::info!("Received frame: {}x{}, {} bytes", width, height, jpeg_data.len());
-                            // Decode JPEG and update the webview
-                            if let Ok(decoded) = decode_jpeg(&jpeg_data) {
-                                log::debug!("Decoded frame to {} bytes BGRA", decoded.len());
-                                let _ = this.update(cx, |app, cx| {
+                        BrowserMessage::Frame(bgra_data, width, height) => {
+                            log::info!("Received frame: {}x{}, {} bytes", width, height, bgra_data.len());
+                            // Update the webview with BGRA data directly
+                            // Note: refresh_windows() must be called within the update context
+                            // so effects are properly flushed
+                            cx.update(|cx| {
+                                let update_result = this.update(cx, |app, cx| {
+                                    let was_false = !app.has_frame;
                                     app.has_frame = true;
+                                    if was_false {
+                                        log::info!("First frame received, has_frame set to true");
+                                    }
                                     app.status_message = "Rendering...".to_string();
                                     if let Some(webview) = &app.webview {
-                                        let decoded_for_webview = decoded.clone();
+                                        let data_for_webview = bgra_data.clone();
                                         webview.update(cx, |wv, cx| {
                                             // Update frame buffer with BGRA data
                                             if let Ok(mut fb) = wv.frame_buffer().lock() {
-                                                if fb.width == width && fb.height == height {
-                                                    fb.data = decoded_for_webview;
-                                                    fb.dirty = true;
+                                                // Resize buffer if needed
+                                                if fb.width != width || fb.height != height {
+                                                    log::info!("Resizing frame buffer from {}x{} to {}x{}", 
+                                                        fb.width, fb.height, width, height);
+                                                    fb.width = width;
+                                                    fb.height = height;
+                                                    fb.data = data_for_webview;
+                                                } else {
+                                                    fb.data = data_for_webview;
                                                 }
+                                                fb.dirty = true;
                                             }
+                                            log::debug!("webview cx.notify() called");
                                             cx.notify();
                                         });
+                                    } else {
+                                        log::warn!("Frame received but webview not yet created");
                                     }
+                                    log::debug!("app cx.notify() called");
                                     cx.notify();
                                 });
-                            }
+                                if let Err(e) = update_result {
+                                    log::error!("Failed to update TangentApp entity: {:?}", e);
+                                }
+                                // Request window refresh - this is within the update context
+                                // so effects will be flushed properly
+                                log::info!("Calling refresh_windows() inside update context");
+                                cx.refresh_windows();
+                            });
                         }
                         BrowserMessage::Connected => {
                             connected.store(true, Ordering::SeqCst);
@@ -210,6 +232,8 @@ fn decode_jpeg(jpeg_data: &[u8]) -> Result<Vec<u8>, String> {
 
 impl Render for TangentApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        log::debug!("TangentApp::render called, has_frame={}, webview={}", 
+            self.has_frame, self.webview.is_some());
         let active_tab = self.browser_state.active_tab();
         let (title, url) = if let Some(tab) = active_tab {
             (tab.title.clone(), tab.url.clone())
@@ -499,7 +523,7 @@ impl Render for TangentApp {
                                     .child(if browser_connected { "Connected" } else { "Connecting..." }),
                             ),
                     )
-                    // Web content area
+                    // Web content area with WebView - always render webview
                     .child(
                         div()
                             .id("web-content")
@@ -507,42 +531,20 @@ impl Render for TangentApp {
                             .w_full()
                             .overflow_hidden()
                             .child(
-                                // Show status and instructions
-                                // WebView is not rendered until we have frame capture
-                                div()
-                                    .size_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(Colors::bg_tertiary())
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .items_center()
-                                            .gap(px(16.0))
-                                            .max_w(px(500.0))
-                                            .child(
-                                                div()
-                                                    .text_xl()
-                                                    .text_color(Colors::text_primary())
-                                                    .child(title.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .text_color(Colors::text_muted())
-                                                    .text_center()
-                                                    .line_height(px(20.0))
-                                                    .child(status_message),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(Colors::text_muted())
-                                                    .child("Content Shell visible in separate window"),
-                                            ),
-                                    ),
+                                // Always render the webview - it will show placeholder if no frames
+                                if let Some(webview) = &self.webview {
+                                    webview.clone().into_any_element()
+                                } else {
+                                    // Fallback if webview not created yet
+                                    div()
+                                        .size_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .bg(Colors::bg_tertiary())
+                                        .child("Loading...")
+                                        .into_any_element()
+                                }
                             ),
                     ),
             )
@@ -673,10 +675,38 @@ fn spawn_chromium_browser(
                     // Wait for page to load
                     tokio::time::sleep(tokio::time::Duration::from_millis(1000)).await;
 
-                    // NOTE: Screenshot/screencast capture doesn't work in single-process mode
-                    // on macOS. For now, Chrome's window is visible alongside GPUI.
-                    // Future: Implement macOS window capture via ScreenCaptureKit.
-                    log::info!("Frame capture not available (single-process mode limitation)");
+                    // Start window capture polling (macOS native capture)
+                    log::info!("Starting window capture...");
+                    let tx_capture = tx.clone();
+                    let browser_pid = browser.pid();
+                    std::thread::spawn(move || {
+                        let mut capture = WindowCapture::new();
+                        // Set the target PID if we have it
+                        if let Some(pid) = browser_pid {
+                            capture.set_pid(pid as i32);
+                            log::info!("Window capture targeting PID {}", pid);
+                        }
+                        // Wait a bit for the Chrome window to appear
+                        std::thread::sleep(std::time::Duration::from_secs(2));
+                        
+                        let interval = std::time::Duration::from_millis(100); // ~10 FPS
+                        let mut frame_count = 0u64;
+                        
+                        loop {
+                            if let Some((width, height, data)) = capture.capture() {
+                                frame_count += 1;
+                                if frame_count % 100 == 0 {
+                                    log::debug!("Captured {} frames, {}x{}", frame_count, width, height);
+                                }
+                                if tx_capture.send(BrowserMessage::Frame(data, width, height)).is_err() {
+                                    log::info!("Frame channel closed, stopping capture");
+                                    break;
+                                }
+                            }
+                            std::thread::sleep(interval);
+                        }
+                    });
+                    log::info!("Window capture started");
 
                     // Start page info polling
                     log::info!("Starting page info polling...");

@@ -85,8 +85,14 @@ impl FrameBuffer {
             return None;
         }
 
-        // GPUI expects BGRA data
-        let image_buffer = RgbaImage::from_raw(self.width, self.height, self.data.clone())?;
+        // CoreGraphics returns BGRA, but RgbaImage expects RGBA
+        // We need to convert BGRA -> RGBA by swapping R and B channels
+        let mut rgba_data = self.data.clone();
+        for chunk in rgba_data.chunks_exact_mut(4) {
+            chunk.swap(0, 2); // Swap B and R
+        }
+
+        let image_buffer = RgbaImage::from_raw(self.width, self.height, rgba_data)?;
 
         // Wrap in a Frame and then RenderImage
         let frame = Frame::new(image_buffer);
@@ -277,7 +283,23 @@ impl Focusable for WebView {
 }
 
 impl Render for WebView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Get frame info for logging
+        let fb_info = if let Ok(fb) = self.frame_buffer.lock() {
+            format!("{}x{}, dirty={}", fb.width, fb.height, fb.dirty)
+        } else {
+            "locked".to_string()
+        };
+        log::info!("WebView::render called, fb: {}", fb_info);
+        
+        // No async render loop - rely on external frame updates calling notify
+        // The animation frame loop is driven by request_animation_frame() in the paint callback
+        
+        // Note: We don't try to maintain a continuous render loop here
+        // Frames are updated from the browser polling in main.rs
+        // If no user interaction, the display won't update continuously
+        // This is a known limitation until we solve the GPUI render pump issue
+        
         let frame_buffer = self.frame_buffer.clone();
 
         // Create the canvas element that will render the frame buffer
@@ -291,6 +313,13 @@ impl Render for WebView {
                 let frame_buffer = frame_buffer.clone();
                 move |bounds, _state, window, _cx| {
                     if let Ok(fb) = frame_buffer.lock() {
+                        // Only log every 100th frame to reduce noise
+                        static FRAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        let count = FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if count % 100 == 0 {
+                            log::info!("WebView canvas paint #{}: fb {}x{}, {} bytes, dirty={}", 
+                                count, fb.width, fb.height, fb.data.len(), fb.dirty);
+                        }
                         if let Some(render_image) = fb.to_render_image() {
                             window
                                 .paint_image(
@@ -303,6 +332,7 @@ impl Render for WebView {
                                 .ok();
                         }
                     }
+                    // Note: request_animation_frame() is called from render() now
                 }
             },
         )

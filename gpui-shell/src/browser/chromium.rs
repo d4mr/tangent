@@ -422,6 +422,11 @@ impl ChromiumBrowser {
         }
     }
 
+    /// Get the process ID of the browser
+    pub fn pid(&self) -> Option<u32> {
+        self.process.as_ref().map(|p| p.id())
+    }
+
     /// Start polling for screenshots (alternative to screencast)
     /// Note: Content Shell has limited screenshot support - may timeout
     pub async fn start_screenshot_polling(&self, interval_ms: u64) {

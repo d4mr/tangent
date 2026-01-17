@@ -21,6 +21,11 @@ tokio-tungstenite = "0.26"
 futures = "0.3"
 base64 = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# macOS window capture
+core-graphics = "0.24"
+core-foundation = "0.10"
+# async timers (GPUI uses smol internally)
+smol = "2"
 
 [dev-dependencies]
 
