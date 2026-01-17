@@ -17,6 +17,9 @@ pub struct Tab {
     /// Favicon URL (if available)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub favicon_url: Option<String>,
+    /// Whether this tab is pinned (appears in pinned section)
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 impl Tab {
@@ -30,7 +33,13 @@ impl Tab {
             can_go_back: false,
             can_go_forward: false,
             favicon_url: None,
+            pinned: false,
         }
+    }
+
+    /// Toggle the pinned state of this tab
+    pub fn toggle_pinned(&mut self) {
+        self.pinned = !self.pinned;
     }
     
     fn title_from_url(url: &str) -> String {

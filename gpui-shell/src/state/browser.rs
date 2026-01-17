@@ -62,6 +62,31 @@ impl BrowserState {
             self.tab_order.insert(insert_index, tab_id);
         }
     }
+
+    /// Get all pinned tabs in order
+    pub fn pinned_tabs(&self) -> Vec<&Tab> {
+        self.tab_order
+            .iter()
+            .filter_map(|id| self.tabs.get(id))
+            .filter(|tab| tab.pinned)
+            .collect()
+    }
+
+    /// Get all unpinned tabs in order
+    pub fn unpinned_tabs(&self) -> Vec<&Tab> {
+        self.tab_order
+            .iter()
+            .filter_map(|id| self.tabs.get(id))
+            .filter(|tab| !tab.pinned)
+            .collect()
+    }
+
+    /// Toggle pinned state of a tab
+    pub fn toggle_pin(&mut self, tab_id: TabId) {
+        if let Some(tab) = self.tabs.get_mut(&tab_id) {
+            tab.toggle_pinned();
+        }
+    }
 }
 
 impl Default for BrowserState {

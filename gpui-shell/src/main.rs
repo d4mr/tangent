@@ -351,7 +351,9 @@ impl Render for TangentApp {
             ("New Tab".to_string(), "about:blank".to_string())
         };
 
-        let tabs: Vec<_> = self.browser_state.tabs.values().cloned().collect();
+        // Split tabs into pinned and unpinned
+        let pinned_tabs: Vec<_> = self.browser_state.pinned_tabs().into_iter().cloned().collect();
+        let unpinned_tabs: Vec<_> = self.browser_state.unpinned_tabs().into_iter().cloned().collect();
         let active_tab_id = self.browser_state.active_tab;
         let _status_message = self.status_message.clone();
         let browser_connected = self.browser_connected.load(Ordering::SeqCst);
@@ -546,7 +548,78 @@ impl Render for TangentApp {
                     .flex_col()
                     // Traffic light space
                     .child(div().h(px(52.0)).w_full())
-                    // Tab list
+                    // Pinned tabs section (compact icons)
+                    .when(!pinned_tabs.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .id("pinned-tabs")
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(8.0))
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(4.0))
+                                .border_b_1()
+                                .border_color(Colors::border_subtle())
+                                .children(pinned_tabs.iter().map(|tab| {
+                                    let is_active = Some(tab.id) == active_tab_id;
+                                    let tab_id = tab.id;
+                                    
+                                    // Get favicon letter from domain
+                                    let favicon_letter = url::Url::parse(&tab.url)
+                                        .ok()
+                                        .and_then(|u| u.host_str().map(|s| s.to_string()))
+                                        .and_then(|domain| {
+                                            let domain = domain.strip_prefix("www.").unwrap_or(&domain);
+                                            domain.chars().next().map(|c| c.to_uppercase().to_string())
+                                        })
+                                        .unwrap_or_else(|| "?".to_string());
+
+                                    div()
+                                        .id(ElementId::Name(format!("pinned-tab-{}", tab.id).into()))
+                                        .size(px(32.0))
+                                        .rounded(px(8.0))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(is_active, |el| el.bg(Colors::bg_active()))
+                                        .hover(|el| el.bg(Colors::bg_hover()))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event, _window, cx| {
+                                            this.browser_state.active_tab = Some(tab_id);
+                                            if let Some(tab) = this.browser_state.tabs.get(&tab_id) {
+                                                let tab_url = tab.url.clone();
+                                                if let Some(url_bar) = &this.url_bar {
+                                                    url_bar.update(cx, |bar, cx| {
+                                                        bar.set_url(&tab_url, cx);
+                                                    });
+                                                }
+                                            }
+                                            if let Some(tx) = &this.browser_cmd_tx {
+                                                let _ = tx.send(BrowserCommand::SwitchTab(tab_id));
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .size(px(20.0))
+                                                .rounded(px(4.0))
+                                                .bg(Colors::bg_tertiary())
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_xs()
+                                                .text_color(if is_active {
+                                                    Colors::text_primary()
+                                                } else {
+                                                    Colors::text_secondary()
+                                                })
+                                                .child(favicon_letter),
+                                        )
+                                }))
+                        )
+                    })
+                    // Unpinned tabs list
                     .child(
                         div()
                             .flex_1()
@@ -556,7 +629,7 @@ impl Render for TangentApp {
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .children(tabs.iter().map(|tab| {
+                            .children(unpinned_tabs.iter().map(|tab| {
                                 let is_active = Some(tab.id) == active_tab_id;
                                 let tab_title = tab.title.clone();
                                 let tab_id = tab.id;
@@ -629,6 +702,29 @@ impl Render for TangentApp {
                                                 Colors::text_secondary()
                                             })
                                             .child(tab_title),
+                                    )
+                                    // Pin button
+                                    .child(
+                                        div()
+                                            .id(ElementId::Name(format!("pin-tab-{}", tab_id).into()))
+                                            .size(px(16.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(4.0))
+                                            .cursor_pointer()
+                                            .hover(|el| el.bg(Colors::bg_tertiary()))
+                                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                                // Toggle pin state
+                                                this.browser_state.toggle_pin(tab_id);
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(Colors::text_muted())
+                                                    .child("📌")
+                                            )
                                     )
                                     // Close button
                                     .child(
@@ -1228,6 +1324,7 @@ fn main() {
                     can_go_back: false,
                     can_go_forward: false,
                     favicon_url: None,
+                    pinned: false,
                 });
                 browser_state.active_tab = Some(initial_tab_id);
 
