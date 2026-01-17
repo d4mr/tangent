@@ -560,6 +560,17 @@ impl Render for TangentApp {
                                 let is_active = Some(tab.id) == active_tab_id;
                                 let tab_title = tab.title.clone();
                                 let tab_id = tab.id;
+                                
+                                // Get favicon letter from domain
+                                let favicon_letter = url::Url::parse(&tab.url)
+                                    .ok()
+                                    .and_then(|u| u.host_str().map(|s| s.to_string()))
+                                    .and_then(|domain| {
+                                        // Skip www prefix
+                                        let domain = domain.strip_prefix("www.").unwrap_or(&domain);
+                                        domain.chars().next().map(|c| c.to_uppercase().to_string())
+                                    })
+                                    .unwrap_or_else(|| "?".to_string());
 
                                 div()
                                     .id(ElementId::Name(format!("tab-{}", tab.id).into()))
@@ -594,11 +605,17 @@ impl Render for TangentApp {
                                         cx.notify();
                                     }))
                                     .child(
-                                        // Favicon placeholder
+                                        // Favicon placeholder with domain initial
                                         div()
                                             .size(px(16.0))
                                             .rounded(px(4.0))
-                                            .bg(Colors::bg_tertiary()),
+                                            .bg(Colors::bg_tertiary())
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_xs()
+                                            .text_color(Colors::text_muted())
+                                            .child(favicon_letter),
                                     )
                                     .child(
                                         div()
