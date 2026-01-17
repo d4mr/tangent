@@ -127,7 +127,7 @@ impl TangentApp {
                             connected.store(true, Ordering::SeqCst);
                             log::info!("Browser connected notification received");
                             let _ = this.update(cx, |app, cx| {
-                                app.status_message = "Connected. Waiting for frames...\n\nNote: Content Shell has limited screenshot support.\nBuild full Chrome for frame capture:\n./scripts/build-chromium.sh chrome".to_string();
+                                app.status_message = "Connected to Chromium\n\nNavigation works - try typing a URL and press Enter.\nBack/Forward/Reload buttons work.\n\nNote: Content Shell has limited screenshot support.\nTo see web content rendered here, build full Chrome:\n./scripts/build-chromium.sh chrome".to_string();
                                 cx.notify();
                             });
                         }
