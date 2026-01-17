@@ -6,6 +6,7 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use tokio::sync::mpsc;
 
 mod browser;
+mod platform;
 mod state;
 mod ui;
 
@@ -108,21 +109,28 @@ impl TangentApp {
 
     /// Start a render loop that periodically triggers re-renders
     /// This is needed because GPUI's animation frames may not fire when the window
-    /// is not being actively interacted with.
+    /// is not being actively interacted with (CVDisplayLink stops when window is occluded).
+    /// 
+    /// We use smol::Timer for periodic redraws combined with cx.notify() to mark dirty.
     fn start_render_loop(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let interval = std::time::Duration::from_millis(16); // ~60fps
+            let interval = std::time::Duration::from_millis(33); // ~30fps to reduce overhead
             loop {
+                // Use smol timer (same as GPUI uses internally)
                 smol::Timer::after(interval).await;
-                let update_result = cx.update(|cx| {
+                
+                // Force a window refresh which should trigger a redraw
+                let should_continue = cx.update(|cx| {
                     this.update(cx, |_app, cx| {
                         cx.notify();
-                    })
+                    }).is_ok()
                 });
-                if update_result.is_err() {
+                
+                if !should_continue {
                     break;
                 }
             }
+            log::info!("Render loop ended");
         }).detach();
     }
     
@@ -149,7 +157,7 @@ impl TangentApp {
                                     app.status_message = "Rendering...".to_string();
                                     if let Some(webview) = &app.webview {
                                         let data_for_webview = bgra_data.clone();
-                                        webview.update(cx, |wv, _cx| {
+                                        webview.update(cx, |wv, cx| {
                                             // Update frame buffer with BGRA data
                                             if let Ok(mut fb) = wv.frame_buffer().lock() {
                                                 // Resize buffer if needed
@@ -164,11 +172,13 @@ impl TangentApp {
                                                 }
                                                 fb.dirty = true;
                                             }
+                                            // Notify the WebView entity that it needs to re-render
+                                            cx.notify();
                                         });
                                     } else {
                                         log::warn!("Frame received but webview not yet created");
                                     }
-                                    // Notify that the app needs to re-render
+                                    // Also notify the app needs to re-render
                                     cx.notify();
                                 });
                                 if let Err(e) = update_result {
@@ -822,6 +832,10 @@ fn main() {
     Application::new().run(move |cx: &mut App| {
         log::info!("Inside GPUI run closure");
         
+        // Force app activation to ensure display link fires
+        // This is needed when running from terminal
+        platform::force_app_active();
+        
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
 
         // Create channels for browser communication
@@ -858,7 +872,20 @@ fn main() {
         )
         .unwrap();
 
+        // Activate the app and bring windows to front
         cx.activate(true);
+        
+        // Force activation again after a short delay to ensure window is visible
+        // This is needed because the window might not exist yet when force_app_active is first called
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            platform::force_app_active();
+            log::info!("Delayed force_app_active called");
+        });
+        
+        // Start a background timer to force window redraws
+        // This works around CVDisplayLink not firing when app isn't fully active
+        platform::start_redraw_timer(33); // ~30 FPS
     });
     
     log::info!("Application exiting");

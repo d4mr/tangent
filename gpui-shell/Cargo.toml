@@ -24,6 +24,9 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # macOS window capture
 core-graphics = "0.24"
 core-foundation = "0.10"
+# macOS native APIs for forcing redraws
+objc = "0.2"
+cocoa = "0.26"
 # async timers (GPUI uses smol internally)
 smol = "2"
 
