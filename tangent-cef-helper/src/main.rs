@@ -8,6 +8,7 @@
 //!   <app>.app/Contents/Frameworks/<name> Helper.app/Contents/MacOS/<name> Helper
 
 use std::os::raw::{c_char, c_int, c_void};
+use std::io::Write;
 
 // ============================================================================
 // Minimal FFI types needed for cef_execute_process
@@ -29,6 +30,19 @@ extern "C" {
 }
 
 fn main() {
+    // Log arguments to a file for debugging
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/tangent-helper.log")
+    {
+        let _ = writeln!(file, "--- Helper started at {:?} ---", std::time::SystemTime::now());
+        for (i, arg) in std::env::args().enumerate() {
+            let _ = writeln!(file, "  arg[{}]: {}", i, arg);
+        }
+        let _ = file.flush();
+    }
+    
     // Get command line arguments
     let args: Vec<std::ffi::CString> = std::env::args()
         .map(|s| std::ffi::CString::new(s).unwrap())
@@ -54,6 +68,15 @@ fn main() {
             std::ptr::null_mut(),  // No sandbox info
         )
     };
+    
+    // Log exit code
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/tangent-helper.log")
+    {
+        let _ = writeln!(file, "  exit_code: {}", exit_code);
+    }
     
     // If this is the browser process, cef_execute_process returns -1
     // Otherwise, it returns the subprocess exit code

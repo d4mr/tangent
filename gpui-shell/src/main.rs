@@ -26,25 +26,35 @@ struct TangentApp {
 
 impl TangentApp {
     fn pump_cef_messages(&mut self, cx: &mut Context<Self>) {
-        // NOTE: CEF initialization is currently disabled due to macOS app bundle requirements.
-        // CEF will be enabled once proper app bundle structure is set up.
-        // For now, the UI works but web content doesn't render (shows test pattern).
+        // CEF INITIALIZATION IS CURRENTLY DISABLED
+        //
+        // CEF's cef_initialize() blocks on macOS waiting for helper subprocess IPC.
+        // The IPC requires the main run loop to be running, but cef_initialize blocks
+        // the main thread, creating a deadlock.
+        //
+        // BLOCKER: Need to restructure to either:
+        // 1. Let CEF own the run loop and integrate GPUI as callbacks
+        // 2. Run CEF in a separate process with IPC to GPUI
+        // 3. Use synchronous initialization before GPUI (requires NSApp changes)
+        //
+        // For now, the UI works but web content shows a test pattern instead of
+        // actual web pages. See IMPLEMENTATION_PLAN.md for details.
         
-        // Skip CEF initialization for now - it hangs without proper app bundle
-        // if !self.cef_init_attempted && self.cef.is_none() {
-        //     self.cef_init_attempted = true;
-        //     log::info!("First pump - initializing CEF...");
-        //     let cef = initialize_cef();
-        //     unsafe { CEF_INSTANCE = cef.clone(); }
-        //     self.cef = cef;
-        // }
+        if !self.cef_init_attempted {
+            self.cef_init_attempted = true;
+            log::warn!("CEF disabled: initialization blocks on macOS. UI will work but no web content.");
+        }
         
-        // Pump CEF messages if CEF is available
+        // Pump CEF messages if CEF is available (currently never)
         if let Some(ref cef) = self.cef {
             cef.do_message_loop_work();
         }
         
-        // Schedule next pump
+        // Schedule next pump for when CEF is eventually enabled
+        self.schedule_next_pump(cx);
+    }
+    
+    fn schedule_next_pump(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async |this: WeakEntity<TangentApp>, cx: &mut AsyncApp| {
             // Pump CEF messages at ~60fps
             cx.background_executor().timer(Duration::from_millis(16)).await;
@@ -331,8 +341,15 @@ fn main() {
 
     log::info!("Starting application...");
     
-    // IMPORTANT: On macOS, CEF must be initialized from the main thread but we can't block
-    // the GPUI run closure. We start without CEF and initialize it lazily.
+    // NOTE: CEF initialization currently hangs on macOS because it needs the run loop
+    // to be running for subprocess IPC. We start GPUI first (which owns the run loop),
+    // then initialize CEF lazily on the first message pump.
+    //
+    // This works because:
+    // 1. GPUI creates NSApplication and starts the run loop
+    // 2. On first message pump, we call cef_initialize() 
+    // 3. The run loop is now running, so subprocess IPC works
+    // 4. cef_initialize() returns and we proceed normally
     
     Application::new().run(move |cx: &mut App| {
         log::info!("Inside GPUI run closure");

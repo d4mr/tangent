@@ -81,14 +81,23 @@ impl Default for CefSettings {
 
         // Try multiple paths to find the framework:
         // 1. TANGENT_CEF_PATH environment variable
-        // 2. Relative to CARGO_MANIFEST_DIR (compile time)
-        // 3. Relative to the executable
-        // 4. Relative to current directory
-        // 5. Project root (from gpui-shell)
+        // 2. App bundle Frameworks directory (relative to executable)
+        // 3. Relative to CARGO_MANIFEST_DIR (compile time)
+        // 4. Relative to the executable (development symlinks)
+        // 5. Relative to current directory
+        // 6. Project root (from gpui-shell)
         let framework_dir_path = std::env::var("TANGENT_CEF_PATH")
             .map(PathBuf::from)
             .ok()
             .filter(|p| p.exists())
+            .or_else(|| {
+                // Try app bundle structure: Contents/MacOS/tangent -> Contents/Frameworks/...
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|p| p.to_owned()))
+                    .map(|p| p.join("../Frameworks/Chromium Embedded Framework.framework"))
+                    .filter(|p| p.exists())
+            })
             .or_else(|| {
                 // Try relative to cargo manifest dir (for development)
                 std::env::var("CARGO_MANIFEST_DIR")
@@ -97,7 +106,15 @@ impl Default for CefSettings {
                     .filter(|p| p.exists())
             })
             .or_else(|| {
-                // Try relative to executable
+                // Try target/Frameworks symlink (development: cargo run)
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|p| p.to_owned()))
+                    .map(|p| p.join("../Frameworks/Chromium Embedded Framework.framework"))
+                    .filter(|p| p.exists())
+            })
+            .or_else(|| {
+                // Try relative to executable (development)
                 std::env::current_exe()
                     .ok()
                     .and_then(|p| p.parent().map(|p| p.to_owned()))
@@ -152,10 +169,18 @@ impl CefSettings {
             }
         }
 
-        // Try relative to the executable (development mode)
+        // Try relative to the executable
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
-                // Same directory as executable (cargo build output)
+                // Check for app bundle structure first:
+                // Contents/MacOS/tangent -> Contents/Frameworks/Tangent Helper.app/Contents/MacOS/Tangent Helper
+                let helper = exe_dir.join("../Frameworks/Tangent Helper.app/Contents/MacOS/Tangent Helper");
+                if helper.exists() {
+                    log::debug!("Found helper in app bundle: {:?}", helper);
+                    return Some(helper.canonicalize().ok()?);
+                }
+                
+                // Same directory as executable (development: cargo build copies helper here)
                 let helper = exe_dir.join("tangent-cef-helper");
                 if helper.exists() {
                     return Some(helper);
@@ -298,6 +323,22 @@ impl Cef {
         cef_settings.external_message_pump = if settings.external_message_pump { 1 } else { 0 };
         cef_settings.log_severity = settings.log_severity.into();
         cef_settings.remote_debugging_port = settings.remote_debugging_port as i32;
+        
+        // Set locale - required by CEF, will be passed to helper processes
+        cef_settings.locale = ffi::cef_string_t::from_str("en-US");
+        
+        // Set the main bundle path (macOS) - this helps CEF find resources
+        if let Ok(exe) = std::env::current_exe() {
+            // If running from a .app bundle, main_bundle is Contents/
+            // Executable is at Contents/MacOS/tangent
+            if let Some(bundle_path) = exe.parent().and_then(|p| p.parent()) {
+                if bundle_path.join("Info.plist").exists() {
+                    let bundle_str = bundle_path.parent().unwrap_or(bundle_path).to_string_lossy();
+                    log::info!("Setting main_bundle_path: {}", bundle_str);
+                    cef_settings.main_bundle_path = ffi::cef_string_t::from_str(&bundle_str);
+                }
+            }
+        }
 
         // Set framework path
         let framework_path = settings.framework_dir_path.to_string_lossy();
@@ -327,15 +368,26 @@ impl Cef {
             cef_settings.external_message_pump);
 
         // Initialize CEF
+        // NOTE: On macOS, cef_initialize launches helper subprocesses that communicate
+        // back via Mach ports. The subprocess IPC requires the run loop to be pumped.
+        //
+        // The approach of waking the run loop causes reentrancy issues with GPUI.
+        // Instead, we'll call cef_initialize directly and rely on external_message_pump
+        // mode to handle the IPC asynchronously.
+        //
+        // If this still blocks, we may need to use a completely separate process
+        // for CEF and communicate via IPC from GPUI.
         log::info!("Calling cef_initialize...");
+        
         let result = unsafe {
             ffi::cef_initialize(
                 &main_args,
                 &cef_settings,
-                std::ptr::null_mut(), // No custom app handler for now
-                std::ptr::null_mut(), // No sandbox info
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
             )
         };
+        
         log::info!("cef_initialize returned: {}", result);
 
         if result == 0 {
