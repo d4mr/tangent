@@ -523,4 +523,287 @@ impl CdpClient {
         self.send("Emulation.clearDeviceMetricsOverride", None).await?;
         Ok(())
     }
+
+    // ============================================================
+    // Target Domain - Multi-tab support
+    // ============================================================
+
+    /// Enable the Target domain to receive target events
+    pub async fn enable_target(&self) -> Result<(), String> {
+        // Enable auto-attach to discover all targets
+        self.send("Target.setAutoAttach", Some(serde_json::json!({
+            "autoAttach": true,
+            "waitForDebuggerOnStart": false,
+            "flatten": true
+        }))).await?;
+        
+        // Also enable target discovery
+        self.send("Target.setDiscoverTargets", Some(serde_json::json!({
+            "discover": true
+        }))).await?;
+        
+        Ok(())
+    }
+
+    /// Create a new browser target (tab/page)
+    /// Returns the target ID
+    pub async fn create_target(&self, url: &str) -> Result<String, String> {
+        let result = self.send("Target.createTarget", Some(serde_json::json!({
+            "url": url
+        }))).await?;
+        
+        result.get("targetId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| "No targetId in createTarget response".to_string())
+    }
+
+    /// Attach to a target to get a session for CDP commands
+    /// Returns the session ID
+    pub async fn attach_to_target(&self, target_id: &str) -> Result<String, String> {
+        let result = self.send("Target.attachToTarget", Some(serde_json::json!({
+            "targetId": target_id,
+            "flatten": true
+        }))).await?;
+        
+        result.get("sessionId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .ok_or_else(|| "No sessionId in attachToTarget response".to_string())
+    }
+
+    /// Close a target (tab)
+    pub async fn close_target(&self, target_id: &str) -> Result<(), String> {
+        self.send("Target.closeTarget", Some(serde_json::json!({
+            "targetId": target_id
+        }))).await?;
+        Ok(())
+    }
+
+    /// Get list of available targets
+    pub async fn get_targets(&self) -> Result<Vec<TargetInfo>, String> {
+        let result = self.send("Target.getTargets", None).await?;
+        
+        let targets = result.get("targetInfos")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "No targetInfos in getTargets response".to_string())?;
+        
+        let mut infos = Vec::new();
+        for target in targets {
+            if let Ok(info) = serde_json::from_value(target.clone()) {
+                infos.push(info);
+            }
+        }
+        
+        Ok(infos)
+    }
+
+    /// Activate a target (bring tab to focus in the browser)
+    pub async fn activate_target(&self, target_id: &str) -> Result<(), String> {
+        self.send("Target.activateTarget", Some(serde_json::json!({
+            "targetId": target_id
+        }))).await?;
+        Ok(())
+    }
+
+    // ============================================================
+    // Session-scoped commands
+    // ============================================================
+
+    /// Send a CDP command to a specific target session
+    pub async fn send_to_session(
+        &self,
+        session_id: &str,
+        method: &str,
+        params: Option<Value>,
+    ) -> Result<Value, String> {
+        let tx = self.command_tx.as_ref()
+            .ok_or_else(|| "Not connected".to_string())?;
+
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let (response_tx, response_rx) = oneshot::channel();
+
+        // Register pending request
+        {
+            let mut pending = self.pending_requests.lock().await;
+            pending.insert(id, response_tx);
+        }
+
+        // Send the request with session ID
+        let request = CdpRequest {
+            id,
+            method: method.to_string(),
+            params: params.clone(),
+            session_id: Some(session_id.to_string()),
+        };
+
+        log::debug!("CDP session request {} (id={}, session={}): {:?}", method, id, session_id, params);
+        tx.send(request).await.map_err(|e| format!("Failed to send: {}", e))?;
+
+        // Wait for response with timeout
+        let timeout = std::time::Duration::from_secs(10);
+        match tokio::time::timeout(timeout, response_rx).await {
+            Ok(Ok(Ok(result))) => {
+                log::debug!("CDP session response {} (id={}): success", method, id);
+                Ok(result)
+            },
+            Ok(Ok(Err(error))) => {
+                log::warn!("CDP session error {} (id={}): {} - {}", method, id, error.code, error.message);
+                Err(format!("CDP error {}: {}", error.code, error.message))
+            },
+            Ok(Err(_)) => {
+                log::error!("CDP session response channel closed for {} (id={})", method, id);
+                Err("Response channel closed".to_string())
+            },
+            Err(_) => {
+                let mut pending = self.pending_requests.lock().await;
+                pending.remove(&id);
+                log::warn!("CDP session request {} (id={}) timed out", method, id);
+                Err(format!("Request '{}' timed out", method))
+            }
+        }
+    }
+
+    /// Navigate a specific target session to a URL
+    pub async fn navigate_session(&self, session_id: &str, url: &str) -> Result<(), String> {
+        let result = self.send_to_session(
+            session_id,
+            "Page.navigate", 
+            Some(serde_json::json!({ "url": url })),
+        ).await;
+        
+        match result {
+            Ok(_) => Ok(()),
+            Err(e) if e.contains("timed out") => {
+                log::debug!("Session navigation initiated (response pending): {}", url);
+                Ok(())
+            },
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Enable Page domain on a specific session
+    pub async fn enable_page_session(&self, session_id: &str) -> Result<(), String> {
+        self.send_to_session(session_id, "Page.enable", None).await?;
+        Ok(())
+    }
+
+    /// Enable Runtime domain on a specific session
+    pub async fn enable_runtime_session(&self, session_id: &str) -> Result<(), String> {
+        self.send_to_session(session_id, "Runtime.enable", None).await?;
+        Ok(())
+    }
+
+    /// Get page info from a specific session
+    pub async fn get_page_info_session(&self, session_id: &str) -> Result<(String, String), String> {
+        let result = self.send_to_session(
+            session_id,
+            "Runtime.evaluate",
+            Some(serde_json::json!({
+                "expression": "JSON.stringify({title: document.title, url: window.location.href})",
+                "returnByValue": true
+            }))
+        ).await?;
+        
+        // Extract the result value
+        if let Some(exception) = result.get("exceptionDetails") {
+            return Err(format!("JavaScript error: {:?}", exception));
+        }
+        
+        let value = result.get("result")
+            .and_then(|r| r.get("value"))
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "No value in evaluation result".to_string())?;
+        
+        let info: serde_json::Value = serde_json::from_str(value)
+            .map_err(|e| format!("Failed to parse page info: {}", e))?;
+        
+        let title = info.get("title")
+            .and_then(|t| t.as_str())
+            .unwrap_or("Untitled")
+            .to_string();
+        let url = info.get("url")
+            .and_then(|u| u.as_str())
+            .unwrap_or("about:blank")
+            .to_string();
+        
+        Ok((title, url))
+    }
+
+    /// Go back in history for a specific session
+    pub async fn go_back_session(&self, session_id: &str) -> Result<(), String> {
+        let history = self.send_to_session(session_id, "Page.getNavigationHistory", None).await?;
+        let current_index = history.get("currentIndex")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        
+        if current_index > 0 {
+            let entries = history.get("entries")
+                .and_then(|v| v.as_array())
+                .ok_or("No history entries")?;
+            
+            if let Some(entry) = entries.get((current_index - 1) as usize) {
+                if let Some(entry_id) = entry.get("id").and_then(|v| v.as_i64()) {
+                    self.send_to_session(session_id, "Page.navigateToHistoryEntry", Some(serde_json::json!({
+                        "entryId": entry_id
+                    }))).await?;
+                    return Ok(());
+                }
+            }
+        }
+        Err("Cannot go back - at start of history".to_string())
+    }
+
+    /// Go forward in history for a specific session
+    pub async fn go_forward_session(&self, session_id: &str) -> Result<(), String> {
+        let history = self.send_to_session(session_id, "Page.getNavigationHistory", None).await?;
+        let current_index = history.get("currentIndex")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0) as i32;
+        
+        let entries = history.get("entries")
+            .and_then(|v| v.as_array())
+            .ok_or("No history entries")?;
+        
+        if (current_index as usize) < entries.len() - 1 {
+            if let Some(entry) = entries.get((current_index + 1) as usize) {
+                if let Some(entry_id) = entry.get("id").and_then(|v| v.as_i64()) {
+                    self.send_to_session(session_id, "Page.navigateToHistoryEntry", Some(serde_json::json!({
+                        "entryId": entry_id
+                    }))).await?;
+                    return Ok(());
+                }
+            }
+        }
+        Err("Cannot go forward - at end of history".to_string())
+    }
+
+    /// Reload a specific session
+    pub async fn reload_session(&self, session_id: &str, ignore_cache: bool) -> Result<(), String> {
+        self.send_to_session(session_id, "Page.reload", Some(serde_json::json!({
+            "ignoreCache": ignore_cache
+        }))).await?;
+        Ok(())
+    }
+}
+
+/// Information about a browser target (tab/page)
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct TargetInfo {
+    /// Unique target identifier
+    #[serde(rename = "targetId")]
+    pub target_id: String,
+    /// Target type (page, background_page, service_worker, etc.)
+    #[serde(rename = "type")]
+    pub target_type: String,
+    /// Target title
+    pub title: String,
+    /// Target URL
+    pub url: String,
+    /// Whether the target is attached
+    #[serde(default)]
+    pub attached: bool,
+    /// Browser context ID (for incognito)
+    #[serde(rename = "browserContextId")]
+    pub browser_context_id: Option<String>,
 }

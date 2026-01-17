@@ -1,6 +1,6 @@
 use gpui::{
     div, prelude::*, px, size, App, Application, Bounds, Context, ElementId, Entity,
-    Window, WindowBounds, WindowOptions,
+    MouseButton, Window, WindowBounds, WindowOptions,
 };
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use tokio::sync::mpsc;
@@ -10,7 +10,8 @@ mod platform;
 mod state;
 mod ui;
 
-use browser::{ChromiumBrowser, ChromiumConfig, WindowCapture};
+use browser::{ChromiumBrowser, ChromiumConfig, TabManagerEvent, WindowCapture};
+use state::tab::TabId;
 use state::BrowserState;
 use ui::colors::Colors;
 use ui::url_bar::UrlBar;
@@ -21,31 +22,35 @@ use ui::InputEvent;
 enum BrowserMessage {
     /// New frame available (BGRA data, width, height)
     Frame(Vec<u8>, u32, u32),
-    /// Page info updated (title, URL)
-    PageInfo(String, String),
+    /// Page info updated (tab_id, title, URL)
+    PageInfo(TabId, String, String),
     /// Error occurred
     Error(String),
     /// Browser connected
     Connected,
-}
-
-impl From<(String, String)> for BrowserMessage {
-    fn from((title, url): (String, String)) -> Self {
-        BrowserMessage::PageInfo(title, url)
-    }
+    /// Tab created in Chrome (tab_id, target_id)
+    TabCreated(TabId),
+    /// Tab closed
+    TabClosed(TabId),
 }
 
 /// Commands sent to the browser
 #[derive(Debug, Clone)]
 enum BrowserCommand {
-    /// Navigate to a URL
+    /// Navigate the active tab to a URL
     Navigate(String),
-    /// Go back
+    /// Go back in active tab
     GoBack,
-    /// Go forward
+    /// Go forward in active tab
     GoForward,
-    /// Reload
+    /// Reload active tab
     Reload,
+    /// Create a new tab with URL
+    NewTab(String),
+    /// Close a tab
+    CloseTab(TabId),
+    /// Switch to a tab
+    SwitchTab(TabId),
     /// Mouse event (type, x, y, button, click_count)
     MouseEvent {
         event_type: String,
@@ -61,6 +66,15 @@ enum BrowserCommand {
         text: Option<String>,
         code: Option<String>,
     },
+}
+
+// For backwards compatibility with single-tab page info polling
+// This creates a PageInfo with a nil UUID (will be matched to active tab)
+impl From<(String, String)> for BrowserMessage {
+    fn from((title, url): (String, String)) -> Self {
+        // Use a nil UUID as placeholder - the polling loop will apply to active tab
+        BrowserMessage::PageInfo(uuid::Uuid::nil(), title, url)
+    }
 }
 
 struct TangentApp {
@@ -143,16 +157,19 @@ impl TangentApp {
                 while let Some(msg) = rx.recv().await {
                     match msg {
                         BrowserMessage::Frame(bgra_data, width, height) => {
-                            log::info!("Received frame: {}x{}, {} bytes", width, height, bgra_data.len());
+                            // Only log every 100th frame to reduce noise
+                            static FRAME_LOG_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                            let count = FRAME_LOG_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if count % 100 == 0 {
+                                log::debug!("Received frame #{}: {}x{}, {} bytes", count, width, height, bgra_data.len());
+                            }
                             // Update the webview with BGRA data directly
-                            // Note: refresh_windows() must be called within the update context
-                            // so effects are properly flushed
                             cx.update(|cx| {
                                 let update_result = this.update(cx, |app, cx| {
                                     let was_false = !app.has_frame;
                                     app.has_frame = true;
                                     if was_false {
-                                        log::info!("First frame received, has_frame set to true");
+                                        log::info!("First frame received");
                                     }
                                     app.status_message = "Rendering...".to_string();
                                     if let Some(webview) = &app.webview {
@@ -172,48 +189,67 @@ impl TangentApp {
                                                 }
                                                 fb.dirty = true;
                                             }
-                                            // Notify the WebView entity that it needs to re-render
                                             cx.notify();
                                         });
-                                    } else {
-                                        log::warn!("Frame received but webview not yet created");
                                     }
-                                    // Also notify the app needs to re-render
                                     cx.notify();
                                 });
                                 if let Err(e) = update_result {
                                     log::error!("Failed to update TangentApp entity: {:?}", e);
                                 }
                             });
-                            // Force window refresh from async context
-                            log::info!("Calling cx.refresh()");
                             cx.refresh();
                         }
                         BrowserMessage::Connected => {
                             connected.store(true, Ordering::SeqCst);
-                            log::info!("Browser connected notification received");
+                            log::info!("Browser connected");
                             let _ = this.update(cx, |app, cx| {
-                                app.status_message = "Connected to Chromium\n\nBrowser controls work:\n- Type URL in the bar and press Enter\n- Use Back/Forward/Reload buttons\n\nChrome window is visible alongside this UI.\n(Frame capture in GPUI coming soon)".to_string();
+                                app.status_message = "Connected".to_string();
                                 cx.notify();
                             });
                         }
-                        BrowserMessage::PageInfo(title, url) => {
-                            log::info!("Page info: title='{}', url='{}'", title, url);
+                        BrowserMessage::PageInfo(tab_id, title, url) => {
+                            log::debug!("Page info for tab {}: title='{}', url='{}'", tab_id, title, url);
                             let _ = this.update(cx, |app, cx| {
-                                // Update the active tab with the new page info
-                                let url_clone = url.clone();
-                                if let Some(tab_id) = app.browser_state.active_tab {
-                                    if let Some(tab) = app.browser_state.tabs.get_mut(&tab_id) {
-                                        tab.title = title;
-                                        tab.url = url;
+                                // If tab_id is nil (from old single-tab polling), use active tab
+                                let effective_tab_id = if tab_id.is_nil() {
+                                    app.browser_state.active_tab
+                                } else {
+                                    Some(tab_id)
+                                };
+                                
+                                // Update the specific tab
+                                if let Some(tid) = effective_tab_id {
+                                    if let Some(tab) = app.browser_state.tabs.get_mut(&tid) {
+                                        if !title.is_empty() {
+                                            tab.title = title;
+                                        }
+                                        if !url.is_empty() {
+                                            tab.url = url.clone();
+                                        }
+                                    }
+                                    
+                                    // Update URL bar only if this is the active tab
+                                    if app.browser_state.active_tab == Some(tid) {
+                                        if let Some(url_bar) = &app.url_bar {
+                                            if !url.is_empty() {
+                                                url_bar.update(cx, |bar, cx| {
+                                                    bar.set_url(&url, cx);
+                                                });
+                                            }
+                                        }
                                     }
                                 }
-                                // Update the URL bar
-                                if let Some(url_bar) = &app.url_bar {
-                                    url_bar.update(cx, |bar, cx| {
-                                        bar.set_url(&url_clone, cx);
-                                    });
-                                }
+                                cx.notify();
+                            });
+                        }
+                        BrowserMessage::TabCreated(tab_id) => {
+                            log::info!("Tab {} created in browser", tab_id);
+                        }
+                        BrowserMessage::TabClosed(tab_id) => {
+                            log::info!("Tab {} closed", tab_id);
+                            let _ = this.update(cx, |app, cx| {
+                                app.browser_state.close_tab(tab_id);
                                 cx.notify();
                             });
                         }
@@ -402,6 +438,7 @@ impl Render for TangentApp {
                             .children(tabs.iter().map(|tab| {
                                 let is_active = Some(tab.id) == active_tab_id;
                                 let tab_title = tab.title.clone();
+                                let tab_id = tab.id;
 
                                 div()
                                     .id(ElementId::Name(format!("tab-{}", tab.id).into()))
@@ -415,6 +452,26 @@ impl Render for TangentApp {
                                     .cursor_pointer()
                                     .when(is_active, |el| el.bg(Colors::bg_active()))
                                     .hover(|el| el.bg(Colors::bg_hover()))
+                                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event, _window, cx| {
+                                        // Update local state
+                                        this.browser_state.active_tab = Some(tab_id);
+                                        
+                                        // Also update URL bar to show this tab's URL
+                                        if let Some(tab) = this.browser_state.tabs.get(&tab_id) {
+                                            let tab_url = tab.url.clone();
+                                            if let Some(url_bar) = &this.url_bar {
+                                                url_bar.update(cx, |bar, cx| {
+                                                    bar.set_url(&tab_url, cx);
+                                                });
+                                            }
+                                        }
+                                        
+                                        // Send command to browser
+                                        if let Some(tx) = &this.browser_cmd_tx {
+                                            let _ = tx.send(BrowserCommand::SwitchTab(tab_id));
+                                        }
+                                        cx.notify();
+                                    }))
                                     .child(
                                         // Favicon placeholder
                                         div()
@@ -434,6 +491,47 @@ impl Render for TangentApp {
                                                 Colors::text_secondary()
                                             })
                                             .child(tab_title),
+                                    )
+                                    // Close button
+                                    .child(
+                                        div()
+                                            .id(ElementId::Name(format!("close-tab-{}", tab_id).into()))
+                                            .size(px(16.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(4.0))
+                                            .cursor_pointer()
+                                            .hover(|el| el.bg(Colors::bg_tertiary()))
+                                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                                // Close button was clicked
+                                                
+                                                // Send command to browser first
+                                                if let Some(tx) = &this.browser_cmd_tx {
+                                                    let _ = tx.send(BrowserCommand::CloseTab(tab_id));
+                                                }
+                                                
+                                                // Update local state
+                                                this.browser_state.close_tab(tab_id);
+                                                
+                                                // Update URL bar if we still have an active tab
+                                                if let Some(active_tab) = this.browser_state.active_tab() {
+                                                    let tab_url = active_tab.url.clone();
+                                                    if let Some(url_bar) = &this.url_bar {
+                                                        url_bar.update(cx, |bar, cx| {
+                                                            bar.set_url(&tab_url, cx);
+                                                        });
+                                                    }
+                                                }
+                                                
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(Colors::text_muted())
+                                                    .child("x")
+                                            )
                                     )
                             })),
                     )
@@ -457,6 +555,25 @@ impl Render for TangentApp {
                                     .rounded(px(6.0))
                                     .cursor_pointer()
                                     .hover(|el| el.bg(Colors::bg_hover()))
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _event, _window, cx| {
+                                        // Create a new tab in local state
+                                        let new_tab = this.browser_state.create_tab("about:blank".to_string());
+                                        this.browser_state.active_tab = Some(new_tab.id);
+                                        
+                                        // Update URL bar
+                                        if let Some(url_bar) = &this.url_bar {
+                                            url_bar.update(cx, |bar, cx| {
+                                                bar.set_url("about:blank", cx);
+                                            });
+                                        }
+                                        
+                                        // Send command to browser
+                                        if let Some(tx) = &this.browser_cmd_tx {
+                                            let _ = tx.send(BrowserCommand::NewTab("about:blank".to_string()));
+                                        }
+                                        
+                                        cx.notify();
+                                    }))
                                     .child(
                                         div()
                                             .text_sm()
@@ -778,6 +895,24 @@ fn spawn_chromium_browser(
                                         if let Err(e) = browser.reload(false).await {
                                             log::error!("Failed to reload: {}", e);
                                         }
+                                    }
+                                    Some(BrowserCommand::NewTab(url)) => {
+                                        log::info!("New tab command received: {}", url);
+                                        // For now, just navigate to the URL
+                                        // TODO: Implement proper multi-tab via Target API
+                                        if let Err(e) = browser.navigate(&url).await {
+                                            log::error!("Failed to create new tab: {}", e);
+                                        }
+                                    }
+                                    Some(BrowserCommand::CloseTab(tab_id)) => {
+                                        log::info!("Close tab command received: {}", tab_id);
+                                        // TODO: Implement tab closing via Target API
+                                        // For now, closing a tab is handled in the UI state only
+                                    }
+                                    Some(BrowserCommand::SwitchTab(tab_id)) => {
+                                        log::info!("Switch tab command received: {}", tab_id);
+                                        // TODO: Implement tab switching via Target API
+                                        // For now, switching is handled in the UI state only
                                     }
                                     Some(BrowserCommand::MouseEvent { event_type, x, y, button, click_count }) => {
                                         log::debug!("Mouse event: {} at ({}, {})", event_type, x, y);
