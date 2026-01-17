@@ -175,6 +175,9 @@ impl TangentApp {
                                     log::error!("Failed to update TangentApp entity: {:?}", e);
                                 }
                             });
+                            // Force window refresh from async context
+                            log::info!("Calling cx.refresh()");
+                            cx.refresh();
                         }
                         BrowserMessage::Connected => {
                             connected.store(true, Ordering::SeqCst);

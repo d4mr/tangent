@@ -299,8 +299,11 @@ impl Render for WebView {
 
         // Create the canvas element that will render the frame buffer
         let content = canvas(
-            // prepaint: calculate size and create hitbox
-            move |bounds, _window, _cx| {
+            // prepaint: calculate size and request animation frame
+            move |bounds, window, _cx| {
+                // Request animation frame to keep the render loop running
+                // This is called during prepaint, ensuring continuous updates
+                window.request_animation_frame();
                 bounds
             },
             // paint: render the frame buffer
