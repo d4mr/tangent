@@ -12,6 +12,7 @@ mod ui;
 use browser::{ChromiumBrowser, ChromiumConfig};
 use state::BrowserState;
 use ui::colors::Colors;
+use ui::url_bar::UrlBar;
 use ui::webview::WebView;
 
 /// Message sent from Chromium to update the UI
@@ -34,11 +35,28 @@ impl From<(String, String)> for BrowserMessage {
     }
 }
 
+/// Commands sent to the browser
+#[derive(Debug, Clone)]
+enum BrowserCommand {
+    /// Navigate to a URL
+    Navigate(String),
+    /// Go back
+    GoBack,
+    /// Go forward
+    GoForward,
+    /// Reload
+    Reload,
+}
+
 struct TangentApp {
     browser_state: BrowserState,
     webview: Option<Entity<WebView>>,
+    /// URL bar entity
+    url_bar: Option<Entity<UrlBar>>,
     /// Channel to receive messages from Chromium
     browser_rx: Option<mpsc::UnboundedReceiver<BrowserMessage>>,
+    /// Channel to send commands to Chromium
+    browser_cmd_tx: Option<mpsc::UnboundedSender<BrowserCommand>>,
     /// Whether Chromium is connected
     browser_connected: Arc<AtomicBool>,
     /// Whether we've received at least one frame
@@ -48,14 +66,27 @@ struct TangentApp {
 }
 
 impl TangentApp {
-    fn new(browser_state: BrowserState, browser_rx: mpsc::UnboundedReceiver<BrowserMessage>) -> Self {
+    fn new(
+        browser_state: BrowserState, 
+        browser_rx: mpsc::UnboundedReceiver<BrowserMessage>,
+        browser_cmd_tx: mpsc::UnboundedSender<BrowserCommand>,
+    ) -> Self {
         Self {
             browser_state,
             webview: None,
+            url_bar: None,
             browser_rx: Some(browser_rx),
+            browser_cmd_tx: Some(browser_cmd_tx),
             browser_connected: Arc::new(AtomicBool::new(false)),
             has_frame: false,
             status_message: "Connecting to Chromium...".to_string(),
+        }
+    }
+
+    /// Send a navigation command to the browser
+    fn navigate(&self, url: &str) {
+        if let Some(tx) = &self.browser_cmd_tx {
+            let _ = tx.send(BrowserCommand::Navigate(url.to_string()));
         }
     }
 
@@ -104,11 +135,18 @@ impl TangentApp {
                             log::info!("Page info: title='{}', url='{}'", title, url);
                             let _ = this.update(cx, |app, cx| {
                                 // Update the active tab with the new page info
+                                let url_clone = url.clone();
                                 if let Some(tab_id) = app.browser_state.active_tab {
                                     if let Some(tab) = app.browser_state.tabs.get_mut(&tab_id) {
                                         tab.title = title;
                                         tab.url = url;
                                     }
+                                }
+                                // Update the URL bar
+                                if let Some(url_bar) = &app.url_bar {
+                                    url_bar.update(cx, |bar, cx| {
+                                        bar.set_url(&url_clone, cx);
+                                    });
                                 }
                                 cx.notify();
                             });
@@ -178,6 +216,24 @@ impl Render for TangentApp {
                 WebView::new(webview_url, 800, 600, cx)
             });
             self.webview = Some(webview);
+        }
+
+        // Create URL bar if it doesn't exist
+        if self.url_bar.is_none() {
+            let initial_url = url.clone();
+            let cmd_tx = self.browser_cmd_tx.clone();
+            let url_bar = cx.new(|cx| {
+                let mut bar = UrlBar::new(cx);
+                bar.set_url(&initial_url, cx);
+                // Set up navigation callback
+                if let Some(tx) = cmd_tx {
+                    bar.set_on_submit(move |url| {
+                        let _ = tx.send(BrowserCommand::Navigate(url.to_string()));
+                    });
+                }
+                bar
+            });
+            self.url_bar = Some(url_bar);
         }
 
         div()
@@ -310,25 +366,31 @@ impl Render for TangentApp {
                             )
                             // URL bar
                             .child(
-                                div()
-                                    .id("url-bar")
-                                    .flex_1()
-                                    .h(px(32.0))
-                                    .px(px(12.0))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(8.0))
-                                    .bg(Colors::bg_tertiary())
-                                    .border_1()
-                                    .border_color(Colors::border())
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(Colors::text_secondary())
-                                            .text_ellipsis()
-                                            .overflow_hidden()
-                                            .child(url),
-                                    ),
+                                if let Some(url_bar) = &self.url_bar {
+                                    url_bar.clone().into_any_element()
+                                } else {
+                                    // Fallback static URL bar
+                                    div()
+                                        .id("url-bar")
+                                        .flex_1()
+                                        .h(px(32.0))
+                                        .px(px(12.0))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(px(8.0))
+                                        .bg(Colors::bg_tertiary())
+                                        .border_1()
+                                        .border_color(Colors::border())
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(Colors::text_secondary())
+                                                .text_ellipsis()
+                                                .overflow_hidden()
+                                                .child(url),
+                                        )
+                                        .into_any_element()
+                                },
                             )
                             // Connection status
                             .child(
@@ -419,6 +481,7 @@ fn nav_button(id: &'static str, label: &'static str) -> impl IntoElement {
 fn spawn_chromium_browser(
     initial_url: String,
     tx: mpsc::UnboundedSender<BrowserMessage>,
+    mut cmd_rx: mpsc::UnboundedReceiver<BrowserCommand>,
 ) {
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -501,12 +564,41 @@ fn spawn_chromium_browser(
                     browser.start_page_info_polling(tx.clone()).await;
                     log::info!("Page info polling started");
 
-                    // Keep the browser alive
+                    // Main loop: handle commands and keep browser alive
                     loop {
-                        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
-                        if !browser.is_connected().await {
-                            log::warn!("Browser disconnected");
-                            break;
+                        tokio::select! {
+                            cmd = cmd_rx.recv() => {
+                                match cmd {
+                                    Some(BrowserCommand::Navigate(url)) => {
+                                        log::info!("Navigation command received: {}", url);
+                                        if let Err(e) = browser.navigate(&url).await {
+                                            log::error!("Failed to navigate: {}", e);
+                                        }
+                                    }
+                                    Some(BrowserCommand::GoBack) => {
+                                        log::info!("Go back command received");
+                                        // TODO: Implement with browser.go_back()
+                                    }
+                                    Some(BrowserCommand::GoForward) => {
+                                        log::info!("Go forward command received");
+                                        // TODO: Implement with browser.go_forward()
+                                    }
+                                    Some(BrowserCommand::Reload) => {
+                                        log::info!("Reload command received");
+                                        // TODO: Implement with browser.reload()
+                                    }
+                                    None => {
+                                        log::info!("Command channel closed");
+                                        break;
+                                    }
+                                }
+                            }
+                            _ = tokio::time::sleep(tokio::time::Duration::from_secs(1)) => {
+                                if !browser.is_connected().await {
+                                    log::warn!("Browser disconnected");
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
@@ -529,11 +621,12 @@ fn main() {
         
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
 
-        // Create channel for browser communication
+        // Create channels for browser communication
         let (browser_tx, browser_rx) = mpsc::unbounded_channel();
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
         // Spawn Chromium in a background thread
-        spawn_chromium_browser("https://example.com".to_string(), browser_tx);
+        spawn_chromium_browser("https://example.com".to_string(), browser_tx, cmd_rx);
 
         cx.open_window(
             WindowOptions {
@@ -553,7 +646,7 @@ fn main() {
                 browser_state.active_tab = Some(tab1.id);
 
                 cx.new(|cx| {
-                    let mut app = TangentApp::new(browser_state, browser_rx);
+                    let mut app = TangentApp::new(browser_state, browser_rx, cmd_tx);
                     app.start_browser_polling(cx);
                     app
                 })
