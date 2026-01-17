@@ -545,8 +545,21 @@ fn spawn_chromium_browser(
                 .ok()
                 .and_then(|p| p.parent().map(|p| p.to_path_buf()));
             
-            // Try multiple possible locations for Content Shell
-            let possible_paths = [
+            // Try multiple possible locations - prefer full Chrome over Content Shell
+            let chrome_paths = [
+                // From cargo run in gpui-shell directory
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.join("../chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium")),
+                // From project root
+                std::env::current_dir()
+                    .ok()
+                    .map(|p| p.join("chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium")),
+                // Relative to executable
+                exe_dir.clone().map(|p| p.join("../../chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium")),
+            ];
+            
+            let content_shell_paths = [
                 // From cargo run in gpui-shell directory
                 std::env::current_dir()
                     .ok()
@@ -559,11 +572,26 @@ fn spawn_chromium_browser(
                 exe_dir.map(|p| p.join("../../chromium/src/out/Tangent/Content Shell.app/Contents/MacOS/Content Shell")),
             ];
 
-            for path in possible_paths.iter().flatten() {
+            // First try full Chrome (supports screenshot capture)
+            let mut found_chrome = false;
+            for path in chrome_paths.iter().flatten() {
                 if path.exists() {
                     config.chromium_path = path.clone();
-                    log::info!("Found Chromium at: {:?}", path);
+                    log::info!("Found full Chromium at: {:?}", path);
+                    found_chrome = true;
                     break;
+                }
+            }
+            
+            // Fall back to Content Shell if Chrome not found
+            if !found_chrome {
+                for path in content_shell_paths.iter().flatten() {
+                    if path.exists() {
+                        config.chromium_path = path.clone();
+                        log::warn!("Found Content Shell at: {:?}", path);
+                        log::warn!("Screenshot capture may not work. Build full Chrome: ./scripts/build-chromium.sh chrome");
+                        break;
+                    }
                 }
             }
 

@@ -27,10 +27,27 @@ pub struct ChromiumConfig {
 
 impl Default for ChromiumConfig {
     fn default() -> Self {
-        // Default to the built content_shell
         let project_root = std::env::current_dir().unwrap_or_default();
-        let chromium_path = project_root
+        
+        // Try full Chrome first (supports screenshot capture)
+        let chrome_path = project_root
+            .join("chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium");
+        
+        // Fall back to Content Shell
+        let content_shell_path = project_root
             .join("chromium/src/out/Tangent/Content Shell.app/Contents/MacOS/Content Shell");
+        
+        let chromium_path = if chrome_path.exists() {
+            log::info!("Found full Chromium build - screenshot capture will work");
+            chrome_path
+        } else if content_shell_path.exists() {
+            log::warn!("Using Content Shell - screenshot capture may not work");
+            log::warn!("Build full Chrome for frame capture: ./scripts/build-chromium.sh chrome");
+            content_shell_path
+        } else {
+            // Default to Chrome path even if not found (will error later)
+            chrome_path
+        };
 
         Self {
             chromium_path,
