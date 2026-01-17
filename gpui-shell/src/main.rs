@@ -106,6 +106,26 @@ impl TangentApp {
         }
     }
 
+    /// Start a render loop that periodically triggers re-renders
+    /// This is needed because GPUI's animation frames may not fire when the window
+    /// is not being actively interacted with.
+    fn start_render_loop(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let interval = std::time::Duration::from_millis(16); // ~60fps
+            loop {
+                smol::Timer::after(interval).await;
+                let update_result = cx.update(|cx| {
+                    this.update(cx, |_app, cx| {
+                        cx.notify();
+                    })
+                });
+                if update_result.is_err() {
+                    break;
+                }
+            }
+        }).detach();
+    }
+    
     /// Start polling for browser messages
     fn start_browser_polling(&mut self, cx: &mut Context<Self>) {
         if let Some(mut rx) = self.browser_rx.take() {
@@ -129,7 +149,7 @@ impl TangentApp {
                                     app.status_message = "Rendering...".to_string();
                                     if let Some(webview) = &app.webview {
                                         let data_for_webview = bgra_data.clone();
-                                        webview.update(cx, |wv, cx| {
+                                        webview.update(cx, |wv, _cx| {
                                             // Update frame buffer with BGRA data
                                             if let Ok(mut fb) = wv.frame_buffer().lock() {
                                                 // Resize buffer if needed
@@ -144,22 +164,16 @@ impl TangentApp {
                                                 }
                                                 fb.dirty = true;
                                             }
-                                            log::debug!("webview cx.notify() called");
-                                            cx.notify();
                                         });
                                     } else {
                                         log::warn!("Frame received but webview not yet created");
                                     }
-                                    log::debug!("app cx.notify() called");
+                                    // Notify that the app needs to re-render
                                     cx.notify();
                                 });
                                 if let Err(e) = update_result {
                                     log::error!("Failed to update TangentApp entity: {:?}", e);
                                 }
-                                // Request window refresh - this is within the update context
-                                // so effects will be flushed properly
-                                log::info!("Calling refresh_windows() inside update context");
-                                cx.refresh_windows();
                             });
                         }
                         BrowserMessage::Connected => {
@@ -231,7 +245,17 @@ fn decode_jpeg(jpeg_data: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 impl Render for TangentApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Log render count for debugging
+        static RENDER_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let render_count = RENDER_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        log::info!("TangentApp::render #{}", render_count);
+        
+        // Request continuous animation frames for smooth rendering
+        // This is needed because the WebView canvas doesn't participate in GPUI's
+        // change detection and needs to be redrawn when new browser frames arrive.
+        window.request_animation_frame();
+        
         log::debug!("TangentApp::render called, has_frame={}, webview={}", 
             self.has_frame, self.webview.is_some());
         let active_tab = self.browser_state.active_tab();
@@ -824,6 +848,7 @@ fn main() {
                 cx.new(|cx| {
                     let mut app = TangentApp::new(browser_state, browser_rx, cmd_tx);
                     app.start_browser_polling(cx);
+                    app.start_render_loop(cx);
                     app
                 })
             },

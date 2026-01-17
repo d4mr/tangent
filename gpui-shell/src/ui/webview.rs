@@ -283,22 +283,17 @@ impl Focusable for WebView {
 }
 
 impl Render for WebView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Get frame info for logging
-        let fb_info = if let Ok(fb) = self.frame_buffer.lock() {
-            format!("{}x{}, dirty={}", fb.width, fb.height, fb.dirty)
-        } else {
-            "locked".to_string()
-        };
-        log::info!("WebView::render called, fb: {}", fb_info);
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Log render call for debugging
+        static RENDER_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let render_count = RENDER_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if render_count % 60 == 0 {
+            log::info!("WebView::render #{}", render_count);
+        }
         
-        // No async render loop - rely on external frame updates calling notify
-        // The animation frame loop is driven by request_animation_frame() in the paint callback
-        
-        // Note: We don't try to maintain a continuous render loop here
-        // Frames are updated from the browser polling in main.rs
-        // If no user interaction, the display won't update continuously
-        // This is a known limitation until we solve the GPUI render pump issue
+        // Note: request_animation_frame() doesn't work here because the WebView
+        // is a child entity and GPUI's current_view() returns this entity, not the
+        // window root. Animation frames must be requested from the root TangentApp.
         
         let frame_buffer = self.frame_buffer.clone();
 
@@ -312,7 +307,7 @@ impl Render for WebView {
             {
                 let frame_buffer = frame_buffer.clone();
                 move |bounds, _state, window, _cx| {
-                    if let Ok(fb) = frame_buffer.lock() {
+                    if let Ok(mut fb) = frame_buffer.lock() {
                         // Only log every 100th frame to reduce noise
                         static FRAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                         let count = FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -331,8 +326,9 @@ impl Render for WebView {
                                 )
                                 .ok();
                         }
+                        // Clear dirty flag after painting
+                        fb.dirty = false;
                     }
-                    // Note: request_animation_frame() is called from render() now
                 }
             },
         )
