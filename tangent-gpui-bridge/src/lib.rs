@@ -1,23 +1,9 @@
 //! Tangent GPUI Bridge
 //!
-//! This library provides a C FFI interface for embedding GPUI-rendered UI
-//! (sidebar, tabs, toolbar) inside Chromium's window via NSView embedding.
-//!
-//! Architecture:
-//! 1. Chromium creates an NSView container for the sidebar
-//! 2. This library creates a GPUI-backed NSView as a subview
-//! 3. GPUI renders the sidebar UI (tabs, spaces, etc.)
-//! 4. Events flow: Chromium -> FFI -> GPUI, GPUI -> Callback -> Chromium
-//!
-//! The key insight is that GPUI's MacWindow creates an NSView with a CAMetalLayer
-//! for rendering. We need to either:
-//! a) Create a GPUI window and reparent its view (simpler but hacky)
-//! b) Modify GPUI to accept an external parent view (cleaner but more work)
-//!
-//! For now, we use approach (a): create an offscreen GPUI window, then
-//! reparent its content view into the Chromium-provided container.
+//! This library provides a C FFI interface for embedding GPUI-rendered browser
+//! chrome (sidebar, URL bar, frame edges) inside Chromium's window via NSView embedding.
 
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 

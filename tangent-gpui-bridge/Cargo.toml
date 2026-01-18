@@ -10,8 +10,8 @@ crate-type = ["cdylib", "staticlib"]
 name = "tangent_gpui"
 
 [dependencies]
-# GPUI for UI rendering
-gpui = { git = "https://github.com/zed-industries/zed", branch = "main", default-features = false, features = ["runtime_shaders"] }
+# GPUI for UI rendering (local fork for embedded rendering support)
+gpui = { path = "../gpui-fork/crates/gpui", default-features = false, features = ["runtime_shaders"] }
 
 # macOS native APIs
 objc = "0.2"
