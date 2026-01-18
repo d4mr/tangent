@@ -82,44 +82,58 @@ impl SidebarState {
 mod theme {
     use gpui::{Hsla, hsla};
 
-    pub fn background() -> Hsla {
-        hsla(0.0, 0.0, 0.1, 1.0)
+    /// The main frame background - this is THE background for the entire chrome.
+    /// Sidebar, URL bar, and edges all share this background with no divisions.
+    /// Could be a solid color or gradient in the future.
+    pub fn frame_background() -> Hsla {
+        // Deep dark with subtle warmth
+        hsla(220.0 / 360.0, 0.08, 0.10, 1.0)
     }
 
+    /// Surface elements (buttons, inputs) that sit on the frame
     pub fn surface() -> Hsla {
-        hsla(0.0, 0.0, 0.13, 1.0)
+        hsla(220.0 / 360.0, 0.06, 0.14, 1.0)
     }
 
+    /// Hovered surface elements
     pub fn surface_hover() -> Hsla {
-        hsla(0.0, 0.0, 0.16, 1.0)
+        hsla(220.0 / 360.0, 0.06, 0.18, 1.0)
     }
 
+    /// Active/selected surface elements
     pub fn surface_active() -> Hsla {
-        hsla(0.0, 0.0, 0.24, 1.0)
+        hsla(220.0 / 360.0, 0.08, 0.24, 1.0)
     }
 
-    pub fn border() -> Hsla {
-        hsla(0.0, 0.0, 0.16, 1.0)
+    /// Subtle border for content cutout
+    pub fn content_border() -> Hsla {
+        hsla(220.0 / 360.0, 0.06, 0.16, 1.0)
     }
 
+    /// The web content area background (the "cutout" where web pages show)
+    /// Should be neutral to not interfere with page content
+    pub fn content_background() -> Hsla {
+        hsla(0.0, 0.0, 0.06, 1.0)
+    }
+
+    /// Primary text color
     pub fn text_primary() -> Hsla {
-        hsla(0.0, 0.0, 1.0, 1.0)
+        hsla(0.0, 0.0, 0.95, 1.0)
     }
 
+    /// Secondary text color
     pub fn text_secondary() -> Hsla {
-        hsla(0.0, 0.0, 0.7, 1.0)
+        hsla(0.0, 0.0, 0.65, 1.0)
     }
 
+    /// Muted text (placeholder, disabled)
     pub fn text_muted() -> Hsla {
-        hsla(0.0, 0.0, 0.5, 1.0)
+        hsla(0.0, 0.0, 0.45, 1.0)
     }
 
+    /// Fully transparent
     pub fn transparent() -> Hsla {
         hsla(0.0, 0.0, 0.0, 0.0)
-    }
-
-    pub fn content_bg() -> Hsla {
-        hsla(0.0, 0.0, 0.1, 1.0)
     }
 }
 
@@ -138,17 +152,34 @@ impl Render for BrowserFrame {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.lock().unwrap();
 
-        // Main layout: vertical stack
-        // - URL bar (top)
-        // - Content area (sidebar + web content placeholder + right edge)
-        // - Bottom edge
+        // The frame is ONE cohesive piece - a single continuous background that wraps
+        // around the web content. There is no visual division between the sidebar,
+        // URL bar, and edges - they all share the same background.
+        //
+        // Layout:
+        // ┌──────────────────────────────────────────────────┐
+        // │  URL Bar (transparent, overlaid on frame bg)     │
+        // ├──────────┬───────────────────────────────────────┤
+        // │          │ ╭───────────────────────────────────╮ │
+        // │ Sidebar  │ │                                   │ │
+        // │ (trans-  │ │   Web Content (rounded cutout)    │ │
+        // │  parent) │ │                                   │ │
+        // │          │ ╰───────────────────────────────────╯ │
+        // └──────────┴───────────────────────────────────────┘
+        //
+        // The web content area appears as a rounded rectangle "window" into the page.
+        // The frame background is continuous around all edges.
+
         div()
+            .size_full()
+            .bg(theme::frame_background())
+            .text_color(theme::text_primary())
+            // Use relative positioning so children can be positioned within
+            .relative()
+            // Main flex layout
             .flex()
             .flex_col()
-            .size_full()
-            .bg(theme::background())
-            .text_color(theme::text_primary())
-            // URL Bar (top)
+            // URL Bar strip at top (content overlaid on frame, no visual division)
             .child(self.render_url_bar(&state))
             // Main content row
             .child(
@@ -157,19 +188,16 @@ impl Render for BrowserFrame {
                     .flex_row()
                     .flex_1()
                     .min_h_0()
-                    // Sidebar (left)
+                    // Sidebar (left edge of frame)
                     .child(self.render_sidebar(&state))
-                    // Web content area with rounded corners (placeholder - Chromium renders here)
-                    .child(self.render_content_frame())
-                    // Right edge
-                    .child(self.render_right_edge()),
+                    // Web content cutout with rounded corners
+                    .child(self.render_content_cutout())
             )
-            // Bottom edge
-            .child(self.render_bottom_edge())
     }
 }
 
 impl BrowserFrame {
+    /// URL bar - a distinct component sitting on the continuous frame
     fn render_url_bar(&self, state: &SidebarState) -> impl IntoElement {
         let url_text = if state.url_bar_text.is_empty() {
             "Search or enter URL...".to_string()
@@ -177,29 +205,29 @@ impl BrowserFrame {
             state.url_bar_text.clone()
         };
 
+        // The URL bar sits on the frame background with no division border
         div()
             .flex()
             .flex_row()
             .items_center()
             .w_full()
-            .h(px(40.0))
+            .h(px(48.0))
             .px(px(12.0))
-            .bg(theme::background())
-            .border_b_1()
-            .border_color(theme::border())
+            // No bg - inherits from frame
             // Traffic light spacer (macOS window controls)
             .child(div().w(px(70.0)))
-            // URL bar input area
+            // URL bar input - this is a clearly distinct component
             .child(
                 div()
+                    .id("url-bar")
                     .flex()
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .h(px(28.0))
-                    .px(px(12.0))
+                    .h(px(32.0))
+                    .px(px(14.0))
                     .mx(px(8.0))
-                    .rounded(px(6.0))
+                    .rounded(px(8.0))
                     .bg(theme::surface())
                     .text_sm()
                     .text_color(if state.url_bar_text.is_empty() {
@@ -207,46 +235,52 @@ impl BrowserFrame {
                     } else {
                         theme::text_secondary()
                     })
+                    .hover(|s| s.bg(theme::surface_hover()))
                     .child(SharedString::from(url_text)),
             )
             // Right side spacer (for symmetry)
             .child(div().w(px(70.0)))
     }
 
+    /// Sidebar - sits on the continuous frame background
     fn render_sidebar(&self, state: &SidebarState) -> impl IntoElement {
-        let sidebar_width = if state.collapsed { 48.0 } else { 240.0 };
+        let sidebar_width = if state.collapsed { 52.0 } else { 250.0 };
 
+        // Sidebar is part of the frame - no separate background
         div()
             .flex()
             .flex_col()
             .w(px(sidebar_width as f32))
             .h_full()
-            .bg(theme::background())
-            // Spaces section at top
+            // No bg - inherits from frame
+            // Spaces section - a distinct component
             .child(self.render_spaces_section(state))
-            // Tabs section (scrollable)
+            // Tabs section - a distinct component
             .child(self.render_tabs_section(state))
-            // New tab button at bottom
+            // New tab button - a distinct component
             .child(self.render_new_tab_button())
     }
 
+    /// Spaces strip - distinct component for workspace switching
     fn render_spaces_section(&self, state: &SidebarState) -> impl IntoElement {
         div()
             .flex()
             .flex_row()
             .items_center()
-            .p(px(8.0))
-            .gap(px(4.0))
-            .border_b_1()
-            .border_color(theme::border())
-            .children(state.spaces.iter().map(|space| {
+            .px(px(10.0))
+            .py(px(8.0))
+            .gap(px(6.0))
+            // Each space button is a distinct element
+            .children(state.spaces.iter().enumerate().map(|(i, space)| {
+                let space_id = ElementId::Name(format!("space-{}", i).into());
                 div()
+                    .id(space_id)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .w(px(32.0))
-                    .h(px(32.0))
-                    .rounded(px(8.0))
+                    .w(px(36.0))
+                    .h(px(36.0))
+                    .rounded(px(10.0))
                     .bg(if space.is_active {
                         theme::surface_active()
                     } else {
@@ -257,6 +291,7 @@ impl BrowserFrame {
             }))
     }
 
+    /// Tabs list - scrollable distinct component
     fn render_tabs_section(&self, state: &SidebarState) -> impl IntoElement {
         div()
             .id("tabs-scroll")
@@ -264,8 +299,10 @@ impl BrowserFrame {
             .flex_col()
             .flex_1()
             .overflow_y_scroll()
-            .p(px(8.0))
+            .px(px(8.0))
+            .py(px(6.0))
             .gap(px(2.0))
+            // Each tab is a distinct element
             .children(state.tabs.iter().enumerate().map(|(i, tab)| {
                 let tab_id = ElementId::Name(format!("tab-{}", i).into());
                 div()
@@ -274,9 +311,9 @@ impl BrowserFrame {
                     .flex_row()
                     .items_center()
                     .w_full()
-                    .h(px(32.0))
+                    .h(px(34.0))
                     .px(px(12.0))
-                    .rounded(px(6.0))
+                    .rounded(px(8.0))
                     .bg(if tab.is_active {
                         theme::surface_active()
                     } else {
@@ -293,49 +330,54 @@ impl BrowserFrame {
             }))
     }
 
+    /// New tab button - distinct component
     fn render_new_tab_button(&self) -> impl IntoElement {
         div()
+            .id("new-tab-btn")
             .flex()
             .items_center()
             .justify_center()
-            .h(px(40.0))
-            .border_t_1()
-            .border_color(theme::border())
+            .h(px(44.0))
+            .mx(px(8.0))
+            .mb(px(8.0))
+            .rounded(px(8.0))
+            .bg(theme::surface())
             .hover(|s| s.bg(theme::surface_hover()))
+            .text_sm()
             .child("+ New Tab")
     }
 
-    fn render_content_frame(&self) -> impl IntoElement {
-        // This is where the web content would appear
-        // In the actual integration, Chromium's web view occupies this space
-        // We just render the rounded corner frame around it
+    /// Content cutout - the rounded "window" into web content
+    /// This is where Chromium's web view renders
+    fn render_content_cutout(&self) -> impl IntoElement {
+        // The content area appears as a rounded rectangle cutout in the frame
+        // It has padding on all sides to create the frame edge effect
         div()
             .flex_1()
             .h_full()
-            .m(px(4.0))
-            .rounded(px(12.0))
-            .overflow_hidden()
-            .bg(theme::content_bg())
-            .border_1()
-            .border_color(theme::border())
-            // Placeholder text for development
+            .pt(px(0.0))   // No top padding - URL bar provides it
+            .pr(px(8.0))   // Right edge of frame
+            .pb(px(8.0))   // Bottom edge of frame
+            .pl(px(0.0))   // No left padding - sidebar provides it
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
                     .size_full()
-                    .text_color(theme::text_muted())
-                    .child("Web Content Area"),
+                    .rounded(px(12.0))
+                    .overflow_hidden()
+                    .bg(theme::content_background())
+                    .border_1()
+                    .border_color(theme::content_border())
+                    // Placeholder for development
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size_full()
+                            .text_color(theme::text_muted())
+                            .child("Web Content Area"),
+                    )
             )
-    }
-
-    fn render_right_edge(&self) -> impl IntoElement {
-        div().w(px(4.0)).h_full().bg(theme::background())
-    }
-
-    fn render_bottom_edge(&self) -> impl IntoElement {
-        div().w_full().h(px(4.0)).bg(theme::background())
     }
 }
 
