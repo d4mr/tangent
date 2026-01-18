@@ -16,7 +16,7 @@ use browser::{ChromiumBrowser, ChromiumConfig, WindowCapture, TabManager, TabMan
 use browser::cdp::CdpClient;
 use state::tab::TabId;
 use state::space::{SpaceId, SpaceIcon};
-use state::BrowserState;
+use state::{BrowserState, load_state_or_default, save_state};
 use ui::colors::Colors;
 use ui::command_bar::CommandBar;
 use ui::url_bar::UrlBar;
@@ -347,6 +347,33 @@ impl TangentApp {
                 }
             }).detach();
         }
+    }
+    
+    /// Start periodic state persistence
+    fn start_state_persistence(&mut self, cx: &mut Context<Self>) {
+        // Save state every 30 seconds
+        cx.spawn(async move |this, cx| {
+            let interval = std::time::Duration::from_secs(30);
+            loop {
+                smol::Timer::after(interval).await;
+                
+                let should_continue = cx.update(|cx| {
+                    this.update(cx, |app, _cx| {
+                        if let Err(e) = save_state(&app.browser_state) {
+                            log::error!("Failed to save state: {}", e);
+                        } else {
+                            log::debug!("Periodic state save complete");
+                        }
+                    }).is_ok()
+                });
+                
+                if !should_continue {
+                    // App closed, save one final time
+                    log::info!("State persistence loop ending");
+                    break;
+                }
+            }
+        }).detach();
     }
 }
 
@@ -1591,10 +1618,39 @@ fn main() {
         let (browser_tx, browser_rx) = mpsc::unbounded_channel();
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
 
-        // Create initial tab ID before spawning browser
-        // This ensures UI state and browser state are in sync
-        let initial_tab_id = uuid::Uuid::new_v4();
-        let initial_url = "https://example.com".to_string();
+        // Load persisted state or create fresh
+        let mut browser_state = load_state_or_default();
+        
+        // Determine initial tab: use active tab from state or create new
+        let (initial_tab_id, initial_url) = if let Some(tab) = browser_state.active_tab() {
+            log::info!("Restoring active tab: {} - {}", tab.title, tab.url);
+            (tab.id, tab.url.clone())
+        } else {
+            // No active tab, create a new one
+            let tab_id = uuid::Uuid::new_v4();
+            let url = "https://example.com".to_string();
+            
+            browser_state.tabs.insert(tab_id, state::tab::Tab {
+                id: tab_id,
+                title: "Loading...".to_string(),
+                url: url.clone(),
+                loading: true,
+                can_go_back: false,
+                can_go_forward: false,
+                favicon_url: None,
+                pinned: false,
+            });
+            browser_state.tab_order.push(tab_id);
+            browser_state.active_tab = Some(tab_id);
+            
+            // Add to active space
+            if let Some(space) = browser_state.active_space_mut() {
+                space.add_tab(tab_id);
+            }
+            
+            log::info!("Created new initial tab: {}", tab_id);
+            (tab_id, url)
+        };
 
         // Spawn Chromium in a background thread with TabManager
         spawn_chromium_browser(initial_url.clone(), initial_tab_id, browser_tx, cmd_rx);
@@ -1610,30 +1666,11 @@ fn main() {
                 ..Default::default()
             },
             |_, cx| {
-                let mut browser_state = BrowserState::new();
-                // Create initial tab with the same ID used by the browser
-                browser_state.tabs.insert(initial_tab_id, state::tab::Tab {
-                    id: initial_tab_id,
-                    title: "Loading...".to_string(),
-                    url: initial_url,
-                    loading: true,
-                    can_go_back: false,
-                    can_go_forward: false,
-                    favicon_url: None,
-                    pinned: false,
-                });
-                browser_state.tab_order.push(initial_tab_id);
-                browser_state.active_tab = Some(initial_tab_id);
-                
-                // Add initial tab to the active space
-                if let Some(space) = browser_state.active_space_mut() {
-                    space.add_tab(initial_tab_id);
-                }
-
                 cx.new(|cx| {
                     let mut app = TangentApp::new(browser_state, browser_rx, cmd_tx);
                     app.start_browser_polling(cx);
                     app.start_render_loop(cx);
+                    app.start_state_persistence(cx);
                     app
                 })
             },
