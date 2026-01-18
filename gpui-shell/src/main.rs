@@ -768,7 +768,7 @@ impl Render for TangentApp {
                             .py(px(8.0))
                             .flex()
                             .when(sidebar_collapsed, |el| el.flex_col().items_center().gap(px(4.0)))
-                            .when(!sidebar_collapsed, |el| el.flex_row().gap(px(4.0)))
+                            .when(!sidebar_collapsed, |el| el.flex_row().flex_wrap().gap(px(4.0)))
                             .border_b_1()
                             .border_color(Colors::border_subtle())
                             .children(spaces.iter().map(|(space_id, name, icon, tab_count)| {
@@ -780,9 +780,11 @@ impl Render for TangentApp {
                                 };
                                 let name = name.clone();
                                 let tab_count = *tab_count;
+                                // Can delete if: not the only space AND (not active OR no tabs)
+                                let can_delete = spaces.len() > 1 && (!is_active || tab_count == 0);
                                 
                                 if sidebar_collapsed {
-                                    // Collapsed: just show icon
+                                    // Collapsed: just show icon with delete on hover
                                     div()
                                         .id(ElementId::Name(format!("space-{}", space_id).into()))
                                         .size(px(32.0))
@@ -791,6 +793,8 @@ impl Render for TangentApp {
                                         .flex()
                                         .items_center()
                                         .justify_center()
+                                        .relative()
+                                        .group("space-item")
                                         .when(is_active, |el| el.bg(Colors::accent()).text_color(Colors::bg_primary()))
                                         .when(!is_active, |el| el.hover(|e| e.bg(Colors::bg_hover())))
                                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
@@ -811,12 +815,48 @@ impl Render for TangentApp {
                                                 .text_base()
                                                 .child(icon_text)
                                         )
+                                        // Delete button overlay (appears on hover)
+                                        // Note: GPUI doesn't support stop_propagation, so the delete
+                                        // action happens and then the space switch, but delete takes
+                                        // precedence since it removes the space
+                                        .when(can_delete, |el| {
+                                            el.child(
+                                                div()
+                                                    .id(ElementId::Name(format!("delete-space-{}", space_id).into()))
+                                                    .absolute()
+                                                    .top(px(-4.0))
+                                                    .right(px(-4.0))
+                                                    .size(px(14.0))
+                                                    .rounded_full()
+                                                    .bg(Colors::bg_tertiary())
+                                                    .border_1()
+                                                    .border_color(Colors::border())
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .invisible()
+                                                    .group_hover("space-item", |el| el.visible())
+                                                    .hover(|el| el.bg(gpui::rgb(0xef4444)))
+                                                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                                        this.browser_state.delete_space(space_id);
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(Colors::text_primary())
+                                                            .child("x")
+                                                    )
+                                            )
+                                        })
                                         .into_any_element()
                                 } else {
-                                    // Expanded: show icon, name, and tab count
+                                    // Expanded: show icon, name, tab count, and delete button on hover
                                     div()
                                         .id(ElementId::Name(format!("space-{}", space_id).into()))
                                         .flex_1()
+                                        .min_w(px(60.0))
                                         .h(px(36.0))
                                         .px(px(8.0))
                                         .rounded(px(8.0))
@@ -824,6 +864,8 @@ impl Render for TangentApp {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
+                                        .relative()
+                                        .group("space-item-expanded")
                                         .when(is_active, |el| el.bg(Colors::accent()).text_color(Colors::bg_primary()))
                                         .when(!is_active, |el| el.hover(|e| e.bg(Colors::bg_hover())))
                                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
@@ -861,9 +903,96 @@ impl Render for TangentApp {
                                                 .when(!is_active, |el| el.text_color(Colors::text_muted()))
                                                 .child(format!("{}", tab_count))
                                         )
+                                        // Delete button (appears on hover)
+                                        .when(can_delete, |el| {
+                                            el.child(
+                                                div()
+                                                    .id(ElementId::Name(format!("delete-space-exp-{}", space_id).into()))
+                                                    .size(px(16.0))
+                                                    .rounded(px(4.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .invisible()
+                                                    .group_hover("space-item-expanded", |el| el.visible())
+                                                    .hover(|el| el.bg(gpui::rgb(0xef4444)))
+                                                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                                        this.browser_state.delete_space(space_id);
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(Colors::text_muted())
+                                                            .child("x")
+                                                    )
+                                            )
+                                        })
                                         .into_any_element()
                                 }
                             }))
+                            // New Space button
+                            .child(
+                                if sidebar_collapsed {
+                                    div()
+                                        .id("new-space-button")
+                                        .size(px(32.0))
+                                        .rounded(px(8.0))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .border_1()
+                                        .border_color(Colors::border_subtle())
+                                        .hover(|el| el.bg(Colors::bg_hover()).border_color(Colors::border()))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                            // Create a new space with a default name
+                                            let space_num = this.browser_state.spaces.len() + 1;
+                                            let space = this.browser_state.create_space(format!("Space {}", space_num));
+                                            let space_id = space.id;
+                                            // Switch to the new space
+                                            this.browser_state.switch_space(space_id);
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(Colors::text_muted())
+                                                .child("+")
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .id("new-space-button")
+                                        .h(px(36.0))
+                                        .px(px(8.0))
+                                        .rounded(px(8.0))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .border_1()
+                                        .border_color(Colors::border_subtle())
+                                        .hover(|el| el.bg(Colors::bg_hover()).border_color(Colors::border()))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _event: &gpui::MouseDownEvent, _window, cx| {
+                                            // Create a new space with a default name
+                                            let space_num = this.browser_state.spaces.len() + 1;
+                                            let space = this.browser_state.create_space(format!("Space {}", space_num));
+                                            let space_id = space.id;
+                                            // Switch to the new space
+                                            this.browser_state.switch_space(space_id);
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(Colors::text_muted())
+                                                .child("+")
+                                        )
+                                        .into_any_element()
+                                }
+                            )
                     )
                     // Pinned tabs section (compact icons)
                     .when(!pinned_tabs.is_empty(), |el| {

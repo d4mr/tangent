@@ -3,6 +3,7 @@
 use uuid::Uuid;
 use serde::{Deserialize, Serialize};
 use super::tab::TabId;
+use rand::seq::SliceRandom;
 
 pub type SpaceId = Uuid;
 
@@ -18,6 +19,39 @@ pub enum SpaceIcon {
 impl Default for SpaceIcon {
     fn default() -> Self {
         SpaceIcon::Emoji("🌐".to_string())
+    }
+}
+
+impl SpaceIcon {
+    /// Generate a random emoji icon from a curated list
+    pub fn random() -> Self {
+        // Curated list of emojis good for workspace icons
+        const SPACE_EMOJIS: &[&str] = &[
+            // Nature & Places
+            "🌍", "🌎", "🌏", "🌐", "🏔️", "🌋", "🏕️", "🏖️", "🏜️", "🏝️",
+            // Objects & Symbols  
+            "💼", "📁", "📂", "📚", "📖", "📝", "✏️", "🖊️", "🔬", "🔭",
+            "💡", "🎯", "🎨", "🎬", "🎮", "🎵", "🎸", "🎹", "🏆", "🥇",
+            // Tech & Science
+            "💻", "🖥️", "📱", "⌨️", "🔧", "⚙️", "🛠️", "🔩", "💾", "📀",
+            // Abstract & Shapes
+            "⭐", "🌟", "✨", "💫", "🔥", "⚡", "❄️", "🌈", "☀️", "🌙",
+            // Plants & Animals
+            "🌱", "🌿", "🍀", "🌸", "🌺", "🌻", "🌴", "🌵", "🐱", "🐶",
+            "🦋", "🐝", "🦉", "🦊", "🐺", "🦁", "🐯", "🐻", "🐼", "🐨",
+            // Food (fun)
+            "☕", "🍵", "🧋", "🍺", "🍷", "🍕", "🍔", "🌮", "🍜", "🍣",
+            // Hearts & Emotions
+            "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💖", "💝",
+            // Misc fun
+            "🚀", "🛸", "🎈", "🎁", "🎀", "🏠", "🏢", "🏰", "🗼", "🗽",
+        ];
+        
+        let emoji = SPACE_EMOJIS
+            .choose(&mut rand::thread_rng())
+            .unwrap_or(&"🌐");
+        
+        SpaceIcon::Emoji(emoji.to_string())
     }
 }
 

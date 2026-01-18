@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use super::tab::{Tab, TabId};
-use super::space::{Space, SpaceId, default_spaces};
+use super::space::{Space, SpaceId, SpaceIcon, default_spaces};
 use super::split::{SplitLayout, SplitDirection, PaneId};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,9 +83,9 @@ impl BrowserState {
         }
     }
     
-    /// Create a new space
+    /// Create a new space with a random icon
     pub fn create_space(&mut self, name: impl Into<String>) -> &Space {
-        let space = Space::new(name);
+        let space = Space::with_icon(name, SpaceIcon::random());
         let id = space.id;
         self.spaces.insert(id, space);
         self.space_order.push(id);
