@@ -76,6 +76,12 @@ pub type OnDismissCallback = Box<dyn Fn() + Send + Sync + 'static>;
 /// Callback type for tab switch
 pub type OnTabSwitchCallback = Box<dyn Fn(Uuid) + Send + Sync + 'static>;
 
+/// Callback type for find in page (query, forward)
+pub type OnFindCallback = Box<dyn Fn(&str, bool) + Send + Sync + 'static>;
+
+/// Callback type for clear find
+pub type OnClearFindCallback = Box<dyn Fn() + Send + Sync + 'static>;
+
 /// A suggestion item in the command bar
 #[derive(Debug, Clone)]
 pub struct Suggestion {
@@ -154,6 +160,10 @@ pub struct CommandBar {
     on_dismiss: Option<OnDismissCallback>,
     /// Callback when tab switch is requested
     on_tab_switch: Option<OnTabSwitchCallback>,
+    /// Callback when find in page is requested
+    on_find: Option<OnFindCallback>,
+    /// Callback when find should be cleared
+    on_clear_find: Option<OnClearFindCallback>,
     /// Placeholder text based on mode
     placeholder: String,
     /// Current suggestions (filtered tabs)
@@ -175,6 +185,8 @@ impl CommandBar {
             on_navigate: None,
             on_dismiss: None,
             on_tab_switch: None,
+            on_find: None,
+            on_clear_find: None,
             placeholder: "Enter URL or search...".to_string(),
             suggestions: Vec::new(),
             all_tabs: Vec::new(),
@@ -204,6 +216,22 @@ impl CommandBar {
         F: Fn(Uuid) + Send + Sync + 'static,
     {
         self.on_tab_switch = Some(Box::new(callback));
+    }
+
+    /// Set the callback for find in page
+    pub fn set_on_find<F>(&mut self, callback: F)
+    where
+        F: Fn(&str, bool) + Send + Sync + 'static,
+    {
+        self.on_find = Some(Box::new(callback));
+    }
+
+    /// Set the callback for clearing find
+    pub fn set_on_clear_find<F>(&mut self, callback: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        self.on_clear_find = Some(Box::new(callback));
     }
 
     /// Update the list of available tabs
@@ -411,8 +439,15 @@ impl CommandBar {
                         }
                     }
                     CommandBarMode::Search => {
-                        // TODO: Implement in-page search
-                        log::info!("Search for: {}", text);
+                        // Find next match in page
+                        if !text.is_empty() {
+                            log::info!("Find in page: {}", text);
+                            if let Some(on_find) = &self.on_find {
+                                on_find(&text, true); // true = forward/next
+                            }
+                        }
+                        // Don't hide - keep searching
+                        return;
                     }
                     CommandBarMode::Command => {
                         // TODO: Implement command execution
@@ -434,16 +469,40 @@ impl CommandBar {
                 return;
             }
             "escape" => {
+                // Clear find highlight when closing in search mode
+                if self.mode == CommandBarMode::Search {
+                    if let Some(on_clear_find) = &self.on_clear_find {
+                        on_clear_find();
+                    }
+                }
                 self.hide(window, cx);
                 return;
             }
             "up" => {
-                self.select_previous();
+                if self.mode == CommandBarMode::Search {
+                    // In search mode, up means previous match
+                    if !self.text.is_empty() {
+                        if let Some(on_find) = &self.on_find {
+                            on_find(&self.text, false); // false = backward/prev
+                        }
+                    }
+                } else {
+                    self.select_previous();
+                }
                 cx.notify();
                 return;
             }
             "down" => {
-                self.select_next();
+                if self.mode == CommandBarMode::Search {
+                    // In search mode, down means next match
+                    if !self.text.is_empty() {
+                        if let Some(on_find) = &self.on_find {
+                            on_find(&self.text, true); // true = forward/next
+                        }
+                    }
+                } else {
+                    self.select_next();
+                }
                 cx.notify();
                 return;
             }

@@ -852,6 +852,71 @@ impl CdpClient {
         }))).await?;
         Ok(())
     }
+
+    // ============================================================
+    // Find in Page
+    // ============================================================
+
+    /// Find text in the page using JavaScript's window.find() API
+    /// Returns the number of matches found (estimated)
+    pub async fn find_in_page(&self, query: &str, case_sensitive: bool, forward: bool) -> Result<bool, String> {
+        let js_code = format!(
+            r#"window.find("{}", {}, {}, true, false, true, false)"#,
+            query.replace('\\', "\\\\").replace('"', "\\\""),
+            case_sensitive,
+            !forward // backward flag
+        );
+        
+        let result = self.evaluate(&js_code).await?;
+        
+        // window.find returns true if a match was found
+        Ok(result.as_bool().unwrap_or(false))
+    }
+
+    /// Find text in page for a specific session
+    pub async fn find_in_page_session(&self, session_id: &str, query: &str, case_sensitive: bool, forward: bool) -> Result<bool, String> {
+        let js_code = format!(
+            r#"window.find("{}", {}, {}, true, false, true, false)"#,
+            query.replace('\\', "\\\\").replace('"', "\\\""),
+            case_sensitive,
+            !forward
+        );
+        
+        let result = self.send_to_session(
+            session_id,
+            "Runtime.evaluate",
+            Some(serde_json::json!({
+                "expression": js_code,
+                "returnByValue": true
+            }))
+        ).await?;
+        
+        let found = result.get("result")
+            .and_then(|r| r.get("value"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        
+        Ok(found)
+    }
+
+    /// Clear find-in-page selection
+    pub async fn clear_find(&self) -> Result<(), String> {
+        self.evaluate("window.getSelection().removeAllRanges()").await?;
+        Ok(())
+    }
+
+    /// Clear find-in-page selection for a specific session
+    pub async fn clear_find_session(&self, session_id: &str) -> Result<(), String> {
+        self.send_to_session(
+            session_id,
+            "Runtime.evaluate",
+            Some(serde_json::json!({
+                "expression": "window.getSelection().removeAllRanges()",
+                "returnByValue": true
+            }))
+        ).await?;
+        Ok(())
+    }
 }
 
 /// Information about a browser target (tab/page)

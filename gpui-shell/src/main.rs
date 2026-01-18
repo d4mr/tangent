@@ -117,6 +117,13 @@ enum BrowserCommand {
         text: Option<String>,
         code: Option<String>,
     },
+    /// Find in page (query, forward - true for next, false for prev)
+    FindInPage {
+        query: String,
+        forward: bool,
+    },
+    /// Clear find highlight
+    ClearFind,
 }
 
 // For backwards compatibility with single-tab page info polling
@@ -221,6 +228,18 @@ impl TangentApp {
             command_bar.update(cx, |bar, cx| {
                 bar.set_tabs(suggestions);
                 bar.set_mode(CommandBarMode::TabSwitch, cx);
+                bar.show(None, window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Show the command bar in search mode (find in page)
+    fn show_command_bar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.command_bar_visible = true;
+        if let Some(command_bar) = &self.command_bar {
+            command_bar.update(cx, |bar, cx| {
+                bar.set_mode(CommandBarMode::Search, cx);
                 bar.show(None, window, cx);
             });
         }
@@ -588,6 +607,8 @@ impl Render for TangentApp {
         if self.command_bar.is_none() {
             let cmd_tx = self.browser_cmd_tx.clone();
             let cmd_tx_switch = self.browser_cmd_tx.clone();
+            let cmd_tx_find = self.browser_cmd_tx.clone();
+            let cmd_tx_clear = self.browser_cmd_tx.clone();
             // We need to get a WeakEntity to notify the app when command bar dismisses
             // For now, just create without dismiss callback (will add later with proper entity communication)
             let command_bar = cx.new(|cx| {
@@ -604,6 +625,23 @@ impl Render for TangentApp {
                     bar.set_on_tab_switch(move |tab_id| {
                         log::info!("Command bar switch to tab: {}", tab_id);
                         let _ = tx.send(BrowserCommand::SwitchTab(tab_id));
+                    });
+                }
+                // Set up find in page callback
+                if let Some(tx) = cmd_tx_find {
+                    bar.set_on_find(move |query, forward| {
+                        log::info!("Command bar find: query='{}', forward={}", query, forward);
+                        let _ = tx.send(BrowserCommand::FindInPage {
+                            query: query.to_string(),
+                            forward,
+                        });
+                    });
+                }
+                // Set up clear find callback
+                if let Some(tx) = cmd_tx_clear {
+                    bar.set_on_clear_find(move || {
+                        log::info!("Command bar clear find");
+                        let _ = tx.send(BrowserCommand::ClearFind);
                     });
                 }
                 bar
@@ -713,6 +751,11 @@ impl Render for TangentApp {
                         log::info!("Vertical split created, now {} panes", this.browser_state.pane_count());
                         cx.notify();
                     }
+                }
+                // Cmd+F for find in page
+                else if keystroke.key.as_str() == "f" && keystroke.modifiers.platform {
+                    log::info!("Cmd+F pressed, opening find in page");
+                    this.show_command_bar_search(window, cx);
                 }
             }))
             .relative()
@@ -1922,6 +1965,26 @@ fn spawn_chromium_browser(
                                             code.as_deref()
                                         ).await {
                                             log::warn!("Failed to send key event: {}", e);
+                                        }
+                                    }
+                                    Some(BrowserCommand::FindInPage { query, forward }) => {
+                                        log::debug!("Find in page: query='{}', forward={}", query, forward);
+                                        let cdp_arc = browser.cdp_client();
+                                        let cdp_guard = cdp_arc.lock().await;
+                                        if let Some(cdp) = cdp_guard.as_ref() {
+                                            if let Err(e) = cdp.find_in_page(&query, false, forward).await {
+                                                log::warn!("Failed to find in page: {}", e);
+                                            }
+                                        }
+                                    }
+                                    Some(BrowserCommand::ClearFind) => {
+                                        log::debug!("Clear find");
+                                        let cdp_arc = browser.cdp_client();
+                                        let cdp_guard = cdp_arc.lock().await;
+                                        if let Some(cdp) = cdp_guard.as_ref() {
+                                            if let Err(e) = cdp.clear_find().await {
+                                                log::warn!("Failed to clear find: {}", e);
+                                            }
                                         }
                                     }
                                     None => {
