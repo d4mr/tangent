@@ -2093,17 +2093,13 @@ fn main() {
         // Activate the app and bring windows to front
         cx.activate(true);
         
-        // Force activation again after a short delay to ensure window is visible
-        // This is needed because the window might not exist yet when force_app_active is first called
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            platform::force_app_active();
-            log::info!("Delayed force_app_active called");
-        });
-        
-        // Start a background timer to force window redraws
-        // This works around CVDisplayLink not firing when app isn't fully active
-        platform::start_redraw_timer(33); // ~30 FPS
+        // NOTE: All the platform::force_app_active() and start_redraw_timer()
+        // workarounds have been removed. They crash because AppKit APIs must
+        // only be called from the main thread, and spawning threads to call
+        // them violates that rule.
+        //
+        // The proper fix is to build a real Chromium content embedder,
+        // not hacky window capture approaches.
     });
     
     log::info!("Application exiting");
