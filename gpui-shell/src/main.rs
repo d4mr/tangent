@@ -19,7 +19,7 @@ use state::space::{SpaceId, SpaceIcon};
 use state::split::{SplitLayout, SplitDirection, PaneId};
 use state::{BrowserState, load_state_or_default, save_state};
 use ui::colors::Colors;
-use ui::command_bar::CommandBar;
+use ui::command_bar::{CommandBar, CommandBarMode, Suggestion};
 use ui::url_bar::UrlBar;
 use ui::webview::WebView;
 use ui::InputEvent;
@@ -81,6 +81,8 @@ enum BrowserMessage {
     TabCreated(TabId),
     /// Tab closed
     TabClosed(TabId),
+    /// Tab switched (active tab changed)
+    TabSwitched(TabId),
 }
 
 /// Commands sent to the browser
@@ -172,7 +174,7 @@ impl TangentApp {
         }
     }
 
-    /// Show the command bar
+    /// Show the command bar in navigate mode
     fn show_command_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.command_bar_visible = true;
         if let Some(command_bar) = &self.command_bar {
@@ -181,7 +183,44 @@ impl TangentApp {
                 .map(|t| t.url.clone());
             
             command_bar.update(cx, |bar, cx| {
+                bar.set_mode(CommandBarMode::Navigate, cx);
                 bar.show(initial_url.as_deref(), window, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Show the command bar in tab switch mode
+    fn show_command_bar_tab_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.command_bar_visible = true;
+        if let Some(command_bar) = &self.command_bar {
+            // Build tab suggestions from all tabs across all spaces
+            let suggestions: Vec<Suggestion> = self.browser_state.tabs
+                .values()
+                .map(|tab| {
+                    // Get favicon letter from domain
+                    let icon = url::Url::parse(&tab.url)
+                        .ok()
+                        .and_then(|u| u.host_str().map(|s| s.to_string()))
+                        .and_then(|domain| {
+                            let domain = domain.strip_prefix("www.").unwrap_or(&domain);
+                            domain.chars().next().map(|c| c.to_uppercase().to_string())
+                        })
+                        .unwrap_or_else(|| "?".to_string());
+                    
+                    Suggestion {
+                        id: tab.id,
+                        title: tab.title.clone(),
+                        subtitle: tab.url.clone(),
+                        icon,
+                    }
+                })
+                .collect();
+            
+            command_bar.update(cx, |bar, cx| {
+                bar.set_tabs(suggestions);
+                bar.set_mode(CommandBarMode::TabSwitch, cx);
+                bar.show(None, window, cx);
             });
         }
         cx.notify();
@@ -334,6 +373,22 @@ impl TangentApp {
                             log::info!("Tab {} closed", tab_id);
                             let _ = this.update(cx, |app, cx| {
                                 app.browser_state.close_tab(tab_id);
+                                cx.notify();
+                            });
+                        }
+                        BrowserMessage::TabSwitched(tab_id) => {
+                            log::info!("Tab {} switched", tab_id);
+                            let _ = this.update(cx, |app, cx| {
+                                app.browser_state.active_tab = Some(tab_id);
+                                // Update URL bar
+                                if let Some(tab) = app.browser_state.tabs.get(&tab_id) {
+                                    let tab_url = tab.url.clone();
+                                    if let Some(url_bar) = &app.url_bar {
+                                        url_bar.update(cx, |bar, cx| {
+                                            bar.set_url(&tab_url, cx);
+                                        });
+                                    }
+                                }
                                 cx.notify();
                             });
                         }
@@ -531,6 +586,7 @@ impl Render for TangentApp {
         // Create command bar if it doesn't exist
         if self.command_bar.is_none() {
             let cmd_tx = self.browser_cmd_tx.clone();
+            let cmd_tx_switch = self.browser_cmd_tx.clone();
             // We need to get a WeakEntity to notify the app when command bar dismisses
             // For now, just create without dismiss callback (will add later with proper entity communication)
             let command_bar = cx.new(|cx| {
@@ -540,6 +596,13 @@ impl Render for TangentApp {
                     bar.set_on_navigate(move |url| {
                         log::info!("Command bar navigate to: {}", url);
                         let _ = tx.send(BrowserCommand::Navigate(url.to_string()));
+                    });
+                }
+                // Set up tab switch callback
+                if let Some(tx) = cmd_tx_switch {
+                    bar.set_on_tab_switch(move |tab_id| {
+                        log::info!("Command bar switch to tab: {}", tab_id);
+                        let _ = tx.send(BrowserCommand::SwitchTab(tab_id));
                     });
                 }
                 bar
@@ -574,10 +637,15 @@ impl Render for TangentApp {
             // Handle global keyboard shortcuts
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 let keystroke = &event.keystroke;
-                // Cmd+L to open command bar
+                // Cmd+L to open command bar (navigate mode)
                 if keystroke.key.as_str() == "l" && keystroke.modifiers.platform {
                     log::info!("Cmd+L pressed, opening command bar");
                     this.show_command_bar(window, cx);
+                }
+                // Cmd+K to open command bar (tab switch mode)
+                else if keystroke.key.as_str() == "k" && keystroke.modifiers.platform {
+                    log::info!("Cmd+K pressed, opening tab switcher");
+                    this.show_command_bar_tab_switch(window, cx);
                 }
                 // Cmd+T for new tab
                 else if keystroke.key.as_str() == "t" && keystroke.modifiers.platform {
@@ -1700,6 +1768,9 @@ fn spawn_chromium_browser(
                                         log::info!("Switch tab command received: {}", tab_id);
                                         if let Err(e) = tab_manager.switch_to_tab(tab_id).await {
                                             log::error!("Failed to switch tab: {}", e);
+                                        } else {
+                                            // Notify UI that tab was switched
+                                            let _ = tx.send(BrowserMessage::TabSwitched(tab_id));
                                         }
                                     }
                                     Some(BrowserCommand::MouseEvent { event_type, x, y, button, click_count }) => {

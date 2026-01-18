@@ -10,11 +10,29 @@ use gpui::{
 
 use super::colors::Colors;
 
+use uuid::Uuid;
+
 /// Callback type for navigation
 pub type OnNavigateCallback = Box<dyn Fn(&str) + Send + Sync + 'static>;
 
 /// Callback type for dismiss
 pub type OnDismissCallback = Box<dyn Fn() + Send + Sync + 'static>;
+
+/// Callback type for tab switch
+pub type OnTabSwitchCallback = Box<dyn Fn(Uuid) + Send + Sync + 'static>;
+
+/// A suggestion item in the command bar
+#[derive(Debug, Clone)]
+pub struct Suggestion {
+    /// Unique identifier (tab ID for tabs)
+    pub id: Uuid,
+    /// Primary text (tab title)
+    pub title: String,
+    /// Secondary text (URL)
+    pub subtitle: String,
+    /// Icon/emoji
+    pub icon: String,
+}
 
 /// Mode the command bar is in
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +43,8 @@ pub enum CommandBarMode {
     Search,
     /// Execute command
     Command,
+    /// Switch to a tab
+    TabSwitch,
 }
 
 pub struct CommandBar {
@@ -40,8 +60,16 @@ pub struct CommandBar {
     on_navigate: Option<OnNavigateCallback>,
     /// Callback when dismissed
     on_dismiss: Option<OnDismissCallback>,
+    /// Callback when tab switch is requested
+    on_tab_switch: Option<OnTabSwitchCallback>,
     /// Placeholder text based on mode
     placeholder: String,
+    /// Current suggestions (filtered tabs)
+    suggestions: Vec<Suggestion>,
+    /// All available tabs (set from outside)
+    all_tabs: Vec<Suggestion>,
+    /// Currently selected suggestion index
+    selected_index: usize,
 }
 
 impl CommandBar {
@@ -54,7 +82,11 @@ impl CommandBar {
             mode: CommandBarMode::Navigate,
             on_navigate: None,
             on_dismiss: None,
+            on_tab_switch: None,
             placeholder: "Enter URL or search...".to_string(),
+            suggestions: Vec::new(),
+            all_tabs: Vec::new(),
+            selected_index: 0,
         }
     }
 
@@ -74,6 +106,59 @@ impl CommandBar {
         self.on_dismiss = Some(Box::new(callback));
     }
 
+    /// Set the callback for tab switch
+    pub fn set_on_tab_switch<F>(&mut self, callback: F)
+    where
+        F: Fn(Uuid) + Send + Sync + 'static,
+    {
+        self.on_tab_switch = Some(Box::new(callback));
+    }
+
+    /// Update the list of available tabs
+    pub fn set_tabs(&mut self, tabs: Vec<Suggestion>) {
+        self.all_tabs = tabs;
+        self.filter_suggestions();
+    }
+
+    /// Filter suggestions based on current text
+    fn filter_suggestions(&mut self) {
+        let query = self.text.to_lowercase();
+        
+        if query.is_empty() {
+            // Show all tabs when empty
+            self.suggestions = self.all_tabs.clone();
+        } else {
+            // Filter tabs by title or URL
+            self.suggestions = self.all_tabs
+                .iter()
+                .filter(|s| {
+                    s.title.to_lowercase().contains(&query) ||
+                    s.subtitle.to_lowercase().contains(&query)
+                })
+                .cloned()
+                .collect();
+        }
+        
+        // Reset selection if out of bounds
+        if self.selected_index >= self.suggestions.len() {
+            self.selected_index = 0;
+        }
+    }
+
+    /// Move selection up
+    fn select_previous(&mut self) {
+        if !self.suggestions.is_empty() && self.selected_index > 0 {
+            self.selected_index -= 1;
+        }
+    }
+
+    /// Move selection down
+    fn select_next(&mut self) {
+        if !self.suggestions.is_empty() && self.selected_index < self.suggestions.len() - 1 {
+            self.selected_index += 1;
+        }
+    }
+
     /// Set the mode and update placeholder
     pub fn set_mode(&mut self, mode: CommandBarMode, cx: &mut Context<Self>) {
         self.mode = mode;
@@ -81,7 +166,14 @@ impl CommandBar {
             CommandBarMode::Navigate => "Enter URL or search...".to_string(),
             CommandBarMode::Search => "Search in page...".to_string(),
             CommandBarMode::Command => "Run command...".to_string(),
+            CommandBarMode::TabSwitch => "Switch to tab...".to_string(),
         };
+        
+        // In TabSwitch mode, show all tabs initially
+        if mode == CommandBarMode::TabSwitch {
+            self.filter_suggestions();
+        }
+        
         cx.notify();
     }
 
@@ -151,6 +243,16 @@ impl CommandBar {
                         // TODO: Implement command execution
                         log::info!("Command: {}", text);
                     }
+                    CommandBarMode::TabSwitch => {
+                        // Switch to selected tab
+                        if let Some(suggestion) = self.suggestions.get(self.selected_index) {
+                            let tab_id = suggestion.id;
+                            log::info!("Switching to tab: {} - {}", tab_id, suggestion.title);
+                            if let Some(on_tab_switch) = &self.on_tab_switch {
+                                on_tab_switch(tab_id);
+                            }
+                        }
+                    }
                 }
                 
                 self.hide(window, cx);
@@ -158,6 +260,16 @@ impl CommandBar {
             }
             "escape" => {
                 self.hide(window, cx);
+                return;
+            }
+            "up" => {
+                self.select_previous();
+                cx.notify();
+                return;
+            }
+            "down" => {
+                self.select_next();
+                cx.notify();
                 return;
             }
             "backspace" => {
@@ -169,6 +281,7 @@ impl CommandBar {
                         .unwrap_or(0);
                     self.text.replace_range(prev_boundary..self.cursor, "");
                     self.cursor = prev_boundary;
+                    self.filter_suggestions();
                     cx.notify();
                 }
                 return;
@@ -181,6 +294,7 @@ impl CommandBar {
                         .map(|c| self.cursor + c.len_utf8())
                         .unwrap_or(self.text.len());
                     self.text.replace_range(self.cursor..next_boundary, "");
+                    self.filter_suggestions();
                     cx.notify();
                 }
                 return;
@@ -224,6 +338,7 @@ impl CommandBar {
             {
                 self.text.insert_str(self.cursor, key_char);
                 self.cursor += key_char.len();
+                self.filter_suggestions();
                 cx.notify();
             }
         }
@@ -243,6 +358,10 @@ impl Render for CommandBar {
         let cursor = self.cursor.min(text.len());
         let placeholder = self.placeholder.clone();
         let is_empty = text.is_empty();
+        let mode = self.mode;
+        let suggestions = self.suggestions.clone();
+        let selected_index = self.selected_index;
+        let show_suggestions = mode == CommandBarMode::TabSwitch && !suggestions.is_empty();
         
         // Split text at cursor for rendering
         let (before_cursor, after_cursor) = if cursor <= text.len() {
@@ -279,12 +398,14 @@ impl Render for CommandBar {
                     .rounded(px(12.0))
                     .shadow_lg()
                     .overflow_hidden()
+                    .flex()
+                    .flex_col()
                     .on_mouse_down(gpui::MouseButton::Left, |_event, _window, _cx| {
                         // Clicks on the bar don't dismiss (handled by parent click)
                     })
                     .on_key_down(cx.listener(Self::handle_key_down))
+                    // Input area
                     .child(
-                        // Input area
                         div()
                             .id("command-bar-input")
                             .w_full()
@@ -298,7 +419,7 @@ impl Render for CommandBar {
                                 div()
                                     .text_lg()
                                     .text_color(Colors::text_muted())
-                                    .child("⌘")
+                                    .child(if mode == CommandBarMode::TabSwitch { "→" } else { "⌘" })
                             )
                             // Text input area
                             .child(
@@ -341,9 +462,74 @@ impl Render for CommandBar {
                                     .py(px(2.0))
                                     .rounded(px(4.0))
                                     .bg(Colors::bg_tertiary())
-                                    .child("Esc to close")
+                                    .child(if mode == CommandBarMode::TabSwitch { "↑↓ Enter" } else { "Esc to close" })
                             )
                     )
+                    // Suggestions list (for TabSwitch mode)
+                    .when(show_suggestions, |el| {
+                        el.child(
+                            div()
+                                .id("suggestions-list")
+                                .w_full()
+                                .max_h(px(300.0))
+                                .overflow_y_scroll()
+                                .border_t_1()
+                                .border_color(Colors::border_subtle())
+                                .children(suggestions.iter().enumerate().map(|(idx, suggestion)| {
+                                    let is_selected = idx == selected_index;
+                                    let title = suggestion.title.clone();
+                                    let subtitle = suggestion.subtitle.clone();
+                                    let icon = suggestion.icon.clone();
+                                    
+                                    div()
+                                        .id(gpui::ElementId::Name(format!("suggestion-{}", idx).into()))
+                                        .w_full()
+                                        .h(px(44.0))
+                                        .px(px(16.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(12.0))
+                                        .cursor_pointer()
+                                        .when(is_selected, |e| e.bg(Colors::bg_active()))
+                                        .when(!is_selected, |e| e.hover(|h| h.bg(Colors::bg_hover())))
+                                        // Icon
+                                        .child(
+                                            div()
+                                                .size(px(24.0))
+                                                .rounded(px(6.0))
+                                                .bg(Colors::bg_tertiary())
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .text_sm()
+                                                .child(icon)
+                                        )
+                                        // Title and subtitle
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(Colors::text_primary())
+                                                        .text_ellipsis()
+                                                        .child(title)
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(Colors::text_muted())
+                                                        .text_ellipsis()
+                                                        .child(subtitle)
+                                                )
+                                        )
+                                }))
+                        )
+                    })
             )
     }
 }
