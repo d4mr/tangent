@@ -213,6 +213,7 @@ impl TangentApp {
                         title: tab.title.clone(),
                         subtitle: tab.url.clone(),
                         icon,
+                        suggestion_type: ui::command_bar::SuggestionType::Tab,
                     }
                 })
                 .collect();

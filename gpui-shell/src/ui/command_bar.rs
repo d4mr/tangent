@@ -5,12 +5,67 @@
 
 use gpui::{
     div, prelude::*, px, App, Context, FocusHandle,
-    Focusable, IntoElement, KeyDownEvent, Render, Window,
+    Focusable, IntoElement, KeyDownEvent, Render, Window, MouseButton,
 };
 
 use super::colors::Colors;
 
 use uuid::Uuid;
+
+/// Popular sites for autocomplete suggestions
+const POPULAR_SITES: &[(&str, &str, &str)] = &[
+    // Search engines
+    ("google.com", "Google", "Search engine"),
+    ("duckduckgo.com", "DuckDuckGo", "Privacy-focused search"),
+    ("bing.com", "Bing", "Microsoft search"),
+    // Social
+    ("twitter.com", "X (Twitter)", "Social media"),
+    ("facebook.com", "Facebook", "Social network"),
+    ("instagram.com", "Instagram", "Photo sharing"),
+    ("linkedin.com", "LinkedIn", "Professional network"),
+    ("reddit.com", "Reddit", "Communities"),
+    // Video
+    ("youtube.com", "YouTube", "Video platform"),
+    ("twitch.tv", "Twitch", "Live streaming"),
+    ("netflix.com", "Netflix", "Streaming service"),
+    // Dev/Tech
+    ("github.com", "GitHub", "Code hosting"),
+    ("stackoverflow.com", "Stack Overflow", "Developer Q&A"),
+    ("docs.rs", "docs.rs", "Rust documentation"),
+    ("crates.io", "crates.io", "Rust packages"),
+    ("npmjs.com", "npm", "JavaScript packages"),
+    ("developer.mozilla.org", "MDN", "Web docs"),
+    // News
+    ("news.ycombinator.com", "Hacker News", "Tech news"),
+    ("techcrunch.com", "TechCrunch", "Tech news"),
+    ("theverge.com", "The Verge", "Tech news"),
+    // Productivity
+    ("example.com", "Gmail", "Email"),
+    ("drive.google.com", "Google Drive", "Cloud storage"),
+    ("notion.so", "Notion", "Notes & docs"),
+    ("figma.com", "Figma", "Design tool"),
+    ("slack.com", "Slack", "Team chat"),
+    ("discord.com", "Discord", "Chat platform"),
+    // Shopping
+    ("amazon.com", "Amazon", "Shopping"),
+    ("ebay.com", "eBay", "Marketplace"),
+    // Reference
+    ("wikipedia.org", "Wikipedia", "Encyclopedia"),
+    ("medium.com", "Medium", "Blogging platform"),
+];
+
+/// URL suggestion type
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SuggestionType {
+    /// An open tab
+    Tab,
+    /// A URL from history or popular sites
+    Url,
+    /// A search query
+    Search,
+    /// URL completion (e.g., adding .com)
+    UrlCompletion,
+}
 
 /// Callback type for navigation
 pub type OnNavigateCallback = Box<dyn Fn(&str) + Send + Sync + 'static>;
@@ -24,14 +79,51 @@ pub type OnTabSwitchCallback = Box<dyn Fn(Uuid) + Send + Sync + 'static>;
 /// A suggestion item in the command bar
 #[derive(Debug, Clone)]
 pub struct Suggestion {
-    /// Unique identifier (tab ID for tabs)
+    /// Unique identifier (tab ID for tabs, or hash of URL for URLs)
     pub id: Uuid,
-    /// Primary text (tab title)
+    /// Primary text (tab title or site name)
     pub title: String,
-    /// Secondary text (URL)
+    /// Secondary text (URL or description)
     pub subtitle: String,
     /// Icon/emoji
     pub icon: String,
+    /// Type of suggestion
+    pub suggestion_type: SuggestionType,
+}
+
+impl Suggestion {
+    /// Create a URL suggestion from a popular site
+    pub fn from_popular_site(domain: &str, name: &str, _description: &str) -> Self {
+        Self {
+            id: Uuid::new_v5(&Uuid::NAMESPACE_URL, domain.as_bytes()),
+            title: name.to_string(),
+            subtitle: format!("https://{}", domain),
+            icon: domain.chars().next().unwrap_or('🌐').to_uppercase().to_string(),
+            suggestion_type: SuggestionType::Url,
+        }
+    }
+    
+    /// Create a URL completion suggestion
+    pub fn url_completion(_base: &str, completed: &str) -> Self {
+        Self {
+            id: Uuid::new_v5(&Uuid::NAMESPACE_URL, completed.as_bytes()),
+            title: completed.to_string(),
+            subtitle: format!("https://{}", completed),
+            icon: "→".to_string(),
+            suggestion_type: SuggestionType::UrlCompletion,
+        }
+    }
+    
+    /// Create a search suggestion
+    pub fn search_query(query: &str) -> Self {
+        Self {
+            id: Uuid::new_v5(&Uuid::NAMESPACE_URL, query.as_bytes()),
+            title: format!("Search for \"{}\"", query),
+            subtitle: "DuckDuckGo".to_string(),
+            icon: "🔍".to_string(),
+            suggestion_type: SuggestionType::Search,
+        }
+    }
 }
 
 /// Mode the command bar is in
@@ -120,23 +212,90 @@ impl CommandBar {
         self.filter_suggestions();
     }
 
-    /// Filter suggestions based on current text
+    /// Filter suggestions based on current text and mode
     fn filter_suggestions(&mut self) {
-        let query = self.text.to_lowercase();
+        let query = self.text.to_lowercase().trim().to_string();
         
-        if query.is_empty() {
-            // Show all tabs when empty
-            self.suggestions = self.all_tabs.clone();
-        } else {
-            // Filter tabs by title or URL
-            self.suggestions = self.all_tabs
-                .iter()
-                .filter(|s| {
-                    s.title.to_lowercase().contains(&query) ||
-                    s.subtitle.to_lowercase().contains(&query)
-                })
-                .cloned()
-                .collect();
+        match self.mode {
+            CommandBarMode::TabSwitch => {
+                // Filter tabs by title or URL
+                if query.is_empty() {
+                    self.suggestions = self.all_tabs.clone();
+                } else {
+                    self.suggestions = self.all_tabs
+                        .iter()
+                        .filter(|s| {
+                            s.title.to_lowercase().contains(&query) ||
+                            s.subtitle.to_lowercase().contains(&query)
+                        })
+                        .cloned()
+                        .collect();
+                }
+            }
+            CommandBarMode::Navigate => {
+                self.suggestions.clear();
+                
+                if query.is_empty() {
+                    // No suggestions when empty in navigate mode
+                    return;
+                }
+                
+                // First, check if input looks like a URL
+                let looks_like_url = query.contains('.') && !query.contains(' ');
+                let looks_like_partial_domain = !query.contains('.') && !query.contains(' ') && query.len() >= 2;
+                
+                // Add matching popular sites
+                let matching_sites: Vec<Suggestion> = POPULAR_SITES
+                    .iter()
+                    .filter(|(domain, name, _)| {
+                        domain.to_lowercase().contains(&query) ||
+                        name.to_lowercase().contains(&query)
+                    })
+                    .take(5) // Limit popular site suggestions
+                    .map(|(domain, name, desc)| Suggestion::from_popular_site(domain, name, desc))
+                    .collect();
+                
+                self.suggestions.extend(matching_sites);
+                
+                // Add URL completion suggestions for partial domains
+                if looks_like_partial_domain && !looks_like_url {
+                    // Suggest common TLDs
+                    for tld in &[".com", ".org", ".io", ".dev", ".net"] {
+                        let completed = format!("{}{}", query, tld);
+                        // Only add if not already a popular site match
+                        if !self.suggestions.iter().any(|s| s.subtitle.contains(&completed)) {
+                            self.suggestions.push(Suggestion::url_completion(&query, &completed));
+                        }
+                    }
+                }
+                
+                // If it looks like a URL already, add "Go to" suggestion
+                if looks_like_url {
+                    let url = if query.starts_with("http://") || query.starts_with("https://") {
+                        query.clone()
+                    } else {
+                        format!("https://{}", query)
+                    };
+                    
+                    // Add as first suggestion
+                    self.suggestions.insert(0, Suggestion {
+                        id: Uuid::new_v5(&Uuid::NAMESPACE_URL, url.as_bytes()),
+                        title: format!("Go to {}", query),
+                        subtitle: url,
+                        icon: "→".to_string(),
+                        suggestion_type: SuggestionType::Url,
+                    });
+                }
+                
+                // Add search suggestion at the end if there's any text
+                if !query.is_empty() {
+                    self.suggestions.push(Suggestion::search_query(&self.text));
+                }
+            }
+            _ => {
+                // Other modes don't have suggestions yet
+                self.suggestions.clear();
+            }
         }
         
         // Reset selection if out of bounds
@@ -218,17 +377,33 @@ impl CommandBar {
                 // Process based on mode
                 match self.mode {
                     CommandBarMode::Navigate => {
-                        // Check if it looks like a URL
-                        let url = if text.contains('.') && !text.contains(' ') {
-                            // Looks like a URL - add https:// if no protocol
-                            if text.starts_with("http://") || text.starts_with("https://") {
-                                text
-                            } else {
-                                format!("https://{}", text)
+                        // Check if we have a selected suggestion
+                        let url = if let Some(suggestion) = self.suggestions.get(self.selected_index) {
+                            match suggestion.suggestion_type {
+                                SuggestionType::Url | SuggestionType::UrlCompletion => {
+                                    // Use the suggestion's URL (in subtitle)
+                                    suggestion.subtitle.clone()
+                                }
+                                SuggestionType::Search => {
+                                    // Search query
+                                    format!("https://duckduckgo.com/?q={}", urlencoding::encode(&text))
+                                }
+                                SuggestionType::Tab => {
+                                    // Shouldn't happen in navigate mode, but handle it
+                                    suggestion.subtitle.clone()
+                                }
                             }
                         } else {
-                            // Treat as search query - use DuckDuckGo
-                            format!("https://duckduckgo.com/?q={}", urlencoding::encode(&text))
+                            // No suggestion selected, use original logic
+                            if text.contains('.') && !text.contains(' ') {
+                                if text.starts_with("http://") || text.starts_with("https://") {
+                                    text
+                                } else {
+                                    format!("https://{}", text)
+                                }
+                            } else {
+                                format!("https://duckduckgo.com/?q={}", urlencoding::encode(&text))
+                            }
                         };
                         
                         if let Some(on_navigate) = &self.on_navigate {
@@ -361,7 +536,7 @@ impl Render for CommandBar {
         let mode = self.mode;
         let suggestions = self.suggestions.clone();
         let selected_index = self.selected_index;
-        let show_suggestions = mode == CommandBarMode::TabSwitch && !suggestions.is_empty();
+        let show_suggestions = (mode == CommandBarMode::TabSwitch || mode == CommandBarMode::Navigate) && !suggestions.is_empty();
         
         // Split text at cursor for rendering
         let (before_cursor, after_cursor) = if cursor <= text.len() {
@@ -465,7 +640,7 @@ impl Render for CommandBar {
                                     .child(if mode == CommandBarMode::TabSwitch { "↑↓ Enter" } else { "Esc to close" })
                             )
                     )
-                    // Suggestions list (for TabSwitch mode)
+                    // Suggestions list (for TabSwitch and Navigate modes)
                     .when(show_suggestions, |el| {
                         el.child(
                             div()
@@ -480,6 +655,8 @@ impl Render for CommandBar {
                                     let title = suggestion.title.clone();
                                     let subtitle = suggestion.subtitle.clone();
                                     let icon = suggestion.icon.clone();
+                                    let suggestion_type = suggestion.suggestion_type.clone();
+                                    let suggestion_id = suggestion.id;
                                     
                                     div()
                                         .id(gpui::ElementId::Name(format!("suggestion-{}", idx).into()))
@@ -492,6 +669,33 @@ impl Render for CommandBar {
                                         .cursor_pointer()
                                         .when(is_selected, |e| e.bg(Colors::bg_active()))
                                         .when(!is_selected, |e| e.hover(|h| h.bg(Colors::bg_hover())))
+                                        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _event: &gpui::MouseDownEvent, window, cx| {
+                                            // Handle click on suggestion
+                                            match suggestion_type {
+                                                SuggestionType::Tab => {
+                                                    if let Some(on_tab_switch) = &this.on_tab_switch {
+                                                        on_tab_switch(suggestion_id);
+                                                    }
+                                                }
+                                                SuggestionType::Url | SuggestionType::UrlCompletion => {
+                                                    // Navigate to the URL
+                                                    if let Some(s) = this.suggestions.get(idx) {
+                                                        if let Some(on_navigate) = &this.on_navigate {
+                                                            on_navigate(&s.subtitle);
+                                                        }
+                                                    }
+                                                }
+                                                SuggestionType::Search => {
+                                                    // Perform search
+                                                    let query = &this.text;
+                                                    let url = format!("https://duckduckgo.com/?q={}", urlencoding::encode(query));
+                                                    if let Some(on_navigate) = &this.on_navigate {
+                                                        on_navigate(&url);
+                                                    }
+                                                }
+                                            }
+                                            this.hide(window, cx);
+                                        }))
                                         // Icon
                                         .child(
                                             div()
@@ -526,6 +730,18 @@ impl Render for CommandBar {
                                                         .text_ellipsis()
                                                         .child(subtitle)
                                                 )
+                                        )
+                                        // Type indicator on the right
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(Colors::text_muted())
+                                                .child(match suggestion_type {
+                                                    SuggestionType::Tab => "Tab",
+                                                    SuggestionType::Url => "URL",
+                                                    SuggestionType::UrlCompletion => "Go",
+                                                    SuggestionType::Search => "Search",
+                                                })
                                         )
                                 }))
                         )
