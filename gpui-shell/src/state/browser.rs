@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use super::tab::{Tab, TabId};
 use super::space::{Space, SpaceId, default_spaces};
+use super::split::{SplitLayout, SplitDirection, PaneId};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BrowserState {
@@ -20,10 +21,18 @@ pub struct BrowserState {
     pub space_order: Vec<SpaceId>,
     /// Currently active space
     pub active_space: Option<SpaceId>,
+    /// Split view layout
+    #[serde(default)]
+    pub layout: SplitLayout,
+    /// Currently focused pane
+    pub active_pane: Option<PaneId>,
 }
 
 impl BrowserState {
     pub fn new() -> Self {
+        let layout = SplitLayout::default();
+        let active_pane = Some(layout.first_pane().id);
+        
         let mut state = Self {
             tabs: HashMap::new(),
             tab_order: Vec::new(),
@@ -31,6 +40,8 @@ impl BrowserState {
             spaces: HashMap::new(),
             space_order: Vec::new(),
             active_space: None,
+            layout,
+            active_pane,
         };
         
         // Create default spaces
@@ -299,6 +310,83 @@ impl BrowserState {
                 }
             }
         }
+    }
+    
+    // ========== Split View Methods ==========
+    
+    /// Split the active pane in the given direction
+    pub fn split_active_pane(&mut self, direction: SplitDirection) -> bool {
+        if let Some(pane_id) = self.active_pane {
+            // Clone the current tab for the new pane, or use None
+            let new_tab_id = self.active_tab;
+            if self.layout.split_pane(pane_id, direction, new_tab_id) {
+                // Focus the new pane (it's the second one after split)
+                if let Some(panes) = self.layout.all_panes().last() {
+                    self.active_pane = Some(panes.id);
+                }
+                return true;
+            }
+        }
+        false
+    }
+    
+    /// Split the active pane horizontally (left/right)
+    pub fn split_horizontal(&mut self) -> bool {
+        self.split_active_pane(SplitDirection::Horizontal)
+    }
+    
+    /// Split the active pane vertically (top/bottom)
+    pub fn split_vertical(&mut self) -> bool {
+        self.split_active_pane(SplitDirection::Vertical)
+    }
+    
+    /// Close the active pane (if there are multiple panes)
+    pub fn close_active_pane(&mut self) -> bool {
+        if self.layout.pane_count() <= 1 {
+            return false; // Don't close the last pane
+        }
+        
+        if let Some(pane_id) = self.active_pane {
+            if self.layout.close_pane(pane_id) {
+                // Focus the first remaining pane
+                self.active_pane = Some(self.layout.first_pane().id);
+                return true;
+            }
+        }
+        false
+    }
+    
+    /// Set the tab for the active pane
+    pub fn set_active_pane_tab(&mut self, tab_id: TabId) -> bool {
+        if let Some(pane_id) = self.active_pane {
+            self.layout.set_pane_tab(pane_id, tab_id)
+        } else {
+            false
+        }
+    }
+    
+    /// Focus a specific pane
+    pub fn focus_pane(&mut self, pane_id: PaneId) {
+        if self.layout.find_pane(pane_id).is_some() {
+            self.active_pane = Some(pane_id);
+            
+            // Also update active tab based on pane's tab
+            if let Some(pane) = self.layout.find_pane(pane_id) {
+                if let Some(tab_id) = pane.tab_id {
+                    self.active_tab = Some(tab_id);
+                }
+            }
+        }
+    }
+    
+    /// Check if we're in split view
+    pub fn is_split(&self) -> bool {
+        !self.layout.is_single()
+    }
+    
+    /// Get the number of panes
+    pub fn pane_count(&self) -> usize {
+        self.layout.pane_count()
     }
 }
 

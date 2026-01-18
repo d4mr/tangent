@@ -16,6 +16,7 @@ use browser::{ChromiumBrowser, ChromiumConfig, WindowCapture, TabManager, TabMan
 use browser::cdp::CdpClient;
 use state::tab::TabId;
 use state::space::{SpaceId, SpaceIcon};
+use state::split::{SplitLayout, SplitDirection, PaneId};
 use state::{BrowserState, load_state_or_default, save_state};
 use ui::colors::Colors;
 use ui::command_bar::CommandBar;
@@ -619,6 +620,30 @@ impl Render for TangentApp {
                     log::info!("Cmd+B pressed, toggling sidebar");
                     this.sidebar_collapsed = !this.sidebar_collapsed;
                     cx.notify();
+                }
+                // Cmd+D to split view horizontally
+                else if keystroke.key.as_str() == "d" && keystroke.modifiers.platform && !keystroke.modifiers.shift {
+                    log::info!("Cmd+D pressed, splitting horizontally");
+                    if this.browser_state.split_horizontal() {
+                        log::info!("Split created, now {} panes", this.browser_state.pane_count());
+                        cx.notify();
+                    }
+                }
+                // Cmd+Shift+D to close split
+                else if keystroke.key.as_str() == "d" && keystroke.modifiers.platform && keystroke.modifiers.shift {
+                    log::info!("Cmd+Shift+D pressed, closing split");
+                    if this.browser_state.close_active_pane() {
+                        log::info!("Split closed, now {} panes", this.browser_state.pane_count());
+                        cx.notify();
+                    }
+                }
+                // Cmd+Shift+\ for vertical split
+                else if keystroke.key.as_str() == "\\" && keystroke.modifiers.platform && keystroke.modifiers.shift {
+                    log::info!("Cmd+Shift+\\ pressed, splitting vertically");
+                    if this.browser_state.split_vertical() {
+                        log::info!("Vertical split created, now {} panes", this.browser_state.pane_count());
+                        cx.notify();
+                    }
                 }
             }))
             .relative()
@@ -1235,30 +1260,20 @@ impl Render for TangentApp {
                                     .child(if browser_connected { "Connected" } else { "Connecting..." }),
                             ),
                     )
-                    // Web content area with WebView - always render webview
-                    .child(
+                    // Web content area with split view support
+                    .child({
+                        let layout = &self.browser_state.layout;
+                        let active_pane = self.browser_state.active_pane;
+                        let tabs = &self.browser_state.tabs;
+                        let webview = &self.webview;
+                        
                         div()
                             .id("web-content")
                             .flex_1()
                             .w_full()
                             .overflow_hidden()
-                            .child(
-                                // Always render the webview - it will show placeholder if no frames
-                                if let Some(webview) = &self.webview {
-                                    webview.clone().into_any_element()
-                                } else {
-                                    // Fallback if webview not created yet
-                                    div()
-                                        .size_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .bg(Colors::bg_tertiary())
-                                        .child("Loading...")
-                                        .into_any_element()
-                                }
-                            ),
-                    ),
+                            .child(render_split_layout(layout, active_pane, webview, tabs))
+                    }),
             )
             // Command bar overlay (rendered on top when visible)
             .when(command_bar_visible, |el| {
@@ -1288,6 +1303,140 @@ where
             on_click();
         })
         .child(div().text_sm().text_color(Colors::text_muted()).child(label))
+}
+
+/// Render split layout recursively
+/// Active pane shows the webview, other panes show placeholder with tab title
+fn render_split_layout(
+    layout: &SplitLayout,
+    active_pane: Option<PaneId>,
+    webview: &Option<Entity<WebView>>,
+    tabs: &std::collections::HashMap<TabId, state::tab::Tab>,
+) -> gpui::AnyElement {
+    match layout {
+        SplitLayout::Pane(pane) => {
+            let is_active = active_pane == Some(pane.id);
+            let pane_id = pane.id;
+            
+            if is_active {
+                // Active pane shows the webview
+                if let Some(wv) = webview {
+                    div()
+                        .id(ElementId::Name(format!("pane-{}", pane_id).into()))
+                        .size_full()
+                        .border_2()
+                        .border_color(Colors::accent())
+                        .child(wv.clone())
+                        .into_any_element()
+                } else {
+                    div()
+                        .id(ElementId::Name(format!("pane-{}", pane_id).into()))
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(Colors::bg_tertiary())
+                        .border_2()
+                        .border_color(Colors::accent())
+                        .child("Loading...")
+                        .into_any_element()
+                }
+            } else {
+                // Inactive pane shows placeholder with tab title
+                let tab_title = pane.tab_id
+                    .and_then(|tid| tabs.get(&tid))
+                    .map(|t| t.title.clone())
+                    .unwrap_or_else(|| "Empty".to_string());
+                
+                div()
+                    .id(ElementId::Name(format!("pane-{}", pane_id).into()))
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .bg(Colors::bg_secondary())
+                    .border_1()
+                    .border_color(Colors::border_subtle())
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(Colors::text_secondary())
+                            .child(tab_title)
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(Colors::text_muted())
+                            .child("Click to focus")
+                    )
+                    .into_any_element()
+            }
+        }
+        SplitLayout::Split { direction, first, second, ratio } => {
+            let ratio = *ratio;
+            let first_el = render_split_layout(first, active_pane, webview, tabs);
+            let second_el = render_split_layout(second, active_pane, webview, tabs);
+            
+            match direction {
+                SplitDirection::Horizontal => {
+                    // Left/Right split
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_row()
+                        .child(
+                            div()
+                                .h_full()
+                                .flex_basis(gpui::relative(ratio))
+                                .child(first_el)
+                        )
+                        .child(
+                            div()
+                                .w(px(4.0))
+                                .h_full()
+                                .bg(Colors::border_subtle())
+                                .cursor_col_resize()
+                        )
+                        .child(
+                            div()
+                                .h_full()
+                                .flex_1()
+                                .child(second_el)
+                        )
+                        .into_any_element()
+                }
+                SplitDirection::Vertical => {
+                    // Top/Bottom split
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .w_full()
+                                .flex_basis(gpui::relative(ratio))
+                                .child(first_el)
+                        )
+                        .child(
+                            div()
+                                .h(px(4.0))
+                                .w_full()
+                                .bg(Colors::border_subtle())
+                                .cursor_row_resize()
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex_1()
+                                .child(second_el)
+                        )
+                        .into_any_element()
+                }
+            }
+        }
+    }
 }
 
 /// Spawn Chromium browser in a background thread with its own Tokio runtime
