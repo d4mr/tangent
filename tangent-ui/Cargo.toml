@@ -12,12 +12,10 @@ name = "tangent-ui-dev"
 path = "src/bin/dev.rs"
 
 [dependencies]
-gpui = { path = "../gpui-fork/crates/gpui", features = ["runtime_shaders"] }
+gpui = { path = "../gpui-fork/crates/gpui" }
+gpui_macos = { path = "../gpui-fork/crates/gpui_macos", features = ["font-kit", "runtime_shaders"] }
 log = "0.4"
 env_logger = "0.11"
 url = "2"
 urlencoding = "2"
 uuid = { version = "1", features = ["v4"] }
-
-# Pin to avoid core-graphics version conflict with zed-font-kit
-core-text = "=21.0.0"

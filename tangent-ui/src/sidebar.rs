@@ -8,10 +8,11 @@
 
 use std::ffi::{c_void, CString};
 use std::ptr::NonNull;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    App, AppContext, Application, Bounds, Context, ElementId,
+    App, AppContext, Application, ApplicationHandle, Bounds, Context, ElementId,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
     Styled, Window, WindowBounds, WindowOptions, div, px,
 };
@@ -198,30 +199,10 @@ impl Render for BrowserFrame {
         let sidebar_width = state.sidebar_width;
         let palette_mode = state.command_palette_mode;
         let command_input = state.command_input.clone();
-        let width = state.width;
-        let height = state.height;
         drop(state);
-        
-        let sidebar_width_f32: f32 = sidebar_width.into();
+
         let url_bar_height = 28.0_f32;
         let edge_padding = 6.0_f32;
-        
-        // Calculate and set passthrough rect for embedded mode
-        // This allows events in the content area to pass through to Chrome's web content
-        if width > 0.0 && height > 0.0 {
-            let content_x = sidebar_width_f32;
-            let content_y = url_bar_height;
-            let content_width = (width as f32 - sidebar_width_f32 - edge_padding).max(0.0);
-            let content_height = (height as f32 - url_bar_height - edge_padding).max(0.0);
-            
-            window.set_passthrough_rect(Some(Bounds::new(
-                gpui::Point::new(px(content_x), px(content_y)),
-                gpui::Size {
-                    width: px(content_width),
-                    height: px(content_height),
-                },
-            )));
-        }
 
         // Build UI using absolute positioning for precise control
         // This avoids flex layout issues in embedded mode
@@ -477,7 +458,8 @@ fn format_url(url: &str) -> String {
 /// Handle to an embedded browser frame
 pub struct SidebarHandle {
     state: Arc<Mutex<SidebarState>>,
-    _app: Option<Application>,
+    /// Keeps the GPUI app alive; dropping it releases the app.
+    _app: Option<ApplicationHandle>,
 }
 
 /// Create a GPUI browser frame view embedded in the given parent NSView
@@ -507,7 +489,10 @@ pub fn create_sidebar_view(
 
     let state_for_view = state.clone();
 
-    let app = Application::embedded().embedded_run(move |cx: &mut App| {
+    // Chromium owns the NSApp run loop: the embedded platform's `run` fires the
+    // callback and returns immediately, and the handle keeps the app alive.
+    let platform = Rc::new(gpui_macos::MacPlatform::new_embedded());
+    let app = Application::with_platform(platform).run_embedded(move |cx: &mut App| {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                 gpui::Point::default(),

@@ -13,7 +13,8 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     log::info!("Starting tangent-ui dev harness");
 
-    Application::new().run(|cx: &mut App| {
+    let platform = std::rc::Rc::new(gpui_macos::MacPlatform::new(false));
+    Application::with_platform(platform).run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
         
         cx.open_window(
