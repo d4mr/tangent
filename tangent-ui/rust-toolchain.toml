@@ -1,0 +1,5 @@
+# Match zed's pinned toolchain (gpui-fork/rust-toolchain.toml); Homebrew's
+# rustc 1.92 is too old (E0658 slice_as_array in gpui_util).
+[toolchain]
+channel = "1.95.0"
+profile = "minimal"
