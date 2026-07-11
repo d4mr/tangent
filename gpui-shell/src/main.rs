@@ -135,18 +135,24 @@ impl From<(String, String)> for BrowserMessage {
     }
 }
 
+/// Mode for the command bar when opened
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CommandBarOpenMode {
+    /// Navigate in current tab (click on URL bar)
+    Navigate,
+    /// Create new tab (click on New Tab button)
+    NewTab,
+}
+
 struct TangentApp {
     browser_state: BrowserState,
-    #[allow(dead_code)]
     webview: Option<Entity<WebView>>,
-    /// URL bar entity
-    url_bar: Option<Entity<UrlBar>>,
-    /// Command bar entity (Cmd+L)
+    /// Command bar entity
     command_bar: Option<Entity<CommandBar>>,
     /// Whether command bar is visible
     command_bar_visible: bool,
-    /// Whether sidebar is collapsed (narrow icon-only mode)
-    sidebar_collapsed: bool,
+    /// What mode the command bar was opened in
+    command_bar_open_mode: CommandBarOpenMode,
     /// Channel to receive messages from Chromium
     browser_rx: Option<mpsc::UnboundedReceiver<BrowserMessage>>,
     /// Channel to send commands to Chromium
@@ -154,10 +160,7 @@ struct TangentApp {
     /// Whether Chromium is connected
     browser_connected: Arc<AtomicBool>,
     /// Whether we've received at least one frame
-    #[allow(dead_code)]
     has_frame: bool,
-    /// Status message for web content area
-    status_message: String,
 }
 
 impl TangentApp {
@@ -169,15 +172,13 @@ impl TangentApp {
         Self {
             browser_state,
             webview: None,
-            url_bar: None,
             command_bar: None,
             command_bar_visible: false,
-            sidebar_collapsed: false,
+            command_bar_open_mode: CommandBarOpenMode::Navigate,
             browser_rx: Some(browser_rx),
             browser_cmd_tx: Some(browser_cmd_tx),
             browser_connected: Arc::new(AtomicBool::new(false)),
             has_frame: false,
-            status_message: "Connecting to Chromium...".to_string(),
         }
     }
 
