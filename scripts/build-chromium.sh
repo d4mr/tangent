@@ -54,6 +54,12 @@ use_system_xcode = true
 # Real-world media support (h264/aac).
 proprietary_codecs = true
 ffmpeg_branding = "Chrome"
+
+# macOS 27.0 beta SDK workarounds (Xcode 27 beta):
+# clang 23-init can't precompile the beta SDK's modulemaps (_Builtin_float error)
+use_clang_modules = false
+# Beta SDK surfaces new deprecation warnings; don't let -Werror kill the build
+treat_warnings_as_errors = false
 EOF
     echo "Wrote $BUILD_DIR/args.gn"
 fi
