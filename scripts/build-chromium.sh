@@ -13,9 +13,20 @@ BUILD_DIR="out/Tangent"
 BUILD_TARGET="${1:-chrome}"
 
 export PATH="$DEPOT_TOOLS:$PATH"
-if [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
-    export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+
+# Chromium needs full Xcode (xcodebuild), not CommandLineTools. Prefer stable,
+# fall back to beta.
+for xcode in "/Applications/Xcode.app" "/Applications/Xcode-beta.app"; do
+    if [ -d "$xcode/Contents/Developer" ]; then
+        export DEVELOPER_DIR="$xcode/Contents/Developer"
+        break
+    fi
+done
+if [ -z "${DEVELOPER_DIR:-}" ] || ! DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -version >/dev/null 2>&1; then
+    echo "ERROR: no working full Xcode found (checked Xcode.app, Xcode-beta.app)." >&2
+    exit 1
 fi
+echo "Using Xcode at: $DEVELOPER_DIR ($(xcodebuild -version | head -1))"
 
 if [ ! -d "$CHROMIUM_SRC" ]; then
     echo "ERROR: Chromium source not found. Run ./scripts/fetch-chromium.sh first." >&2
