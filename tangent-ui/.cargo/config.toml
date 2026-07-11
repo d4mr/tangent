@@ -4,3 +4,7 @@
 [env]
 DEVELOPER_DIR = { value = "/Applications/Xcode-beta.app/Contents/Developer", force = true }
 SDKROOT = { value = "/Applications/Xcode-beta.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk", force = true }
+# Homebrew's rustc (1.92) shadows rustup in PATH, so cargo's plain-`rustc`
+# lookup bypasses the rust-toolchain.toml pin. Point cargo at the pinned
+# toolchain's rustc explicitly. Proper fix: brew uninstall rust.
+RUSTC = { value = "/Users/you/.rustup/toolchains/1.95.0-aarch64-apple-darwin/bin/rustc", force = true }
