@@ -8,10 +8,12 @@ use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
 
 // Re-export for FFI
+pub mod embedded_platform;
+pub mod embedded_window;
 pub mod ffi;
 pub mod sidebar;
 
-use sidebar::SidebarState;
+use sidebar::{SidebarHandle, SidebarState};
 
 /// Global sidebar state - initialized once by tangent_gpui_init
 static SIDEBAR_STATE: OnceLock<Arc<Mutex<SidebarState>>> = OnceLock::new();
@@ -282,6 +284,144 @@ pub extern "C" fn tangent_gpui_set_event_callback(
     
     log::info!("Setting event callback");
     sidebar::set_event_callback(handle, callback);
+}
+
+/// Mouse event kinds accepted by `tangent_gpui_handle_mouse_event`.
+/// Values: 0 = down, 1 = up, 2 = move, 3 = scroll, 4 = exited.
+#[repr(u32)]
+#[derive(Clone, Copy)]
+pub enum TangentMouseEventKind {
+    Down = 0,
+    Up = 1,
+    Move = 2,
+    Scroll = 3,
+    Exited = 4,
+}
+
+fn modifiers_from_bits(bits: u32) -> gpui::Modifiers {
+    gpui::Modifiers {
+        control: bits & 1 != 0,
+        alt: bits & 2 != 0,
+        shift: bits & 4 != 0,
+        platform: bits & 8 != 0,
+        function: bits & 16 != 0,
+    }
+}
+
+fn mouse_button_from_index(index: u32) -> gpui::MouseButton {
+    match index {
+        1 => gpui::MouseButton::Right,
+        2 => gpui::MouseButton::Middle,
+        _ => gpui::MouseButton::Left,
+    }
+}
+
+/// Drive one GPUI frame. The host calls this from its vsync/frame timer;
+/// GPUI lays out and redraws into the embedded view if needed.
+#[no_mangle]
+pub extern "C" fn tangent_gpui_on_frame(handle: *mut c_void) {
+    if handle.is_null() {
+        return;
+    }
+    let handle = unsafe { &*(handle as *const SidebarHandle) };
+    handle.window().fire_frame();
+}
+
+/// Forward a host mouse event to GPUI, in view-local logical coordinates
+/// (points, origin top-left). Returns true when GPUI consumed the event.
+#[no_mangle]
+pub extern "C" fn tangent_gpui_handle_mouse_event(
+    handle: *mut c_void,
+    kind: u32,
+    x: f64,
+    y: f64,
+    button: u32,
+    modifiers: u32,
+    click_count: u32,
+    delta_x: f64,
+    delta_y: f64,
+) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+    let handle = unsafe { &*(handle as *const SidebarHandle) };
+
+    let position = gpui::point(gpui::px(x as f32), gpui::px(y as f32));
+    let modifiers = modifiers_from_bits(modifiers);
+
+    let input = match kind {
+        0 => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button: mouse_button_from_index(button),
+            position,
+            modifiers,
+            click_count: click_count.max(1) as usize,
+            first_mouse: false,
+        }),
+        1 => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button: mouse_button_from_index(button),
+            position,
+            modifiers,
+            click_count: click_count.max(1) as usize,
+        }),
+        2 => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position,
+            pressed_button: (button != u32::MAX && click_count > 0)
+                .then(|| mouse_button_from_index(button)),
+            modifiers,
+        }),
+        3 => gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(
+                gpui::px(delta_x as f32),
+                gpui::px(delta_y as f32),
+            )),
+            modifiers,
+            touch_phase: gpui::TouchPhase::Moved,
+        }),
+        4 => gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
+            position,
+            pressed_button: None,
+            modifiers,
+        }),
+        _ => return false,
+    };
+
+    handle.window().dispatch_input(input)
+}
+
+/// Update the backing scale factor (e.g. window moved between displays).
+#[no_mangle]
+pub extern "C" fn tangent_gpui_set_scale_factor(handle: *mut c_void, scale: f64) {
+    if handle.is_null() {
+        return;
+    }
+    let handle = unsafe { &*(handle as *const SidebarHandle) };
+    let state = handle.state();
+    let (width, height) = state
+        .lock()
+        .map(|s| (s.width, s.height))
+        .unwrap_or((0.0, 0.0));
+    handle.window().set_size_and_scale(width, height, scale as f32);
+}
+
+/// Notify GPUI of host window activation changes.
+#[no_mangle]
+pub extern "C" fn tangent_gpui_set_window_active(handle: *mut c_void, active: bool) {
+    if handle.is_null() {
+        return;
+    }
+    let handle = unsafe { &*(handle as *const SidebarHandle) };
+    handle.window().set_active(active);
+}
+
+/// Notify GPUI of light/dark appearance changes.
+#[no_mangle]
+pub extern "C" fn tangent_gpui_set_appearance(handle: *mut c_void, dark: bool) {
+    if handle.is_null() {
+        return;
+    }
+    let handle = unsafe { &*(handle as *const SidebarHandle) };
+    handle.window().set_appearance(dark);
 }
 
 /// Get the version of the GPUI bridge

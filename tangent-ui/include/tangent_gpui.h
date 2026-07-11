@@ -147,6 +147,65 @@ void tangent_gpui_set_active_space(void* handle, const uint8_t* space_id);
 void tangent_gpui_set_collapsed(void* handle, bool collapsed);
 
 /*
+ * Drive one GPUI frame. Call from the host's vsync/frame timer (e.g. a
+ * CVDisplayLink or Chromium's compositor tick). GPUI lays out and redraws
+ * into the embedded view only when needed.
+ */
+void tangent_gpui_on_frame(void* handle);
+
+/*
+ * Mouse event kinds for tangent_gpui_handle_mouse_event.
+ */
+typedef enum {
+    TANGENT_MOUSE_DOWN = 0,
+    TANGENT_MOUSE_UP = 1,
+    TANGENT_MOUSE_MOVE = 2,
+    TANGENT_MOUSE_SCROLL = 3,
+    TANGENT_MOUSE_EXITED = 4,
+} TangentMouseEventKind;
+
+/*
+ * Modifier bitmask: 1=control, 2=alt/option, 4=shift, 8=command, 16=function.
+ */
+
+/*
+ * Forward a mouse event to GPUI in view-local logical coordinates
+ * (points, origin at the view's top-left).
+ *
+ * @param kind        TangentMouseEventKind
+ * @param button      0=left, 1=right, 2=middle (u32 max = none, for moves)
+ * @param click_count Click count for down/up; for moves, nonzero means a drag
+ * @param delta_x/y   Scroll deltas in points (scroll events only)
+ * @return true when GPUI consumed the event
+ */
+bool tangent_gpui_handle_mouse_event(
+    void* handle,
+    uint32_t kind,
+    double x,
+    double y,
+    uint32_t button,
+    uint32_t modifiers,
+    uint32_t click_count,
+    double delta_x,
+    double delta_y
+);
+
+/*
+ * Update the backing scale factor (window moved between displays).
+ */
+void tangent_gpui_set_scale_factor(void* handle, double scale);
+
+/*
+ * Notify GPUI of host window activation changes.
+ */
+void tangent_gpui_set_window_active(void* handle, bool active);
+
+/*
+ * Notify GPUI of light/dark appearance changes.
+ */
+void tangent_gpui_set_appearance(void* handle, bool dark);
+
+/*
  * Get the version of the GPUI bridge
  * @return Version string (e.g., "0.1.0")
  */

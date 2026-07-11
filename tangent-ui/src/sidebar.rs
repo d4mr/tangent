@@ -6,6 +6,7 @@
 //! 2. GPUI creates its rendering surface as a subview
 //! 3. Events flow bidirectionally via FFI callbacks
 
+use std::cell::RefCell;
 use std::ffi::{c_void, CString};
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -17,8 +18,17 @@ use gpui::{
     Styled, Window, WindowBounds, WindowOptions, div, px,
 };
 
+use crate::embedded_platform::TangentPlatform;
+use crate::embedded_window::EmbeddedWindowInner;
 use crate::ffi::{bytes_to_uuid, c_str_to_string};
 use crate::{ContentBoundsCallback, EventCallback, SpaceInfo, TabInfo};
+
+thread_local! {
+    /// One GPUI application per process, created lazily on the host's UI
+    /// thread and kept alive for the process lifetime.
+    static GPUI_APP: RefCell<Option<(ApplicationHandle, Rc<TangentPlatform>)>> =
+        const { RefCell::new(None) };
+}
 
 /// Internal tab representation
 #[derive(Clone, Debug)]
@@ -458,8 +468,19 @@ fn format_url(url: &str) -> String {
 /// Handle to an embedded browser frame
 pub struct SidebarHandle {
     state: Arc<Mutex<SidebarState>>,
-    /// Keeps the GPUI app alive; dropping it releases the app.
-    _app: Option<ApplicationHandle>,
+    /// FFI-side handle to the platform window, used to feed frame ticks,
+    /// input events, and resizes from the host.
+    window: Rc<EmbeddedWindowInner>,
+}
+
+impl SidebarHandle {
+    pub fn window(&self) -> &EmbeddedWindowInner {
+        &self.window
+    }
+
+    pub fn state(&self) -> &Arc<Mutex<SidebarState>> {
+        &self.state
+    }
 }
 
 /// Create a GPUI browser frame view embedded in the given parent NSView
@@ -489,38 +510,49 @@ pub fn create_sidebar_view(
 
     let state_for_view = state.clone();
 
-    // Chromium owns the NSApp run loop: the embedded platform's `run` fires the
-    // callback and returns immediately, and the handle keeps the app alive.
-    let platform = Rc::new(gpui_macos::MacPlatform::new_embedded());
-    let app = Application::with_platform(platform).run_embedded(move |cx: &mut App| {
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                gpui::Point::default(),
-                gpui::Size {
-                    width: px(width as f32),
-                    height: px(height as f32),
-                },
-            ))),
-            titlebar: None,
-            focus: false,
-            show: true,
-            #[cfg(target_os = "macos")]
-            embedded_in: Some(parent_view_ptr),
-            ..Default::default()
-        };
-
-        let state_clone = state_for_view.clone();
-        if let Err(e) = cx.open_window(options, move |_window, cx| {
-            cx.new(|_cx| BrowserFrame::new(state_clone.clone()))
-        }) {
-            log::error!("Failed to open embedded window: {:?}", e);
+    // Chromium owns the NSApp run loop: TangentPlatform's `run` fires the
+    // callback and returns immediately, and the thread-local handle keeps the
+    // app alive for the process lifetime.
+    let window = GPUI_APP.with(|app_slot| -> Result<Rc<EmbeddedWindowInner>, String> {
+        let mut app_slot = app_slot.borrow_mut();
+        if app_slot.is_none() {
+            let platform = TangentPlatform::new();
+            let app = Application::with_platform(platform.clone()).run_embedded(|_cx| {});
+            *app_slot = Some((app, platform));
         }
-    });
+        let (app, platform) = app_slot.as_ref().expect("initialized above");
 
-    let sidebar_handle = Box::new(SidebarHandle {
-        state,
-        _app: Some(app),
-    });
+        // TODO(scale): have Chromium pass the real backingScaleFactor over FFI.
+        platform.set_next_parent_view(parent_view_ptr, 2.0);
+
+        app.update(|cx: &mut App| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    gpui::Point::default(),
+                    gpui::Size {
+                        width: px(width as f32),
+                        height: px(height as f32),
+                    },
+                ))),
+                titlebar: None,
+                focus: false,
+                show: true,
+                ..Default::default()
+            };
+
+            let state_clone = state_for_view.clone();
+            cx.open_window(options, move |_window, cx| {
+                cx.new(|_cx| BrowserFrame::new(state_clone.clone()))
+            })
+            .map_err(|e| format!("Failed to open embedded window: {e:?}"))
+        })?;
+
+        platform
+            .take_last_window()
+            .ok_or_else(|| "platform did not record the opened window".to_string())
+    })?;
+
+    let sidebar_handle = Box::new(SidebarHandle { state, window });
 
     log::info!("GPUI embedded browser frame created successfully");
     Ok(Box::into_raw(sidebar_handle) as *mut c_void)
@@ -534,15 +566,15 @@ pub fn destroy_sidebar_view(handle: *mut c_void) {
 
     unsafe {
         let handle = Box::from_raw(handle as *mut SidebarHandle);
-        
+
         // Clear callbacks BEFORE dropping to prevent any callbacks during destruction
         if let Ok(mut state) = handle.state.lock() {
             state.event_callback = None;
             state.content_bounds_callback = None;
         }
-        
+        handle.window.clear_callbacks();
+
         log::info!("Browser frame view destroyed");
-        // handle is dropped here, which drops the App and cleans up GPUI
     }
 }
 
@@ -559,6 +591,9 @@ pub fn resize_sidebar_view(handle: *mut c_void, width: f64, height: f64) {
         state.height = height;
         state.report_content_bounds();
     }
+
+    // TODO(scale): use the real backingScaleFactor from the host.
+    handle.window.set_size_and_scale(width, height, 2.0);
 }
 
 /// Set the content bounds callback

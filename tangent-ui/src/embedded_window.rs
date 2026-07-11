@@ -1,0 +1,419 @@
+//! A `PlatformWindow` that renders GPUI into an NSView owned by a host
+//! application (Chromium), built entirely on gpui's public platform traits and
+//! the `gpui_wgpu` renderer — no gpui fork required.
+//!
+//! The host drives everything through FFI: frame ticks, input events, and
+//! resize/scale updates. Modeled on `gpui_web`'s `WebWindow`, which is the
+//! reference embedded backend upstream.
+
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    AnyWindowHandle, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
+    MouseButton, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams,
+    point, px, size,
+};
+use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
+use raw_window_handle as rwh;
+
+/// The host-provided NSView, wrapped as a wgpu surface target.
+///
+/// Send/Sync are required by wgpu's surface-target bounds. The pointer is only
+/// dereferenced by wgpu's Metal backend on the main thread, and the host
+/// guarantees the view outlives this window.
+#[derive(Clone, Debug)]
+pub struct NsViewHandle(pub(crate) NonNull<c_void>);
+
+unsafe impl Send for NsViewHandle {}
+unsafe impl Sync for NsViewHandle {}
+
+impl rwh::HasWindowHandle for NsViewHandle {
+    fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
+        let handle = rwh::AppKitWindowHandle::new(self.0);
+        Ok(unsafe { rwh::WindowHandle::borrow_raw(rwh::RawWindowHandle::AppKit(handle)) })
+    }
+}
+
+impl rwh::HasDisplayHandle for NsViewHandle {
+    fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
+        let handle = rwh::AppKitDisplayHandle::new();
+        Ok(unsafe { rwh::DisplayHandle::borrow_raw(rwh::RawDisplayHandle::AppKit(handle)) })
+    }
+}
+
+#[derive(Default)]
+struct Callbacks {
+    request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    input: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
+    active_status_change: Option<Box<dyn FnMut(bool)>>,
+    hover_status_change: Option<Box<dyn FnMut(bool)>>,
+    resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
+    moved: Option<Box<dyn FnMut()>>,
+    should_close: Option<Box<dyn FnMut() -> bool>>,
+    close: Option<Box<dyn FnOnce()>>,
+    appearance_changed: Option<Box<dyn FnMut()>>,
+    hit_test_window_control: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
+}
+
+struct State {
+    renderer: WgpuRenderer,
+    bounds: Bounds<Pixels>,
+    scale_factor: f32,
+    appearance: WindowAppearance,
+    input_handler: Option<PlatformInputHandler>,
+    is_active: bool,
+    is_hovered: bool,
+    mouse_position: Point<Pixels>,
+    modifiers: Modifiers,
+    capslock: Capslock,
+}
+
+/// Shared core of an embedded window. The FFI layer holds one `Rc` to feed in
+/// events and frame ticks; the `TangentEmbeddedWindow` given to GPUI holds the
+/// other.
+pub struct EmbeddedWindowInner {
+    ns_view: NsViewHandle,
+    display: Option<Rc<dyn PlatformDisplay>>,
+    state: RefCell<State>,
+    callbacks: RefCell<Callbacks>,
+    pending_physical_size: Cell<Option<Size<DevicePixels>>>,
+}
+
+impl EmbeddedWindowInner {
+    /// Drive one frame: the host calls this on its vsync/timer. GPUI responds
+    /// by laying out and calling `PlatformWindow::draw`.
+    pub fn fire_frame(&self) {
+        let mut callbacks = self.callbacks.borrow_mut();
+        if let Some(ref mut callback) = callbacks.request_frame {
+            callback(RequestFrameOptions::default());
+        }
+    }
+
+    /// Dispatch a host-translated input event into GPUI. Returns true when
+    /// GPUI handled it (i.e. the default host processing should be skipped).
+    pub fn dispatch_input(&self, input: PlatformInput) -> bool {
+        match &input {
+            PlatformInput::MouseMove(event) => {
+                let mut state = self.state.borrow_mut();
+                state.mouse_position = event.position;
+                state.modifiers = event.modifiers;
+            }
+            PlatformInput::MouseDown(event) => {
+                self.state.borrow_mut().mouse_position = event.position;
+            }
+            PlatformInput::MouseUp(event) => {
+                self.state.borrow_mut().mouse_position = event.position;
+            }
+            _ => {}
+        }
+
+        let mut callbacks = self.callbacks.borrow_mut();
+        if let Some(ref mut callback) = callbacks.input {
+            let result = callback(input);
+            !result.propagate
+        } else {
+            false
+        }
+    }
+
+    /// Host reports a new logical size and/or scale factor.
+    pub fn set_size_and_scale(&self, width: f64, height: f64, scale_factor: f32) {
+        let new_size = size(px(width as f32), px(height as f32));
+        {
+            let mut state = self.state.borrow_mut();
+            state.bounds.size = new_size;
+            state.scale_factor = scale_factor;
+        }
+        self.pending_physical_size.set(Some(Size {
+            width: DevicePixels((width as f32 * scale_factor) as i32),
+            height: DevicePixels((height as f32 * scale_factor) as i32),
+        }));
+
+        let mut callbacks = self.callbacks.borrow_mut();
+        if let Some(ref mut callback) = callbacks.resize {
+            callback(new_size, scale_factor);
+        }
+    }
+
+    /// Host reports light/dark appearance changes.
+    pub fn set_appearance(&self, dark: bool) {
+        self.state.borrow_mut().appearance = if dark {
+            WindowAppearance::Dark
+        } else {
+            WindowAppearance::Light
+        };
+        let mut callbacks = self.callbacks.borrow_mut();
+        if let Some(ref mut callback) = callbacks.appearance_changed {
+            callback();
+        }
+    }
+
+    /// Host reports focus/active changes.
+    pub fn set_active(&self, active: bool) {
+        self.state.borrow_mut().is_active = active;
+        let mut callbacks = self.callbacks.borrow_mut();
+        if let Some(ref mut callback) = callbacks.active_status_change {
+            callback(active);
+        }
+    }
+
+    /// Drop registered callbacks before teardown so no re-entrant calls hit a
+    /// half-destroyed window.
+    pub fn clear_callbacks(&self) {
+        *self.callbacks.borrow_mut() = Callbacks::default();
+    }
+}
+
+/// The `PlatformWindow` handed to GPUI.
+pub struct TangentEmbeddedWindow {
+    inner: Rc<EmbeddedWindowInner>,
+    #[allow(dead_code)]
+    handle: AnyWindowHandle,
+}
+
+impl TangentEmbeddedWindow {
+    pub(crate) fn open(
+        handle: AnyWindowHandle,
+        params: WindowParams,
+        gpu_context: &GpuContext,
+        ns_view: NonNull<c_void>,
+        scale_factor: f32,
+        display: Option<Rc<dyn PlatformDisplay>>,
+    ) -> anyhow::Result<(Self, Rc<EmbeddedWindowInner>)> {
+        let ns_view = NsViewHandle(ns_view);
+        let logical_size = params.bounds.size;
+        let physical_size = Size {
+            width: DevicePixels((f32::from(logical_size.width) * scale_factor) as i32),
+            height: DevicePixels((f32::from(logical_size.height) * scale_factor) as i32),
+        };
+
+        let renderer = WgpuRenderer::new(
+            gpu_context.clone(),
+            &ns_view,
+            WgpuSurfaceConfig {
+                size: physical_size,
+                transparent: false,
+                preferred_present_mode: None,
+            },
+            None,
+        )?;
+
+        let inner = Rc::new(EmbeddedWindowInner {
+            ns_view,
+            display,
+            state: RefCell::new(State {
+                renderer,
+                bounds: Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: logical_size,
+                },
+                scale_factor,
+                appearance: WindowAppearance::Dark,
+                input_handler: None,
+                is_active: true,
+                is_hovered: false,
+                mouse_position: point(px(0.), px(0.)),
+                modifiers: Modifiers::default(),
+                capslock: Capslock::default(),
+            }),
+            callbacks: RefCell::new(Callbacks::default()),
+            pending_physical_size: Cell::new(None),
+        });
+
+        Ok((
+            Self {
+                inner: inner.clone(),
+                handle,
+            },
+            inner,
+        ))
+    }
+}
+
+impl rwh::HasWindowHandle for TangentEmbeddedWindow {
+    fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
+        self.inner.ns_view.window_handle()
+    }
+}
+
+impl rwh::HasDisplayHandle for TangentEmbeddedWindow {
+    fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
+        self.inner.ns_view.display_handle()
+    }
+}
+
+impl PlatformWindow for TangentEmbeddedWindow {
+    fn bounds(&self) -> Bounds<Pixels> {
+        self.inner.state.borrow().bounds
+    }
+
+    fn is_maximized(&self) -> bool {
+        false
+    }
+
+    fn window_bounds(&self) -> WindowBounds {
+        WindowBounds::Windowed(self.bounds())
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        self.inner.state.borrow().bounds.size
+    }
+
+    fn resize(&mut self, size: Size<Pixels>) {
+        // The host owns the view's frame; programmatic resize requests from
+        // GPUI are not meaningful in embedded mode.
+        let scale_factor = self.inner.state.borrow().scale_factor;
+        self.inner
+            .set_size_and_scale(size.width.into(), size.height.into(), scale_factor);
+    }
+
+    fn scale_factor(&self) -> f32 {
+        self.inner.state.borrow().scale_factor
+    }
+
+    fn appearance(&self) -> WindowAppearance {
+        self.inner.state.borrow().appearance
+    }
+
+    fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+        self.inner.display.clone()
+    }
+
+    fn mouse_position(&self) -> Point<Pixels> {
+        self.inner.state.borrow().mouse_position
+    }
+
+    fn modifiers(&self) -> Modifiers {
+        self.inner.state.borrow().modifiers
+    }
+
+    fn capslock(&self) -> Capslock {
+        self.inner.state.borrow().capslock
+    }
+
+    fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+        self.inner.state.borrow_mut().input_handler = Some(input_handler);
+    }
+
+    fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+        self.inner.state.borrow_mut().input_handler.take()
+    }
+
+    fn prompt(
+        &self,
+        _level: PromptLevel,
+        _msg: &str,
+        _detail: Option<&str>,
+        _answers: &[PromptButton],
+    ) -> Option<futures::channel::oneshot::Receiver<usize>> {
+        // Chromium owns dialogs.
+        None
+    }
+
+    fn activate(&self) {
+        self.inner.set_active(true);
+    }
+
+    fn is_active(&self) -> bool {
+        self.inner.state.borrow().is_active
+    }
+
+    fn is_hovered(&self) -> bool {
+        self.inner.state.borrow().is_hovered
+    }
+
+    fn background_appearance(&self) -> WindowBackgroundAppearance {
+        WindowBackgroundAppearance::Opaque
+    }
+
+    fn set_title(&mut self, _title: &str) {
+        // Chromium owns the native window title.
+    }
+
+    fn set_background_appearance(&self, _background: WindowBackgroundAppearance) {}
+
+    fn minimize(&self) {}
+
+    fn zoom(&self) {}
+
+    fn toggle_fullscreen(&self) {}
+
+    fn is_fullscreen(&self) -> bool {
+        false
+    }
+
+    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+        self.inner.callbacks.borrow_mut().request_frame = Some(callback);
+    }
+
+    fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
+        self.inner.callbacks.borrow_mut().input = Some(callback);
+    }
+
+    fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
+        self.inner.callbacks.borrow_mut().active_status_change = Some(callback);
+    }
+
+    fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>) {
+        self.inner.callbacks.borrow_mut().hover_status_change = Some(callback);
+    }
+
+    fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>) {
+        self.inner.callbacks.borrow_mut().resize = Some(callback);
+    }
+
+    fn on_moved(&self, callback: Box<dyn FnMut()>) {
+        self.inner.callbacks.borrow_mut().moved = Some(callback);
+    }
+
+    fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>) {
+        self.inner.callbacks.borrow_mut().should_close = Some(callback);
+    }
+
+    fn on_close(&self, callback: Box<dyn FnOnce()>) {
+        self.inner.callbacks.borrow_mut().close = Some(callback);
+    }
+
+    fn on_hit_test_window_control(&self, callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+        self.inner.callbacks.borrow_mut().hit_test_window_control = Some(callback);
+    }
+
+    fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
+        self.inner.callbacks.borrow_mut().appearance_changed = Some(callback);
+    }
+
+    fn draw(&self, scene: &Scene) {
+        if let Some(physical_size) = self.inner.pending_physical_size.take() {
+            self.inner
+                .state
+                .borrow_mut()
+                .renderer
+                .update_drawable_size(physical_size);
+        }
+        self.inner.state.borrow_mut().renderer.draw(scene);
+    }
+
+    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+        self.inner.state.borrow().renderer.sprite_atlas().clone()
+    }
+
+    fn is_subpixel_rendering_supported(&self) -> bool {
+        self.inner
+            .state
+            .borrow()
+            .renderer
+            .supports_dual_source_blending()
+    }
+
+    fn gpu_specs(&self) -> Option<GpuSpecs> {
+        Some(self.inner.state.borrow().renderer.gpu_specs())
+    }
+
+    fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
+}
