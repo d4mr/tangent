@@ -1,0 +1,595 @@
+//! The per-window GPUI view (sidebar, URL bar, command palette) and the
+//! window registry.
+//!
+//! Rendering reads the global [`BrowserState`] plus this window's
+//! [`WindowState`]; any FFI mutation calls [`notify_window`]/[`notify_all_windows`]
+//! so GPUI redraws on the next host frame tick.
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+use gpui::{
+    App, AppContext, Application, ApplicationHandle, Bounds, Context, ElementId, FocusHandle,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Styled,
+    Window, WindowBounds, WindowHandle, WindowOptions, div, px,
+};
+
+use crate::embedded_platform::TangentPlatform;
+use crate::embedded_window::EmbeddedWindowInner;
+use crate::state::{BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, WindowState};
+
+thread_local! {
+    /// One GPUI application per process, created lazily on the host's UI
+    /// thread and kept alive for the process lifetime.
+    static GPUI_APP: RefCell<Option<(ApplicationHandle, Rc<TangentPlatform>)>> =
+        const { RefCell::new(None) };
+
+    /// Live windows, for state-change notification fan-out.
+    static WINDOWS: RefCell<Vec<WindowEntry>> = const { RefCell::new(Vec::new()) };
+}
+
+#[derive(Clone)]
+pub struct WindowEntry {
+    pub window: Rc<EmbeddedWindowInner>,
+    pub gpui_window: WindowHandle<BrowserFrame>,
+    pub state: Rc<RefCell<WindowState>>,
+}
+
+/// Opaque handle passed through FFI, one per host window.
+pub struct TangentWindowHandle {
+    pub entry: WindowEntry,
+}
+
+pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    GPUI_APP.with(|slot| {
+        let slot = slot.borrow();
+        slot.as_ref().map(|(app, _)| app.update(f))
+    })
+}
+
+/// Redraw one window on its next frame tick.
+pub fn notify_window(entry: &WindowEntry) {
+    let handle = entry.gpui_window;
+    with_app(|cx| {
+        handle.update(cx, |_, _, cx| cx.notify()).ok();
+    });
+}
+
+/// Redraw every window (global state changed).
+pub fn notify_all_windows() {
+    let entries = WINDOWS.with(|windows| windows.borrow().clone());
+    with_app(|cx| {
+        for entry in &entries {
+            entry.gpui_window.update(cx, |_, _, cx| cx.notify()).ok();
+        }
+    });
+}
+
+pub fn create_window(
+    parent_view: NonNull<c_void>,
+    width: f64,
+    height: f64,
+    scale_factor: f32,
+    user_data: *mut c_void,
+    event_callback: Option<EventCallback>,
+    content_bounds_callback: Option<ContentBoundsCallback>,
+) -> Result<Box<TangentWindowHandle>, String> {
+    let state = Rc::new(RefCell::new(WindowState::new(
+        width,
+        height,
+        user_data,
+        event_callback,
+        content_bounds_callback,
+    )));
+
+    let entry = GPUI_APP.with(|app_slot| -> Result<WindowEntry, String> {
+        let mut app_slot = app_slot.borrow_mut();
+        if app_slot.is_none() {
+            let platform = TangentPlatform::new();
+            let app = Application::with_platform(platform.clone()).run_embedded(|_cx| {});
+            *app_slot = Some((app, platform));
+        }
+        let (app, platform) = app_slot.as_ref().expect("initialized above");
+
+        platform.set_next_parent_view(parent_view, scale_factor);
+
+        let state_for_view = state.clone();
+        let gpui_window = app.update(|cx: &mut App| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        gpui::Point::default(),
+                        gpui::Size {
+                            width: px(width as f32),
+                            height: px(height as f32),
+                        },
+                    ))),
+                    titlebar: None,
+                    focus: false,
+                    show: true,
+                    ..Default::default()
+                },
+                move |_window, cx| {
+                    let focus_handle = cx.focus_handle();
+                    cx.new(|_cx| BrowserFrame {
+                        state: state_for_view.clone(),
+                        focus_handle,
+                    })
+                },
+            )
+            .map_err(|e| format!("failed to open embedded window: {e:?}"))
+        })?;
+
+        let window = platform
+            .take_last_window()
+            .ok_or_else(|| "platform did not record the opened window".to_string())?;
+
+        Ok(WindowEntry {
+            window,
+            gpui_window,
+            state,
+        })
+    })?;
+
+    WINDOWS.with(|windows| windows.borrow_mut().push(entry.clone()));
+
+    entry.state.borrow().report_content_bounds();
+    Ok(Box::new(TangentWindowHandle { entry }))
+}
+
+pub fn destroy_window(handle: Box<TangentWindowHandle>) {
+    handle.entry.state.borrow_mut().clear_callbacks();
+    handle.entry.window.clear_callbacks();
+
+    let target = handle.entry.gpui_window;
+    WINDOWS.with(|windows| {
+        windows
+            .borrow_mut()
+            .retain(|entry| entry.gpui_window != target)
+    });
+    with_app(|cx| {
+        target.update(cx, |_, window, _| window.remove_window()).ok();
+    });
+}
+
+/// The root GPUI view for one window's browser chrome.
+pub struct BrowserFrame {
+    state: Rc<RefCell<WindowState>>,
+    focus_handle: FocusHandle,
+}
+
+impl BrowserFrame {
+    fn send_event(&self, event_json: &str) {
+        self.state.borrow().send_event(event_json);
+    }
+
+    pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.palette_mode = mode;
+            state.palette_input.clear();
+        }
+        window.focus(&self.focus_handle, cx);
+        self.send_event(r#"{"type":"palette_opened"}"#);
+        cx.notify();
+    }
+
+    pub fn close_palette(&mut self, cx: &mut Context<Self>) {
+        self.state.borrow_mut().palette_mode = PaletteMode::Closed;
+        self.send_event(r#"{"type":"palette_closed"}"#);
+        cx.notify();
+    }
+
+    fn submit_palette(&mut self, cx: &mut Context<Self>) {
+        let (mode, input) = {
+            let state = self.state.borrow();
+            (state.palette_mode, state.palette_input.clone())
+        };
+        if input.is_empty() {
+            self.close_palette(cx);
+            return;
+        }
+        let target = match mode {
+            PaletteMode::NewTab => "new_tab",
+            _ => "active",
+        };
+        let event = format!(
+            r#"{{"type":"navigate","target":"{}","input":"{}"}}"#,
+            target,
+            json_escape(&input)
+        );
+        self.send_event(&event);
+        self.close_palette(cx);
+    }
+
+    fn on_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.borrow().palette_mode == PaletteMode::Closed {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        match keystroke.key.as_str() {
+            "escape" => self.close_palette(cx),
+            "enter" => self.submit_palette(cx),
+            "backspace" => {
+                self.state.borrow_mut().palette_input.pop();
+                cx.notify();
+            }
+            _ => {
+                // Ignore chords (cmd-, ctrl-) — those are commands, not text.
+                if keystroke.modifiers.platform || keystroke.modifiers.control {
+                    return;
+                }
+                if let Some(key_char) = &keystroke.key_char {
+                    self.state.borrow_mut().palette_input.push_str(key_char);
+                    cx.notify();
+                }
+            }
+        }
+    }
+}
+
+mod theme {
+    use gpui::{Hsla, hsla};
+
+    // DEBUG palette: saturated primaries so GPUI regions are unmistakable in
+    // screenshots while the compositing work is being verified.
+    pub fn sidebar_bg() -> Hsla {
+        hsla(0.0, 1.0, 0.5, 1.0) // red
+    }
+    pub fn top_bar_bg() -> Hsla {
+        hsla(0.666, 1.0, 0.5, 1.0) // blue
+    }
+    pub fn input_bg() -> Hsla {
+        hsla(0.333, 1.0, 0.5, 1.0) // green
+    }
+    pub fn surface_hover() -> Hsla {
+        hsla(0.0, 1.0, 0.6, 1.0)
+    }
+    pub fn surface_active() -> Hsla {
+        hsla(0.0, 1.0, 0.7, 1.0)
+    }
+    pub fn edge() -> Hsla {
+        hsla(30.0 / 360.0, 1.0, 0.5, 1.0) // orange
+    }
+    pub fn text_primary() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 1.0)
+    }
+    pub fn text_secondary() -> Hsla {
+        hsla(0.0, 0.0, 0.9, 1.0)
+    }
+    pub fn text_muted() -> Hsla {
+        hsla(0.0, 0.0, 0.8, 1.0)
+    }
+    pub fn overlay() -> Hsla {
+        hsla(0.0, 0.0, 0.0, 0.5)
+    }
+    pub fn palette_bg() -> Hsla {
+        hsla(0.0, 0.0, 0.15, 1.0)
+    }
+    pub fn border() -> Hsla {
+        hsla(0.166, 1.0, 0.5, 1.0)
+    }
+}
+
+impl Render for BrowserFrame {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (active_tab_id, url_text, palette_mode, palette_input, sidebar_width) = {
+            let state = self.state.borrow();
+            (
+                state.active_tab_id,
+                format_url(&state.url_text),
+                state.palette_mode,
+                state.palette_input.clone(),
+                state.sidebar_width,
+            )
+        };
+        let (tabs, _spaces) = BROWSER.with(|browser| {
+            let browser = browser.borrow();
+            (browser.tabs.clone(), browser.spaces.clone())
+        });
+
+        let url_bar_height = 28.0_f32;
+        let edge_padding = 6.0_f32;
+
+        let mut root = div()
+            .id("browser-frame")
+            .size_full()
+            .font_family(".SystemUIFont")
+            .text_xs()
+            .text_color(theme::text_primary())
+            .relative()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .bg(theme::sidebar_bg())
+            // Sidebar column.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .w(sidebar_width)
+                    .h_full()
+                    .bg(theme::sidebar_bg()),
+            )
+            // Top bar strip over the content area.
+            .child(
+                div()
+                    .absolute()
+                    .left(sidebar_width)
+                    .top_0()
+                    .right_0()
+                    .h(px(url_bar_height))
+                    .bg(theme::top_bar_bg()),
+            )
+            // URL "bar" (click to open the palette).
+            .child(
+                div()
+                    .absolute()
+                    .left(sidebar_width)
+                    .top_0()
+                    .right_0()
+                    .h(px(url_bar_height))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("url-bar")
+                            .min_w(px(200.0))
+                            .max_w(px(400.0))
+                            .h(px(18.0))
+                            .px(px(10.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .bg(theme::input_bg())
+                            .hover(|s| s.bg(theme::surface_hover()))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_palette(PaletteMode::Navigate, window, cx);
+                                }),
+                            )
+                            .child(url_text),
+                    ),
+            )
+            // Sidebar content: new-tab button + global tabs list.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(url_bar_height))
+                    .w(sidebar_width)
+                    .bottom_0()
+                    .flex()
+                    .flex_col()
+                    .px(px(8.0))
+                    .pt(px(4.0))
+                    .gap(px(1.0))
+                    .child(self.render_new_tab_button(palette_mode, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .pt(px(8.0))
+                            .gap(px(1.0))
+                            .overflow_hidden()
+                            .children(
+                                tabs.iter()
+                                    .map(|tab| self.render_tab(tab, active_tab_id, cx)),
+                            ),
+                    ),
+            )
+            // Right + bottom frame edges.
+            .child(
+                div()
+                    .absolute()
+                    .right_0()
+                    .top(px(url_bar_height))
+                    .w(px(edge_padding))
+                    .bottom_0()
+                    .bg(theme::edge()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(sidebar_width)
+                    .bottom_0()
+                    .right_0()
+                    .h(px(edge_padding))
+                    .bg(theme::edge()),
+            );
+
+        if palette_mode != PaletteMode::Closed {
+            root = root.child(self.render_command_palette(palette_mode, &palette_input, cx));
+        }
+
+        root
+    }
+}
+
+impl BrowserFrame {
+    fn render_new_tab_button(
+        &self,
+        palette_mode: PaletteMode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_active = palette_mode == PaletteMode::NewTab;
+
+        let mut button = div()
+            .id("new-tab")
+            .flex()
+            .items_center()
+            .h(px(28.0))
+            .px(px(8.0))
+            .rounded(px(5.0))
+            .cursor_pointer()
+            .text_color(theme::text_secondary())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.open_palette(PaletteMode::NewTab, window, cx);
+                }),
+            );
+
+        if is_active {
+            button = button
+                .bg(theme::surface_active())
+                .text_color(theme::text_primary());
+        } else {
+            button = button.hover(|s| s.bg(theme::surface_hover()));
+        }
+
+        button.child("+ New Tab")
+    }
+
+    fn render_tab(
+        &self,
+        tab: &crate::state::Tab,
+        active_tab_id: Option<uuid::Uuid>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_active = Some(tab.id) == active_tab_id;
+        let tab_id_string = tab.id.to_string();
+        let title = tab.title.clone();
+
+        let mut tab_element = div()
+            .id(ElementId::Name(format!("tab-{}", tab.id).into()))
+            .flex()
+            .items_center()
+            .w_full()
+            .h(px(28.0))
+            .px(px(8.0))
+            .rounded(px(5.0))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _cx| {
+                    let event =
+                        format!(r#"{{"type":"tab_selected","tab_id":"{tab_id_string}"}}"#);
+                    this.send_event(&event);
+                }),
+            );
+
+        if is_active {
+            tab_element = tab_element.bg(theme::surface_active());
+        } else {
+            tab_element = tab_element.hover(|s| s.bg(theme::surface_hover()));
+        }
+
+        tab_element.child(title)
+    }
+
+    fn render_command_palette(
+        &self,
+        mode: PaletteMode,
+        input: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id("palette-overlay")
+            .absolute()
+            .inset_0()
+            .bg(theme::overlay())
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(80.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close_palette(cx);
+                }),
+            )
+            .child(
+                div()
+                    .id("palette")
+                    .w(px(480.0))
+                    .bg(theme::palette_bg())
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme::border())
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, _| {})
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(44.0))
+                            .px(px(14.0))
+                            .text_sm()
+                            .text_color(if input.is_empty() {
+                                theme::text_muted()
+                            } else {
+                                theme::text_primary()
+                            })
+                            .child(if input.is_empty() {
+                                match mode {
+                                    PaletteMode::Navigate => "Enter URL or search...".to_string(),
+                                    PaletteMode::NewTab => "New tab URL...".to_string(),
+                                    PaletteMode::Closed => String::new(),
+                                }
+                            } else {
+                                // Trailing block cursor to show it's live.
+                                format!("{input}\u{2588}")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .h(px(28.0))
+                            .px(px(14.0))
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .text_color(theme::text_muted())
+                            .child(match mode {
+                                PaletteMode::Navigate => "Navigate",
+                                PaletteMode::NewTab => "New Tab",
+                                PaletteMode::Closed => "",
+                            })
+                            .child("↵ Go  ⎋ Close"),
+                    ),
+            )
+    }
+}
+
+fn format_url(url: &str) -> String {
+    if url.is_empty() {
+        return String::new();
+    }
+    url::Url::parse(url)
+        .ok()
+        .map(|parsed| {
+            let host = parsed.host_str().unwrap_or("");
+            host.strip_prefix("www.").unwrap_or(host).to_string()
+        })
+        .unwrap_or_else(|| url.to_string())
+}
+
+fn json_escape(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for character in input.chars() {
+        match character {
+            '"' => escaped.push_str("\\\""),
+            '\\' => escaped.push_str("\\\\"),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            c if (c as u32) < 0x20 => escaped.push_str(&format!("\\u{:04x}", c as u32)),
+            c => escaped.push(c),
+        }
+    }
+    escaped
+}

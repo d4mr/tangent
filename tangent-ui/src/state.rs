@@ -1,0 +1,126 @@
+//! Tabs and spaces are PROCESS-GLOBAL — every window renders the same set. A
+//! window is just a viewport: it has its own active tab, palette, and
+//! geometry. All state lives in thread-locals because the entire FFI surface
+//! and GPUI itself run on the host's main thread.
+
+use std::cell::RefCell;
+use std::ffi::{CString, c_char, c_void};
+
+use gpui::{Pixels, px};
+use uuid::Uuid;
+
+/// Event callback: window identity travels through `user_data` so the host
+/// can route events without global lookups. Events are JSON strings; the
+/// contract is documented in include/tangent_gpui.h.
+pub type EventCallback = extern "C" fn(user_data: *mut c_void, event_json: *const c_char);
+
+/// Reports where web content should be positioned within a window.
+pub type ContentBoundsCallback =
+    extern "C" fn(user_data: *mut c_void, x: i32, y: i32, width: i32, height: i32, corner_radius: i32);
+
+#[derive(Clone, Debug)]
+pub struct Tab {
+    pub id: Uuid,
+    pub title: String,
+    pub url: String,
+    pub favicon_url: Option<String>,
+    pub is_pinned: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Space {
+    pub id: Uuid,
+    pub name: String,
+    pub icon: String,
+}
+
+/// The global browser model shared by all windows.
+#[derive(Default)]
+pub struct BrowserState {
+    pub tabs: Vec<Tab>,
+    pub spaces: Vec<Space>,
+    pub active_space_id: Option<Uuid>,
+}
+
+thread_local! {
+    pub static BROWSER: RefCell<BrowserState> = RefCell::new(BrowserState::default());
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PaletteMode {
+    Closed,
+    Navigate,
+    NewTab,
+}
+
+/// Per-window viewport state.
+pub struct WindowState {
+    pub active_tab_id: Option<Uuid>,
+    pub url_text: String,
+    pub palette_mode: PaletteMode,
+    pub palette_input: String,
+    pub sidebar_width: Pixels,
+    pub width: f64,
+    pub height: f64,
+    pub user_data: *mut c_void,
+    pub event_callback: Option<EventCallback>,
+    pub content_bounds_callback: Option<ContentBoundsCallback>,
+}
+
+impl WindowState {
+    pub fn new(
+        width: f64,
+        height: f64,
+        user_data: *mut c_void,
+        event_callback: Option<EventCallback>,
+        content_bounds_callback: Option<ContentBoundsCallback>,
+    ) -> Self {
+        Self {
+            active_tab_id: None,
+            url_text: String::new(),
+            palette_mode: PaletteMode::Closed,
+            palette_input: String::new(),
+            sidebar_width: px(200.0),
+            width,
+            height,
+            user_data,
+            event_callback,
+            content_bounds_callback,
+        }
+    }
+
+    pub fn send_event(&self, event_json: &str) {
+        if let Some(callback) = self.event_callback {
+            if let Ok(c_str) = CString::new(event_json) {
+                callback(self.user_data, c_str.as_ptr());
+            }
+        }
+    }
+
+    pub fn report_content_bounds(&self) {
+        if let Some(callback) = self.content_bounds_callback {
+            let sidebar_width: f32 = self.sidebar_width.into();
+            let url_bar_height = 28.0_f32;
+            let edge_padding = 6.0_f32;
+            let corner_radius = 8;
+
+            let width = (self.width as f32 - sidebar_width - edge_padding).max(0.0) as i32;
+            let height = (self.height as f32 - url_bar_height - edge_padding).max(0.0) as i32;
+            callback(
+                self.user_data,
+                sidebar_width as i32,
+                url_bar_height as i32,
+                width,
+                height,
+                corner_radius,
+            );
+        }
+    }
+
+    /// Drop callbacks before teardown so nothing re-enters a dying window.
+    pub fn clear_callbacks(&mut self) {
+        self.event_callback = None;
+        self.content_bounds_callback = None;
+        self.user_data = std::ptr::null_mut();
+    }
+}
