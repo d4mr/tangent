@@ -6,7 +6,7 @@ use gpui::{
     App, AppContext, Application, Bounds, Context, IntoElement, KeyDownEvent, ParentElement,
     Render, Styled, Window, WindowBounds, WindowOptions, div, px, size, hsla,
     FocusHandle, Focusable, MouseButton, InteractiveElement, Pixels,
-    ElementId, Hsla, prelude::FluentBuilder, MouseMoveEvent, CursorStyle,
+    ElementId, Hsla, MouseMoveEvent, CursorStyle,
 };
 
 fn main() {

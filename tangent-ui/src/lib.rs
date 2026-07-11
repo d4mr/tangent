@@ -424,6 +424,34 @@ pub extern "C" fn tangent_gpui_set_appearance(handle: *mut c_void, dark: bool) {
     handle.window().set_appearance(dark);
 }
 
+/// Open the command palette. mode: 0 = navigate, 1 = new tab.
+#[no_mangle]
+pub extern "C" fn tangent_gpui_open_command_palette(handle: *mut c_void, mode: u8) {
+    if handle.is_null() {
+        return;
+    }
+    sidebar::open_command_palette(handle, mode);
+}
+
+/// Close the command palette.
+#[no_mangle]
+pub extern "C" fn tangent_gpui_close_command_palette(handle: *mut c_void) {
+    if handle.is_null() {
+        return;
+    }
+    sidebar::close_command_palette(handle);
+}
+
+/// Set the URL bar text (null-terminated UTF-8).
+#[no_mangle]
+pub extern "C" fn tangent_gpui_set_url_bar_text(handle: *mut c_void, url: *const c_char) {
+    if handle.is_null() || url.is_null() {
+        return;
+    }
+    let url = ffi::c_str_to_string(url);
+    sidebar::set_url_bar_text(handle, &url);
+}
+
 /// Get the version of the GPUI bridge
 #[no_mangle]
 pub extern "C" fn tangent_gpui_version() -> *const c_char {

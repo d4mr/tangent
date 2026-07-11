@@ -130,7 +130,7 @@ impl SidebarState {
 
 /// Colors - DEBUG: Using PURE RED to clearly distinguish GPUI from Chrome
 mod theme {
-    use gpui::{Hsla, hsla, rgb};
+    use gpui::{Hsla, hsla};
 
     pub fn bg() -> Hsla {
         // PURE RED - unmistakable
