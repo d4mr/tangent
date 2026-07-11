@@ -1,10 +1,14 @@
 # Force a working Apple toolchain env for this machine (macOS 27 beta +
 # Xcode 27 beta). `force = true` overrides any stale SDKROOT/DEVELOPER_DIR
 # exported by the interactive shell, which broke SDK discovery for cc.
+# Homebrew's rustc (1.92) shadows rustup in PATH, so cargo's plain-`rustc`
+# lookup bypasses the rust-toolchain.toml pin. Point cargo at the pinned
+# toolchain explicitly ([env] RUSTC does NOT work for this — cargo reads
+# RUSTC before config env applies). Drop this once Homebrew rust is gone.
+# Keep the path in sync with rust-toolchain.toml when bumping the pin.
+[build]
+rustc = "/Users/you/.rustup/toolchains/1.95.0-aarch64-apple-darwin/bin/rustc"
+
 [env]
 DEVELOPER_DIR = { value = "/Applications/Xcode-beta.app/Contents/Developer", force = true }
 SDKROOT = { value = "/Applications/Xcode-beta.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk", force = true }
-# Homebrew's rustc (1.92) shadows rustup in PATH, so cargo's plain-`rustc`
-# lookup bypasses the rust-toolchain.toml pin. Point cargo at the pinned
-# toolchain's rustc explicitly. Proper fix: brew uninstall rust.
-RUSTC = { value = "/Users/you/.rustup/toolchains/1.95.0-aarch64-apple-darwin/bin/rustc", force = true }
