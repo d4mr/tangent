@@ -1,56 +1,57 @@
 #!/bin/bash
-# Fetch Chromium source code
-# This takes several hours and requires ~30GB disk space initially, ~100GB after build
+# Fetch Chromium source pinned to a stable release tag (shallow, no history).
+# Disk: ~35GB after sync. Time: 1-3 hours depending on connection.
+#
+# Usage: ./scripts/fetch-chromium.sh [version-tag]
+set -euo pipefail
 
-set -e
+CHROMIUM_VERSION="${1:-150.0.7871.115}"  # Mac stable as of 2026-07-12
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 DEPOT_TOOLS="$PROJECT_ROOT/.depot_tools"
 CHROMIUM_DIR="$PROJECT_ROOT/chromium"
 
-# Add depot_tools to PATH
 export PATH="$DEPOT_TOOLS:$PATH"
 
-echo "=== Tangent: Fetching Chromium Source ==="
-echo "Project root: $PROJECT_ROOT"
-echo "Chromium will be fetched to: $CHROMIUM_DIR"
-echo ""
-echo "WARNING: This will download ~30GB and take several hours."
-echo "Make sure you have sufficient disk space (~100GB recommended)."
-echo ""
+echo "=== Tangent: Fetching Chromium $CHROMIUM_VERSION (shallow) ==="
 
-# Check if depot_tools is available
-if ! command -v gclient &> /dev/null; then
-    echo "ERROR: gclient not found. depot_tools may not be set up correctly."
-    echo "Expected at: $DEPOT_TOOLS"
-    exit 1
-fi
-
-# Create chromium directory
-mkdir -p "$CHROMIUM_DIR"
-cd "$CHROMIUM_DIR"
-
-# Check if already fetched
-if [ -d "src" ]; then
-    echo "Chromium source already exists at $CHROMIUM_DIR/src"
-    echo "To update, run: cd $CHROMIUM_DIR && gclient sync"
+if [ -d "$CHROMIUM_DIR/src/.git" ]; then
+    echo "Chromium already exists at $CHROMIUM_DIR/src."
+    echo "To re-pin to a different version:"
+    echo "  cd chromium/src"
+    echo "  git fetch --depth 1 origin refs/tags/NEW_VERSION:refs/tags/NEW_VERSION"
+    echo "  git checkout tags/NEW_VERSION"
+    echo "  gclient sync -D --no-history"
     exit 0
 fi
 
-echo "Fetching Chromium..."
-echo "Start time: $(date)"
+mkdir -p "$CHROMIUM_DIR"
+cd "$CHROMIUM_DIR"
 
-# Fetch chromium - this creates .gclient and fetches the source
-# Using --no-history to save significant disk space and time
-fetch --no-history chromium
+# gclient config (managed=False: we control src checkout ourselves)
+cat > .gclient << 'EOF'
+solutions = [
+  {
+    "name": "src",
+    "url": "https://chromium.googlesource.com/chromium/src.git",
+    "managed": False,
+    "custom_deps": {},
+    "custom_vars": {
+      "checkout_pgo_profiles": False,
+    },
+  },
+]
+EOF
+
+echo "Cloning src @ $CHROMIUM_VERSION (single shallow snapshot at the tag)..."
+echo "Start: $(date)"
+git clone --depth 1 --branch "$CHROMIUM_VERSION" \
+    https://chromium.googlesource.com/chromium/src.git src
+
+echo "Running gclient sync (deps + toolchain hooks)..."
+gclient sync -D --no-history
 
 echo ""
-echo "=== Fetch complete! ==="
-echo "End time: $(date)"
-echo ""
-echo "Chromium source is at: $CHROMIUM_DIR/src"
-echo ""
-echo "Next steps:"
-echo "1. Run ./scripts/build-chromium.sh to build"
-echo "2. Study the content embedder API in chromium/src/content/"
+echo "=== Fetch complete: $(date) ==="
+echo "Next: ./scripts/build-chromium.sh chrome"
