@@ -122,6 +122,10 @@ impl EmbeddedWindowInner {
         }
     }
 
+    pub fn scale_factor(&self) -> f32 {
+        self.state.borrow().scale_factor
+    }
+
     /// Host reports a new logical size and/or scale factor.
     pub fn set_size_and_scale(&self, width: f64, height: f64, scale_factor: f32) {
         let new_size = size(px(width as f32), px(height as f32));

@@ -592,8 +592,8 @@ pub fn resize_sidebar_view(handle: *mut c_void, width: f64, height: f64) {
         state.report_content_bounds();
     }
 
-    // TODO(scale): use the real backingScaleFactor from the host.
-    handle.window.set_size_and_scale(width, height, 2.0);
+    let scale_factor = handle.window.scale_factor();
+    handle.window.set_size_and_scale(width, height, scale_factor);
 }
 
 /// Set the content bounds callback
