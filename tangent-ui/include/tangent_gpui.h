@@ -17,6 +17,10 @@
  *
  * Event JSON contract (TangentEventCallback):
  *   {"type":"tab_selected","tab_id":"<uuid>"}      user clicked a tab
+ *   {"type":"space_selected","space_id":"<uuid>"}  user clicked a space
+ *   {"type":"space_menu_requested","space_id":"<uuid>"}
+ *                                                  right-click: rename/icon/
+ *                                                  switch-profile menu
  *   {"type":"navigate","target":"active"|"new_tab","input":"<text>"}
  *                                                  palette submitted
  *   {"type":"palette_opened"}                      start forwarding key events
@@ -43,11 +47,14 @@ typedef struct {
     bool is_pinned;
 } TangentTabInfo;
 
-/* Global space (workspace) info. */
+/* Global space (workspace) info. Every space is pinned to one Chrome
+ * profile; profiles give full isolation and independent per-profile sync. */
 typedef struct {
     uint8_t id[16];            /* UUID bytes */
     const char* name;          /* null-terminated UTF-8 */
     const char* icon;          /* null-terminated UTF-8 (emoji) */
+    const char* profile_id;    /* profile dir key, e.g. "Profile 1" */
+    const char* profile_name;  /* human-readable profile name */
 } TangentSpaceInfo;
 
 /* Callbacks carry the user_data given to tangent_gpui_create_window. */

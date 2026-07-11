@@ -32,7 +32,9 @@ pub struct TabInfo {
     pub is_pinned: bool,
 }
 
-/// Space (workspace) information passed from the host.
+/// Space (workspace) information passed from the host. Every space is pinned
+/// to a Chrome profile; switching a space's profile is a host-side operation
+/// that re-pushes the space list.
 #[repr(C)]
 pub struct SpaceInfo {
     /// Space ID (UUID as 16 bytes)
@@ -41,6 +43,10 @@ pub struct SpaceInfo {
     pub name: *const c_char,
     /// Space icon/emoji (null-terminated UTF-8)
     pub icon: *const c_char,
+    /// Chrome profile directory key (null-terminated UTF-8, e.g. "Profile 1")
+    pub profile_id: *const c_char,
+    /// Human-readable profile name (null-terminated UTF-8)
+    pub profile_name: *const c_char,
 }
 
 fn window_from(handle: *mut c_void) -> Option<&'static TangentWindowHandle> {
@@ -110,6 +116,8 @@ pub extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count: usize
             id: bytes_to_uuid(space.id),
             name: c_str_to_string(space.name),
             icon: c_str_to_string(space.icon),
+            profile_id: c_str_to_string(space.profile_id),
+            profile_name: c_str_to_string(space.profile_name),
         })
         .collect();
 

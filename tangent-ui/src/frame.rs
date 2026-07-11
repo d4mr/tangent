@@ -290,9 +290,13 @@ impl Render for BrowserFrame {
                 state.sidebar_width,
             )
         };
-        let (tabs, _spaces) = BROWSER.with(|browser| {
+        let (tabs, spaces, active_space_id) = BROWSER.with(|browser| {
             let browser = browser.borrow();
-            (browser.tabs.clone(), browser.spaces.clone())
+            (
+                browser.tabs.clone(),
+                browser.spaces.clone(),
+                browser.active_space_id,
+            )
         });
 
         let url_bar_height = 28.0_f32;
@@ -388,7 +392,8 @@ impl Render for BrowserFrame {
                                 tabs.iter()
                                     .map(|tab| self.render_tab(tab, active_tab_id, cx)),
                             ),
-                    ),
+                    )
+                    .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
             )
             // Right + bottom frame edges.
             .child(
@@ -488,6 +493,62 @@ impl BrowserFrame {
         }
 
         tab_element.child(title)
+    }
+
+    fn render_spaces_rail(
+        &self,
+        spaces: &[crate::state::Space],
+        active_space_id: Option<uuid::Uuid>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .items_center()
+            .h(px(36.0))
+            .gap(px(4.0))
+            .py(px(4.0))
+            .children(spaces.iter().map(|space| {
+                let is_active = Some(space.id) == active_space_id;
+                let space_id_string = space.id.to_string();
+                let space_id_for_menu = space_id_string.clone();
+
+                let mut space_element = div()
+                    .id(ElementId::Name(format!("space-{}", space.id).into()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, _cx| {
+                            let event = format!(
+                                r#"{{"type":"space_selected","space_id":"{space_id_string}"}}"#
+                            );
+                            this.send_event(&event);
+                        }),
+                    )
+                    // Right-click: host shows the space menu (rename, icon,
+                    // switch profile).
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, _, _cx| {
+                            let event = format!(
+                                r#"{{"type":"space_menu_requested","space_id":"{space_id_for_menu}"}}"#
+                            );
+                            this.send_event(&event);
+                        }),
+                    )
+                    .child(space.icon.clone());
+
+                if is_active {
+                    space_element = space_element.bg(theme::surface_active());
+                } else {
+                    space_element = space_element.hover(|s| s.bg(theme::surface_hover()));
+                }
+                space_element
+            }))
     }
 
     fn render_command_palette(

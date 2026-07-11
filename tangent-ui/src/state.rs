@@ -32,6 +32,11 @@ pub struct Space {
     pub id: Uuid,
     pub name: String,
     pub icon: String,
+    /// The Chrome profile this space's tabs live in. Profiles are fully
+    /// isolated (storage, cookies, extensions, sync) at the Chrome layer;
+    /// a space is pinned to exactly one profile at a time.
+    pub profile_id: String,
+    pub profile_name: String,
 }
 
 /// The global browser model shared by all windows.
