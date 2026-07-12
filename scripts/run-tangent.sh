@@ -22,6 +22,9 @@ fi
 # Keep the dev dylib reachable next to the binary (the bridge also checks the
 # absolute dev path, so this is belt-and-braces).
 if [ -f "$DYLIB" ]; then
+    # macOS 27 beta dyld rejects the 4-byte-aligned LINKEDIT string pool that
+    # current linkers emit; the fixer is idempotent.
+    python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$DYLIB"
     ln -sf "$DYLIB" "$OUT_DIR/libtangent_ui.dylib"
 else
     echo "NOTE: libtangent_ui.dylib not built (cd tangent-ui && cargo build --release);"
