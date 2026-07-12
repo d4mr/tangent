@@ -325,13 +325,16 @@ impl WindowState {
             let top_bar_height = 36.0_f32;
             let edge_padding = 8.0_f32;
             let corner_radius = 10;
+            // The strip is the island's top section: content starts below
+            // frame gutter + strip.
+            let content_top = edge_padding + top_bar_height;
 
             let width = (self.width as f32 - sidebar_width - edge_padding).max(0.0) as i32;
-            let height = (self.height as f32 - top_bar_height - edge_padding).max(0.0) as i32;
+            let height = (self.height as f32 - content_top - edge_padding).max(0.0) as i32;
             callback(
                 self.user_data,
                 sidebar_width as i32,
-                top_bar_height as i32,
+                content_top as i32,
                 width,
                 height,
                 corner_radius,

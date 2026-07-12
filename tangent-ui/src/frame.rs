@@ -181,6 +181,9 @@ pub fn create_window(
                         blink_on: true,
                         blink_task: None,
                         slide_task: None,
+                        pill_started: None,
+                        pill_fade_out: None,
+                        pill_task: None,
                     })
                 },
             )
@@ -238,6 +241,12 @@ pub struct BrowserFrame {
     /// Drives ~120Hz notifies while the sidebar slide animation runs; dropped
     /// (cancelling the loop) when the ease completes.
     slide_task: Option<Task<()>>,
+    /// Loading pill: set while the active tab loads (fade-in + width
+    /// oscillation), and briefly after (fade-out).
+    pill_started: Option<std::time::Instant>,
+    pill_fade_out: Option<std::time::Instant>,
+    /// Notify driver while the pill is visible.
+    pill_task: Option<Task<()>>,
 }
 
 impl BrowserFrame {
@@ -1318,6 +1327,63 @@ impl Render for BrowserFrame {
         } else {
             self.slide_task = None;
         }
+
+        // Loading pill: while the ACTIVE tab loads, a thin pill floats in the
+        // top frame gutter — fades in, oscillates its length, fades out.
+        let active_is_loading = {
+            let state = self.state.borrow();
+            state
+                .active_tab_id
+                .and_then(|id| state.tabs.iter().find(|tab| tab.id == id))
+                .map(|tab| tab.is_loading)
+                .unwrap_or(false)
+        };
+        if active_is_loading {
+            self.pill_fade_out = None;
+            if self.pill_started.is_none() {
+                self.pill_started = Some(std::time::Instant::now());
+            }
+        } else if self.pill_started.is_some() && self.pill_fade_out.is_none() {
+            self.pill_fade_out = Some(std::time::Instant::now());
+        }
+        if let Some(out) = self.pill_fade_out {
+            if out.elapsed().as_millis() > 260 {
+                self.pill_started = None;
+                self.pill_fade_out = None;
+            }
+        }
+        let pill: Option<(f32, f32)> = self.pill_started.map(|started| {
+            let t = started.elapsed().as_secs_f32();
+            let fade_in = (t * 5.0).min(1.0);
+            let fade_out = self
+                .pill_fade_out
+                .map(|out| 1.0 - (out.elapsed().as_secs_f32() * 4.0).min(1.0))
+                .unwrap_or(1.0);
+            // Length breathes between ~22% and ~42% of the island width.
+            let frac = 0.32 + 0.10 * (t * 2.4).sin();
+            (fade_in * fade_out, frac)
+        });
+        if pill.is_some() {
+            if self.pill_task.is_none() {
+                self.pill_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                        let keep_going = this.update(cx, |frame, cx| {
+                            let live = frame.pill_started.is_some();
+                            cx.notify();
+                            live
+                        });
+                        if !matches!(keep_going, Ok(true)) {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.pill_task = None;
+        }
         let sidebar_collapsed = sidebar_width == px(0.0);
         let (sidebar_resizing, picker_dragging, theme_picker_open, tab_drag) = {
             let state = self.state.borrow();
@@ -1660,7 +1726,7 @@ impl Render for BrowserFrame {
                 let mut ring = div()
                     .absolute()
                     .left(sidebar_width - radius)
-                    .top(bar_height - radius)
+                    .top(edge - radius)
                     .right(edge - radius)
                     .bottom(edge - radius)
                     .rounded(px(r * 2.0))
@@ -1674,14 +1740,42 @@ impl Render for BrowserFrame {
                 ring
             })
             .children(sidebar)
-            .child(
-                div()
+            // Top frame gutter above the strip (frame-colored, like the
+            // other edges); the loading pill floats inside it.
+            .child({
+                let mut gutter = div()
                     .absolute()
                     .left(sidebar_width)
                     .top_0()
                     .right_0()
+                    .h(edge)
+                    .bg(theme.edge_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center();
+                if let Some((opacity, frac)) = pill {
+                    gutter = gutter.child(
+                        div()
+                            .h(px(3.0))
+                            .w(gpui::relative(frac))
+                            .rounded_full()
+                            .bg(gpui::hsla(0.0, 0.0, 1.0, 0.85 * opacity)),
+                    );
+                }
+                gutter
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left(sidebar_width)
+                    .top(edge)
+                    .right(edge)
                     .h(bar_height)
-                    .bg(theme.top_bar_bg)
+                    .bg(theme.viewport_top_bg)
+                    .rounded_tl(radius)
+                    .rounded_tr(radius)
+                    .border_b_1()
+                    .border_color(theme.border)
                     .flex()
                     .items_center()
                     .gap(theme.space.sm)
@@ -1849,10 +1943,11 @@ impl Render for BrowserFrame {
                 div()
                     .absolute()
                     .left(sidebar_width)
-                    .top(bar_height)
+                    .top(edge + bar_height)
                     .right(edge)
                     .bottom(edge)
-                    .rounded(radius)
+                    .rounded_bl(radius)
+                    .rounded_br(radius)
                     .bg(seed.alpha(0.55))
                     .child(
                         div()

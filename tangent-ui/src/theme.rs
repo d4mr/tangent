@@ -332,6 +332,10 @@ pub struct Theme {
     pub frame_base: Hsla,
     /// Top strip over the content area (== the top of the gradient).
     pub top_bar_bg: Hsla,
+    /// The URL strip when it reads as the TOP OF THE VIEWPORT: a neutral
+    /// page-top color, not a frame color: white in light, a typical dark-page
+    /// tone in dark.
+    pub viewport_top_bg: Hsla,
     /// Bottom/right edge strips (== the bottom of the gradient).
     pub edge_bg: Hsla,
     /// Noise-overlay strength 0..=1 (drives `components::grain_overlay`).
@@ -459,6 +463,11 @@ impl Theme {
         Self {
             appearance: input.appearance,
             top_bar_bg: frame_stops[0],
+            viewport_top_bg: if input.appearance == Appearance::Light {
+                hsla(0.0, 0.0, 1.0, 1.0)
+            } else {
+                hsla(0.0, 0.0, 0.125, 1.0)
+            },
             edge_bg: *frame_stops.last().expect("non-empty"),
             frame_stops,
             frame_offsets,
