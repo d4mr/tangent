@@ -25,6 +25,11 @@
  *                                                  palette submitted
  *   {"type":"palette_opened"}                      start forwarding key events
  *   {"type":"palette_closed"}                      stop forwarding key events
+ *   {"type":"tab_save_requested","tab_id":"<uuid>"} save a tab to the space
+ *   {"type":"saved_tab_open","url":"<url>"}        open/focus a saved tab
+ *   {"type":"space_theme_changed","space_id":"<uuid>",
+ *          "colors":["#rrggbb",...],"grain":<f>,"appearance":0|1}
+ *                                                  interim alt-click theme cycle
  */
 
 #ifndef TANGENT_GPUI_H
@@ -55,7 +60,24 @@ typedef struct {
     const char* icon;          /* null-terminated UTF-8 (emoji) */
     const char* profile_id;    /* profile dir key, e.g. "Profile 1" */
     const char* profile_name;  /* human-readable profile name */
+    /* Per-space theme. Up to 4 seed colors packed 0xRRGGBBAA (0 = unset;
+     * all-unset falls back to the default dark theme), grain 0..1, and
+     * appearance (0 = dark, 1 = light). Field order MUST match Rust's
+     * SpaceInfo (natural alignment, not packed). */
+    uint32_t seed_colors[4];
+    float grain;
+    uint8_t appearance;
 } TangentSpaceInfo;
+
+/* A saved tab belonging to a space's SavedTabGroup. */
+typedef struct {
+    uint8_t id[16];            /* saved-tab UUID bytes */
+    const char* title;         /* null-terminated UTF-8 */
+    const char* url;           /* null-terminated UTF-8 */
+    const uint8_t* favicon_png;/* PNG bytes, may be NULL; copied during call */
+    size_t favicon_png_len;    /* 0 when NULL */
+    uint8_t space_id[16];      /* owning space UUID bytes */
+} TangentSavedTabInfo;
 
 /* Callbacks carry the user_data given to tangent_gpui_create_window. */
 typedef void (*TangentEventCallback)(void* user_data, const char* event_json);
@@ -70,6 +92,7 @@ int32_t tangent_gpui_init(void);
 
 void tangent_gpui_set_tabs(const TangentTabInfo* tabs, size_t count);
 void tangent_gpui_set_spaces(const TangentSpaceInfo* spaces, size_t count);
+void tangent_gpui_set_saved_tabs(const TangentSavedTabInfo* tabs, size_t count);
 void tangent_gpui_set_active_space(const uint8_t* space_id);
 
 const char* tangent_gpui_version(void);

@@ -23,7 +23,8 @@ pub mod theme;
 
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::TangentWindowHandle;
-use state::{BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, Space, Tab};
+use state::{BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, SavedTab, Space, Tab};
+use theme::{Appearance, SpaceTheme, hsla_from_rgba_u32};
 
 /// Tab information passed from the host. Tabs are global; whether a tab is
 /// active is per-window (`tangent_gpui_window_set_active_tab`).
@@ -63,6 +64,58 @@ pub struct SpaceInfo {
     pub profile_id: *const c_char,
     /// Human-readable profile name (null-terminated UTF-8)
     pub profile_name: *const c_char,
+    /// Up to 4 seed colors packed as `0xRRGGBBAA`. `0` = unset. All-unset (or
+    /// a leading unset) falls back to `SpaceTheme::default_dark`.
+    pub seed_colors: [u32; 4],
+    /// Grain (film-noise) amount, 0..=1.
+    pub grain: f32,
+    /// Resolved appearance: 0 = dark, 1 = light.
+    pub appearance: u8,
+}
+
+/// A saved tab belonging to a space's SavedTabGroup. Pushed as a bitmap
+/// favicon, mirroring [`TabInfo`].
+#[repr(C)]
+pub struct SavedTabInfo {
+    /// Saved-tab UUID (the SavedTabGroupTab `saved_tab_guid` bytes)
+    pub id: [u8; 16],
+    /// Title (null-terminated UTF-8)
+    pub title: *const c_char,
+    /// URL (null-terminated UTF-8)
+    pub url: *const c_char,
+    /// Favicon PNG bytes (may be null); copied during the call.
+    pub favicon_png: *const u8,
+    /// Length of `favicon_png` in bytes (0 when null).
+    pub favicon_png_len: usize,
+    /// The owning space's UUID (16 bytes); the sidebar shows the active one's.
+    pub space_id: [u8; 16],
+}
+
+/// Build a [`SpaceTheme`] from the FFI seed colors / grain / appearance. Unset
+/// (`0`) seed words are dropped; an empty result yields the default violet via
+/// [`SpaceTheme::default_dark`]'s resolve path.
+fn space_theme_from_ffi(seed_colors: &[u32; 4], grain: f32, appearance: u8) -> SpaceTheme {
+    let seeds: Vec<_> = seed_colors
+        .iter()
+        .filter_map(|word| hsla_from_rgba_u32(*word))
+        .collect();
+    let appearance = if appearance == 1 {
+        Appearance::Light
+    } else {
+        Appearance::Dark
+    };
+    if seeds.is_empty() {
+        // Preserve appearance/grain even when no seeds were supplied.
+        let mut base = SpaceTheme::default_dark();
+        base.grain = grain;
+        base.appearance = appearance;
+        return base;
+    }
+    SpaceTheme {
+        seed_colors: seeds,
+        grain,
+        appearance,
+    }
 }
 
 fn window_from(handle: *mut c_void) -> Option<&'static TangentWindowHandle> {
@@ -145,13 +198,46 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
             icon: c_str_to_string(space.icon),
             profile_id: c_str_to_string(space.profile_id),
             profile_name: c_str_to_string(space.profile_name),
-            // SpaceInfo carries no seed colors yet; default until the FFI
-            // grows them (see state::Space::theme).
-            theme: theme::SpaceTheme::default_dark(),
+            theme: space_theme_from_ffi(&space.seed_colors, space.grain, space.appearance),
         })
         .collect();
 
     BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
+    frame::notify_all_windows();
+}
+
+/// Replace the global saved-tab set (all spaces' saved tabs). The sidebar
+/// filters to the active space. Every window re-renders.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_set_saved_tabs(tabs: *const SavedTabInfo, count: usize) {
+    if tabs.is_null() && count > 0 {
+        return;
+    }
+    let tabs_slice = if count > 0 {
+        unsafe { std::slice::from_raw_parts(tabs, count) }
+    } else {
+        &[]
+    };
+
+    let saved_tabs: Vec<SavedTab> = tabs_slice
+        .iter()
+        .map(|tab| SavedTab {
+            id: bytes_to_uuid(tab.id),
+            title: c_str_to_string(tab.title),
+            url: c_str_to_string(tab.url),
+            // Copy the PNG bytes now: the host owns the buffer only for the
+            // duration of this call (mirrors set_tabs).
+            favicon_png: (!tab.favicon_png.is_null() && tab.favicon_png_len > 0).then(|| {
+                std::sync::Arc::new(
+                    unsafe { std::slice::from_raw_parts(tab.favicon_png, tab.favicon_png_len) }
+                        .to_vec(),
+                )
+            }),
+            space_id: bytes_to_uuid(tab.space_id),
+        })
+        .collect();
+
+    BROWSER.with(|browser| browser.borrow_mut().saved_tabs = saved_tabs);
     frame::notify_all_windows();
 }
 
