@@ -147,10 +147,13 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
     if selected {
         row = row.bg(theme.surface_active).text_color(theme.text_primary);
     } else {
+        // No `.active()` pressed-state fill: mouse-up isn't guaranteed to reach
+        // GPUI through the host forwarding, so a pressed row could keep its
+        // highlight — clicking several rows looked like multi-select. The
+        // `selected` (active tab) state is the sole persistent indicator.
         row = row
             .text_color(theme.text_secondary)
-            .hover(|style| style.bg(theme.surface_hover))
-            .active(|style| style.bg(theme.surface_active));
+            .hover(|style| style.bg(theme.surface_hover));
     }
     row
 }

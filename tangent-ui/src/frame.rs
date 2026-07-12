@@ -1519,67 +1519,24 @@ impl BrowserFrame {
         tab_element = tab_element.child(self.render_favicon(tab));
         tab_element = tab_element.child(div().flex_1().overflow_hidden().child(title));
         if viewed_elsewhere && !is_active {
+            // Compact icon indicator (no wrapping text): this tab is the active
+            // tab of another window.
             tab_element = tab_element.child(
                 div()
-                    .text_color(theme.text_muted)
-                    .text_size(theme.text.section_header)
-                    .child("◷ other window"),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .ml(theme.space.sm)
+                    .child(crate::icons::icon(
+                        crate::icons::EXTERNAL,
+                        px(13.0),
+                        theme.text_muted,
+                    )),
             );
         }
+        let _ = (&pin_id, &save_id);
         tab_element
-            .child(
-                div()
-                    .id(ElementId::Name(format!("tab-pin-{}", tab.id).into()))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(16.0))
-                    .ml(theme.space.sm)
-                    .rounded(theme.radius.sm)
-                    .text_color(theme.text_muted)
-                    .invisible()
-                    .group_hover("tab-row", |s| s.visible())
-                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let event = format!(
-                                r#"{{"type":"tab_pin_toggled","tab_id":"{pin_id}"}}"#
-                            );
-                            this.send_event(&event);
-                        }),
-                    )
-                    .child("📌"),
-            )
-            .child(
-                div()
-                    .id(ElementId::Name(format!("tab-save-{}", tab.id).into()))
-                    .group("tab-save-ctl")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(16.0))
-                    .ml(theme.space.sm)
-                    .rounded(theme.radius.sm)
-                    .invisible()
-                    .group_hover("tab-row", |s| s.visible())
-                    .hover(|s| s.bg(theme.surface_hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let event = format!(
-                                r#"{{"type":"tab_save_requested","tab_id":"{save_id}"}}"#
-                            );
-                            this.send_event(&event);
-                        }),
-                    )
-                    .child(
-                        crate::icons::icon(crate::icons::BOOKMARK_PLUS, px(16.0), theme.text_muted)
-                            .group_hover("tab-save-ctl", |s| s.text_color(theme.text_primary)),
-                    ),
-            )
             .child(
                 div()
                     .id(ElementId::Name(format!("tab-close-{}", tab.id).into()))
