@@ -102,6 +102,50 @@ impl SpaceTheme {
             appearance: Appearance::Dark,
         }
     }
+
+    /// The ordered preset ring the interim alt-click affordance cycles
+    /// through (until the real theme picker lands). Index 0 is the default.
+    pub fn preset_ring() -> Vec<SpaceTheme> {
+        vec![
+            Self::default_dark(),
+            Self::preset_teal(),
+            Self::preset_pink(),
+            Self::preset_purple(),
+            Self::preset_orange(),
+        ]
+    }
+
+    /// The next preset after `self` in [`preset_ring`], matched by approximate
+    /// seed equality. A theme that matches no preset (e.g. a future custom
+    /// theme) advances to the first non-default preset so alt-click always
+    /// visibly changes something.
+    pub fn next_preset(&self) -> SpaceTheme {
+        let ring = Self::preset_ring();
+        let current = ring.iter().position(|p| p.approx_eq(self));
+        match current {
+            Some(ix) => ring[(ix + 1) % ring.len()].clone(),
+            None => ring[1].clone(),
+        }
+    }
+
+    /// Cheap fuzzy equality for preset-ring matching (seed count + per-channel
+    /// epsilon on colors, grain, and appearance).
+    fn approx_eq(&self, other: &SpaceTheme) -> bool {
+        if self.appearance != other.appearance
+            || (self.grain - other.grain).abs() > 0.02
+            || self.seed_colors.len() != other.seed_colors.len()
+        {
+            return false;
+        }
+        self.seed_colors
+            .iter()
+            .zip(other.seed_colors.iter())
+            .all(|(a, b)| {
+                (a.h - b.h).abs() < 0.01
+                    && (a.s - b.s).abs() < 0.02
+                    && (a.l - b.l).abs() < 0.02
+            })
+    }
 }
 
 /// Spacing scale, in logical pixels. Use these instead of ad-hoc px() calls.
@@ -172,11 +216,13 @@ impl Default for TypeScale {
     }
 }
 
-/// Fixed chrome metrics shared by rendering and content-bounds reporting.
-/// (frame.rs/state.rs currently hard-code 28/6/8; this is the token home for
-/// them once integrated.)
+/// Fixed chrome metrics shared by rendering and content-bounds reporting
+/// (frame.rs draws with these; state.rs `report_content_bounds` mirrors them
+/// — keep the two in sync).
 #[derive(Clone, Copy, Debug)]
 pub struct FrameMetrics {
+    /// The top bar over the viewport: nav cluster / centered URL / site
+    /// controls. Doubles as the content island's top inset.
     pub top_bar_height: Pixels,
     pub edge_padding: Pixels,
     pub island_radius: Pixels,
@@ -186,7 +232,7 @@ pub struct FrameMetrics {
 impl Default for FrameMetrics {
     fn default() -> Self {
         Self {
-            top_bar_height: px(28.0),
+            top_bar_height: px(36.0),
             edge_padding: px(6.0),
             island_radius: px(8.0),
             sidebar_row_height: px(28.0),
@@ -489,6 +535,54 @@ pub fn relative_luminance(color: Hsla) -> f32 {
         }
     }
     0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+}
+
+/// Decode a packed `0xRRGGBBAA` seed color (as pushed over FFI) into an
+/// [`Hsla`]. `0` is the "unset" sentinel and yields `None` so the caller drops
+/// it (an all-zero word is transparent black, never a real seed).
+pub fn hsla_from_rgba_u32(rgba: u32) -> Option<Hsla> {
+    if rgba == 0 {
+        return None;
+    }
+    let r = ((rgba >> 24) & 0xFF) as f32 / 255.0;
+    let g = ((rgba >> 16) & 0xFF) as f32 / 255.0;
+    let b = ((rgba >> 8) & 0xFF) as f32 / 255.0;
+    let a = (rgba & 0xFF) as f32 / 255.0;
+    let (h, s, l) = rgb_to_hsl(r, g, b);
+    Some(Hsla { h, s, l, a })
+}
+
+/// Encode an [`Hsla`] as a `"#rrggbb"` string (alpha dropped) for the
+/// `space_theme_changed` event payload the host persists.
+pub fn hsla_to_rgb_hex(color: Hsla) -> String {
+    let (r, g, b) = hsl_to_rgb(color.h, color.s, color.l);
+    let to_byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{:02x}{:02x}{:02x}", to_byte(r), to_byte(g), to_byte(b))
+}
+
+/// RGB (0..=1) -> HSL (0..=1). Inverse of [`hsl_to_rgb`].
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    if (max - min).abs() < f32::EPSILON {
+        return (0.0, 0.0, l); // achromatic
+    }
+    let d = max - min;
+    let s = if l > 0.5 {
+        d / (2.0 - max - min)
+    } else {
+        d / (max + min)
+    };
+    let mut h = if max == r {
+        (g - b) / d + if g < b { 6.0 } else { 0.0 }
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    h /= 6.0;
+    (h, s, l)
 }
 
 fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {

@@ -10,6 +10,8 @@ use std::sync::Arc;
 use gpui::{Pixels, px};
 use uuid::Uuid;
 
+use crate::theme::SpaceTheme;
+
 /// Event callback: window identity travels through `user_data` so the host
 /// can route events without global lookups. Events are JSON strings; the
 /// contract is documented in include/tangent_gpui.h.
@@ -43,6 +45,21 @@ pub struct Space {
     /// a space is pinned to exactly one profile at a time.
     pub profile_id: String,
     pub profile_name: String,
+    /// The space's look: 1-4 seed colors + grain + appearance. The window
+    /// chrome re-derives its whole [`crate::theme::Theme`] from the ACTIVE
+    /// space's `theme` at render time, so switching spaces retints the frame.
+    /// Defaults to [`SpaceTheme::default_dark`] when the host pushes no colors.
+    pub theme: SpaceTheme,
+}
+
+#[derive(Clone, Debug)]
+pub struct SavedTab {
+    pub id: Uuid,
+    pub title: String,
+    pub url: String,
+    /// Decoded favicon PNG bytes pushed over FFI (None when the host has none).
+    pub favicon_png: Option<Arc<Vec<u8>>>,
+    pub space_id: Uuid,
 }
 
 /// The global browser model shared by all windows.
@@ -50,6 +67,7 @@ pub struct Space {
 pub struct BrowserState {
     pub tabs: Vec<Tab>,
     pub spaces: Vec<Space>,
+    pub saved_tabs: Vec<SavedTab>,
     pub active_space_id: Option<Uuid>,
 }
 
@@ -139,20 +157,16 @@ impl WindowState {
     pub fn report_content_bounds(&self) {
         if let Some(callback) = self.content_bounds_callback {
             let sidebar_width: f32 = self.effective_sidebar_width().into();
-            // The stealth URL bar now lives inside the sidebar header, so the
-            // content island's top inset shrank from the old 28px top-bar strip
-            // to a plain frame edge (keep in sync with `FrameMetrics` in
-            // theme.rs and the frame edges in frame.rs). C++ reflows on this.
+            let top_bar_height = 36.0_f32;
             let edge_padding = 6.0_f32;
-            let top_inset = edge_padding;
             let corner_radius = 8;
 
             let width = (self.width as f32 - sidebar_width - edge_padding).max(0.0) as i32;
-            let height = (self.height as f32 - top_inset - edge_padding).max(0.0) as i32;
+            let height = (self.height as f32 - top_bar_height - edge_padding).max(0.0) as i32;
             callback(
                 self.user_data,
                 sidebar_width as i32,
-                top_inset as i32,
+                top_bar_height as i32,
                 width,
                 height,
                 corner_radius,

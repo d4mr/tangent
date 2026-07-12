@@ -145,6 +145,9 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
             icon: c_str_to_string(space.icon),
             profile_id: c_str_to_string(space.profile_id),
             profile_name: c_str_to_string(space.profile_name),
+            // SpaceInfo carries no seed colors yet; default until the FFI
+            // grows them (see state::Space::theme).
+            theme: theme::SpaceTheme::default_dark(),
         })
         .collect();
 

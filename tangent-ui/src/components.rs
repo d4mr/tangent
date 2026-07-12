@@ -356,6 +356,29 @@ pub fn tab_reordered_event(tab_id: Uuid, to_index: usize) -> String {
     format!(r#"{{"type":"tab_reordered","tab_id":"{tab_id}","to_index":{to_index}}}"#)
 }
 
+/// `{"type":"space_theme_changed",...}` — the interim alt-click affordance
+/// serializes a preset [`SpaceTheme`] as `"#rrggbb"` seed strings + grain +
+/// appearance (0 dark, 1 light). The host persists it in the registry and
+/// re-pushes the space list, which retints the frame on the next render.
+pub fn space_theme_changed_event(space_id: &str, theme: &crate::theme::SpaceTheme) -> String {
+    let colors: Vec<String> = theme
+        .seed_colors
+        .iter()
+        .map(|color| format!("\"{}\"", crate::theme::hsla_to_rgb_hex(*color)))
+        .collect();
+    let appearance = match theme.appearance {
+        crate::theme::Appearance::Light => 1,
+        crate::theme::Appearance::Dark => 0,
+    };
+    format!(
+        r#"{{"type":"space_theme_changed","space_id":"{}","colors":[{}],"grain":{},"appearance":{}}}"#,
+        space_id,
+        colors.join(","),
+        theme.grain,
+        appearance
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

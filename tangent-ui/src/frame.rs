@@ -444,7 +444,6 @@ impl BrowserFrame {
 
 impl Render for BrowserFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme.clone();
         let (active_tab_id, url_text, palette_mode, palette_input, sidebar_width, ghost) = {
             let state = self.state.borrow();
             (
@@ -469,20 +468,35 @@ impl Render for BrowserFrame {
                 })
                 .collect()
         });
-        let (tabs, spaces, active_space_id) = BROWSER.with(|browser| {
+        let (tabs, spaces, saved_tabs, active_space_id) = BROWSER.with(|browser| {
             let browser = browser.borrow();
             (
                 browser.tabs.clone(),
                 browser.spaces.clone(),
+                browser.saved_tabs.clone(),
                 browser.active_space_id,
             )
         });
 
+        // Re-resolve this window's chrome tokens from the ACTIVE space's theme
+        // so switching spaces retints the whole frame. Falls back to
+        // default_dark when no space is active/found. Assigning `self.theme`
+        // keeps every `&self.theme` render helper on the resolved tokens.
+        self.theme = spaces
+            .iter()
+            .find(|space| Some(space.id) == active_space_id)
+            .map(|space| Theme::resolve(&space.theme))
+            .unwrap_or_else(Theme::default_dark);
+        let theme = self.theme.clone();
+
+        let active_saved: Vec<crate::state::SavedTab> = saved_tabs
+            .into_iter()
+            .filter(|saved| Some(saved.space_id) == active_space_id)
+            .collect();
+
         let edge = theme.metrics.edge_padding;
         let radius = theme.metrics.island_radius;
-        // Traffic-light reserve at the sidebar's top: the OS paints the window
-        // buttons here, so the nav/URL header starts below it.
-        let top_reserve = theme.metrics.top_bar_height;
+        let bar_height = theme.metrics.top_bar_height;
 
         // Sidebar: gradient + grain backdrop with the chrome column stacked
         // above. Built once here (rather than inline) so the collapsed case is
@@ -492,26 +506,6 @@ impl Render for BrowserFrame {
         } else {
             let (pinned, regular): (Vec<_>, Vec<_>) =
                 tabs.iter().partition(|tab| tab.is_pinned);
-            let header = components::sidebar_header(
-                &theme,
-                url_text,
-                true,
-                true,
-                NavHandlers {
-                    on_back: Box::new(
-                        cx.listener(|this, _, _, _| this.send_event(components::NAV_BACK_EVENT)),
-                    ),
-                    on_forward: Box::new(cx.listener(|this, _, _, _| {
-                        this.send_event(components::NAV_FORWARD_EVENT)
-                    })),
-                    on_reload: Box::new(cx.listener(|this, _, _, _| {
-                        this.send_event(components::NAV_RELOAD_EVENT)
-                    })),
-                },
-                Box::new(cx.listener(|this, _, window, cx| {
-                    this.open_palette(PaletteMode::Navigate, window, cx);
-                })),
-            );
             Some(
                 div()
                     .absolute()
@@ -534,21 +528,22 @@ impl Render for BrowserFrame {
                             .inset_0()
                             .flex()
                             .flex_col()
-                            .pt(top_reserve)
+                            .pt(bar_height)
                             .px(theme.space.md)
-                            .child(header)
                             .when(!pinned.is_empty(), |sidebar| {
                                 sidebar.child(
                                     div()
                                         .flex()
                                         .flex_wrap()
                                         .gap(theme.space.sm)
-                                        .pt(theme.space.sm)
                                         .pb(theme.space.md)
                                         .children(pinned.iter().map(|tab| {
                                             self.render_pinned_tab(tab, active_tab_id, cx)
                                         })),
                                 )
+                            })
+                            .when(!active_saved.is_empty(), |col| {
+                                col.child(self.render_saved_section(&active_saved, cx))
                             })
                             .child(self.render_new_tab_button(palette_mode, cx))
                             .child({
@@ -648,16 +643,107 @@ impl Render for BrowserFrame {
             // No root background: the content region stays transparent — web
             // content (a native view BEHIND the GPUI layer) shows through it.
             .children(sidebar)
-            // Thin frame strip over the top of the content island (the old
-            // full-width URL bar retired into the sidebar header).
             .child(
                 div()
                     .absolute()
                     .left(sidebar_width)
                     .top_0()
                     .right_0()
-                    .h(edge)
-                    .bg(theme.top_bar_bg),
+                    .h(bar_height)
+                    .bg(theme.top_bar_bg)
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .px(theme.space.md)
+                    // Collapsed: keep the nav cluster clear of the traffic
+                    // lights, which the bar now spans across.
+                    .when(sidebar_collapsed, |bar| bar.pl(px(80.0)))
+                    .child(components::nav_buttons(
+                        &theme,
+                        true,
+                        true,
+                        NavHandlers {
+                            on_back: Box::new(cx.listener(|this, _, _, _| {
+                                this.send_event(components::NAV_BACK_EVENT)
+                            })),
+                            on_forward: Box::new(cx.listener(|this, _, _, _| {
+                                this.send_event(components::NAV_FORWARD_EVENT)
+                            })),
+                            on_reload: Box::new(cx.listener(|this, _, _, _| {
+                                this.send_event(components::NAV_RELOAD_EVENT)
+                            })),
+                        },
+                    ))
+                    // Stealth URL: quiet centered text, brightens on hover,
+                    // click opens the palette in Navigate mode.
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .id("url-bar")
+                                    .max_w(px(400.0))
+                                    .h(px(22.0))
+                                    .px(px(10.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(theme.radius.full)
+                                    .overflow_hidden()
+                                    .cursor_pointer()
+                                    .text_size(theme.text.url_text)
+                                    .text_color(theme.text_secondary)
+                                    .hover(|s| {
+                                        s.bg(theme.surface_hover)
+                                            .text_color(theme.text_primary)
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, window, cx| {
+                                            this.open_palette(
+                                                PaletteMode::Navigate,
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .child(url_text),
+                            ),
+                    )
+                    // Site controls (placeholders until the host grows
+                    // handlers; unknown events just log as unhandled).
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.xs)
+                            .child(
+                                components::icon_button("site-menu", "⌄", &theme, true)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, _| {
+                                            this.send_event(
+                                                r#"{"type":"site_menu_requested"}"#,
+                                            );
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                components::icon_button("site-settings", "⛨", &theme, true)
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, _| {
+                                            this.send_event(
+                                                r#"{"type":"site_settings_requested"}"#,
+                                            );
+                                        }),
+                                    ),
+                            ),
+                    ),
             )
             // Right frame edge (full height; 2-stop gradient approximation of
             // the sidebar backdrop so the frame reads as one surface).
@@ -692,7 +778,7 @@ impl Render for BrowserFrame {
                 let mut ring = div()
                     .absolute()
                     .left(sidebar_width - radius)
-                    .top(edge - radius)
+                    .top(bar_height - radius)
                     .right(edge - radius)
                     .bottom(edge - radius)
                     .rounded(px(r * 2.0))
@@ -733,7 +819,7 @@ impl Render for BrowserFrame {
                 ghost_tab_id,
                 &ghost_title,
                 sidebar_width,
-                edge,
+                bar_height,
                 cx,
             ));
         }
@@ -831,6 +917,81 @@ impl BrowserFrame {
         .into_any_element()
     }
 
+    /// "Saved" section: a muted header over the active space's saved-tab rows.
+    fn render_saved_section(
+        &self,
+        saved: &[crate::state::SavedTab],
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        div()
+            .flex()
+            .flex_col()
+            .pb(theme.space.md)
+            .child(components::section_header(theme, "Saved"))
+            .children(
+                saved
+                    .iter()
+                    .map(|saved_tab| self.render_saved_tab_row(saved_tab, cx)),
+            )
+    }
+
+    /// One saved-tab row: favicon + title; click opens/focuses the URL. Saved
+    /// tabs are "listed, not loaded" so there's no active/loading treatment.
+    fn render_saved_tab_row(
+        &self,
+        saved: &crate::state::SavedTab,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let title = if saved.title.is_empty() {
+            saved.url.clone()
+        } else {
+            saved.title.clone()
+        };
+        let url = saved.url.clone();
+
+        let favicon_slot = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .mr(theme.space.md);
+        let favicon: gpui::AnyElement = if let Some(png) = &saved.favicon_png {
+            let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+            favicon_slot
+                .child(img(image).size(px(16.0)).rounded(theme.radius.xs))
+                .into_any_element()
+        } else {
+            favicon_slot
+                .child(
+                    div()
+                        .size(px(12.0))
+                        .rounded(theme.radius.xs)
+                        .bg(theme.input_bg),
+                )
+                .into_any_element()
+        };
+
+        components::sidebar_row(
+            ElementId::Name(format!("saved-{}", saved.id).into()),
+            theme,
+            false,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, _cx| {
+                let event = format!(
+                    r#"{{"type":"saved_tab_open","url":"{}"}}"#,
+                    json_escape(&url)
+                );
+                this.send_event(&event);
+            }),
+        )
+        .child(favicon)
+        .child(div().flex_1().overflow_hidden().child(title))
+    }
+
     fn render_tab(
         &self,
         tab: &crate::state::Tab,
@@ -843,6 +1004,7 @@ impl BrowserFrame {
         let is_active = Some(tab.id) == active_tab_id;
         let tab_id_string = tab.id.to_string();
         let close_id = tab.id.to_string();
+        let save_id = tab.id.to_string();
         let title = tab.title.clone();
 
         let mut tab_element =
@@ -913,30 +1075,56 @@ impl BrowserFrame {
                     .child("◷ other window"),
             );
         }
-        tab_element.child(
-            div()
-                .id(ElementId::Name(format!("tab-close-{}", tab.id).into()))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(16.0))
-                .ml(theme.space.sm)
-                .rounded(theme.radius.sm)
-                .text_color(theme.text_muted)
-                .invisible()
-                .group_hover("tab-row", |s| s.visible())
-                .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let event =
-                            format!(r#"{{"type":"tab_closed","tab_id":"{close_id}"}}"#);
-                        this.send_event(&event);
-                    }),
-                )
-                .child("✕"),
-        )
+        tab_element
+            .child(
+                div()
+                    .id(ElementId::Name(format!("tab-save-{}", tab.id).into()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .ml(theme.space.sm)
+                    .rounded(theme.radius.sm)
+                    .text_color(theme.text_muted)
+                    .invisible()
+                    .group_hover("tab-row", |s| s.visible())
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let event = format!(
+                                r#"{{"type":"tab_save_requested","tab_id":"{save_id}"}}"#
+                            );
+                            this.send_event(&event);
+                        }),
+                    )
+                    .child("⊕"),
+            )
+            .child(
+                div()
+                    .id(ElementId::Name(format!("tab-close-{}", tab.id).into()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .ml(theme.space.sm)
+                    .rounded(theme.radius.sm)
+                    .text_color(theme.text_muted)
+                    .invisible()
+                    .group_hover("tab-row", |s| s.visible())
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let event =
+                                format!(r#"{{"type":"tab_closed","tab_id":"{close_id}"}}"#);
+                            this.send_event(&event);
+                        }),
+                    )
+                    .child("✕"),
+            )
     }
 
     fn render_pinned_tab(
@@ -990,6 +1178,8 @@ impl BrowserFrame {
                 let is_active = Some(space.id) == active_space_id;
                 let space_id_string = space.id.to_string();
                 let space_id_for_menu = space_id_string.clone();
+                // Captured for the interim alt-click theme-cycle affordance.
+                let space_theme = space.theme.clone();
 
                 let mut space_element = div()
                     .id(ElementId::Name(format!("space-{}", space.id).into()))
@@ -1001,11 +1191,23 @@ impl BrowserFrame {
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, _cx| {
-                            let event = format!(
-                                r#"{{"type":"space_selected","space_id":"{space_id_string}"}}"#
-                            );
-                            this.send_event(&event);
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, _cx| {
+                            // INTERIM affordance (real theme picker is a later
+                            // feature): alt/option-click cycles the space
+                            // through theme.rs's preset ring; a plain click
+                            // selects the space as usual.
+                            if event.modifiers.alt {
+                                let next = space_theme.next_preset();
+                                this.send_event(&components::space_theme_changed_event(
+                                    &space_id_string,
+                                    &next,
+                                ));
+                            } else {
+                                let event = format!(
+                                    r#"{{"type":"space_selected","space_id":"{space_id_string}"}}"#
+                                );
+                                this.send_event(&event);
+                            }
                         }),
                     )
                     // Right-click: host shows the space menu (rename, icon,
