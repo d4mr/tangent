@@ -330,9 +330,16 @@ impl WindowState {
         }
     }
 
+    /// Width the CONTENT reserves for the sidebar. Cmd+S collapse = 0.
+    /// Auto-hide = a thin 8px peek edge (so the left-edge hot-zone stays in
+    /// the frame region and receives hover), expanding to the full sidebar
+    /// while peeked (content reflows right — the sidebar is fully interactive
+    /// then, no mouse-intercept plumbing needed).
     pub fn effective_sidebar_width(&self) -> Pixels {
-        if self.sidebar_collapsed || self.sidebar_autohide {
+        if self.sidebar_collapsed {
             px(0.0)
+        } else if self.sidebar_autohide {
+            if self.sidebar_peek { self.sidebar_width } else { px(8.0) }
         } else {
             self.sidebar_width
         }

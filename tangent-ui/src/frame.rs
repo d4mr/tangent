@@ -1491,11 +1491,6 @@ impl Render for BrowserFrame {
         let sidebar_hidden = collapsed_flag
             || fullscreen
             || (sidebar_autohide && !sidebar_peek);
-        let overlay_width = if sidebar_autohide {
-            real_sidebar_width
-        } else {
-            sidebar_width
-        };
         let sidebar = if sidebar_hidden {
             None
         } else {
@@ -1513,15 +1508,13 @@ impl Render for BrowserFrame {
                     .absolute()
                     .left_0()
                     .top_0()
-                    .w(overlay_width)
+                    .w(sidebar_width)
                     .h_full()
                     .overflow_hidden()
-                    // Peeked overlay floats above content — a right-edge shadow
-                    // and a hairline sell the elevation.
+                    // Peeked (auto-hide) sidebar gets a right-edge hairline so
+                    // it reads as slid-in over the reflowed content.
                     .when(sidebar_autohide, |el| {
-                        el.shadow(theme.panel_shadow())
-                            .border_r_1()
-                            .border_color(theme.border)
+                        el.border_r_1().border_color(theme.border)
                     })
                     // Gradient + grain backdrop, behind everything.
                     .child(
@@ -1781,6 +1774,10 @@ impl Render for BrowserFrame {
             // the sidebar so it wins the hit-test only when the sidebar is
             // absent.
             .when(sidebar_autohide && !sidebar_peek && !fullscreen, |root| {
+                // Thin frame-colored grabber at the very left (the 8px the
+                // content reserves in auto-hide); hovering it reflows the
+                // full sidebar in. It sits in the frame region so its
+                // mouse-moves reach GPUI.
                 root.child(
                     div()
                         .id("sidebar-peek-zone")
@@ -1789,6 +1786,7 @@ impl Render for BrowserFrame {
                         .top_0()
                         .bottom_0()
                         .w(px(8.0))
+                        .bg(theme.edge_bg)
                         .on_mouse_move(cx.listener(|this, _, _, cx| {
                             let mut s = this.state.borrow_mut();
                             if !s.sidebar_peek {
@@ -1800,11 +1798,15 @@ impl Render for BrowserFrame {
                 )
             })
             // While peeked, hide again once the pointer moves clear of the
-            // floating sidebar (window-level tracking, like sidebar-resize).
+            // reflowed sidebar (window-level tracking, like sidebar-resize).
             .when(sidebar_autohide && sidebar_peek && !fullscreen, |root| {
+                // Retract as the pointer nears the sidebar's right edge —
+                // still inside the frame region (x < width), so this fires
+                // reliably (moves past the edge into content aren't forwarded
+                // to GPUI). A MouseExited (pointer into content) also retracts.
                 root.on_mouse_move(cx.listener(
                     move |this, event: &gpui::MouseMoveEvent, _, cx| {
-                        if event.position.x > real_sidebar_width + px(12.0) {
+                        if event.position.x >= real_sidebar_width - px(6.0) {
                             let mut s = this.state.borrow_mut();
                             if s.sidebar_peek {
                                 s.sidebar_peek = false;
@@ -1814,6 +1816,17 @@ impl Render for BrowserFrame {
                         }
                     },
                 ))
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        let mut s = this.state.borrow_mut();
+                        if s.sidebar_peek {
+                            s.sidebar_peek = false;
+                            drop(s);
+                            cx.notify();
+                        }
+                    }),
+                )
             })
             // Top frame gutter above the strip (frame-colored, like the
             // other edges); the loading pill floats inside it.
