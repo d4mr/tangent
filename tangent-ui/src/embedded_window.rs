@@ -462,7 +462,7 @@ impl PlatformWindow for TangentEmbeddedWindow {
 
     fn draw(&self, scene: &Scene) {
         let draws = DRAW_COUNT.with(|d| { d.set(d.get() + 1); d.get() });
-        if draws <= 3 || draws % 300 == 0 {
+        if draws <= 3 {
             let state = self.inner.state.borrow();
             log::info!(
                 "draw #{draws}: bounds={:?} scale={} pending_resize={}",
@@ -478,9 +478,10 @@ impl PlatformWindow for TangentEmbeddedWindow {
                 .update_drawable_size(physical_size);
         }
         let presented = self.inner.state.borrow_mut().renderer.draw(scene);
-        self.inner.present_failed.set(!presented);
-        let draws = DRAW_COUNT.with(|d| d.get());
-        if draws <= 3 || !presented {
+        let was_failed = self.inner.present_failed.replace(!presented);
+        // Present failures are normal while the window is occluded (the
+        // present-retry loop redraws at tick rate); log only streak edges.
+        if draws <= 3 || presented == was_failed {
             log::info!("draw #{draws}: renderer.draw presented={presented}");
         }
     }
