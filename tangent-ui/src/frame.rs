@@ -302,43 +302,46 @@ impl BrowserFrame {
 mod theme {
     use gpui::{Hsla, hsla};
 
-    // DEBUG palette: saturated primaries so GPUI regions are unmistakable in
-    // screenshots while the compositing work is being verified.
+    const FRAME_HUE: f32 = 255.0 / 360.0;
+
+    pub fn frame_bg() -> Hsla {
+        hsla(FRAME_HUE, 0.18, 0.14, 1.0)
+    }
     pub fn sidebar_bg() -> Hsla {
-        hsla(0.0, 1.0, 0.5, 1.0) // red
+        frame_bg()
     }
     pub fn top_bar_bg() -> Hsla {
-        hsla(0.666, 1.0, 0.5, 1.0) // blue
-    }
-    pub fn input_bg() -> Hsla {
-        hsla(0.333, 1.0, 0.5, 1.0) // green
-    }
-    pub fn surface_hover() -> Hsla {
-        hsla(0.0, 1.0, 0.6, 1.0)
-    }
-    pub fn surface_active() -> Hsla {
-        hsla(0.0, 1.0, 0.7, 1.0)
+        frame_bg()
     }
     pub fn edge() -> Hsla {
-        hsla(30.0 / 360.0, 1.0, 0.5, 1.0) // orange
+        frame_bg()
+    }
+    pub fn input_bg() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.08)
+    }
+    pub fn surface_hover() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.06)
+    }
+    pub fn surface_active() -> Hsla {
+        hsla(0.0, 0.0, 1.0, 0.14)
     }
     pub fn text_primary() -> Hsla {
-        hsla(0.0, 0.0, 1.0, 1.0)
+        hsla(0.0, 0.0, 0.95, 1.0)
     }
     pub fn text_secondary() -> Hsla {
-        hsla(0.0, 0.0, 0.9, 1.0)
+        hsla(0.0, 0.0, 0.78, 1.0)
     }
     pub fn text_muted() -> Hsla {
-        hsla(0.0, 0.0, 0.8, 1.0)
+        hsla(0.0, 0.0, 0.55, 1.0)
     }
     pub fn overlay() -> Hsla {
-        hsla(0.0, 0.0, 0.0, 0.5)
+        hsla(0.0, 0.0, 0.0, 0.45)
     }
     pub fn palette_bg() -> Hsla {
-        hsla(0.0, 0.0, 0.15, 1.0)
+        hsla(FRAME_HUE, 0.14, 0.13, 1.0)
     }
     pub fn border() -> Hsla {
-        hsla(0.166, 1.0, 0.5, 1.0)
+        hsla(0.0, 0.0, 1.0, 0.10)
     }
 }
 
