@@ -1286,6 +1286,13 @@ impl Render for BrowserFrame {
         // No tab, no address: the empty state's URL bar shows the quiet
         // placeholder, never the last tab's leftover text.
         let url_text = if empty_state { String::new() } else { url_text };
+        // Auto-hide: the sidebar is a floating overlay, shown only while the
+        // left edge is peeked. Real width + flags read directly (effective
+        // width is 0 in autohide, which would otherwise look "collapsed").
+        let (sidebar_autohide, sidebar_peek, real_sidebar_width, collapsed_flag) = {
+            let s = self.state.borrow();
+            (s.sidebar_autohide, s.sidebar_peek, s.sidebar_width, s.sidebar_collapsed)
+        };
 
         // Space-switch slide: the sidebar content eases in from the target
         // space's rail direction (~160ms cubic ease-out). While live, a task
@@ -1477,8 +1484,19 @@ impl Render for BrowserFrame {
         // Sidebar: gradient + grain backdrop with the chrome column stacked
         // above. Built once here (rather than inline) so the collapsed case is
         // a simple `None` — no zero-width children painting squeezed artifacts.
-        // Fullscreen hides ALL chrome, so the sidebar is None then too.
-        let sidebar = if sidebar_collapsed || fullscreen {
+        // The sidebar is hidden when: Cmd+S-collapsed, fullscreen, or
+        // auto-hidden and not currently peeked. When auto-hidden it renders
+        // at its REAL width (effective is 0 so content fills) as a floating
+        // overlay with a shadow.
+        let sidebar_hidden = collapsed_flag
+            || fullscreen
+            || (sidebar_autohide && !sidebar_peek);
+        let overlay_width = if sidebar_autohide {
+            real_sidebar_width
+        } else {
+            sidebar_width
+        };
+        let sidebar = if sidebar_hidden {
             None
         } else {
             let (pinned, regular): (Vec<_>, Vec<_>) =
@@ -1495,9 +1513,16 @@ impl Render for BrowserFrame {
                     .absolute()
                     .left_0()
                     .top_0()
-                    .w(sidebar_width)
+                    .w(overlay_width)
                     .h_full()
                     .overflow_hidden()
+                    // Peeked overlay floats above content — a right-edge shadow
+                    // and a hairline sell the elevation.
+                    .when(sidebar_autohide, |el| {
+                        el.shadow(theme.panel_shadow())
+                            .border_r_1()
+                            .border_color(theme.border)
+                    })
                     // Gradient + grain backdrop, behind everything.
                     .child(
                         div()
@@ -1751,6 +1776,45 @@ impl Render for BrowserFrame {
                 ring
             })
             .children(sidebar)
+            // Auto-hide peek hot-zone: a thin strip down the left edge that,
+            // while the sidebar is hidden, reveals it on hover. Painted AFTER
+            // the sidebar so it wins the hit-test only when the sidebar is
+            // absent.
+            .when(sidebar_autohide && !sidebar_peek && !fullscreen, |root| {
+                root.child(
+                    div()
+                        .id("sidebar-peek-zone")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(8.0))
+                        .on_mouse_move(cx.listener(|this, _, _, cx| {
+                            let mut s = this.state.borrow_mut();
+                            if !s.sidebar_peek {
+                                s.sidebar_peek = true;
+                                drop(s);
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            // While peeked, hide again once the pointer moves clear of the
+            // floating sidebar (window-level tracking, like sidebar-resize).
+            .when(sidebar_autohide && sidebar_peek && !fullscreen, |root| {
+                root.on_mouse_move(cx.listener(
+                    move |this, event: &gpui::MouseMoveEvent, _, cx| {
+                        if event.position.x > real_sidebar_width + px(12.0) {
+                            let mut s = this.state.borrow_mut();
+                            if s.sidebar_peek {
+                                s.sidebar_peek = false;
+                                drop(s);
+                                cx.notify();
+                            }
+                        }
+                    },
+                ))
+            })
             // Top frame gutter above the strip (frame-colored, like the
             // other edges); the loading pill floats inside it.
             .child({
@@ -2154,6 +2218,33 @@ impl BrowserFrame {
                     }),
                 ),
             )
+            .child(
+                components::icon_button(
+                    "space-autohide",
+                    crate::icons::PANEL_LEFT,
+                    theme,
+                    true,
+                )
+                .invisible()
+                .group_hover("space-header", |s| s.visible())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_sidebar_autohide(cx);
+                    }),
+                ),
+            )
+    }
+
+    fn toggle_sidebar_autohide(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut s = self.state.borrow_mut();
+            s.sidebar_autohide = !s.sidebar_autohide;
+            s.sidebar_peek = false;
+        }
+        self.state.borrow().report_content_bounds();
+        cx.notify();
     }
 
     fn render_favorites_card(&self, hovered: bool, cx: &mut Context<Self>) -> impl IntoElement {

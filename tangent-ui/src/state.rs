@@ -185,6 +185,13 @@ pub struct WindowState {
     pub sidebar_width: Pixels,
     /// Cmd+S collapses the sidebar; content reflows to full width.
     pub sidebar_collapsed: bool,
+    /// Auto-hide mode: the sidebar is out of the content flow (content
+    /// full width) and slides in as a floating OVERLAY only while the left
+    /// edge is hovered (`sidebar_peek`). Distinct from `sidebar_collapsed`
+    /// (fully gone). Toggled by the sidebar pin control.
+    pub sidebar_autohide: bool,
+    /// True while an auto-hidden sidebar is hover-revealed (floating overlay).
+    pub sidebar_peek: bool,
     /// True while the user drags the sidebar's right-edge resize handle.
     /// Mirrored to the host via sidebar_resize_started/_ended events so it
     /// keeps forwarding drag moves that cross the web-content region.
@@ -281,6 +288,8 @@ impl WindowState {
             palette_selection: 0,
             sidebar_width: px(200.0),
             sidebar_collapsed: false,
+            sidebar_autohide: false,
+            sidebar_peek: false,
             sidebar_resizing: false,
             ghost: None,
             empty_state: false,
@@ -322,7 +331,7 @@ impl WindowState {
     }
 
     pub fn effective_sidebar_width(&self) -> Pixels {
-        if self.sidebar_collapsed {
+        if self.sidebar_collapsed || self.sidebar_autohide {
             px(0.0)
         } else {
             self.sidebar_width

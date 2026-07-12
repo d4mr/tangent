@@ -79,6 +79,9 @@ pub const STAR: &str = "star";
 /// 🔍 — palette input row.
 pub const SEARCH: &str = "search";
 
+/// ⇤ — toggle sidebar auto-hide (panel-left).
+pub const PANEL_LEFT: &str = "panel-left";
+
 // =============================================================================
 // SVG markup
 // =============================================================================
@@ -133,6 +136,9 @@ fn markup(name: &str) -> Option<&'static str> {
         MINUS => lucide!(r#"<path d="M5 12h14"/>"#),
         DOWNLOAD => lucide!(
             r#"<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>"#
+        ),
+        PANEL_LEFT => lucide!(
+            r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"#
         ),
         SEARCH => lucide!(
             r#"<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>"#
