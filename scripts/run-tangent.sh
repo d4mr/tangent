@@ -1,0 +1,38 @@
+#!/bin/bash
+# Launch the built browser for development.
+#
+# Usage:
+#   ./scripts/run-tangent.sh            # launch with about:blank
+#   ./scripts/run-tangent.sh <url>      # launch with a url
+#
+# Logs to /tmp/chromium.log (tail -f it in another terminal).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+APP="$PROJECT_ROOT/chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium"
+DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
+OUT_DIR="$PROJECT_ROOT/chromium/src/out/Tangent"
+
+if [ ! -f "$APP" ]; then
+    echo "ERROR: Chromium not built yet ($APP missing)" >&2
+    exit 1
+fi
+
+# Keep the dev dylib reachable next to the binary (the bridge also checks the
+# absolute dev path, so this is belt-and-braces).
+if [ -f "$DYLIB" ]; then
+    ln -sf "$DYLIB" "$OUT_DIR/libtangent_ui.dylib"
+else
+    echo "NOTE: libtangent_ui.dylib not built (cd tangent-ui && cargo build --release);"
+    echo "      browser will run with stock (hidden) chrome UI."
+fi
+
+URL="${1:-about:blank}"
+
+exec "$APP" \
+    --use-mock-keychain \
+    --no-first-run \
+    --disable-features=MediaRouter \
+    --enable-logging=stderr \
+    "$URL" 2>/tmp/chromium.log
