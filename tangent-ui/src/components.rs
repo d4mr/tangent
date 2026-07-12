@@ -150,27 +150,38 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
 /// also skip attaching a listener.
 pub fn icon_button(
     id: impl Into<ElementId>,
-    glyph: impl Into<SharedString>,
+    icon_name: &'static str,
     theme: &Theme,
     enabled: bool,
 ) -> Stateful<Div> {
+    // One shared group name is safe: groups push/pop on a paint-time stack, so
+    // each button's icon resolves group_hover to its own button.
+    let group = "icon-btn";
+    let color = if enabled {
+        theme.text_secondary
+    } else {
+        theme.text_disabled
+    };
+    let mut glyph = crate::icons::icon(icon_name, px(16.0), color);
+    if enabled {
+        glyph = glyph.group_hover(group, |style| style.text_color(theme.text_primary));
+    }
     let button = div()
         .id(id)
+        .group(group)
         .flex()
         .items_center()
         .justify_center()
-        .size(px(22.0))
+        .size(px(28.0))
         .rounded(theme.radius.sm)
-        .text_size(theme.text.sidebar_row)
-        .child(glyph.into());
+        .child(glyph);
     if enabled {
         button
             .cursor_pointer()
-            .text_color(theme.text_secondary)
-            .hover(|style| style.bg(theme.surface_hover).text_color(theme.text_primary))
+            .hover(|style| style.bg(theme.surface_hover))
             .active(|style| style.bg(theme.surface_active))
     } else {
-        button.text_color(theme.text_disabled)
+        button
     }
 }
 
@@ -232,9 +243,9 @@ pub struct NavHandlers {
 
 /// Back / forward / reload cluster. Disabled directions render inert.
 pub fn nav_buttons(theme: &Theme, back_enabled: bool, forward_enabled: bool, handlers: NavHandlers) -> Div {
-    let mut back = icon_button("nav-back", "‹", theme, back_enabled);
-    let mut forward = icon_button("nav-forward", "›", theme, forward_enabled);
-    let reload = icon_button("nav-reload", "⟳", theme, true)
+    let mut back = icon_button("nav-back", crate::icons::CHEVRON_LEFT, theme, back_enabled);
+    let mut forward = icon_button("nav-forward", crate::icons::CHEVRON_RIGHT, theme, forward_enabled);
+    let reload = icon_button("nav-reload", crate::icons::ROTATE_CW, theme, true)
         .on_mouse_down(MouseButton::Left, handlers.on_reload);
     if back_enabled {
         back = back.on_mouse_down(MouseButton::Left, handlers.on_back);

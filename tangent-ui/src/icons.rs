@@ -1,0 +1,196 @@
+//! Coherent vector icon set for the browser chrome.
+//!
+//! Every chrome control (nav arrows, reload, site controls, tab close/save,
+//! new-tab, spaces picker, favicon fallback) renders one of these instead of a
+//! unicode glyph, so weights and sizes stay consistent and aligned.
+//!
+//! ## Mechanism
+//! GPUI's [`svg()`](gpui::svg) element resolves `svg().path("icons/foo.svg")`
+//! through the [`App`](gpui::App)'s registered [`AssetSource`]. The embedded
+//! Tangent app registers [`IconAssets`] (see `frame.rs`,
+//! `Application::with_platform(..).with_assets(IconAssets)`), which serves these
+//! SVGs straight from the binary — no filesystem, no asset directory.
+//!
+//! GPUI renders each SVG to an alpha mask and tints it with the element's
+//! `text_color`, so the artwork colors are irrelevant: paths use solid black
+//! (`black`) purely to produce full coverage, and the real color comes from the
+//! theme token passed to [`icon`]. That also means hover recolor works by
+//! refining the svg's own `text_color` (see `components::icon_button`, which
+//! drives it via `group_hover`).
+//!
+//! ## Source
+//! Path geometry is from [lucide.dev](https://lucide.dev) icons (MIT licensed):
+//! a 24x24 viewBox, 2px stroke, round caps/joins — the canonical lucide line
+//! style. Kept as literal strings so the whole set is self-contained.
+
+use std::borrow::Cow;
+
+use gpui::{AssetSource, Hsla, Pixels, Result, SharedString, Styled, Svg, svg};
+
+// =============================================================================
+// Icon names
+// =============================================================================
+//
+// Use these consts (not bare strings) at call sites so a typo is a compile
+// error rather than a silently-blank icon.
+
+/// `‹` — nav back, swatch-page previous.
+pub const CHEVRON_LEFT: &str = "chevron-left";
+/// `›` — nav forward, swatch-page next.
+pub const CHEVRON_RIGHT: &str = "chevron-right";
+/// `⌄` — site menu disclosure.
+pub const CHEVRON_DOWN: &str = "chevron-down";
+/// `⟳` — reload.
+pub const ROTATE_CW: &str = "rotate-cw";
+/// `⛨` — site settings.
+pub const SLIDERS: &str = "sliders";
+/// `+` — new tab, new space.
+pub const PLUS: &str = "plus";
+/// `✕` — close tab.
+pub const X: &str = "x";
+/// `⊕` — save tab to space.
+pub const BOOKMARK_PLUS: &str = "bookmark-plus";
+/// `📌` — pinned tab affordance.
+pub const PIN: &str = "pin";
+/// `🖌` — theme picker (color swatches).
+pub const PALETTE: &str = "palette";
+/// Favicon fallback when a tab has no bitmap.
+pub const GLOBE: &str = "globe";
+
+// =============================================================================
+// SVG markup
+// =============================================================================
+
+/// Wraps lucide path fragments in the shared svg envelope at compile time.
+/// Black stroke/fill only supplies alpha coverage; [`icon`] applies the color.
+macro_rules! lucide {
+    ($paths:literal) => {
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"#,
+            $paths,
+            "</svg>"
+        )
+    };
+}
+
+/// Full SVG document for an icon name, or `None` if unknown.
+fn markup(name: &str) -> Option<&'static str> {
+    Some(match name {
+        CHEVRON_LEFT => lucide!(r#"<path d="m15 18-6-6 6-6"/>"#),
+        CHEVRON_RIGHT => lucide!(r#"<path d="m9 18 6-6-6-6"/>"#),
+        CHEVRON_DOWN => lucide!(r#"<path d="m6 9 6 6 6-6"/>"#),
+        ROTATE_CW => {
+            lucide!(r#"<path d="M21 12a9 9 0 1 1-6.219-8.56"/><path d="M21 3v6h-6"/>"#)
+        }
+        SLIDERS => lucide!(
+            r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#
+        ),
+        PLUS => lucide!(r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#),
+        X => lucide!(r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#),
+        BOOKMARK_PLUS => lucide!(
+            r#"<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"/><line x1="12" x2="12" y1="7" y2="13"/><line x1="15" x2="9" y1="10" y2="10"/>"#
+        ),
+        PIN => lucide!(
+            r#"<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>"#
+        ),
+        PALETTE => lucide!(
+            r#"<circle cx="13.5" cy="6.5" r=".5" fill="black"/><circle cx="17.5" cy="10.5" r=".5" fill="black"/><circle cx="8.5" cy="7.5" r=".5" fill="black"/><circle cx="6.5" cy="12.5" r=".5" fill="black"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>"#
+        ),
+        GLOBE => lucide!(
+            r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#
+        ),
+        _ => return None,
+    })
+}
+
+// =============================================================================
+// Asset source
+// =============================================================================
+
+/// Serves the chrome icon set to GPUI's SVG renderer from in-binary strings.
+/// Register once at app construction: `.with_assets(IconAssets)`.
+///
+/// Resolves paths shaped `icons/<name>.svg` (the form [`icon`] emits); anything
+/// else returns `Ok(None)` so an unregistered path just renders blank rather
+/// than erroring.
+pub struct IconAssets;
+
+impl AssetSource for IconAssets {
+    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        let name = path
+            .strip_prefix("icons/")
+            .and_then(|rest| rest.strip_suffix(".svg"));
+        Ok(name
+            .and_then(markup)
+            .map(|svg| Cow::Borrowed(svg.as_bytes())))
+    }
+
+    fn list(&self, _path: &str) -> Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
+// =============================================================================
+// Element helper
+// =============================================================================
+
+/// A themed line icon. Pass a name const (e.g. [`CHEVRON_LEFT`]), a square
+/// `size` (16px is the chrome default), and a theme color token.
+///
+/// Returns the concrete [`Svg`] so callers can keep chaining — notably
+/// `.group_hover(group, |s| s.text_color(hover))` to brighten with a parent
+/// button's hover state (the svg does not inherit cascaded text color, so the
+/// recolor must refine the svg's own style).
+pub fn icon(name: &str, size: Pixels, color: Hsla) -> Svg {
+    svg()
+        .path(format!("icons/{name}.svg"))
+        .size(size)
+        .flex_none()
+        .text_color(color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_named_icon_has_markup() {
+        for name in [
+            CHEVRON_LEFT,
+            CHEVRON_RIGHT,
+            CHEVRON_DOWN,
+            ROTATE_CW,
+            SLIDERS,
+            PLUS,
+            X,
+            BOOKMARK_PLUS,
+            PIN,
+            PALETTE,
+            GLOBE,
+        ] {
+            let svg = markup(name).unwrap_or_else(|| panic!("missing markup for {name}"));
+            assert!(svg.starts_with("<svg"), "{name} is not an svg document");
+            assert!(svg.ends_with("</svg>"), "{name} svg is not closed");
+        }
+    }
+
+    #[test]
+    fn call_site_chain_compiles() {
+        // Mirrors the exact composition the frame.rs/components.rs patches use:
+        // a themed icon inside a grouped button, brightening via group_hover.
+        use gpui::{InteractiveElement, ParentElement, Styled, div, px};
+        let color = gpui::hsla(0.0, 0.0, 0.5, 1.0);
+        let _button = div().group("icon-btn").size(px(28.0)).child(
+            icon(CHEVRON_LEFT, px(16.0), color)
+                .group_hover("icon-btn", move |s| s.text_color(color)),
+        );
+    }
+
+    #[test]
+    fn asset_source_resolves_icon_paths() {
+        let assets = IconAssets;
+        assert!(assets.load("icons/plus.svg").unwrap().is_some());
+        assert!(assets.load("icons/unknown.svg").unwrap().is_none());
+        assert!(assets.load("noise.png").unwrap().is_none());
+    }
+}

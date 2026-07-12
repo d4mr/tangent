@@ -147,7 +147,9 @@ pub fn create_window(
         let mut app_slot = app_slot.borrow_mut();
         if app_slot.is_none() {
             let platform = TangentPlatform::new();
-            let app = Application::with_platform(platform.clone()).run_embedded(|_cx| {});
+            let app = Application::with_platform(platform.clone())
+                .with_assets(crate::icons::IconAssets)
+                .run_embedded(|_cx| {});
             *app_slot = Some((app, platform));
         }
         let (app, platform) = app_slot.as_ref().expect("initialized above");
@@ -946,7 +948,7 @@ impl Render for BrowserFrame {
                             .items_center()
                             .gap(theme.space.xs)
                             .child(
-                                components::icon_button("site-menu", "⌄", &theme, true)
+                                components::icon_button("site-menu", crate::icons::CHEVRON_DOWN, &theme, true)
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, _| {
@@ -957,7 +959,7 @@ impl Render for BrowserFrame {
                                     ),
                             )
                             .child(
-                                components::icon_button("site-settings", "⛨", &theme, true)
+                                components::icon_button("site-settings", crate::icons::SLIDERS, &theme, true)
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, _| {
@@ -1110,7 +1112,16 @@ impl BrowserFrame {
             button = button.hover(|s| s.bg(theme.surface_hover));
         }
 
-        button.child("+ New Tab")
+        button.gap(theme.space.sm).child(crate::icons::icon(
+            crate::icons::PLUS,
+            px(16.0),
+            if is_active {
+                theme.text_primary
+            } else {
+                theme.text_secondary
+            },
+        ))
+        .child("New Tab")
     }
 
     /// Leading 16x16 favicon slot: the tab's PNG bitmap when the host has one,
@@ -1142,12 +1153,11 @@ impl BrowserFrame {
                 )
                 .into_any_element();
         }
-        slot.child(
-            div()
-                .size(px(12.0))
-                .rounded(theme.radius.xs)
-                .bg(theme.input_bg),
-        )
+        slot.child(crate::icons::icon(
+            crate::icons::GLOBE,
+            px(14.0),
+            theme.text_muted,
+        ))
         .into_any_element()
     }
 
@@ -1198,12 +1208,11 @@ impl BrowserFrame {
                 .into_any_element()
         } else {
             favicon_slot
-                .child(
-                    div()
-                        .size(px(12.0))
-                        .rounded(theme.radius.xs)
-                        .bg(theme.input_bg),
-                )
+                .child(crate::icons::icon(
+                    crate::icons::GLOBE,
+                    px(14.0),
+                    theme.text_muted,
+                ))
                 .into_any_element()
         };
 
@@ -1239,6 +1248,7 @@ impl BrowserFrame {
         let tab_id_string = tab.id.to_string();
         let close_id = tab.id.to_string();
         let save_id = tab.id.to_string();
+        let pin_id = tab.id.to_string();
         let title = tab.title.clone();
 
         let mut tab_element =
@@ -1272,7 +1282,7 @@ impl BrowserFrame {
         tab_element
             .child(
                 div()
-                    .id(ElementId::Name(format!("tab-save-{}", tab.id).into()))
+                    .id(ElementId::Name(format!("tab-pin-{}", tab.id).into()))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1288,26 +1298,54 @@ impl BrowserFrame {
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             let event = format!(
-                                r#"{{"type":"tab_save_requested","tab_id":"{save_id}"}}"#
+                                r#"{{"type":"tab_pin_toggled","tab_id":"{pin_id}"}}"#
                             );
                             this.send_event(&event);
                         }),
                     )
-                    .child("⊕"),
+                    .child("📌"),
             )
             .child(
                 div()
-                    .id(ElementId::Name(format!("tab-close-{}", tab.id).into()))
+                    .id(ElementId::Name(format!("tab-save-{}", tab.id).into()))
+                    .group("tab-save-ctl")
                     .flex()
                     .items_center()
                     .justify_center()
                     .size(px(16.0))
                     .ml(theme.space.sm)
                     .rounded(theme.radius.sm)
-                    .text_color(theme.text_muted)
                     .invisible()
                     .group_hover("tab-row", |s| s.visible())
-                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let event = format!(
+                                r#"{{"type":"tab_save_requested","tab_id":"{save_id}"}}"#
+                            );
+                            this.send_event(&event);
+                        }),
+                    )
+                    .child(
+                        crate::icons::icon(crate::icons::BOOKMARK_PLUS, px(16.0), theme.text_muted)
+                            .group_hover("tab-save-ctl", |s| s.text_color(theme.text_primary)),
+                    ),
+            )
+            .child(
+                div()
+                    .id(ElementId::Name(format!("tab-close-{}", tab.id).into()))
+                    .group("tab-close-ctl")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .ml(theme.space.sm)
+                    .rounded(theme.radius.sm)
+                    .invisible()
+                    .group_hover("tab-row", |s| s.visible())
+                    .hover(|s| s.bg(theme.surface_hover))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
@@ -1317,7 +1355,10 @@ impl BrowserFrame {
                             this.send_event(&event);
                         }),
                     )
-                    .child("✕"),
+                    .child(
+                        crate::icons::icon(crate::icons::X, px(16.0), theme.text_muted)
+                            .group_hover("tab-close-ctl", |s| s.text_color(theme.text_primary)),
+                    ),
             )
     }
 
@@ -1330,8 +1371,14 @@ impl BrowserFrame {
         let theme = &self.theme;
         let is_active = Some(tab.id) == active_tab_id;
         let tab_id_string = tab.id.to_string();
+        let unpin_id = tab.id.to_string();
+        // Favicon-only grid cell: click activates. Kept minimal (no ephemeral
+        // save/close row controls); a single unpin badge rides the cell's
+        // group and only surfaces on hover.
         let mut pinned_element = div()
             .id(ElementId::Name(format!("pinned-{}", tab.id).into()))
+            .group("pinned-cell")
+            .relative()
             .flex()
             .items_center()
             .justify_center()
@@ -1346,7 +1393,39 @@ impl BrowserFrame {
                     this.send_event(&event);
                 }),
             )
-            .child(self.render_favicon(tab));
+            .child(self.render_favicon(tab))
+            // Unpin badge: top-right corner, hover-only. Emits the same
+            // tab_pin_toggled event; the host unpins and re-syncs, moving the
+            // tab back into the regular list.
+            .child(
+                div()
+                    .id(ElementId::Name(format!("unpin-{}", tab.id).into()))
+                    .absolute()
+                    .top(px(-2.0))
+                    .right(px(-2.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(14.0))
+                    .rounded_full()
+                    .bg(theme.surface_active)
+                    .text_size(theme.text.section_header)
+                    .text_color(theme.text_secondary)
+                    .invisible()
+                    .group_hover("pinned-cell", |s| s.visible())
+                    .hover(|s| s.text_color(theme.text_primary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let event = format!(
+                                r#"{{"type":"tab_pin_toggled","tab_id":"{unpin_id}"}}"#
+                            );
+                            this.send_event(&event);
+                        }),
+                    )
+                    .child("✕"),
+            );
         if is_active {
             pinned_element = pinned_element.bg(theme.surface_active);
         } else {
@@ -1425,7 +1504,7 @@ impl BrowserFrame {
                 space_element
             }))
             .child(
-                components::icon_button("theme-picker-toggle", "🖌", theme, true)
+                components::icon_button("theme-picker-toggle", crate::icons::PALETTE, theme, true)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -1451,7 +1530,7 @@ impl BrowserFrame {
                             this.send_event(r#"{"type":"space_create_requested"}"#);
                         }),
                     )
-                    .child("+"),
+                    .child(crate::icons::icon(crate::icons::PLUS, px(16.0), theme.text_muted)),
             )
     }
 
@@ -1740,7 +1819,7 @@ impl BrowserFrame {
             .items_center()
             .gap(theme.space.xs)
             .child(
-                components::icon_button("picker-swatch-prev", "‹", theme, true).on_mouse_down(
+                components::icon_button("picker-swatch-prev", crate::icons::CHEVRON_LEFT, theme, true).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| this.page_swatches(-1, page_count, cx)),
                 ),
@@ -1788,7 +1867,7 @@ impl BrowserFrame {
                     })),
             )
             .child(
-                components::icon_button("picker-swatch-next", "›", theme, true).on_mouse_down(
+                components::icon_button("picker-swatch-next", crate::icons::CHEVRON_RIGHT, theme, true).on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| this.page_swatches(1, page_count, cx)),
                 ),

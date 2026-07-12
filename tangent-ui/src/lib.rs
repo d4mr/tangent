@@ -18,6 +18,7 @@ pub mod embedded_platform;
 pub mod embedded_window;
 pub mod ffi;
 pub mod frame;
+pub mod icons;
 pub mod state;
 pub mod theme;
 
