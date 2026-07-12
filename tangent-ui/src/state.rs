@@ -151,6 +151,9 @@ pub struct WindowState {
     /// True after cmd+a: the whole input is selected, so the next text input
     /// or deletion replaces all of it and the render draws a selection band.
     pub palette_select_all: bool,
+    /// Which palette row is armed: 0 = the typed input's default action
+    /// (navigate/search), 1..=N = the Nth tab suggestion (up/down arrows).
+    pub palette_selection: usize,
     pub sidebar_width: Pixels,
     /// Cmd+S collapses the sidebar; content reflows to full width.
     pub sidebar_collapsed: bool,
@@ -233,6 +236,7 @@ impl WindowState {
             palette_input: String::new(),
             palette_cursor: 0,
             palette_select_all: false,
+            palette_selection: 0,
             sidebar_width: px(200.0),
             sidebar_collapsed: false,
             sidebar_resizing: false,

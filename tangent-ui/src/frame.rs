@@ -993,6 +993,7 @@ impl BrowserFrame {
             state.palette_input.clear();
             state.palette_cursor = 0;
             state.palette_select_all = false;
+            state.palette_selection = 0;
         }
         window.focus(&self.focus_handle, cx);
         self.blink_on = true;
@@ -1036,14 +1037,66 @@ impl BrowserFrame {
         }));
     }
 
+    fn palette_tab_suggestions(&self, input: &str) -> Vec<crate::state::Tab> {
+        const MAX_SUGGESTIONS: usize = 5;
+        let query = input.trim().to_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let state = self.state.borrow();
+        let mut scored: Vec<(u8, crate::state::Tab)> = state
+            .tabs
+            .iter()
+            .filter_map(|tab| {
+                let title = tab.title.to_lowercase();
+                let url = tab.url.to_lowercase();
+                // Strip the scheme so "you" matches "https://youtube.com".
+                let host_path = url
+                    .strip_prefix("https://")
+                    .or_else(|| url.strip_prefix("http://"))
+                    .unwrap_or(&url);
+                let score = if title.starts_with(&query) || host_path.starts_with(&query) {
+                    0
+                } else if title.contains(&query) {
+                    1
+                } else if host_path.contains(&query) {
+                    2
+                } else {
+                    return None;
+                };
+                Some((score, tab.clone()))
+            })
+            .collect();
+        scored.sort_by_key(|(score, _)| *score);
+        scored
+            .into_iter()
+            .map(|(_, tab)| tab)
+            .take(MAX_SUGGESTIONS)
+            .collect()
+    }
+
     fn submit_palette(&mut self, cx: &mut Context<Self>) {
-        let (mode, input) = {
+        let (mode, input, selection) = {
             let state = self.state.borrow();
-            (state.palette_mode, state.palette_input.clone())
+            (
+                state.palette_mode,
+                state.palette_input.clone(),
+                state.palette_selection,
+            )
         };
         if input.is_empty() {
             self.close_palette(cx);
             return;
+        }
+        // An armed suggestion row switches to that tab instead of navigating.
+        if selection > 0 {
+            let suggestions = self.palette_tab_suggestions(&input);
+            if let Some(tab) = suggestions.get(selection - 1) {
+                let event = format!(r#"{{"type":"tab_selected","tab_id":"{}"}}"#, tab.id);
+                self.send_event(&event);
+                self.close_palette(cx);
+                return;
+            }
         }
         let target = match mode {
             PaletteMode::NewTab => "new_tab",
@@ -1075,6 +1128,19 @@ impl BrowserFrame {
         match keystroke.key.as_str() {
             "escape" => self.close_palette(cx),
             "enter" => self.submit_palette(cx),
+            "down" | "up" => {
+                let input = self.state.borrow().palette_input.clone();
+                let count = self.palette_tab_suggestions(&input).len();
+                {
+                    let mut state = self.state.borrow_mut();
+                    if keystroke.key == "down" {
+                        state.palette_selection = (state.palette_selection + 1).min(count);
+                    } else {
+                        state.palette_selection = state.palette_selection.saturating_sub(1);
+                    }
+                }
+                cx.notify();
+            }
             "a" if modifiers.platform => {
                 {
                     let mut state = self.state.borrow_mut();
@@ -1107,6 +1173,8 @@ impl BrowserFrame {
                     } else {
                         palette_delete_backward(&mut state);
                     }
+                    // Editing invalidates the armed suggestion row.
+                    state.palette_selection = 0;
                 }
                 cx.notify();
             }
@@ -1119,6 +1187,7 @@ impl BrowserFrame {
                     {
                         let mut state = self.state.borrow_mut();
                         palette_insert(&mut state, key_char);
+                        state.palette_selection = 0;
                     }
                     cx.notify();
                 }
@@ -2921,6 +2990,7 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = &self.theme;
+        let suggestions = self.palette_tab_suggestions(input);
         div()
             .id("palette-overlay")
             .absolute()
@@ -2952,6 +3022,64 @@ impl BrowserFrame {
                         cx.stop_propagation();
                     })
                     .child(self.render_palette_input_row(mode, input, cursor, select_all))
+                    .when(!suggestions.is_empty(), |palette| {
+                        let selection = self.state.borrow().palette_selection;
+                        palette.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .py(theme.space.xs)
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .children(suggestions.iter().enumerate().map(|(ix, tab)| {
+                                    let is_armed = selection == ix + 1;
+                                    let tab_id = tab.id;
+                                    let mut row = div()
+                                        .id(ElementId::Name(
+                                            format!("palette-suggestion-{ix}").into(),
+                                        ))
+                                        .flex()
+                                        .items_center()
+                                        .h(px(32.0))
+                                        .px(px(14.0))
+                                        .cursor_pointer()
+                                        .text_size(theme.text.sidebar_row)
+                                        .text_color(theme.text_secondary)
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                let event = format!(
+                                                    r#"{{"type":"tab_selected","tab_id":"{tab_id}"}}"#
+                                                );
+                                                this.send_event(&event);
+                                                this.close_palette(cx);
+                                            }),
+                                        )
+                                        .child(self.render_favicon(tab))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .child(tab.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(theme.text.section_header)
+                                                .text_color(theme.text_muted)
+                                                .child("Switch to Tab"),
+                                        );
+                                    if is_armed {
+                                        row = row
+                                            .bg(theme.surface_active)
+                                            .text_color(theme.text_primary);
+                                    } else {
+                                        row = row.hover(|s| s.bg(theme.surface_hover));
+                                    }
+                                    row
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -2967,7 +3095,11 @@ impl BrowserFrame {
                                 PaletteMode::NewTab => "New Tab",
                                 PaletteMode::Closed => "",
                             })
-                            .child("↵ Go  ⎋ Close"),
+                            .child(if suggestions.is_empty() {
+                                "↵ Go  ⎋ Close"
+                            } else {
+                                "↑↓ Select  ↵ Go  ⎋ Close"
+                            }),
                     ),
             )
     }
