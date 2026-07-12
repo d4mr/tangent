@@ -298,6 +298,27 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
     frame::notify_window(&handle.entry);
 }
 
+/// Update a window's nav-cluster state (active tab's back/forward stack).
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_nav_state(
+    handle: *mut c_void,
+    can_go_back: bool,
+    can_go_forward: bool,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        if state.can_go_back == can_go_back && state.can_go_forward == can_go_forward {
+            return;
+        }
+        state.can_go_back = can_go_back;
+        state.can_go_forward = can_go_forward;
+    }
+    frame::notify_window(&handle.entry);
+}
+
 /// Restore a window's sidebar width (logical px) — used by the space-switch
 /// handoff so the target window keeps the source's layout.
 #[no_mangle]

@@ -139,6 +139,10 @@ pub struct WindowState {
     pub active_space_id: Option<Uuid>,
     pub active_tab_id: Option<Uuid>,
     pub url_text: String,
+    /// Whether the active tab can navigate back/forward (host-pushed; the
+    /// nav cluster dims and ignores clicks when false).
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
     pub palette_mode: PaletteMode,
     pub palette_input: String,
     /// Byte offset of the insertion caret within `palette_input`
@@ -223,6 +227,8 @@ impl WindowState {
             active_space_id: None,
             active_tab_id: None,
             url_text: String::new(),
+            can_go_back: false,
+            can_go_forward: false,
             palette_mode: PaletteMode::Closed,
             palette_input: String::new(),
             palette_cursor: 0,

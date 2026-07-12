@@ -1181,12 +1181,14 @@ impl Render for BrowserFrame {
         });
         // Tabs, saved tabs, and the active space are PER-WINDOW (windows can
         // host different profiles); only the space list is global.
-        let (tabs, saved_tabs, active_space_id) = {
+        let (tabs, saved_tabs, active_space_id, can_go_back, can_go_forward) = {
             let state = self.state.borrow();
             (
                 state.tabs.clone(),
                 state.saved_tabs.clone(),
                 state.active_space_id,
+                state.can_go_back,
+                state.can_go_forward,
             )
         };
         let (spaces, favorites_hint_dismissed) = BROWSER.with(|browser| {
@@ -1481,8 +1483,8 @@ impl Render for BrowserFrame {
                     .when(sidebar_collapsed, |bar| bar.pl(px(80.0)))
                     .child(components::nav_buttons(
                         &theme,
-                        true,
-                        true,
+                        can_go_back,
+                        can_go_forward,
                         NavHandlers {
                             on_back: Box::new(cx.listener(|this, _, _, _| {
                                 this.send_event(components::NAV_BACK_EVENT)
