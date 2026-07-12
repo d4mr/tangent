@@ -220,10 +220,13 @@ pub struct WindowState {
     pub saved_zone_bounds: Option<Bounds<Pixels>>,
     /// Window-space bounds of the ephemeral (Today) tab list.
     pub today_zone_bounds: Option<Bounds<Pixels>>,
-    /// While a List drag hovers the Today list: the insertion slot under the
-    /// cursor (index into the regular-tab list; `len` = after the last row).
-    /// Drives the insertion-line indicator and the reorder drop.
+    /// While a drag (any source) hovers the Today list: the insertion slot
+    /// under the cursor (index into the regular-tab list; `len` = after the
+    /// last row). Drives the insertion-line indicator and positioned drops.
     pub drag_insert_slot: Option<usize>,
+    /// While a List drag hovers the saved area: the insertion slot within the
+    /// saved rows (`len` = end). Drives the saved-side insertion line.
+    pub saved_insert_slot: Option<usize>,
     /// Which drop zone the drag currently hovers (0 none / 1 favorites /
     /// 2 saved / 3 today-list) — haptics fire on transitions only.
     pub drag_hover_zone: u8,
@@ -276,6 +279,7 @@ impl WindowState {
             saved_zone_bounds: None,
             today_zone_bounds: None,
             drag_insert_slot: None,
+            saved_insert_slot: None,
             drag_hover_zone: 0,
             download: None,
             width,

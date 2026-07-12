@@ -371,8 +371,10 @@ impl BrowserFrame {
                     }
                 }
 
-                // Insertion slot for reordering within the Today list.
-                let slot = if drag.source == crate::state::DragSource::List && over_today {
+                // Insertion slot within the Today list — for EVERY drag
+                // source (a favorite or saved tab dragged in should show
+                // exactly where it will land, same as a reorder).
+                let slot = if over_today {
                     state.today_zone_bounds.map(|zone_bounds| {
                         let count = state.tabs.iter().filter(|tab| !tab.is_pinned).count();
                         let row_pitch: f32 =
@@ -389,6 +391,32 @@ impl BrowserFrame {
                 if slot != state.drag_insert_slot {
                     state.drag_insert_slot = slot;
                     if slot.is_some() && haptic.is_none() {
+                        haptic = Some("alignment");
+                    }
+                }
+
+                // Insertion slot within the saved rows while a Today tab
+                // hovers the saved area (line + slot haptics, mirroring the
+                // list-side feel).
+                let saved_slot = if drag.source == crate::state::DragSource::List && over_saved
+                {
+                    state.saved_zone_bounds.map(|zone_bounds| {
+                        let count = state
+                            .saved_tabs
+                            .iter()
+                            .filter(|saved| Some(saved.space_id) == state.active_space_id)
+                            .count();
+                        let row_h: f32 = f32::from(self.theme.metrics.sidebar_row_height);
+                        // Rows start below the space-header row.
+                        let y: f32 = (position.y - zone_bounds.top()).into();
+                        (((y - row_h) / row_h + 0.5).floor().max(0.0) as usize).min(count)
+                    })
+                } else {
+                    None
+                };
+                if saved_slot != state.saved_insert_slot {
+                    state.saved_insert_slot = saved_slot;
+                    if saved_slot.is_some() && haptic.is_none() {
                         haptic = Some("alignment");
                     }
                 }
@@ -412,6 +440,7 @@ impl BrowserFrame {
                 return;
             };
             let slot = state.drag_insert_slot.take();
+            let saved_slot = state.saved_insert_slot.take();
             state.drag_hover_zone = 0;
             let over_favorites = state
                 .favorites_zone_bounds
@@ -451,8 +480,9 @@ impl BrowserFrame {
                         drag.tab_id
                     )),
                     DragSource::List if over_saved => Some(format!(
-                        r#"{{"type":"tab_save_requested","tab_id":"{}"}}"#,
-                        drag.tab_id
+                        r#"{{"type":"tab_save_requested","tab_id":"{}","index":{}}}"#,
+                        drag.tab_id,
+                        saved_slot.unwrap_or(usize::MAX).min(u32::MAX as usize)
                     )),
                     DragSource::List => slot.and_then(|slot| {
                         // Reorder within the Today list: map the insertion
@@ -469,10 +499,24 @@ impl BrowserFrame {
                             drag.tab_id, to_index
                         ))
                     }),
-                    DragSource::Favorites if !over_favorites => Some(format!(
-                        r#"{{"type":"tab_pin_toggled","tab_id":"{}"}}"#,
-                        drag.tab_id
-                    )),
+                    DragSource::Favorites if !over_favorites => {
+                        // Unpin; when dropped at a specific list slot (not the
+                        // end), follow with a positioned reorder so the tab
+                        // lands exactly where the insertion line showed.
+                        events.push(format!(
+                            r#"{{"type":"tab_pin_toggled","tab_id":"{}"}}"#,
+                            drag.tab_id
+                        ));
+                        if let Some(&target_union) = slot.and_then(|s| regs.get(s)) {
+                            events.push(format!(
+                                r#"{{"type":"tab_reordered","tab_id":"{}","to_index":{}}}"#,
+                                drag.tab_id, target_union
+                            ));
+                        }
+                        events
+                            .push(r#"{"type":"haptic","pattern":"level_change"}"#.to_string());
+                        None
+                    }
                     DragSource::Saved if !over_saved => Some(format!(
                         r#"{{"type":"saved_tab_removed","saved_id":"{}"}}"#,
                         drag.tab_id
@@ -495,6 +539,7 @@ impl BrowserFrame {
         let mut state = self.state.borrow_mut();
         state.tab_drag = None;
         state.drag_insert_slot = None;
+        state.saved_insert_slot = None;
         state.drag_hover_zone = 0;
         drop(state);
         cx.notify();
@@ -1227,7 +1272,7 @@ impl Render for BrowserFrame {
         };
         // Zone-hover flags for the live drag (bounds are last paint's — one
         // frame of lag is imperceptible).
-        let (dragging_regular, drag_over_favorites, drag_over_saved, drag_insert_slot) = {
+        let (dragging_regular, drag_over_favorites, drag_over_saved, (drag_insert_slot, saved_insert_slot)) = {
             let state = self.state.borrow();
             match tab_drag.as_ref().filter(|drag| drag.active) {
                 Some(drag) => (
@@ -1238,9 +1283,9 @@ impl Render for BrowserFrame {
                     state
                         .saved_zone_bounds
                         .is_some_and(|bounds| bounds.contains(&drag.position)),
-                    state.drag_insert_slot,
+                    (state.drag_insert_slot, state.saved_insert_slot),
                 ),
-                None => (false, false, false, None),
+                None => (false, false, false, (None, None)),
             }
         };
         let own_state = Rc::as_ptr(&self.state);
@@ -1361,6 +1406,23 @@ impl Render for BrowserFrame {
                                 sidebar.child(zone)
                             })
                             .when_some(active_space, |col, space| {
+                                // Saved rows with the insertion line at the
+                                // hovered slot while a Today tab drags over.
+                                let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                                for (ix, saved_tab) in active_saved.iter().enumerate() {
+                                    if saved_insert_slot == Some(ix) {
+                                        rows.push(
+                                            self.render_insert_line().into_any_element(),
+                                        );
+                                    }
+                                    rows.push(
+                                        self.render_saved_tab_row(saved_tab, cx)
+                                            .into_any_element(),
+                                    );
+                                }
+                                if saved_insert_slot == Some(active_saved.len()) {
+                                    rows.push(self.render_insert_line().into_any_element());
+                                }
                                 let mut zone = div()
                                     .relative()
                                     .flex()
@@ -1369,9 +1431,7 @@ impl Render for BrowserFrame {
                                     .rounded(theme.radius.md)
                                     .child(self.drop_zone_probe(2))
                                     .child(self.render_space_header(&space, cx))
-                                    .children(active_saved.iter().map(|saved_tab| {
-                                        self.render_saved_tab_row(saved_tab, cx)
-                                    }));
+                                    .children(rows);
                                 if drag_over_saved && dragging_regular {
                                     zone = zone.bg(theme.surface_active);
                                 }
