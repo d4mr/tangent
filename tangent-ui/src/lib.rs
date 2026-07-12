@@ -416,10 +416,12 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
         _ => PaletteMode::Navigate,
     };
     let gpui_window = handle.entry.gpui_window;
-    frame::with_app(|cx| {
-        gpui_window
-            .update(cx, |frame, window, cx| frame.open_palette(mode, window, cx))
-            .ok();
+    frame::run_or_defer(move || {
+        frame::with_app(|cx| {
+            gpui_window
+                .update(cx, |frame, window, cx| frame.open_palette(mode, window, cx))
+                .ok();
+        });
     });
 }
 
@@ -430,10 +432,12 @@ pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) 
         return;
     };
     let gpui_window = handle.entry.gpui_window;
-    frame::with_app(|cx| {
-        gpui_window
-            .update(cx, |frame, _, cx| frame.close_palette(cx))
-            .ok();
+    frame::run_or_defer(move || {
+        frame::with_app(|cx| {
+            gpui_window
+                .update(cx, |frame, _, cx| frame.close_palette(cx))
+                .ok();
+        });
     });
 }
 

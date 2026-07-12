@@ -92,6 +92,7 @@ impl EmbeddedWindowInner {
     /// Drive one frame: the host calls this on its vsync/timer. GPUI responds
     /// by laying out and calling `PlatformWindow::draw`.
     pub fn fire_frame(&self) {
+        let _guard = crate::frame::DispatchGuard::enter();
         let mut callbacks = self.callbacks.borrow_mut();
         if let Some(ref mut callback) = callbacks.request_frame {
             callback(RequestFrameOptions::default());
@@ -116,6 +117,7 @@ impl EmbeddedWindowInner {
             _ => {}
         }
 
+        let _guard = crate::frame::DispatchGuard::enter();
         let mut callbacks = self.callbacks.borrow_mut();
         if let Some(ref mut callback) = callbacks.input {
             let result = callback(input);
@@ -142,6 +144,7 @@ impl EmbeddedWindowInner {
             height: DevicePixels((height as f32 * scale_factor) as i32),
         }));
 
+        let _guard = crate::frame::DispatchGuard::enter();
         let mut callbacks = self.callbacks.borrow_mut();
         if let Some(ref mut callback) = callbacks.resize {
             callback(new_size, scale_factor);
@@ -155,6 +158,7 @@ impl EmbeddedWindowInner {
         } else {
             WindowAppearance::Light
         };
+        let _guard = crate::frame::DispatchGuard::enter();
         let mut callbacks = self.callbacks.borrow_mut();
         if let Some(ref mut callback) = callbacks.appearance_changed {
             callback();
@@ -164,6 +168,7 @@ impl EmbeddedWindowInner {
     /// Host reports focus/active changes.
     pub fn set_active(&self, active: bool) {
         self.state.borrow_mut().is_active = active;
+        let _guard = crate::frame::DispatchGuard::enter();
         let mut callbacks = self.callbacks.borrow_mut();
         if let Some(ref mut callback) = callbacks.active_status_change {
             callback(active);

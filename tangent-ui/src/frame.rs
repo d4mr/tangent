@@ -28,6 +28,54 @@ thread_local! {
 
     /// Live windows, for state-change notification fan-out.
     static WINDOWS: RefCell<Vec<WindowEntry>> = const { RefCell::new(Vec::new()) };
+
+    /// Nonzero while a host->GPUI dispatch (frame tick, input, resize) is on
+    /// the stack. GPUI's app state is a RefCell; re-entering `app.update`
+    /// from an event callback (GPUI input -> host event -> host calls FFI)
+    /// double-borrows and panics. Work needing the app while dispatching is
+    /// queued and drained when the outermost dispatch unwinds.
+    static DISPATCH_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static DEFERRED_HOST_WORK: RefCell<Vec<Box<dyn FnOnce()>>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+pub(crate) struct DispatchGuard;
+
+impl DispatchGuard {
+    pub(crate) fn enter() -> DispatchGuard {
+        DISPATCH_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        DispatchGuard
+    }
+}
+
+impl Drop for DispatchGuard {
+    fn drop(&mut self) {
+        let depth = DISPATCH_DEPTH.with(|depth| {
+            let value = depth.get() - 1;
+            depth.set(value);
+            value
+        });
+        if depth == 0 {
+            // Drain queued work now that GPUI's borrow is released. Work may
+            // queue more work (guarded again inside), so loop.
+            loop {
+                let next = DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().pop());
+                match next {
+                    Some(work) => work(),
+                    None => break,
+                }
+            }
+        }
+    }
+}
+
+/// Run now when safe, or queue until the current GPUI dispatch unwinds.
+pub(crate) fn run_or_defer(work: impl FnOnce() + 'static) {
+    if DISPATCH_DEPTH.with(|depth| depth.get()) > 0 {
+        DEFERRED_HOST_WORK.with(|queue| queue.borrow_mut().push(Box::new(work)));
+    } else {
+        work();
+    }
 }
 
 #[derive(Clone)]
@@ -52,18 +100,22 @@ pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 /// Redraw one window on its next frame tick.
 pub fn notify_window(entry: &WindowEntry) {
     let handle = entry.gpui_window;
-    with_app(|cx| {
-        handle.update(cx, |_, _, cx| cx.notify()).ok();
+    run_or_defer(move || {
+        with_app(|cx| {
+            handle.update(cx, |_, _, cx| cx.notify()).ok();
+        });
     });
 }
 
 /// Redraw every window (global state changed).
 pub fn notify_all_windows() {
-    let entries = WINDOWS.with(|windows| windows.borrow().clone());
-    with_app(|cx| {
-        for entry in &entries {
-            entry.gpui_window.update(cx, |_, _, cx| cx.notify()).ok();
-        }
+    run_or_defer(|| {
+        let entries = WINDOWS.with(|windows| windows.borrow().clone());
+        with_app(|cx| {
+            for entry in &entries {
+                entry.gpui_window.update(cx, |_, _, cx| cx.notify()).ok();
+            }
+        });
     });
 }
 
