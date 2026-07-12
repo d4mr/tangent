@@ -13,11 +13,13 @@
 use std::ffi::{c_char, c_void};
 use std::ptr::{self, NonNull};
 
+pub mod components;
 pub mod embedded_platform;
 pub mod embedded_window;
 pub mod ffi;
 pub mod frame;
 pub mod state;
+pub mod theme;
 
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::TangentWindowHandle;
