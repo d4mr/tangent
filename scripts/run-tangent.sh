@@ -37,6 +37,7 @@ URL="${1:-about:blank}"
 # (stock profile also carries a process-singleton lock that collides).
 exec "$APP" \
     --user-data-dir="$PROJECT_ROOT/.dev-profile" \
+    --hide-crash-restore-bubble \
     --use-mock-keychain \
     --no-first-run \
     --disable-features=MediaRouter \

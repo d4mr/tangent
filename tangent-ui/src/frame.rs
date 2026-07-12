@@ -612,7 +612,13 @@ impl BrowserFrame {
             tab_element = tab_element.text_color(theme::text_muted());
         }
 
-        tab_element = tab_element.child(title);
+        let close_id = tab.id.to_string();
+        tab_element = tab_element.child(
+            div()
+                .flex_1()
+                .overflow_hidden()
+                .child(title),
+        );
         if viewed_elsewhere && !is_active {
             tab_element = tab_element.child(
                 div()
@@ -621,7 +627,28 @@ impl BrowserFrame {
                     .child("◷ other window"),
             );
         }
-        tab_element
+        tab_element.child(
+            div()
+                .id(ElementId::Name(format!("tab-close-{}", tab.id).into()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(16.0))
+                .ml(px(4.0))
+                .rounded(px(4.0))
+                .text_color(theme::text_muted())
+                .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text_primary()))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let event =
+                            format!(r#"{{"type":"tab_closed","tab_id":"{close_id}"}}"#);
+                        this.send_event(&event);
+                    }),
+                )
+                .child("✕"),
+        )
     }
 
     fn render_spaces_rail(
@@ -794,7 +821,11 @@ impl BrowserFrame {
                     .border_1()
                     .border_color(theme::border())
                     .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, _| {})
+                    // Clicks inside the palette must not reach the overlay's
+                    // close-on-click handler.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .child(
                         div()
                             .flex()
@@ -814,9 +845,17 @@ impl BrowserFrame {
                                     PaletteMode::Closed => String::new(),
                                 }
                             } else {
-                                // Trailing block cursor to show it's live.
-                                format!("{input}\u{2588}")
-                            }),
+                                input.to_string()
+                            })
+                            // Text caret.
+                            .child(
+                                div()
+                                    .w(px(2.0))
+                                    .h(px(16.0))
+                                    .ml(px(1.0))
+                                    .rounded(px(1.0))
+                                    .bg(theme::text_primary()),
+                            ),
                     )
                     .child(
                         div()
