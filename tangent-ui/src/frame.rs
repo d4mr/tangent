@@ -1371,6 +1371,19 @@ impl Render for BrowserFrame {
                                 col.child(zone)
                             })
                             .child(self.render_new_tab_button(palette_mode, cx))
+                            .when(!regular.is_empty(), |col| {
+                                col.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .h(px(22.0))
+                                        .px(theme.space.md)
+                                        .mt(theme.space.md)
+                                        .text_size(theme.text.section_header)
+                                        .text_color(theme.text_muted)
+                                        .child("Today"),
+                                )
+                            })
                             .child({
                                 // Today list. While a List drag hovers it, a
                                 // thin line marks the insertion slot.

@@ -303,8 +303,8 @@ impl Default for FrameMetrics {
     fn default() -> Self {
         Self {
             top_bar_height: px(36.0),
-            edge_padding: px(6.0),
-            island_radius: px(8.0),
+            edge_padding: px(8.0),
+            island_radius: px(10.0),
             sidebar_row_height: px(28.0),
         }
     }
@@ -541,8 +541,8 @@ impl Theme {
         vec![
             BoxShadow {
                 color: self.shadow_color,
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(12.0),
+                offset: point(px(0.0), px(4.0)),
+                blur_radius: px(22.0),
                 spread_radius: px(0.0),
                 inset: false,
             },
