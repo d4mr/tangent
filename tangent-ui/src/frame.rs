@@ -15,12 +15,15 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Application, ApplicationHandle, Bounds, Context, ElementId, FocusHandle,
     Image, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Render, Styled, Task, Window, WindowBounds, WindowHandle, WindowOptions, div, img, px,
+    Render, StatefulInteractiveElement, Styled, Task, Window, WindowBounds, WindowHandle,
+    WindowOptions, div, img, px,
 };
 
+use crate::components::{self, NavHandlers};
 use crate::embedded_platform::TangentPlatform;
 use crate::embedded_window::EmbeddedWindowInner;
 use crate::state::{BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, WindowState};
+use crate::theme::Theme;
 
 thread_local! {
     /// One GPUI application per process, created lazily on the host's UI
@@ -170,6 +173,8 @@ pub fn create_window(
                     cx.new(|_cx| BrowserFrame {
                         state: state_for_view.clone(),
                         focus_handle,
+                        theme: Theme::default_dark(),
+                        drag_slot: None,
                         blink_on: true,
                         blink_task: None,
                     })
@@ -214,6 +219,14 @@ pub fn destroy_window(handle: TangentWindowHandle) {
 pub struct BrowserFrame {
     state: Rc<RefCell<WindowState>>,
     focus_handle: FocusHandle,
+    /// Resolved design tokens for this window's chrome. Currently
+    /// [`Theme::default_dark`]; per-space `SpaceTheme` plumbing over FFI will
+    /// later re-resolve this on space switches. Cheap to clone per render.
+    theme: Theme,
+    /// While a sidebar tab is being dragged, the insertion slot under the
+    /// cursor (index in the regular-tabs list; `len` = after the last row).
+    /// `None` when no drag is live. Drives the `drop_indicator` position.
+    drag_slot: Option<usize>,
     /// Current on/off phase of the palette caret. Toggled by `blink_task`
     /// while the palette is open; starts (and rests) `true` so the caret is
     /// solid whenever the blink timer isn't running or hasn't ticked yet.
@@ -429,54 +442,9 @@ impl BrowserFrame {
     }
 }
 
-mod theme {
-    use gpui::{Hsla, hsla};
-
-    const FRAME_HUE: f32 = 255.0 / 360.0;
-
-    pub fn frame_bg() -> Hsla {
-        hsla(FRAME_HUE, 0.18, 0.14, 1.0)
-    }
-    pub fn sidebar_bg() -> Hsla {
-        frame_bg()
-    }
-    pub fn top_bar_bg() -> Hsla {
-        frame_bg()
-    }
-    pub fn edge() -> Hsla {
-        frame_bg()
-    }
-    pub fn input_bg() -> Hsla {
-        hsla(0.0, 0.0, 1.0, 0.08)
-    }
-    pub fn surface_hover() -> Hsla {
-        hsla(0.0, 0.0, 1.0, 0.06)
-    }
-    pub fn surface_active() -> Hsla {
-        hsla(0.0, 0.0, 1.0, 0.14)
-    }
-    pub fn text_primary() -> Hsla {
-        hsla(0.0, 0.0, 0.95, 1.0)
-    }
-    pub fn text_secondary() -> Hsla {
-        hsla(0.0, 0.0, 0.78, 1.0)
-    }
-    pub fn text_muted() -> Hsla {
-        hsla(0.0, 0.0, 0.55, 1.0)
-    }
-    pub fn overlay() -> Hsla {
-        hsla(0.0, 0.0, 0.0, 0.45)
-    }
-    pub fn palette_bg() -> Hsla {
-        hsla(FRAME_HUE, 0.14, 0.13, 1.0)
-    }
-    pub fn border() -> Hsla {
-        hsla(0.0, 0.0, 1.0, 0.10)
-    }
-}
-
 impl Render for BrowserFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.clone();
         let (active_tab_id, url_text, palette_mode, palette_input, sidebar_width, ghost) = {
             let state = self.state.borrow();
             (
@@ -510,15 +478,130 @@ impl Render for BrowserFrame {
             )
         });
 
-        let url_bar_height = 28.0_f32;
-        let edge_padding = 6.0_f32;
+        let edge = theme.metrics.edge_padding;
+        let radius = theme.metrics.island_radius;
+        // Traffic-light reserve at the sidebar's top: the OS paints the window
+        // buttons here, so the nav/URL header starts below it.
+        let top_reserve = theme.metrics.top_bar_height;
+
+        // Sidebar: gradient + grain backdrop with the chrome column stacked
+        // above. Built once here (rather than inline) so the collapsed case is
+        // a simple `None` — no zero-width children painting squeezed artifacts.
+        let sidebar = if sidebar_collapsed {
+            None
+        } else {
+            let (pinned, regular): (Vec<_>, Vec<_>) =
+                tabs.iter().partition(|tab| tab.is_pinned);
+            let header = components::sidebar_header(
+                &theme,
+                url_text,
+                true,
+                true,
+                NavHandlers {
+                    on_back: Box::new(
+                        cx.listener(|this, _, _, _| this.send_event(components::NAV_BACK_EVENT)),
+                    ),
+                    on_forward: Box::new(cx.listener(|this, _, _, _| {
+                        this.send_event(components::NAV_FORWARD_EVENT)
+                    })),
+                    on_reload: Box::new(cx.listener(|this, _, _, _| {
+                        this.send_event(components::NAV_RELOAD_EVENT)
+                    })),
+                },
+                Box::new(cx.listener(|this, _, window, cx| {
+                    this.open_palette(PaletteMode::Navigate, window, cx);
+                })),
+            );
+            Some(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .w(sidebar_width)
+                    .h_full()
+                    .overflow_hidden()
+                    // Gradient + grain backdrop, behind everything.
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(components::space_backdrop(&theme)),
+                    )
+                    // Chrome column, above the backdrop.
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .flex_col()
+                            .pt(top_reserve)
+                            .px(theme.space.md)
+                            .child(header)
+                            .when(!pinned.is_empty(), |sidebar| {
+                                sidebar.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(theme.space.sm)
+                                        .pt(theme.space.sm)
+                                        .pb(theme.space.md)
+                                        .children(pinned.iter().map(|tab| {
+                                            self.render_pinned_tab(tab, active_tab_id, cx)
+                                        })),
+                                )
+                            })
+                            .child(self.render_new_tab_button(palette_mode, cx))
+                            .child({
+                                // Interleave a drop indicator at the live
+                                // insertion slot while a tab is being dragged.
+                                let drag_slot = self.drag_slot;
+                                let mut rows: Vec<gpui::AnyElement> =
+                                    Vec::with_capacity(regular.len() + 1);
+                                for (ix, tab) in regular.iter().enumerate() {
+                                    if drag_slot == Some(ix) {
+                                        rows.push(
+                                            components::drop_indicator(&theme)
+                                                .into_any_element(),
+                                        );
+                                    }
+                                    let viewed_elsewhere =
+                                        other_active_tabs.contains(&tab.id);
+                                    rows.push(
+                                        self.render_tab(
+                                            tab,
+                                            active_tab_id,
+                                            viewed_elsewhere,
+                                            ix,
+                                            cx,
+                                        )
+                                        .into_any_element(),
+                                    );
+                                }
+                                if drag_slot == Some(regular.len()) {
+                                    rows.push(
+                                        components::drop_indicator(&theme).into_any_element(),
+                                    );
+                                }
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .pt(theme.space.md)
+                                    .gap(px(1.0))
+                                    .overflow_hidden()
+                                    .children(rows)
+                            })
+                            .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
+                    ),
+            )
+        };
 
         let mut root = div()
             .id("browser-frame")
             .size_full()
             .font_family(".SystemUIFont")
             .text_xs()
-            .text_color(theme::text_primary())
+            .text_color(theme.text_primary)
             .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
@@ -541,146 +624,80 @@ impl Render for BrowserFrame {
                     cx.listener(|this, _, _, cx| this.end_sidebar_resize(cx)),
                 )
             })
+            // Tab drag-reorder drop target (window-wide so a release anywhere
+            // resolves and always clears the drop indicator). `to_index` is the
+            // dragged tab's final index; the host maps it to a model move.
+            .on_drop::<components::DraggedTab>(cx.listener(
+                |this, dragged: &components::DraggedTab, _window, cx| {
+                    if let Some(slot) = this.drag_slot.take() {
+                        let to_index = if slot <= dragged.from_index {
+                            slot
+                        } else {
+                            slot - 1
+                        };
+                        if to_index != dragged.from_index {
+                            this.send_event(&components::tab_reordered_event(
+                                dragged.tab_id,
+                                to_index,
+                            ));
+                        }
+                    }
+                    cx.notify();
+                },
+            ))
             // No root background: the content region stays transparent — web
             // content (a native view BEHIND the GPUI layer) shows through it.
-            // Sidebar column.
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .w(sidebar_width)
-                    .h_full()
-                    .bg(theme::sidebar_bg()),
-            )
-            // Top bar strip over the content area.
+            .children(sidebar)
+            // Thin frame strip over the top of the content island (the old
+            // full-width URL bar retired into the sidebar header).
             .child(
                 div()
                     .absolute()
                     .left(sidebar_width)
                     .top_0()
                     .right_0()
-                    .h(px(url_bar_height))
-                    .bg(theme::top_bar_bg()),
+                    .h(edge)
+                    .bg(theme.top_bar_bg),
             )
-            // URL "bar" (click to open the palette).
+            // Right frame edge (full height; 2-stop gradient approximation of
+            // the sidebar backdrop so the frame reads as one surface).
             .child(
                 div()
                     .absolute()
-                    .left(sidebar_width)
+                    .right_0()
                     .top_0()
-                    .right_0()
-                    .h(px(url_bar_height))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id("url-bar")
-                            .min_w(px(200.0))
-                            .max_w(px(400.0))
-                            .h(px(18.0))
-                            .px(px(10.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .bg(theme::input_bg())
-                            .hover(|s| s.bg(theme::surface_hover()))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.open_palette(PaletteMode::Navigate, window, cx);
-                                }),
-                            )
-                            .child(url_text),
-                    ),
-            )
-            // Sidebar content: pinned grid + new-tab button + tabs list.
-            // Skipped entirely while collapsed (Cmd+S) — zero-width children
-            // would otherwise paint squeezed artifacts.
-            .when(!sidebar_collapsed, |root| {
-                let (pinned, regular): (Vec<_>, Vec<_>) =
-                    tabs.iter().partition(|tab| tab.is_pinned);
-                root.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(url_bar_height))
-                        .w(sidebar_width)
-                        .bottom_0()
-                        .flex()
-                        .flex_col()
-                        .px(px(8.0))
-                        .pt(px(4.0))
-                        .gap(px(1.0))
-                        .when(!pinned.is_empty(), |sidebar| {
-                            sidebar.child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap(px(4.0))
-                                    .pb(px(6.0))
-                                    .children(pinned.iter().map(|tab| {
-                                        self.render_pinned_tab(tab, active_tab_id, cx)
-                                    })),
-                            )
-                        })
-                        .child(self.render_new_tab_button(palette_mode, cx))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .pt(px(8.0))
-                                .gap(px(1.0))
-                                .overflow_hidden()
-                                .children(regular.iter().map(|tab| {
-                                    let viewed_elsewhere =
-                                        other_active_tabs.contains(&tab.id);
-                                    self.render_tab(tab, active_tab_id, viewed_elsewhere, cx)
-                                })),
-                        )
-                        .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
-                )
-            })
-            // Right + bottom frame edges.
-            .child(
-                div()
-                    .absolute()
-                    .right_0()
-                    .top(px(url_bar_height))
-                    .w(px(edge_padding))
+                    .w(edge)
                     .bottom_0()
-                    .bg(theme::edge()),
+                    .bg(theme.frame_background()),
             )
+            // Bottom frame edge.
             .child(
                 div()
                     .absolute()
                     .left(sidebar_width)
                     .bottom_0()
                     .right_0()
-                    .h(px(edge_padding))
-                    .bg(theme::edge()),
+                    .h(edge)
+                    .bg(theme.edge_bg),
             )
             // Rounded-corner ring around the content hole: the hole is a
-            // rectangle but the web-content layer clips to rounded corners
-            // (radius 8), so the four corner notches would otherwise show the
-            // desktop wallpaper through the transparent window. A border ring
-            // inflated by the radius has its inner edge exactly on the
-            // island's rounded outline and paints those notches frame-color.
+            // rectangle but the web-content layer clips to rounded corners, so
+            // the four corner notches would otherwise show the desktop through
+            // the transparent window. A border ring inflated by the radius has
+            // its inner edge exactly on the island's rounded outline and paints
+            // those notches frame-color. (Solid `frame_base`; a minor mismatch
+            // under strong gradient themes — see patches/migration.md.)
             .child({
-                let radius = 8.0_f32;
+                let r: f32 = radius.into();
                 let mut ring = div()
                     .absolute()
-                    .left(sidebar_width - px(radius))
-                    .top(px(url_bar_height - radius))
-                    .right(px(edge_padding - radius))
-                    .bottom(px(edge_padding - radius))
-                    .rounded(px(radius * 2.0))
-                    .border_color(theme::frame_bg());
-                let border_width: gpui::AbsoluteLength = px(radius).into();
+                    .left(sidebar_width - radius)
+                    .top(edge - radius)
+                    .right(edge - radius)
+                    .bottom(edge - radius)
+                    .rounded(px(r * 2.0))
+                    .border_color(theme.frame_base);
+                let border_width: gpui::AbsoluteLength = radius.into();
                 let style = ring.style();
                 style.border_widths.top = Some(border_width);
                 style.border_widths.bottom = Some(border_width);
@@ -716,7 +733,7 @@ impl Render for BrowserFrame {
                 ghost_tab_id,
                 &ghost_title,
                 sidebar_width,
-                px(url_bar_height),
+                edge,
                 cx,
             ));
         }
@@ -745,17 +762,19 @@ impl BrowserFrame {
         palette_mode: PaletteMode,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theme = &self.theme;
         let is_active = palette_mode == PaletteMode::NewTab;
 
         let mut button = div()
             .id("new-tab")
             .flex()
             .items_center()
-            .h(px(28.0))
-            .px(px(8.0))
-            .rounded(px(5.0))
+            .h(theme.metrics.sidebar_row_height)
+            .px(theme.space.md)
+            .rounded(theme.radius.sm)
             .cursor_pointer()
-            .text_color(theme::text_secondary())
+            .text_size(theme.text.sidebar_row)
+            .text_color(theme.text_secondary)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -765,10 +784,10 @@ impl BrowserFrame {
 
         if is_active {
             button = button
-                .bg(theme::surface_active())
-                .text_color(theme::text_primary());
+                .bg(theme.surface_active)
+                .text_color(theme.text_primary);
         } else {
-            button = button.hover(|s| s.bg(theme::surface_hover()));
+            button = button.hover(|s| s.bg(theme.surface_hover));
         }
 
         button.child("+ New Tab")
@@ -779,17 +798,18 @@ impl BrowserFrame {
     /// so every row's title aligns. (Bitmaps, not URLs — the embedded GPUI app
     /// can't fetch http favicons; see patches/favicons.md.)
     fn render_favicon(&self, tab: &crate::state::Tab) -> gpui::AnyElement {
+        let theme = &self.theme;
         let slot = div()
             .flex()
             .items_center()
             .justify_center()
             .size(px(16.0))
-            .mr(px(6.0));
+            .mr(theme.space.md);
 
         if let Some(png) = &tab.favicon_png {
             let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
             return slot
-                .child(img(image).size(px(16.0)).rounded(px(3.0)))
+                .child(img(image).size(px(16.0)).rounded(theme.radius.xs))
                 .into_any_element();
         }
         if tab.is_loading {
@@ -798,15 +818,15 @@ impl BrowserFrame {
                     div()
                         .size(px(6.0))
                         .rounded_full()
-                        .bg(theme::text_muted()),
+                        .bg(theme.text_muted),
                 )
                 .into_any_element();
         }
         slot.child(
             div()
                 .size(px(12.0))
-                .rounded(px(3.0))
-                .bg(theme::input_bg()),
+                .rounded(theme.radius.xs)
+                .bg(theme.input_bg),
         )
         .into_any_element()
     }
@@ -816,54 +836,80 @@ impl BrowserFrame {
         tab: &crate::state::Tab,
         active_tab_id: Option<uuid::Uuid>,
         viewed_elsewhere: bool,
+        ix: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theme = &self.theme;
         let is_active = Some(tab.id) == active_tab_id;
         let tab_id_string = tab.id.to_string();
+        let close_id = tab.id.to_string();
         let title = tab.title.clone();
 
-        let mut tab_element = div()
-            .id(ElementId::Name(format!("tab-{}", tab.id).into()))
-            .group("tab-row")
-            .flex()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .h(px(28.0))
-            .px(px(8.0))
-            .rounded(px(5.0))
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, _, _cx| {
-                    let event =
-                        format!(r#"{{"type":"tab_selected","tab_id":"{tab_id_string}"}}"#);
-                    this.send_event(&event);
-                }),
-            );
+        let mut tab_element =
+            components::sidebar_row(ElementId::Name(format!("tab-{}", tab.id).into()), theme, is_active)
+                .group("tab-row")
+                .justify_between()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, _cx| {
+                        let event =
+                            format!(r#"{{"type":"tab_selected","tab_id":"{tab_id_string}"}}"#);
+                        this.send_event(&event);
+                    }),
+                )
+                // Drag-to-reorder: the preview follows the cursor; the per-row
+                // move handler tracks the insertion slot (an alignment haptic
+                // fires on each row crossing) and the root frame's on_drop
+                // emits {"type":"tab_reordered",...}.
+                .on_drag(
+                    components::DraggedTab {
+                        tab_id: tab.id,
+                        from_index: ix,
+                        title: title.clone().into(),
+                    },
+                    {
+                        let theme = self.theme.clone();
+                        move |dragged, _offset, _window, cx| {
+                            cx.new(|_| components::TabDragPreview {
+                                title: dragged.title.clone(),
+                                theme: theme.clone(),
+                            })
+                        }
+                    },
+                )
+                .on_drag_move::<components::DraggedTab>(cx.listener(
+                    move |this,
+                          event: &gpui::DragMoveEvent<components::DraggedTab>,
+                          _window,
+                          cx| {
+                        // Only the row actually under the cursor updates the
+                        // slot (on_drag_move fires globally during a drag).
+                        let bounds = event.bounds;
+                        let y = event.event.position.y;
+                        if y >= bounds.origin.y && y < bounds.origin.y + bounds.size.height {
+                            let slot = if y < bounds.center().y { ix } else { ix + 1 };
+                            if this.drag_slot != Some(slot) {
+                                this.drag_slot = Some(slot);
+                                this.send_event(components::haptic_event_json(
+                                    components::HapticPattern::Alignment,
+                                ));
+                                cx.notify();
+                            }
+                        }
+                    },
+                ));
 
-        if is_active {
-            tab_element = tab_element.bg(theme::surface_active());
-        } else {
-            tab_element = tab_element.hover(|s| s.bg(theme::surface_hover()));
-        }
         if viewed_elsewhere && !is_active {
-            tab_element = tab_element.text_color(theme::text_muted());
+            tab_element = tab_element.text_color(theme.text_muted);
         }
 
-        let close_id = tab.id.to_string();
         tab_element = tab_element.child(self.render_favicon(tab));
-        tab_element = tab_element.child(
-            div()
-                .flex_1()
-                .overflow_hidden()
-                .child(title),
-        );
+        tab_element = tab_element.child(div().flex_1().overflow_hidden().child(title));
         if viewed_elsewhere && !is_active {
             tab_element = tab_element.child(
                 div()
-                    .text_color(theme::text_muted())
-                    .text_xs()
+                    .text_color(theme.text_muted)
+                    .text_size(theme.text.section_header)
                     .child("◷ other window"),
             );
         }
@@ -874,12 +920,12 @@ impl BrowserFrame {
                 .items_center()
                 .justify_center()
                 .size(px(16.0))
-                .ml(px(4.0))
-                .rounded(px(4.0))
-                .text_color(theme::text_muted())
+                .ml(theme.space.sm)
+                .rounded(theme.radius.sm)
+                .text_color(theme.text_muted)
                 .invisible()
                 .group_hover("tab-row", |s| s.visible())
-                .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text_primary()))
+                .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -899,6 +945,7 @@ impl BrowserFrame {
         active_tab_id: Option<uuid::Uuid>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theme = &self.theme;
         let is_active = Some(tab.id) == active_tab_id;
         let tab_id_string = tab.id.to_string();
         let mut pinned_element = div()
@@ -907,7 +954,7 @@ impl BrowserFrame {
             .items_center()
             .justify_center()
             .size(px(34.0))
-            .rounded(px(6.0))
+            .rounded(theme.radius.md)
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
@@ -919,9 +966,9 @@ impl BrowserFrame {
             )
             .child(self.render_favicon(tab));
         if is_active {
-            pinned_element = pinned_element.bg(theme::surface_active());
+            pinned_element = pinned_element.bg(theme.surface_active);
         } else {
-            pinned_element = pinned_element.hover(|s| s.bg(theme::surface_hover()));
+            pinned_element = pinned_element.hover(|s| s.bg(theme.surface_hover));
         }
         pinned_element
     }
@@ -932,12 +979,13 @@ impl BrowserFrame {
         active_space_id: Option<uuid::Uuid>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theme = &self.theme;
         div()
             .flex()
             .items_center()
             .h(px(36.0))
-            .gap(px(4.0))
-            .py(px(4.0))
+            .gap(theme.space.sm)
+            .py(theme.space.sm)
             .children(spaces.iter().map(|space| {
                 let is_active = Some(space.id) == active_space_id;
                 let space_id_string = space.id.to_string();
@@ -949,7 +997,7 @@ impl BrowserFrame {
                     .items_center()
                     .justify_center()
                     .size(px(28.0))
-                    .rounded(px(6.0))
+                    .rounded(theme.radius.md)
                     .cursor_pointer()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -974,9 +1022,9 @@ impl BrowserFrame {
                     .child(space.icon.clone());
 
                 if is_active {
-                    space_element = space_element.bg(theme::surface_active());
+                    space_element = space_element.bg(theme.surface_active);
                 } else {
-                    space_element = space_element.hover(|s| s.bg(theme::surface_hover()));
+                    space_element = space_element.hover(|s| s.bg(theme.surface_hover));
                 }
                 space_element
             }))
@@ -987,10 +1035,10 @@ impl BrowserFrame {
                     .items_center()
                     .justify_center()
                     .size(px(28.0))
-                    .rounded(px(6.0))
+                    .rounded(theme.radius.md)
                     .cursor_pointer()
-                    .text_color(theme::text_muted())
-                    .hover(|s| s.bg(theme::surface_hover()))
+                    .text_color(theme.text_muted)
+                    .hover(|s| s.bg(theme.surface_hover))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, _cx| {
@@ -1006,9 +1054,10 @@ impl BrowserFrame {
         tab_id: uuid::Uuid,
         title: &str,
         sidebar_width: gpui::Pixels,
-        url_bar_height: gpui::Pixels,
+        content_top: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theme = &self.theme;
         let tab_id_string = tab_id.to_string();
         let display_title = if title.is_empty() {
             "This tab".to_string()
@@ -1022,10 +1071,10 @@ impl BrowserFrame {
             .id("ghost-viewport")
             .absolute()
             .left(sidebar_width)
-            .top(url_bar_height)
+            .top(content_top)
             .right_0()
             .bottom_0()
-            .bg(theme::palette_bg())
+            .bg(theme.palette_bg)
             .flex()
             .flex_col()
             .items_center()
@@ -1034,12 +1083,12 @@ impl BrowserFrame {
             .child(
                 div()
                     .text_sm()
-                    .text_color(theme::text_primary())
+                    .text_color(theme.text_primary)
                     .child(display_title),
             )
             .child(
                 div()
-                    .text_color(theme::text_muted())
+                    .text_color(theme.text_muted)
                     .child("Open in another window"),
             )
             .child(
@@ -1048,11 +1097,11 @@ impl BrowserFrame {
                     .mt(px(6.0))
                     .px(px(14.0))
                     .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(theme::surface_active())
-                    .hover(|s| s.bg(theme::input_bg()))
+                    .rounded(theme.radius.md)
+                    .bg(theme.surface_active)
+                    .hover(|s| s.bg(theme.input_bg))
                     .cursor_pointer()
-                    .text_color(theme::text_primary())
+                    .text_color(theme.text_primary)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, _cx| {
@@ -1074,11 +1123,12 @@ impl BrowserFrame {
         select_all: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let theme = &self.theme;
         div()
             .id("palette-overlay")
             .absolute()
             .inset_0()
-            .bg(theme::overlay())
+            .bg(theme.overlay)
             .flex()
             .flex_col()
             .items_center()
@@ -1093,10 +1143,11 @@ impl BrowserFrame {
                 div()
                     .id("palette")
                     .w(px(480.0))
-                    .bg(theme::palette_bg())
-                    .rounded(px(8.0))
+                    .bg(theme.palette_bg)
+                    .rounded(theme.radius.lg)
                     .border_1()
-                    .border_color(theme::border())
+                    .border_color(theme.border)
+                    .shadow(theme.panel_shadow())
                     .overflow_hidden()
                     // Clicks inside the palette must not reach the overlay's
                     // close-on-click handler.
@@ -1112,8 +1163,8 @@ impl BrowserFrame {
                             .h(px(28.0))
                             .px(px(14.0))
                             .border_t_1()
-                            .border_color(theme::border())
-                            .text_color(theme::text_muted())
+                            .border_color(theme.border)
+                            .text_color(theme.text_muted)
                             .child(match mode {
                                 PaletteMode::Navigate => "Navigate",
                                 PaletteMode::NewTab => "New Tab",
@@ -1133,10 +1184,11 @@ impl BrowserFrame {
         cursor: usize,
         select_all: bool,
     ) -> impl IntoElement {
+        let theme = &self.theme;
         // Toggle the caret's color rather than its presence so its 2px slot
         // never reflows the surrounding text as it blinks.
         let caret_color = if self.blink_on {
-            theme::text_primary()
+            theme.text_primary
         } else {
             gpui::hsla(0.0, 0.0, 0.0, 0.0)
         };
@@ -1153,7 +1205,7 @@ impl BrowserFrame {
             .items_center()
             .h(px(44.0))
             .px(px(14.0))
-            .text_sm();
+            .text_size(theme.text.palette_input);
 
         if input.is_empty() {
             let placeholder = match mode {
@@ -1163,7 +1215,7 @@ impl BrowserFrame {
             };
             row = row.child(caret()).child(
                 div()
-                    .text_color(theme::text_muted())
+                    .text_color(theme.text_muted)
                     .child(placeholder.to_string()),
             );
         } else if select_all {
@@ -1172,8 +1224,8 @@ impl BrowserFrame {
                     div()
                         .rounded(px(2.0))
                         .px(px(1.0))
-                        .bg(theme::surface_active())
-                        .text_color(theme::text_primary())
+                        .bg(theme.surface_active)
+                        .text_color(theme.text_primary)
                         .child(input.to_string()),
                 )
                 .child(caret());
@@ -1183,13 +1235,13 @@ impl BrowserFrame {
             row = row
                 .child(
                     div()
-                        .text_color(theme::text_primary())
+                        .text_color(theme.text_primary)
                         .child(before.to_string()),
                 )
                 .child(caret())
                 .child(
                     div()
-                        .text_color(theme::text_primary())
+                        .text_color(theme.text_primary)
                         .child(after.to_string()),
                 );
         }

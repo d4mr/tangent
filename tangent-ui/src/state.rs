@@ -139,16 +139,20 @@ impl WindowState {
     pub fn report_content_bounds(&self) {
         if let Some(callback) = self.content_bounds_callback {
             let sidebar_width: f32 = self.effective_sidebar_width().into();
-            let url_bar_height = 28.0_f32;
+            // The stealth URL bar now lives inside the sidebar header, so the
+            // content island's top inset shrank from the old 28px top-bar strip
+            // to a plain frame edge (keep in sync with `FrameMetrics` in
+            // theme.rs and the frame edges in frame.rs). C++ reflows on this.
             let edge_padding = 6.0_f32;
+            let top_inset = edge_padding;
             let corner_radius = 8;
 
             let width = (self.width as f32 - sidebar_width - edge_padding).max(0.0) as i32;
-            let height = (self.height as f32 - url_bar_height - edge_padding).max(0.0) as i32;
+            let height = (self.height as f32 - top_inset - edge_padding).max(0.0) as i32;
             callback(
                 self.user_data,
                 sidebar_width as i32,
-                url_bar_height as i32,
+                top_inset as i32,
                 width,
                 height,
                 corner_radius,
