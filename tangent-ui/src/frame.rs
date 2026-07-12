@@ -2104,7 +2104,17 @@ impl BrowserFrame {
             .px(theme.space.md)
             .text_size(theme.text.section_header)
             .text_color(theme.text_secondary)
-            .child(space.icon.clone())
+            .child({
+                let accent = space
+                    .theme
+                    .seed_colors
+                    .first()
+                    .copied()
+                    .unwrap_or(theme.frame_base);
+                let accent =
+                    gpui::hsla(accent.h, accent.s.max(0.45), (accent.l + 0.18).min(0.7), 1.0);
+                div().size(px(9.0)).rounded_full().bg(accent)
+            })
             .child(
                 div()
                     .flex_1()
@@ -2849,7 +2859,21 @@ impl BrowserFrame {
                             this.send_event(&event);
                         }),
                     )
-                    .child(space.icon.clone());
+                    .child({
+                        let accent = space
+                            .theme
+                            .seed_colors
+                            .first()
+                            .copied()
+                            .unwrap_or(theme.frame_base);
+                        let accent = gpui::hsla(
+                            accent.h,
+                            accent.s.max(0.45),
+                            (accent.l + 0.18).min(0.7),
+                            if is_active { 1.0 } else { 0.6 },
+                        );
+                        div().size(px(10.0)).rounded_full().bg(accent)
+                    });
 
                 if is_active {
                     space_element = space_element.bg(theme.surface_active);
