@@ -35,8 +35,12 @@ if [ -f "$DYLIB" ]; then
     # files quickly; re-sign refreshes stale/invalid signatures).
     for lib in "$OUT_DIR"/*.dylib; do
         [ "$lib" = "$OUT_DIR/libtangent_ui.dylib" ] && continue
-        python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$lib" >/dev/null 2>&1 || true
-        codesign -f -s - "$lib" >/dev/null 2>&1 || true
+        # Re-sign ONLY if the aligner changed the file: blanket re-signing made
+        # beta dyld revalidate every dylib on first launch (minutes-long hang
+        # in fcntl/mapSegments).
+        if python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$lib" 2>/dev/null | grep -q "patched"; then
+            codesign -f -s - "$lib" >/dev/null 2>&1 || true
+        fi
     done
 else
     echo "NOTE: libtangent_ui.dylib not built (cd tangent-ui && cargo build --release);"
