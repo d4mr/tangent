@@ -357,6 +357,27 @@ pub unsafe extern "C" fn tangent_gpui_window_set_nav_state(
     frame::notify_window(&handle.entry);
 }
 
+/// Set the page theme color tinting the URL strip (0xRRGGBBAA; 0 alpha or
+/// 0 = none, strip falls back to the neutral viewport-top tone).
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_url_bar_color(
+    handle: *mut c_void,
+    rgba: u32,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    let color = hsla_from_rgba_u32(rgba);
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        if state.url_bar_color == color {
+            return;
+        }
+        state.url_bar_color = color;
+    }
+    frame::notify_window(&handle.entry);
+}
+
 /// Restore a window's sidebar width (logical px) — used by the space-switch
 /// handoff so the target window keeps the source's layout.
 #[no_mangle]

@@ -168,6 +168,9 @@ pub struct WindowState {
     /// nav cluster dims and ignores clicks when false).
     pub can_go_back: bool,
     pub can_go_forward: bool,
+    /// Page theme color (<meta name=theme-color>) tinting the URL strip so it
+    /// reads as the top of the page; None -> neutral viewport-top tone.
+    pub url_bar_color: Option<gpui::Hsla>,
     pub palette_mode: PaletteMode,
     pub palette_input: String,
     /// Byte offset of the insertion caret within `palette_input`
@@ -267,6 +270,7 @@ impl WindowState {
             url_text: String::new(),
             can_go_back: false,
             can_go_forward: false,
+            url_bar_color: None,
             palette_mode: PaletteMode::Closed,
             palette_input: String::new(),
             palette_cursor: 0,

@@ -1425,7 +1425,7 @@ impl Render for BrowserFrame {
         });
         // Tabs, saved tabs, and the active space are PER-WINDOW (windows can
         // host different profiles); only the space list is global.
-        let (tabs, saved_tabs, active_space_id, can_go_back, can_go_forward) = {
+        let (tabs, saved_tabs, active_space_id, can_go_back, can_go_forward, url_bar_color) = {
             let state = self.state.borrow();
             (
                 state.tabs.clone(),
@@ -1433,6 +1433,7 @@ impl Render for BrowserFrame {
                 state.active_space_id,
                 state.can_go_back,
                 state.can_go_forward,
+                state.url_bar_color,
             )
         };
         let (spaces, favorites_hint_dismissed) = BROWSER.with(|browser| {
@@ -1767,7 +1768,7 @@ impl Render for BrowserFrame {
                     .top(edge)
                     .right(edge)
                     .h(bar_height)
-                    .bg(theme.viewport_top_bg)
+                    .bg(url_bar_color.unwrap_or(theme.viewport_top_bg))
                     .rounded_tl(radius)
                     .rounded_tr(radius)
                     .border_b_1()
