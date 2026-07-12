@@ -312,9 +312,13 @@ impl BrowserFrame {
         {
             let mut state = self.state.borrow_mut();
             state.theme_picker_open = !state.theme_picker_open;
-            if !state.theme_picker_open {
+            if state.theme_picker_open {
+                state.picker_selected_stop = 0;
+            } else {
                 state.picker_drag = None;
                 state.picker_snapped_hue = None;
+                state.picker_stop_drag_prev = None;
+                state.picker_stop_snap = None;
             }
         }
         cx.notify();
@@ -329,6 +333,8 @@ impl BrowserFrame {
             state.theme_picker_open = false;
             state.picker_drag = None;
             state.picker_snapped_hue = None;
+            state.picker_stop_drag_prev = None;
+            state.picker_stop_snap = None;
         }
         cx.notify();
     }
@@ -374,9 +380,11 @@ impl BrowserFrame {
         cx.notify();
     }
 
-    /// Apply a whole preset swatch (colors + grain + appearance).
+    /// Apply a whole preset swatch (colors + grain + appearance). Resets the
+    /// selected stop since the seed set (and its count) changes wholesale.
     fn apply_preset(&mut self, preset: SpaceTheme, cx: &mut Context<Self>) {
         if let Some((id, theme)) = self.edit_active_space_theme(|t| *t = preset) {
+            self.state.borrow_mut().picker_selected_stop = 0;
             self.emit_active_space_theme(id, &theme);
         }
         cx.notify();
@@ -464,13 +472,247 @@ impl BrowserFrame {
         // Fixed working lightness keeps the puck's color matching the field
         // (the frame band re-derives lightness in `Theme::resolve` anyway).
         let seed = gpui::hsla(hue, saturation, 0.5, 1.0);
+        let index = self.state.borrow().picker_selected_stop;
         self.edit_active_space_theme(|theme| {
             if theme.seed_colors.is_empty() {
                 theme.seed_colors.push(seed);
             } else {
-                theme.seed_colors[0] = seed;
+                let index = index.min(theme.seed_colors.len() - 1);
+                theme.seed_colors[index] = seed;
             }
         });
+        cx.notify();
+    }
+
+    // --- Gradient stop bar -------------------------------------------------
+
+    /// Select which stop the color field / remove control acts on.
+    fn select_stop(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.state.borrow_mut().picker_selected_stop = index;
+        cx.notify();
+    }
+
+    /// Toggle the move-together link (drag one stop -> shift all preserving
+    /// spacing). A generic haptic marks the mode flip.
+    fn toggle_link_stops(&mut self, cx: &mut Context<Self>) {
+        let now = {
+            let mut state = self.state.borrow_mut();
+            state.picker_link_stops = !state.picker_link_stops;
+            state.picker_link_stops
+        };
+        let _ = now;
+        self.send_event(components::haptic_event_json(
+            components::HapticPattern::Generic,
+        ));
+        cx.notify();
+    }
+
+    /// Add a stop at `offset` carrying the selected stop's color (up to the
+    /// 4-seed cap). At the cap, selects the nearest existing stop instead. The
+    /// new stop becomes selected; the change persists immediately.
+    fn add_stop_at(&mut self, offset: f32, cx: &mut Context<Self>) {
+        let offset = offset.clamp(0.0, 1.0);
+        let theme = match self.active_space_theme() {
+            Some(theme) => theme,
+            None => return,
+        };
+        let offsets = theme.offsets();
+        if theme.seed_colors.len() >= 4 {
+            // At the cap: select the nearest stop rather than adding.
+            let nearest = offsets
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| (*a - offset).abs().total_cmp(&(*b - offset).abs()))
+                .map(|(ix, _)| ix)
+                .unwrap_or(0);
+            self.select_stop(nearest, cx);
+            return;
+        }
+        let selected = self
+            .state
+            .borrow()
+            .picker_selected_stop
+            .min(theme.seed_colors.len().saturating_sub(1));
+        let color = theme
+            .seed_colors
+            .get(selected)
+            .copied()
+            .unwrap_or_else(|| gpui::hsla(0.0, 0.0, 0.5, 1.0));
+        let mut seeds = theme.seed_colors.clone();
+        let mut new_offsets = offsets;
+        seeds.push(color);
+        new_offsets.push(offset);
+        let new_index = seeds.len() - 1;
+        if let Some((id, theme)) = self.edit_active_space_theme(move |t| {
+            t.seed_colors = seeds;
+            t.stop_offsets = new_offsets;
+        }) {
+            self.state.borrow_mut().picker_selected_stop = new_index;
+            self.send_event(components::haptic_event_json(
+                components::HapticPattern::Alignment,
+            ));
+            self.emit_active_space_theme(id, &theme);
+        }
+        cx.notify();
+    }
+
+    /// The `+` control: add a stop in the widest gap (its midpoint), so the new
+    /// marker lands somewhere useful rather than on top of an existing one.
+    fn add_stop_in_widest_gap(&mut self, cx: &mut Context<Self>) {
+        let offset = match self.active_space_theme() {
+            Some(theme) => {
+                let mut offsets = theme.offsets();
+                offsets.sort_by(f32::total_cmp);
+                // Consider the endpoints so a gap against 0 or 1 counts too.
+                let mut bounds = vec![0.0];
+                bounds.extend(offsets.iter().copied());
+                bounds.push(1.0);
+                bounds
+                    .windows(2)
+                    .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
+                    .map(|w| (w[0] + w[1]) / 2.0)
+                    .unwrap_or(0.5)
+            }
+            None => return,
+        };
+        self.add_stop_at(offset, cx);
+    }
+
+    /// Remove the selected stop (never below one). Selection clamps to the new
+    /// range; the change persists immediately.
+    fn remove_selected_stop(&mut self, cx: &mut Context<Self>) {
+        let theme = match self.active_space_theme() {
+            Some(theme) => theme,
+            None => return,
+        };
+        if theme.seed_colors.len() <= 1 {
+            return;
+        }
+        let index = self
+            .state
+            .borrow()
+            .picker_selected_stop
+            .min(theme.seed_colors.len() - 1);
+        let mut seeds = theme.seed_colors.clone();
+        let mut offsets = theme.offsets();
+        seeds.remove(index);
+        offsets.remove(index);
+        let new_selected = index.min(seeds.len() - 1);
+        if let Some((id, theme)) = self.edit_active_space_theme(move |t| {
+            t.seed_colors = seeds;
+            t.stop_offsets = offsets;
+        }) {
+            self.state.borrow_mut().picker_selected_stop = new_selected;
+            self.emit_active_space_theme(id, &theme);
+        }
+        cx.notify();
+    }
+
+    fn begin_stop_drag(
+        &mut self,
+        index: usize,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.picker_drag = Some(PickerDrag::Stop(index));
+            state.picker_selected_stop = index;
+            state.picker_stop_drag_prev = None;
+            state.picker_stop_snap = None;
+        }
+        self.update_stop_drag(position, cx);
+    }
+
+    /// Map the pointer x onto the stop bar and reposition. In link mode every
+    /// stop shifts by the same (edge-clamped) delta; otherwise the dragged stop
+    /// moves and snaps to the edges or a neighbour, firing the alignment haptic
+    /// on entering a snap.
+    fn update_stop_drag(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let (index, link) = match self.state.borrow().picker_drag {
+            Some(PickerDrag::Stop(index)) => (index, self.state.borrow().picker_link_stops),
+            _ => return,
+        };
+        let bounds = match self.state.borrow().picker_stop_bar_bounds {
+            Some(bounds) => bounds,
+            None => return,
+        };
+        let origin_x: f32 = bounds.origin.x.into();
+        let width: f32 = bounds.size.width.into();
+        if width <= 0.0 {
+            return;
+        }
+        let px_x: f32 = position.x.into();
+        let norm = ((px_x - origin_x) / width).clamp(0.0, 1.0);
+
+        let theme = match self.active_space_theme() {
+            Some(theme) => theme,
+            None => return,
+        };
+        let mut offsets = theme.offsets();
+        if index >= offsets.len() {
+            return;
+        }
+
+        if link {
+            // Shift all stops by the incremental delta, clamped so none leave
+            // the [0,1] band (spacing preserved). Fire alignment when clamping
+            // pins the group against an edge.
+            let prev = self.state.borrow().picker_stop_drag_prev.unwrap_or(norm);
+            let delta = norm - prev;
+            let min_off = offsets.iter().copied().fold(f32::INFINITY, f32::min);
+            let max_off = offsets.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let clamped = delta.clamp(-min_off, 1.0 - max_off);
+            for off in offsets.iter_mut() {
+                *off = (*off + clamped).clamp(0.0, 1.0);
+            }
+            self.state.borrow_mut().picker_stop_drag_prev = Some(norm);
+            if delta.abs() > 1e-4 && (clamped - delta).abs() > 1e-4 {
+                self.send_event(components::haptic_event_json(
+                    components::HapticPattern::Alignment,
+                ));
+            }
+        } else {
+            // Snap to the edges or any other stop within a small band.
+            let mut target = norm;
+            let candidates: Vec<f32> = std::iter::once(0.0)
+                .chain(std::iter::once(1.0))
+                .chain(
+                    offsets
+                        .iter()
+                        .enumerate()
+                        .filter(|(ix, _)| *ix != index)
+                        .map(|(_, off)| *off),
+                )
+                .collect();
+            let snapped = candidates
+                .iter()
+                .copied()
+                .filter(|snap| (target - snap).abs() < 0.03)
+                .min_by(|a, b| (target - a).abs().total_cmp(&(target - b).abs()));
+            if let Some(snap) = snapped {
+                target = snap;
+            }
+            let previous = self.state.borrow().picker_stop_snap;
+            let entered = match (previous, snapped) {
+                (None, Some(_)) => true,
+                (Some(prev), Some(snap)) => (prev - snap).abs() > 1e-4,
+                _ => false,
+            };
+            self.state.borrow_mut().picker_stop_snap = snapped;
+            if entered {
+                self.send_event(components::haptic_event_json(
+                    components::HapticPattern::Alignment,
+                ));
+            }
+            offsets[index] = target;
+        }
+
+        self.edit_active_space_theme(move |t| t.stop_offsets = offsets);
         cx.notify();
     }
 
@@ -513,6 +755,8 @@ impl BrowserFrame {
             let mut state = self.state.borrow_mut();
             let dragging = state.picker_drag.take().is_some();
             state.picker_snapped_hue = None;
+            state.picker_stop_drag_prev = None;
+            state.picker_stop_snap = None;
             dragging
         };
         if !was_dragging {
@@ -844,6 +1088,9 @@ impl Render for BrowserFrame {
                                 this.update_color_field(event.position, cx)
                             }
                             Some(PickerDrag::Grain) => this.update_grain(event.position, cx),
+                            Some(PickerDrag::Stop(_)) => {
+                                this.update_stop_drag(event.position, cx)
+                            }
                             None => {}
                         }
                     },
@@ -1613,6 +1860,9 @@ impl BrowserFrame {
                     match target {
                         PickerDrag::ColorField => state.picker_field_bounds = Some(bounds),
                         PickerDrag::Grain => state.picker_grain_bounds = Some(bounds),
+                        // The index is irrelevant to the probe — any `Stop`
+                        // records the single stop-bar rect.
+                        PickerDrag::Stop(_) => state.picker_stop_bar_bounds = Some(bounds),
                     }
                 }
             },
@@ -1656,10 +1906,231 @@ impl BrowserFrame {
                     // Clicks inside the popover must not reach the catcher.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(self.render_picker_appearance(space_theme, cx))
+                    .child(self.render_picker_stop_bar(space_theme, cx))
                     .child(self.render_picker_color_field(space_theme, cx))
                     .child(self.render_picker_swatches(space_theme, page, cx))
                     .child(self.render_picker_grain(space_theme, cx)),
             )
+    }
+
+    /// The headline gradient stop bar: a live preview of the multi-stop
+    /// gradient with a draggable marker per seed color, plus a control row
+    /// (move-together link, remove, add). This is the picker's core mechanic —
+    /// it edits a MULTI-STOP gradient, not a single color.
+    fn render_picker_stop_bar(
+        &self,
+        space_theme: &SpaceTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let bar_width = 220.0_f32;
+        let bar_height = 28.0_f32;
+        let handle = 14.0_f32;
+
+        let seeds: Vec<gpui::Hsla> = if space_theme.seed_colors.is_empty() {
+            vec![gpui::hsla(0.0, 0.0, 0.5, 1.0)]
+        } else {
+            space_theme.seed_colors.clone()
+        };
+        let offsets = space_theme.offsets();
+        let stop_count = seeds.len();
+        let selected = self
+            .state
+            .borrow()
+            .picker_selected_stop
+            .min(stop_count.saturating_sub(1));
+        let link = self.state.borrow().picker_link_stops;
+
+        // Background: sorted stops rendered as horizontal weighted segments
+        // (GPUI's Background holds only two stops), with solid pads before the
+        // first / after the last stop so a shifted group reads correctly.
+        let mut sorted: Vec<(gpui::Hsla, f32)> =
+            seeds.iter().copied().zip(offsets.iter().copied()).collect();
+        sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut segments: Vec<(gpui::Background, f32)> = Vec::new();
+        let first = sorted[0];
+        let last = *sorted.last().expect("non-empty");
+        if first.1 > 0.0 {
+            segments.push((first.0.into(), first.1));
+        }
+        for pair in sorted.windows(2) {
+            let width = (pair[1].1 - pair[0].1).max(0.0);
+            if width > 0.0 {
+                segments.push((
+                    gpui::linear_gradient(
+                        90.0,
+                        gpui::linear_color_stop(pair[0].0, 0.0),
+                        gpui::linear_color_stop(pair[1].0, 1.0),
+                    ),
+                    width,
+                ));
+            }
+        }
+        if last.1 < 1.0 {
+            segments.push((last.0.into(), 1.0 - last.1));
+        }
+        if segments.is_empty() {
+            segments.push((first.0.into(), 1.0));
+        }
+        let bar_bg = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_row()
+            .children(segments.into_iter().map(|(bg, weight)| {
+                div()
+                    .h_full()
+                    .flex_grow(weight)
+                    .flex_shrink(1.0)
+                    .flex_basis(px(0.0))
+                    .bg(bg)
+            }));
+
+        // A draggable marker per seed color, positioned at its offset. The
+        // selected marker gets a bright ring; others a subtle one.
+        let markers = seeds.iter().enumerate().map(|(index, seed)| {
+            let is_selected = index == selected;
+            let left = (offsets[index].clamp(0.0, 1.0) * bar_width - handle / 2.0)
+                .clamp(-handle / 2.0, bar_width - handle / 2.0);
+            let mut marker = div()
+                .id(ElementId::Name(format!("picker-stop-{index}").into()))
+                .absolute()
+                .left(px(left))
+                .top(px((bar_height - handle) / 2.0))
+                .size(px(handle))
+                .rounded_full()
+                .bg(gpui::hsla(seed.h, seed.s, 0.5, 1.0))
+                .border_2()
+                .cursor_pointer()
+                .shadow(theme.island_shadow())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.begin_stop_drag(index, event.position, cx);
+                    }),
+                );
+            if is_selected {
+                marker = marker.border_color(gpui::hsla(0.0, 0.0, 1.0, 1.0));
+            } else {
+                marker = marker.border_color(gpui::hsla(0.0, 0.0, 1.0, 0.55));
+            }
+            marker
+        });
+
+        let bar = div()
+            .id("picker-stop-bar")
+            .relative()
+            .w(px(bar_width))
+            .h(px(bar_height))
+            .rounded(theme.radius.md)
+            .overflow_hidden()
+            .cursor_pointer()
+            .child(bar_bg)
+            .child(self.picker_bounds_probe(PickerDrag::Stop(0)))
+            // Click on empty bar area adds a stop at that offset (up to 4).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let offset = match this.state.borrow().picker_stop_bar_bounds {
+                        Some(bounds) => {
+                            let origin_x: f32 = bounds.origin.x.into();
+                            let width: f32 = bounds.size.width.into();
+                            if width > 0.0 {
+                                let px_x: f32 = event.position.x.into();
+                                ((px_x - origin_x) / width).clamp(0.0, 1.0)
+                            } else {
+                                0.5
+                            }
+                        }
+                        None => 0.5,
+                    };
+                    this.add_stop_at(offset, cx);
+                }),
+            )
+            .children(markers);
+
+        // Control row: move-together link toggle | stop count | remove / add.
+        let can_remove = stop_count > 1;
+        let can_add = stop_count < 4;
+        let mut link_pill = div()
+            .id("picker-stop-link")
+            .flex()
+            .items_center()
+            .gap(theme.space.xs)
+            .h(px(20.0))
+            .px(theme.space.sm)
+            .rounded(theme.radius.sm)
+            .cursor_pointer()
+            .text_size(theme.text.section_header)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_link_stops(cx);
+                }),
+            )
+            .child(crate::icons::icon(
+                crate::icons::LINK,
+                px(12.0),
+                if link {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                },
+            ))
+            .child("Move together");
+        if link {
+            link_pill = link_pill
+                .bg(theme.surface_active)
+                .text_color(theme.text_primary);
+        } else {
+            link_pill = link_pill
+                .text_color(theme.text_secondary)
+                .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary));
+        }
+
+        let mut remove = components::icon_button(
+            "picker-stop-remove",
+            crate::icons::X,
+            theme,
+            can_remove,
+        );
+        if can_remove {
+            remove = remove.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.remove_selected_stop(cx);
+                }),
+            );
+        }
+        let mut add = components::icon_button("picker-stop-add", crate::icons::PLUS, theme, can_add);
+        if can_add {
+            add = add.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.add_stop_in_widest_gap(cx);
+                }),
+            );
+        }
+
+        let controls = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(link_pill)
+            .child(div().flex().items_center().gap(theme.space.xs).child(remove).child(add));
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.space.sm)
+            .child(bar)
+            .child(controls)
     }
 
     fn render_picker_appearance(
@@ -1738,9 +2209,14 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = &self.theme;
+        let selected = self
+            .state
+            .borrow()
+            .picker_selected_stop
+            .min(space_theme.seed_colors.len().saturating_sub(1));
         let seed = space_theme
             .seed_colors
-            .first()
+            .get(selected)
             .copied()
             .unwrap_or_else(|| gpui::hsla(0.0, 0.0, 0.5, 1.0));
         let field_width = 220.0_f32;

@@ -54,6 +54,8 @@ pub const BOOKMARK_PLUS: &str = "bookmark-plus";
 pub const PIN: &str = "pin";
 /// `🖌` — theme picker (color swatches).
 pub const PALETTE: &str = "palette";
+/// `🔗` — the picker's "move together" (link gradient stops) toggle.
+pub const LINK: &str = "link";
 /// Favicon fallback when a tab has no bitmap.
 pub const GLOBE: &str = "globe";
 
@@ -98,6 +100,9 @@ fn markup(name: &str) -> Option<&'static str> {
         ),
         GLOBE => lucide!(
             r#"<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>"#
+        ),
+        LINK => lucide!(
+            r#"<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>"#
         ),
         _ => return None,
     })
@@ -166,6 +171,7 @@ mod tests {
             BOOKMARK_PLUS,
             PIN,
             PALETTE,
+            LINK,
             GLOBE,
         ] {
             let svg = markup(name).unwrap_or_else(|| panic!("missing markup for {name}"));

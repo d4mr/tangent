@@ -84,7 +84,17 @@ pub fn space_backdrop(theme: &Theme) -> Div {
                 theme
                     .sidebar_segments()
                     .into_iter()
-                    .map(|segment| div().w_full().flex_1().bg(segment)),
+                    // Weight each segment by its stop gap so dragged offsets
+                    // reshape the sidebar gradient live (flex_1 = grow 1, basis
+                    // 0; here the grow factor carries the weight).
+                    .map(|(segment, weight)| {
+                        div()
+                            .w_full()
+                            .flex_grow(weight)
+                            .flex_shrink(1.0)
+                            .flex_basis(px(0.0))
+                            .bg(segment)
+                    }),
             ),
     );
     if theme.grain > 0.0 {

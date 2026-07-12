@@ -35,9 +35,17 @@ impl Appearance {
 /// `seed_colors` holds 1–4 colors (extra entries are ignored, an empty vec
 /// falls back to the default violet). `grain` is 0..=1 and controls the
 /// opacity of the noise overlay (0 = clean, 1 = heavy film grain).
+///
+/// `stop_offsets` positions each seed along the gradient (0 = top/left, 1 =
+/// bottom/right), parallel to `seed_colors`. It is **GPUI-local**: the FFI
+/// surface is colors-only (see `space_theme_from_ffi`), so the host never
+/// sends offsets and `stop_offsets` is preserved across host re-pushes in
+/// `tangent_gpui_set_spaces`. An empty vec (the FFI default) means "evenly
+/// spaced"; use [`SpaceTheme::offsets`] to read the resolved positions.
 #[derive(Clone, Debug)]
 pub struct SpaceTheme {
     pub seed_colors: Vec<Hsla>,
+    pub stop_offsets: Vec<f32>,
     pub grain: f32,
     pub appearance: Appearance,
 }
@@ -53,6 +61,7 @@ impl SpaceTheme {
     pub fn default_dark() -> Self {
         Self {
             seed_colors: vec![hsla(255.0 / 360.0, 0.18, 0.14, 1.0)],
+            stop_offsets: Vec::new(),
             grain: 0.0,
             appearance: Appearance::Dark,
         }
@@ -64,6 +73,7 @@ impl SpaceTheme {
                 hsla(190.0 / 360.0, 0.55, 0.40, 1.0),
                 hsla(170.0 / 360.0, 0.45, 0.30, 1.0),
             ],
+            stop_offsets: Vec::new(),
             grain: 0.25,
             appearance: Appearance::Dark,
         }
@@ -75,6 +85,7 @@ impl SpaceTheme {
                 hsla(340.0 / 360.0, 0.70, 0.82, 1.0),
                 hsla(15.0 / 360.0, 0.75, 0.80, 1.0),
             ],
+            stop_offsets: Vec::new(),
             grain: 0.30,
             appearance: Appearance::Light,
         }
@@ -87,6 +98,7 @@ impl SpaceTheme {
                 hsla(285.0 / 360.0, 0.45, 0.26, 1.0),
                 hsla(230.0 / 360.0, 0.40, 0.22, 1.0),
             ],
+            stop_offsets: Vec::new(),
             grain: 0.20,
             appearance: Appearance::Dark,
         }
@@ -98,6 +110,7 @@ impl SpaceTheme {
                 hsla(28.0 / 360.0, 0.80, 0.42, 1.0),
                 hsla(8.0 / 360.0, 0.65, 0.30, 1.0),
             ],
+            stop_offsets: Vec::new(),
             grain: 0.35,
             appearance: Appearance::Dark,
         }
@@ -121,9 +134,21 @@ impl SpaceTheme {
     pub fn single_seed(hue_degrees: f32, appearance: Appearance) -> SpaceTheme {
         SpaceTheme {
             seed_colors: vec![hsla(hue_degrees / 360.0, 0.55, 0.5, 1.0)],
+            stop_offsets: Vec::new(),
             grain: 0.0,
             appearance,
         }
+    }
+
+    /// Resolved stop positions parallel to `seed_colors`, each in 0..=1. Falls
+    /// back to an even distribution when `stop_offsets` is unset (the FFI path)
+    /// or its length no longer matches the seed count. Never empty (a single
+    /// implicit stop resolves to `[0.0]`).
+    pub fn offsets(&self) -> Vec<f32> {
+        if !self.stop_offsets.is_empty() && self.stop_offsets.len() == self.seed_colors.len() {
+            return self.stop_offsets.iter().map(|o| o.clamp(0.0, 1.0)).collect();
+        }
+        even_offsets(self.seed_colors.len().max(1))
     }
 
     /// The swatch strip the theme picker shows: the curated multi-seed presets
@@ -164,15 +189,33 @@ impl SpaceTheme {
         {
             return false;
         }
-        self.seed_colors
+        let colors_match = self
+            .seed_colors
             .iter()
             .zip(other.seed_colors.iter())
             .all(|(a, b)| {
                 (a.h - b.h).abs() < 0.01
                     && (a.s - b.s).abs() < 0.02
                     && (a.l - b.l).abs() < 0.02
-            })
+            });
+        // A theme whose stops were repositioned no longer matches the evenly
+        // spaced preset, so the swatch highlight correctly clears.
+        let offsets_match = self
+            .offsets()
+            .iter()
+            .zip(other.offsets().iter())
+            .all(|(a, b)| (a - b).abs() < 0.01);
+        colors_match && offsets_match
     }
+}
+
+/// Even 0..=1 distribution for `n` stops: `[0.0]` for one, endpoints inclusive
+/// otherwise (`[0, 0.5, 1]` for three).
+pub fn even_offsets(n: usize) -> Vec<f32> {
+    if n <= 1 {
+        return vec![0.0];
+    }
+    (0..n).map(|i| i as f32 / (n - 1) as f32).collect()
 }
 
 /// Spacing scale, in logical pixels. Use these instead of ad-hoc px() calls.
@@ -277,7 +320,12 @@ pub struct Theme {
 
     // --- Frame surfaces -----------------------------------------------------
     /// Derived gradient stops, top to bottom (>= 1). One entry = solid frame.
+    /// Sorted by [`Theme::frame_offsets`] so the vertical sweep is monotonic.
     pub frame_stops: Vec<Hsla>,
+    /// Position of each `frame_stops` entry along the sweep (0 = top, 1 =
+    /// bottom), parallel and ascending. Drives per-segment heights in
+    /// [`Theme::sidebar_segments`].
+    pub frame_offsets: Vec<f32>,
     /// Representative solid frame color (blend of the stops). Use where a
     /// single Hsla is required: the island corner ring, edge strips against
     /// a solid frame, fallbacks.
@@ -344,10 +392,21 @@ impl Theme {
         if seeds.is_empty() {
             seeds.push(hsla(255.0 / 360.0, 0.18, 0.14, 1.0));
         }
-        let frame_stops: Vec<Hsla> = seeds
+        // Pair each seed with its stop offset, then sort by offset so the
+        // gradient runs monotonically top->bottom even when the user has
+        // dragged a stop past a neighbour (offsets cross; colors re-order).
+        let mut offsets: Vec<f32> = input.offsets();
+        offsets.truncate(seeds.len());
+        if offsets.len() != seeds.len() {
+            offsets = even_offsets(seeds.len());
+        }
+        let mut pairs: Vec<(Hsla, f32)> = seeds.iter().copied().zip(offsets).collect();
+        pairs.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let frame_stops: Vec<Hsla> = pairs
             .iter()
-            .map(|seed| derive_frame_surface(*seed, input.appearance))
+            .map(|(seed, _)| derive_frame_surface(*seed, input.appearance))
             .collect();
+        let frame_offsets: Vec<f32> = pairs.iter().map(|(_, offset)| *offset).collect();
         let frame_base = blend_all(&frame_stops);
 
         // 2) Interaction overlays: white on dark surfaces, black on light —
@@ -402,6 +461,7 @@ impl Theme {
             top_bar_bg: frame_stops[0],
             edge_bg: *frame_stops.last().expect("non-empty"),
             frame_stops,
+            frame_offsets,
             frame_base,
             grain: input.grain.clamp(0.0, 1.0),
             palette_bg,
@@ -445,23 +505,31 @@ impl Theme {
         }
     }
 
-    /// EXACT multi-stop vertical gradient as stacked 2-stop segments.
+    /// EXACT multi-stop vertical gradient as stacked 2-stop segments, each
+    /// paired with a flex weight so callers size them by the gap between
+    /// consecutive stops (honoring dragged stop positions, not just even
+    /// spacing).
     ///
     /// GPUI's `Background` carries at most two color stops, so an N-seed
-    /// gradient renders as N-1 equal-height children (`flex_col`, each
-    /// `flex_1`), segment i filling seed[i] -> seed[i+1]. Returns one solid
-    /// entry for a single stop.
-    pub fn sidebar_segments(&self) -> Vec<Background> {
+    /// gradient renders as N-1 children (`flex_col`), segment i filling
+    /// seed[i] -> seed[i+1] with weight `offset[i+1] - offset[i]`. Returns one
+    /// full-weight solid entry for a single stop.
+    pub fn sidebar_segments(&self) -> Vec<(Background, f32)> {
         if self.frame_stops.len() < 2 {
-            return vec![self.frame_base.into()];
+            return vec![(self.frame_base.into(), 1.0)];
         }
         self.frame_stops
             .windows(2)
-            .map(|pair| {
-                linear_gradient(
-                    180.0,
-                    linear_color_stop(pair[0], 0.0),
-                    linear_color_stop(pair[1], 1.0),
+            .enumerate()
+            .map(|(i, pair)| {
+                let weight = (self.frame_offsets[i + 1] - self.frame_offsets[i]).max(0.0001);
+                (
+                    linear_gradient(
+                        180.0,
+                        linear_color_stop(pair[0], 0.0),
+                        linear_color_stop(pair[1], 1.0),
+                    ),
+                    weight,
                 )
             })
             .collect()
@@ -698,6 +766,7 @@ mod tests {
         // A neon seed must not produce a neon sidebar.
         let neon = SpaceTheme {
             seed_colors: vec![hsla(0.33, 1.0, 0.5, 1.0)],
+            stop_offsets: Vec::new(),
             grain: 0.0,
             appearance: Appearance::Dark,
         };

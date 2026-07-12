@@ -91,6 +91,10 @@ pub enum PickerDrag {
     ColorField,
     /// The horizontal grain (film-noise) track (x -> 0..1).
     Grain,
+    /// A gradient stop marker on the stop bar (the wrapped index selects which
+    /// seed color). x -> the stop's offset (or shifts all stops when the
+    /// move-together link is on).
+    Stop(usize),
 }
 
 /// Per-window viewport state.
@@ -127,9 +131,22 @@ pub struct WindowState {
     pub picker_field_bounds: Option<Bounds<Pixels>>,
     /// Window-space bounds of the grain track, captured the same way.
     pub picker_grain_bounds: Option<Bounds<Pixels>>,
+    /// Window-space bounds of the gradient stop bar, captured the same way so
+    /// stop drags (and empty-bar add clicks) map a pointer x to an offset.
+    pub picker_stop_bar_bounds: Option<Bounds<Pixels>>,
     /// The preset hue the puck is currently snapped to, if any — used to fire
     /// the alignment haptic only on ENTERING a snap, not every move within it.
     pub picker_snapped_hue: Option<f32>,
+    /// Which gradient stop the picker edits: the color field and remove control
+    /// act on `seed_colors[picker_selected_stop]`.
+    pub picker_selected_stop: usize,
+    pub picker_link_stops: bool,
+    /// Previous normalized pointer x during a stop drag, so link-mode moves
+    /// apply an incremental delta rather than an absolute position.
+    pub picker_stop_drag_prev: Option<f32>,
+    /// The offset a dragged stop is currently snapped to (edge/neighbour), so
+    /// the alignment haptic fires only on ENTERING a snap.
+    pub picker_stop_snap: Option<f32>,
     pub width: f64,
     pub height: f64,
     pub user_data: *mut c_void,
@@ -161,7 +178,12 @@ impl WindowState {
             picker_drag: None,
             picker_field_bounds: None,
             picker_grain_bounds: None,
+            picker_stop_bar_bounds: None,
             picker_snapped_hue: None,
+            picker_selected_stop: 0,
+            picker_link_stops: false,
+            picker_stop_drag_prev: None,
+            picker_stop_snap: None,
             width,
             height,
             user_data,

@@ -114,6 +114,9 @@ fn space_theme_from_ffi(seed_colors: &[u32; 4], grain: f32, appearance: u8) -> S
     }
     SpaceTheme {
         seed_colors: seeds,
+        // The FFI is colors-only; stop offsets are GPUI-local and re-applied
+        // from the prior in-memory space in `tangent_gpui_set_spaces`.
+        stop_offsets: Vec::new(),
         grain,
         appearance,
     }
@@ -191,7 +194,7 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
         &[]
     };
 
-    let spaces: Vec<Space> = spaces_slice
+    let mut spaces: Vec<Space> = spaces_slice
         .iter()
         .map(|space| Space {
             id: bytes_to_uuid(space.id),
@@ -202,6 +205,24 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
             theme: space_theme_from_ffi(&space.seed_colors, space.grain, space.appearance),
         })
         .collect();
+
+    // Stop offsets are GPUI-local (the FFI carries colors only). When the host
+    // re-pushes the space list — e.g. right after we emit `space_theme_changed`
+    // on a picker edit — re-apply the offsets the user arranged in-session,
+    // matching by space id AND seed count so a stop add/remove correctly resets
+    // to even spacing.
+    BROWSER.with(|browser| {
+        let browser = browser.borrow();
+        for space in spaces.iter_mut() {
+            if let Some(prev) = browser.spaces.iter().find(|old| old.id == space.id) {
+                if !prev.theme.stop_offsets.is_empty()
+                    && prev.theme.stop_offsets.len() == space.theme.seed_colors.len()
+                {
+                    space.theme.stop_offsets = prev.theme.stop_offsets.clone();
+                }
+            }
+        }
+    });
 
     BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
     frame::notify_all_windows();
