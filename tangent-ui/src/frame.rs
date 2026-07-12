@@ -98,6 +98,17 @@ pub struct TangentWindowHandle {
 }
 
 pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    // Hold a DispatchGuard across the app.update so DISPATCH_DEPTH > 0 for its
+    // whole duration. Without this, a host-initiated push that runs OUTSIDE a
+    // GPUI dispatch (e.g. TabStripModel/session-restore calling
+    // window_close_palette) enters app.update at depth 0; if that update's
+    // send_event makes the host synchronously call another push FFI
+    // (palette_closed -> StopPaletteAutocomplete -> set_palette_suggestions),
+    // run_or_defer would see depth 0 and re-enter app.update -> the AppCell is
+    // already borrowed -> abort. With the guard, the re-entrant push defers and
+    // drains after this update unwinds. The GPUI_APP borrow is released before
+    // the guard drops, so the drain re-borrows GPUI_APP cleanly.
+    let _guard = DispatchGuard::enter();
     GPUI_APP.with(|slot| {
         let slot = slot.borrow();
         slot.as_ref().map(|(app, _)| app.update(f))
