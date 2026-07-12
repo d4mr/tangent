@@ -2160,6 +2160,44 @@ impl BrowserFrame {
                     )),
             );
         }
+        // Audio indicator: persistent (not hover-gated) speaker for an audible
+        // tab, slashed speaker for a muted one. Click toggles mute; it must
+        // stop_propagation on mouse_down so the row's select+drag-arm handler
+        // (also on mouse_down) does not fire — same guard the close button uses.
+        if tab.is_audible || tab.is_muted {
+            let mute_id = tab.id.to_string();
+            let audio_icon = if tab.is_muted {
+                crate::icons::VOLUME_X
+            } else {
+                crate::icons::VOLUME_2
+            };
+            tab_element = tab_element.child(
+                div()
+                    .id(ElementId::Name(format!("tab-audio-{}", tab.id).into()))
+                    .group("tab-audio-ctl")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .ml(theme.space.sm)
+                    .rounded(theme.radius.sm)
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let event = format!(
+                                r#"{{"type":"tab_mute_toggled","tab_id":"{mute_id}"}}"#
+                            );
+                            this.send_event(&event);
+                        }),
+                    )
+                    .child(
+                        crate::icons::icon(audio_icon, px(13.0), theme.text_muted)
+                            .group_hover("tab-audio-ctl", |s| s.text_color(theme.text_primary)),
+                    ),
+            );
+        }
         tab_element
             .child(
                 div()
@@ -3009,7 +3047,7 @@ impl BrowserFrame {
             .child(
                 div()
                     .id("palette")
-                    .w(px(480.0))
+                    .w(px(560.0))
                     .bg(theme.palette_bg)
                     .rounded(theme.radius.lg)
                     .border_1()
@@ -3040,8 +3078,11 @@ impl BrowserFrame {
                                         ))
                                         .flex()
                                         .items_center()
-                                        .h(px(32.0))
-                                        .px(px(14.0))
+                                        .gap(theme.space.sm)
+                                        .h(px(36.0))
+                                        .mx(theme.space.xs)
+                                        .px(px(10.0))
+                                        .rounded(theme.radius.sm)
                                         .cursor_pointer()
                                         .text_size(theme.text.sidebar_row)
                                         .text_color(theme.text_secondary)
@@ -3058,13 +3099,24 @@ impl BrowserFrame {
                                         .child(self.render_favicon(tab))
                                         .child(
                                             div()
-                                                .flex_1()
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
+                                                .flex_none()
+                                                .max_w(px(260.0))
                                                 .child(tab.title.clone()),
                                         )
                                         .child(
                                             div()
+                                                .flex_1()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(theme.text.section_header)
+                                                .text_color(theme.text_muted)
+                                                .child(format_url(&tab.url)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
                                                 .text_size(theme.text.section_header)
                                                 .text_color(theme.text_muted)
                                                 .child("Switch to Tab"),
@@ -3132,9 +3184,22 @@ impl BrowserFrame {
         let mut row = div()
             .flex()
             .items_center()
-            .h(px(44.0))
+            .h(px(48.0))
             .px(px(14.0))
-            .text_size(theme.text.palette_input);
+            .text_size(theme.text.palette_input)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.0))
+                    .mr(theme.space.md)
+                    .child(crate::icons::icon(
+                        crate::icons::SEARCH,
+                        px(15.0),
+                        theme.text_muted,
+                    )),
+            );
 
         if input.is_empty() {
             let placeholder = match mode {

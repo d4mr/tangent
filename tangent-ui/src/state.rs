@@ -33,6 +33,11 @@ pub struct Tab {
     pub is_pinned: bool,
     /// True while the tab's WebContents is loading (host `contents->IsLoading()`).
     pub is_loading: bool,
+    /// True while the tab is producing audible sound
+    /// (host `contents->IsCurrentlyAudible()`).
+    pub is_audible: bool,
+    /// True while the tab's audio is muted (host `contents->IsAudioMuted()`).
+    pub is_muted: bool,
 }
 
 #[derive(Clone, Debug)]

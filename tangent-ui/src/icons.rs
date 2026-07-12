@@ -62,8 +62,16 @@ pub const GLOBE: &str = "globe";
 /// app-window — "this tab is active in another window" indicator.
 pub const EXTERNAL: &str = "app-window";
 
+/// 🔊 — tab is playing audio (click to mute).
+pub const VOLUME_2: &str = "volume-2";
+/// 🔇 — tab is muted (click to unmute).
+pub const VOLUME_X: &str = "volume-x";
+
 /// ★ — Favorites empty-state card.
 pub const STAR: &str = "star";
+
+/// 🔍 — palette input row.
+pub const SEARCH: &str = "search";
 
 // =============================================================================
 // SVG markup
@@ -109,6 +117,15 @@ fn markup(name: &str) -> Option<&'static str> {
         ),
         EXTERNAL => lucide!(
             r#"<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/>"#
+        ),
+        VOLUME_2 => lucide!(
+            r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19.364 18.364a9 9 0 0 0 0-12.728"/>"#
+        ),
+        VOLUME_X => lucide!(
+            r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#
+        ),
+        SEARCH => lucide!(
+            r#"<path d="m21 21-4.34-4.34"/><circle cx="11" cy="11" r="8"/>"#
         ),
         STAR => lucide!(
             r#"<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" fill="black"/>"#
@@ -185,6 +202,8 @@ mod tests {
             PALETTE,
             LINK,
             GLOBE,
+            VOLUME_2,
+            VOLUME_X,
         ] {
             let svg = markup(name).unwrap_or_else(|| panic!("missing markup for {name}"));
             assert!(svg.starts_with("<svg"), "{name} is not an svg document");

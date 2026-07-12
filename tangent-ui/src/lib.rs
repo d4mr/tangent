@@ -48,6 +48,10 @@ pub struct TabInfo {
     pub is_pinned: bool,
     /// Whether the tab's WebContents is currently loading.
     pub is_loading: bool,
+    /// Whether the tab is currently producing audible sound.
+    pub is_audible: bool,
+    /// Whether the tab's audio is muted.
+    pub is_muted: bool,
 }
 
 /// Space (workspace) information passed from the host. Every space is pinned
@@ -185,6 +189,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_tabs(
             }),
             is_pinned: tab.is_pinned,
             is_loading: tab.is_loading,
+            is_audible: tab.is_audible,
+            is_muted: tab.is_muted,
         })
         .collect();
 
