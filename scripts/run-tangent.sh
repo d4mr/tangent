@@ -49,6 +49,12 @@ fi
 
 URL="${1:-about:blank}"
 
+# Dev-only synthetic-input harness: the ACTIVE window replays mouse events
+# from /tmp/tangent-test-input.txt through the real input path
+# (TangentBrowserView::PollTestInput), so the chrome can be exercised and
+# verified autonomously.
+export TANGENT_TEST_INPUT=1
+
 # Dedicated dev profile: never touch the user's real Chromium profile
 # (stock profile also carries a process-singleton lock that collides).
 exec "$APP" \
