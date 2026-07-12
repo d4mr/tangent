@@ -617,6 +617,25 @@ impl BrowserFrame {
                 }
                 space_element
             }))
+            .child(
+                div()
+                    .id("new-space")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .text_color(theme::text_muted())
+                    .hover(|s| s.bg(theme::surface_hover()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _cx| {
+                            this.send_event(r#"{"type":"space_create_requested"}"#);
+                        }),
+                    )
+                    .child("+"),
+            )
     }
 
     fn render_command_palette(
