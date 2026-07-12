@@ -2754,8 +2754,7 @@ impl BrowserFrame {
                 }
                 space_element
             }))
-            // (Theme picker opens from the space header's hover palette
-            // button, not a standalone rail icon.)
+            .child(div().flex_1())
             .child(
                 div()
                     .id("new-space")
