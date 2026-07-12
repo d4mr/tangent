@@ -180,6 +180,7 @@ pub fn create_window(
                         theme: Theme::default_dark(),
                         blink_on: true,
                         blink_task: None,
+                        slide_task: None,
                     })
                 },
             )
@@ -234,6 +235,9 @@ pub struct BrowserFrame {
     /// which cancels the timer loop. If the embedded foreground executor never
     /// pumps this timer, `blink_on` simply stays `true` (solid caret).
     blink_task: Option<Task<()>>,
+    /// Drives ~120Hz notifies while the sidebar slide animation runs; dropped
+    /// (cancelling the loop) when the ease completes.
+    slide_task: Option<Task<()>>,
 }
 
 impl BrowserFrame {
@@ -1270,6 +1274,48 @@ impl Render for BrowserFrame {
         // No tab, no address: the empty state's URL bar shows the quiet
         // placeholder, never the last tab's leftover text.
         let url_text = if empty_state { String::new() } else { url_text };
+
+        // Space-switch slide: the sidebar content eases in from the target
+        // space's rail direction (~160ms cubic ease-out). While live, a task
+        // drives per-frame notifies; both clear on completion.
+        const SLIDE_MS: f32 = 160.0;
+        let slide_offset: f32 = {
+            let mut state = self.state.borrow_mut();
+            match state.space_slide {
+                Some((dir, started)) => {
+                    let t = (started.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
+                    if t >= 1.0 {
+                        state.space_slide = None;
+                        0.0
+                    } else {
+                        let eased = 1.0 - (1.0 - t).powi(3);
+                        dir * f32::from(state.effective_sidebar_width()) * (1.0 - eased)
+                    }
+                }
+                None => 0.0,
+            }
+        };
+        if slide_offset != 0.0 {
+            if self.slide_task.is_none() {
+                self.slide_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(8))
+                            .await;
+                        let keep_going = this.update(cx, |frame, cx| {
+                            let live = frame.state.borrow().space_slide.is_some();
+                            cx.notify();
+                            live
+                        });
+                        if !matches!(keep_going, Ok(true)) {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.slide_task = None;
+        }
         let sidebar_collapsed = sidebar_width == px(0.0);
         let (sidebar_resizing, picker_dragging, theme_picker_open, tab_drag) = {
             let state = self.state.borrow();
@@ -1377,11 +1423,15 @@ impl Render for BrowserFrame {
                             .inset_0()
                             .child(components::space_backdrop(&theme)),
                     )
-                    // Chrome column, above the backdrop.
+                    // Chrome column, above the backdrop. During a space
+                    // switch it slides in from the target's rail direction
+                    // (left/right override the inset for a pure translate).
                     .child(
                         div()
                             .absolute()
                             .inset_0()
+                            .left(px(slide_offset))
+                            .right(px(-slide_offset))
                             .flex()
                             .flex_col()
                             .pt(bar_height)

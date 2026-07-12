@@ -155,6 +155,10 @@ pub struct WindowState {
     pub saved_tabs: Vec<SavedTab>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
+    /// Live sidebar slide on a space switch: (direction, start). Direction is
+    /// +1.0 when moving to a space RIGHTWARD in the rail (content slides in
+    /// from the right), -1.0 leftward. Cleared when the ease completes.
+    pub space_slide: Option<(f32, std::time::Instant)>,
     pub active_tab_id: Option<Uuid>,
     pub url_text: String,
     /// Whether the active tab can navigate back/forward (host-pushed; the
@@ -254,6 +258,7 @@ impl WindowState {
             tabs: Vec::new(),
             saved_tabs: Vec::new(),
             active_space_id: None,
+            space_slide: None,
             active_tab_id: None,
             url_text: String::new(),
             can_go_back: false,

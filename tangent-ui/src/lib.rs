@@ -303,7 +303,30 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
     }
     let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
     let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-    handle.entry.state.borrow_mut().active_space_id = Some(bytes_to_uuid(id));
+    let new_id = bytes_to_uuid(id);
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        let old_id = state.active_space_id;
+        if old_id != Some(new_id) {
+            if let Some(old_id) = old_id {
+                let dir = BROWSER.with(|browser| {
+                    let browser = browser.borrow();
+                    let pos = |id: uuid::Uuid| {
+                        browser.spaces.iter().position(|space| space.id == id)
+                    };
+                    match (pos(old_id), pos(new_id)) {
+                        (Some(from), Some(to)) if to > from => 1.0,
+                        (Some(from), Some(to)) if to < from => -1.0,
+                        _ => 0.0,
+                    }
+                });
+                if dir != 0.0 {
+                    state.space_slide = Some((dir, std::time::Instant::now()));
+                }
+            }
+            state.active_space_id = Some(new_id);
+        }
+    }
     frame::notify_window(&handle.entry);
 }
 
