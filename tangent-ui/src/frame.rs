@@ -1425,7 +1425,7 @@ impl Render for BrowserFrame {
         });
         // Tabs, saved tabs, and the active space are PER-WINDOW (windows can
         // host different profiles); only the space list is global.
-        let (tabs, saved_tabs, active_space_id, can_go_back, can_go_forward, download) = {
+        let (tabs, saved_tabs, active_space_id, can_go_back, can_go_forward) = {
             let state = self.state.borrow();
             (
                 state.tabs.clone(),
@@ -1433,7 +1433,6 @@ impl Render for BrowserFrame {
                 state.active_space_id,
                 state.can_go_back,
                 state.can_go_forward,
-                state.download.clone(),
             )
         };
         let (spaces, favorites_hint_dismissed) = BROWSER.with(|browser| {
@@ -1607,9 +1606,6 @@ impl Render for BrowserFrame {
                                     .overflow_hidden()
                                     .child(self.drop_zone_probe(3))
                                     .children(rows)
-                            })
-                            .when_some(download.clone(), |col, dl| {
-                                col.child(self.render_download_pill(&dl, cx))
                             })
                             .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
                     ),
@@ -2685,6 +2681,113 @@ impl BrowserFrame {
             })
     }
 
+    fn render_downloads_control(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let theme = &self.theme;
+        let (history, active) = {
+            let state = self.state.borrow();
+            (state.download_history.clone(), state.download.clone())
+        };
+        if history.is_empty() && active.is_none() {
+            return None;
+        }
+        let popover = div()
+            .absolute()
+            .bottom(px(30.0))
+            .left_0()
+            .w(px(280.0))
+            .rounded(theme.radius.md)
+            .bg(theme.palette_bg)
+            .border_1()
+            .border_color(theme.border)
+            .shadow(theme.panel_shadow())
+            .overflow_hidden()
+            .invisible()
+            .group_hover("downloads-zone", |s| s.visible())
+            // Soft top fade so the list reads as sliding out from the rail.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(14.0))
+                    .bg(gpui::linear_gradient(
+                        0.0,
+                        gpui::linear_color_stop(theme.palette_bg, 0.0),
+                        gpui::linear_color_stop(theme.palette_bg.alpha(0.0), 1.0),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .py(theme.space.xs)
+                    .children(active.iter().chain(history.iter()).take(8).map(|dl| {
+                        let done = dl.state == 1;
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.sm)
+                            .h(px(34.0))
+                            .px(theme.space.md)
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(16.0))
+                                    .child(crate::icons::icon(
+                                        crate::icons::DOWNLOAD,
+                                        px(14.0),
+                                        theme.text_secondary,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .truncate()
+                                    .text_size(theme.text.sidebar_row)
+                                    .text_color(theme.text_primary)
+                                    .child(dl.filename.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(theme.text.section_header)
+                                    .text_color(theme.text_muted)
+                                    .child(if done {
+                                        "Done".to_string()
+                                    } else if dl.progress >= 0.0 {
+                                        format!("{}%", (dl.progress * 100.0) as i32)
+                                    } else {
+                                        "…".to_string()
+                                    }),
+                            )
+                    })),
+            );
+        let _ = cx;
+        Some(
+            div()
+                .id("downloads-zone")
+                .group("downloads-zone")
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(28.0))
+                .rounded(theme.radius.md)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.surface_hover))
+                .child(crate::icons::icon(
+                    crate::icons::DOWNLOAD,
+                    px(16.0),
+                    theme.text_secondary,
+                ))
+                .child(popover)
+                .into_any_element(),
+        )
+    }
+
     fn render_spaces_rail(
         &self,
         spaces: &[crate::state::Space],
@@ -2698,6 +2801,7 @@ impl BrowserFrame {
             .h(px(36.0))
             .gap(theme.space.sm)
             .py(theme.space.sm)
+            .children(self.render_downloads_control(cx))
             .children(spaces.iter().map(|space| {
                 let is_active = Some(space.id) == active_space_id;
                 let space_id_string = space.id.to_string();

@@ -395,11 +395,19 @@ pub unsafe extern "C" fn tangent_gpui_window_set_download(
             } else {
                 c_str_to_string(filename)
             };
-            win.download = Some(DownloadStatus {
-                filename,
+            let status = DownloadStatus {
+                filename: filename.clone(),
                 progress,
                 state,
-            });
+            };
+            // On completion, remember it for the downloads popover (newest
+            // first, deduped by filename, capped).
+            if state == 1 && !filename.is_empty() {
+                win.download_history.retain(|d| d.filename != filename);
+                win.download_history.insert(0, status.clone());
+                win.download_history.truncate(8);
+            }
+            win.download = Some(status);
         }
     }
     frame::notify_window(&handle.entry);

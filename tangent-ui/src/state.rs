@@ -242,6 +242,7 @@ pub struct WindowState {
     /// 2 saved / 3 today-list) — haptics fire on transitions only.
     pub drag_hover_zone: u8,
     pub download: Option<DownloadStatus>,
+    pub download_history: Vec<DownloadStatus>,
     pub width: f64,
     pub height: f64,
     pub user_data: *mut c_void,
@@ -295,6 +296,7 @@ impl WindowState {
             saved_insert_slot: None,
             drag_hover_zone: 0,
             download: None,
+            download_history: Vec::new(),
             width,
             height,
             user_data,
