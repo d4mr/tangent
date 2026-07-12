@@ -979,7 +979,13 @@ impl BrowserFrame {
             return;
         }
         if let Some(theme) = self.active_space_theme() {
-            if let Some(id) = self.state.borrow().active_space_id {
+            // Bind BEFORE the if-let: an `if let ... = self.state.borrow()...`
+            // scrutinee temporary keeps the borrow alive for the whole block,
+            // and emit re-enters the host which re-enters FFI setters that
+            // borrow_mut this state — BorrowMutError panic, which cannot
+            // unwind through the C boundary (crashed 00:39/01:06 as abort).
+            let id = self.state.borrow().active_space_id;
+            if let Some(id) = id {
                 self.emit_active_space_theme(id, &theme);
             }
         }
@@ -1250,7 +1256,7 @@ impl Render for BrowserFrame {
         });
         // Tabs, saved tabs, and the active space are PER-WINDOW (windows can
         // host different profiles); only the space list is global.
-        let (tabs, saved_tabs, active_space_id, can_go_back, can_go_forward) = {
+        let (tabs, saved_tabs, active_space_id, can_go_back, can_go_forward, download) = {
             let state = self.state.borrow();
             (
                 state.tabs.clone(),
@@ -1258,6 +1264,7 @@ impl Render for BrowserFrame {
                 state.active_space_id,
                 state.can_go_back,
                 state.can_go_forward,
+                state.download.clone(),
             )
         };
         let (spaces, favorites_hint_dismissed) = BROWSER.with(|browser| {
@@ -1418,6 +1425,9 @@ impl Render for BrowserFrame {
                                     .overflow_hidden()
                                     .child(self.drop_zone_probe(3))
                                     .children(rows)
+                            })
+                            .when_some(download.clone(), |col, dl| {
+                                col.child(self.render_download_pill(&dl, cx))
                             })
                             .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
                     ),
@@ -2284,6 +2294,87 @@ impl BrowserFrame {
             pinned_element = pinned_element.hover(|s| s.bg(theme.surface_hover));
         }
         pinned_element
+    }
+
+    fn render_download_pill(
+        &self,
+        download: &crate::state::DownloadStatus,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let complete = download.state == 1;
+        let cancelled = download.state == 2;
+        let progress = download.progress;
+        let icon_color = if complete {
+            theme.accent
+        } else if cancelled {
+            theme.text_muted
+        } else {
+            theme.text_secondary
+        };
+        div()
+            .id("download-pill")
+            .flex()
+            .flex_col()
+            .mb(theme.space.sm)
+            .rounded(theme.radius.sm)
+            .bg(theme.surface_active)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.send_event(r#"{"type":"download_clicked"}"#);
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(28.0))
+                    .px(theme.space.sm)
+                    .gap(theme.space.sm)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(16.0))
+                            .child(crate::icons::icon(
+                                crate::icons::DOWNLOAD,
+                                px(14.0),
+                                icon_color,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .text_size(theme.text.sidebar_row)
+                            .text_color(theme.text_primary)
+                            .child(download.filename.clone()),
+                    ),
+            )
+            // Determinate progress track (in-progress only). Indeterminate
+            // (progress < 0) and finished states show no bar.
+            .when(!complete && !cancelled && progress >= 0.0, |col| {
+                col.child(
+                    div()
+                        .h(px(2.0))
+                        .mx(theme.space.sm)
+                        .mb(theme.space.sm)
+                        .rounded_full()
+                        .bg(theme.surface_hover)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(progress.clamp(0.0, 1.0)))
+                                .rounded_full()
+                                .bg(theme.accent),
+                        ),
+                )
+            })
     }
 
     fn render_spaces_rail(

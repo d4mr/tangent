@@ -67,6 +67,19 @@ pub struct SavedTab {
     pub space_id: Uuid,
 }
 
+#[derive(Clone, Debug)]
+pub struct DownloadStatus {
+    /// Display filename (host `DownloadItem::GetFileNameToReportUser()`); the
+    /// pill clips it with `overflow_hidden`, matching tab-title truncation.
+    pub filename: String,
+    /// Completion fraction `0.0..=1.0`, or `-1.0` when indeterminate (the host
+    /// couldn't determine the total size).
+    pub progress: f32,
+    /// 0 in-progress, 1 complete, 2 cancelled. (State 3 clears to `None` and
+    /// never reaches here.)
+    pub state: u8,
+}
+
 /// The global browser model shared by all windows: the space list (all
 /// profiles) and cross-window UI flags. Tabs, saved tabs, and the active space
 /// are PER-WINDOW (see [`WindowState`]): windows can host different profiles.
@@ -214,6 +227,7 @@ pub struct WindowState {
     /// Which drop zone the drag currently hovers (0 none / 1 favorites /
     /// 2 saved / 3 today-list) — haptics fire on transitions only.
     pub drag_hover_zone: u8,
+    pub download: Option<DownloadStatus>,
     pub width: f64,
     pub height: f64,
     pub user_data: *mut c_void,
@@ -263,6 +277,7 @@ impl WindowState {
             today_zone_bounds: None,
             drag_insert_slot: None,
             drag_hover_zone: 0,
+            download: None,
             width,
             height,
             user_data,

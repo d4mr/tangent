@@ -24,7 +24,10 @@ pub mod theme;
 
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::TangentWindowHandle;
-use state::{BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, SavedTab, Space, Tab};
+use state::{
+    BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, PaletteMode, SavedTab, Space,
+    Tab,
+};
 use theme::{Appearance, SpaceTheme, hsla_from_rgba_u32};
 
 /// Tab information passed from the host. Tabs are global; whether a tab is
@@ -337,6 +340,39 @@ pub unsafe extern "C" fn tangent_gpui_window_set_sidebar_width(handle: *mut c_vo
         state.sidebar_width = gpui::px((width as f32).clamp(160.0, 420.0));
     }
     handle.entry.state.borrow().report_content_bounds();
+    frame::notify_window(&handle.entry);
+}
+
+/// Set (or clear) this window's download indicator. `state`: 0 in-progress,
+/// 1 complete, 2 cancelled, 3 none (clears the pill; `filename`/`progress`
+/// ignored). `progress` is a `0..=1` fraction, or `-1` when indeterminate.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_download(
+    handle: *mut c_void,
+    filename: *const c_char,
+    progress: f32,
+    state: u8,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    {
+        let mut win = handle.entry.state.borrow_mut();
+        if state == 3 {
+            win.download = None;
+        } else {
+            let filename = if filename.is_null() {
+                String::new()
+            } else {
+                c_str_to_string(filename)
+            };
+            win.download = Some(DownloadStatus {
+                filename,
+                progress,
+                state,
+            });
+        }
+    }
     frame::notify_window(&handle.entry);
 }
 
