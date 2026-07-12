@@ -357,6 +357,17 @@ impl Render for BrowserFrame {
                 state.sidebar_width,
             )
         };
+        let own_state = Rc::as_ptr(&self.state);
+        let other_active_tabs: Vec<uuid::Uuid> = WINDOWS.with(|windows| {
+            windows
+                .borrow()
+                .iter()
+                .filter(|entry| !std::ptr::eq(Rc::as_ptr(&entry.state), own_state))
+                .filter_map(|entry| {
+                    entry.state.try_borrow().ok().and_then(|s| s.active_tab_id)
+                })
+                .collect()
+        });
         let (tabs, spaces, active_space_id) = BROWSER.with(|browser| {
             let browser = browser.borrow();
             (
@@ -456,10 +467,11 @@ impl Render for BrowserFrame {
                             .pt(px(8.0))
                             .gap(px(1.0))
                             .overflow_hidden()
-                            .children(
-                                tabs.iter()
-                                    .map(|tab| self.render_tab(tab, active_tab_id, cx)),
-                            ),
+                            .children(tabs.iter().map(|tab| {
+                                let viewed_elsewhere =
+                                    other_active_tabs.contains(&tab.id);
+                                self.render_tab(tab, active_tab_id, viewed_elsewhere, cx)
+                            })),
                     )
                     .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
             )
@@ -530,6 +542,7 @@ impl BrowserFrame {
         &self,
         tab: &crate::state::Tab,
         active_tab_id: Option<uuid::Uuid>,
+        viewed_elsewhere: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let is_active = Some(tab.id) == active_tab_id;
@@ -540,6 +553,7 @@ impl BrowserFrame {
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
             .flex()
             .items_center()
+            .justify_between()
             .w_full()
             .h(px(28.0))
             .px(px(8.0))
@@ -559,8 +573,20 @@ impl BrowserFrame {
         } else {
             tab_element = tab_element.hover(|s| s.bg(theme::surface_hover()));
         }
+        if viewed_elsewhere && !is_active {
+            tab_element = tab_element.text_color(theme::text_muted());
+        }
 
-        tab_element.child(title)
+        tab_element = tab_element.child(title);
+        if viewed_elsewhere && !is_active {
+            tab_element = tab_element.child(
+                div()
+                    .text_color(theme::text_muted())
+                    .text_xs()
+                    .child("◷ other window"),
+            );
+        }
+        tab_element
     }
 
     fn render_spaces_rail(
