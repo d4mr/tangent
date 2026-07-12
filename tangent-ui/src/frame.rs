@@ -178,7 +178,6 @@ pub fn create_window(
                         state: state_for_view.clone(),
                         focus_handle,
                         theme: Theme::default_dark(),
-                        drag_slot: None,
                         blink_on: true,
                         blink_task: None,
                     })
@@ -227,10 +226,6 @@ pub struct BrowserFrame {
     /// [`Theme::default_dark`]; per-space `SpaceTheme` plumbing over FFI will
     /// later re-resolve this on space switches. Cheap to clone per render.
     theme: Theme,
-    /// While a sidebar tab is being dragged, the insertion slot under the
-    /// cursor (index in the regular-tabs list; `len` = after the last row).
-    /// `None` when no drag is live. Drives the `drop_indicator` position.
-    drag_slot: Option<usize>,
     /// Current on/off phase of the palette caret. Toggled by `blink_task`
     /// while the palette is open; starts (and rests) `true` so the caret is
     /// solid whenever the blink timer isn't running or hasn't ticked yet.
@@ -305,6 +300,227 @@ impl BrowserFrame {
         cx.notify();
     }
 
+    // --- Tab drag (drag-to-pin / drag-to-save) ------------------------------
+
+    fn begin_tab_drag(
+        &mut self,
+        tab_id: uuid::Uuid,
+        title: &str,
+        url: &str,
+        favicon_png: Option<std::sync::Arc<Vec<u8>>>,
+        source: crate::state::DragSource,
+        position: gpui::Point<gpui::Pixels>,
+    ) {
+        let mut state = self.state.borrow_mut();
+        state.tab_drag = Some(crate::state::TabDrag {
+            tab_id,
+            title: title.to_string(),
+            url: url.to_string(),
+            favicon_png,
+            source,
+            started_at: position,
+            position,
+            active: false,
+        });
+        state.drag_insert_slot = None;
+        state.drag_hover_zone = 0;
+    }
+
+    fn update_tab_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let mut haptic: Option<&'static str> = None;
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(drag) = state.tab_drag.clone() else {
+                return;
+            };
+            let mut drag = drag;
+            drag.position = position;
+            if !drag.active {
+                let dx: f32 = (position.x - drag.started_at.x).into();
+                let dy: f32 = (position.y - drag.started_at.y).into();
+                if dx * dx + dy * dy > 36.0 {
+                    // 6px threshold: clicks stay clicks.
+                    drag.active = true;
+                    haptic = Some("generic");
+                }
+            }
+            if drag.active {
+                // Zone under the cursor (haptic on transitions only).
+                let over_favorites = state
+                    .favorites_zone_bounds
+                    .is_some_and(|bounds| bounds.contains(&position));
+                let over_saved = state
+                    .saved_zone_bounds
+                    .is_some_and(|bounds| bounds.contains(&position));
+                let over_today = state
+                    .today_zone_bounds
+                    .is_some_and(|bounds| bounds.contains(&position));
+                let zone = if over_favorites {
+                    1
+                } else if over_saved {
+                    2
+                } else if over_today {
+                    3
+                } else {
+                    0
+                };
+                if zone != state.drag_hover_zone {
+                    state.drag_hover_zone = zone;
+                    if zone != 0 && haptic.is_none() {
+                        haptic = Some("alignment");
+                    }
+                }
+
+                // Insertion slot for reordering within the Today list.
+                let slot = if drag.source == crate::state::DragSource::List && over_today {
+                    state.today_zone_bounds.map(|zone_bounds| {
+                        let count = state.tabs.iter().filter(|tab| !tab.is_pinned).count();
+                        let row_pitch: f32 =
+                            f32::from(self.theme.metrics.sidebar_row_height) + 1.0;
+                        // The list container has top padding before row 0.
+                        let top_pad: f32 = f32::from(self.theme.space.md);
+                        let y: f32 = (position.y - zone_bounds.top()).into();
+                        (((y - top_pad) / row_pitch + 0.5).floor().max(0.0) as usize)
+                            .min(count)
+                    })
+                } else {
+                    None
+                };
+                if slot != state.drag_insert_slot {
+                    state.drag_insert_slot = slot;
+                    if slot.is_some() && haptic.is_none() {
+                        haptic = Some("alignment");
+                    }
+                }
+            }
+            state.tab_drag = Some(drag);
+        }
+        if let Some(pattern) = haptic {
+            // borrow dropped above; haptics re-enter the host synchronously.
+            self.send_event(&format!(r#"{{"type":"haptic","pattern":"{pattern}"}}"#));
+        }
+        cx.notify();
+    }
+
+    fn end_tab_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        use crate::state::DragSource;
+        // Decide the outcome with the borrow held, act after dropping it.
+        let mut events: Vec<String> = Vec::new();
+        {
+            let mut state = self.state.borrow_mut();
+            let Some(drag) = state.tab_drag.take() else {
+                return;
+            };
+            let slot = state.drag_insert_slot.take();
+            state.drag_hover_zone = 0;
+            let over_favorites = state
+                .favorites_zone_bounds
+                .is_some_and(|bounds| bounds.contains(&position));
+            let over_saved = state
+                .saved_zone_bounds
+                .is_some_and(|bounds| bounds.contains(&position));
+            // Union-index map for reorders, read while the borrow is held.
+            let regs: Vec<usize> = state
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, tab)| !tab.is_pinned)
+                .map(|(union_ix, _)| union_ix)
+                .collect();
+            let cur = state
+                .tabs
+                .iter()
+                .filter(|tab| !tab.is_pinned)
+                .position(|tab| tab.id == drag.tab_id);
+            drop(state);
+
+            if !drag.active {
+                // Plain click. List/Favorites tabs already selected on the
+                // mouse-down; a saved tab opens on click-up (so a drag-out
+                // doesn't also open it).
+                if drag.source == DragSource::Saved {
+                    events.push(format!(
+                        r#"{{"type":"saved_tab_open","url":"{}"}}"#,
+                        json_escape(&drag.url)
+                    ));
+                }
+            } else {
+                let drop_event = match drag.source {
+                    DragSource::List if over_favorites => Some(format!(
+                        r#"{{"type":"tab_pin_toggled","tab_id":"{}"}}"#,
+                        drag.tab_id
+                    )),
+                    DragSource::List if over_saved => Some(format!(
+                        r#"{{"type":"tab_save_requested","tab_id":"{}"}}"#,
+                        drag.tab_id
+                    )),
+                    DragSource::List => slot.and_then(|slot| {
+                        // Reorder within the Today list: map the insertion
+                        // slot to the tab's FINAL index in the union list the
+                        // host enumerates (regs[] holds union indices).
+                        let cur = cur?;
+                        if slot == cur || slot == cur + 1 {
+                            return None; // dropped back where it was
+                        }
+                        let final_pos = if slot > cur { slot - 1 } else { slot };
+                        let to_index = *regs.get(final_pos)?;
+                        Some(format!(
+                            r#"{{"type":"tab_reordered","tab_id":"{}","to_index":{}}}"#,
+                            drag.tab_id, to_index
+                        ))
+                    }),
+                    DragSource::Favorites if !over_favorites => Some(format!(
+                        r#"{{"type":"tab_pin_toggled","tab_id":"{}"}}"#,
+                        drag.tab_id
+                    )),
+                    DragSource::Saved if !over_saved => Some(format!(
+                        r#"{{"type":"saved_tab_removed","saved_id":"{}"}}"#,
+                        drag.tab_id
+                    )),
+                    _ => None,
+                };
+                if let Some(event) = drop_event {
+                    events.push(event);
+                    events.push(r#"{"type":"haptic","pattern":"level_change"}"#.to_string());
+                }
+            }
+        }
+        for event in &events {
+            self.send_event(event);
+        }
+        cx.notify();
+    }
+
+    fn cancel_tab_drag(&mut self, cx: &mut Context<Self>) {
+        let mut state = self.state.borrow_mut();
+        state.tab_drag = None;
+        state.drag_insert_slot = None;
+        state.drag_hover_zone = 0;
+        drop(state);
+        cx.notify();
+    }
+
+    /// Records a drop zone's window-space bounds each paint (same pattern as
+    /// `picker_bounds_probe`): parent must be `relative()`. Zones: 1 =
+    /// favorites grid, 2 = space header + saved list, 3 = Today tab list.
+    fn drop_zone_probe(&self, zone: u8) -> impl IntoElement {
+        let state = self.state.clone();
+        gpui::canvas(
+            move |bounds, _window, _cx| {
+                if let Ok(mut state) = state.try_borrow_mut() {
+                    match zone {
+                        1 => state.favorites_zone_bounds = Some(bounds),
+                        2 => state.saved_zone_bounds = Some(bounds),
+                        _ => state.today_zone_bounds = Some(bounds),
+                    }
+                }
+            },
+            |_bounds, _prepaint, _window, _cx| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     // --- Theme picker ------------------------------------------------------
 
     /// Toggle the picker popover for this window.
@@ -346,9 +562,9 @@ impl BrowserFrame {
         &self,
         edit: impl FnOnce(&mut SpaceTheme),
     ) -> Option<(uuid::Uuid, SpaceTheme)> {
+        let active = self.state.borrow().active_space_id?;
         BROWSER.with(|browser| {
             let mut browser = browser.borrow_mut();
-            let active = browser.active_space_id?;
             let space = browser.spaces.iter_mut().find(|space| space.id == active)?;
             edit(&mut space.theme);
             Some((active, space.theme.clone()))
@@ -357,9 +573,9 @@ impl BrowserFrame {
 
     /// The active space's theme (a clone), or `None` when no space is active.
     fn active_space_theme(&self) -> Option<SpaceTheme> {
+        let active = self.state.borrow().active_space_id?;
         BROWSER.with(|browser| {
             let browser = browser.borrow();
-            let active = browser.active_space_id?;
             browser
                 .spaces
                 .iter()
@@ -763,7 +979,7 @@ impl BrowserFrame {
             return;
         }
         if let Some(theme) = self.active_space_theme() {
-            if let Some(id) = BROWSER.with(|browser| browser.borrow().active_space_id) {
+            if let Some(id) = self.state.borrow().active_space_id {
                 self.emit_active_space_theme(id, &theme);
             }
         }
@@ -925,13 +1141,32 @@ impl Render for BrowserFrame {
             )
         };
         let sidebar_collapsed = sidebar_width == px(0.0);
-        let (sidebar_resizing, picker_dragging, theme_picker_open) = {
+        let (sidebar_resizing, picker_dragging, theme_picker_open, tab_drag) = {
             let state = self.state.borrow();
             (
                 state.sidebar_resizing,
                 state.picker_drag.is_some(),
                 state.theme_picker_open,
+                state.tab_drag.clone(),
             )
+        };
+        // Zone-hover flags for the live drag (bounds are last paint's — one
+        // frame of lag is imperceptible).
+        let (dragging_regular, drag_over_favorites, drag_over_saved, drag_insert_slot) = {
+            let state = self.state.borrow();
+            match tab_drag.as_ref().filter(|drag| drag.active) {
+                Some(drag) => (
+                    drag.source == crate::state::DragSource::List,
+                    state
+                        .favorites_zone_bounds
+                        .is_some_and(|bounds| bounds.contains(&drag.position)),
+                    state
+                        .saved_zone_bounds
+                        .is_some_and(|bounds| bounds.contains(&drag.position)),
+                    state.drag_insert_slot,
+                ),
+                None => (false, false, false, None),
+            }
         };
         let own_state = Rc::as_ptr(&self.state);
         let other_active_tabs: Vec<uuid::Uuid> = WINDOWS.with(|windows| {
@@ -944,14 +1179,19 @@ impl Render for BrowserFrame {
                 })
                 .collect()
         });
-        let (tabs, spaces, saved_tabs, active_space_id) = BROWSER.with(|browser| {
-            let browser = browser.borrow();
+        // Tabs, saved tabs, and the active space are PER-WINDOW (windows can
+        // host different profiles); only the space list is global.
+        let (tabs, saved_tabs, active_space_id) = {
+            let state = self.state.borrow();
             (
-                browser.tabs.clone(),
-                browser.spaces.clone(),
-                browser.saved_tabs.clone(),
-                browser.active_space_id,
+                state.tabs.clone(),
+                state.saved_tabs.clone(),
+                state.active_space_id,
             )
+        };
+        let (spaces, favorites_hint_dismissed) = BROWSER.with(|browser| {
+            let browser = browser.borrow();
+            (browser.spaces.clone(), browser.favorites_hint_dismissed)
         });
 
         // Re-resolve this window's chrome tokens from the ACTIVE space's theme
@@ -982,6 +1222,13 @@ impl Render for BrowserFrame {
         } else {
             let (pinned, regular): (Vec<_>, Vec<_>) =
                 tabs.iter().partition(|tab| tab.is_pinned);
+            let active_space = spaces
+                .iter()
+                .find(|space| Some(space.id) == active_space_id)
+                .cloned();
+            let favorites_card =
+                pinned.is_empty() && (!favorites_hint_dismissed || dragging_regular);
+            let show_favorites = !pinned.is_empty() || favorites_card;
             Some(
                 div()
                     .absolute()
@@ -1006,33 +1253,64 @@ impl Render for BrowserFrame {
                             .flex_col()
                             .pt(bar_height)
                             .px(theme.space.md)
-                            .when(!pinned.is_empty(), |sidebar| {
-                                sidebar.child(
-                                    div()
+                            .when(show_favorites, |sidebar| {
+                                let hovered = drag_over_favorites && dragging_regular;
+                                let mut zone = div()
+                                    .relative()
+                                    .mb(theme.space.md)
+                                    .rounded(theme.radius.md)
+                                    .child(self.drop_zone_probe(1));
+                                if pinned.is_empty() {
+                                    zone = zone.child(self.render_favorites_card(hovered, cx));
+                                } else {
+                                    let mut grid = div()
                                         .flex()
                                         .flex_wrap()
                                         .gap(theme.space.sm)
-                                        .pb(theme.space.md)
+                                        .p(theme.space.sm)
+                                        .min_h(px(42.0))
+                                        .rounded(theme.radius.md)
                                         .children(pinned.iter().map(|tab| {
                                             self.render_pinned_tab(tab, active_tab_id, cx)
-                                        })),
-                                )
+                                        }));
+                                    // No armed outline on the grid: it simply
+                                    // lights up under the dragged tab.
+                                    if hovered {
+                                        grid = grid.bg(theme.surface_active);
+                                    }
+                                    zone = zone.child(grid);
+                                }
+                                sidebar.child(zone)
                             })
-                            .when(!active_saved.is_empty(), |col| {
-                                col.child(self.render_saved_section(&active_saved, cx))
-                            })
-                            .child(self.render_new_tab_button(palette_mode, cx))
-                            .child(
-                                div()
+                            .when_some(active_space, |col, space| {
+                                let mut zone = div()
+                                    .relative()
                                     .flex()
                                     .flex_col()
-                                    .flex_1()
-                                    .pt(theme.space.md)
-                                    .gap(px(1.0))
-                                    .overflow_hidden()
-                                    .children(regular.iter().enumerate().map(|(ix, tab)| {
-                                        let viewed_elsewhere =
-                                            other_active_tabs.contains(&tab.id);
+                                    .pb(theme.space.md)
+                                    .rounded(theme.radius.md)
+                                    .child(self.drop_zone_probe(2))
+                                    .child(self.render_space_header(&space, cx))
+                                    .children(active_saved.iter().map(|saved_tab| {
+                                        self.render_saved_tab_row(saved_tab, cx)
+                                    }));
+                                if drag_over_saved && dragging_regular {
+                                    zone = zone.bg(theme.surface_active);
+                                }
+                                col.child(zone)
+                            })
+                            .child(self.render_new_tab_button(palette_mode, cx))
+                            .child({
+                                // Today list. While a List drag hovers it, a
+                                // thin line marks the insertion slot.
+                                let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                                for (ix, tab) in regular.iter().enumerate() {
+                                    if drag_insert_slot == Some(ix) {
+                                        rows.push(self.render_insert_line().into_any_element());
+                                    }
+                                    let viewed_elsewhere =
+                                        other_active_tabs.contains(&tab.id);
+                                    rows.push(
                                         self.render_tab(
                                             tab,
                                             active_tab_id,
@@ -1040,8 +1318,23 @@ impl Render for BrowserFrame {
                                             ix,
                                             cx,
                                         )
-                                    })),
-                            )
+                                        .into_any_element(),
+                                    );
+                                }
+                                if drag_insert_slot == Some(regular.len()) {
+                                    rows.push(self.render_insert_line().into_any_element());
+                                }
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .pt(theme.space.md)
+                                    .gap(px(1.0))
+                                    .overflow_hidden()
+                                    .child(self.drop_zone_probe(3))
+                                    .children(rows)
+                            })
                             .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
                     ),
             )
@@ -1075,6 +1368,42 @@ impl Render for BrowserFrame {
                     cx.listener(|this, _, _, cx| this.end_sidebar_resize(cx)),
                 )
             })
+            // Tab drags (drag-to-pin / drag-to-save) track the pointer at the
+            // window level for the same reason: the gesture may cross the
+            // web-content island (the host forwards the full stream while a
+            // GPUI press is captured). These listeners are ALWAYS registered
+            // (guarded inside on `tab_drag`), never `.when(dragging)`: a
+            // quick click's mouse-up can arrive before the re-render that
+            // would have added conditional listeners, leaving a zombie drag
+            // candidate that later cursor movement "activates" buttonless.
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                if this.state.borrow().tab_drag.is_none() {
+                    return;
+                }
+                if event.pressed_button == Some(MouseButton::Left) {
+                    this.update_tab_drag(event.position, cx);
+                } else {
+                    // The button is no longer down — the release was missed
+                    // (e.g. consumed elsewhere). Kill the candidate.
+                    this.cancel_tab_drag(cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseUpEvent, _, cx| {
+                    if this.state.borrow().tab_drag.is_some() {
+                        this.end_tab_drag(event.position, cx);
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.state.borrow().tab_drag.is_some() {
+                        this.cancel_tab_drag(cx);
+                    }
+                }),
+            )
             // Theme-picker puck / grain drags track the pointer at the window
             // level too (same rationale as the sidebar resize handle: a drag
             // can travel over the web-content region). The picker probe stores
@@ -1106,6 +1435,34 @@ impl Render for BrowserFrame {
             })
             // No root background: the content region stays transparent — web
             // content (a native view BEHIND the GPUI layer) shows through it.
+            //
+            // Rounded-corner ring around the content hole, painted FIRST: the
+            // hole is a rectangle but the web-content layer clips to rounded
+            // corners, so the four corner notches would otherwise show the
+            // desktop through the transparent window. A border ring inflated
+            // by the radius has its inner edge exactly on the island's rounded
+            // outline and paints those notches frame-color. It must paint
+            // BELOW the sidebar/top bar: its borders overlap their inner
+            // `radius` px, and painting it above clipped every rounded hover
+            // background near the island edge (the "cut off corners" bug).
+            .child({
+                let r: f32 = radius.into();
+                let mut ring = div()
+                    .absolute()
+                    .left(sidebar_width - radius)
+                    .top(bar_height - radius)
+                    .right(edge - radius)
+                    .bottom(edge - radius)
+                    .rounded(px(r * 2.0))
+                    .border_color(theme.frame_base);
+                let border_width: gpui::AbsoluteLength = radius.into();
+                let style = ring.style();
+                style.border_widths.top = Some(border_width);
+                style.border_widths.bottom = Some(border_width);
+                style.border_widths.left = Some(border_width);
+                style.border_widths.right = Some(border_width);
+                ring
+            })
             .children(sidebar)
             .child(
                 div()
@@ -1239,31 +1596,6 @@ impl Render for BrowserFrame {
                     .h(edge)
                     .bg(theme.edge_bg),
             )
-            // Rounded-corner ring around the content hole: the hole is a
-            // rectangle but the web-content layer clips to rounded corners, so
-            // the four corner notches would otherwise show the desktop through
-            // the transparent window. A border ring inflated by the radius has
-            // its inner edge exactly on the island's rounded outline and paints
-            // those notches frame-color. (Solid `frame_base`; a minor mismatch
-            // under strong gradient themes — see patches/migration.md.)
-            .child({
-                let r: f32 = radius.into();
-                let mut ring = div()
-                    .absolute()
-                    .left(sidebar_width - radius)
-                    .top(bar_height - radius)
-                    .right(edge - radius)
-                    .bottom(edge - radius)
-                    .rounded(px(r * 2.0))
-                    .border_color(theme.frame_base);
-                let border_width: gpui::AbsoluteLength = radius.into();
-                let style = ring.style();
-                style.border_widths.top = Some(border_width);
-                style.border_widths.bottom = Some(border_width);
-                style.border_widths.left = Some(border_width);
-                style.border_widths.right = Some(border_width);
-                ring
-            })
             // Sidebar resize handle: a 4px strip straddling the sidebar's
             // right edge, painted after the sidebar children so it wins the
             // hit test at the edge. Hidden while collapsed.
@@ -1319,6 +1651,15 @@ impl Render for BrowserFrame {
             {
                 root = root.child(self.render_theme_picker(&space_theme, cx));
             }
+        }
+
+        // Drag ghost: a floating favicon+title pill trailing the pointer while
+        // a tab drag is past the threshold. Offset from the cursor so it never
+        // sits under it (the pointer must keep hitting rows and drop zones).
+        if let Some(drag) = tab_drag.as_ref().filter(|drag| drag.active) {
+            let as_tile = drag_over_favorites
+                && drag.source == crate::state::DragSource::List;
+            root = root.child(self.render_drag_ghost(drag, sidebar_width, as_tile));
         }
 
         root
@@ -1408,23 +1749,217 @@ impl BrowserFrame {
         .into_any_element()
     }
 
-    /// "Saved" section: a muted header over the active space's saved-tab rows.
-    fn render_saved_section(
+    fn render_space_header(
         &self,
-        saved: &[crate::state::SavedTab],
+        space: &crate::state::Space,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = &self.theme;
         div()
+            .id("space-header")
+            .group("space-header")
+            .flex()
+            .items_center()
+            .gap(theme.space.sm)
+            .h(theme.metrics.sidebar_row_height)
+            .px(theme.space.md)
+            .text_size(theme.text.section_header)
+            .text_color(theme.text_secondary)
+            .child(space.icon.clone())
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(space.name.clone()),
+            )
+            .child(
+                components::icon_button(
+                    "space-theme",
+                    crate::icons::PALETTE,
+                    theme,
+                    true,
+                )
+                .invisible()
+                .group_hover("space-header", |s| s.visible())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_theme_picker(cx);
+                    }),
+                ),
+            )
+    }
+
+    fn render_favorites_card(&self, hovered: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &self.theme;
+        let title_color = if hovered {
+            theme.text_secondary
+        } else {
+            theme.text_primary
+        };
+        let sub_color = if hovered {
+            theme.text_muted
+        } else {
+            theme.text_secondary
+        };
+        let mut card = div()
+            .relative()
             .flex()
             .flex_col()
-            .pb(theme.space.md)
-            .child(components::section_header(theme, "Saved"))
-            .children(
-                saved
-                    .iter()
-                    .map(|saved_tab| self.render_saved_tab_row(saved_tab, cx)),
+            .items_center()
+            .text_center()
+            .gap(theme.space.sm)
+            .px(theme.space.md)
+            .py(px(18.0))
+            .rounded(theme.radius.md)
+            .border_1()
+            .border_color(theme.surface_active)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.0))
+                    .rounded_full()
+                    .bg(theme.surface_active)
+                    .child(crate::icons::icon(crate::icons::STAR, px(14.0), title_color)),
             )
+            .child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(theme.text.sidebar_row)
+                    .text_color(title_color)
+                    .child("Drag to add Favorites"),
+            )
+            .child(
+                div()
+                    .text_size(theme.text.section_header)
+                    .text_color(sub_color)
+                    .child("Favorites keep your most used sites and apps close"),
+            )
+            // Dismiss: hides the card until a drag re-arms it (session flag,
+            // shared by every window).
+            .child(
+                div()
+                    .id("fav-card-dismiss")
+                    .absolute()
+                    .top(theme.space.sm)
+                    .right(theme.space.sm)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .rounded(theme.radius.sm)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            cx.stop_propagation();
+                            BROWSER.with(|browser| {
+                                browser.borrow_mut().favorites_hint_dismissed = true;
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(crate::icons::icon(crate::icons::X, px(12.0), sub_color)),
+            );
+        if hovered {
+            card = card.bg(theme.surface_hover);
+        } else {
+            card = card.border_dashed();
+        }
+        card
+    }
+
+    /// The thin insertion-slot indicator shown between Today rows while a
+    /// dragged tab hovers the list.
+    fn render_insert_line(&self) -> impl IntoElement {
+        let theme = &self.theme;
+        div()
+            .h(px(2.0))
+            .mx(theme.space.sm)
+            .rounded_full()
+            .bg(theme.text_secondary)
+    }
+
+    /// The ghost that trails the pointer during an active tab drag: a
+    /// full-width clone of the sidebar row, pinned to the sidebar's x and
+    /// riding the cursor's y — so a drag reads as carrying the row itself.
+    /// Over the Favorites zone it morphs into the favicon tile it would
+    /// become when pinned.
+    fn render_drag_ghost(
+        &self,
+        drag: &crate::state::TabDrag,
+        sidebar_width: gpui::Pixels,
+        as_tile: bool,
+    ) -> gpui::AnyElement {
+        let theme = &self.theme;
+        if as_tile {
+            let mut tile = div()
+                .absolute()
+                .left(drag.position.x - px(17.0))
+                .top(drag.position.y - px(17.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(34.0))
+                .rounded(theme.radius.md)
+                .bg(theme.surface_active)
+                .shadow_lg();
+            tile = if let Some(png) = &drag.favicon_png {
+                let image =
+                    std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+                tile.child(img(image).size(px(16.0)).rounded(theme.radius.xs))
+            } else {
+                tile.child(crate::icons::icon(
+                    crate::icons::GLOBE,
+                    px(14.0),
+                    theme.text_muted,
+                ))
+            };
+            return tile.into_any_element();
+        }
+        let row_height = theme.metrics.sidebar_row_height;
+        let mut ghost = div()
+            .absolute()
+            .left(theme.space.md)
+            .top(drag.position.y - row_height / 2.0)
+            .w(sidebar_width - theme.space.md * 2.0)
+            .h(row_height)
+            .flex()
+            .items_center()
+            .px(theme.space.md)
+            .rounded(theme.radius.sm)
+            .bg(theme.surface_active)
+            .shadow_lg()
+            .text_size(theme.text.sidebar_row)
+            .text_color(theme.text_primary)
+            .overflow_hidden()
+            .opacity(0.9);
+        if let Some(png) = &drag.favicon_png {
+            let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+            ghost = ghost.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .mr(theme.space.md)
+                    .child(img(image).size(px(16.0)).rounded(theme.radius.xs)),
+            );
+        }
+        ghost
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(drag.title.clone()),
+            )
+            .into_any_element()
     }
 
     /// One saved-tab row: favicon + title; click opens/focuses the URL. Saved
@@ -1463,6 +1998,7 @@ impl BrowserFrame {
                 .into_any_element()
         };
 
+        let saved_for_drag = saved.clone();
         components::sidebar_row(
             ElementId::Name(format!("saved-{}", saved.id).into()),
             theme,
@@ -1470,12 +2006,19 @@ impl BrowserFrame {
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, _, _, _cx| {
-                let event = format!(
-                    r#"{{"type":"saved_tab_open","url":"{}"}}"#,
-                    json_escape(&url)
+            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                // Arm a drag candidate only; the OPEN happens on click-up in
+                // `end_tab_drag` (so dragging a saved tab out doesn't also
+                // open it). Dragging out of the saved area unsaves.
+                this.begin_tab_drag(
+                    saved_for_drag.id,
+                    &saved_for_drag.title,
+                    &url,
+                    saved_for_drag.favicon_png.clone(),
+                    crate::state::DragSource::Saved,
+                    event.position,
                 );
-                this.send_event(&event);
+                cx.notify();
             }),
         )
         .child(favicon)
@@ -1494,9 +2037,8 @@ impl BrowserFrame {
         let is_active = Some(tab.id) == active_tab_id;
         let tab_id_string = tab.id.to_string();
         let close_id = tab.id.to_string();
-        let save_id = tab.id.to_string();
-        let pin_id = tab.id.to_string();
         let title = tab.title.clone();
+        let tab_for_drag = tab.clone();
 
         let mut tab_element =
             components::sidebar_row(ElementId::Name(format!("tab-{}", tab.id).into()), theme, is_active)
@@ -1504,10 +2046,22 @@ impl BrowserFrame {
                 .justify_between()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, _, _, _cx| {
-                        let event =
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        // Select immediately on press (snappy, and independent
+                        // of the drag machinery), then arm a drag candidate:
+                        // it only becomes a drag past the movement threshold.
+                        let json =
                             format!(r#"{{"type":"tab_selected","tab_id":"{tab_id_string}"}}"#);
-                        this.send_event(&event);
+                        this.send_event(&json);
+                        this.begin_tab_drag(
+                            tab_for_drag.id,
+                            &tab_for_drag.title,
+                            &tab_for_drag.url,
+                            tab_for_drag.favicon_png.clone(),
+                            crate::state::DragSource::List,
+                            event.position,
+                        );
+                        cx.notify();
                     }),
                 );
         let _ = ix;
@@ -1535,7 +2089,6 @@ impl BrowserFrame {
                     )),
             );
         }
-        let _ = (&pin_id, &save_id);
         tab_element
             .child(
                 div()
@@ -1575,13 +2128,9 @@ impl BrowserFrame {
         let theme = &self.theme;
         let is_active = Some(tab.id) == active_tab_id;
         let tab_id_string = tab.id.to_string();
-        let unpin_id = tab.id.to_string();
-        // Favicon-only grid cell: click activates. Kept minimal (no ephemeral
-        // save/close row controls); a single unpin badge rides the cell's
-        // group and only surfaces on hover.
+        let tab_for_drag = tab.clone();
         let mut pinned_element = div()
             .id(ElementId::Name(format!("pinned-{}", tab.id).into()))
-            .group("pinned-cell")
             .relative()
             .flex()
             .items_center()
@@ -1591,45 +2140,22 @@ impl BrowserFrame {
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, _cx| {
-                    let event =
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    let json =
                         format!(r#"{{"type":"tab_selected","tab_id":"{tab_id_string}"}}"#);
-                    this.send_event(&event);
+                    this.send_event(&json);
+                    this.begin_tab_drag(
+                        tab_for_drag.id,
+                        &tab_for_drag.title,
+                        &tab_for_drag.url,
+                        tab_for_drag.favicon_png.clone(),
+                        crate::state::DragSource::Favorites,
+                        event.position,
+                    );
+                    cx.notify();
                 }),
             )
-            .child(self.render_favicon(tab))
-            // Unpin badge: top-right corner, hover-only. Emits the same
-            // tab_pin_toggled event; the host unpins and re-syncs, moving the
-            // tab back into the regular list.
-            .child(
-                div()
-                    .id(ElementId::Name(format!("unpin-{}", tab.id).into()))
-                    .absolute()
-                    .top(px(-2.0))
-                    .right(px(-2.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(14.0))
-                    .rounded_full()
-                    .bg(theme.surface_active)
-                    .text_size(theme.text.section_header)
-                    .text_color(theme.text_secondary)
-                    .invisible()
-                    .group_hover("pinned-cell", |s| s.visible())
-                    .hover(|s| s.text_color(theme.text_primary))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let event = format!(
-                                r#"{{"type":"tab_pin_toggled","tab_id":"{unpin_id}"}}"#
-                            );
-                            this.send_event(&event);
-                        }),
-                    )
-                    .child("✕"),
-            );
+            .child(self.render_favicon(tab));
         if is_active {
             pinned_element = pinned_element.bg(theme.surface_active);
         } else {
@@ -1707,16 +2233,8 @@ impl BrowserFrame {
                 }
                 space_element
             }))
-            .child(
-                components::icon_button("theme-picker-toggle", crate::icons::PALETTE, theme, true)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_theme_picker(cx);
-                        }),
-                    ),
-            )
+            // (Theme picker opens from the space header's hover palette
+            // button, not a standalone rail icon.)
             .child(
                 div()
                     .id("new-space")

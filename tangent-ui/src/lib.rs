@@ -144,9 +144,19 @@ pub extern "C" fn tangent_gpui_init() -> i32 {
     0
 }
 
-/// Replace the global tab set. Every window re-renders.
+/// Replace ONE window's tab set (the union of its profile's windows). Tabs
+/// are per-window because windows can host different profiles — a global
+/// list poisoned the other windows' sidebars on cross-profile space
+/// switches.
 #[no_mangle]
-pub unsafe extern "C" fn tangent_gpui_set_tabs(tabs: *const TabInfo, count: usize) {
+pub unsafe extern "C" fn tangent_gpui_window_set_tabs(
+    handle: *mut c_void,
+    tabs: *const TabInfo,
+    count: usize,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
     if tabs.is_null() && count > 0 {
         return;
     }
@@ -178,8 +188,8 @@ pub unsafe extern "C" fn tangent_gpui_set_tabs(tabs: *const TabInfo, count: usiz
         })
         .collect();
 
-    BROWSER.with(|browser| browser.borrow_mut().tabs = tabs);
-    frame::notify_all_windows();
+    handle.entry.state.borrow_mut().tabs = tabs;
+    frame::notify_window(&handle.entry);
 }
 
 /// Replace the global space set. Every window re-renders.
@@ -228,10 +238,17 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
     frame::notify_all_windows();
 }
 
-/// Replace the global saved-tab set (all spaces' saved tabs). The sidebar
-/// filters to the active space. Every window re-renders.
+/// Replace ONE window's saved-tab set (all its profile's spaces; the sidebar
+/// filters to the window's active space).
 #[no_mangle]
-pub unsafe extern "C" fn tangent_gpui_set_saved_tabs(tabs: *const SavedTabInfo, count: usize) {
+pub unsafe extern "C" fn tangent_gpui_window_set_saved_tabs(
+    handle: *mut c_void,
+    tabs: *const SavedTabInfo,
+    count: usize,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
     if tabs.is_null() && count > 0 {
         return;
     }
@@ -259,20 +276,41 @@ pub unsafe extern "C" fn tangent_gpui_set_saved_tabs(tabs: *const SavedTabInfo, 
         })
         .collect();
 
-    BROWSER.with(|browser| browser.borrow_mut().saved_tabs = saved_tabs);
-    frame::notify_all_windows();
+    handle.entry.state.borrow_mut().saved_tabs = saved_tabs;
+    frame::notify_window(&handle.entry);
 }
 
-/// Set the globally active space.
+/// Set the space ONE window is showing.
 #[no_mangle]
-pub unsafe extern "C" fn tangent_gpui_set_active_space(space_id: *const u8) {
+pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
+    handle: *mut c_void,
+    space_id: *const u8,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
     if space_id.is_null() {
         return;
     }
     let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
     let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-    BROWSER.with(|browser| browser.borrow_mut().active_space_id = Some(bytes_to_uuid(id)));
-    frame::notify_all_windows();
+    handle.entry.state.borrow_mut().active_space_id = Some(bytes_to_uuid(id));
+    frame::notify_window(&handle.entry);
+}
+
+/// Restore a window's sidebar width (logical px) — used by the space-switch
+/// handoff so the target window keeps the source's layout.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_sidebar_width(handle: *mut c_void, width: f64) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        state.sidebar_width = gpui::px((width as f32).clamp(160.0, 420.0));
+    }
+    handle.entry.state.borrow().report_content_bounds();
+    frame::notify_window(&handle.entry);
 }
 
 // =============================================================================
@@ -504,19 +542,15 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_tab(handle: *mut c_void,
     let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
     let tab_id = bytes_to_uuid(id);
 
-    let url = BROWSER.with(|browser| {
-        browser
-            .borrow()
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        state.active_tab_id = Some(tab_id);
+        if let Some(url) = state
             .tabs
             .iter()
             .find(|tab| tab.id == tab_id)
             .map(|tab| tab.url.clone())
-    });
-
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        state.active_tab_id = Some(tab_id);
-        if let Some(url) = url {
+        {
             state.url_text = url;
         }
     }

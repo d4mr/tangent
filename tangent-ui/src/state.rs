@@ -62,13 +62,15 @@ pub struct SavedTab {
     pub space_id: Uuid,
 }
 
-/// The global browser model shared by all windows.
+/// The global browser model shared by all windows: the space list (all
+/// profiles) and cross-window UI flags. Tabs, saved tabs, and the active space
+/// are PER-WINDOW (see [`WindowState`]): windows can host different profiles.
 #[derive(Default)]
 pub struct BrowserState {
-    pub tabs: Vec<Tab>,
     pub spaces: Vec<Space>,
-    pub saved_tabs: Vec<SavedTab>,
-    pub active_space_id: Option<Uuid>,
+    /// True once the "Drag to add Favorites" empty-state card was dismissed
+    /// (session-scoped; it still re-appears as a drop target during a drag).
+    pub favorites_hint_dismissed: bool,
 }
 
 thread_local! {
@@ -97,8 +99,44 @@ pub enum PickerDrag {
     Stop(usize),
 }
 
+/// Where a drag gesture started; decides what dropping means.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DragSource {
+    /// Ephemeral (Today) tab list: drop on Favorites pins, on the space
+    /// header/saved area saves, within the list reorders.
+    List,
+    /// Favorites grid: dropping anywhere outside the grid unpins.
+    Favorites,
+    /// Saved-tabs list: a plain click opens; dragging out of the saved area
+    /// removes the saved tab.
+    Saved,
+}
+
+#[derive(Clone, Debug)]
+pub struct TabDrag {
+    /// Tab uuid for List/Favorites; the SavedTabGroupTab guid for Saved.
+    pub tab_id: Uuid,
+    pub title: String,
+    pub url: String,
+    pub favicon_png: Option<Arc<Vec<u8>>>,
+    pub source: DragSource,
+    pub started_at: gpui::Point<Pixels>,
+    pub position: gpui::Point<Pixels>,
+    /// Set once the pointer passes the threshold: the ghost renders and the
+    /// drop zones arm.
+    pub active: bool,
+}
+
 /// Per-window viewport state.
 pub struct WindowState {
+    /// This window's tab pool (the union of its profile's windows, pushed by
+    /// the host per-window).
+    pub tabs: Vec<Tab>,
+    /// Saved tabs for this window's profile (all its spaces; the sidebar
+    /// filters to `active_space_id`).
+    pub saved_tabs: Vec<SavedTab>,
+    /// The space this window is showing.
+    pub active_space_id: Option<Uuid>,
     pub active_tab_id: Option<Uuid>,
     pub url_text: String,
     pub palette_mode: PaletteMode,
@@ -147,6 +185,23 @@ pub struct WindowState {
     /// The offset a dragged stop is currently snapped to (edge/neighbour), so
     /// the alignment haptic fires only on ENTERING a snap.
     pub picker_stop_snap: Option<f32>,
+    /// A live tab drag gesture (drag-to-pin / drag-to-save), if any. `Some`
+    /// keeps window-level move/up listeners live (like `sidebar_resizing`).
+    pub tab_drag: Option<TabDrag>,
+    /// Window-space bounds of the Favorites (pinned) grid drop zone, captured
+    /// each paint by a `canvas` probe so drops can be hit-tested manually.
+    pub favorites_zone_bounds: Option<Bounds<Pixels>>,
+    /// Window-space bounds of the space-header + saved-tabs drop zone.
+    pub saved_zone_bounds: Option<Bounds<Pixels>>,
+    /// Window-space bounds of the ephemeral (Today) tab list.
+    pub today_zone_bounds: Option<Bounds<Pixels>>,
+    /// While a List drag hovers the Today list: the insertion slot under the
+    /// cursor (index into the regular-tab list; `len` = after the last row).
+    /// Drives the insertion-line indicator and the reorder drop.
+    pub drag_insert_slot: Option<usize>,
+    /// Which drop zone the drag currently hovers (0 none / 1 favorites /
+    /// 2 saved / 3 today-list) — haptics fire on transitions only.
+    pub drag_hover_zone: u8,
     pub width: f64,
     pub height: f64,
     pub user_data: *mut c_void,
@@ -163,6 +218,9 @@ impl WindowState {
         content_bounds_callback: Option<ContentBoundsCallback>,
     ) -> Self {
         Self {
+            tabs: Vec::new(),
+            saved_tabs: Vec::new(),
+            active_space_id: None,
             active_tab_id: None,
             url_text: String::new(),
             palette_mode: PaletteMode::Closed,
@@ -184,6 +242,12 @@ impl WindowState {
             picker_link_stops: false,
             picker_stop_drag_prev: None,
             picker_stop_snap: None,
+            tab_drag: None,
+            favorites_zone_bounds: None,
+            saved_zone_bounds: None,
+            today_zone_bounds: None,
+            drag_insert_slot: None,
+            drag_hover_zone: 0,
             width,
             height,
             user_data,
