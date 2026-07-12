@@ -25,8 +25,8 @@ pub mod theme;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::TangentWindowHandle;
 use state::{
-    BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, PaletteMode, SavedTab, Space,
-    Tab,
+    BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, PaletteMode, PaletteSuggestion,
+    PaletteSuggestionKind, SavedTab, Space, Tab,
 };
 use theme::{Appearance, SpaceTheme, hsla_from_rgba_u32};
 
@@ -101,6 +101,19 @@ pub struct SavedTabInfo {
     pub is_loaded: bool,
     /// The materialization is the window's current active tab.
     pub is_active: bool,
+}
+
+/// One command-palette omnibox autocomplete row from the host. Field order and
+/// natural alignment MUST match the C++ `FFIPaletteSuggestion` (two pointers
+/// then a `u8`; NOT packed).
+#[repr(C)]
+pub struct PaletteSuggestionInfo {
+    /// Display title (null-terminated UTF-8).
+    pub title: *const c_char,
+    /// Exact destination URL to navigate to when chosen (null-terminated UTF-8).
+    pub url: *const c_char,
+    /// 0 = url, 1 = search, 2 = history.
+    pub kind: u8,
 }
 
 /// Build a [`SpaceTheme`] from the FFI seed colors / grain / appearance. Unset
@@ -292,6 +305,42 @@ pub unsafe extern "C" fn tangent_gpui_window_set_saved_tabs(
         .collect();
 
     handle.entry.state.borrow_mut().saved_tabs = saved_tabs;
+    frame::notify_window(&handle.entry);
+}
+
+/// Replace ONE window's command-palette autocomplete rows (history + search
+/// suggestions + URL completion). The host runs a Chromium
+/// `AutocompleteController` on each `palette_query` and pushes the top matches
+/// here; an empty push (count 0) clears them (palette closed / input emptied).
+/// Storage + copy only — the frame renders these rows.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_palette_suggestions(
+    handle: *mut c_void,
+    items: *const PaletteSuggestionInfo,
+    count: usize,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    if items.is_null() && count > 0 {
+        return;
+    }
+    let items_slice = if count > 0 {
+        unsafe { std::slice::from_raw_parts(items, count) }
+    } else {
+        &[]
+    };
+
+    let suggestions: Vec<PaletteSuggestion> = items_slice
+        .iter()
+        .map(|item| PaletteSuggestion {
+            title: c_str_to_string(item.title),
+            url: c_str_to_string(item.url),
+            kind: PaletteSuggestionKind::from_u8(item.kind),
+        })
+        .collect();
+
+    handle.entry.state.borrow_mut().palette_suggestions = suggestions;
     frame::notify_window(&handle.entry);
 }
 

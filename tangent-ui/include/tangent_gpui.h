@@ -79,6 +79,13 @@ typedef struct {
     uint8_t space_id[16];      /* owning space UUID bytes */
 } TangentSavedTabInfo;
 
+
+typedef struct {
+    const char* title;         /* display title, null-terminated UTF-8 */
+    const char* url;           /* exact destination URL, null-terminated UTF-8 */
+    uint8_t kind;              /* 0 = url, 1 = search, 2 = history */
+} TangentPaletteSuggestion;
+
 /* Callbacks carry the user_data given to tangent_gpui_create_window. */
 typedef void (*TangentEventCallback)(void* user_data, const char* event_json);
 typedef void (*TangentContentBoundsCallback)(void* user_data,
@@ -183,6 +190,12 @@ void tangent_gpui_window_set_url_text(void* window, const char* url);
 /* Command palette. mode: 0=navigate, 1=new tab. */
 void tangent_gpui_window_open_palette(void* window, uint8_t mode);
 void tangent_gpui_window_close_palette(void* window);
+/* Omnibox autocomplete rows for the open palette (empty/count 0 clears them).
+ * Pushed by the host on each `palette_query` event. */
+void tangent_gpui_window_set_palette_suggestions(
+    void* window,
+    const TangentPaletteSuggestion* items,
+    size_t count);
 
 #ifdef __cplusplus
 }

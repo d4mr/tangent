@@ -1060,6 +1060,7 @@ impl BrowserFrame {
             state.palette_cursor = 0;
             state.palette_select_all = false;
             state.palette_selection = 0;
+            state.palette_suggestions.clear();
         }
         window.focus(&self.focus_handle, cx);
         self.blink_on = true;
@@ -1248,6 +1249,7 @@ impl BrowserFrame {
                     // Editing invalidates the armed suggestion row.
                     state.palette_selection = 0;
                 }
+                self.emit_palette_query();
                 cx.notify();
             }
             _ => {
@@ -1261,10 +1263,23 @@ impl BrowserFrame {
                         palette_insert(&mut state, key_char);
                         state.palette_selection = 0;
                     }
+                    self.emit_palette_query();
                     cx.notify();
                 }
             }
         }
+    }
+
+    /// Drive host omnibox autocomplete: emit the current palette text so the
+    /// host runs its AutocompleteController and pushes back suggestions
+    /// (WindowState.palette_suggestions), rendered below the open-tab matches.
+    fn emit_palette_query(&self) {
+        let input = self.state.borrow().palette_input.clone();
+        let event = format!(
+            r#"{{"type":"palette_query","input":"{}"}}"#,
+            json_escape(&input)
+        );
+        self.send_event(&event);
     }
 }
 
@@ -3677,6 +3692,97 @@ impl BrowserFrame {
             )
     }
 
+    /// Host omnibox autocomplete rows (history / search / URL completion),
+    /// rendered below the open-tab matches. Picking one navigates to its exact
+    /// URL via `palette_suggestion_chosen`.
+    fn render_palette_autocomplete(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let theme = &self.theme;
+        let (suggestions, new_tab_mode) = {
+            let state = self.state.borrow();
+            (
+                state.palette_suggestions.clone(),
+                state.palette_mode == PaletteMode::NewTab,
+            )
+        };
+        if suggestions.is_empty() {
+            return None;
+        }
+        let target = if new_tab_mode { "new_tab" } else { "current" };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .py(theme.space.xs)
+                .border_t_1()
+                .border_color(theme.border)
+                .children(suggestions.into_iter().enumerate().map(|(ix, sug)| {
+                    use crate::state::PaletteSuggestionKind::*;
+                    let (glyph, hint) = match sug.kind {
+                        Search => (crate::icons::SEARCH, "Search"),
+                        History => (crate::icons::ROTATE_CW, "History"),
+                        Url => (crate::icons::GLOBE, ""),
+                    };
+                    let url = sug.url.clone();
+                    div()
+                        .id(ElementId::Name(format!("palette-sug-{ix}").into()))
+                        .flex()
+                        .items_center()
+                        .gap(theme.space.sm)
+                        .h(px(34.0))
+                        .mx(theme.space.xs)
+                        .px(px(10.0))
+                        .rounded(theme.radius.sm)
+                        .cursor_pointer()
+                        .text_size(theme.text.sidebar_row)
+                        .text_color(theme.text_secondary)
+                        .hover(|s| s.bg(theme.surface_hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                let ev = format!(
+                                    r#"{{"type":"palette_suggestion_chosen","url":"{}","target":"{}"}}"#,
+                                    json_escape(&url),
+                                    target
+                                );
+                                this.send_event(&ev);
+                                this.close_palette(cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(16.0))
+                                .child(crate::icons::icon(glyph, px(14.0), theme.text_muted)),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .max_w(px(300.0))
+                                .text_color(theme.text_primary)
+                                .child(sug.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(theme.text.section_header)
+                                .text_color(theme.text_muted)
+                                .child(if hint.is_empty() {
+                                    format_url(&sug.url)
+                                } else {
+                                    hint.to_string()
+                                }),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn render_command_palette(
         &self,
         mode: PaletteMode,
@@ -3808,6 +3914,7 @@ impl BrowserFrame {
                                 })),
                         )
                     })
+                    .children(self.render_palette_autocomplete(cx))
                     .child(
                         div()
                             .flex()

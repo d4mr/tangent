@@ -70,6 +70,37 @@ pub struct SavedTab {
     pub is_active: bool,
 }
 
+/// What kind of omnibox match a [`PaletteSuggestion`] is (drives the row's
+/// leading glyph). Maps the FFI `kind` byte: 0 url, 1 search, 2 history.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PaletteSuggestionKind {
+    /// A URL/navigation match (what-you-typed, navsuggest, URL completion).
+    Url,
+    /// A search suggestion (default-engine query).
+    Search,
+    /// A history match (a previously visited page).
+    History,
+}
+
+impl PaletteSuggestionKind {
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => PaletteSuggestionKind::Search,
+            2 => PaletteSuggestionKind::History,
+            _ => PaletteSuggestionKind::Url,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct PaletteSuggestion {
+    /// Display title (page title for url/history, query text for search).
+    pub title: String,
+    /// Exact destination URL to navigate to when chosen.
+    pub url: String,
+    pub kind: PaletteSuggestionKind,
+}
+
 #[derive(Clone, Debug)]
 pub struct DownloadStatus {
     /// Display filename (host `DownloadItem::GetFileNameToReportUser()`); the
@@ -182,6 +213,11 @@ pub struct WindowState {
     /// Which palette row is armed: 0 = the typed input's default action
     /// (navigate/search), 1..=N = the Nth tab suggestion (up/down arrows).
     pub palette_selection: usize,
+    /// Omnibox autocomplete rows for the current palette input (history +
+    /// search suggestions + URL completion), pushed by the host on each
+    /// `palette_query`. Empty while the palette is closed or the input is
+    /// empty. Rendered below the open-tab matches by the frame.
+    pub palette_suggestions: Vec<PaletteSuggestion>,
     pub sidebar_width: Pixels,
     /// Cmd+S collapses the sidebar; content reflows to full width.
     pub sidebar_collapsed: bool,
@@ -286,6 +322,7 @@ impl WindowState {
             palette_cursor: 0,
             palette_select_all: false,
             palette_selection: 0,
+            palette_suggestions: Vec::new(),
             sidebar_width: px(200.0),
             sidebar_collapsed: false,
             sidebar_autohide: false,
