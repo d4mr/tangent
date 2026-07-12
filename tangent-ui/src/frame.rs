@@ -241,6 +241,53 @@ impl BrowserFrame {
         }
     }
 
+    fn begin_sidebar_resize(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.sidebar_resizing {
+                return;
+            }
+            state.sidebar_resizing = true;
+        }
+        // Tell the host: it lifts the content-bounds filter so drag moves
+        // that travel over the web-content region still reach GPUI.
+        self.send_event(r#"{"type":"sidebar_resize_started"}"#);
+        cx.notify();
+    }
+
+    fn update_sidebar_resize(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
+        let x: f32 = x.into();
+        let width = px(x.clamp(160.0, 420.0));
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            if !state.sidebar_resizing || state.sidebar_width == width {
+                false
+            } else {
+                state.sidebar_width = width;
+                true
+            }
+        };
+        if changed {
+            // borrow_mut dropped above; the bounds callback re-enters the
+            // host (relayout), which must not observe a live mutable borrow.
+            self.state.borrow().report_content_bounds();
+            cx.notify();
+        }
+    }
+
+    fn end_sidebar_resize(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if !state.sidebar_resizing {
+                return;
+            }
+            state.sidebar_resizing = false;
+        }
+        self.send_event(r#"{"type":"sidebar_resize_ended"}"#);
+        self.state.borrow().report_content_bounds();
+        cx.notify();
+    }
+
     pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
         {
             let mut state = self.state.borrow_mut();
@@ -442,6 +489,7 @@ impl Render for BrowserFrame {
             )
         };
         let sidebar_collapsed = sidebar_width == px(0.0);
+        let sidebar_resizing = self.state.borrow().sidebar_resizing;
         let own_state = Rc::as_ptr(&self.state);
         let other_active_tabs: Vec<uuid::Uuid> = WINDOWS.with(|windows| {
             windows
@@ -474,6 +522,25 @@ impl Render for BrowserFrame {
             .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            // While the sidebar resize handle is dragged, track the pointer
+            // at the window level: the root's hitbox spans the window, so
+            // these fire for moves anywhere in it. up_out catches releases
+            // outside the window (position beyond the root's bounds).
+            .when(sidebar_resizing, |root| {
+                root.on_mouse_move(cx.listener(
+                    |this, event: &gpui::MouseMoveEvent, _, cx| {
+                        this.update_sidebar_resize(event.position.x, cx);
+                    },
+                ))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_sidebar_resize(cx)),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_sidebar_resize(cx)),
+                )
+            })
             // No root background: the content region stays transparent — web
             // content (a native view BEHIND the GPUI layer) shows through it.
             // Sidebar column.
@@ -620,6 +687,28 @@ impl Render for BrowserFrame {
                 style.border_widths.left = Some(border_width);
                 style.border_widths.right = Some(border_width);
                 ring
+            })
+            // Sidebar resize handle: a 4px strip straddling the sidebar's
+            // right edge, painted after the sidebar children so it wins the
+            // hit test at the edge. Hidden while collapsed.
+            .when(!sidebar_collapsed, |root| {
+                root.child(
+                    div()
+                        .id("sidebar-resize-handle")
+                        .absolute()
+                        .left(sidebar_width - px(2.0))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(4.0))
+                        .cursor_col_resize()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.begin_sidebar_resize(cx);
+                            }),
+                        ),
+                )
             });
 
         if let Some((ghost_tab_id, ghost_title)) = ghost {

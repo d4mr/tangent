@@ -79,6 +79,10 @@ pub struct WindowState {
     pub sidebar_width: Pixels,
     /// Cmd+S collapses the sidebar; content reflows to full width.
     pub sidebar_collapsed: bool,
+    /// True while the user drags the sidebar's right-edge resize handle.
+    /// Mirrored to the host via sidebar_resize_started/_ended events so it
+    /// keeps forwarding drag moves that cross the web-content region.
+    pub sidebar_resizing: bool,
     /// Set when another window took this window's last tab: (tab id, title).
     /// The frame renders a bring-back ghost in the content region.
     pub ghost: Option<(Uuid, String)>,
@@ -106,6 +110,7 @@ impl WindowState {
             palette_select_all: false,
             sidebar_width: px(200.0),
             sidebar_collapsed: false,
+            sidebar_resizing: false,
             ghost: None,
             width,
             height,
