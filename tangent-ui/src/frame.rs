@@ -15,7 +15,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Application, ApplicationHandle, Bounds, Context, ElementId, FocusHandle,
     Image, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
-    Render, StatefulInteractiveElement, Styled, Task, Window, WindowBounds, WindowHandle,
+    Render, Styled, Task, Window, WindowBounds, WindowHandle,
     WindowOptions, div, img, px,
 };
 
@@ -776,37 +776,7 @@ impl Render for BrowserFrame {
                                 col.child(self.render_saved_section(&active_saved, cx))
                             })
                             .child(self.render_new_tab_button(palette_mode, cx))
-                            .child({
-                                // Interleave a drop indicator at the live
-                                // insertion slot while a tab is being dragged.
-                                let drag_slot = self.drag_slot;
-                                let mut rows: Vec<gpui::AnyElement> =
-                                    Vec::with_capacity(regular.len() + 1);
-                                for (ix, tab) in regular.iter().enumerate() {
-                                    if drag_slot == Some(ix) {
-                                        rows.push(
-                                            components::drop_indicator(&theme)
-                                                .into_any_element(),
-                                        );
-                                    }
-                                    let viewed_elsewhere =
-                                        other_active_tabs.contains(&tab.id);
-                                    rows.push(
-                                        self.render_tab(
-                                            tab,
-                                            active_tab_id,
-                                            viewed_elsewhere,
-                                            ix,
-                                            cx,
-                                        )
-                                        .into_any_element(),
-                                    );
-                                }
-                                if drag_slot == Some(regular.len()) {
-                                    rows.push(
-                                        components::drop_indicator(&theme).into_any_element(),
-                                    );
-                                }
+                            .child(
                                 div()
                                     .flex()
                                     .flex_col()
@@ -814,8 +784,18 @@ impl Render for BrowserFrame {
                                     .pt(theme.space.md)
                                     .gap(px(1.0))
                                     .overflow_hidden()
-                                    .children(rows)
-                            })
+                                    .children(regular.iter().enumerate().map(|(ix, tab)| {
+                                        let viewed_elsewhere =
+                                            other_active_tabs.contains(&tab.id);
+                                        self.render_tab(
+                                            tab,
+                                            active_tab_id,
+                                            viewed_elsewhere,
+                                            ix,
+                                            cx,
+                                        )
+                                    })),
+                            )
                             .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
                     ),
             )
@@ -875,27 +855,6 @@ impl Render for BrowserFrame {
                     cx.listener(|this, _, _, cx| this.end_picker_drag(cx)),
                 )
             })
-            // Tab drag-reorder drop target (window-wide so a release anywhere
-            // resolves and always clears the drop indicator). `to_index` is the
-            // dragged tab's final index; the host maps it to a model move.
-            .on_drop::<components::DraggedTab>(cx.listener(
-                |this, dragged: &components::DraggedTab, _window, cx| {
-                    if let Some(slot) = this.drag_slot.take() {
-                        let to_index = if slot <= dragged.from_index {
-                            slot
-                        } else {
-                            slot - 1
-                        };
-                        if to_index != dragged.from_index {
-                            this.send_event(&components::tab_reordered_event(
-                                dragged.tab_id,
-                                to_index,
-                            ));
-                        }
-                    }
-                    cx.notify();
-                },
-            ))
             // No root background: the content region stays transparent — web
             // content (a native view BEHIND the GPUI layer) shows through it.
             .children(sidebar)
@@ -942,9 +901,10 @@ impl Render for BrowserFrame {
                             .child(
                                 div()
                                     .id("url-bar")
-                                    .max_w(px(400.0))
-                                    .h(px(22.0))
-                                    .px(px(10.0))
+                                    .min_w(px(220.0))
+                                    .max_w(px(520.0))
+                                    .h(px(26.0))
+                                    .px(px(12.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -952,7 +912,11 @@ impl Render for BrowserFrame {
                                     .overflow_hidden()
                                     .cursor_pointer()
                                     .text_size(theme.text.url_text)
-                                    .text_color(theme.text_secondary)
+                                    .text_color(if url_text.is_empty() {
+                                        theme.text_muted
+                                    } else {
+                                        theme.text_secondary
+                                    })
                                     .hover(|s| {
                                         s.bg(theme.surface_hover)
                                             .text_color(theme.text_primary)
@@ -967,7 +931,11 @@ impl Render for BrowserFrame {
                                             );
                                         }),
                                     )
-                                    .child(url_text),
+                                    .child(if url_text.is_empty() {
+                                        "Search or enter address".to_string()
+                                    } else {
+                                        url_text
+                                    }),
                             ),
                     )
                     // Site controls (placeholders until the host grows
@@ -1284,48 +1252,8 @@ impl BrowserFrame {
                             format!(r#"{{"type":"tab_selected","tab_id":"{tab_id_string}"}}"#);
                         this.send_event(&event);
                     }),
-                )
-                // Drag-to-reorder: the preview follows the cursor; the per-row
-                // move handler tracks the insertion slot (an alignment haptic
-                // fires on each row crossing) and the root frame's on_drop
-                // emits {"type":"tab_reordered",...}.
-                .on_drag(
-                    components::DraggedTab {
-                        tab_id: tab.id,
-                        from_index: ix,
-                        title: title.clone().into(),
-                    },
-                    {
-                        let theme = self.theme.clone();
-                        move |dragged, _offset, _window, cx| {
-                            cx.new(|_| components::TabDragPreview {
-                                title: dragged.title.clone(),
-                                theme: theme.clone(),
-                            })
-                        }
-                    },
-                )
-                .on_drag_move::<components::DraggedTab>(cx.listener(
-                    move |this,
-                          event: &gpui::DragMoveEvent<components::DraggedTab>,
-                          _window,
-                          cx| {
-                        // Only the row actually under the cursor updates the
-                        // slot (on_drag_move fires globally during a drag).
-                        let bounds = event.bounds;
-                        let y = event.event.position.y;
-                        if y >= bounds.origin.y && y < bounds.origin.y + bounds.size.height {
-                            let slot = if y < bounds.center().y { ix } else { ix + 1 };
-                            if this.drag_slot != Some(slot) {
-                                this.drag_slot = Some(slot);
-                                this.send_event(components::haptic_event_json(
-                                    components::HapticPattern::Alignment,
-                                ));
-                                cx.notify();
-                            }
-                        }
-                    },
-                ));
+                );
+        let _ = ix;
 
         if viewed_elsewhere && !is_active {
             tab_element = tab_element.text_color(theme.text_muted);
