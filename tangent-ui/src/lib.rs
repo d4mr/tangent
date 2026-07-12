@@ -55,6 +55,11 @@ pub struct TabInfo {
     pub is_audible: bool,
     /// Whether the tab's audio is muted.
     pub is_muted: bool,
+    /// Non-zero split group id: two tabs in the same side-by-side split carry
+    /// the same value so the sidebar renders them as a grouped pair. 0 = the
+    /// tab is not in any split. Appended last (natural alignment) to match the
+    /// host's FFITabInfo.
+    pub split_group: u32,
 }
 
 /// Space (workspace) information passed from the host. Every space is pinned
@@ -211,6 +216,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_tabs(
             is_loading: tab.is_loading,
             is_audible: tab.is_audible,
             is_muted: tab.is_muted,
+            split_group: tab.split_group,
         })
         .collect();
 

@@ -38,6 +38,9 @@ pub struct Tab {
     pub is_audible: bool,
     /// True while the tab's audio is muted (host `contents->IsAudioMuted()`).
     pub is_muted: bool,
+    /// Non-zero split group id shared by the two tabs of a side-by-side split
+    /// (0 = not split). The sidebar draws same-group rows as a bracketed pair.
+    pub split_group: u32,
 }
 
 #[derive(Clone, Debug)]

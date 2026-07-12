@@ -648,6 +648,19 @@ impl BrowserFrame {
         self.send_event(&components::space_theme_changed_event(&id.to_string(), theme));
     }
 
+    /// The active space's brightened seed color, for accents (split grouping,
+    /// etc.). `None` when no space is active or it has no seed color.
+    fn active_space_accent(&self) -> Option<gpui::Hsla> {
+        let theme = self.active_space_theme()?;
+        let seed = theme.seed_colors.first().copied()?;
+        Some(gpui::hsla(
+            seed.h,
+            seed.s.max(0.45),
+            (seed.l + 0.18).min(0.7),
+            1.0,
+        ))
+    }
+
     /// Appearance segmented control — updates and persists immediately.
     fn set_picker_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
         if let Some((id, theme)) = self.edit_active_space_theme(|t| t.appearance = appearance) {
@@ -2606,6 +2619,27 @@ impl BrowserFrame {
                         cx.notify();
                     }),
                 );
+        // Right-click a row: split the CURRENTLY ACTIVE tab with this one
+        // (Phase 1 entry point — same-profile side-by-side). The host ignores
+        // the request when `other` is already the active tab or is a different
+        // profile. A richer context menu is a later pass.
+        {
+            let other_id = tab.id.to_string();
+            tab_element = tab_element.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, _cx| {
+                    let event =
+                        format!(r#"{{"type":"split_create","other":"{other_id}"}}"#);
+                    this.send_event(&event);
+                }),
+            );
+        }
+        if tab.split_group != 0 {
+            let accent = self
+                .active_space_accent()
+                .unwrap_or(theme.text_secondary);
+            tab_element = tab_element.border_l_2().border_color(accent);
+        }
         let _ = ix;
 
         if viewed_elsewhere && !is_active {
@@ -3783,6 +3817,93 @@ impl BrowserFrame {
         )
     }
 
+    fn render_palette_commands(&self, input: &str, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let theme = &self.theme;
+        // (label, keyword, glyph). Keyword is what the query matches against.
+        let commands: &[(&str, &str, &str)] = &[
+            ("New Space", "new space create workspace", crate::icons::PLUS),
+            ("Toggle Sidebar", "toggle sidebar hide show panel", crate::icons::PANEL_LEFT),
+            ("Copy Current URL", "copy url link address", crate::icons::LINK),
+        ];
+        let q = input.trim().to_lowercase();
+        let matches: Vec<&(&str, &str, &str)> = commands
+            .iter()
+            .filter(|(label, kw, _)| {
+                q.is_empty()
+                    || label.to_lowercase().contains(&q)
+                    || kw.contains(&q)
+            })
+            .collect();
+        if matches.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .py(theme.space.xs)
+                .border_t_1()
+                .border_color(theme.border)
+                .children(matches.into_iter().enumerate().map(|(ix, (label, _, glyph))| {
+                    let label = label.to_string();
+                    let glyph = *glyph;
+                    let action = label.clone();
+                    div()
+                        .id(ElementId::Name(format!("palette-cmd-{ix}").into()))
+                        .flex()
+                        .items_center()
+                        .gap(theme.space.sm)
+                        .h(px(34.0))
+                        .mx(theme.space.xs)
+                        .px(px(10.0))
+                        .rounded(theme.radius.sm)
+                        .cursor_pointer()
+                        .text_size(theme.text.sidebar_row)
+                        .text_color(theme.text_secondary)
+                        .hover(|s| s.bg(theme.surface_hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.run_palette_command(&action, cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(16.0))
+                                .child(crate::icons::icon(glyph, px(14.0), theme.text_muted)),
+                        )
+                        .child(div().flex_1().child(label))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(theme.text.section_header)
+                                .text_color(theme.text_muted)
+                                .child("Command"),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Dispatch a palette command by its label, then close the palette.
+    fn run_palette_command(&mut self, label: &str, cx: &mut Context<Self>) {
+        match label {
+            "New Space" => self.send_event(r#"{"type":"space_create_requested"}"#),
+            "Toggle Sidebar" => self.toggle_sidebar_autohide(cx),
+            "Copy Current URL" => {
+                let url = self.state.borrow().url_text.clone();
+                if !url.is_empty() {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                }
+            }
+            _ => {}
+        }
+        self.close_palette(cx);
+    }
+
     fn render_command_palette(
         &self,
         mode: PaletteMode,
@@ -3915,6 +4036,8 @@ impl BrowserFrame {
                         )
                     })
                     .children(self.render_palette_autocomplete(cx))
+                    // Command actions (New Space / Toggle Sidebar / Copy URL).
+                    .children(self.render_palette_commands(input, cx))
                     .child(
                         div()
                             .flex()
