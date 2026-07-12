@@ -494,7 +494,31 @@ impl Render for BrowserFrame {
                     .right_0()
                     .h(px(edge_padding))
                     .bg(theme::edge()),
-            );
+            )
+            // Rounded-corner ring around the content hole: the hole is a
+            // rectangle but the web-content layer clips to rounded corners
+            // (radius 8), so the four corner notches would otherwise show the
+            // desktop wallpaper through the transparent window. A border ring
+            // inflated by the radius has its inner edge exactly on the
+            // island's rounded outline and paints those notches frame-color.
+            .child({
+                let radius = 8.0_f32;
+                let mut ring = div()
+                    .absolute()
+                    .left(sidebar_width - px(radius))
+                    .top(px(url_bar_height - radius))
+                    .right(px(edge_padding - radius))
+                    .bottom(px(edge_padding - radius))
+                    .rounded(px(radius * 2.0))
+                    .border_color(theme::frame_bg());
+                let border_width: gpui::AbsoluteLength = px(radius).into();
+                let style = ring.style();
+                style.border_widths.top = Some(border_width);
+                style.border_widths.bottom = Some(border_width);
+                style.border_widths.left = Some(border_width);
+                style.border_widths.right = Some(border_width);
+                ring
+            });
 
         if let Some((ghost_tab_id, ghost_title)) = ghost {
             root = root.child(self.render_ghost(
