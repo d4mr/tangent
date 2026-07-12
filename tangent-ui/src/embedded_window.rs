@@ -19,8 +19,9 @@ use gpui::{
     WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams,
     point, px, size,
 };
-use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_wgpu::{GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use raw_window_handle as rwh;
+use raw_window_handle::HasWindowHandle;
 
 /// The host-provided NSView, wrapped as a wgpu surface target.
 ///
@@ -183,6 +184,40 @@ pub struct TangentEmbeddedWindow {
     handle: AnyWindowHandle,
 }
 
+/// Populate the shared GpuContext with a Metal-backed instance. Upstream's
+/// `WgpuContext::instance` requests only VULKAN|GL because gpui_wgpu backs
+/// the Linux/web platforms there; on macOS that yields zero usable backends,
+/// so the first window bootstraps the context itself.
+fn ensure_metal_context(
+    gpu_context: &GpuContext,
+    ns_view: &NsViewHandle,
+) -> anyhow::Result<()> {
+    if gpu_context.borrow().is_some() {
+        return Ok(());
+    }
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::METAL,
+        flags: wgpu::InstanceFlags::default(),
+        memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+        backend_options: wgpu::BackendOptions::default(),
+        display: Some(Box::new(ns_view.clone())),
+    });
+    let window_handle = ns_view
+        .window_handle()
+        .map_err(|e| anyhow::anyhow!("no window handle: {e}"))?;
+    // Safety: the host guarantees the NSView outlives this bootstrap surface,
+    // which is dropped at the end of this function.
+    let surface = unsafe {
+        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+            raw_display_handle: None,
+            raw_window_handle: window_handle.as_raw(),
+        })?
+    };
+    let context = WgpuContext::new(instance, &surface, None)?;
+    *gpu_context.borrow_mut() = Some(context);
+    Ok(())
+}
+
 impl TangentEmbeddedWindow {
     pub(crate) fn open(
         handle: AnyWindowHandle,
@@ -193,6 +228,7 @@ impl TangentEmbeddedWindow {
         display: Option<Rc<dyn PlatformDisplay>>,
     ) -> anyhow::Result<(Self, Rc<EmbeddedWindowInner>)> {
         let ns_view = NsViewHandle(ns_view);
+        ensure_metal_context(gpu_context, &ns_view)?;
         let logical_size = params.bounds.size;
         let physical_size = Size {
             width: DevicePixels((f32::from(logical_size.width) * scale_factor) as i32),

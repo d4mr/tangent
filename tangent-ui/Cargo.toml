@@ -15,6 +15,9 @@ path = "src/bin/dev.rs"
 gpui = { path = "../gpui-fork/crates/gpui" }
 gpui_macos = { path = "../gpui-fork/crates/gpui_macos", features = ["font-kit", "runtime_shaders"] }
 gpui_wgpu = { path = "../gpui-fork/crates/gpui_wgpu" }
+# Same version gpui_wgpu resolves; used to bootstrap a Metal-backed instance
+# (upstream only requests VULKAN|GL — it backs Linux/web there).
+wgpu = "29.0.4"
 raw-window-handle = "0.6"
 anyhow = "1"
 futures = "0.3"
