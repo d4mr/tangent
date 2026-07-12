@@ -65,6 +65,9 @@ pub struct SavedTab {
     /// Decoded favicon PNG bytes pushed over FFI (None when the host has none).
     pub favicon_png: Option<Arc<Vec<u8>>>,
     pub space_id: Uuid,
+    pub is_loaded: bool,
+    /// The materialization is the window's current active tab.
+    pub is_active: bool,
 }
 
 #[derive(Clone, Debug)]

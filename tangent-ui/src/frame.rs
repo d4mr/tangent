@@ -469,11 +469,13 @@ impl BrowserFrame {
 
             if !drag.active {
                 // Plain click. List/Favorites tabs already selected on the
-                // mouse-down; a saved tab opens on click-up (so a drag-out
-                // doesn't also open it).
+                // mouse-down; a saved tab ACTIVATES on click-up (so a
+                // drag-out doesn't also open it) — the host focuses its live
+                // materialization or loads one.
                 if drag.source == DragSource::Saved {
                     events.push(format!(
-                        r#"{{"type":"saved_tab_open","url":"{}"}}"#,
+                        r#"{{"type":"saved_tab_activated","saved_id":"{}","url":"{}"}}"#,
+                        drag.tab_id,
                         json_escape(&drag.url)
                     ));
                 }
@@ -2245,15 +2247,19 @@ impl BrowserFrame {
         };
 
         let saved_for_drag = saved.clone();
-        components::sidebar_row(
+        let is_loaded = saved.is_loaded;
+        let is_active = saved.is_active;
+        let control_id = saved.id;
+        let mut row = components::sidebar_row(
             ElementId::Name(format!("saved-{}", saved.id).into()),
             theme,
-            false,
+            is_active,
         )
+        .group("saved-row")
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                // Arm a drag candidate only; the OPEN happens on click-up in
+                // Arm a drag candidate only; ACTIVATION happens on click-up in
                 // `end_tab_drag` (so dragging a saved tab out doesn't also
                 // open it). Dragging out of the saved area unsaves.
                 this.begin_tab_drag(
@@ -2268,7 +2274,62 @@ impl BrowserFrame {
             }),
         )
         .child(favicon)
-        .child(div().flex_1().truncate().child(title))
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .text_color(if is_loaded {
+                    theme.text_primary
+                } else {
+                    theme.text_secondary
+                })
+                .child(title),
+        );
+        // Hover control: "−" unloads a LOADED saved tab (closes its contents,
+        // the row stays); "✕" removes an UNLOADED one from saved.
+        row = row.child(
+            div()
+                .id(ElementId::Name(format!("saved-ctl-{control_id}").into()))
+                .group("saved-ctl")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(16.0))
+                .ml(theme.space.sm)
+                .rounded(theme.radius.sm)
+                .invisible()
+                .group_hover("saved-row", |s| s.visible())
+                .hover(|s| s.bg(theme.surface_hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let event = if is_loaded {
+                            format!(
+                                r#"{{"type":"saved_tab_unloaded","saved_id":"{control_id}"}}"#
+                            )
+                        } else {
+                            format!(
+                                r#"{{"type":"saved_tab_removed","saved_id":"{control_id}"}}"#
+                            )
+                        };
+                        this.send_event(&event);
+                    }),
+                )
+                .child(
+                    crate::icons::icon(
+                        if is_loaded {
+                            crate::icons::MINUS
+                        } else {
+                            crate::icons::X
+                        },
+                        px(14.0),
+                        theme.text_muted,
+                    )
+                    .group_hover("saved-ctl", |s| s.text_color(theme.text_primary)),
+                ),
+        );
+        row
     }
 
     fn render_tab(

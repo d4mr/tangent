@@ -97,6 +97,10 @@ pub struct SavedTabInfo {
     pub favicon_png_len: usize,
     /// The owning space's UUID (16 bytes); the sidebar shows the active one's.
     pub space_id: [u8; 16],
+    /// A live WebContents currently materializes this saved tab.
+    pub is_loaded: bool,
+    /// The materialization is the window's current active tab.
+    pub is_active: bool,
 }
 
 /// Build a [`SpaceTheme`] from the FFI seed colors / grain / appearance. Unset
@@ -282,6 +286,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_saved_tabs(
                 )
             }),
             space_id: bytes_to_uuid(tab.space_id),
+            is_loaded: tab.is_loaded,
+            is_active: tab.is_active,
         })
         .collect();
 
