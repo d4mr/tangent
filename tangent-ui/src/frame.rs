@@ -1270,7 +1270,7 @@ impl BrowserFrame {
 
 impl Render for BrowserFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (active_tab_id, url_text, palette_mode, palette_input, sidebar_width, ghost, empty_state) = {
+        let (active_tab_id, url_text, palette_mode, palette_input, sidebar_width, ghost, empty_state, fullscreen) = {
             let state = self.state.borrow();
             (
                 state.active_tab_id,
@@ -1280,6 +1280,7 @@ impl Render for BrowserFrame {
                 state.effective_sidebar_width(),
                 state.ghost.clone(),
                 state.empty_state,
+                state.fullscreen,
             )
         };
         // No tab, no address: the empty state's URL bar shows the quiet
@@ -1457,6 +1458,18 @@ impl Render for BrowserFrame {
             .filter(|saved| Some(saved.space_id) == active_space_id)
             .collect();
 
+        // HTML5 fullscreen: paint NOTHING — no sidebar, strip, edges, or ring.
+        // The content hole is the whole window (report_content_bounds returns
+        // full-window while fullscreen), so the web content fills the screen.
+        // Keep focus + key routing so Escape/F exit fullscreen reach the page.
+        if fullscreen {
+            return div()
+                .id("browser-frame")
+                .size_full()
+                .track_focus(&self.focus_handle)
+                .on_key_down(cx.listener(Self::on_key_down));
+        }
+
         let edge = theme.metrics.edge_padding;
         let radius = theme.metrics.island_radius;
         let bar_height = theme.metrics.top_bar_height;
@@ -1464,7 +1477,8 @@ impl Render for BrowserFrame {
         // Sidebar: gradient + grain backdrop with the chrome column stacked
         // above. Built once here (rather than inline) so the collapsed case is
         // a simple `None` — no zero-width children painting squeezed artifacts.
-        let sidebar = if sidebar_collapsed {
+        // Fullscreen hides ALL chrome, so the sidebar is None then too.
+        let sidebar = if sidebar_collapsed || fullscreen {
             None
         } else {
             let (pinned, regular): (Vec<_>, Vec<_>) =

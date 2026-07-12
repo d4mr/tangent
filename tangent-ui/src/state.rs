@@ -196,6 +196,9 @@ pub struct WindowState {
     /// it via `tangent_gpui_window_set_empty`). Stored only — NOT yet rendered;
     /// a future empty-state surface reads it.
     pub empty_state: bool,
+    /// HTML5 fullscreen on the active/transplanted tab: the chrome hides
+    /// and the content hole fills the whole window.
+    pub fullscreen: bool,
     pub theme_picker_open: bool,
     /// Current page of the picker's preset-swatch strip (paged by the </>
     /// arrows).
@@ -281,6 +284,7 @@ impl WindowState {
             sidebar_resizing: false,
             ghost: None,
             empty_state: false,
+            fullscreen: false,
             theme_picker_open: false,
             theme_picker_page: 0,
             picker_drag: None,
@@ -327,6 +331,19 @@ impl WindowState {
 
     pub fn report_content_bounds(&self) {
         if let Some(callback) = self.content_bounds_callback {
+            if self.fullscreen {
+                // Fullscreen: content fills the whole window, no chrome, no
+                // rounded corners.
+                callback(
+                    self.user_data,
+                    0,
+                    0,
+                    self.width as i32,
+                    self.height as i32,
+                    0,
+                );
+                return;
+            }
             let sidebar_width: f32 = self.effective_sidebar_width().into();
             let top_bar_height = 36.0_f32;
             let edge_padding = 8.0_f32;

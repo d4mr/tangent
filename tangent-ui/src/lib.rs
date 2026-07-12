@@ -357,6 +357,29 @@ pub unsafe extern "C" fn tangent_gpui_window_set_nav_state(
     frame::notify_window(&handle.entry);
 }
 
+/// Toggle HTML5 fullscreen for a window: GPUI hides all chrome and the
+/// content hole fills the window; clearing restores the normal frame.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_fullscreen(
+    handle: *mut c_void,
+    fullscreen: bool,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        if state.fullscreen == fullscreen {
+            return;
+        }
+        state.fullscreen = fullscreen;
+    }
+    // Re-report content bounds so the host reflows web content to full window
+    // (or back to the island) immediately.
+    handle.entry.state.borrow().report_content_bounds();
+    frame::notify_window(&handle.entry);
+}
+
 /// Set the page theme color tinting the URL strip (0xRRGGBBAA; 0 alpha or
 /// 0 = none, strip falls back to the neutral viewport-top tone).
 #[no_mangle]
