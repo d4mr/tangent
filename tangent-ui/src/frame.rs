@@ -1177,7 +1177,13 @@ impl BrowserFrame {
         // vanishes mid-edit; the timer keeps blinking from there.
         self.blink_on = true;
         match keystroke.key.as_str() {
-            "escape" => self.close_palette(cx),
+            "escape" => {
+                // The empty state has nothing behind the palette — it is the
+                // page. Escape must not strand the user on blank frost.
+                if !self.state.borrow().empty_state {
+                    self.close_palette(cx);
+                }
+            }
             "enter" => self.submit_palette(cx),
             "down" | "up" => {
                 let input = self.state.borrow().palette_input.clone();
@@ -1823,6 +1829,11 @@ impl Render for BrowserFrame {
                 &palette_input,
                 cursor,
                 select_all,
+                // Empty state: the palette is an INLINE element over the
+                // island — no dimming overlay, no outside-click dismiss, and
+                // the sidebar (favorites/saved) stays fully clickable.
+                empty_state,
+                sidebar_width,
                 cx,
             ));
         }
@@ -3220,26 +3231,44 @@ impl BrowserFrame {
         input: &str,
         cursor: usize,
         select_all: bool,
+        inline_over_island: bool,
+        sidebar_width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = &self.theme;
         let suggestions = self.palette_tab_suggestions(input);
-        div()
-            .id("palette-overlay")
-            .absolute()
-            .inset_0()
-            .bg(theme.overlay)
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(80.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.close_palette(cx);
-                }),
-            )
-            .child(
+        // Empty state: the palette floats over the ISLAND only — no dimming
+        // overlay, no outside-click dismiss; the sidebar stays interactive.
+        let mut overlay = if inline_over_island {
+            div()
+                .id("palette-overlay")
+                .absolute()
+                .left(sidebar_width)
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(120.0))
+        } else {
+            div()
+                .id("palette-overlay")
+                .absolute()
+                .inset_0()
+                .bg(theme.overlay)
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(80.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_palette(cx);
+                    }),
+                )
+        };
+        overlay = overlay.child(
                 div()
                     .id("palette")
                     .w(px(560.0))
@@ -3343,12 +3372,17 @@ impl BrowserFrame {
                                 PaletteMode::Closed => "",
                             })
                             .child(if suggestions.is_empty() {
-                                "↵ Go  ⎋ Close"
+                                if inline_over_island {
+                                    "↵ Go"
+                                } else {
+                                    "↵ Go  ⎋ Close"
+                                }
                             } else {
                                 "↑↓ Select  ↵ Go  ⎋ Close"
                             }),
                     ),
-            )
+            );
+        overlay
     }
 
     /// The palette's text row: the query split around a blinking caret, with a
