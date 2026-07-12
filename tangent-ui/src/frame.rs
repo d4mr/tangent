@@ -139,7 +139,7 @@ pub fn create_window(
     Ok(Box::new(TangentWindowHandle { entry }))
 }
 
-pub fn destroy_window(handle: Box<TangentWindowHandle>) {
+pub fn destroy_window(handle: TangentWindowHandle) {
     handle.entry.state.borrow_mut().clear_callbacks();
     handle.entry.window.clear_callbacks();
 

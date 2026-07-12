@@ -4,7 +4,9 @@ use std::ffi::{c_char, CStr, CString};
 
 /// Convert a C string to a Rust String
 /// Returns an empty string if the pointer is null or invalid
-pub fn c_str_to_string(ptr: *const c_char) -> String {
+/// # Safety
+/// `ptr` must be null or a valid NUL-terminated C string.
+pub unsafe fn c_str_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
     }
@@ -28,7 +30,10 @@ pub fn string_to_c_str(s: &str) -> *mut c_char {
 
 /// Free a C string allocated by string_to_c_str
 #[no_mangle]
-pub extern "C" fn tangent_gpui_free_string(ptr: *mut c_char) {
+/// # Safety
+/// `ptr` must be null or a pointer returned by string_to_c_str.
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn tangent_gpui_free_string(ptr: *mut c_char) {
     if !ptr.is_null() {
         unsafe {
             let _ = CString::from_raw(ptr);

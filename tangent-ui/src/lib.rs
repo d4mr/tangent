@@ -2,6 +2,13 @@
 //!
 //!
 //! The event JSON contract is documented in include/tangent_gpui.h.
+//!
+//! Safety contract for every `unsafe extern "C" fn` here (in lieu of
+//! per-function `# Safety` sections): call on the host UI thread only;
+//! pointers must satisfy the C header contract (valid NUL-terminated strings,
+//! `count`-sized arrays, 16-byte UUID buffers, and window handles previously
+//! returned by `tangent_gpui_create_window` and not yet destroyed).
+#![allow(clippy::missing_safety_doc)]
 
 use std::ffi::{c_char, c_void};
 use std::ptr::{self, NonNull};
@@ -73,7 +80,7 @@ pub extern "C" fn tangent_gpui_init() -> i32 {
 
 /// Replace the global tab set. Every window re-renders.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_set_tabs(tabs: *const TabInfo, count: usize) {
+pub unsafe extern "C" fn tangent_gpui_set_tabs(tabs: *const TabInfo, count: usize) {
     if tabs.is_null() && count > 0 {
         return;
     }
@@ -100,7 +107,7 @@ pub extern "C" fn tangent_gpui_set_tabs(tabs: *const TabInfo, count: usize) {
 
 /// Replace the global space set. Every window re-renders.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count: usize) {
+pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count: usize) {
     if spaces.is_null() && count > 0 {
         return;
     }
@@ -127,7 +134,7 @@ pub extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count: usize
 
 /// Set the globally active space.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_set_active_space(space_id: *const u8) {
+pub unsafe extern "C" fn tangent_gpui_set_active_space(space_id: *const u8) {
     if space_id.is_null() {
         return;
     }
@@ -144,7 +151,7 @@ pub extern "C" fn tangent_gpui_set_active_space(space_id: *const u8) {
 /// Create a browser-chrome window rendering into the host NSView.
 /// Returns an opaque window handle, or null on failure.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_create_window(
+pub unsafe extern "C" fn tangent_gpui_create_window(
     parent_view: *mut c_void,
     width: f64,
     height: f64,
@@ -177,12 +184,12 @@ pub extern "C" fn tangent_gpui_create_window(
 
 /// Destroy a window created with tangent_gpui_create_window.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
+pub unsafe extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
     if handle.is_null() {
         return;
     }
     let handle = unsafe { Box::from_raw(handle as *mut TangentWindowHandle) };
-    frame::destroy_window(handle);
+    frame::destroy_window(*handle);
 }
 
 // =============================================================================
@@ -191,7 +198,7 @@ pub extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
 
 /// Drive one GPUI frame; call at display cadence.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) {
+pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) {
     if let Some(handle) = window_from(handle) {
         handle.entry.window.fire_frame();
     }
@@ -199,7 +206,7 @@ pub extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) {
 
 /// Host window resized (logical points).
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_resized(handle: *mut c_void, width: f64, height: f64) {
+pub unsafe extern "C" fn tangent_gpui_window_resized(handle: *mut c_void, width: f64, height: f64) {
     let Some(handle) = window_from(handle) else {
         return;
     };
@@ -216,7 +223,7 @@ pub extern "C" fn tangent_gpui_window_resized(handle: *mut c_void, width: f64, h
 
 /// Backing scale factor changed (display move).
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_set_scale(handle: *mut c_void, scale_factor: f64) {
+pub unsafe extern "C" fn tangent_gpui_window_set_scale(handle: *mut c_void, scale_factor: f64) {
     let Some(handle) = window_from(handle) else {
         return;
     };
@@ -232,7 +239,7 @@ pub extern "C" fn tangent_gpui_window_set_scale(handle: *mut c_void, scale_facto
 
 /// Host window activation changed.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, active: bool) {
+pub unsafe extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, active: bool) {
     if let Some(handle) = window_from(handle) {
         handle.entry.window.set_active(active);
     }
@@ -240,7 +247,7 @@ pub extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, active: bo
 
 /// Light/dark appearance changed.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void, dark: bool) {
+pub unsafe extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void, dark: bool) {
     if let Some(handle) = window_from(handle) {
         handle.entry.window.set_appearance(dark);
     }
@@ -251,7 +258,7 @@ pub extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void, dark: 
 /// Coordinates are view-local logical points, origin top-left.
 /// Returns true when GPUI consumed the event.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_handle_mouse(
+pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
     handle: *mut c_void,
     kind: u32,
     x: f64,
@@ -314,7 +321,7 @@ pub extern "C" fn tangent_gpui_window_handle_mouse(
 /// (null when none, e.g. for cmd-chords or named keys).
 /// Returns true when GPUI consumed the event.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_handle_key(
+pub unsafe extern "C" fn tangent_gpui_window_handle_key(
     handle: *mut c_void,
     is_down: bool,
     key: *const c_char,
@@ -355,7 +362,7 @@ pub extern "C" fn tangent_gpui_window_handle_key(
 
 /// Set which global tab this window is viewing; updates the URL bar too.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_set_active_tab(handle: *mut c_void, tab_id: *const u8) {
+pub unsafe extern "C" fn tangent_gpui_window_set_active_tab(handle: *mut c_void, tab_id: *const u8) {
     let Some(handle) = window_from(handle) else {
         return;
     };
@@ -387,7 +394,7 @@ pub extern "C" fn tangent_gpui_window_set_active_tab(handle: *mut c_void, tab_id
 
 /// Set the URL bar text for this window (e.g. during navigation).
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_set_url_text(handle: *mut c_void, url: *const c_char) {
+pub unsafe extern "C" fn tangent_gpui_window_set_url_text(handle: *mut c_void, url: *const c_char) {
     let Some(handle) = window_from(handle) else {
         return;
     };
@@ -400,7 +407,7 @@ pub extern "C" fn tangent_gpui_window_set_url_text(handle: *mut c_void, url: *co
 
 /// Open the command palette. mode: 0 = navigate, 1 = new tab.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, mode: u8) {
+pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, mode: u8) {
     let Some(handle) = window_from(handle) else {
         return;
     };
@@ -418,7 +425,7 @@ pub extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, mode: u8
 
 /// Close the command palette.
 #[no_mangle]
-pub extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) {
+pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) {
     let Some(handle) = window_from(handle) else {
         return;
     };
