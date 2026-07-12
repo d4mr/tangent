@@ -30,7 +30,10 @@ fi
 
 URL="${1:-about:blank}"
 
+# Dedicated dev profile: never touch the user's real Chromium profile
+# (stock profile also carries a process-singleton lock that collides).
 exec "$APP" \
+    --user-data-dir="$PROJECT_ROOT/.dev-profile" \
     --use-mock-keychain \
     --no-first-run \
     --disable-features=MediaRouter \

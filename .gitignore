@@ -32,3 +32,4 @@ Cargo.lock
 chromium/
 gpui-fork/
 archive/**/target/
+.dev-profile/
