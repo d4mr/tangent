@@ -9,11 +9,13 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
+use std::time::Duration;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Application, ApplicationHandle, Bounds, Context, ElementId, FocusHandle,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, Styled,
-    Window, WindowBounds, WindowHandle, WindowOptions, div, px,
+    Image, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Render, Styled, Task, Window, WindowBounds, WindowHandle, WindowOptions, div, img, px,
 };
 
 use crate::embedded_platform::TangentPlatform;
@@ -168,6 +170,8 @@ pub fn create_window(
                     cx.new(|_cx| BrowserFrame {
                         state: state_for_view.clone(),
                         focus_handle,
+                        blink_on: true,
+                        blink_task: None,
                     })
                 },
             )
@@ -210,6 +214,14 @@ pub fn destroy_window(handle: TangentWindowHandle) {
 pub struct BrowserFrame {
     state: Rc<RefCell<WindowState>>,
     focus_handle: FocusHandle,
+    /// Current on/off phase of the palette caret. Toggled by `blink_task`
+    /// while the palette is open; starts (and rests) `true` so the caret is
+    /// solid whenever the blink timer isn't running or hasn't ticked yet.
+    blink_on: bool,
+    /// Drives the caret blink while the palette is open. Dropped on close,
+    /// which cancels the timer loop. If the embedded foreground executor never
+    /// pumps this timer, `blink_on` simply stays `true` (solid caret).
+    blink_task: Option<Task<()>>,
 }
 
 impl BrowserFrame {
@@ -234,16 +246,49 @@ impl BrowserFrame {
             let mut state = self.state.borrow_mut();
             state.palette_mode = mode;
             state.palette_input.clear();
+            state.palette_cursor = 0;
+            state.palette_select_all = false;
         }
         window.focus(&self.focus_handle, cx);
+        self.blink_on = true;
+        self.start_caret_blink(cx);
         self.send_event(r#"{"type":"palette_opened"}"#);
         cx.notify();
     }
 
     pub fn close_palette(&mut self, cx: &mut Context<Self>) {
         self.state.borrow_mut().palette_mode = PaletteMode::Closed;
+        // Cancel the blink loop and leave the caret solid for the next open.
+        self.blink_task = None;
+        self.blink_on = true;
         self.send_event(r#"{"type":"palette_closed"}"#);
         cx.notify();
+    }
+
+    /// Spawn a foreground timer that toggles the caret roughly twice a second
+    /// while the palette is open. Held in `blink_task`; dropping it (on close)
+    /// cancels the loop. Degrades to a solid caret if the executor never pumps
+    /// the timer in this embedded host.
+    fn start_caret_blink(&mut self, cx: &mut Context<Self>) {
+        self.blink_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(530))
+                    .await;
+                let keep_going = this.update(cx, |frame, cx| {
+                    if frame.state.borrow().palette_mode == PaletteMode::Closed {
+                        frame.blink_on = true;
+                        return false;
+                    }
+                    frame.blink_on = !frame.blink_on;
+                    cx.notify();
+                    true
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     fn submit_palette(&mut self, cx: &mut Context<Self>) {
@@ -278,20 +323,58 @@ impl BrowserFrame {
             return;
         }
         let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        // Any keystroke restarts the caret at the visible phase so it never
+        // vanishes mid-edit; the timer keeps blinking from there.
+        self.blink_on = true;
         match keystroke.key.as_str() {
             "escape" => self.close_palette(cx),
             "enter" => self.submit_palette(cx),
+            "a" if modifiers.platform => {
+                {
+                    let mut state = self.state.borrow_mut();
+                    state.palette_select_all = true;
+                    state.palette_cursor = state.palette_input.len();
+                }
+                cx.notify();
+            }
+            "left" => {
+                {
+                    let mut state = self.state.borrow_mut();
+                    palette_move_left(&mut state, modifiers.platform);
+                }
+                cx.notify();
+            }
+            "right" => {
+                {
+                    let mut state = self.state.borrow_mut();
+                    palette_move_right(&mut state, modifiers.platform);
+                }
+                cx.notify();
+            }
             "backspace" => {
-                self.state.borrow_mut().palette_input.pop();
+                {
+                    let mut state = self.state.borrow_mut();
+                    if modifiers.platform {
+                        palette_delete_to_start(&mut state);
+                    } else if modifiers.alt {
+                        palette_delete_word(&mut state);
+                    } else {
+                        palette_delete_backward(&mut state);
+                    }
+                }
                 cx.notify();
             }
             _ => {
                 // Ignore chords (cmd-, ctrl-) — those are commands, not text.
-                if keystroke.modifiers.platform || keystroke.modifiers.control {
+                if modifiers.platform || modifiers.control {
                     return;
                 }
                 if let Some(key_char) = &keystroke.key_char {
-                    self.state.borrow_mut().palette_input.push_str(key_char);
+                    {
+                        let mut state = self.state.borrow_mut();
+                        palette_insert(&mut state, key_char);
+                    }
                     cx.notify();
                 }
             }
@@ -354,10 +437,11 @@ impl Render for BrowserFrame {
                 format_url(&state.url_text),
                 state.palette_mode,
                 state.palette_input.clone(),
-                state.sidebar_width,
+                state.effective_sidebar_width(),
                 state.ghost.clone(),
             )
         };
+        let sidebar_collapsed = sidebar_width == px(0.0);
         let own_state = Rc::as_ptr(&self.state);
         let other_active_tabs: Vec<uuid::Uuid> = WINDOWS.with(|windows| {
             windows
@@ -446,36 +530,54 @@ impl Render for BrowserFrame {
                             .child(url_text),
                     ),
             )
-            // Sidebar content: new-tab button + global tabs list.
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(url_bar_height))
-                    .w(sidebar_width)
-                    .bottom_0()
-                    .flex()
-                    .flex_col()
-                    .px(px(8.0))
-                    .pt(px(4.0))
-                    .gap(px(1.0))
-                    .child(self.render_new_tab_button(palette_mode, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .pt(px(8.0))
-                            .gap(px(1.0))
-                            .overflow_hidden()
-                            .children(tabs.iter().map(|tab| {
-                                let viewed_elsewhere =
-                                    other_active_tabs.contains(&tab.id);
-                                self.render_tab(tab, active_tab_id, viewed_elsewhere, cx)
-                            })),
-                    )
-                    .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
-            )
+            // Sidebar content: pinned grid + new-tab button + tabs list.
+            // Skipped entirely while collapsed (Cmd+S) — zero-width children
+            // would otherwise paint squeezed artifacts.
+            .when(!sidebar_collapsed, |root| {
+                let (pinned, regular): (Vec<_>, Vec<_>) =
+                    tabs.iter().partition(|tab| tab.is_pinned);
+                root.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(url_bar_height))
+                        .w(sidebar_width)
+                        .bottom_0()
+                        .flex()
+                        .flex_col()
+                        .px(px(8.0))
+                        .pt(px(4.0))
+                        .gap(px(1.0))
+                        .when(!pinned.is_empty(), |sidebar| {
+                            sidebar.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(px(4.0))
+                                    .pb(px(6.0))
+                                    .children(pinned.iter().map(|tab| {
+                                        self.render_pinned_tab(tab, active_tab_id, cx)
+                                    })),
+                            )
+                        })
+                        .child(self.render_new_tab_button(palette_mode, cx))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .pt(px(8.0))
+                                .gap(px(1.0))
+                                .overflow_hidden()
+                                .children(regular.iter().map(|tab| {
+                                    let viewed_elsewhere =
+                                        other_active_tabs.contains(&tab.id);
+                                    self.render_tab(tab, active_tab_id, viewed_elsewhere, cx)
+                                })),
+                        )
+                        .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
+                )
+            })
             // Right + bottom frame edges.
             .child(
                 div()
@@ -531,7 +633,17 @@ impl Render for BrowserFrame {
         }
 
         if palette_mode != PaletteMode::Closed {
-            root = root.child(self.render_command_palette(palette_mode, &palette_input, cx));
+            let (cursor, select_all) = {
+                let state = self.state.borrow();
+                (clamped_cursor(&state), state.palette_select_all)
+            };
+            root = root.child(self.render_command_palette(
+                palette_mode,
+                &palette_input,
+                cursor,
+                select_all,
+                cx,
+            ));
         }
 
         root
@@ -573,6 +685,43 @@ impl BrowserFrame {
         button.child("+ New Tab")
     }
 
+    /// Leading 16x16 favicon slot: the tab's PNG bitmap when the host has one,
+    /// a muted pulsing-free dot while loading, else a muted placeholder square
+    /// so every row's title aligns. (Bitmaps, not URLs — the embedded GPUI app
+    /// can't fetch http favicons; see patches/favicons.md.)
+    fn render_favicon(&self, tab: &crate::state::Tab) -> gpui::AnyElement {
+        let slot = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .mr(px(6.0));
+
+        if let Some(png) = &tab.favicon_png {
+            let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+            return slot
+                .child(img(image).size(px(16.0)).rounded(px(3.0)))
+                .into_any_element();
+        }
+        if tab.is_loading {
+            return slot
+                .child(
+                    div()
+                        .size(px(6.0))
+                        .rounded_full()
+                        .bg(theme::text_muted()),
+                )
+                .into_any_element();
+        }
+        slot.child(
+            div()
+                .size(px(12.0))
+                .rounded(px(3.0))
+                .bg(theme::input_bg()),
+        )
+        .into_any_element()
+    }
+
     fn render_tab(
         &self,
         tab: &crate::state::Tab,
@@ -586,6 +735,7 @@ impl BrowserFrame {
 
         let mut tab_element = div()
             .id(ElementId::Name(format!("tab-{}", tab.id).into()))
+            .group("tab-row")
             .flex()
             .items_center()
             .justify_between()
@@ -613,6 +763,7 @@ impl BrowserFrame {
         }
 
         let close_id = tab.id.to_string();
+        tab_element = tab_element.child(self.render_favicon(tab));
         tab_element = tab_element.child(
             div()
                 .flex_1()
@@ -637,6 +788,8 @@ impl BrowserFrame {
                 .ml(px(4.0))
                 .rounded(px(4.0))
                 .text_color(theme::text_muted())
+                .invisible()
+                .group_hover("tab-row", |s| s.visible())
                 .hover(|s| s.bg(theme::surface_hover()).text_color(theme::text_primary()))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -649,6 +802,39 @@ impl BrowserFrame {
                 )
                 .child("✕"),
         )
+    }
+
+    fn render_pinned_tab(
+        &self,
+        tab: &crate::state::Tab,
+        active_tab_id: Option<uuid::Uuid>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_active = Some(tab.id) == active_tab_id;
+        let tab_id_string = tab.id.to_string();
+        let mut pinned_element = div()
+            .id(ElementId::Name(format!("pinned-{}", tab.id).into()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(34.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _cx| {
+                    let event =
+                        format!(r#"{{"type":"tab_selected","tab_id":"{tab_id_string}"}}"#);
+                    this.send_event(&event);
+                }),
+            )
+            .child(self.render_favicon(tab));
+        if is_active {
+            pinned_element = pinned_element.bg(theme::surface_active());
+        } else {
+            pinned_element = pinned_element.hover(|s| s.bg(theme::surface_hover()));
+        }
+        pinned_element
     }
 
     fn render_spaces_rail(
@@ -795,6 +981,8 @@ impl BrowserFrame {
         &self,
         mode: PaletteMode,
         input: &str,
+        cursor: usize,
+        select_all: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -826,37 +1014,7 @@ impl BrowserFrame {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(px(44.0))
-                            .px(px(14.0))
-                            .text_sm()
-                            .text_color(if input.is_empty() {
-                                theme::text_muted()
-                            } else {
-                                theme::text_primary()
-                            })
-                            .child(if input.is_empty() {
-                                match mode {
-                                    PaletteMode::Navigate => "Enter URL or search...".to_string(),
-                                    PaletteMode::NewTab => "New tab URL...".to_string(),
-                                    PaletteMode::Closed => String::new(),
-                                }
-                            } else {
-                                input.to_string()
-                            })
-                            // Text caret.
-                            .child(
-                                div()
-                                    .w(px(2.0))
-                                    .h(px(16.0))
-                                    .ml(px(1.0))
-                                    .rounded(px(1.0))
-                                    .bg(theme::text_primary()),
-                            ),
-                    )
+                    .child(self.render_palette_input_row(mode, input, cursor, select_all))
                     .child(
                         div()
                             .flex()
@@ -875,6 +1033,79 @@ impl BrowserFrame {
                             .child("↵ Go  ⎋ Close"),
                     ),
             )
+    }
+
+    /// The palette's text row: the query split around a blinking caret, with a
+    /// selection band when the whole input is selected (cmd+a).
+    fn render_palette_input_row(
+        &self,
+        mode: PaletteMode,
+        input: &str,
+        cursor: usize,
+        select_all: bool,
+    ) -> impl IntoElement {
+        // Toggle the caret's color rather than its presence so its 2px slot
+        // never reflows the surrounding text as it blinks.
+        let caret_color = if self.blink_on {
+            theme::text_primary()
+        } else {
+            gpui::hsla(0.0, 0.0, 0.0, 0.0)
+        };
+        let caret = move || {
+            div()
+                .w(px(2.0))
+                .h(px(16.0))
+                .rounded(px(1.0))
+                .bg(caret_color)
+        };
+
+        let mut row = div()
+            .flex()
+            .items_center()
+            .h(px(44.0))
+            .px(px(14.0))
+            .text_sm();
+
+        if input.is_empty() {
+            let placeholder = match mode {
+                PaletteMode::Navigate => "Enter URL or search...",
+                PaletteMode::NewTab => "New tab URL...",
+                PaletteMode::Closed => "",
+            };
+            row = row.child(caret()).child(
+                div()
+                    .text_color(theme::text_muted())
+                    .child(placeholder.to_string()),
+            );
+        } else if select_all {
+            row = row
+                .child(
+                    div()
+                        .rounded(px(2.0))
+                        .px(px(1.0))
+                        .bg(theme::surface_active())
+                        .text_color(theme::text_primary())
+                        .child(input.to_string()),
+                )
+                .child(caret());
+        } else {
+            let cursor = cursor.min(input.len());
+            let (before, after) = input.split_at(cursor);
+            row = row
+                .child(
+                    div()
+                        .text_color(theme::text_primary())
+                        .child(before.to_string()),
+                )
+                .child(caret())
+                .child(
+                    div()
+                        .text_color(theme::text_primary())
+                        .child(after.to_string()),
+                );
+        }
+
+        row
     }
 }
 
@@ -905,4 +1136,137 @@ fn json_escape(input: &str) -> String {
         }
     }
     escaped
+}
+
+// --- Palette text editing ------------------------------------------------
+//
+// All operate on `WindowState` byte offsets. `palette_cursor` is always kept
+// on a UTF-8 char boundary. `palette_select_all` (set only by cmd+a) means the
+// whole input is selected: text input and deletions replace everything, and
+// cursor movement collapses the selection to one end.
+
+/// Clamp a possibly-stale cursor to a valid char boundary at/below `len`.
+fn clamped_cursor(state: &WindowState) -> usize {
+    let mut cursor = state.palette_cursor.min(state.palette_input.len());
+    while cursor > 0 && !state.palette_input.is_char_boundary(cursor) {
+        cursor -= 1;
+    }
+    cursor
+}
+
+fn palette_insert(state: &mut WindowState, text: &str) {
+    if state.palette_select_all {
+        state.palette_input.clear();
+        state.palette_select_all = false;
+        state.palette_cursor = 0;
+    }
+    let cursor = clamped_cursor(state);
+    state.palette_input.insert_str(cursor, text);
+    state.palette_cursor = cursor + text.len();
+}
+
+fn palette_delete_backward(state: &mut WindowState) {
+    if state.palette_select_all {
+        state.palette_input.clear();
+        state.palette_select_all = false;
+        state.palette_cursor = 0;
+        return;
+    }
+    let cursor = clamped_cursor(state);
+    if cursor == 0 {
+        return;
+    }
+    let prev = prev_char_boundary(&state.palette_input, cursor);
+    state.palette_input.replace_range(prev..cursor, "");
+    state.palette_cursor = prev;
+}
+
+/// alt+backspace: delete the word (and any whitespace) before the cursor.
+fn palette_delete_word(state: &mut WindowState) {
+    if state.palette_select_all {
+        state.palette_input.clear();
+        state.palette_select_all = false;
+        state.palette_cursor = 0;
+        return;
+    }
+    let cursor = clamped_cursor(state);
+    let start = prev_word_boundary(&state.palette_input, cursor);
+    state.palette_input.replace_range(start..cursor, "");
+    state.palette_cursor = start;
+}
+
+/// cmd+backspace: delete everything from the start up to the cursor (or the
+/// whole input when it is selected).
+fn palette_delete_to_start(state: &mut WindowState) {
+    let cursor = if state.palette_select_all {
+        state.palette_input.len()
+    } else {
+        clamped_cursor(state)
+    };
+    state.palette_input.replace_range(0..cursor, "");
+    state.palette_cursor = 0;
+    state.palette_select_all = false;
+}
+
+fn palette_move_left(state: &mut WindowState, to_home: bool) {
+    let was_selected = state.palette_select_all;
+    state.palette_select_all = false;
+    if to_home || was_selected {
+        state.palette_cursor = 0;
+    } else {
+        let cursor = clamped_cursor(state);
+        state.palette_cursor = prev_char_boundary(&state.palette_input, cursor);
+    }
+}
+
+fn palette_move_right(state: &mut WindowState, to_end: bool) {
+    let len = state.palette_input.len();
+    let was_selected = state.palette_select_all;
+    state.palette_select_all = false;
+    if to_end || was_selected {
+        state.palette_cursor = len;
+    } else {
+        let cursor = clamped_cursor(state);
+        state.palette_cursor = next_char_boundary(&state.palette_input, cursor);
+    }
+}
+
+/// Start byte of the char ending at `index` (which must be a char boundary).
+fn prev_char_boundary(text: &str, index: usize) -> usize {
+    text[..index]
+        .char_indices()
+        .next_back()
+        .map(|(start, _)| start)
+        .unwrap_or(0)
+}
+
+/// Start byte of the char after `index` (which must be a char boundary).
+fn next_char_boundary(text: &str, index: usize) -> usize {
+    text[index..]
+        .chars()
+        .next()
+        .map(|c| index + c.len_utf8())
+        .unwrap_or(index)
+}
+
+/// Byte offset of the start of the word before `index`: skip trailing
+/// whitespace, then skip the run of non-whitespace.
+fn prev_word_boundary(text: &str, index: usize) -> usize {
+    let mut boundary = index;
+    while boundary > 0 {
+        let prev = prev_char_boundary(text, boundary);
+        if text[prev..boundary].chars().all(char::is_whitespace) {
+            boundary = prev;
+        } else {
+            break;
+        }
+    }
+    while boundary > 0 {
+        let prev = prev_char_boundary(text, boundary);
+        if text[prev..boundary].chars().any(char::is_whitespace) {
+            break;
+        }
+        boundary = prev;
+    }
+    boundary
 }

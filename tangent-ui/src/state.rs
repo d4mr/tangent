@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_void};
+use std::sync::Arc;
 
 use gpui::{Pixels, px};
 use uuid::Uuid;
@@ -24,7 +25,12 @@ pub struct Tab {
     pub title: String,
     pub url: String,
     pub favicon_url: Option<String>,
+    /// Favicon PNG bytes, pushed as a bitmap over FFI: the chrome never fetches
+    /// one itself. None when the host has no favicon yet.
+    pub favicon_png: Option<Arc<Vec<u8>>>,
     pub is_pinned: bool,
+    /// True while the tab's WebContents is loading (host `contents->IsLoading()`).
+    pub is_loading: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -64,7 +70,15 @@ pub struct WindowState {
     pub url_text: String,
     pub palette_mode: PaletteMode,
     pub palette_input: String,
+    /// Byte offset of the insertion caret within `palette_input`
+    /// (`0..=palette_input.len()`, always kept on a UTF-8 char boundary).
+    pub palette_cursor: usize,
+    /// True after cmd+a: the whole input is selected, so the next text input
+    /// or deletion replaces all of it and the render draws a selection band.
+    pub palette_select_all: bool,
     pub sidebar_width: Pixels,
+    /// Cmd+S collapses the sidebar; content reflows to full width.
+    pub sidebar_collapsed: bool,
     /// Set when another window took this window's last tab: (tab id, title).
     /// The frame renders a bring-back ghost in the content region.
     pub ghost: Option<(Uuid, String)>,
@@ -88,7 +102,10 @@ impl WindowState {
             url_text: String::new(),
             palette_mode: PaletteMode::Closed,
             palette_input: String::new(),
+            palette_cursor: 0,
+            palette_select_all: false,
             sidebar_width: px(200.0),
+            sidebar_collapsed: false,
             ghost: None,
             width,
             height,
@@ -106,9 +123,17 @@ impl WindowState {
         }
     }
 
+    pub fn effective_sidebar_width(&self) -> Pixels {
+        if self.sidebar_collapsed {
+            px(0.0)
+        } else {
+            self.sidebar_width
+        }
+    }
+
     pub fn report_content_bounds(&self) {
         if let Some(callback) = self.content_bounds_callback {
-            let sidebar_width: f32 = self.sidebar_width.into();
+            let sidebar_width: f32 = self.effective_sidebar_width().into();
             let url_bar_height = 28.0_f32;
             let edge_padding = 6.0_f32;
             let corner_radius = 8;

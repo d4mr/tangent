@@ -35,8 +35,15 @@ pub struct TabInfo {
     pub url: *const c_char,
     /// Favicon URL (null-terminated UTF-8, may be null)
     pub favicon_url: *const c_char,
+    /// Favicon PNG bytes (may be null). Owned by the host only for the
+    /// duration of the call — Rust copies before returning.
+    pub favicon_png: *const u8,
+    /// Length of `favicon_png` in bytes (0 when null).
+    pub favicon_png_len: usize,
     /// Whether the tab is pinned
     pub is_pinned: bool,
+    /// Whether the tab's WebContents is currently loading.
+    pub is_loading: bool,
 }
 
 /// Space (workspace) information passed from the host. Every space is pinned
@@ -97,7 +104,18 @@ pub unsafe extern "C" fn tangent_gpui_set_tabs(tabs: *const TabInfo, count: usiz
             title: c_str_to_string(tab.title),
             url: c_str_to_string(tab.url),
             favicon_url: (!tab.favicon_url.is_null()).then(|| c_str_to_string(tab.favicon_url)),
+            // Copy the PNG bytes now: the host owns the buffer only for this
+            // call (mirrors how strings are copied via c_str_to_string).
+            favicon_png: (!tab.favicon_png.is_null() && tab.favicon_png_len > 0).then(|| {
+                std::sync::Arc::new(
+                    unsafe {
+                        std::slice::from_raw_parts(tab.favicon_png, tab.favicon_png_len)
+                    }
+                    .to_vec(),
+                )
+            }),
             is_pinned: tab.is_pinned,
+            is_loading: tab.is_loading,
         })
         .collect();
 
@@ -474,6 +492,19 @@ pub unsafe extern "C" fn tangent_gpui_window_clear_ghost(handle: *mut c_void) {
         return;
     };
     handle.entry.state.borrow_mut().ghost = None;
+    frame::notify_window(&handle.entry);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_toggle_sidebar(handle: *mut c_void) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        state.sidebar_collapsed = !state.sidebar_collapsed;
+        state.report_content_bounds();
+    }
     frame::notify_window(&handle.entry);
 }
 

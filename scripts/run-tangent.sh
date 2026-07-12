@@ -26,6 +26,18 @@ if [ -f "$DYLIB" ]; then
     # current linkers emit; the fixer is idempotent.
     python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$DYLIB"
     ln -sf "$DYLIB" "$OUT_DIR/libtangent_ui.dylib"
+
+    # The window-close SIGBUS (KERN_PROTECTION_FAILURE paging in cold teardown
+    # code) faulted in Chromium's OWN component dylibs (libui_views,
+    # libui_base_metadata), not libtangent_ui. In a component build every one of
+    # them is a file-backed mmap the beta dyld may reject on page-in. Normalize +
+    # re-sign the whole set once per launch (the fixer no-ops already-aligned
+    # files quickly; re-sign refreshes stale/invalid signatures).
+    for lib in "$OUT_DIR"/*.dylib; do
+        [ "$lib" = "$OUT_DIR/libtangent_ui.dylib" ] && continue
+        python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$lib" >/dev/null 2>&1 || true
+        codesign -f -s - "$lib" >/dev/null 2>&1 || true
+    done
 else
     echo "NOTE: libtangent_ui.dylib not built (cd tangent-ui && cargo build --release);"
     echo "      browser will run with stock (hidden) chrome UI."
