@@ -1249,7 +1249,7 @@ impl BrowserFrame {
 
 impl Render for BrowserFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (active_tab_id, url_text, palette_mode, palette_input, sidebar_width, ghost) = {
+        let (active_tab_id, url_text, palette_mode, palette_input, sidebar_width, ghost, empty_state) = {
             let state = self.state.borrow();
             (
                 state.active_tab_id,
@@ -1258,8 +1258,12 @@ impl Render for BrowserFrame {
                 state.palette_input.clone(),
                 state.effective_sidebar_width(),
                 state.ghost.clone(),
+                state.empty_state,
             )
         };
+        // No tab, no address: the empty state's URL bar shows the quiet
+        // placeholder, never the last tab's leftover text.
+        let url_text = if empty_state { String::new() } else { url_text };
         let sidebar_collapsed = sidebar_width == px(0.0);
         let (sidebar_resizing, picker_dragging, theme_picker_open, tab_drag) = {
             let state = self.state.borrow();
@@ -1775,6 +1779,38 @@ impl Render for BrowserFrame {
                 bar_height,
                 cx,
             ));
+        } else if empty_state {
+            // True empty state (no tabs, no NTP): a frosted, theme-tinted
+            // glass over the content hole — the transparent window lets the
+            // desktop show through underneath. The host auto-opens the
+            // palette over this.
+            let seed = self
+                .theme
+                .frame_base;
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(sidebar_width)
+                    .top(bar_height)
+                    .right(edge)
+                    .bottom(edge)
+                    .rounded(radius)
+                    .bg(seed.alpha(0.55))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(radius)
+                            .bg(gpui::linear_gradient(
+                                160.0,
+                                gpui::linear_color_stop(
+                                    theme.surface_hover.alpha(0.35),
+                                    0.0,
+                                ),
+                                gpui::linear_color_stop(seed.alpha(0.0), 1.0),
+                            )),
+                    ),
+            );
         }
 
         if palette_mode != PaletteMode::Closed {

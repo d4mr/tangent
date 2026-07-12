@@ -705,6 +705,17 @@ pub unsafe extern "C" fn tangent_gpui_window_clear_ghost(handle: *mut c_void) {
     frame::notify_window(&handle.entry);
 }
 
+/// Set/clear this window's no-NTP empty (zero-tab) state. Stored only; no
+/// rendering yet (a future empty-state surface reads `empty_state`).
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empty: bool) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    handle.entry.state.borrow_mut().empty_state = empty;
+    frame::notify_window(&handle.entry);
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_toggle_sidebar(handle: *mut c_void) {
     let Some(handle) = window_from(handle) else {

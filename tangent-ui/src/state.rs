@@ -182,6 +182,10 @@ pub struct WindowState {
     /// Set when another window took this window's last tab: (tab id, title).
     /// The frame renders a bring-back ghost in the content region.
     pub ghost: Option<(Uuid, String)>,
+    /// True when this window has zero tabs under the no-NTP model (host pushes
+    /// it via `tangent_gpui_window_set_empty`). Stored only — NOT yet rendered;
+    /// a future empty-state surface reads it.
+    pub empty_state: bool,
     pub theme_picker_open: bool,
     /// Current page of the picker's preset-swatch strip (paged by the </>
     /// arrows).
@@ -263,6 +267,7 @@ impl WindowState {
             sidebar_collapsed: false,
             sidebar_resizing: false,
             ghost: None,
+            empty_state: false,
             theme_picker_open: false,
             theme_picker_page: 0,
             picker_drag: None,
