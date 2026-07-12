@@ -48,6 +48,11 @@ impl rwh::HasDisplayHandle for NsViewHandle {
     }
 }
 
+thread_local! {
+    static FRAME_TICKS: Cell<u64> = const { Cell::new(0) };
+    static DRAW_COUNT: Cell<u64> = const { Cell::new(0) };
+}
+
 type ResizeCallback = Box<dyn FnMut(Size<Pixels>, f32)>;
 
 #[derive(Default)]
@@ -86,6 +91,11 @@ pub struct EmbeddedWindowInner {
     state: RefCell<State>,
     callbacks: RefCell<Callbacks>,
     pending_physical_size: Cell<Option<Size<DevicePixels>>>,
+    /// The renderer can silently skip presentation (surface outdated /
+    /// occluded / suboptimal on the first frames); GPUI only redraws when
+    /// dirty, so a skipped present would blank the window forever. Force
+    /// render+present on subsequent ticks until one sticks.
+    present_failed: Cell<bool>,
 }
 
 impl EmbeddedWindowInner {
@@ -94,8 +104,18 @@ impl EmbeddedWindowInner {
     pub fn fire_frame(&self) {
         let _guard = crate::frame::DispatchGuard::enter();
         let mut callbacks = self.callbacks.borrow_mut();
+        let tick = FRAME_TICKS.with(|t| { t.set(t.get() + 1); t.get() });
         if let Some(ref mut callback) = callbacks.request_frame {
-            callback(RequestFrameOptions::default());
+            let retry = self.present_failed.get();
+            if tick % 600 == 1 || (retry && tick % 60 == 1) {
+                log::info!("fire_frame #{tick} (present retry: {retry})");
+            }
+            callback(RequestFrameOptions {
+                require_presentation: retry,
+                force_render: retry,
+            });
+        } else if tick % 120 == 1 {
+            log::warn!("fire_frame #{tick}: NO request_frame callback registered");
         }
     }
 
@@ -245,7 +265,10 @@ impl TangentEmbeddedWindow {
             &ns_view,
             WgpuSurfaceConfig {
                 size: physical_size,
-                transparent: false,
+                // The GPUI layer sits in FRONT of Chrome's compositor and web
+                // content; the content region is a transparent hole they show
+                // through.
+                transparent: true,
                 preferred_present_mode: None,
             },
             None,
@@ -271,6 +294,8 @@ impl TangentEmbeddedWindow {
             }),
             callbacks: RefCell::new(Callbacks::default()),
             pending_physical_size: Cell::new(None),
+            // Force the very first tick to render+present.
+            present_failed: Cell::new(true),
         });
 
         Ok((
@@ -376,7 +401,7 @@ impl PlatformWindow for TangentEmbeddedWindow {
     }
 
     fn background_appearance(&self) -> WindowBackgroundAppearance {
-        WindowBackgroundAppearance::Opaque
+        WindowBackgroundAppearance::Transparent
     }
 
     fn set_title(&mut self, _title: &str) {
@@ -436,6 +461,15 @@ impl PlatformWindow for TangentEmbeddedWindow {
     }
 
     fn draw(&self, scene: &Scene) {
+        let draws = DRAW_COUNT.with(|d| { d.set(d.get() + 1); d.get() });
+        if draws <= 3 || draws % 300 == 0 {
+            let state = self.inner.state.borrow();
+            log::info!(
+                "draw #{draws}: bounds={:?} scale={} pending_resize={}",
+                state.bounds, state.scale_factor,
+                self.inner.pending_physical_size.get().is_some()
+            );
+        }
         if let Some(physical_size) = self.inner.pending_physical_size.take() {
             self.inner
                 .state
@@ -443,7 +477,12 @@ impl PlatformWindow for TangentEmbeddedWindow {
                 .renderer
                 .update_drawable_size(physical_size);
         }
-        self.inner.state.borrow_mut().renderer.draw(scene);
+        let presented = self.inner.state.borrow_mut().renderer.draw(scene);
+        self.inner.present_failed.set(!presented);
+        let draws = DRAW_COUNT.with(|d| d.get());
+        if draws <= 3 || !presented {
+            log::info!("draw #{draws}: renderer.draw presented={presented}");
+        }
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

@@ -214,7 +214,19 @@ pub struct BrowserFrame {
 
 impl BrowserFrame {
     fn send_event(&self, event_json: &str) {
-        self.state.borrow().send_event(event_json);
+        // Copy the callback out and DROP the borrow before invoking: the host
+        // reacts synchronously (e.g. tab_selected -> ActivateTabAt -> observer
+        // -> set_active_tab FFI) and that re-entry needs to borrow_mut this
+        // same RefCell. Holding the borrow across the callback aborts.
+        let (callback, user_data) = {
+            let state = self.state.borrow();
+            (state.event_callback, state.user_data)
+        };
+        if let Some(callback) = callback {
+            if let Ok(c_str) = std::ffi::CString::new(event_json) {
+                callback(user_data, c_str.as_ptr());
+            }
+        }
     }
 
     pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
@@ -363,7 +375,8 @@ impl Render for BrowserFrame {
             .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
-            .bg(theme::sidebar_bg())
+            // No root background: the content region stays transparent — web
+            // content (a native view BEHIND the GPUI layer) shows through it.
             // Sidebar column.
             .child(
                 div()
