@@ -1437,20 +1437,14 @@ impl Render for BrowserFrame {
                                 }
                                 col.child(zone)
                             })
+                            .child(
+                                div()
+                                    .h(px(1.0))
+                                    .mx(theme.space.md)
+                                    .my(theme.space.sm)
+                                    .bg(theme.border),
+                            )
                             .child(self.render_new_tab_button(palette_mode, cx))
-                            .when(!regular.is_empty(), |col| {
-                                col.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .h(px(22.0))
-                                        .px(theme.space.md)
-                                        .mt(theme.space.md)
-                                        .text_size(theme.text.section_header)
-                                        .text_color(theme.text_muted)
-                                        .child("Today"),
-                                )
-                            })
                             .child({
                                 // Today list. While a List drag hovers it, a
                                 // thin line marks the insertion slot.
@@ -1838,7 +1832,7 @@ impl BrowserFrame {
             .rounded(theme.radius.sm)
             .cursor_pointer()
             .text_size(theme.text.sidebar_row)
-            .text_color(theme.text_secondary)
+            .text_color(theme.text_muted)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -1851,7 +1845,8 @@ impl BrowserFrame {
                 .bg(theme.surface_active)
                 .text_color(theme.text_primary);
         } else {
-            button = button.hover(|s| s.bg(theme.surface_hover));
+            button = button
+                .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_secondary));
         }
 
         button.gap(theme.space.sm).child(crate::icons::icon(
@@ -1860,7 +1855,7 @@ impl BrowserFrame {
             if is_active {
                 theme.text_primary
             } else {
-                theme.text_secondary
+                theme.text_muted
             },
         ))
         .child("New Tab")
@@ -2176,7 +2171,7 @@ impl BrowserFrame {
             }),
         )
         .child(favicon)
-        .child(div().flex_1().overflow_hidden().child(title))
+        .child(div().flex_1().truncate().child(title))
     }
 
     fn render_tab(
@@ -2225,7 +2220,7 @@ impl BrowserFrame {
         }
 
         tab_element = tab_element.child(self.render_favicon(tab));
-        tab_element = tab_element.child(div().flex_1().overflow_hidden().child(title));
+        tab_element = tab_element.child(div().flex_1().truncate().child(title));
         if viewed_elsewhere && !is_active {
             // Compact icon indicator (no wrapping text): this tab is the active
             // tab of another window.
