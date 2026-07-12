@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_void};
 use std::sync::Arc;
 
-use gpui::{Pixels, px};
+use gpui::{Bounds, Pixels, px};
 use uuid::Uuid;
 
 use crate::theme::SpaceTheme;
@@ -82,6 +82,17 @@ pub enum PaletteMode {
     NewTab,
 }
 
+/// Which theme-picker control the pointer is currently dragging. Drives the
+/// window-level mouse-move/up listeners (mirrors `sidebar_resizing`), so a
+/// drag that travels over the web-content region keeps updating the value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PickerDrag {
+    /// The 2D hue/saturation field puck (x -> hue, y -> saturation).
+    ColorField,
+    /// The horizontal grain (film-noise) track (x -> 0..1).
+    Grain,
+}
+
 /// Per-window viewport state.
 pub struct WindowState {
     pub active_tab_id: Option<Uuid>,
@@ -104,6 +115,21 @@ pub struct WindowState {
     /// Set when another window took this window's last tab: (tab id, title).
     /// The frame renders a bring-back ghost in the content region.
     pub ghost: Option<(Uuid, String)>,
+    pub theme_picker_open: bool,
+    /// Current page of the picker's preset-swatch strip (paged by the </>
+    /// arrows).
+    pub theme_picker_page: usize,
+    /// Which picker control is being dragged, if any. `Some` keeps the
+    /// window-level move/up listeners live (like `sidebar_resizing`).
+    pub picker_drag: Option<PickerDrag>,
+    /// Window-space bounds of the hue/saturation field, captured each paint by
+    /// a `canvas` probe so pointer positions can be mapped to hue/saturation.
+    pub picker_field_bounds: Option<Bounds<Pixels>>,
+    /// Window-space bounds of the grain track, captured the same way.
+    pub picker_grain_bounds: Option<Bounds<Pixels>>,
+    /// The preset hue the puck is currently snapped to, if any — used to fire
+    /// the alignment haptic only on ENTERING a snap, not every move within it.
+    pub picker_snapped_hue: Option<f32>,
     pub width: f64,
     pub height: f64,
     pub user_data: *mut c_void,
@@ -130,6 +156,12 @@ impl WindowState {
             sidebar_collapsed: false,
             sidebar_resizing: false,
             ghost: None,
+            theme_picker_open: false,
+            theme_picker_page: 0,
+            picker_drag: None,
+            picker_field_bounds: None,
+            picker_grain_bounds: None,
+            picker_snapped_hue: None,
             width,
             height,
             user_data,

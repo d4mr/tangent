@@ -22,8 +22,10 @@ use gpui::{
 use crate::components::{self, NavHandlers};
 use crate::embedded_platform::TangentPlatform;
 use crate::embedded_window::EmbeddedWindowInner;
-use crate::state::{BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, WindowState};
-use crate::theme::Theme;
+use crate::state::{
+    BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, PickerDrag, WindowState,
+};
+use crate::theme::{Appearance, SpaceTheme, Theme};
 
 thread_local! {
     /// One GPUI application per process, created lazily on the host's UI
@@ -301,6 +303,227 @@ impl BrowserFrame {
         cx.notify();
     }
 
+    // --- Theme picker ------------------------------------------------------
+
+    /// Toggle the picker popover for this window.
+    fn toggle_theme_picker(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            state.theme_picker_open = !state.theme_picker_open;
+            if !state.theme_picker_open {
+                state.picker_drag = None;
+                state.picker_snapped_hue = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_theme_picker(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if !state.theme_picker_open {
+                return;
+            }
+            state.theme_picker_open = false;
+            state.picker_drag = None;
+            state.picker_snapped_hue = None;
+        }
+        cx.notify();
+    }
+
+    /// Mutate the active space's theme in place; returns the space id and the
+    /// resulting theme so callers can serialize a `space_theme_changed` event.
+    /// `None` when there is no active space.
+    fn edit_active_space_theme(
+        &self,
+        edit: impl FnOnce(&mut SpaceTheme),
+    ) -> Option<(uuid::Uuid, SpaceTheme)> {
+        BROWSER.with(|browser| {
+            let mut browser = browser.borrow_mut();
+            let active = browser.active_space_id?;
+            let space = browser.spaces.iter_mut().find(|space| space.id == active)?;
+            edit(&mut space.theme);
+            Some((active, space.theme.clone()))
+        })
+    }
+
+    /// The active space's theme (a clone), or `None` when no space is active.
+    fn active_space_theme(&self) -> Option<SpaceTheme> {
+        BROWSER.with(|browser| {
+            let browser = browser.borrow();
+            let active = browser.active_space_id?;
+            browser
+                .spaces
+                .iter()
+                .find(|space| space.id == active)
+                .map(|space| space.theme.clone())
+        })
+    }
+
+    fn emit_active_space_theme(&self, id: uuid::Uuid, theme: &SpaceTheme) {
+        self.send_event(&components::space_theme_changed_event(&id.to_string(), theme));
+    }
+
+    /// Appearance segmented control — updates and persists immediately.
+    fn set_picker_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        if let Some((id, theme)) = self.edit_active_space_theme(|t| t.appearance = appearance) {
+            self.emit_active_space_theme(id, &theme);
+        }
+        cx.notify();
+    }
+
+    /// Apply a whole preset swatch (colors + grain + appearance).
+    fn apply_preset(&mut self, preset: SpaceTheme, cx: &mut Context<Self>) {
+        if let Some((id, theme)) = self.edit_active_space_theme(|t| *t = preset) {
+            self.emit_active_space_theme(id, &theme);
+        }
+        cx.notify();
+    }
+
+    fn page_swatches(&mut self, delta: isize, page_count: usize, cx: &mut Context<Self>) {
+        if page_count == 0 {
+            return;
+        }
+        {
+            let mut state = self.state.borrow_mut();
+            let current = state.theme_picker_page as isize;
+            state.theme_picker_page =
+                (current + delta).rem_euclid(page_count as isize) as usize;
+        }
+        cx.notify();
+    }
+
+    /// Preset hues the puck snaps to (the swatches' primary seed hues).
+    fn snap_hues() -> Vec<f32> {
+        SpaceTheme::picker_swatches()
+            .iter()
+            .filter_map(|swatch| swatch.seed_colors.first().map(|seed| seed.h))
+            .collect()
+    }
+
+    fn begin_color_field_drag(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.state.borrow_mut().picker_drag = Some(PickerDrag::ColorField);
+        self.update_color_field(position, cx);
+    }
+
+    fn begin_grain_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        self.state.borrow_mut().picker_drag = Some(PickerDrag::Grain);
+        self.update_grain(position, cx);
+    }
+
+    /// Map a window-space pointer position onto the hue/saturation field and
+    /// live-retint the active space's primary seed. Snaps to preset hues and
+    /// fires the alignment haptic on entering a snap.
+    fn update_color_field(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let bounds = match self.state.borrow().picker_field_bounds {
+            Some(bounds) => bounds,
+            None => return,
+        };
+        let origin_x: f32 = bounds.origin.x.into();
+        let origin_y: f32 = bounds.origin.y.into();
+        let width: f32 = bounds.size.width.into();
+        let height: f32 = bounds.size.height.into();
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let px_x: f32 = position.x.into();
+        let px_y: f32 = position.y.into();
+        let mut hue = ((px_x - origin_x) / width).clamp(0.0, 1.0);
+        let saturation = (1.0 - (px_y - origin_y) / height).clamp(0.0, 1.0);
+
+        // Snap the hue to the nearest preset hue within a small band.
+        let snapped_to = Self::snap_hues()
+            .into_iter()
+            .find(|snap| (hue - snap).abs() < 0.02);
+        if let Some(snap) = snapped_to {
+            hue = snap;
+        }
+        let previous = self.state.borrow().picker_snapped_hue;
+        let entered_snap = match (previous, snapped_to) {
+            (None, Some(_)) => true,
+            (Some(prev), Some(snap)) => (prev - snap).abs() > 1e-4,
+            _ => false,
+        };
+        self.state.borrow_mut().picker_snapped_hue = snapped_to;
+        if entered_snap {
+            self.send_event(components::haptic_event_json(
+                components::HapticPattern::Alignment,
+            ));
+        }
+
+        // Fixed working lightness keeps the puck's color matching the field
+        // (the frame band re-derives lightness in `Theme::resolve` anyway).
+        let seed = gpui::hsla(hue, saturation, 0.5, 1.0);
+        self.edit_active_space_theme(|theme| {
+            if theme.seed_colors.is_empty() {
+                theme.seed_colors.push(seed);
+            } else {
+                theme.seed_colors[0] = seed;
+            }
+        });
+        cx.notify();
+    }
+
+    /// Map a window-space pointer x onto the grain track and live-retint. Fires
+    /// the level-change haptic when a detent boundary is crossed.
+    fn update_grain(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let bounds = match self.state.borrow().picker_grain_bounds {
+            Some(bounds) => bounds,
+            None => return,
+        };
+        let origin_x: f32 = bounds.origin.x.into();
+        let width: f32 = bounds.size.width.into();
+        if width <= 0.0 {
+            return;
+        }
+        let px_x: f32 = position.x.into();
+        let grain = ((px_x - origin_x) / width).clamp(0.0, 1.0);
+
+        // Read the pre-edit grain so we can detect a detent crossing, then write.
+        let previous = match self.active_space_theme() {
+            Some(theme) => theme.grain,
+            None => return,
+        };
+        self.edit_active_space_theme(|theme| theme.grain = grain);
+        const DETENTS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let crossed = DETENTS.iter().any(|&detent| {
+            (previous < detent && grain >= detent) || (previous > detent && grain <= detent)
+        });
+        if crossed {
+            self.send_event(components::haptic_event_json(
+                components::HapticPattern::LevelChange,
+            ));
+        }
+        cx.notify();
+    }
+
+    /// Release a picker drag: clear drag state and persist the final theme.
+    fn end_picker_drag(&mut self, cx: &mut Context<Self>) {
+        let was_dragging = {
+            let mut state = self.state.borrow_mut();
+            let dragging = state.picker_drag.take().is_some();
+            state.picker_snapped_hue = None;
+            dragging
+        };
+        if !was_dragging {
+            return;
+        }
+        if let Some(theme) = self.active_space_theme() {
+            if let Some(id) = BROWSER.with(|browser| browser.borrow().active_space_id) {
+                self.emit_active_space_theme(id, &theme);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
         {
             let mut state = self.state.borrow_mut();
@@ -456,7 +679,14 @@ impl Render for BrowserFrame {
             )
         };
         let sidebar_collapsed = sidebar_width == px(0.0);
-        let sidebar_resizing = self.state.borrow().sidebar_resizing;
+        let (sidebar_resizing, picker_dragging, theme_picker_open) = {
+            let state = self.state.borrow();
+            (
+                state.sidebar_resizing,
+                state.picker_drag.is_some(),
+                state.theme_picker_open,
+            )
+        };
         let own_state = Rc::as_ptr(&self.state);
         let other_active_tabs: Vec<uuid::Uuid> = WINDOWS.with(|windows| {
             windows
@@ -617,6 +847,32 @@ impl Render for BrowserFrame {
                 .on_mouse_up_out(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| this.end_sidebar_resize(cx)),
+                )
+            })
+            // Theme-picker puck / grain drags track the pointer at the window
+            // level too (same rationale as the sidebar resize handle: a drag
+            // can travel over the web-content region). The picker probe stores
+            // each control's bounds, so `update_*` maps absolute positions.
+            .when(picker_dragging, |root| {
+                root.on_mouse_move(cx.listener(
+                    |this, event: &gpui::MouseMoveEvent, _, cx| {
+                        let drag = this.state.borrow().picker_drag;
+                        match drag {
+                            Some(PickerDrag::ColorField) => {
+                                this.update_color_field(event.position, cx)
+                            }
+                            Some(PickerDrag::Grain) => this.update_grain(event.position, cx),
+                            None => {}
+                        }
+                    },
+                ))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_picker_drag(cx)),
+                )
+                .on_mouse_up_out(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.end_picker_drag(cx)),
                 )
             })
             // Tab drag-reorder drop target (window-wide so a release anywhere
@@ -836,6 +1092,16 @@ impl Render for BrowserFrame {
                 select_all,
                 cx,
             ));
+        }
+
+        if theme_picker_open {
+            if let Some(space_theme) = spaces
+                .iter()
+                .find(|space| Some(space.id) == active_space_id)
+                .map(|space| space.theme.clone())
+            {
+                root = root.child(self.render_theme_picker(&space_theme, cx));
+            }
         }
 
         root
@@ -1231,6 +1497,16 @@ impl BrowserFrame {
                 space_element
             }))
             .child(
+                components::icon_button("theme-picker-toggle", "🖌", theme, true)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_theme_picker(cx);
+                        }),
+                    ),
+            )
+            .child(
                 div()
                     .id("new-space")
                     .flex()
@@ -1314,6 +1590,365 @@ impl BrowserFrame {
                         }),
                     )
                     .child("Bring it back"),
+            )
+    }
+
+    // --- Theme picker rendering --------------------------------------------
+
+    /// A zero-cost `canvas` probe that records the on-screen bounds of a picker
+    /// control every paint, so window-level drag handlers can map an absolute
+    /// pointer position onto that control. Overlays its (relative) parent.
+    fn picker_bounds_probe(&self, target: PickerDrag) -> impl IntoElement {
+        let state = self.state.clone();
+        gpui::canvas(
+            move |bounds, _window, _cx| {
+                if let Ok(mut state) = state.try_borrow_mut() {
+                    match target {
+                        PickerDrag::ColorField => state.picker_field_bounds = Some(bounds),
+                        PickerDrag::Grain => state.picker_grain_bounds = Some(bounds),
+                    }
+                }
+            },
+            |_bounds, _prepaint, _window, _cx| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn render_theme_picker(
+        &self,
+        space_theme: &SpaceTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let page = self.state.borrow().theme_picker_page;
+        div()
+            .id("theme-picker-layer")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.close_theme_picker(cx)),
+            )
+            .child(
+                div()
+                    .id("theme-picker")
+                    .absolute()
+                    .left(theme.space.md)
+                    .bottom(px(48.0))
+                    .w(px(248.0))
+                    .p(theme.space.lg)
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space.md)
+                    .bg(theme.palette_bg)
+                    .rounded(theme.radius.lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow(theme.panel_shadow())
+                    // Clicks inside the popover must not reach the catcher.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(self.render_picker_appearance(space_theme, cx))
+                    .child(self.render_picker_color_field(space_theme, cx))
+                    .child(self.render_picker_swatches(space_theme, page, cx))
+                    .child(self.render_picker_grain(space_theme, cx)),
+            )
+    }
+
+    fn render_picker_appearance(
+        &self,
+        space_theme: &SpaceTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let is_dark = space_theme.appearance.is_dark();
+        div()
+            .flex()
+            .gap(theme.space.xs)
+            .p(theme.space.xs)
+            .rounded(theme.radius.md)
+            .bg(theme.input_bg)
+            .child(self.render_appearance_segment(
+                "picker-appearance-dark",
+                "Dark",
+                Appearance::Dark,
+                is_dark,
+                cx,
+            ))
+            .child(self.render_appearance_segment(
+                "picker-appearance-light",
+                "Light",
+                Appearance::Light,
+                !is_dark,
+                cx,
+            ))
+    }
+
+    fn render_appearance_segment(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        appearance: Appearance,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let mut segment = div()
+            .id(id)
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(24.0))
+            .rounded(theme.radius.sm)
+            .cursor_pointer()
+            .text_size(theme.text.section_header)
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| this.set_picker_appearance(appearance, cx)),
+            )
+            .child(label);
+        if active {
+            segment = segment
+                .bg(theme.surface_active)
+                .text_color(theme.text_primary);
+        } else {
+            segment = segment
+                .text_color(theme.text_secondary)
+                .hover(|style| style.bg(theme.surface_hover).text_color(theme.text_primary));
+        }
+        segment
+    }
+
+    /// The hue/saturation field: x -> hue, y -> saturation at a fixed working
+    /// lightness. GPUI's `Background` carries only two color stops, so the hue
+    /// sweep is approximated as discrete vertical columns; a single 2-stop
+    /// vertical gradient then fades to neutral to model the saturation axis.
+    fn render_picker_color_field(
+        &self,
+        space_theme: &SpaceTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let seed = space_theme
+            .seed_colors
+            .first()
+            .copied()
+            .unwrap_or_else(|| gpui::hsla(0.0, 0.0, 0.5, 1.0));
+        let field_width = 220.0_f32;
+        let field_height = 120.0_f32;
+        const HUE_COLUMNS: usize = 30;
+
+        let hue_strip = div().absolute().inset_0().flex().children(
+            (0..HUE_COLUMNS).map(|column| {
+                let hue = column as f32 / HUE_COLUMNS as f32;
+                div().flex_1().h_full().bg(gpui::hsla(hue, 1.0, 0.5, 1.0))
+            }),
+        );
+        let saturation_overlay = div().absolute().inset_0().bg(gpui::linear_gradient(
+            180.0,
+            gpui::linear_color_stop(gpui::hsla(0.0, 0.0, 0.5, 0.0), 0.0),
+            gpui::linear_color_stop(gpui::hsla(0.0, 0.0, 0.5, 1.0), 1.0),
+        ));
+
+        let puck_radius = 7.0_f32;
+        let puck_x = seed.h.clamp(0.0, 1.0) * field_width;
+        let puck_y = (1.0 - seed.s.clamp(0.0, 1.0)) * field_height;
+        let puck = div()
+            .absolute()
+            .left(px(puck_x - puck_radius))
+            .top(px(puck_y - puck_radius))
+            .size(px(puck_radius * 2.0))
+            .rounded_full()
+            .border_2()
+            .border_color(gpui::hsla(0.0, 0.0, 1.0, 1.0))
+            .bg(gpui::hsla(seed.h, seed.s, 0.5, 1.0))
+            .shadow(theme.island_shadow());
+
+        div()
+            .id("picker-color-field")
+            .relative()
+            .w(px(field_width))
+            .h(px(field_height))
+            .rounded(theme.radius.md)
+            .overflow_hidden()
+            .cursor_crosshair()
+            .child(hue_strip)
+            .child(saturation_overlay)
+            .child(self.picker_bounds_probe(PickerDrag::ColorField))
+            .child(puck)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.begin_color_field_drag(event.position, cx);
+                }),
+            )
+    }
+
+    fn render_picker_swatches(
+        &self,
+        space_theme: &SpaceTheme,
+        page: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let swatches = SpaceTheme::picker_swatches();
+        const PER_PAGE: usize = 5;
+        let page_count = swatches.len().div_ceil(PER_PAGE).max(1);
+        let page = page % page_count;
+        let start = page * PER_PAGE;
+
+        let visible = swatches
+            .iter()
+            .skip(start)
+            .take(PER_PAGE)
+            .cloned()
+            .collect::<Vec<_>>();
+
+        div()
+            .flex()
+            .items_center()
+            .gap(theme.space.xs)
+            .child(
+                components::icon_button("picker-swatch-prev", "‹", theme, true).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| this.page_swatches(-1, page_count, cx)),
+                ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(theme.space.sm)
+                    .children(visible.into_iter().enumerate().map(|(offset, swatch)| {
+                        let active = space_theme.approx_eq(&swatch);
+                        let swatch_bg: gpui::Background = match swatch.seed_colors.as_slice() {
+                            [] => gpui::hsla(0.0, 0.0, 0.5, 1.0).into(),
+                            [only] => (*only).into(),
+                            [first, .., last] => gpui::linear_gradient(
+                                180.0,
+                                gpui::linear_color_stop(*first, 0.0),
+                                gpui::linear_color_stop(*last, 1.0),
+                            ),
+                        };
+                        let mut chip = div()
+                            .id(ElementId::Name(
+                                format!("picker-swatch-{}", start + offset).into(),
+                            ))
+                            .size(px(24.0))
+                            .rounded(theme.radius.md)
+                            .cursor_pointer()
+                            .bg(swatch_bg)
+                            .border_2();
+                        if active {
+                            chip = chip.border_color(theme.text_primary);
+                        } else {
+                            chip = chip
+                                .border_color(theme.border)
+                                .hover(|style| style.border_color(theme.border_strong));
+                        }
+                        chip.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.apply_preset(swatch.clone(), cx);
+                            }),
+                        )
+                    })),
+            )
+            .child(
+                components::icon_button("picker-swatch-next", "›", theme, true).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| this.page_swatches(1, page_count, cx)),
+                ),
+            )
+    }
+
+    fn render_picker_grain(
+        &self,
+        space_theme: &SpaceTheme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let grain = space_theme.grain.clamp(0.0, 1.0);
+        let track_width = 220.0_f32;
+        let thumb = 14.0_f32;
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.space.xs)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(theme.text.section_header)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_muted)
+                            .child("GRAIN"),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_secondary)
+                            .child(format!("{}%", (grain * 100.0).round() as i32)),
+                    ),
+            )
+            .child(
+                div()
+                    .id("picker-grain-track")
+                    .relative()
+                    .w(px(track_width))
+                    .h(px(20.0))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.begin_grain_drag(event.position, cx);
+                        }),
+                    )
+                    .child(self.picker_bounds_probe(PickerDrag::Grain))
+                    // Base track line.
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(px(8.0))
+                            .h(px(4.0))
+                            .rounded_full()
+                            .bg(theme.input_bg),
+                    )
+                    // Filled portion up to the current value.
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(8.0))
+                            .h(px(4.0))
+                            .w(px((track_width * grain).max(0.0)))
+                            .rounded_full()
+                            .bg(theme.accent),
+                    )
+                    // Draggable thumb.
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px((track_width * grain - thumb / 2.0).clamp(0.0, track_width - thumb)))
+                            .top(px((20.0 - thumb) / 2.0))
+                            .size(px(thumb))
+                            .rounded_full()
+                            .bg(theme.text_primary)
+                            .border_1()
+                            .border_color(theme.border_strong)
+                            .shadow(theme.island_shadow()),
+                    ),
             )
     }
 

@@ -115,6 +115,32 @@ impl SpaceTheme {
         ]
     }
 
+    /// A single-seed space at a given hue (fixed saturation/lightness in the
+    /// picker's working band). Used for the extra one-tap color swatches the
+    /// theme picker offers alongside the curated multi-seed presets.
+    pub fn single_seed(hue_degrees: f32, appearance: Appearance) -> SpaceTheme {
+        SpaceTheme {
+            seed_colors: vec![hsla(hue_degrees / 360.0, 0.55, 0.5, 1.0)],
+            grain: 0.0,
+            appearance,
+        }
+    }
+
+    /// The swatch strip the theme picker shows: the curated multi-seed presets
+    /// followed by a handful of single-hue seeds. Clicking a swatch applies the
+    /// whole [`SpaceTheme`] (colors + grain + appearance).
+    pub fn picker_swatches() -> Vec<SpaceTheme> {
+        let mut swatches = Self::preset_ring();
+        swatches.extend([
+            Self::single_seed(0.0, Appearance::Dark),   // red
+            Self::single_seed(45.0, Appearance::Dark),  // amber
+            Self::single_seed(140.0, Appearance::Dark), // green
+            Self::single_seed(210.0, Appearance::Dark), // blue
+            Self::single_seed(300.0, Appearance::Dark), // magenta
+        ]);
+        swatches
+    }
+
     /// The next preset after `self` in [`preset_ring`], matched by approximate
     /// seed equality. A theme that matches no preset (e.g. a future custom
     /// theme) advances to the first non-default preset so alt-click always
@@ -129,8 +155,9 @@ impl SpaceTheme {
     }
 
     /// Cheap fuzzy equality for preset-ring matching (seed count + per-channel
-    /// epsilon on colors, grain, and appearance).
-    fn approx_eq(&self, other: &SpaceTheme) -> bool {
+    /// epsilon on colors, grain, and appearance). Also used by the theme
+    /// picker to highlight the swatch matching the active space.
+    pub fn approx_eq(&self, other: &SpaceTheme) -> bool {
         if self.appearance != other.appearance
             || (self.grain - other.grain).abs() > 0.02
             || self.seed_colors.len() != other.seed_colors.len()
