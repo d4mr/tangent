@@ -347,7 +347,7 @@ mod theme {
 
 impl Render for BrowserFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (active_tab_id, url_text, palette_mode, palette_input, sidebar_width) = {
+        let (active_tab_id, url_text, palette_mode, palette_input, sidebar_width, ghost) = {
             let state = self.state.borrow();
             (
                 state.active_tab_id,
@@ -355,6 +355,7 @@ impl Render for BrowserFrame {
                 state.palette_mode,
                 state.palette_input.clone(),
                 state.sidebar_width,
+                state.ghost.clone(),
             )
         };
         let own_state = Rc::as_ptr(&self.state);
@@ -494,6 +495,16 @@ impl Render for BrowserFrame {
                     .h(px(edge_padding))
                     .bg(theme::edge()),
             );
+
+        if let Some((ghost_tab_id, ghost_title)) = ghost {
+            root = root.child(self.render_ghost(
+                ghost_tab_id,
+                &ghost_title,
+                sidebar_width,
+                px(url_bar_height),
+                cx,
+            ));
+        }
 
         if palette_mode != PaletteMode::Closed {
             root = root.child(self.render_command_palette(palette_mode, &palette_input, cx));
@@ -661,6 +672,71 @@ impl BrowserFrame {
                         }),
                     )
                     .child("+"),
+            )
+    }
+
+    fn render_ghost(
+        &self,
+        tab_id: uuid::Uuid,
+        title: &str,
+        sidebar_width: gpui::Pixels,
+        url_bar_height: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let tab_id_string = tab_id.to_string();
+        let display_title = if title.is_empty() {
+            "This tab".to_string()
+        } else {
+            title.to_string()
+        };
+        // Covers the (empty) content region. TODO(tangent): render the tab's
+        // last snapshot blurred behind this once snapshot capture lands; a
+        // solid frame tone stands in until then.
+        div()
+            .id("ghost-viewport")
+            .absolute()
+            .left(sidebar_width)
+            .top(url_bar_height)
+            .right_0()
+            .bottom_0()
+            .bg(theme::palette_bg())
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme::text_primary())
+                    .child(display_title),
+            )
+            .child(
+                div()
+                    .text_color(theme::text_muted())
+                    .child("Open in another window"),
+            )
+            .child(
+                div()
+                    .id("ghost-bring-back")
+                    .mt(px(6.0))
+                    .px(px(14.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(theme::surface_active())
+                    .hover(|s| s.bg(theme::input_bg()))
+                    .cursor_pointer()
+                    .text_color(theme::text_primary())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, _cx| {
+                            let event = format!(
+                                r#"{{"type":"tab_bring_back","tab_id":"{tab_id_string}"}}"#
+                            );
+                            this.send_event(&event);
+                        }),
+                    )
+                    .child("Bring it back"),
             )
     }
 

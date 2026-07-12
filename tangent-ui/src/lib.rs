@@ -441,6 +441,42 @@ pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) 
     });
 }
 
+/// Show the ghost viewport: another window took this window's last tab.
+/// `tab_uuid` is the tab's UUID string; `title` its last known title.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_ghost(
+    handle: *mut c_void,
+    tab_uuid: *const c_char,
+    title: *const c_char,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    if tab_uuid.is_null() {
+        return;
+    }
+    let Ok(tab_id) = c_str_to_string(tab_uuid).parse::<uuid::Uuid>() else {
+        return;
+    };
+    let title = if title.is_null() {
+        String::new()
+    } else {
+        c_str_to_string(title)
+    };
+    handle.entry.state.borrow_mut().ghost = Some((tab_id, title));
+    frame::notify_window(&handle.entry);
+}
+
+/// Hide the ghost viewport (a tab is active in this window again).
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_clear_ghost(handle: *mut c_void) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    handle.entry.state.borrow_mut().ghost = None;
+    frame::notify_window(&handle.entry);
+}
+
 /// Bridge version.
 #[no_mangle]
 pub extern "C" fn tangent_gpui_version() -> *const c_char {

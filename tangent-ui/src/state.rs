@@ -65,6 +65,9 @@ pub struct WindowState {
     pub palette_mode: PaletteMode,
     pub palette_input: String,
     pub sidebar_width: Pixels,
+    /// Set when another window took this window's last tab: (tab id, title).
+    /// The frame renders a bring-back ghost in the content region.
+    pub ghost: Option<(Uuid, String)>,
     pub width: f64,
     pub height: f64,
     pub user_data: *mut c_void,
@@ -86,6 +89,7 @@ impl WindowState {
             palette_mode: PaletteMode::Closed,
             palette_input: String::new(),
             sidebar_width: px(200.0),
+            ghost: None,
             width,
             height,
             user_data,
