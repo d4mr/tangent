@@ -233,6 +233,9 @@ pub struct WindowState {
     pub extension_actions: Vec<ExtensionAction>,
     /// Active tab's zoom percent (host-pushed). 100 = default (no indicator).
     pub zoom_percent: i32,
+    /// Local hour (0–23) for the empty-state greeting, pushed by the host on
+    /// each state push. 255 = unset → the greeting falls back to "Good evening".
+    pub local_hour: u8,
     pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
@@ -371,6 +374,7 @@ impl WindowState {
             archived_tabs: Vec::new(),
             extension_actions: Vec::new(),
             zoom_percent: 100,
+            local_hour: 255,
             boost_editor: None,
             active_space_id: None,
             space_slide: None,

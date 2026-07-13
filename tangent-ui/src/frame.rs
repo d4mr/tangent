@@ -203,6 +203,9 @@ pub fn create_window(
                         tabs_seeded: false,
                         list_anim_task: None,
                         boost_task: None,
+                        landing_arrival: None,
+                        prev_empty_state: false,
+                        landing_task: None,
                     })
                 },
             )
@@ -290,6 +293,14 @@ pub struct BrowserFrame {
     /// flash); alive only while the panel is open. §0: the boost editor is the
     /// one modal-ish surface that gets its own clock.
     boost_task: Option<Task<()>>,
+    /// Empty-state "Landing" arrival: set on the
+    /// empty_state false→true edge; drives the frost/greeting/tile-stagger
+    /// arrival. Cleared when it completes so a bounce back replays it.
+    landing_arrival: Option<std::time::Instant>,
+    /// Tracks the previous frame's empty_state to detect the arrival edge.
+    prev_empty_state: bool,
+    /// 16ms notify loop while the landing arrival animates (pill-task pattern).
+    landing_task: Option<Task<()>>,
 }
 
 impl BrowserFrame {
@@ -2526,39 +2537,61 @@ impl Render for BrowserFrame {
                 bar_height,
                 cx,
             ));
-        } else if empty_state {
-            // True empty state (no tabs, no NTP): a frosted, theme-tinted
-            // glass over the content hole — the transparent window lets the
-            // desktop show through underneath. The host auto-opens the
-            // palette over this.
-            let seed = self
-                .theme
-                .frame_base;
-            root = root.child(
-                div()
-                    .absolute()
-                    .left(sidebar_width)
-                    .top(edge + bar_height)
-                    .right(edge)
-                    .bottom(edge)
-                    .rounded_bl(radius)
-                    .rounded_br(radius)
-                    .bg(seed.alpha(0.55))
-                    .child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(radius)
-                            .bg(gpui::linear_gradient(
-                                160.0,
-                                gpui::linear_color_stop(
-                                    theme.surface_hover.alpha(0.35),
-                                    0.0,
-                                ),
-                                gpui::linear_color_stop(seed.alpha(0.0), 1.0),
-                            )),
-                    ),
-            );
+        }
+        // Landing arrival edge: when the empty state first appears, arm the
+        // arrival clock (frost condense + greeting settle + tile stagger).
+        if empty_state && !self.prev_empty_state {
+            self.landing_arrival = Some(std::time::Instant::now());
+        }
+        self.prev_empty_state = empty_state;
+        if empty_state {
+            let space_name = spaces
+                .iter()
+                .find(|s| Some(s.id) == active_space_id)
+                .map(|s| s.name.clone())
+                .unwrap_or_default();
+            let archived = self.state.borrow().archived_tabs.clone();
+            root = root.child(self.render_landing(
+                &tabs,
+                &active_saved,
+                &archived,
+                &space_name,
+                &palette_input,
+                sidebar_width,
+                cx,
+            ));
+            // 16ms arrival clock, alive until the last tile settles (~400ms).
+            let arriving = self
+                .landing_arrival
+                .map(|a| a.elapsed().as_millis() < 400)
+                .unwrap_or(false);
+            if arriving {
+                if self.landing_task.is_none() {
+                    self.landing_task = Some(cx.spawn(async move |this, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(16))
+                                .await;
+                            let keep_going = this.update(cx, |frame, cx| {
+                                let live = frame
+                                    .landing_arrival
+                                    .map(|a| a.elapsed().as_millis() < 400)
+                                    .unwrap_or(false);
+                                cx.notify();
+                                live
+                            });
+                            if !matches!(keep_going, Ok(true)) {
+                                break;
+                            }
+                        }
+                    }));
+                }
+            } else {
+                self.landing_task = None;
+                self.landing_arrival = None;
+            }
+        } else {
+            self.landing_task = None;
         }
 
         if palette_mode != PaletteMode::Closed {
@@ -4927,6 +4960,316 @@ impl BrowserFrame {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn render_landing(
+        &self,
+        tabs: &[crate::state::Tab],
+        saved: &[crate::state::SavedTab],
+        archived: &[crate::state::ArchivedTab],
+        space_name: &str,
+        palette_input: &str,
+        sidebar_width: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let seed = theme.frame_base;
+        let edge = theme.metrics.edge_padding;
+        let bar_height = theme.metrics.top_bar_height;
+        let radius = theme.metrics.island_radius;
+
+        // Focus frost: typing deepens the glass 0.55 → 0.72 across 8 chars.
+        let q = palette_input.chars().count().min(8) as f32;
+        let frost = crate::theme::FROST_REST
+            + (crate::theme::FROST_FOCUS - crate::theme::FROST_REST) * (q / 8.0);
+        // Launcher strata recede the moment intent is typed (results cover them);
+        // the greeting never flinches.
+        let launcher_op = if palette_input.is_empty() { 1.0 } else { 0.0 };
+
+        // Arrival clocks.
+        let elapsed_ms = self
+            .landing_arrival
+            .map(|a| a.elapsed().as_millis() as f32)
+            .unwrap_or(1000.0);
+        let ease = |t: f32| 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+        let group_t = ease((elapsed_ms / 160.0).min(1.0));
+        let frost_op = ease((elapsed_ms / 160.0).min(1.0));
+
+        // Favorites: pinned tabs, else the space's saved tabs. Unify into
+        // (event, url, title, favicon, loading) so the tile is source-agnostic.
+        struct Fav {
+            event: String,
+            url: String,
+            favicon: Option<std::sync::Arc<Vec<u8>>>,
+            loading: bool,
+        }
+        let pinned: Vec<Fav> = tabs
+            .iter()
+            .filter(|t| t.is_pinned)
+            .map(|t| Fav {
+                event: format!(r#"{{"type":"tab_selected","tab_id":"{}"}}"#, t.id),
+                url: t.url.clone(),
+                favicon: t.favicon_png.clone(),
+                loading: t.is_loading,
+            })
+            .collect();
+        let favs: Vec<Fav> = if !pinned.is_empty() {
+            pinned
+        } else {
+            saved
+                .iter()
+                .map(|s| Fav {
+                    event: format!(
+                        r#"{{"type":"saved_tab_activated","tab_id":"{}"}}"#,
+                        s.id
+                    ),
+                    url: s.url.clone(),
+                    favicon: s.favicon_png.clone(),
+                    loading: false,
+                })
+                .collect()
+        };
+        let favs: Vec<Fav> = favs.into_iter().take(8).collect();
+
+        let mut frost_div = div()
+            .absolute()
+            .left(sidebar_width)
+            .top(edge + bar_height)
+            .right(edge)
+            .bottom(edge)
+            .rounded_bl(radius)
+            .rounded_br(radius)
+            .overflow_hidden()
+            .opacity(frost_op)
+            .bg(seed.alpha(frost))
+            // Existing 160° sheen (bottom-corners only — P2-11).
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .rounded_bl(radius)
+                    .rounded_br(radius)
+                    .bg(gpui::linear_gradient(
+                        160.0,
+                        gpui::linear_color_stop(theme.surface_hover.alpha(0.35), 0.0),
+                        gpui::linear_color_stop(seed.alpha(0.0), 1.0),
+                    )),
+            )
+            // Veil behind the top group so the greeting stays legible over a
+            // white desktop showing through the glass.
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(px(210.0))
+                    .bg(gpui::linear_gradient(
+                        180.0,
+                        gpui::linear_color_stop(seed.alpha(0.30), 0.0),
+                        gpui::linear_color_stop(seed.alpha(0.0), 1.0),
+                    )),
+            );
+
+        // Top group: kicker (space, in accent_soft caps) + greeting.
+        frost_div = frost_div.child(
+            div()
+                .absolute()
+                .top(px(72.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .opacity(group_t)
+                .mt(px(10.0 * (1.0 - group_t)))
+                .when(!space_name.is_empty(), |g| {
+                    g.child(
+                        div()
+                            .h(px(14.0))
+                            .text_size(theme.text.section_header)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.accent_soft)
+                            .child(space_name.to_uppercase()),
+                    )
+                })
+                .child(
+                    div()
+                        .mt(px(6.0))
+                        .text_size(theme.text.greeting)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .line_height(px(26.0))
+                        .child(greeting_for_hour(self.state.borrow().local_hour)),
+                ),
+        );
+
+        // Favorites grid (recedes while typing).
+        if !favs.is_empty() && launcher_op > 0.0 {
+            let mut grid = div()
+                .absolute()
+                .top(px(248.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_wrap()
+                .justify_center()
+                .gap(theme.space.lg);
+            for (ix, fav) in favs.iter().enumerate() {
+                let delay = (ix as f32 * 20.0).min(120.0);
+                let tile_t = ease(((elapsed_ms - delay) / 140.0).clamp(0.0, 1.0));
+                let host = format_url(&fav.url);
+                let mono = host
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_default();
+                // Tile glyph: favicon bitmap or a monogram disc (never a globe).
+                let glyph: gpui::AnyElement = if fav.loading {
+                    div()
+                        .size(px(7.0))
+                        .rounded_full()
+                        .bg(theme.accent)
+                        .into_any_element()
+                } else if let Some(png) = &fav.favicon {
+                    let image = std::sync::Arc::new(Image::from_bytes(
+                        ImageFormat::Png,
+                        (**png).clone(),
+                    ));
+                    img(image)
+                        .size(px(24.0))
+                        .rounded(theme.radius.xs)
+                        .into_any_element()
+                } else {
+                    div()
+                        .size(px(28.0))
+                        .rounded_full()
+                        .bg(theme.surface_hover)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(theme.text.space_title)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_secondary)
+                        .child(mono)
+                        .into_any_element()
+                };
+                let event = fav.event.clone();
+                grid = grid.child(
+                    div()
+                        .id(ElementId::Name(format!("landing-tile-{ix}").into()))
+                        .w(px(76.0))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .opacity(tile_t)
+                        .mt(px(6.0 * (1.0 - tile_t)))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .size(px(64.0))
+                                .rounded(theme.radius.lg)
+                                .bg(theme.tile_bg)
+                                .border_1()
+                                .border_color(theme.border)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(theme.surface_hover).border_color(theme.border_strong))
+                                .child(glyph),
+                        )
+                        .child(
+                            div()
+                                .mt(px(4.0))
+                                .h(px(14.0))
+                                .max_w(px(76.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(theme.text.url_text)
+                                .text_color(theme.text_muted)
+                                .child(host),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, _| {
+                                this.send_event(&event);
+                            }),
+                        ),
+                );
+            }
+            frost_div = frost_div.child(grid);
+        }
+
+        // Recently-archived reopen chips (the forgiveness row), bottom-pinned.
+        if !archived.is_empty() && launcher_op > 0.0 {
+            let chip_t = ease(((elapsed_ms - 120.0) / 140.0).clamp(0.0, 1.0));
+            let mut chips = div()
+                .flex()
+                .justify_center()
+                .gap(theme.space.md);
+            for (ix, a) in archived.iter().take(3).enumerate() {
+                let title = a.title.clone();
+                chips = chips.child(
+                    div()
+                        .id(ElementId::Name(format!("landing-arch-{ix}").into()))
+                        .flex()
+                        .items_center()
+                        .h(px(24.0))
+                        .px(px(10.0))
+                        .rounded(theme.radius.full)
+                        .bg(theme.tile_bg)
+                        .border_1()
+                        .border_color(theme.border)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.surface_hover))
+                        .text_size(theme.text.url_text)
+                        .text_color(theme.text_secondary)
+                        .child(
+                            div()
+                                .max_w(px(160.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(if title.is_empty() {
+                                    format_url(&a.url)
+                                } else {
+                                    title
+                                }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.send_event(&format!(
+                                    r#"{{"type":"tab_reopen_archived","index":{ix}}}"#
+                                ));
+                                this.close_palette(cx);
+                            }),
+                        ),
+                );
+            }
+            frost_div = frost_div.child(
+                div()
+                    .absolute()
+                    .bottom(px(40.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .opacity(chip_t)
+                    .child(
+                        div()
+                            .text_size(theme.text.section_header)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_muted)
+                            .child("RECENTLY ARCHIVED"),
+                    )
+                    .child(chips),
+            );
+        }
+
+        frost_div
+    }
+
     fn render_command_palette(
         &self,
         mode: PaletteMode,
@@ -4961,7 +5304,10 @@ impl BrowserFrame {
                 .flex()
                 .flex_col()
                 .items_center()
-                .pt(px(96.0))
+                // Landing: seated below the greeting lockup, not at the
+                // overlay-mode 96 — the empty-state palette is a composed page
+                // element, not a popup.
+                .pt(px(128.0))
         } else {
             div()
                 .id("palette-overlay")
@@ -5195,6 +5541,19 @@ impl BrowserFrame {
         }
 
         row
+    }
+}
+
+/// Time-aware greeting for the empty-state Landing. Chrome copy, not user
+/// data — no name, no punctuation. Out-of-range (unset = 255) → evening, the
+/// widest plausible band.
+fn greeting_for_hour(hour: u8) -> &'static str {
+    match hour {
+        5..=11 => "Good morning",
+        12..=16 => "Good afternoon",
+        17..=21 => "Good evening",
+        22..=23 | 0..=4 => "Late night",
+        _ => "Good evening",
     }
 }
 

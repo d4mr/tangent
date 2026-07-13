@@ -278,6 +278,8 @@ pub struct TypeScale {
     pub palette_input: Pixels,
     /// Monospace code (the boost editor CSS field).
     pub code_text: Pixels,
+    /// The empty-state greeting — the only chrome text above 14px.
+    pub greeting: Pixels,
 }
 
 impl Default for TypeScale {
@@ -289,9 +291,16 @@ impl Default for TypeScale {
             url_text: px(11.0),
             palette_input: px(14.0),
             code_text: px(12.0),
+            greeting: px(20.0),
         }
     }
 }
+
+/// Empty-state ("Landing") glass has exactly two intensities — the color IS
+/// `frame_base`, only the strength varies, so these are f32 alphas not tokens.
+pub const FROST_REST: f32 = 0.55;
+/// Reached as the palette query grows (typing sharpens the glass).
+pub const FROST_FOCUS: f32 = 0.72;
 
 /// Fixed chrome metrics shared by rendering and content-bounds reporting
 /// (frame.rs draws with these; state.rs `report_content_bounds` mirrors them
@@ -386,6 +395,9 @@ pub struct Theme {
     pub badge_bg: Hsla,
     /// Badge text (white).
     pub badge_text: Hsla,
+    /// Empty-state ("Landing") tile surface: frame-colored 55% backing so tiles
+    /// stay legible against a busy desktop showing through the glass.
+    pub tile_bg: Hsla,
 
     // --- Scales ---------------------------------------------------------------
     pub space: SpacingScale,
@@ -522,6 +534,14 @@ impl Theme {
             accent,
             accent_soft,
             on_accent,
+            // Landing tiles sit on glass, not the frame — back input_bg with the
+            // frame color first so they don't vanish against a busy desktop.
+            tile_bg: hsla(
+                frame_base.h,
+                frame_base.s,
+                if dark { 0.20 } else { 0.90 },
+                0.55,
+            ),
             // Badge red — fixed across appearances (hsla(4/360, 0.72, 0.50)).
             badge_bg: hsla(4.0 / 360.0, 0.72, 0.50, 1.0),
             badge_text: hsla(0.0, 0.0, 1.0, 1.0),
