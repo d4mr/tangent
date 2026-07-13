@@ -1319,6 +1319,12 @@ impl BrowserFrame {
                 return;
             }
         }
+        // A strong command match outranks search: "pip" runs Picture in
+        // Picture, it doesn't Google pip.
+        if let Some(command) = self.strong_command_match(&input) {
+            self.run_palette_command(&command, cx);
+            return;
+        }
         let target = match mode {
             PaletteMode::NewTab => "new_tab",
             _ => "active",
@@ -6804,10 +6810,24 @@ impl BrowserFrame {
         )
     }
 
-    fn render_palette_commands(&self, input: &str, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let theme = &self.theme;
-        // (label, keyword, glyph). Keyword is what the query matches against.
-        let mut commands: Vec<(&str, &str, &str)> = vec![
+    fn strong_command_match(&self, input: &str) -> Option<String> {
+        let q = input.trim().to_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        self.palette_command_defs().into_iter().find_map(|(label, kw, _)| {
+            let label_lc = label.to_lowercase();
+            if kw.split_whitespace().any(|w| w == q) || label_lc.starts_with(&q) {
+                Some(label)
+            } else {
+                None
+            }
+        })
+    }
+
+    /// (label, keywords, glyph) for every palette command in rank order.
+    fn palette_command_defs(&self) -> Vec<(String, String, &'static str)> {
+        let mut commands: Vec<(String, String, &'static str)> = vec![
             ("New Space", "new space create workspace", crate::icons::PLUS),
             ("Toggle Sidebar", "toggle sidebar hide show panel", crate::icons::PANEL_LEFT),
             ("Copy Current URL", "copy url link address", crate::icons::LINK),
@@ -6819,25 +6839,34 @@ impl BrowserFrame {
             ("Picture in Picture", "pip video pop out floating picture", crate::icons::PIP),
             ("Settings", "settings preferences options configure passwords autofill privacy", crate::icons::SETTINGS),
             ("Extensions", "extensions addons manage install", crate::icons::PUZZLE),
-        ];
-        // Account command — label swaps on sign-in state (only once pushed).
+        ]
+        .into_iter()
+        .map(|(l, k, g)| (l.to_string(), k.to_string(), g))
+        .collect();
         if let Some(account) = self.state.borrow().account.as_ref() {
             if account.signed_in {
                 commands.push((
-                    "Account Settings",
-                    "account settings sync google profile sign out",
+                    "Account Settings".into(),
+                    "account settings sync google profile sign out".into(),
                     crate::icons::USER_ROUND,
                 ));
             } else {
                 commands.push((
-                    "Sign in to Google",
-                    "sign in account google sync login",
+                    "Sign in to Google".into(),
+                    "sign in account google sync login".into(),
                     crate::icons::USER_ROUND,
                 ));
             }
         }
+        commands
+    }
+
+    fn render_palette_commands(&self, input: &str, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let theme = &self.theme;
+        let commands = self.palette_command_defs();
+        let strong = self.strong_command_match(input);
         let q = input.trim().to_lowercase();
-        let matches: Vec<&(&str, &str, &str)> = commands
+        let matches: Vec<&(String, String, &'static str)> = commands
             .iter()
             .filter(|(label, kw, _)| {
                 q.is_empty()
@@ -6859,6 +6888,9 @@ impl BrowserFrame {
                     let label = label.to_string();
                     let glyph = *glyph;
                     let action = label.clone();
+                    // Enter's target when the query IS this command (strong
+                    // match) — armed so the keyboard path is visible.
+                    let armed = strong.as_deref() == Some(label.as_str());
                     div()
                         .id(ElementId::Name(format!("palette-cmd-{ix}").into()))
                         .flex()
@@ -6870,7 +6902,8 @@ impl BrowserFrame {
                         .rounded(theme.radius.sm)
                         .cursor_pointer()
                         .text_size(theme.text.sidebar_row)
-                        .text_color(theme.text_secondary)
+                        .text_color(if armed { theme.text_primary } else { theme.text_secondary })
+                        .when(armed, |row| row.bg(theme.surface_active))
                         .hover(|s| s.bg(theme.surface_hover))
                         .on_mouse_down(
                             MouseButton::Left,
