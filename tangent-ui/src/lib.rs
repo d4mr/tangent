@@ -130,6 +130,16 @@ pub struct ReadingListEntryInfo {
     pub added_time_unix_sec: i64,
 }
 
+/// A Note from the host. Matches the C++ `FFINote`: three char* (id uuid string,
+/// title, body) then an int64 — natural alignment, NOT packed.
+#[repr(C)]
+pub struct NoteInfo {
+    pub id: *const c_char,
+    pub title: *const c_char,
+    pub body: *const c_char,
+    pub updated_time_unix_sec: i64,
+}
+
 /// An extension toolbar action from the host. Matches the C++
 /// `FFIExtensionActionInfo`: two char*, a byte pointer + length, a char*, then a
 /// trailing bool — natural alignment, NOT packed.
@@ -417,6 +427,80 @@ pub unsafe extern "C" fn tangent_gpui_window_set_reading_list(
         })
         .collect();
     handle.entry.state.borrow_mut().reading_list = list;
+    frame::notify_window(&handle.entry);
+}
+
+/// Replace ONE window's Notes (host-pushed newest-created-first for the active
+/// space). Bodies ride the push so a row-click opens with zero round-trip.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_notes(
+    handle: *mut c_void,
+    notes: *const NoteInfo,
+    count: usize,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    if notes.is_null() && count > 0 {
+        return;
+    }
+    let slice = if count > 0 {
+        unsafe { std::slice::from_raw_parts(notes, count) }
+    } else {
+        &[]
+    };
+    let list: Vec<crate::state::Note> = slice
+        .iter()
+        .map(|n| crate::state::Note {
+            id: uuid::Uuid::parse_str(&c_str_to_string(n.id)).unwrap_or_default(),
+            title: c_str_to_string(n.title),
+            body: c_str_to_string(n.body),
+            updated_time_unix_sec: n.updated_time_unix_sec,
+        })
+        .collect();
+    handle.entry.state.borrow_mut().notes = list;
+    frame::notify_window(&handle.entry);
+}
+
+/// Open the note capture panel for `id` (the create round-trip / deep-link
+/// path). GPUI seeds the editor from the already-pushed note, so the host must
+/// push state (set_notes) BEFORE calling this.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_open_note(
+    handle: *mut c_void,
+    id: *const c_char,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    let id = match uuid::Uuid::parse_str(&c_str_to_string(id)) {
+        Ok(id) => id,
+        Err(_) => return,
+    };
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        let seed = state
+            .notes
+            .iter()
+            .find(|n| n.id == id)
+            .map(|n| {
+                if n.body.is_empty() {
+                    n.title.clone()
+                } else {
+                    format!("{}\n{}", n.title, n.body)
+                }
+            })
+            .unwrap_or_default();
+        state.note_editor = Some(crate::state::NoteEditor {
+            id,
+            flushed: seed.clone(),
+            buffer: seed,
+            opened_at: std::time::Instant::now(),
+            last_edit: None,
+            save_pulse: None,
+            closing: None,
+        });
+    }
     frame::notify_window(&handle.entry);
 }
 

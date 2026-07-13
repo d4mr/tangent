@@ -210,6 +210,9 @@ pub fn create_window(
                         rl_show_all: false,
                         ghost_morph: None,
                         prev_as_tile: false,
+                        nt_collapsed: false,
+                        nt_show_all: false,
+                        note_panel_task: None,
                     })
                 },
             )
@@ -315,6 +318,12 @@ pub struct BrowserFrame {
     ghost_morph: Option<(std::time::Instant, bool)>,
     /// The ghost's tile-ness last frame, to detect the favorites-zone flip.
     prev_as_tile: bool,
+    /// Notes section collapsed / overflow-expanded (per-session).
+    nt_collapsed: bool,
+    nt_show_all: bool,
+    /// 16ms notify loop while the note capture panel is open (bloom + autosave
+    /// debounce + save pulse + close exit). The one panel task Notes gets.
+    note_panel_task: Option<Task<()>>,
 }
 
 impl BrowserFrame {
@@ -1312,6 +1321,13 @@ impl BrowserFrame {
             self.handle_boost_key(event, cx);
             return;
         }
+        // Note capture panel owns keys while open (unless the palette is up).
+        if self.state.borrow().note_editor.is_some()
+            && self.state.borrow().palette_mode == PaletteMode::Closed
+        {
+            self.handle_note_key(event, cx);
+            return;
+        }
         if self.state.borrow().palette_mode == PaletteMode::Closed {
             return;
         }
@@ -1536,6 +1552,159 @@ impl BrowserFrame {
     fn close_boost_editor(&mut self, cx: &mut Context<Self>) {
         self.state.borrow_mut().boost_editor = None;
         self.send_event(r#"{"type":"rename_ended"}"#);
+        cx.notify();
+    }
+
+    // --- Notes (per-space quick capture) ------------------------------------
+
+    /// Open the capture panel for a note whose body GPUI already holds — instant,
+    /// no round-trip. Closes the boost panel first (one floating panel at a time).
+    fn open_note_local(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) {
+        let seed = {
+            let s = self.state.borrow();
+            s.notes.iter().find(|n| n.id == id).map(|n| {
+                if n.body.is_empty() {
+                    n.title.clone()
+                } else {
+                    format!("{}\n{}", n.title, n.body)
+                }
+            })
+        };
+        let Some(seed) = seed else { return };
+        {
+            let mut s = self.state.borrow_mut();
+            s.boost_editor = None;
+            s.note_editor = Some(crate::state::NoteEditor {
+                id,
+                flushed: seed.clone(),
+                buffer: seed,
+                opened_at: std::time::Instant::now(),
+                last_edit: None,
+                save_pulse: None,
+                closing: None,
+            });
+        }
+        // Grab key focus (host routes keys while a panel wants them).
+        self.blink_on = true;
+        self.start_caret_blink(cx);
+        self.send_event(r#"{"type":"boost_editor_requested"}"#);
+        self.send_event(&format!(r#"{{"type":"note_open","id":"{id}"}}"#));
+        cx.notify();
+    }
+
+    /// Emit note_save for the open editor if its buffer diverged from `flushed`,
+    /// splitting title (first line, trimmed) from body. Advances `flushed`.
+    fn flush_note(&mut self) {
+        let payload = {
+            let mut s = self.state.borrow_mut();
+            match s.note_editor.as_mut() {
+                Some(e) if e.buffer != e.flushed => {
+                    e.flushed = e.buffer.clone();
+                    e.last_edit = None;
+                    e.save_pulse = Some(std::time::Instant::now());
+                    let (title, body) = match e.buffer.split_once('\n') {
+                        Some((t, b)) => (t.trim().to_string(), b.to_string()),
+                        None => (e.buffer.trim().to_string(), String::new()),
+                    };
+                    Some((e.id, title, body))
+                }
+                _ => None,
+            }
+        };
+        if let Some((id, title, body)) = payload {
+            self.send_event(&format!(
+                r#"{{"type":"note_save","id":"{}","title":"{}","body":"{}"}}"#,
+                id,
+                json_escape(&title),
+                json_escape(&body)
+            ));
+        }
+    }
+
+    /// Close the capture panel: flush first, then hand key focus back. A
+    /// pristine-empty note (never saved, all whitespace) is deleted, not saved.
+    fn close_note_editor(&mut self, cx: &mut Context<Self>) {
+        let pristine_empty = {
+            let s = self.state.borrow();
+            s.note_editor
+                .as_ref()
+                .map(|e| e.buffer.trim().is_empty() && e.flushed.trim().is_empty())
+                .unwrap_or(false)
+        };
+        let id = self.state.borrow().note_editor.as_ref().map(|e| e.id);
+        if pristine_empty {
+            if let Some(id) = id {
+                self.send_event(&format!(r#"{{"type":"note_delete","id":"{id}"}}"#));
+            }
+        } else {
+            self.flush_note();
+        }
+        self.state.borrow_mut().note_editor = None;
+        self.send_event(r#"{"type":"rename_ended"}"#);
+        cx.notify();
+    }
+
+    /// Delete a note (row ✕ / footer). Closes the panel if it held that id.
+    fn delete_note(&mut self, id: uuid::Uuid, cx: &mut Context<Self>) {
+        let closes_panel = self
+            .state
+            .borrow()
+            .note_editor
+            .as_ref()
+            .map(|e| e.id == id)
+            .unwrap_or(false);
+        self.send_event(&format!(r#"{{"type":"note_delete","id":"{id}"}}"#));
+        if closes_panel {
+            self.state.borrow_mut().note_editor = None;
+            self.send_event(r#"{"type":"rename_ended"}"#);
+        }
+        cx.notify();
+    }
+
+    /// Keystrokes while the note capture panel is open (append-at-EOF, the boost
+    /// contract). ⌘↵/⌘S/⎋ flush + close; Enter inserts newline; edits touch the
+    /// buffer + arm the autosave debounce.
+    fn handle_note_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        self.blink_on = true;
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.close_note_editor(cx);
+                return;
+            }
+            "enter" | "return" if modifiers.platform => {
+                self.close_note_editor(cx);
+                return;
+            }
+            "s" if modifiers.platform => {
+                self.close_note_editor(cx);
+                return;
+            }
+            "enter" | "return" => {
+                if let Some(e) = self.state.borrow_mut().note_editor.as_mut() {
+                    e.buffer.push('\n');
+                    e.last_edit = Some(std::time::Instant::now());
+                }
+            }
+            "backspace" => {
+                if let Some(e) = self.state.borrow_mut().note_editor.as_mut() {
+                    e.buffer.pop();
+                    e.last_edit = Some(std::time::Instant::now());
+                }
+            }
+            _ => {
+                if modifiers.platform || modifiers.control {
+                    return;
+                }
+                if let Some(key_char) = &keystroke.key_char {
+                    if let Some(e) = self.state.borrow_mut().note_editor.as_mut() {
+                        e.buffer.push_str(key_char);
+                        e.last_edit = Some(std::time::Instant::now());
+                    }
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -1952,6 +2121,7 @@ impl Render for BrowserFrame {
                                 col.child(zone)
                             })
                             .child(self.render_reading_list_section(cx))
+                            .child(self.render_notes_section(cx))
                             .child(
                                 div()
                                     .h(px(1.0))
@@ -2672,6 +2842,49 @@ impl Render for BrowserFrame {
             self.boost_task = None;
         }
 
+        // Note capture panel (per-space quick capture) — same top-right anchor
+        // as the boost panel (the two are mutually exclusive).
+        let note = self.state.borrow().note_editor.clone();
+        if let Some(editor) = note {
+            // Autosave: flush when the debounce elapses, before rendering.
+            let due = editor
+                .last_edit
+                .map(|t| t.elapsed().as_millis() >= 600)
+                .unwrap_or(false);
+            if due {
+                self.flush_note();
+            }
+            // Close exit completes → clear the state.
+            if let Some(started) = editor.closing {
+                if started.elapsed().as_millis() >= 100 {
+                    self.state.borrow_mut().note_editor = None;
+                }
+            }
+            let editor = self.state.borrow().note_editor.clone();
+            if let Some(editor) = editor {
+                root = root.child(self.render_note_editor(&editor, cx));
+            }
+            if self.note_panel_task.is_none() {
+                self.note_panel_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                        let keep_going = this.update(cx, |frame, cx| {
+                            let live = frame.state.borrow().note_editor.is_some();
+                            cx.notify();
+                            live
+                        });
+                        if !matches!(keep_going, Ok(true)) {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.note_panel_task = None;
+        }
+
         // Drag ghost: a floating favicon+title pill trailing the pointer while
         // a tab drag is past the threshold. Offset from the cursor so it never
         // sits under it (the pointer must keep hitting rows and drop zones).
@@ -3281,6 +3494,212 @@ impl BrowserFrame {
             )
     }
 
+    fn render_notes_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &self.theme;
+        let notes = self.state.borrow().notes.clone();
+        if notes.is_empty() {
+            return div();
+        }
+        let collapsed = self.nt_collapsed;
+        let cap = 4usize;
+        let show_all = self.nt_show_all;
+        let overflow = notes.len().saturating_sub(cap);
+        let open_id = self.state.borrow().note_editor.as_ref().map(|e| e.id);
+
+        // Header: NOTES label + hover ＋ (create) + hover chevron (collapse).
+        let header = div()
+            .id("nt-header")
+            .group("nt-header")
+            .flex()
+            .items_center()
+            .h(px(24.0))
+            .px(theme.space.md)
+            .cursor_pointer()
+            .child(
+                div()
+                    .text_size(theme.text.section_header)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted)
+                    .group_hover("nt-header", |s| s.text_color(theme.text_secondary))
+                    .child("NOTES"),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("nt-new")
+                    .group("nt-new-ctl")
+                    .size(px(16.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radius.sm)
+                    .invisible()
+                    .group_hover("nt-header", |s| s.visible())
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .child(crate::icons::icon(crate::icons::PLUS, px(13.0), theme.text_muted))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.send_event(r#"{"type":"note_create"}"#);
+                        }),
+                    ),
+            )
+            .child(
+                crate::icons::icon(
+                    if collapsed {
+                        crate::icons::CHEVRON_RIGHT
+                    } else {
+                        crate::icons::CHEVRON_DOWN
+                    },
+                    px(12.0),
+                    theme.text_muted,
+                )
+                .invisible()
+                .group_hover("nt-header", |s| s.visible()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.nt_collapsed = !this.nt_collapsed;
+                    if this.nt_collapsed {
+                        this.nt_show_all = false;
+                    }
+                    cx.notify();
+                }),
+            );
+
+        let mut section = div().flex().flex_col().pb(theme.space.md).child(header);
+        if !collapsed {
+            let visible = if show_all { notes.len() } else { cap.min(notes.len()) };
+            for note in notes.iter().take(visible) {
+                section = section.child(self.render_note_row(note, open_id == Some(note.id), cx));
+            }
+            if overflow > 0 && !show_all {
+                section = section.child(
+                    div()
+                        .id("nt-overflow")
+                        .h(px(24.0))
+                        .px(theme.space.md)
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(theme.text.section_header)
+                        .text_color(theme.text_muted)
+                        .hover(|s| s.text_color(theme.text_secondary))
+                        .child(format!("＋ {overflow} more"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.nt_show_all = true;
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+        }
+        section
+    }
+
+    /// One note row: sticky-note glyph + title (Untitled fallback), hover ✕
+    /// delete. Click opens the capture panel locally + notifies the host. The
+    /// row whose panel is open wears the loaded-tab `surface_active` treatment.
+    fn render_note_row(
+        &self,
+        note: &crate::state::Note,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let id = note.id;
+        let title = if note.title.trim().is_empty() {
+            "Untitled".to_string()
+        } else {
+            note.title.clone()
+        };
+        let title_ink = if note.title.trim().is_empty() {
+            theme.text_muted
+        } else {
+            theme.text_secondary
+        };
+        let mut row = div()
+            .id(ElementId::Name(format!("nt-{id}").into()))
+            .group("nt-row")
+            .relative()
+            .flex()
+            .items_center()
+            .h(theme.metrics.sidebar_row_height)
+            .px(theme.space.md)
+            .rounded(theme.radius.sm)
+            .cursor_pointer()
+            .text_size(theme.text.sidebar_row)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_note_local(id, cx);
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .mr(theme.space.md)
+                    .child(crate::icons::icon(
+                        crate::icons::STICKY_NOTE,
+                        px(13.0),
+                        theme.text_muted,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(title_ink)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .right(theme.space.md)
+                    .flex()
+                    .items_center()
+                    .invisible()
+                    .group_hover("nt-row", |s| s.visible())
+                    .child(
+                        div()
+                            .id("nt-del")
+                            .group("nt-del-ctl")
+                            .size(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius.sm)
+                            .hover(|s| s.bg(theme.surface_hover))
+                            .child(crate::icons::icon(
+                                crate::icons::X,
+                                px(14.0),
+                                theme.text_muted,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.delete_note(id, cx);
+                                }),
+                            ),
+                    ),
+            );
+        if selected {
+            row = row.bg(theme.surface_active);
+        } else {
+            row = row.hover(|s| s.bg(theme.surface_hover));
+        }
+        row
+    }
+
     /// One saved-tab row: favicon + title; click opens/focuses the URL. Saved
     /// tabs are "listed, not loaded" so there's no active/loading treatment.
     fn render_saved_tab_row(
@@ -3664,6 +4083,191 @@ impl BrowserFrame {
                                 }
                                 save.child(if saved_flash { "Saved" } else { "Save" })
                             }),
+                    ),
+            )
+    }
+
+    fn render_note_editor(
+        &self,
+        editor: &crate::state::NoteEditor,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let edge = theme.metrics.edge_padding;
+        let top = edge + theme.metrics.top_bar_height + px(12.0);
+        let caret_on = self.blink_on;
+        let id = editor.id;
+        // Open bloom (or close exit): fade + rise + identity-bar unfurl.
+        let (op, rise, bar_inset) = if let Some(started) = editor.closing {
+            let t = (started.elapsed().as_secs_f32() * 1000.0 / 100.0).min(1.0);
+            let e = t * t * t; // ease-in
+            (1.0 - e, px(8.0 * e), px(12.0))
+        } else {
+            let t = (editor.opened_at.elapsed().as_secs_f32() * 1000.0 / 140.0).min(1.0);
+            let e = 1.0 - (1.0 - t).powi(3);
+            (e, px(8.0 * (1.0 - e)), px(12.0 + 120.0 * (1.0 - e)))
+        };
+        // Save pulse: the identity bar softens toward accent_soft then settles.
+        let bar_color = match editor.save_pulse {
+            Some(started) if started.elapsed().as_millis() < 160 => {
+                let t = (started.elapsed().as_secs_f32() * 1000.0 / 160.0).min(1.0);
+                let e = 1.0 - (1.0 - t).powi(3);
+                crate::theme::lerp_hsla(theme.accent_soft, theme.accent, e)
+            }
+            _ => theme.accent,
+        };
+        // Save-state caption.
+        let dirty = editor.buffer != editor.flushed;
+        let just_saved = editor
+            .save_pulse
+            .map(|s| s.elapsed().as_millis() < 800)
+            .unwrap_or(false);
+        let caption = if dirty {
+            "Editing"
+        } else if just_saved {
+            "Saved"
+        } else {
+            ""
+        };
+
+        div()
+            .absolute()
+            .right(edge + px(12.0))
+            .top(top + rise)
+            .w(px(420.0))
+            .opacity(op)
+            .bg(theme.palette_bg)
+            .rounded(theme.radius.lg)
+            .border_1()
+            .border_color(theme.border)
+            .shadow(theme.panel_shadow())
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(bar_inset)
+                    .bottom(bar_inset)
+                    .w(px(2.0))
+                    .rounded_full()
+                    .bg(bar_color),
+            )
+            // Header: sticky glyph + NOTE kicker + save caption.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(36.0))
+                    .px(px(14.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(crate::icons::icon(crate::icons::STICKY_NOTE, px(15.0), theme.accent))
+                    .child(
+                        div()
+                            .ml(theme.space.md)
+                            .text_size(theme.text.section_header)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_muted)
+                            .child("NOTE"),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_muted)
+                            .child(caption),
+                    ),
+            )
+            // Field: prose directly on the panel, per-line, title weight-bold.
+            .child({
+                let mut field = div()
+                    .flex()
+                    .flex_col()
+                    .px(px(14.0))
+                    .py(px(12.0))
+                    .min_h(px(196.0))
+                    .max_h(px(364.0))
+                    .overflow_hidden()
+                    .text_size(theme.text.palette_input)
+                    .line_height(px(21.0))
+                    .text_color(theme.text_primary);
+                let caret = |on: bool| {
+                    div()
+                        .w(px(2.0))
+                        .h(px(16.0))
+                        .rounded(px(1.0))
+                        .bg(if on { theme.text_primary } else { gpui::transparent_black() })
+                };
+                if editor.buffer.is_empty() {
+                    field = field
+                        .text_color(theme.text_muted)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(caret(caret_on))
+                                .child("New note"),
+                        )
+                        .child("First line becomes the title");
+                } else {
+                    let lines: Vec<&str> = editor.buffer.split('\n').collect();
+                    let last = lines.len().saturating_sub(1);
+                    for (i, line) in lines.iter().enumerate() {
+                        let mut row = div().flex().items_center();
+                        if i == 0 {
+                            row = row.font_weight(gpui::FontWeight::SEMIBOLD);
+                        }
+                        row = row.child(line.to_string());
+                        if i == last {
+                            row = row.child(caret(caret_on));
+                        }
+                        field = field.child(row);
+                    }
+                }
+                field
+            })
+            // Footer: keycap hints + Delete.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(40.0))
+                    .px(px(14.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.sm)
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_muted)
+                            .child(boost_keycap("⌘↵ Done", theme))
+                            .child(boost_keycap("⎋ Close", theme)),
+                    )
+                    .child(
+                        div()
+                            .id("nt-delete")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(28.0))
+                            .px(px(12.0))
+                            .rounded(theme.radius.md)
+                            .cursor_pointer()
+                            .text_size(theme.text.sidebar_row)
+                            .text_color(theme.text_muted)
+                            .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.delete_note(id, cx);
+                                }),
+                            )
+                            .child("Delete"),
                     ),
             )
     }
@@ -5103,6 +5707,7 @@ impl BrowserFrame {
             ("Copy Current URL", "copy url link address", crate::icons::LINK),
             ("Boost This Site", "boost css customize site style", crate::icons::SLIDERS),
             ("Add to Reading List", "reading list read later save article", crate::icons::BOOKMARK_PLUS),
+            ("New Note", "new note quick capture write jot", crate::icons::STICKY_NOTE),
         ];
         let q = input.trim().to_lowercase();
         let matches: Vec<&(&str, &str, &str)> = commands
@@ -5273,6 +5878,8 @@ impl BrowserFrame {
             "Boost This Site" => self.send_event(r#"{"type":"boost_editor_requested"}"#),
             // Host adds the active tab's URL+title to the profile's ReadingList.
             "Add to Reading List" => self.send_event(r#"{"type":"reading_list_add"}"#),
+            // Host inserts an empty note in the active space + calls open_note.
+            "New Note" => self.send_event(r#"{"type":"note_create"}"#),
             _ => {}
         }
     }

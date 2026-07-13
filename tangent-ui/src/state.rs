@@ -119,6 +119,32 @@ pub struct ReadingListEntry {
     pub added_time_unix_sec: i64,
 }
 
+#[derive(Clone, Debug)]
+pub struct Note {
+    pub id: Uuid,
+    pub title: String,
+    pub body: String,
+    pub updated_time_unix_sec: i64,
+}
+
+/// The open note capture panel's live state.
+#[derive(Clone, Debug)]
+pub struct NoteEditor {
+    pub id: Uuid,
+    /// Title '\n' body — one flat buffer; first line is the title.
+    pub buffer: String,
+    /// Last buffer sent via note_save — the dirty/pristine reconciliation point.
+    pub flushed: String,
+    /// When the panel opened; drives the 140ms open bloom.
+    pub opened_at: std::time::Instant,
+    /// Anchor for the 600ms autosave debounce (None = flushed/idle).
+    pub last_edit: Option<std::time::Instant>,
+    /// Set on flush; drives the 160ms identity-bar save pulse + "Saved" caption.
+    pub save_pulse: Option<std::time::Instant>,
+    /// Set on close; drives the 100ms exit before the state clears.
+    pub closing: Option<std::time::Instant>,
+}
+
 /// What kind of omnibox match a [`PaletteSuggestion`] is (drives the row's
 /// leading glyph). Maps the FFI `kind` byte: 0 url, 1 search, 2 history.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -249,6 +275,10 @@ pub struct WindowState {
     /// The profile's Reading List entries (newest-first), pushed by the host's
     /// ReadingListBridge. Rendered as a collapsible sidebar section.
     pub reading_list: Vec<ReadingListEntry>,
+    /// The active space's Notes (newest-created-first), host-filtered per space.
+    pub notes: Vec<Note>,
+    /// The open note capture panel, if any.
+    pub note_editor: Option<NoteEditor>,
     pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
@@ -389,6 +419,8 @@ impl WindowState {
             zoom_percent: 100,
             local_hour: 255,
             reading_list: Vec::new(),
+            notes: Vec::new(),
+            note_editor: None,
             boost_editor: None,
             active_space_id: None,
             space_slide: None,

@@ -50,6 +50,8 @@ pub const PLUS: &str = "plus";
 pub const X: &str = "x";
 /// `✓` — mark reading-list entry read/unread.
 pub const CHECK: &str = "check";
+/// `🗒` — Notes section rows, capture-panel kicker, palette command.
+pub const STICKY_NOTE: &str = "sticky-note";
 /// `⊕` — save tab to space.
 pub const BOOKMARK_PLUS: &str = "bookmark-plus";
 /// `📌` — pinned tab affordance.
@@ -127,6 +129,9 @@ fn markup(name: &str) -> Option<&'static str> {
         ),
         X => lucide!(r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#),
         CHECK => lucide!(r#"<path d="M20 6 9 17l-5-5"/>"#),
+        STICKY_NOTE => lucide!(
+            r#"<path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11l5-5V5a2 2 0 0 0-2-2Z"/><path d="M15 21v-5a1 1 0 0 1 1-1h5"/>"#
+        ),
         BOOKMARK_PLUS => lucide!(
             r#"<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"/><line x1="12" x2="12" y1="7" y2="13"/><line x1="15" x2="9" y1="10" y2="10"/>"#
         ),

@@ -731,7 +731,7 @@ pub fn relative_luminance(color: Hsla) -> f32 {
 
 /// Interpolate two colors for the space-switch travel. Hue takes the shortest
 /// arc around the wheel; saturation/lightness/alpha are linear.
-fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
+pub fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let mut dh = b.h - a.h;
     if dh > 0.5 {
         dh -= 1.0;
