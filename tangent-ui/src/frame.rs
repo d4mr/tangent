@@ -1587,10 +1587,12 @@ impl BrowserFrame {
                 closing: None,
             });
         }
-        // Grab key focus (host routes keys while a panel wants them).
+        // Grab key focus for the note (a DEDICATED event — NOT
+        // boost_editor_requested, which would open a competing boost panel that
+        // steals keys since on_key_down checks boost before note).
         self.blink_on = true;
         self.start_caret_blink(cx);
-        self.send_event(r#"{"type":"boost_editor_requested"}"#);
+        self.send_event(r#"{"type":"note_focus_requested"}"#);
         self.send_event(&format!(r#"{{"type":"note_open","id":"{id}"}}"#));
         cx.notify();
     }
