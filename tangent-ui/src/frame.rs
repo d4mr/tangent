@@ -2001,7 +2001,7 @@ impl Render for BrowserFrame {
                     // Collapsed: keep the nav cluster clear of the traffic
                     // lights, which the bar now spans across.
                     .when(sidebar_collapsed, |bar| bar.pl(px(80.0)))
-                    .child(components::nav_buttons(
+                    .child(components::nav_buttons_ink(
                         &theme,
                         can_go_back,
                         can_go_forward,
@@ -2016,6 +2016,7 @@ impl Render for BrowserFrame {
                                 this.send_event(components::NAV_RELOAD_EVENT)
                             })),
                         },
+                        theme.strip_ink(url_bar_color.unwrap_or(theme.viewport_top_bg)),
                     ))
                     // Stealth URL: quiet centered text, brightens on hover,
                     // click opens the palette in Navigate mode.
@@ -2172,11 +2173,12 @@ impl Render for BrowserFrame {
                                         })
                                         .unwrap_or(false)
                                 };
-                                let btn = components::icon_button(
+                                let btn = components::icon_button_ink(
                                     "reader-toggle",
                                     crate::icons::BOOK_OPEN,
                                     &theme,
                                     true,
+                                    theme.strip_ink(url_bar_color.unwrap_or(theme.viewport_top_bg)),
                                 )
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -2192,7 +2194,7 @@ impl Render for BrowserFrame {
                                 }
                             })
                             .child(
-                                components::icon_button("site-menu", crate::icons::CHEVRON_DOWN, &theme, true)
+                                components::icon_button_ink("site-menu", crate::icons::CHEVRON_DOWN, &theme, true, theme.strip_ink(url_bar_color.unwrap_or(theme.viewport_top_bg)))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, _| {
@@ -2203,7 +2205,7 @@ impl Render for BrowserFrame {
                                     ),
                             )
                             .child(
-                                components::icon_button("site-settings", crate::icons::SLIDERS, &theme, true)
+                                components::icon_button_ink("site-settings", crate::icons::SLIDERS, &theme, true, theme.strip_ink(url_bar_color.unwrap_or(theme.viewport_top_bg)))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, _| {

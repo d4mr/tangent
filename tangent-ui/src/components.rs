@@ -198,6 +198,67 @@ pub fn icon_button(
     }
 }
 
+/// Like [`icon_button`] but inked from the URL strip's resolved contrast colors
+/// (so glyphs stay legible on light page-colored strips). P0-2.
+pub fn icon_button_ink(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    theme: &Theme,
+    enabled: bool,
+    ink: crate::theme::StripInk,
+) -> Stateful<Div> {
+    let group = "icon-btn";
+    let color = if enabled { ink.muted } else { ink.muted };
+    let mut glyph = crate::icons::icon(icon_name, px(16.0), color);
+    if enabled {
+        glyph = glyph.group_hover(group, move |style| style.text_color(ink.text));
+    }
+    let button = div()
+        .id(id)
+        .group(group)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(28.0))
+        .rounded(theme.radius.sm)
+        .child(glyph);
+    if enabled {
+        button
+            .cursor_pointer()
+            .hover(move |style| style.bg(ink.hover_fill))
+    } else {
+        button
+    }
+}
+
+/// [`nav_buttons`] with strip ink (P0-2 legibility on light pages).
+pub fn nav_buttons_ink(
+    theme: &Theme,
+    back_enabled: bool,
+    forward_enabled: bool,
+    handlers: NavHandlers,
+    ink: crate::theme::StripInk,
+) -> Div {
+    let mut back = icon_button_ink("nav-back", crate::icons::CHEVRON_LEFT, theme, back_enabled, ink);
+    let mut forward =
+        icon_button_ink("nav-forward", crate::icons::CHEVRON_RIGHT, theme, forward_enabled, ink);
+    let reload = icon_button_ink("nav-reload", crate::icons::ROTATE_CW, theme, true, ink)
+        .on_mouse_down(MouseButton::Left, handlers.on_reload);
+    if back_enabled {
+        back = back.on_mouse_down(MouseButton::Left, handlers.on_back);
+    }
+    if forward_enabled {
+        forward = forward.on_mouse_down(MouseButton::Left, handlers.on_forward);
+    }
+    div()
+        .flex()
+        .items_center()
+        .gap(theme.space.xs)
+        .child(back)
+        .child(forward)
+        .child(reload)
+}
+
 /// Muted section label ("PINNED", "TODAY").
 pub fn section_header(theme: &Theme, label: impl Into<SharedString>) -> Div {
     div()
