@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_void};
 use std::sync::Arc;
 
-use gpui::{Bounds, Pixels, px};
+use gpui::{Bounds, Pixels, Point, px};
 use uuid::Uuid;
 
 use crate::theme::SpaceTheme;
@@ -226,6 +226,12 @@ pub struct WindowState {
     /// begin_space_rename and routed keys to GPUI (like the palette). Enter
     /// commits (space_renamed), Escape cancels; both emit rename_ended.
     pub rename_space: Option<(Uuid, String)>,
+    /// Inline tab-rename editor: (tab id, live edit buffer). Mirrors
+    /// `rename_space` but for a sidebar tab row; seeded by begin_tab_rename.
+    pub rename_tab: Option<(Uuid, String)>,
+    /// Open tab context menu: (tab id, anchor position in window coords). Some
+    /// while a right-click menu (Split / Rename / Copy / Close) is shown.
+    pub tab_menu: Option<(Uuid, Point<Pixels>)>,
     pub sidebar_width: Pixels,
     /// Cmd+S collapses the sidebar; content reflows to full width.
     pub sidebar_collapsed: bool,
@@ -332,6 +338,8 @@ impl WindowState {
             palette_selection: 0,
             palette_suggestions: Vec::new(),
             rename_space: None,
+            rename_tab: None,
+            tab_menu: None,
             sidebar_width: px(200.0),
             sidebar_collapsed: false,
             sidebar_autohide: false,

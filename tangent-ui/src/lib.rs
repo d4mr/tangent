@@ -834,6 +834,35 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_space_rename(
     frame::notify_window(&handle.entry);
 }
 
+/// Start the inline tab-rename editor for `tab_id` (host-driven, in response to
+/// the GPUI tab menu's Rename). Seeds the buffer with the tab's current title;
+/// GPUI shows an editable field in the tab row and routes keys until it emits
+/// tab_renamed / rename_ended.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_begin_tab_rename(
+    handle: *mut c_void,
+    tab_id: *const c_char,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    let id_str = c_str_to_string(tab_id);
+    let Ok(uuid) = uuid::Uuid::parse_str(&id_str) else {
+        return;
+    };
+    // Seed with this tab's current title from the window's tab list.
+    let name = {
+        let state = handle.entry.state.borrow();
+        state
+            .tabs
+            .iter()
+            .find(|t| t.id == uuid)
+            .map(|t| t.title.clone())
+    };
+    handle.entry.state.borrow_mut().rename_tab = Some((uuid, name.unwrap_or_default()));
+    frame::notify_window(&handle.entry);
+}
+
 /// Show the ghost viewport: another window took this window's last tab.
 /// `tab_uuid` is the tab's UUID string; `title` its last known title.
 #[no_mangle]

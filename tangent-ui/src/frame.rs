@@ -1208,10 +1208,14 @@ impl BrowserFrame {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Inline space rename intercepts keys while active (the palette is
-        // Closed then, so this must precede the palette early-return). The host
-        // routes keys to GPUI for the duration (gpui_wants_keys_).
-        if self.state.borrow().rename_space.is_some() {
+        // Inline rename (space OR tab) intercepts keys while active (the palette
+        // is Closed then, so this must precede the palette early-return). The
+        // host routes keys to GPUI for the duration (gpui_wants_keys_).
+        let renaming = {
+            let s = self.state.borrow();
+            s.rename_space.is_some() || s.rename_tab.is_some()
+        };
+        if renaming {
             self.handle_rename_key(event, cx);
             return;
         }
@@ -1312,8 +1316,13 @@ impl BrowserFrame {
             "escape" => self.end_rename(false, cx),
             "enter" => self.end_rename(true, cx),
             "backspace" => {
-                if let Some((_, buf)) = self.state.borrow_mut().rename_space.as_mut() {
-                    buf.pop();
+                {
+                    let mut state = self.state.borrow_mut();
+                    if let Some((_, buf)) = state.rename_space.as_mut() {
+                        buf.pop();
+                    } else if let Some((_, buf)) = state.rename_tab.as_mut() {
+                        buf.pop();
+                    }
                 }
                 cx.notify();
             }
@@ -1323,8 +1332,13 @@ impl BrowserFrame {
                     return;
                 }
                 if let Some(key_char) = &keystroke.key_char {
-                    if let Some((_, buf)) = self.state.borrow_mut().rename_space.as_mut() {
-                        buf.push_str(key_char);
+                    {
+                        let mut state = self.state.borrow_mut();
+                        if let Some((_, buf)) = state.rename_space.as_mut() {
+                            buf.push_str(key_char);
+                        } else if let Some((_, buf)) = state.rename_tab.as_mut() {
+                            buf.push_str(key_char);
+                        }
                     }
                     cx.notify();
                 }
@@ -1332,22 +1346,32 @@ impl BrowserFrame {
         }
     }
 
-    /// Tear down the inline rename. On commit with a non-empty name, emit
-    /// `space_renamed` (host calls SpaceRegistry::RenameSpace). Always emit
+    /// Tear down the inline rename (space or tab). On commit with a non-empty
+    /// name, emit `space_renamed` / `tab_renamed` (host applies it). Always emit
     /// `rename_ended` so the host hands key focus back to the web contents.
     fn end_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
-        let taken = self.state.borrow_mut().rename_space.take();
+        let (space, tab) = {
+            let mut state = self.state.borrow_mut();
+            (state.rename_space.take(), state.rename_tab.take())
+        };
         if commit {
-            if let Some((id, name)) = &taken {
+            if let Some((id, name)) = &space {
                 let trimmed = name.trim();
                 if !trimmed.is_empty() {
-                    let event = format!(
+                    self.send_event(&format!(
                         r#"{{"type":"space_renamed","space_id":"{}","name":"{}"}}"#,
                         id,
                         json_escape(trimmed)
-                    );
-                    self.send_event(&event);
+                    ));
                 }
+            } else if let Some((id, name)) = &tab {
+                // A tab rename commits even when empty: clearing the custom
+                // title restores the page's real title (host erases the entry).
+                self.send_event(&format!(
+                    r#"{{"type":"tab_renamed","tab_id":"{}","name":"{}"}}"#,
+                    id,
+                    json_escape(name.trim())
+                ));
             }
         }
         self.send_event(r#"{"type":"rename_ended"}"#);
@@ -2182,6 +2206,14 @@ impl Render for BrowserFrame {
             }
         }
 
+        // Tab context menu: a small popover (Split / Rename / Copy / Close)
+        // anchored at the right-click, over a transparent full-window backdrop
+        // that dismisses it on an outside click.
+        let tab_menu = self.state.borrow().tab_menu.clone();
+        if let Some((menu_tab_id, pos)) = tab_menu {
+            root = root.child(self.render_tab_context_menu(menu_tab_id, pos, cx));
+        }
+
         // Drag ghost: a floating favicon+title pill trailing the pointer while
         // a tab drag is past the threshold. Offset from the cursor so it never
         // sits under it (the pointer must keep hitting rows and drop zones).
@@ -2685,6 +2717,147 @@ impl BrowserFrame {
         row
     }
 
+    /// Right-click tab context menu (Split / Rename / Copy URL / Close) over a
+    /// transparent dismiss backdrop, anchored at the click position.
+    fn render_tab_context_menu(
+        &self,
+        tab_id: uuid::Uuid,
+        pos: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let tab_id_s = tab_id.to_string();
+        let url = self
+            .state
+            .borrow()
+            .tabs
+            .iter()
+            .find(|t| t.id == tab_id)
+            .map(|t| t.url.clone())
+            .unwrap_or_default();
+
+        // (label, glyph, action-id)
+        let row = |label: &'static str, glyph: &'static str, theme: &Theme| {
+            div()
+                .id(ElementId::Name(format!("tabmenu-{label}").into()))
+                .flex()
+                .items_center()
+                .gap(theme.space.sm)
+                .h(px(30.0))
+                .px(px(10.0))
+                .rounded(theme.radius.sm)
+                .cursor_pointer()
+                .text_size(theme.text.sidebar_row)
+                .text_color(theme.text_secondary)
+                .hover(|s| s.bg(theme.surface_hover))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(15.0))
+                        .child(crate::icons::icon(glyph, px(13.0), theme.text_muted)),
+                )
+                .child(div().child(label))
+        };
+
+        div()
+            .id("tab-menu-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.state.borrow_mut().tab_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.state.borrow_mut().tab_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(pos.x)
+                    .top(pos.y)
+                    .w(px(210.0))
+                    .flex()
+                    .flex_col()
+                    .p(theme.space.xs)
+                    .bg(theme.palette_bg)
+                    .rounded(theme.radius.md)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow(theme.panel_shadow())
+                    // Clicks inside the menu must not reach the dismiss backdrop.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(row("Split with active tab", crate::icons::PANEL_LEFT, theme).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener({
+                            let other = tab_id_s.clone();
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.send_event(&format!(
+                                    r#"{{"type":"split_create","other":"{other}"}}"#
+                                ));
+                                this.state.borrow_mut().tab_menu = None;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(row("Rename Tab", crate::icons::EXTERNAL, theme).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener({
+                            let tid = tab_id_s.clone();
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                // Round-trips to the host, which seeds the editor
+                                // (begin_tab_rename) + steals key focus.
+                                this.send_event(&format!(
+                                    r#"{{"type":"tab_rename_requested","tab_id":"{tid}"}}"#
+                                ));
+                                this.state.borrow_mut().tab_menu = None;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(row("Copy URL", crate::icons::LINK, theme).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener({
+                            let url = url.clone();
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if !url.is_empty() {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                        url.clone(),
+                                    ));
+                                }
+                                this.state.borrow_mut().tab_menu = None;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(row("Close Tab", crate::icons::X, theme).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener({
+                            let tid = tab_id_s.clone();
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.send_event(&format!(
+                                    r#"{{"type":"tab_closed","tab_id":"{tid}"}}"#
+                                ));
+                                this.state.borrow_mut().tab_menu = None;
+                                cx.notify();
+                            }
+                        }),
+                    )),
+            )
+    }
+
     fn render_tab(
         &self,
         tab: &crate::state::Tab,
@@ -2724,18 +2897,16 @@ impl BrowserFrame {
                         cx.notify();
                     }),
                 );
-        // Right-click a row: split the CURRENTLY ACTIVE tab with this one
-        // (Phase 1 entry point — same-profile side-by-side). The host ignores
-        // the request when `other` is already the active tab or is a different
-        // profile. A richer context menu is a later pass.
+        // Right-click a row: open the tab context menu (Split / Rename / Copy /
+        // Close) anchored at the cursor. The menu rows carry the actions;
+        // right-click no longer directly splits.
         {
-            let other_id = tab.id.to_string();
+            let menu_tab_id = tab.id;
             tab_element = tab_element.on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _, _, _cx| {
-                    let event =
-                        format!(r#"{{"type":"split_create","other":"{other_id}"}}"#);
-                    this.send_event(&event);
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.state.borrow_mut().tab_menu = Some((menu_tab_id, event.position));
+                    cx.notify();
                 }),
             );
         }
@@ -2752,7 +2923,39 @@ impl BrowserFrame {
         }
 
         tab_element = tab_element.child(self.render_favicon(tab));
-        tab_element = tab_element.child(div().flex_1().truncate().child(title));
+        // Title, or an inline editable field + caret when this tab is being
+        // renamed (mirrors the space-header rename editor).
+        let renaming_tab = self
+            .state
+            .borrow()
+            .rename_tab
+            .as_ref()
+            .filter(|(id, _)| *id == tab.id)
+            .map(|(_, buf)| buf.clone());
+        if let Some(buf) = renaming_tab {
+            tab_element = tab_element.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .text_color(theme.text_primary)
+                    .child(buf)
+                    .child(
+                        div()
+                            .w(px(1.5))
+                            .h(px(13.0))
+                            .ml(px(1.0))
+                            .bg(if self.blink_on {
+                                theme.text_primary
+                            } else {
+                                gpui::transparent_black()
+                            }),
+                    ),
+            );
+        } else {
+            tab_element = tab_element.child(div().flex_1().truncate().child(title));
+        }
         if viewed_elsewhere && !is_active {
             // Compact icon indicator (no wrapping text): this tab is the active
             // tab of another window.
