@@ -52,6 +52,10 @@ pub const X: &str = "x";
 pub const CHECK: &str = "check";
 /// `🗒` — Notes section rows, capture-panel kicker, palette command.
 pub const STICKY_NOTE: &str = "sticky-note";
+/// `👤` — signed-out account chip + sign-in palette command.
+pub const USER_ROUND: &str = "user-round";
+/// `⚙` — "Account settings" row.
+pub const SETTINGS: &str = "settings";
 /// `⊕` — save tab to space.
 pub const BOOKMARK_PLUS: &str = "bookmark-plus";
 /// `📌` — pinned tab affordance.
@@ -131,6 +135,12 @@ fn markup(name: &str) -> Option<&'static str> {
         CHECK => lucide!(r#"<path d="M20 6 9 17l-5-5"/>"#),
         STICKY_NOTE => lucide!(
             r#"<path d="M16 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11l5-5V5a2 2 0 0 0-2-2Z"/><path d="M15 21v-5a1 1 0 0 1 1-1h5"/>"#
+        ),
+        USER_ROUND => lucide!(
+            r#"<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>"#
+        ),
+        SETTINGS => lucide!(
+            r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"#
         ),
         BOOKMARK_PLUS => lucide!(
             r#"<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"/><line x1="12" x2="12" y1="7" y2="13"/><line x1="15" x2="9" y1="10" y2="10"/>"#

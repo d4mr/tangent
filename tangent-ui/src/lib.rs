@@ -462,6 +462,36 @@ pub unsafe extern "C" fn tangent_gpui_window_set_notes(
     frame::notify_window(&handle.entry);
 }
 
+/// Set ONE window's Google account state (host-pushed per profile). Strings
+/// only valid for the call — copy. `sync_state`: 0=off 1=on 2=paused 3=error.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_account(
+    handle: *mut c_void,
+    signed_in: bool,
+    email: *const c_char,
+    name: *const c_char,
+    avatar_png: *const u8,
+    avatar_len: usize,
+    sync_state: u8,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    let account = crate::state::Account {
+        signed_in,
+        name: c_str_to_string(name),
+        email: c_str_to_string(email),
+        avatar_png: (!avatar_png.is_null() && avatar_len > 0).then(|| {
+            std::sync::Arc::new(
+                unsafe { std::slice::from_raw_parts(avatar_png, avatar_len) }.to_vec(),
+            )
+        }),
+        sync_state: crate::state::SyncState::from_u8(sync_state),
+    };
+    handle.entry.state.borrow_mut().account = Some(account);
+    frame::notify_window(&handle.entry);
+}
+
 /// Open the note capture panel for `id` (the create round-trip / deep-link
 /// path). GPUI seeds the editor from the already-pushed note, so the host must
 /// push state (set_notes) BEFORE calling this.

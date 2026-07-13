@@ -213,6 +213,7 @@ pub fn create_window(
                         nt_collapsed: false,
                         nt_show_all: false,
                         note_panel_task: None,
+                        acct_popover: false,
                     })
                 },
             )
@@ -321,6 +322,8 @@ pub struct BrowserFrame {
     /// Notes section collapsed / overflow-expanded (per-session).
     nt_collapsed: bool,
     nt_show_all: bool,
+    /// Account popover (rail avatar chip) open-latched.
+    acct_popover: bool,
     /// 16ms notify loop while the note capture panel is open (bloom + autosave
     /// debounce + save pulse + close exit). The one panel task Notes gets.
     note_panel_task: Option<Task<()>>,
@@ -2885,6 +2888,18 @@ impl Render for BrowserFrame {
             self.note_panel_task = None;
         }
 
+        // Account popover (rail avatar chip): a context-menu panel over a
+        // full-window dismiss backdrop.
+        if self.acct_popover {
+            let account = self.state.borrow().account.clone();
+            match account {
+                Some(account) if account.signed_in => {
+                    root = root.child(self.render_account_popover(&account, cx));
+                }
+                _ => self.acct_popover = false,
+            }
+        }
+
         // Drag ghost: a floating favicon+title pill trailing the pointer while
         // a tab drag is past the threshold. Offset from the cursor so it never
         // sits under it (the pointer must keep hitting rows and drop zones).
@@ -4847,6 +4862,335 @@ impl BrowserFrame {
         )
     }
 
+    fn render_account_chip(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let account = self.state.borrow().account.clone();
+        let held = self.acct_popover;
+
+        let mut chip = div()
+            .id("account-chip")
+            .group("account-chip")
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(28.0))
+            .rounded(theme.radius.md);
+        if held {
+            chip = chip.bg(theme.surface_active);
+        } else {
+            chip = chip.hover(|s| s.bg(theme.surface_hover));
+        }
+
+        let Some(account) = account else {
+            // Loading: an inert seat disc, no glyph, no cursor, no listeners.
+            return chip
+                .child(div().size(px(18.0)).rounded_full().bg(theme.surface_hover))
+                .into_any_element();
+        };
+
+        if !account.signed_in {
+            // Signed-out seat + hover popover explaining the side effect.
+            return chip
+                .cursor_pointer()
+                .child(crate::icons::icon(
+                    crate::icons::USER_ROUND,
+                    px(16.0),
+                    theme.text_muted,
+                ))
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(30.0))
+                        .left_0()
+                        .w(px(220.0))
+                        .p(px(10.0))
+                        .rounded(theme.radius.md)
+                        .bg(theme.palette_bg)
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow(theme.panel_shadow())
+                        .invisible()
+                        .group_hover("account-chip", |s| s.visible())
+                        .child(
+                            div()
+                                .text_size(theme.text.sidebar_row)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(theme.text_primary)
+                                .child("Sign in to Google"),
+                        )
+                        .child(
+                            div()
+                                .mt(theme.space.xs)
+                                .text_size(theme.text.section_header)
+                                .text_color(theme.text_muted)
+                                .child("Sync bookmarks, passwords, and history"),
+                        ),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, _| {
+                        this.send_event(r#"{"type":"account_signin"}"#);
+                    }),
+                )
+                .into_any_element();
+        }
+
+        // Signed in: avatar or monogram, plus a Paused/Error dot.
+        let mono = account
+            .name
+            .chars()
+            .next()
+            .or_else(|| account.email.chars().next())
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default();
+        let face: gpui::AnyElement = if let Some(png) = &account.avatar_png {
+            let image =
+                std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+            img(image)
+                .size(px(18.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .into_any_element()
+        } else {
+            div()
+                .size(px(18.0))
+                .rounded_full()
+                .bg(theme.surface_hover)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(theme.text.section_header)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.text_secondary)
+                .child(mono)
+                .into_any_element()
+        };
+        chip = chip.cursor_pointer().child(face).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.acct_popover = !this.acct_popover;
+                cx.notify();
+            }),
+        );
+        if matches!(
+            account.sync_state,
+            crate::state::SyncState::Paused | crate::state::SyncState::Error
+        ) {
+            chip = chip.child(
+                div()
+                    .absolute()
+                    .bottom(px(2.0))
+                    .right(px(2.0))
+                    .size(px(6.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.edge_bg)
+                    .bg(theme.badge_bg),
+            );
+        }
+        chip.into_any_element()
+    }
+
+    fn render_account_popover(
+        &self,
+        account: &crate::state::Account,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let profile_name = BROWSER.with(|b| {
+            let b = b.borrow();
+            let aid = self.state.borrow().active_space_id;
+            b.spaces
+                .iter()
+                .find(|s| Some(s.id) == aid)
+                .map(|s| s.profile_name.clone())
+                .unwrap_or_default()
+        });
+        let mono = account
+            .name
+            .chars()
+            .next()
+            .or_else(|| account.email.chars().next())
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default();
+        let (dot, sync_label, sync_action): (gpui::Hsla, &str, Option<&str>) = match account.sync_state {
+            crate::state::SyncState::On => (theme.accent, "Sync on", None),
+            crate::state::SyncState::Off => (theme.text_disabled, "Sync off", None),
+            crate::state::SyncState::Paused => {
+                (theme.badge_bg, "Sync paused — sign in again", Some("account_signin"))
+            }
+            crate::state::SyncState::Error => {
+                (theme.badge_bg, "Sync error — check settings", Some("account_settings"))
+            }
+        };
+        let avatar: gpui::AnyElement = if let Some(png) = &account.avatar_png {
+            let image =
+                std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+            img(image)
+                .size(px(32.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .into_any_element()
+        } else {
+            div()
+                .size(px(32.0))
+                .rounded_full()
+                .bg(theme.surface_hover)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(theme.text.space_title)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.text_secondary)
+                .child(mono)
+                .into_any_element()
+        };
+        let name_line = if account.name.is_empty() {
+            account.email.clone()
+        } else {
+            account.name.clone()
+        };
+
+        // Full-window dismiss backdrop.
+        div()
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.acct_popover = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(theme.space.md)
+                    .bottom(px(44.0))
+                    .w(px(260.0))
+                    .flex()
+                    .flex_col()
+                    .p(theme.space.xs)
+                    .rounded(theme.radius.md)
+                    .bg(theme.palette_bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow(theme.panel_shadow())
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    // Identity block.
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.md)
+                            .h(px(52.0))
+                            .px(px(10.0))
+                            .child(avatar)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_size(theme.text.sidebar_row)
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(theme.text_primary)
+                                            .child(name_line),
+                                    )
+                                    .when(!account.name.is_empty(), |c| {
+                                        c.child(
+                                            div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(theme.text.section_header)
+                                                .text_color(theme.text_muted)
+                                                .child(account.email.clone()),
+                                        )
+                                    }),
+                            ),
+                    )
+                    .child(components::separator(theme))
+                    // Sync status row.
+                    .child({
+                        let mut row = div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.sm)
+                            .h(px(30.0))
+                            .px(px(10.0))
+                            .rounded(theme.radius.sm)
+                            .text_size(theme.text.sidebar_row)
+                            .text_color(theme.text_secondary)
+                            .child(div().size(px(6.0)).rounded_full().bg(dot))
+                            .child(sync_label.to_string());
+                        if let Some(action) = sync_action {
+                            let ev = format!(r#"{{"type":"{action}"}}"#);
+                            row = row.cursor_pointer().hover(|s| s.bg(theme.surface_hover)).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.send_event(&ev);
+                                    this.acct_popover = false;
+                                    cx.notify();
+                                }),
+                            );
+                        }
+                        row
+                    })
+                    // Account settings.
+                    .child(
+                        div()
+                            .id("acct-settings")
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.sm)
+                            .h(px(30.0))
+                            .px(px(10.0))
+                            .rounded(theme.radius.sm)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.surface_hover))
+                            .text_size(theme.text.sidebar_row)
+                            .text_color(theme.text_secondary)
+                            .child(crate::icons::icon(
+                                crate::icons::SETTINGS,
+                                px(13.0),
+                                theme.text_muted,
+                            ))
+                            .child("Account settings")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.send_event(r#"{"type":"account_settings"}"#);
+                                    this.acct_popover = false;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    // Profile caption — the account↔profile reconciliation line.
+                    .when(!profile_name.is_empty(), |p| {
+                        p.child(
+                            div()
+                                .h(px(22.0))
+                                .px(px(10.0))
+                                .flex()
+                                .items_center()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(theme.text.section_header)
+                                .text_color(theme.text_muted)
+                                .child(format!("For the \u{201c}{profile_name}\u{201d} profile")),
+                        )
+                    }),
+            )
+    }
+
     fn render_spaces_rail(
         &self,
         spaces: &[crate::state::Space],
@@ -4860,6 +5204,7 @@ impl BrowserFrame {
             .h(px(36.0))
             .gap(theme.space.sm)
             .py(theme.space.sm)
+            .child(self.render_account_chip(cx))
             .children(self.render_downloads_control(cx))
             .children(spaces.iter().map(|space| {
                 let is_active = Some(space.id) == active_space_id;
@@ -5701,7 +6046,7 @@ impl BrowserFrame {
     fn render_palette_commands(&self, input: &str, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let theme = &self.theme;
         // (label, keyword, glyph). Keyword is what the query matches against.
-        let commands: &[(&str, &str, &str)] = &[
+        let mut commands: Vec<(&str, &str, &str)> = vec![
             ("New Space", "new space create workspace", crate::icons::PLUS),
             ("Toggle Sidebar", "toggle sidebar hide show panel", crate::icons::PANEL_LEFT),
             ("Copy Current URL", "copy url link address", crate::icons::LINK),
@@ -5709,6 +6054,22 @@ impl BrowserFrame {
             ("Add to Reading List", "reading list read later save article", crate::icons::BOOKMARK_PLUS),
             ("New Note", "new note quick capture write jot", crate::icons::STICKY_NOTE),
         ];
+        // Account command — label swaps on sign-in state (only once pushed).
+        if let Some(account) = self.state.borrow().account.as_ref() {
+            if account.signed_in {
+                commands.push((
+                    "Account Settings",
+                    "account settings sync google profile sign out",
+                    crate::icons::USER_ROUND,
+                ));
+            } else {
+                commands.push((
+                    "Sign in to Google",
+                    "sign in account google sync login",
+                    crate::icons::USER_ROUND,
+                ));
+            }
+        }
         let q = input.trim().to_lowercase();
         let matches: Vec<&(&str, &str, &str)> = commands
             .iter()
@@ -5880,6 +6241,8 @@ impl BrowserFrame {
             "Add to Reading List" => self.send_event(r#"{"type":"reading_list_add"}"#),
             // Host inserts an empty note in the active space + calls open_note.
             "New Note" => self.send_event(r#"{"type":"note_create"}"#),
+            "Sign in to Google" => self.send_event(r#"{"type":"account_signin"}"#),
+            "Account Settings" => self.send_event(r#"{"type":"account_settings"}"#),
             _ => {}
         }
     }

@@ -119,6 +119,36 @@ pub struct ReadingListEntry {
     pub added_time_unix_sec: i64,
 }
 
+/// The window profile's sync engine state (host pushes u8: 0=off 1=on 2=paused
+/// 3=error). Only Paused/Error surface a tell on the rail chip.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SyncState {
+    Off,
+    On,
+    Paused,
+    Error,
+}
+
+impl SyncState {
+    pub fn from_u8(n: u8) -> Self {
+        match n {
+            1 => SyncState::On,
+            2 => SyncState::Paused,
+            3 => SyncState::Error,
+            _ => SyncState::Off,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Account {
+    pub signed_in: bool,
+    pub name: String,
+    pub email: String,
+    pub avatar_png: Option<Arc<Vec<u8>>>,
+    pub sync_state: SyncState,
+}
+
 #[derive(Clone, Debug)]
 pub struct Note {
     pub id: Uuid,
@@ -279,6 +309,8 @@ pub struct WindowState {
     pub notes: Vec<Note>,
     /// The open note capture panel, if any.
     pub note_editor: Option<NoteEditor>,
+    /// The window profile's Google account (None = not yet pushed / loading).
+    pub account: Option<Account>,
     pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
@@ -421,6 +453,7 @@ impl WindowState {
             reading_list: Vec::new(),
             notes: Vec::new(),
             note_editor: None,
+            account: None,
             boost_editor: None,
             active_space_id: None,
             space_slide: None,
