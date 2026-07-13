@@ -119,6 +119,27 @@ pub struct ReadingListEntry {
     pub added_time_unix_sec: i64,
 }
 
+/// One entry in the History browse panel (Chromium's per-profile HistoryService,
+/// pushed newest-first for the current query). `host` is pre-split by the host.
+#[derive(Clone, Debug)]
+pub struct HistoryEntry {
+    pub url: String,
+    pub title: String,
+    pub host: String,
+    pub visit_time_unix_sec: i64,
+}
+
+/// The open History browse panel's live state (its own search field).
+#[derive(Clone, Debug)]
+pub struct HistoryPanel {
+    pub input: String,
+    pub cursor: usize,
+    pub select_all: bool,
+    /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
+    pub selection: usize,
+    pub opened_at: std::time::Instant,
+}
+
 /// The window profile's sync engine state (host pushes u8: 0=off 1=on 2=paused
 /// 3=error). Only Paused/Error surface a tell on the rail chip.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -311,6 +332,13 @@ pub struct WindowState {
     pub note_editor: Option<NoteEditor>,
     /// The window profile's Google account (None = not yet pushed / loading).
     pub account: Option<Account>,
+    /// The last-pushed History result set (newest-first) + the open browse panel.
+    pub history: Vec<HistoryEntry>,
+    /// Start of local today (unix secs) + today's packed yyyymmdd, for the
+    /// panel's TODAY/YESTERDAY/date grouping without timezone logic in GPUI.
+    pub history_midnight_unix_sec: i64,
+    pub history_today_ymd: u32,
+    pub history_panel: Option<HistoryPanel>,
     pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
@@ -454,6 +482,10 @@ impl WindowState {
             notes: Vec::new(),
             note_editor: None,
             account: None,
+            history: Vec::new(),
+            history_midnight_unix_sec: 0,
+            history_today_ymd: 0,
+            history_panel: None,
             boost_editor: None,
             active_space_id: None,
             space_slide: None,

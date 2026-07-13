@@ -52,6 +52,8 @@ pub const X: &str = "x";
 pub const CHECK: &str = "check";
 /// `🗒` — Notes section rows, capture-panel kicker, palette command.
 pub const STICKY_NOTE: &str = "sticky-note";
+/// `🕘` — History browse panel: palette command, panel identity, empty state.
+pub const HISTORY: &str = "history";
 /// `👤` — signed-out account chip + sign-in palette command.
 pub const USER_ROUND: &str = "user-round";
 /// `⚙` — "Account settings" row.
@@ -138,6 +140,9 @@ fn markup(name: &str) -> Option<&'static str> {
         ),
         USER_ROUND => lucide!(
             r#"<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>"#
+        ),
+        HISTORY => lucide!(
+            r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>"#
         ),
         SETTINGS => lucide!(
             r#"<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>"#

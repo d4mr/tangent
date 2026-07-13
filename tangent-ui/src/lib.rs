@@ -140,6 +140,16 @@ pub struct NoteInfo {
     pub updated_time_unix_sec: i64,
 }
 
+/// A History entry from the host. Matches the C++ `FFIHistoryEntry`: three
+/// char* (url, title, host) then an int64 — natural alignment, NOT packed.
+#[repr(C)]
+pub struct HistoryEntryInfo {
+    pub url: *const c_char,
+    pub title: *const c_char,
+    pub host: *const c_char,
+    pub visit_time_unix_sec: i64,
+}
+
 /// An extension toolbar action from the host. Matches the C++
 /// `FFIExtensionActionInfo`: two char*, a byte pointer + length, a char*, then a
 /// trailing bool — natural alignment, NOT packed.
@@ -459,6 +469,42 @@ pub unsafe extern "C" fn tangent_gpui_window_set_notes(
         })
         .collect();
     handle.entry.state.borrow_mut().notes = list;
+    frame::notify_window(&handle.entry);
+}
+
+/// Replace ONE window's History result set (host-pushed newest-first for the
+/// current query). `midnight_unix`/`today_ymd` anchor the panel's date grouping.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_history(
+    handle: *mut c_void,
+    entries: *const HistoryEntryInfo,
+    count: usize,
+    midnight_unix_sec: i64,
+    today_ymd: u32,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    let slice = if !entries.is_null() && count > 0 {
+        unsafe { std::slice::from_raw_parts(entries, count) }
+    } else {
+        &[]
+    };
+    let list: Vec<crate::state::HistoryEntry> = slice
+        .iter()
+        .map(|e| crate::state::HistoryEntry {
+            url: c_str_to_string(e.url),
+            title: c_str_to_string(e.title),
+            host: c_str_to_string(e.host),
+            visit_time_unix_sec: e.visit_time_unix_sec,
+        })
+        .collect();
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        state.history = list;
+        state.history_midnight_unix_sec = midnight_unix_sec;
+        state.history_today_ymd = today_ymd;
+    }
     frame::notify_window(&handle.entry);
 }
 
