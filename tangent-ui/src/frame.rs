@@ -2504,38 +2504,28 @@ impl BrowserFrame {
                 }
             })
             .child(
-                components::icon_button(
-                    "space-theme",
-                    crate::icons::PALETTE,
-                    theme,
-                    true,
-                )
-                .invisible()
-                .group_hover("space-header", |s| s.visible())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_theme_picker(cx);
-                    }),
-                ),
+                components::icon_button_small("space-theme", crate::icons::PALETTE, theme)
+                    .invisible()
+                    .group_hover("space-header", |s| s.visible())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_theme_picker(cx);
+                        }),
+                    ),
             )
             .child(
-                components::icon_button(
-                    "space-autohide",
-                    crate::icons::PANEL_LEFT,
-                    theme,
-                    true,
-                )
-                .invisible()
-                .group_hover("space-header", |s| s.visible())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.toggle_sidebar_autohide(cx);
-                    }),
-                ),
+                components::icon_button_small("space-autohide", crate::icons::PANEL_LEFT, theme)
+                    .invisible()
+                    .group_hover("space-header", |s| s.visible())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_sidebar_autohide(cx);
+                        }),
+                    ),
             )
     }
 
@@ -3101,7 +3091,9 @@ impl BrowserFrame {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(16.0))
+                    // P1-5: 18px box + 13px glyph so the hover pill has inset
+                    // breathing room instead of clipping the strokes.
+                    .size(px(18.0))
                     .ml(theme.space.sm)
                     .rounded(theme.radius.sm)
                     .invisible()
@@ -3117,7 +3109,7 @@ impl BrowserFrame {
                         }),
                     )
                     .child(
-                        crate::icons::icon(crate::icons::X, px(16.0), theme.text_muted)
+                        crate::icons::icon(crate::icons::X, px(13.0), theme.text_muted)
                             .group_hover("tab-close-ctl", |s| s.text_color(theme.text_primary)),
                     ),
             )

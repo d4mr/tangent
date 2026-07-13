@@ -198,6 +198,29 @@ pub fn icon_button(
     }
 }
 
+/// A quieter 20px icon button (P1-6) for annotations that shouldn't out-weigh
+/// the text they sit beside (e.g. the space-header hover affordances).
+pub fn icon_button_small(
+    id: impl Into<ElementId>,
+    icon_name: &'static str,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let group = "icon-btn-sm";
+    let glyph = crate::icons::icon(icon_name, px(13.0), theme.text_muted)
+        .group_hover(group, |style| style.text_color(theme.text_secondary));
+    div()
+        .id(id)
+        .group(group)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(20.0))
+        .rounded(theme.radius.sm)
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.surface_hover))
+        .child(glyph)
+}
+
 /// Like [`icon_button`] but inked from the URL strip's resolved contrast colors
 /// (so glyphs stay legible on light page-colored strips). P0-2.
 pub fn icon_button_ink(
