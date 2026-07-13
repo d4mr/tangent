@@ -63,5 +63,6 @@ exec "$APP" \
     --use-mock-keychain \
     --no-first-run \
     --disable-features=MediaRouter \
+    --enable-dom-distiller \
     --enable-logging=stderr \
     "$URL" 2>/tmp/chromium.log

@@ -2066,6 +2066,34 @@ impl Render for BrowserFrame {
                             .flex()
                             .items_center()
                             .gap(theme.space.xs)
+                            .child({
+                                let reader_active = {
+                                    let s = self.state.borrow();
+                                    s.active_tab_id
+                                        .and_then(|aid| {
+                                            s.tabs.iter().find(|t| t.id == aid).map(|t| t.is_reader)
+                                        })
+                                        .unwrap_or(false)
+                                };
+                                let btn = components::icon_button(
+                                    "reader-toggle",
+                                    crate::icons::BOOK_OPEN,
+                                    &theme,
+                                    true,
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, _| {
+                                        this.send_event(r#"{"type":"reader_toggle"}"#);
+                                    }),
+                                );
+                                if reader_active {
+                                    btn.bg(theme.surface_active)
+                                        .text_color(theme.text_primary)
+                                } else {
+                                    btn
+                                }
+                            })
                             .child(
                                 components::icon_button("site-menu", crate::icons::CHEVRON_DOWN, &theme, true)
                                     .on_mouse_down(

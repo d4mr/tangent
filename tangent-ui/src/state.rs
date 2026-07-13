@@ -41,6 +41,8 @@ pub struct Tab {
     /// Non-zero split group id shared by the two tabs of a side-by-side split
     /// (0 = not split). The sidebar draws same-group rows as a bracketed pair.
     pub split_group: u32,
+    /// True when the tab shows the distilled reader view (chrome-distiller://).
+    pub is_reader: bool,
 }
 
 #[derive(Clone, Debug)]

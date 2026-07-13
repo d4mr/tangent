@@ -82,6 +82,9 @@ pub const SEARCH: &str = "search";
 /// ⇤ — toggle sidebar auto-hide (panel-left).
 pub const PANEL_LEFT: &str = "panel-left";
 
+/// 📖 — reader mode toggle (book-open).
+pub const BOOK_OPEN: &str = "book-open";
+
 // =============================================================================
 // SVG markup
 // =============================================================================
@@ -111,6 +114,9 @@ fn markup(name: &str) -> Option<&'static str> {
             r#"<line x1="21" x2="14" y1="4" y2="4"/><line x1="10" x2="3" y1="4" y2="4"/><line x1="21" x2="12" y1="12" y2="12"/><line x1="8" x2="3" y1="12" y2="12"/><line x1="21" x2="16" y1="20" y2="20"/><line x1="12" x2="3" y1="20" y2="20"/><line x1="14" x2="14" y1="2" y2="6"/><line x1="8" x2="8" y1="10" y2="14"/><line x1="16" x2="16" y1="18" y2="22"/>"#
         ),
         PLUS => lucide!(r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#),
+        BOOK_OPEN => lucide!(
+            r#"<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>"#
+        ),
         X => lucide!(r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#),
         BOOKMARK_PLUS => lucide!(
             r#"<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"/><line x1="12" x2="12" y1="7" y2="13"/><line x1="15" x2="9" y1="10" y2="10"/>"#

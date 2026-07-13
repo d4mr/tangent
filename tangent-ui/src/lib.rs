@@ -60,6 +60,10 @@ pub struct TabInfo {
     /// tab is not in any split. Appended last (natural alignment) to match the
     /// host's FFITabInfo.
     pub split_group: u32,
+    /// True when the tab is showing the distilled reader view
+    /// (chrome-distiller:// URL). Drives the URL-strip reader toggle's active
+    /// state. Appended last, after split_group (natural alignment).
+    pub is_reader: bool,
 }
 
 /// Space (workspace) information passed from the host. Every space is pinned
@@ -217,6 +221,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_tabs(
             is_audible: tab.is_audible,
             is_muted: tab.is_muted,
             split_group: tab.split_group,
+            is_reader: tab.is_reader,
         })
         .collect();
 
