@@ -195,6 +195,7 @@ pub fn create_window(
                         pill_started: None,
                         pill_fade_out: None,
                         pill_task: None,
+                        theme_travel: None,
                     })
                 },
             )
@@ -258,6 +259,10 @@ pub struct BrowserFrame {
     pill_fade_out: Option<std::time::Instant>,
     /// Notify driver while the pill is visible.
     pill_task: Option<Task<()>>,
+    /// Space-switch color travel: the theme displayed *before* the
+    /// current slide began, keyed by the slide's start Instant so the from-
+    /// theme is captured exactly once when a new slide arms. Rides `slide_task`.
+    theme_travel: Option<(std::time::Instant, Theme)>,
 }
 
 impl BrowserFrame {
@@ -1643,11 +1648,33 @@ impl Render for BrowserFrame {
         // so switching spaces retints the whole frame. Falls back to
         // default_dark when no space is active/found. Assigning `self.theme`
         // keeps every `&self.theme` render helper on the resolved tokens.
-        self.theme = spaces
+        let target_theme = spaces
             .iter()
             .find(|space| Some(space.id) == active_space_id)
             .map(|space| Theme::resolve(&space.theme))
             .unwrap_or_else(Theme::default_dark);
+        let slide_now = self.state.borrow().space_slide;
+        self.theme = match slide_now {
+            Some((_dir, started)) => {
+                let from = match &self.theme_travel {
+                    Some((s, from)) if *s == started => from.clone(),
+                    _ => {
+                        // First frame of this slide: self.theme still holds the
+                        // outgoing space's tokens — that's our "from".
+                        let from = self.theme.clone();
+                        self.theme_travel = Some((started, from.clone()));
+                        from
+                    }
+                };
+                let t = (started.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
+                let eased = 1.0 - (1.0 - t).powi(3);
+                Theme::lerp(&from, &target_theme, eased)
+            }
+            None => {
+                self.theme_travel = None;
+                target_theme
+            }
+        };
         let theme = self.theme.clone();
 
         let active_saved: Vec<crate::state::SavedTab> = saved_tabs

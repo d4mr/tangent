@@ -538,6 +538,36 @@ impl Theme {
         self.frame_stops.len() > 1
     }
 
+    /// Blend two resolved themes for the space-switch color travel: the
+    /// surface colors, accent, and grain interpolate from `from` to `to` on the
+    /// slide's eased `t`; geometry, text ramp, and near-neutral line tokens snap
+    /// to `to` (lerping near-neutral ink shimmers text). Hue takes the shortest
+    /// arc so a red→violet switch sweeps through magenta, never through green.
+    pub fn lerp(from: &Theme, to: &Theme, t: f32) -> Theme {
+        let mut out = to.clone();
+        let n = to.frame_stops.len();
+        out.frame_stops = (0..n)
+            .map(|i| {
+                let frac = if n <= 1 { 0.0 } else { i as f32 / (n - 1) as f32 };
+                lerp_hsla(sample_stops(&from.frame_stops, frac), to.frame_stops[i], t)
+            })
+            .collect();
+        out.frame_base = lerp_hsla(from.frame_base, to.frame_base, t);
+        out.top_bar_bg = lerp_hsla(from.top_bar_bg, to.top_bar_bg, t);
+        out.viewport_top_bg = lerp_hsla(from.viewport_top_bg, to.viewport_top_bg, t);
+        out.edge_bg = lerp_hsla(from.edge_bg, to.edge_bg, t);
+        out.accent = lerp_hsla(from.accent, to.accent, t);
+        out.accent_soft = lerp_hsla(from.accent_soft, to.accent_soft, t);
+        out.grain = from.grain + (to.grain - from.grain) * t;
+        // Keep the Save-button label legible against the traveling accent.
+        out.on_accent = if relative_luminance(out.accent) > 0.5 {
+            hsla(0.0, 0.0, 0.10, 1.0)
+        } else {
+            hsla(0.0, 0.0, 0.97, 1.0)
+        };
+        out
+    }
+
     /// A single-`Background` approximation of the frame surface: solid for
     /// one stop, a 2-stop top-to-bottom gradient otherwise. Exact for <= 2
     /// seeds; for 3-4 seeds prefer [`Theme::sidebar_segments`].
@@ -677,6 +707,39 @@ pub fn relative_luminance(color: Hsla) -> f32 {
         }
     }
     0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+}
+
+/// Interpolate two colors for the space-switch travel. Hue takes the shortest
+/// arc around the wheel; saturation/lightness/alpha are linear.
+fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let mut dh = b.h - a.h;
+    if dh > 0.5 {
+        dh -= 1.0;
+    } else if dh < -0.5 {
+        dh += 1.0;
+    }
+    Hsla {
+        h: (a.h + dh * t).rem_euclid(1.0),
+        s: a.s + (b.s - a.s) * t,
+        l: a.l + (b.l - a.l) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+}
+
+/// Sample a gradient-stop list at `frac` (0..=1) with linear interpolation, so
+/// two stop-lists of different lengths can be blended by resampling the shorter
+/// one against the target's stop count.
+fn sample_stops(stops: &[Hsla], frac: f32) -> Hsla {
+    match stops {
+        [] => gpui::hsla(0.0, 0.0, 0.0, 1.0),
+        [only] => *only,
+        _ => {
+            let x = frac.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+            let i = x.floor() as usize;
+            let j = (i + 1).min(stops.len() - 1);
+            lerp_hsla(stops[i], stops[j], x - i as f32)
+        }
+    }
 }
 
 /// Ink colors for the URL strip, chosen to CONTRAST the strip's actual
