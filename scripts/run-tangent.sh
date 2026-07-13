@@ -63,6 +63,7 @@ exec "$APP" \
     --use-mock-keychain \
     --no-first-run \
     --disable-features=MediaRouter \
+    --enable-features=AllowLegacyMV2Extensions \
     --enable-dom-distiller \
     --load-extension="$PROJECT_ROOT/test-extension" \
     --enable-logging=stderr \

@@ -2421,12 +2421,14 @@ impl BrowserFrame {
                 .into_any_element();
         }
         if tab.is_loading {
+            // Accent dot (P1-7): a muted grey dot reads as a broken favicon; the
+            // space accent reads as live activity, echoing the loading pill.
             return slot
                 .child(
                     div()
-                        .size(px(6.0))
+                        .size(px(7.0))
                         .rounded_full()
-                        .bg(theme.text_muted),
+                        .bg(theme.accent),
                 )
                 .into_any_element();
         }
@@ -2579,7 +2581,7 @@ impl BrowserFrame {
             .h(px(2.0))
             .mx(theme.space.sm)
             .rounded_full()
-            .bg(theme.text_secondary)
+            .bg(theme.accent)
     }
 
     /// The ghost that trails the pointer during an active tab drag: a
