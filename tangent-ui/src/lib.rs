@@ -244,6 +244,19 @@ pub struct DownloadRowInfo {
     pub path: *const c_char,
     pub time_unix_sec: i64,
     pub id: u32,
+    /// 32px PNG of the file-type icon (null/0 when the host has none).
+    /// Appended LAST (ABI evolution rule); bytes only valid during the call.
+    pub icon_png: *const u8,
+    pub icon_png_len: usize,
+}
+
+/// One Boosts-library row from the host. Matches the C++ `FFIBoostRow`
+/// (pointer, bool, pointer — natural alignment, NOT packed).
+#[repr(C)]
+pub struct BoostRowInfo {
+    pub origin: *const c_char,
+    pub enabled: bool,
+    pub css_preview: *const c_char,
 }
 
 /// An extension toolbar action from the host. Matches the C++
@@ -646,9 +659,49 @@ pub unsafe extern "C" fn tangent_gpui_window_set_downloads(
                 path: c_str_to_string(row.path),
                 time_unix_sec: row.time_unix_sec,
                 id: row.id,
+                icon_png: if !row.icon_png.is_null() && row.icon_png_len > 0 {
+                    Some(std::sync::Arc::new(
+                        unsafe {
+                            std::slice::from_raw_parts(row.icon_png, row.icon_png_len)
+                        }
+                        .to_vec(),
+                    ))
+                } else {
+                    None
+                },
             })
             .collect();
         handle.entry.state.borrow_mut().downloads_list = list;
+        frame::notify_window(&handle.entry);
+    })
+}
+
+/// Replace ONE window's Boosts-library rows (host-pushed on library open and
+/// after every boost save). Strings only valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_boosts(
+    handle: *mut c_void,
+    rows: *const BoostRowInfo,
+    count: usize,
+) {
+    ffi_guard("tangent_gpui_window_set_boosts", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let slice = if !rows.is_null() && count > 0 {
+            unsafe { std::slice::from_raw_parts(rows, count) }
+        } else {
+            &[]
+        };
+        let list: Vec<crate::state::BoostRow> = slice
+            .iter()
+            .map(|row| crate::state::BoostRow {
+                origin: c_str_to_string(row.origin),
+                enabled: row.enabled,
+                css_preview: c_str_to_string(row.css_preview),
+            })
+            .collect();
+        handle.entry.state.borrow_mut().boosts_list = list;
         frame::notify_window(&handle.entry);
     })
 }

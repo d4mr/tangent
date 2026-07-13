@@ -5143,7 +5143,12 @@ impl BrowserFrame {
             let state = self.state.borrow();
             (state.download_history.clone(), state.download.clone())
         };
-        let have_preview = !history.is_empty() || active.is_some();
+        let persisted = self.state.borrow().downloads_list.clone();
+        let have_preview = !history.is_empty() || active.is_some() || !persisted.is_empty();
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
         let popover = div()
             .absolute()
             .bottom(px(30.0))
@@ -5176,48 +5181,79 @@ impl BrowserFrame {
                     .flex()
                     .flex_col()
                     .py(theme.space.xs)
-                    .children(active.iter().chain(history.iter()).take(8).map(|dl| {
-                        let done = dl.state == 1;
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(theme.space.sm)
-                            .h(px(34.0))
-                            .px(theme.space.md)
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(16.0))
-                                    .child(crate::icons::icon(
-                                        crate::icons::DOWNLOAD,
-                                        px(14.0),
-                                        theme.text_secondary,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_size(theme.text.sidebar_row)
-                                    .text_color(theme.text_primary)
-                                    .child(dl.filename.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(theme.text.section_header)
-                                    .text_color(theme.text_muted)
-                                    .child(if done {
-                                        "Done".to_string()
-                                    } else if dl.progress >= 0.0 {
-                                        format!("{}%", (dl.progress * 100.0) as i32)
-                                    } else {
-                                        "…".to_string()
-                                    }),
-                            )
-                    })),
+                    .children({
+                        // (filename, right-cell) rows: the live download
+                        // first, then the persisted list (host-pushed on
+                        // every download-set change — survives relaunch);
+                        // the session vec only backfills if no push landed.
+                        let mut entries: Vec<(String, String)> = Vec::new();
+                        if let Some(dl) = &active {
+                            let status = if dl.state == 1 {
+                                "Done".to_string()
+                            } else if dl.progress >= 0.0 {
+                                format!("{}%", (dl.progress * 100.0) as i32)
+                            } else {
+                                "…".to_string()
+                            };
+                            entries.push((dl.filename.clone(), status));
+                        }
+                        if persisted.is_empty() {
+                            for dl in history.iter().take(6) {
+                                if active.as_ref().is_some_and(|a| a.filename == dl.filename) {
+                                    continue;
+                                }
+                                entries.push((dl.filename.clone(), "Done".to_string()));
+                            }
+                        } else {
+                            for row in persisted.iter().take(6) {
+                                if active.as_ref().is_some_and(|a| a.filename == row.filename) {
+                                    continue;
+                                }
+                                let age_sec = (now_unix - row.time_unix_sec).max(0);
+                                let age = match age_sec {
+                                    a if a < 3600 => format!("{}m", (a / 60).max(1)),
+                                    a if a < 86_400 => format!("{}h", a / 3600),
+                                    a => format!("{}d", a / 86_400),
+                                };
+                                entries.push((row.filename.clone(), age));
+                            }
+                        }
+                        entries.into_iter().map(|(filename, status)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(theme.space.sm)
+                                .h(px(34.0))
+                                .px(theme.space.md)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(16.0))
+                                        .child(crate::icons::icon(
+                                            crate::icons::DOWNLOAD,
+                                            px(14.0),
+                                            theme.text_secondary,
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .truncate()
+                                        .text_size(theme.text.sidebar_row)
+                                        .text_color(theme.text_primary)
+                                        .child(filename),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(theme.text.section_header)
+                                        .text_color(theme.text_muted)
+                                        .child(status),
+                                )
+                        }).collect::<Vec<_>>()
+                    }),
             );
         Some(
             div()
@@ -7268,11 +7304,11 @@ impl BrowserFrame {
             S::Downloads => self.render_library_downloads(panel.as_ref(), cx),
             S::ArchivedTabs => self.render_library_archived(cx),
             S::Spaces => self.render_library_spaces(cx),
-            S::Media | S::Easels | S::Boosts => {
+            S::Boosts => self.render_library_boosts(cx),
+            S::Media | S::Easels => {
                 let copy = match section {
                     S::Media => "Media from your tabs will appear here",
-                    S::Easels => "Easels are on the roadmap",
-                    _ => "Sites you Boost will appear here",
+                    _ => "Easels are on the roadmap",
                 };
                 div()
                     .flex_1()
@@ -7585,20 +7621,30 @@ impl BrowserFrame {
                         this.close_downloads_panel(cx);
                     }),
                 )
-                .child(
-                    div()
+                .child({
+                    // Real file-type icon (NSWorkspace render) when the host
+                    // pushed one; kind monogram otherwise.
+                    let slot = div()
                         .flex()
                         .items_center()
                         .justify_center()
                         .size(px(28.0))
-                        .mr(theme.space.md)
-                        .rounded(theme.radius.sm)
-                        .bg(theme.surface_hover)
-                        .text_size(theme.text.section_header)
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text_secondary)
-                        .child(mono),
-                )
+                        .mr(theme.space.md);
+                    if let Some(png) = &row_data.icon_png {
+                        let image = std::sync::Arc::new(Image::from_bytes(
+                            ImageFormat::Png,
+                            (**png).clone(),
+                        ));
+                        slot.child(img(image).size(px(26.0)))
+                    } else {
+                        slot.rounded(theme.radius.sm)
+                            .bg(theme.surface_hover)
+                            .text_size(theme.text.section_header)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_secondary)
+                            .child(mono)
+                    }
+                })
                 .child(
                     div()
                         .flex_1()
@@ -7739,6 +7785,139 @@ impl BrowserFrame {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .child(title),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    /// Library · Boosts: one row per boosted site — origin + css preview,
+    /// CHECK toggle (boost_toggled) and hover ✕ (boost_deleted).
+    fn render_library_boosts(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let boosts = self.state.borrow().boosts_list.clone();
+        if boosts.is_empty() {
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(theme.space.md)
+                .text_size(theme.text.sidebar_row)
+                .text_color(theme.text_muted)
+                .child("Sites you Boost will appear here")
+                .into_any_element();
+        }
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .pt(theme.space.sm)
+            .overflow_hidden()
+            .children(boosts.iter().enumerate().map(|(ix, boost)| {
+                let origin_toggle = boost.origin.clone();
+                let origin_delete = boost.origin.clone();
+                let enabled = boost.enabled;
+                div()
+                    .id(ElementId::Name(format!("lib-boost-{ix}").into()))
+                    .group("boost-row")
+                    .flex()
+                    .items_center()
+                    .h(px(46.0))
+                    .px(px(6.0))
+                    .rounded(theme.radius.sm)
+                    .text_size(theme.text.sidebar_row)
+                    .hover(|s| s.bg(theme.surface_hover))
+                    // Toggle: the row's leading control, boost-editor grammar.
+                    .child(
+                        div()
+                            .id(ElementId::Name(format!("lib-boost-tgl-{ix}").into()))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.0))
+                            .mr(theme.space.md)
+                            .rounded(theme.radius.sm)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.surface_hover))
+                            .child(crate::icons::icon(
+                                crate::icons::CHECK,
+                                px(13.0),
+                                if enabled { theme.accent } else { theme.text_muted },
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.send_event(&format!(
+                                        r#"{{"type":"boost_toggled","origin":"{}","enabled":{}}}"#,
+                                        json_escape(&origin_toggle),
+                                        !enabled
+                                    ));
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_color(if enabled {
+                                        theme.text_primary
+                                    } else {
+                                        theme.text_muted
+                                    })
+                                    .child(boost.origin.clone()),
+                            )
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(theme.text.section_header)
+                                    .text_color(theme.text_muted)
+                                    .child(boost.css_preview.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .ml(theme.space.sm)
+                            .flex()
+                            .items_center()
+                            .invisible()
+                            .group_hover("boost-row", |s| s.visible())
+                            .child(
+                                div()
+                                    .id(ElementId::Name(format!("lib-boost-del-{ix}").into()))
+                                    .size(px(18.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(theme.radius.sm)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.surface_hover))
+                                    .child(crate::icons::icon(
+                                        crate::icons::X,
+                                        px(13.0),
+                                        theme.text_muted,
+                                    ))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.send_event(&format!(
+                                                r#"{{"type":"boost_deleted","origin":"{}"}}"#,
+                                                json_escape(&origin_delete)
+                                            ));
+                                            cx.notify();
+                                        }),
+                                    ),
+                            ),
                     )
             }))
             .into_any_element()

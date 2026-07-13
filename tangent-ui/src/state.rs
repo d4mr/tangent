@@ -152,6 +152,18 @@ pub struct DownloadRow {
     pub path: String,
     pub time_unix_sec: i64,
     pub id: u32,
+    /// The file's rendered type icon (32px PNG from NSWorkspace), None until
+    /// the host push carries it.
+    pub icon_png: Option<Arc<Vec<u8>>>,
+}
+
+/// One site Boost in the Library's Boosts section (host-pushed from the
+/// BoostRegistry; `css_preview` is the first line, pre-truncated).
+#[derive(Clone, Debug)]
+pub struct BoostRow {
+    pub origin: String,
+    pub enabled: bool,
+    pub css_preview: String,
 }
 
 /// Which surface the Library (the view that replaces the sidebar) is showing.
@@ -391,6 +403,8 @@ pub struct WindowState {
     pub downloads_panel: Option<DownloadsPanel>,
     /// The Library view (sidebar-replacing): `Some` while open/animating.
     pub library: Option<LibraryState>,
+    /// Site boosts for the Library's Boosts section (host-pushed).
+    pub boosts_list: Vec<BoostRow>,
     pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
@@ -541,6 +555,7 @@ impl WindowState {
             downloads_list: Vec::new(),
             downloads_panel: None,
             library: None,
+            boosts_list: Vec::new(),
             boost_editor: None,
             active_space_id: None,
             space_slide: None,
