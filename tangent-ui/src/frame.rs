@@ -5306,8 +5306,9 @@ impl BrowserFrame {
                 .items_center()
                 // Landing: seated below the greeting lockup, not at the
                 // overlay-mode 96 — the empty-state palette is a composed page
-                // element, not a popup.
-                .pt(px(128.0))
+                // element, not a popup. 170 (window-rel) clears the kicker +
+                // greeting group (island-y ~126).
+                .pt(px(170.0))
         } else {
             div()
                 .id("palette-overlay")
