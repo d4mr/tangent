@@ -37,3 +37,9 @@ Cargo.lock
 # === Env ===
 .env
 .env.local
+
+# === Local ===
+/archive/
+/tangent-sound/
+/gpui-shell/
+/.opencode/
