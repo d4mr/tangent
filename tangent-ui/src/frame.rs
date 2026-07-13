@@ -4951,8 +4951,8 @@ impl BrowserFrame {
                         .absolute()
                         .bottom(px(30.0))
                         .left_0()
-                        .w(px(220.0))
-                        .p(px(10.0))
+                        .px(px(10.0))
+                        .py(theme.space.sm)
                         .rounded(theme.radius.md)
                         .bg(theme.palette_bg)
                         .border_1()
@@ -4960,19 +4960,13 @@ impl BrowserFrame {
                         .shadow(theme.panel_shadow())
                         .invisible()
                         .group_hover("account-chip", |s| s.visible())
+                        // One quiet line — not a two-line pitch (review #4 P1).
                         .child(
                             div()
+                                .whitespace_nowrap()
                                 .text_size(theme.text.sidebar_row)
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme.text_primary)
-                                .child("Sign in to Google"),
-                        )
-                        .child(
-                            div()
-                                .mt(theme.space.xs)
-                                .text_size(theme.text.section_header)
-                                .text_color(theme.text_muted)
-                                .child("Sync bookmarks, passwords, and history"),
+                                .text_color(theme.text_secondary)
+                                .child("Sign in to sync"),
                         ),
                 )
                 .on_mouse_down(
@@ -6571,12 +6565,12 @@ impl BrowserFrame {
                         .child(
                             div()
                                 .id("hist-del")
-                                .size(px(16.0))
+                                .size(px(18.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .rounded(theme.radius.sm)
-                                .hover(|s| s.bg(theme.surface_active))
+                                .hover(|s| s.bg(theme.surface_hover))
                                 .child(crate::icons::icon(crate::icons::X, px(13.0), theme.text_muted))
                                 .on_mouse_down(
                                     MouseButton::Left,
