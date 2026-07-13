@@ -109,6 +109,16 @@ pub struct ArchivedTab {
     pub favicon_png: Option<Arc<Vec<u8>>>,
 }
 
+/// An entry in the profile's Reading List (Chromium's synced ReadingListModel,
+/// bridged over FFI). Newest-first as pushed.
+#[derive(Clone, Debug)]
+pub struct ReadingListEntry {
+    pub url: String,
+    pub title: String,
+    pub is_read: bool,
+    pub added_time_unix_sec: i64,
+}
+
 /// What kind of omnibox match a [`PaletteSuggestion`] is (drives the row's
 /// leading glyph). Maps the FFI `kind` byte: 0 url, 1 search, 2 history.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -236,6 +246,9 @@ pub struct WindowState {
     /// Local hour (0–23) for the empty-state greeting, pushed by the host on
     /// each state push. 255 = unset → the greeting falls back to "Good evening".
     pub local_hour: u8,
+    /// The profile's Reading List entries (newest-first), pushed by the host's
+    /// ReadingListBridge. Rendered as a collapsible sidebar section.
+    pub reading_list: Vec<ReadingListEntry>,
     pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
@@ -375,6 +388,7 @@ impl WindowState {
             extension_actions: Vec::new(),
             zoom_percent: 100,
             local_hour: 255,
+            reading_list: Vec::new(),
             boost_editor: None,
             active_space_id: None,
             space_slide: None,

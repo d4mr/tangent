@@ -206,6 +206,8 @@ pub fn create_window(
                         landing_arrival: None,
                         prev_empty_state: false,
                         landing_task: None,
+                        rl_collapsed: false,
+                        rl_show_all: false,
                     })
                 },
             )
@@ -301,6 +303,10 @@ pub struct BrowserFrame {
     prev_empty_state: bool,
     /// 16ms notify loop while the landing arrival animates (pill-task pattern).
     landing_task: Option<Task<()>>,
+    /// Reading List section collapsed (per-session, default expanded).
+    rl_collapsed: bool,
+    /// Reading List overflow expanded past the 6-row cap (per-session).
+    rl_show_all: bool,
 }
 
 impl BrowserFrame {
@@ -1937,6 +1943,7 @@ impl Render for BrowserFrame {
                                 }
                                 col.child(zone)
                             })
+                            .child(self.render_reading_list_section(cx))
                             .child(
                                 div()
                                     .h(px(1.0))
@@ -2965,6 +2972,282 @@ impl BrowserFrame {
                     .child(drag.title.clone()),
             )
             .into_any_element()
+    }
+
+    fn render_reading_list_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &self.theme;
+        let list = self.state.borrow().reading_list.clone();
+        if list.is_empty() {
+            return div();
+        }
+        let unread = list.iter().filter(|e| !e.is_read).count();
+        let collapsed = self.rl_collapsed;
+        let cap = 6usize;
+        let show_all = self.rl_show_all;
+        let overflow = list.len().saturating_sub(cap);
+
+        // Header: label + unread chip + hover chevron; whole row toggles collapse.
+        let mut header = div()
+            .id("rl-header")
+            .group("rl-header")
+            .flex()
+            .items_center()
+            .h(px(24.0))
+            .px(theme.space.md)
+            .cursor_pointer()
+            .child(
+                div()
+                    .text_size(theme.text.section_header)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted)
+                    .group_hover("rl-header", |s| s.text_color(theme.text_secondary))
+                    .child("READING LIST"),
+            );
+        if unread > 0 {
+            header = header.child(
+                div()
+                    .ml(theme.space.sm)
+                    .h(px(14.0))
+                    .min_w(px(14.0))
+                    .px(theme.space.sm)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radius.full)
+                    .bg(theme.surface_hover)
+                    .text_size(theme.text.section_header)
+                    .text_color(theme.text_secondary)
+                    .child(format!("{unread}")),
+            );
+        }
+        header = header
+            .child(div().flex_1())
+            .child(
+                crate::icons::icon(
+                    if collapsed {
+                        crate::icons::CHEVRON_RIGHT
+                    } else {
+                        crate::icons::CHEVRON_DOWN
+                    },
+                    px(12.0),
+                    theme.text_muted,
+                )
+                .invisible()
+                .group_hover("rl-header", |s| s.visible()),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.rl_collapsed = !this.rl_collapsed;
+                    if this.rl_collapsed {
+                        this.rl_show_all = false;
+                    }
+                    cx.notify();
+                }),
+            );
+
+        let mut section = div().flex().flex_col().pb(theme.space.md).child(header);
+        if !collapsed {
+            let visible = if show_all { list.len() } else { cap.min(list.len()) };
+            for entry in list.iter().take(visible) {
+                section = section.child(self.render_reading_list_row(entry, cx));
+            }
+            if overflow > 0 && !show_all {
+                section = section.child(
+                    div()
+                        .id("rl-overflow")
+                        .h(px(24.0))
+                        .px(theme.space.md)
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(theme.text.section_header)
+                        .text_color(theme.text_muted)
+                        .hover(|s| s.text_color(theme.text_secondary))
+                        .child(format!("＋ {overflow} more"))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.rl_show_all = true;
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+        }
+        section
+    }
+
+    /// One reading-list entry row: favicon/monogram + title + host, with hover
+    /// ✓/✕ controls. Read entries dim one ramp step; the row click opens.
+    fn render_reading_list_row(
+        &self,
+        entry: &crate::state::ReadingListEntry,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let is_read = entry.is_read;
+        let url = entry.url.clone();
+        let host = format_url(&url);
+        let title = if entry.title.is_empty() {
+            url.clone()
+        } else {
+            entry.title.clone()
+        };
+        let mono = host
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_default();
+        let (title_ink, host_ink, fav_op) = if is_read {
+            (theme.text_muted, theme.text_disabled, 0.45)
+        } else {
+            (theme.text_secondary, theme.text_muted, 1.0)
+        };
+
+        // Favicon slot (monogram fallback — never the globe) with unread dot.
+        let mut slot = div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .mr(theme.space.md)
+            .child(
+                div()
+                    .size(px(16.0))
+                    .rounded_full()
+                    .bg(theme.surface_hover)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(fav_op)
+                    .text_size(theme.text.section_header)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_secondary)
+                    .child(mono),
+            );
+        if !is_read {
+            slot = slot.child(
+                div()
+                    .absolute()
+                    .top(px(-1.0))
+                    .right(px(-1.0))
+                    .size(px(4.0))
+                    .rounded_full()
+                    .bg(theme.accent),
+            );
+        }
+
+        let url_open = url.clone();
+        let url_read = url.clone();
+        let url_remove = url.clone();
+        div()
+            .id(ElementId::Name(format!("rl-{url}").into()))
+            .group("rl-row")
+            .relative()
+            .flex()
+            .items_center()
+            .h(theme.metrics.sidebar_row_height)
+            .px(theme.space.md)
+            .rounded(theme.radius.sm)
+            .cursor_pointer()
+            .text_size(theme.text.sidebar_row)
+            .hover(|s| s.bg(theme.surface_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, _| {
+                    this.send_event(&format!(
+                        r#"{{"type":"reading_list_open","url":"{}"}}"#,
+                        json_escape(&url_open)
+                    ));
+                }),
+            )
+            .child(slot)
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_color(title_ink)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .ml(theme.space.sm)
+                    .max_w(px(88.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(theme.text.section_header)
+                    .text_color(host_ink)
+                    .group_hover("rl-row", |s| s.invisible())
+                    .child(host),
+            )
+            // Hover controls: ✓ mark read/unread, ✕ remove.
+            .child(
+                div()
+                    .absolute()
+                    .right(theme.space.md)
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.xs)
+                    .invisible()
+                    .group_hover("rl-row", |s| s.visible())
+                    .child(
+                        div()
+                            .id("rl-read")
+                            .group("rl-read-ctl")
+                            .size(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius.sm)
+                            .hover(|s| s.bg(theme.surface_hover))
+                            .child(crate::icons::icon(
+                                crate::icons::CHECK,
+                                px(14.0),
+                                if is_read { theme.accent } else { theme.text_muted },
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.send_event(&format!(
+                                        r#"{{"type":"reading_list_mark_read","url":"{}","read":{}}}"#,
+                                        json_escape(&url_read),
+                                        !is_read
+                                    ));
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("rl-remove")
+                            .group("rl-remove-ctl")
+                            .size(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius.sm)
+                            .hover(|s| s.bg(theme.surface_hover))
+                            .child(crate::icons::icon(
+                                crate::icons::X,
+                                px(14.0),
+                                theme.text_muted,
+                            ))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.send_event(&format!(
+                                        r#"{{"type":"reading_list_remove","url":"{}"}}"#,
+                                        json_escape(&url_remove)
+                                    ));
+                                }),
+                            ),
+                    ),
+            )
     }
 
     /// One saved-tab row: favicon + title; click opens/focuses the URL. Saved
@@ -4788,6 +5071,7 @@ impl BrowserFrame {
             ("Toggle Sidebar", "toggle sidebar hide show panel", crate::icons::PANEL_LEFT),
             ("Copy Current URL", "copy url link address", crate::icons::LINK),
             ("Boost This Site", "boost css customize site style", crate::icons::SLIDERS),
+            ("Add to Reading List", "reading list read later save article", crate::icons::BOOKMARK_PLUS),
         ];
         let q = input.trim().to_lowercase();
         let matches: Vec<&(&str, &str, &str)> = commands
@@ -4956,6 +5240,8 @@ impl BrowserFrame {
             // Host resolves the active origin + current boost, then pushes back
             // via open_boost_editor to show the panel.
             "Boost This Site" => self.send_event(r#"{"type":"boost_editor_requested"}"#),
+            // Host adds the active tab's URL+title to the profile's ReadingList.
+            "Add to Reading List" => self.send_event(r#"{"type":"reading_list_add"}"#),
             _ => {}
         }
     }

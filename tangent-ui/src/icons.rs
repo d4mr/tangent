@@ -48,6 +48,8 @@ pub const SLIDERS: &str = "sliders";
 pub const PLUS: &str = "plus";
 /// `✕` — close tab.
 pub const X: &str = "x";
+/// `✓` — mark reading-list entry read/unread.
+pub const CHECK: &str = "check";
 /// `⊕` — save tab to space.
 pub const BOOKMARK_PLUS: &str = "bookmark-plus";
 /// `📌` — pinned tab affordance.
@@ -124,6 +126,7 @@ fn markup(name: &str) -> Option<&'static str> {
             r#"<path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-.474-1.68 2.5 2.5 0 1 1-3.015 3.014 1 1 0 0 0-1.68-.474l-1.682-1.683a2.414 2.414 0 0 1 0-3.414L3.36 13.68a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.015-3.014 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/>"#
         ),
         X => lucide!(r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#),
+        CHECK => lucide!(r#"<path d="M20 6 9 17l-5-5"/>"#),
         BOOKMARK_PLUS => lucide!(
             r#"<path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z"/><line x1="12" x2="12" y1="7" y2="13"/><line x1="15" x2="9" y1="10" y2="10"/>"#
         ),

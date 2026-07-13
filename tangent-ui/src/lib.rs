@@ -120,6 +120,16 @@ pub struct ArchivedTabInfo {
     pub favicon_png_len: usize,
 }
 
+/// A Reading List entry from the host. Matches the C++ `FFIReadingListEntry`:
+/// two char*, a bool, then an int64 — natural alignment, NOT packed.
+#[repr(C)]
+pub struct ReadingListEntryInfo {
+    pub url: *const c_char,
+    pub title: *const c_char,
+    pub is_read: bool,
+    pub added_time_unix_sec: i64,
+}
+
 /// An extension toolbar action from the host. Matches the C++
 /// `FFIExtensionActionInfo`: two char*, a byte pointer + length, a char*, then a
 /// trailing bool — natural alignment, NOT packed.
@@ -375,6 +385,38 @@ pub unsafe extern "C" fn tangent_gpui_window_set_archived_tabs(
         .collect();
 
     handle.entry.state.borrow_mut().archived_tabs = archived;
+    frame::notify_window(&handle.entry);
+}
+
+/// Replace ONE window's Reading List (host-pushed newest-first from the
+/// profile's ReadingListModel). Strings are only valid for this call — copy.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_reading_list(
+    handle: *mut c_void,
+    entries: *const ReadingListEntryInfo,
+    count: usize,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    if entries.is_null() && count > 0 {
+        return;
+    }
+    let slice = if count > 0 {
+        unsafe { std::slice::from_raw_parts(entries, count) }
+    } else {
+        &[]
+    };
+    let list: Vec<crate::state::ReadingListEntry> = slice
+        .iter()
+        .map(|e| crate::state::ReadingListEntry {
+            url: c_str_to_string(e.url),
+            title: c_str_to_string(e.title),
+            is_read: e.is_read,
+            added_time_unix_sec: e.added_time_unix_sec,
+        })
+        .collect();
+    handle.entry.state.borrow_mut().reading_list = list;
     frame::notify_window(&handle.entry);
 }
 
