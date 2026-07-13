@@ -1757,27 +1757,31 @@ impl Render for BrowserFrame {
             (s.sidebar_autohide, s.sidebar_peek, s.sidebar_width, s.sidebar_collapsed)
         };
 
-        // Space-switch slide: the sidebar content eases in from the target
-        // space's rail direction (~160ms cubic ease-out). While live, a task
-        // drives per-frame notifies; both clear on completion.
+        // Space-switch POSITIONAL slide: reserved for the 2-finger trackpad
+        // swipe gesture. A rail-dot click switches in
+        // place — the §3.2 color travel below carries the transition alone.
+        // `space_slide` keeps ticking as that travel's shared clock (and this
+        // block keeps the 8ms notify task alive while it runs); it just no
+        // longer moves the sidebar. When the swipe gesture lands, reintroduce
+        // the offset for gesture-driven switches only.
         const SLIDE_MS: f32 = 160.0;
-        let slide_offset: f32 = {
+        let slide_live: bool = {
             let mut state = self.state.borrow_mut();
             match state.space_slide {
-                Some((dir, started)) => {
+                Some((_dir, started)) => {
                     let t = (started.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
                     if t >= 1.0 {
                         state.space_slide = None;
-                        0.0
+                        false
                     } else {
-                        let eased = 1.0 - (1.0 - t).powi(3);
-                        dir * f32::from(state.effective_sidebar_width()) * (1.0 - eased)
+                        true
                     }
                 }
-                None => 0.0,
+                None => false,
             }
         };
-        if slide_offset != 0.0 {
+        let slide_offset: f32 = 0.0;
+        if slide_live {
             if self.slide_task.is_none() {
                 self.slide_task = Some(cx.spawn(async move |this, cx| {
                     loop {
@@ -3028,14 +3032,17 @@ impl BrowserFrame {
     /// a muted pulsing-free dot while loading, else a muted placeholder square
     /// so every row's title aligns. (Bitmaps, not URLs — the embedded GPUI app
     /// can't fetch http favicons; see patches/favicons.md.)
-    fn render_favicon(&self, tab: &crate::state::Tab) -> gpui::AnyElement {
+    /// `gutter`: rows want the favicon to carry its own right margin toward
+    /// the label; the pinned TILE centers the favicon in a 34px square, where
+    /// that margin shoved it visibly left of center.
+    fn render_favicon_slot(&self, tab: &crate::state::Tab, gutter: bool) -> gpui::AnyElement {
         let theme = &self.theme;
         let slot = div()
             .flex()
             .items_center()
             .justify_center()
             .size(px(16.0))
-            .mr(theme.space.md);
+            .when(gutter, |slot| slot.mr(theme.space.md));
 
         if let Some(png) = &tab.favicon_png {
             let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
@@ -3162,28 +3169,83 @@ impl BrowserFrame {
         cx.notify();
     }
 
-    fn render_favorites_card(&self, hovered: bool, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_favorites_card(&self, hovered: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &self.theme;
-        // P0: one quiet 28px dashed row, not a 96px billboard. The space header
-        // should be the first thing you read; a drag re-arms this if hidden.
-        let mut row = div()
+        let mut card = div()
+            .relative()
             .flex()
+            .flex_col()
             .items_center()
-            .justify_center()
-            .h(theme.metrics.sidebar_row_height)
+            .text_center()
+            .pt(px(18.0))
+            .pb(px(16.0))
             .px(theme.space.md)
             .rounded(theme.radius.md)
             .border_1()
-            .border_color(theme.border)
-            .text_size(theme.text.section_header)
-            .text_color(theme.text_muted)
-            .child("Drag tabs here to favorite");
+            // Star badge: a quiet filled circle, the card's one bright note.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(30.0))
+                    .rounded_full()
+                    .mb(px(8.0))
+                    .bg(theme.surface_active)
+                    .child(crate::icons::icon(
+                        crate::icons::STAR,
+                        px(14.0),
+                        if hovered { theme.text_muted } else { theme.text_primary },
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(theme.text.sidebar_row)
+                    .text_color(if hovered { theme.text_muted } else { theme.text_primary })
+                    .child("Drag to add Favorites"),
+            )
+            .child(
+                div()
+                    .mt(px(2.0))
+                    .text_size(theme.text.section_header)
+                    .text_color(theme.text_muted)
+                    .max_w(px(160.0))
+                    .child("Favorites keep your most used sites and apps close"),
+            )
+            // Dismiss ✕, top-right: the row-control grammar (18px box, 13px
+            // glyph). Sets the process-level hint flag — after this, the card
+            // only materializes mid-drag as the live drop target.
+            .child(
+                div()
+                    .id("favorites-card-dismiss")
+                    .absolute()
+                    .top(px(6.0))
+                    .right(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.0))
+                    .rounded(theme.radius.sm)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            BROWSER.with(|browser| {
+                                browser.borrow_mut().favorites_hint_dismissed = true;
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(crate::icons::icon(crate::icons::X, px(13.0), theme.text_muted)),
+            );
         if hovered {
-            row = row.bg(theme.surface_hover).border_color(theme.text_muted);
+            // Armed drop target: solid border, copy recedes, plate lights.
+            card = card.bg(theme.surface_hover).border_color(theme.text_muted);
         } else {
-            row = row.border_dashed();
+            card = card.border_dashed().border_color(theme.border);
         }
-        row
+        card
     }
 
     /// The thin insertion-slot indicator shown between Today rows while a
@@ -4556,7 +4618,7 @@ impl BrowserFrame {
             tab_element = tab_element.text_color(theme.text_muted);
         }
 
-        tab_element = tab_element.child(self.render_favicon(tab));
+        tab_element = tab_element.child(self.render_favicon_slot(tab, true));
         // Title, or an inline editable field + caret when this tab is being
         // renamed (mirrors the space-header rename editor).
         let renaming_tab = self
@@ -4713,7 +4775,8 @@ impl BrowserFrame {
                     cx.notify();
                 }),
             )
-            .child(self.render_favicon(tab));
+            // Tile: centered, no row gutter.
+            .child(self.render_favicon_slot(tab, false));
         if is_active {
             pinned_element = pinned_element.bg(theme.surface_active);
         } else {
@@ -4910,6 +4973,7 @@ impl BrowserFrame {
         )
     }
 
+    #[allow(dead_code)]
     fn render_account_chip(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = &self.theme;
         let account = self.state.borrow().account.clone();
@@ -5244,11 +5308,16 @@ impl BrowserFrame {
             .flex()
             .items_center()
             .h(px(36.0))
-            .gap(theme.space.sm)
             .py(theme.space.sm)
-            .child(self.render_account_chip(cx))
-            .children(self.render_downloads_control(cx))
-            .children(spaces.iter().map(|space| {
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_start()
+                    .children(self.render_downloads_control(cx)),
+            )
+            .child(div().flex().items_center().gap(theme.space.sm).children(spaces.iter().map(|space| {
                 let is_active = Some(space.id) == active_space_id;
                 let space_id_string = space.id.to_string();
                 let space_id_for_menu = space_id_string.clone();
@@ -5296,30 +5365,39 @@ impl BrowserFrame {
                         }),
                     )
                     .child({
-                        let accent = space
-                            .theme
-                            .seed_colors
-                            .first()
-                            .copied()
-                            .unwrap_or(theme.frame_base);
-                        let accent = gpui::hsla(
-                            accent.h,
-                            accent.s.max(0.45),
-                            (accent.l + 0.18).min(0.7),
-                            if is_active { 1.0 } else { 0.6 },
-                        );
-                        div().size(px(10.0)).rounded_full().bg(accent)
+                        let dim = if is_active { 1.0 } else { 0.4 };
+                        if space.icon.trim().is_empty() {
+                            const DEFAULTS: [&str; 8] =
+                                ["\u{1FA90}", "\u{1F30A}", "\u{1F33F}", "\u{1F525}",
+                                 "\u{1F319}", "\u{2B50}", "\u{1F98B}", "\u{1F349}"];
+                            let pick = space.id.as_bytes()[0] as usize % DEFAULTS.len();
+                            div()
+                                .text_size(px(14.0))
+                                .opacity(dim)
+                                .child(DEFAULTS[pick])
+                        } else {
+                            div()
+                                .text_size(px(14.0))
+                                .text_color(theme.text_primary)
+                                .opacity(dim)
+                                .child(space.icon.clone())
+                        }
                     });
 
-                if is_active {
-                    space_element = space_element.bg(theme.surface_active);
-                } else {
-                    space_element = space_element.hover(|s| s.bg(theme.surface_hover));
-                }
+                space_element = space_element.hover(|s| s.bg(theme.surface_hover));
                 space_element
-            }))
-            .child(div().flex_1())
+            })))
+            // (Theme picker opens from the space header's hover palette
+            // button, not a standalone rail icon.)
+            // Right flank mirrors the left so the icon run stays centered;
+            // '+' docks at its far right edge.
             .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
                 div()
                     .id("new-space")
                     .flex()
@@ -5337,6 +5415,7 @@ impl BrowserFrame {
                         }),
                     )
                     .child(crate::icons::icon(crate::icons::PLUS, px(16.0), theme.text_muted)),
+                    ),
             )
     }
 
@@ -7087,7 +7166,7 @@ impl BrowserFrame {
                                                 this.close_palette(cx);
                                             }),
                                         )
-                                        .child(self.render_favicon(tab))
+                                        .child(self.render_favicon_slot(tab, true))
                                         .child(
                                             div()
                                                 .overflow_hidden()

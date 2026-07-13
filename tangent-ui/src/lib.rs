@@ -30,6 +30,89 @@ use state::{
 };
 use theme::{Appearance, SpaceTheme, hsla_from_rgba_u32};
 
+// =============================================================================
+// FFI panic firewall
+// =============================================================================
+//
+// A Rust panic that unwinds across an `extern "C"` boundary aborts the whole
+// process (`panic_cannot_unwind`). The host (Chromium) calls into us on every
+// frame; one bad frame must never kill the browser. Every exported function
+// runs its body inside [`ffi_guard`], which catches the unwind, logs it, and
+// returns a safe default. A process-wide panic hook (installed once, lazily,
+// from the first guarded call) captures the payload, location, and a full
+// backtrace to a log file before the guard swallows the unwind.
+
+/// Where panic diagnostics are appended (best-effort; IO errors ignored).
+const PANIC_LOG_PATH: &str = "/Users/you/Library/Logs/tangent_ui_panic.log";
+
+/// Ensures the panic hook is installed exactly once, no matter which FFI entry
+/// point the host happens to call first.
+static PANIC_HOOK_ONCE: std::sync::Once = std::sync::Once::new();
+
+/// Append a line to the panic log. Best-effort: any IO error is dropped so the
+/// firewall itself can never panic or fail.
+fn append_panic_log(msg: &str) {
+    use std::io::Write as _;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(PANIC_LOG_PATH)
+    {
+        let _ = writeln!(file, "{msg}");
+    }
+}
+
+/// Install a process-wide panic hook that records the payload, source location,
+/// and a forced backtrace (works even without `RUST_BACKTRACE`) to the panic
+/// log, then chains to whatever hook was previously installed. Idempotent.
+fn install_panic_hook() {
+    PANIC_HOOK_ONCE.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let payload = info.payload();
+            let message = if let Some(s) = payload.downcast_ref::<&str>() {
+                (*s).to_string()
+            } else if let Some(s) = payload.downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "<non-string panic payload>".to_string()
+            };
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "<unknown location>".to_string());
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            let backtrace = std::backtrace::Backtrace::force_capture();
+            append_panic_log(&format!(
+                "\n=== tangent-ui panic @ {ts}ms (unix) ===\n\
+                 location: {location}\n\
+                 payload:  {message}\n\
+                 backtrace:\n{backtrace}"
+            ));
+            // Chain to the previous hook (e.g. the default one).
+            prev(info);
+        }));
+    });
+}
+
+/// Run `f` behind a panic firewall. If `f` unwinds, log that the panic was
+/// caught in `name` and return `default()` instead of letting the unwind cross
+/// the `extern "C"` boundary (which would abort the process). Also guarantees
+/// the panic hook is installed before `f` runs.
+fn ffi_guard<R>(name: &'static str, default: impl FnOnce() -> R, f: impl FnOnce() -> R) -> R {
+    install_panic_hook();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(_) => {
+            append_panic_log(&format!("FFI panic caught in {name}"));
+            default()
+        }
+    }
+}
+
 /// Tab information passed from the host. Tabs are global; whether a tab is
 /// active is per-window (`tangent_gpui_window_set_active_tab`).
 #[repr(C)]
@@ -220,12 +303,14 @@ fn window_from(handle: *mut c_void) -> Option<&'static TangentWindowHandle> {
 /// Initialize logging. Call once before anything else.
 #[no_mangle]
 pub extern "C" fn tangent_gpui_init() -> i32 {
-    if std::env::var("RUST_LOG").is_err() {
-        std::env::set_var("RUST_LOG", "info");
-    }
-    let _ = env_logger::try_init();
-    log::info!("tangent-ui initialized");
-    0
+    ffi_guard("tangent_gpui_init", || 0, || {
+        if std::env::var("RUST_LOG").is_err() {
+            std::env::set_var("RUST_LOG", "info");
+        }
+        let _ = env_logger::try_init();
+        log::info!("tangent-ui initialized");
+        0
+})
 }
 
 /// Replace ONE window's tab set (the union of its profile's windows). Tabs
@@ -238,92 +323,96 @@ pub unsafe extern "C" fn tangent_gpui_window_set_tabs(
     tabs: *const TabInfo,
     count: usize,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if tabs.is_null() && count > 0 {
-        return;
-    }
-    let tabs_slice = if count > 0 {
-        unsafe { std::slice::from_raw_parts(tabs, count) }
-    } else {
-        &[]
-    };
+    ffi_guard("tangent_gpui_window_set_tabs", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if tabs.is_null() && count > 0 {
+            return;
+        }
+        let tabs_slice = if count > 0 {
+            unsafe { std::slice::from_raw_parts(tabs, count) }
+        } else {
+            &[]
+        };
 
-    let tabs: Vec<Tab> = tabs_slice
-        .iter()
-        .map(|tab| Tab {
-            id: bytes_to_uuid(tab.id),
-            title: c_str_to_string(tab.title),
-            url: c_str_to_string(tab.url),
-            favicon_url: (!tab.favicon_url.is_null()).then(|| c_str_to_string(tab.favicon_url)),
-            // Copy the PNG bytes now: the host owns the buffer only for this
-            // call (mirrors how strings are copied via c_str_to_string).
-            favicon_png: (!tab.favicon_png.is_null() && tab.favicon_png_len > 0).then(|| {
-                std::sync::Arc::new(
-                    unsafe {
-                        std::slice::from_raw_parts(tab.favicon_png, tab.favicon_png_len)
-                    }
-                    .to_vec(),
-                )
-            }),
-            is_pinned: tab.is_pinned,
-            is_loading: tab.is_loading,
-            is_audible: tab.is_audible,
-            is_muted: tab.is_muted,
-            split_group: tab.split_group,
-            is_reader: tab.is_reader,
-        })
-        .collect();
+        let tabs: Vec<Tab> = tabs_slice
+            .iter()
+            .map(|tab| Tab {
+                id: bytes_to_uuid(tab.id),
+                title: c_str_to_string(tab.title),
+                url: c_str_to_string(tab.url),
+                favicon_url: (!tab.favicon_url.is_null()).then(|| c_str_to_string(tab.favicon_url)),
+                // Copy the PNG bytes now: the host owns the buffer only for this
+                // call (mirrors how strings are copied via c_str_to_string).
+                favicon_png: (!tab.favicon_png.is_null() && tab.favicon_png_len > 0).then(|| {
+                    std::sync::Arc::new(
+                        unsafe {
+                            std::slice::from_raw_parts(tab.favicon_png, tab.favicon_png_len)
+                        }
+                        .to_vec(),
+                    )
+                }),
+                is_pinned: tab.is_pinned,
+                is_loading: tab.is_loading,
+                is_audible: tab.is_audible,
+                is_muted: tab.is_muted,
+                split_group: tab.split_group,
+                is_reader: tab.is_reader,
+            })
+            .collect();
 
-    handle.entry.state.borrow_mut().tabs = tabs;
-    frame::notify_window(&handle.entry);
+        handle.entry.state.borrow_mut().tabs = tabs;
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Replace the global space set. Every window re-renders.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count: usize) {
-    if spaces.is_null() && count > 0 {
-        return;
-    }
-    let spaces_slice = if count > 0 {
-        unsafe { std::slice::from_raw_parts(spaces, count) }
-    } else {
-        &[]
-    };
+    ffi_guard("tangent_gpui_set_spaces", || (), || {
+        if spaces.is_null() && count > 0 {
+            return;
+        }
+        let spaces_slice = if count > 0 {
+            unsafe { std::slice::from_raw_parts(spaces, count) }
+        } else {
+            &[]
+        };
 
-    let mut spaces: Vec<Space> = spaces_slice
-        .iter()
-        .map(|space| Space {
-            id: bytes_to_uuid(space.id),
-            name: c_str_to_string(space.name),
-            icon: c_str_to_string(space.icon),
-            profile_id: c_str_to_string(space.profile_id),
-            profile_name: c_str_to_string(space.profile_name),
-            theme: space_theme_from_ffi(&space.seed_colors, space.grain, space.appearance),
-        })
-        .collect();
+        let mut spaces: Vec<Space> = spaces_slice
+            .iter()
+            .map(|space| Space {
+                id: bytes_to_uuid(space.id),
+                name: c_str_to_string(space.name),
+                icon: c_str_to_string(space.icon),
+                profile_id: c_str_to_string(space.profile_id),
+                profile_name: c_str_to_string(space.profile_name),
+                theme: space_theme_from_ffi(&space.seed_colors, space.grain, space.appearance),
+            })
+            .collect();
 
-    // Stop offsets are GPUI-local (the FFI carries colors only). When the host
-    // re-pushes the space list — e.g. right after we emit `space_theme_changed`
-    // on a picker edit — re-apply the offsets the user arranged in-session,
-    // matching by space id AND seed count so a stop add/remove correctly resets
-    // to even spacing.
-    BROWSER.with(|browser| {
-        let browser = browser.borrow();
-        for space in spaces.iter_mut() {
-            if let Some(prev) = browser.spaces.iter().find(|old| old.id == space.id) {
-                if !prev.theme.stop_offsets.is_empty()
-                    && prev.theme.stop_offsets.len() == space.theme.seed_colors.len()
-                {
-                    space.theme.stop_offsets = prev.theme.stop_offsets.clone();
+        // Stop offsets are GPUI-local (the FFI carries colors only). When the host
+        // re-pushes the space list — e.g. right after we emit `space_theme_changed`
+        // on a picker edit — re-apply the offsets the user arranged in-session,
+        // matching by space id AND seed count so a stop add/remove correctly resets
+        // to even spacing.
+        BROWSER.with(|browser| {
+            let browser = browser.borrow();
+            for space in spaces.iter_mut() {
+                if let Some(prev) = browser.spaces.iter().find(|old| old.id == space.id) {
+                    if !prev.theme.stop_offsets.is_empty()
+                        && prev.theme.stop_offsets.len() == space.theme.seed_colors.len()
+                    {
+                        space.theme.stop_offsets = prev.theme.stop_offsets.clone();
+                    }
                 }
             }
-        }
-    });
+        });
 
-    BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
-    frame::notify_all_windows();
+        BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
+        frame::notify_all_windows();
+})
 }
 
 /// Replace ONE window's saved-tab set (all its profile's spaces; the sidebar
@@ -334,40 +423,42 @@ pub unsafe extern "C" fn tangent_gpui_window_set_saved_tabs(
     tabs: *const SavedTabInfo,
     count: usize,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if tabs.is_null() && count > 0 {
-        return;
-    }
-    let tabs_slice = if count > 0 {
-        unsafe { std::slice::from_raw_parts(tabs, count) }
-    } else {
-        &[]
-    };
+    ffi_guard("tangent_gpui_window_set_saved_tabs", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if tabs.is_null() && count > 0 {
+            return;
+        }
+        let tabs_slice = if count > 0 {
+            unsafe { std::slice::from_raw_parts(tabs, count) }
+        } else {
+            &[]
+        };
 
-    let saved_tabs: Vec<SavedTab> = tabs_slice
-        .iter()
-        .map(|tab| SavedTab {
-            id: bytes_to_uuid(tab.id),
-            title: c_str_to_string(tab.title),
-            url: c_str_to_string(tab.url),
-            // Copy the PNG bytes now: the host owns the buffer only for the
-            // duration of this call (mirrors set_tabs).
-            favicon_png: (!tab.favicon_png.is_null() && tab.favicon_png_len > 0).then(|| {
-                std::sync::Arc::new(
-                    unsafe { std::slice::from_raw_parts(tab.favicon_png, tab.favicon_png_len) }
-                        .to_vec(),
-                )
-            }),
-            space_id: bytes_to_uuid(tab.space_id),
-            is_loaded: tab.is_loaded,
-            is_active: tab.is_active,
-        })
-        .collect();
+        let saved_tabs: Vec<SavedTab> = tabs_slice
+            .iter()
+            .map(|tab| SavedTab {
+                id: bytes_to_uuid(tab.id),
+                title: c_str_to_string(tab.title),
+                url: c_str_to_string(tab.url),
+                // Copy the PNG bytes now: the host owns the buffer only for the
+                // duration of this call (mirrors set_tabs).
+                favicon_png: (!tab.favicon_png.is_null() && tab.favicon_png_len > 0).then(|| {
+                    std::sync::Arc::new(
+                        unsafe { std::slice::from_raw_parts(tab.favicon_png, tab.favicon_png_len) }
+                            .to_vec(),
+                    )
+                }),
+                space_id: bytes_to_uuid(tab.space_id),
+                is_loaded: tab.is_loaded,
+                is_active: tab.is_active,
+            })
+            .collect();
 
-    handle.entry.state.borrow_mut().saved_tabs = saved_tabs;
-    frame::notify_window(&handle.entry);
+        handle.entry.state.borrow_mut().saved_tabs = saved_tabs;
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Replace ONE window's archived-tabs list (host-pushed for the active space).
@@ -378,34 +469,36 @@ pub unsafe extern "C" fn tangent_gpui_window_set_archived_tabs(
     tabs: *const ArchivedTabInfo,
     count: usize,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if tabs.is_null() && count > 0 {
-        return;
-    }
-    let tabs_slice = if count > 0 {
-        unsafe { std::slice::from_raw_parts(tabs, count) }
-    } else {
-        &[]
-    };
+    ffi_guard("tangent_gpui_window_set_archived_tabs", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if tabs.is_null() && count > 0 {
+            return;
+        }
+        let tabs_slice = if count > 0 {
+            unsafe { std::slice::from_raw_parts(tabs, count) }
+        } else {
+            &[]
+        };
 
-    let archived: Vec<ArchivedTab> = tabs_slice
-        .iter()
-        .map(|tab| ArchivedTab {
-            title: c_str_to_string(tab.title),
-            url: c_str_to_string(tab.url),
-            favicon_png: (!tab.favicon_png.is_null() && tab.favicon_png_len > 0).then(|| {
-                std::sync::Arc::new(
-                    unsafe { std::slice::from_raw_parts(tab.favicon_png, tab.favicon_png_len) }
-                        .to_vec(),
-                )
-            }),
-        })
-        .collect();
+        let archived: Vec<ArchivedTab> = tabs_slice
+            .iter()
+            .map(|tab| ArchivedTab {
+                title: c_str_to_string(tab.title),
+                url: c_str_to_string(tab.url),
+                favicon_png: (!tab.favicon_png.is_null() && tab.favicon_png_len > 0).then(|| {
+                    std::sync::Arc::new(
+                        unsafe { std::slice::from_raw_parts(tab.favicon_png, tab.favicon_png_len) }
+                            .to_vec(),
+                    )
+                }),
+            })
+            .collect();
 
-    handle.entry.state.borrow_mut().archived_tabs = archived;
-    frame::notify_window(&handle.entry);
+        handle.entry.state.borrow_mut().archived_tabs = archived;
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Replace ONE window's Reading List (host-pushed newest-first from the
@@ -416,28 +509,30 @@ pub unsafe extern "C" fn tangent_gpui_window_set_reading_list(
     entries: *const ReadingListEntryInfo,
     count: usize,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if entries.is_null() && count > 0 {
-        return;
-    }
-    let slice = if count > 0 {
-        unsafe { std::slice::from_raw_parts(entries, count) }
-    } else {
-        &[]
-    };
-    let list: Vec<crate::state::ReadingListEntry> = slice
-        .iter()
-        .map(|e| crate::state::ReadingListEntry {
-            url: c_str_to_string(e.url),
-            title: c_str_to_string(e.title),
-            is_read: e.is_read,
-            added_time_unix_sec: e.added_time_unix_sec,
-        })
-        .collect();
-    handle.entry.state.borrow_mut().reading_list = list;
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_set_reading_list", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if entries.is_null() && count > 0 {
+            return;
+        }
+        let slice = if count > 0 {
+            unsafe { std::slice::from_raw_parts(entries, count) }
+        } else {
+            &[]
+        };
+        let list: Vec<crate::state::ReadingListEntry> = slice
+            .iter()
+            .map(|e| crate::state::ReadingListEntry {
+                url: c_str_to_string(e.url),
+                title: c_str_to_string(e.title),
+                is_read: e.is_read,
+                added_time_unix_sec: e.added_time_unix_sec,
+            })
+            .collect();
+        handle.entry.state.borrow_mut().reading_list = list;
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Replace ONE window's Notes (host-pushed newest-created-first for the active
@@ -448,28 +543,30 @@ pub unsafe extern "C" fn tangent_gpui_window_set_notes(
     notes: *const NoteInfo,
     count: usize,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if notes.is_null() && count > 0 {
-        return;
-    }
-    let slice = if count > 0 {
-        unsafe { std::slice::from_raw_parts(notes, count) }
-    } else {
-        &[]
-    };
-    let list: Vec<crate::state::Note> = slice
-        .iter()
-        .map(|n| crate::state::Note {
-            id: uuid::Uuid::parse_str(&c_str_to_string(n.id)).unwrap_or_default(),
-            title: c_str_to_string(n.title),
-            body: c_str_to_string(n.body),
-            updated_time_unix_sec: n.updated_time_unix_sec,
-        })
-        .collect();
-    handle.entry.state.borrow_mut().notes = list;
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_set_notes", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if notes.is_null() && count > 0 {
+            return;
+        }
+        let slice = if count > 0 {
+            unsafe { std::slice::from_raw_parts(notes, count) }
+        } else {
+            &[]
+        };
+        let list: Vec<crate::state::Note> = slice
+            .iter()
+            .map(|n| crate::state::Note {
+                id: uuid::Uuid::parse_str(&c_str_to_string(n.id)).unwrap_or_default(),
+                title: c_str_to_string(n.title),
+                body: c_str_to_string(n.body),
+                updated_time_unix_sec: n.updated_time_unix_sec,
+            })
+            .collect();
+        handle.entry.state.borrow_mut().notes = list;
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Replace ONE window's History result set (host-pushed newest-first for the
@@ -482,30 +579,32 @@ pub unsafe extern "C" fn tangent_gpui_window_set_history(
     midnight_unix_sec: i64,
     today_ymd: u32,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    let slice = if !entries.is_null() && count > 0 {
-        unsafe { std::slice::from_raw_parts(entries, count) }
-    } else {
-        &[]
-    };
-    let list: Vec<crate::state::HistoryEntry> = slice
-        .iter()
-        .map(|e| crate::state::HistoryEntry {
-            url: c_str_to_string(e.url),
-            title: c_str_to_string(e.title),
-            host: c_str_to_string(e.host),
-            visit_time_unix_sec: e.visit_time_unix_sec,
-        })
-        .collect();
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        state.history = list;
-        state.history_midnight_unix_sec = midnight_unix_sec;
-        state.history_today_ymd = today_ymd;
-    }
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_set_history", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let slice = if !entries.is_null() && count > 0 {
+            unsafe { std::slice::from_raw_parts(entries, count) }
+        } else {
+            &[]
+        };
+        let list: Vec<crate::state::HistoryEntry> = slice
+            .iter()
+            .map(|e| crate::state::HistoryEntry {
+                url: c_str_to_string(e.url),
+                title: c_str_to_string(e.title),
+                host: c_str_to_string(e.host),
+                visit_time_unix_sec: e.visit_time_unix_sec,
+            })
+            .collect();
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            state.history = list;
+            state.history_midnight_unix_sec = midnight_unix_sec;
+            state.history_today_ymd = today_ymd;
+        }
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Set ONE window's Google account state (host-pushed per profile). Strings
@@ -520,22 +619,24 @@ pub unsafe extern "C" fn tangent_gpui_window_set_account(
     avatar_len: usize,
     sync_state: u8,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    let account = crate::state::Account {
-        signed_in,
-        name: c_str_to_string(name),
-        email: c_str_to_string(email),
-        avatar_png: (!avatar_png.is_null() && avatar_len > 0).then(|| {
-            std::sync::Arc::new(
-                unsafe { std::slice::from_raw_parts(avatar_png, avatar_len) }.to_vec(),
-            )
-        }),
-        sync_state: crate::state::SyncState::from_u8(sync_state),
-    };
-    handle.entry.state.borrow_mut().account = Some(account);
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_set_account", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let account = crate::state::Account {
+            signed_in,
+            name: c_str_to_string(name),
+            email: c_str_to_string(email),
+            avatar_png: (!avatar_png.is_null() && avatar_len > 0).then(|| {
+                std::sync::Arc::new(
+                    unsafe { std::slice::from_raw_parts(avatar_png, avatar_len) }.to_vec(),
+                )
+            }),
+            sync_state: crate::state::SyncState::from_u8(sync_state),
+        };
+        handle.entry.state.borrow_mut().account = Some(account);
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Open the note capture panel for `id` (the create round-trip / deep-link
@@ -546,38 +647,40 @@ pub unsafe extern "C" fn tangent_gpui_window_open_note(
     handle: *mut c_void,
     id: *const c_char,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    let id = match uuid::Uuid::parse_str(&c_str_to_string(id)) {
-        Ok(id) => id,
-        Err(_) => return,
-    };
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        let seed = state
-            .notes
-            .iter()
-            .find(|n| n.id == id)
-            .map(|n| {
-                if n.body.is_empty() {
-                    n.title.clone()
-                } else {
-                    format!("{}\n{}", n.title, n.body)
-                }
-            })
-            .unwrap_or_default();
-        state.note_editor = Some(crate::state::NoteEditor {
-            id,
-            flushed: seed.clone(),
-            buffer: seed,
-            opened_at: std::time::Instant::now(),
-            last_edit: None,
-            save_pulse: None,
-            closing: None,
-        });
-    }
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_open_note", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let id = match uuid::Uuid::parse_str(&c_str_to_string(id)) {
+            Ok(id) => id,
+            Err(_) => return,
+        };
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            let seed = state
+                .notes
+                .iter()
+                .find(|n| n.id == id)
+                .map(|n| {
+                    if n.body.is_empty() {
+                        n.title.clone()
+                    } else {
+                        format!("{}\n{}", n.title, n.body)
+                    }
+                })
+                .unwrap_or_default();
+            state.note_editor = Some(crate::state::NoteEditor {
+                id,
+                flushed: seed.clone(),
+                buffer: seed,
+                opened_at: std::time::Instant::now(),
+                last_edit: None,
+                save_pulse: None,
+                closing: None,
+            });
+        }
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Replace ONE window's extension toolbar actions (host-pushed for the active
@@ -588,35 +691,37 @@ pub unsafe extern "C" fn tangent_gpui_window_set_extension_actions(
     actions: *const ExtensionActionInfo,
     count: usize,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if actions.is_null() && count > 0 {
-        return;
-    }
-    let slice = if count > 0 {
-        unsafe { std::slice::from_raw_parts(actions, count) }
-    } else {
-        &[]
-    };
+    ffi_guard("tangent_gpui_window_set_extension_actions", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if actions.is_null() && count > 0 {
+            return;
+        }
+        let slice = if count > 0 {
+            unsafe { std::slice::from_raw_parts(actions, count) }
+        } else {
+            &[]
+        };
 
-    let actions: Vec<ExtensionAction> = slice
-        .iter()
-        .map(|a| ExtensionAction {
-            id: c_str_to_string(a.id),
-            title: c_str_to_string(a.title),
-            icon_png: (!a.icon_png.is_null() && a.icon_png_len > 0).then(|| {
-                std::sync::Arc::new(
-                    unsafe { std::slice::from_raw_parts(a.icon_png, a.icon_png_len) }.to_vec(),
-                )
-            }),
-            badge: c_str_to_string(a.badge),
-            has_popup: a.has_popup,
-        })
-        .collect();
+        let actions: Vec<ExtensionAction> = slice
+            .iter()
+            .map(|a| ExtensionAction {
+                id: c_str_to_string(a.id),
+                title: c_str_to_string(a.title),
+                icon_png: (!a.icon_png.is_null() && a.icon_png_len > 0).then(|| {
+                    std::sync::Arc::new(
+                        unsafe { std::slice::from_raw_parts(a.icon_png, a.icon_png_len) }.to_vec(),
+                    )
+                }),
+                badge: c_str_to_string(a.badge),
+                has_popup: a.has_popup,
+            })
+            .collect();
 
-    handle.entry.state.borrow_mut().extension_actions = actions;
-    frame::notify_window(&handle.entry);
+        handle.entry.state.borrow_mut().extension_actions = actions;
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Open the boost editor for ONE window, seeded with the active origin's current
@@ -628,54 +733,60 @@ pub unsafe extern "C" fn tangent_gpui_window_open_boost_editor(
     css: *const c_char,
     enabled: bool,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    let css = c_str_to_string(css);
-    let editor = BoostEditor {
-        origin: c_str_to_string(origin),
-        seeded_css: css.clone(),
-        css,
-        enabled,
-        opened_at: std::time::Instant::now(),
-        saved_flash: None,
-    };
-    handle.entry.state.borrow_mut().boost_editor = Some(editor);
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_open_boost_editor", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let css = c_str_to_string(css);
+        let editor = BoostEditor {
+            origin: c_str_to_string(origin),
+            seeded_css: css.clone(),
+            css,
+            enabled,
+            opened_at: std::time::Instant::now(),
+            saved_flash: None,
+        };
+        handle.entry.state.borrow_mut().boost_editor = Some(editor);
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Set ONE window's local hour (0–23) for the empty-state greeting. Pushed by
 /// the host on state syncs; 255 (or >23) leaves the greeting on its fallback.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_set_local_hour(handle: *mut c_void, hour: u8) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        if state.local_hour == hour {
+    ffi_guard("tangent_gpui_window_set_local_hour", || (), || {
+        let Some(handle) = window_from(handle) else {
             return;
+        };
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            if state.local_hour == hour {
+                return;
+            }
+            state.local_hour = hour;
         }
-        state.local_hour = hour;
-    }
-    frame::notify_window(&handle.entry);
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Set the active tab's zoom percent for ONE window (100 = default; the URL
 /// strip shows a reset indicator only when != 100).
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_set_zoom(handle: *mut c_void, percent: i32) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        if state.zoom_percent == percent {
+    ffi_guard("tangent_gpui_window_set_zoom", || (), || {
+        let Some(handle) = window_from(handle) else {
             return;
+        };
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            if state.zoom_percent == percent {
+                return;
+            }
+            state.zoom_percent = percent;
         }
-        state.zoom_percent = percent;
-    }
-    frame::notify_window(&handle.entry);
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Replace ONE window's command-palette autocomplete rows (history + search
@@ -689,29 +800,31 @@ pub unsafe extern "C" fn tangent_gpui_window_set_palette_suggestions(
     items: *const PaletteSuggestionInfo,
     count: usize,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if items.is_null() && count > 0 {
-        return;
-    }
-    let items_slice = if count > 0 {
-        unsafe { std::slice::from_raw_parts(items, count) }
-    } else {
-        &[]
-    };
+    ffi_guard("tangent_gpui_window_set_palette_suggestions", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if items.is_null() && count > 0 {
+            return;
+        }
+        let items_slice = if count > 0 {
+            unsafe { std::slice::from_raw_parts(items, count) }
+        } else {
+            &[]
+        };
 
-    let suggestions: Vec<PaletteSuggestion> = items_slice
-        .iter()
-        .map(|item| PaletteSuggestion {
-            title: c_str_to_string(item.title),
-            url: c_str_to_string(item.url),
-            kind: PaletteSuggestionKind::from_u8(item.kind),
-        })
-        .collect();
+        let suggestions: Vec<PaletteSuggestion> = items_slice
+            .iter()
+            .map(|item| PaletteSuggestion {
+                title: c_str_to_string(item.title),
+                url: c_str_to_string(item.url),
+                kind: PaletteSuggestionKind::from_u8(item.kind),
+            })
+            .collect();
 
-    handle.entry.state.borrow_mut().palette_suggestions = suggestions;
-    frame::notify_window(&handle.entry);
+        handle.entry.state.borrow_mut().palette_suggestions = suggestions;
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Set the space ONE window is showing.
@@ -720,39 +833,41 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
     handle: *mut c_void,
     space_id: *const u8,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if space_id.is_null() {
-        return;
-    }
-    let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
-    let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-    let new_id = bytes_to_uuid(id);
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        let old_id = state.active_space_id;
-        if old_id != Some(new_id) {
-            if let Some(old_id) = old_id {
-                let dir = BROWSER.with(|browser| {
-                    let browser = browser.borrow();
-                    let pos = |id: uuid::Uuid| {
-                        browser.spaces.iter().position(|space| space.id == id)
-                    };
-                    match (pos(old_id), pos(new_id)) {
-                        (Some(from), Some(to)) if to > from => 1.0,
-                        (Some(from), Some(to)) if to < from => -1.0,
-                        _ => 0.0,
-                    }
-                });
-                if dir != 0.0 {
-                    state.space_slide = Some((dir, std::time::Instant::now()));
-                }
-            }
-            state.active_space_id = Some(new_id);
+    ffi_guard("tangent_gpui_window_set_active_space", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if space_id.is_null() {
+            return;
         }
-    }
-    frame::notify_window(&handle.entry);
+        let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
+        let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+        let new_id = bytes_to_uuid(id);
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            let old_id = state.active_space_id;
+            if old_id != Some(new_id) {
+                if let Some(old_id) = old_id {
+                    let dir = BROWSER.with(|browser| {
+                        let browser = browser.borrow();
+                        let pos = |id: uuid::Uuid| {
+                            browser.spaces.iter().position(|space| space.id == id)
+                        };
+                        match (pos(old_id), pos(new_id)) {
+                            (Some(from), Some(to)) if to > from => 1.0,
+                            (Some(from), Some(to)) if to < from => -1.0,
+                            _ => 0.0,
+                        }
+                    });
+                    if dir != 0.0 {
+                        state.space_slide = Some((dir, std::time::Instant::now()));
+                    }
+                }
+                state.active_space_id = Some(new_id);
+            }
+        }
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Update a window's nav-cluster state (active tab's back/forward stack).
@@ -762,18 +877,20 @@ pub unsafe extern "C" fn tangent_gpui_window_set_nav_state(
     can_go_back: bool,
     can_go_forward: bool,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        if state.can_go_back == can_go_back && state.can_go_forward == can_go_forward {
+    ffi_guard("tangent_gpui_window_set_nav_state", || (), || {
+        let Some(handle) = window_from(handle) else {
             return;
+        };
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            if state.can_go_back == can_go_back && state.can_go_forward == can_go_forward {
+                return;
+            }
+            state.can_go_back = can_go_back;
+            state.can_go_forward = can_go_forward;
         }
-        state.can_go_back = can_go_back;
-        state.can_go_forward = can_go_forward;
-    }
-    frame::notify_window(&handle.entry);
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Toggle HTML5 fullscreen for a window: GPUI hides all chrome and the
@@ -783,20 +900,22 @@ pub unsafe extern "C" fn tangent_gpui_window_set_fullscreen(
     handle: *mut c_void,
     fullscreen: bool,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        if state.fullscreen == fullscreen {
+    ffi_guard("tangent_gpui_window_set_fullscreen", || (), || {
+        let Some(handle) = window_from(handle) else {
             return;
+        };
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            if state.fullscreen == fullscreen {
+                return;
+            }
+            state.fullscreen = fullscreen;
         }
-        state.fullscreen = fullscreen;
-    }
-    // Re-report content bounds so the host reflows web content to full window
-    // (or back to the island) immediately.
-    handle.entry.state.borrow().report_content_bounds();
-    frame::notify_window(&handle.entry);
+        // Re-report content bounds so the host reflows web content to full window
+        // (or back to the island) immediately.
+        handle.entry.state.borrow().report_content_bounds();
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Set the page theme color tinting the URL strip (0xRRGGBBAA; 0 alpha or
@@ -806,33 +925,37 @@ pub unsafe extern "C" fn tangent_gpui_window_set_url_bar_color(
     handle: *mut c_void,
     rgba: u32,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    let color = hsla_from_rgba_u32(rgba);
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        if state.url_bar_color == color {
+    ffi_guard("tangent_gpui_window_set_url_bar_color", || (), || {
+        let Some(handle) = window_from(handle) else {
             return;
+        };
+        let color = hsla_from_rgba_u32(rgba);
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            if state.url_bar_color == color {
+                return;
+            }
+            state.url_bar_color = color;
         }
-        state.url_bar_color = color;
-    }
-    frame::notify_window(&handle.entry);
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Restore a window's sidebar width (logical px) — used by the space-switch
 /// handoff so the target window keeps the source's layout.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_set_sidebar_width(handle: *mut c_void, width: f64) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        state.sidebar_width = gpui::px((width as f32).clamp(160.0, 420.0));
-    }
-    handle.entry.state.borrow().report_content_bounds();
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_set_sidebar_width", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            state.sidebar_width = gpui::px((width as f32).clamp(160.0, 420.0));
+        }
+        handle.entry.state.borrow().report_content_bounds();
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Set (or clear) this window's download indicator. `state`: 0 in-progress,
@@ -845,35 +968,37 @@ pub unsafe extern "C" fn tangent_gpui_window_set_download(
     progress: f32,
     state: u8,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    {
-        let mut win = handle.entry.state.borrow_mut();
-        if state == 3 {
-            win.download = None;
-        } else {
-            let filename = if filename.is_null() {
-                String::new()
+    ffi_guard("tangent_gpui_window_set_download", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        {
+            let mut win = handle.entry.state.borrow_mut();
+            if state == 3 {
+                win.download = None;
             } else {
-                c_str_to_string(filename)
-            };
-            let status = DownloadStatus {
-                filename: filename.clone(),
-                progress,
-                state,
-            };
-            // On completion, remember it for the downloads popover (newest
-            // first, deduped by filename, capped).
-            if state == 1 && !filename.is_empty() {
-                win.download_history.retain(|d| d.filename != filename);
-                win.download_history.insert(0, status.clone());
-                win.download_history.truncate(8);
+                let filename = if filename.is_null() {
+                    String::new()
+                } else {
+                    c_str_to_string(filename)
+                };
+                let status = DownloadStatus {
+                    filename: filename.clone(),
+                    progress,
+                    state,
+                };
+                // On completion, remember it for the downloads popover (newest
+                // first, deduped by filename, capped).
+                if state == 1 && !filename.is_empty() {
+                    win.download_history.retain(|d| d.filename != filename);
+                    win.download_history.insert(0, status.clone());
+                    win.download_history.truncate(8);
+                }
+                win.download = Some(status);
             }
-            win.download = Some(status);
         }
-    }
-    frame::notify_window(&handle.entry);
+        frame::notify_window(&handle.entry);
+})
 }
 
 // =============================================================================
@@ -892,36 +1017,40 @@ pub unsafe extern "C" fn tangent_gpui_create_window(
     event_callback: Option<EventCallback>,
     content_bounds_callback: Option<ContentBoundsCallback>,
 ) -> *mut c_void {
-    let Some(parent_view) = NonNull::new(parent_view) else {
-        log::error!("tangent_gpui_create_window: parent_view is null");
-        return ptr::null_mut();
-    };
+    ffi_guard("tangent_gpui_create_window", || ptr::null_mut(), || {
+        let Some(parent_view) = NonNull::new(parent_view) else {
+            log::error!("tangent_gpui_create_window: parent_view is null");
+            return ptr::null_mut();
+        };
 
-    match frame::create_window(
-        parent_view,
-        width,
-        height,
-        scale_factor as f32,
-        user_data,
-        event_callback,
-        content_bounds_callback,
-    ) {
-        Ok(handle) => Box::into_raw(handle) as *mut c_void,
-        Err(error) => {
-            log::error!("tangent_gpui_create_window failed: {error}");
-            ptr::null_mut()
+        match frame::create_window(
+            parent_view,
+            width,
+            height,
+            scale_factor as f32,
+            user_data,
+            event_callback,
+            content_bounds_callback,
+        ) {
+            Ok(handle) => Box::into_raw(handle) as *mut c_void,
+            Err(error) => {
+                log::error!("tangent_gpui_create_window failed: {error}");
+                ptr::null_mut()
+            }
         }
-    }
+})
 }
 
 /// Destroy a window created with tangent_gpui_create_window.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
-    if handle.is_null() {
-        return;
-    }
-    let handle = unsafe { Box::from_raw(handle as *mut TangentWindowHandle) };
-    frame::destroy_window(*handle);
+    ffi_guard("tangent_gpui_destroy_window", || (), || {
+        if handle.is_null() {
+            return;
+        }
+        let handle = unsafe { Box::from_raw(handle as *mut TangentWindowHandle) };
+        frame::destroy_window(*handle);
+})
 }
 
 // =============================================================================
@@ -931,58 +1060,68 @@ pub unsafe extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
 /// Drive one GPUI frame; call at display cadence.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) {
-    if let Some(handle) = window_from(handle) {
-        handle.entry.window.fire_frame();
-    }
+    ffi_guard("tangent_gpui_window_on_frame", || (), || {
+        if let Some(handle) = window_from(handle) {
+            handle.entry.window.fire_frame();
+        }
+})
 }
 
 /// Host window resized (logical points).
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_resized(handle: *mut c_void, width: f64, height: f64) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        state.width = width;
-        state.height = height;
-        state.report_content_bounds();
-    }
-    let scale_factor = handle.entry.window.scale_factor();
-    handle.entry.window.set_size_and_scale(width, height, scale_factor);
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_resized", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            state.width = width;
+            state.height = height;
+            state.report_content_bounds();
+        }
+        let scale_factor = handle.entry.window.scale_factor();
+        handle.entry.window.set_size_and_scale(width, height, scale_factor);
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Backing scale factor changed (display move).
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_set_scale(handle: *mut c_void, scale_factor: f64) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    let (width, height) = {
-        let state = handle.entry.state.borrow();
-        (state.width, state.height)
-    };
-    handle
-        .entry
-        .window
-        .set_size_and_scale(width, height, scale_factor as f32);
+    ffi_guard("tangent_gpui_window_set_scale", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let (width, height) = {
+            let state = handle.entry.state.borrow();
+            (state.width, state.height)
+        };
+        handle
+            .entry
+            .window
+            .set_size_and_scale(width, height, scale_factor as f32);
+})
 }
 
 /// Host window activation changed.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, active: bool) {
-    if let Some(handle) = window_from(handle) {
-        handle.entry.window.set_active(active);
-    }
+    ffi_guard("tangent_gpui_window_set_active", || (), || {
+        if let Some(handle) = window_from(handle) {
+            handle.entry.window.set_active(active);
+        }
+})
 }
 
 /// Light/dark appearance changed.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void, dark: bool) {
-    if let Some(handle) = window_from(handle) {
-        handle.entry.window.set_appearance(dark);
-    }
+    ffi_guard("tangent_gpui_window_set_appearance", || (), || {
+        if let Some(handle) = window_from(handle) {
+            handle.entry.window.set_appearance(dark);
+        }
+})
 }
 
 /// Mouse event kinds: 0 = down, 1 = up, 2 = move, 3 = scroll, 4 = exited.
@@ -1001,51 +1140,53 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
     delta_x: f64,
     delta_y: f64,
 ) -> bool {
-    let Some(handle) = window_from(handle) else {
-        return false;
-    };
+    ffi_guard("tangent_gpui_window_handle_mouse", || false, || {
+        let Some(handle) = window_from(handle) else {
+            return false;
+        };
 
-    let position = gpui::point(gpui::px(x as f32), gpui::px(y as f32));
-    let modifiers = modifiers_from_bits(modifiers);
+        let position = gpui::point(gpui::px(x as f32), gpui::px(y as f32));
+        let modifiers = modifiers_from_bits(modifiers);
 
-    let input = match kind {
-        0 => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-            button: mouse_button_from_index(button),
-            position,
-            modifiers,
-            click_count: click_count.max(1) as usize,
-            first_mouse: false,
-        }),
-        1 => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-            button: mouse_button_from_index(button),
-            position,
-            modifiers,
-            click_count: click_count.max(1) as usize,
-        }),
-        2 => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-            position,
-            pressed_button: (button != u32::MAX && click_count > 0)
-                .then(|| mouse_button_from_index(button)),
-            modifiers,
-        }),
-        3 => gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
-            position,
-            delta: gpui::ScrollDelta::Pixels(gpui::point(
-                gpui::px(delta_x as f32),
-                gpui::px(delta_y as f32),
-            )),
-            modifiers,
-            touch_phase: gpui::TouchPhase::Moved,
-        }),
-        4 => gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
-            position,
-            pressed_button: None,
-            modifiers,
-        }),
-        _ => return false,
-    };
+        let input = match kind {
+            0 => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                button: mouse_button_from_index(button),
+                position,
+                modifiers,
+                click_count: click_count.max(1) as usize,
+                first_mouse: false,
+            }),
+            1 => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                button: mouse_button_from_index(button),
+                position,
+                modifiers,
+                click_count: click_count.max(1) as usize,
+            }),
+            2 => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position,
+                pressed_button: (button != u32::MAX && click_count > 0)
+                    .then(|| mouse_button_from_index(button)),
+                modifiers,
+            }),
+            3 => gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(
+                    gpui::px(delta_x as f32),
+                    gpui::px(delta_y as f32),
+                )),
+                modifiers,
+                touch_phase: gpui::TouchPhase::Moved,
+            }),
+            4 => gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
+                position,
+                pressed_button: None,
+                modifiers,
+            }),
+            _ => return false,
+        };
 
-    handle.entry.window.dispatch_input(input)
+        handle.entry.window.dispatch_input(input)
+})
 }
 
 /// Forward a key event. `key` is the gpui key name ("a", "enter", "escape",
@@ -1061,31 +1202,33 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
     modifiers: u32,
     is_held: bool,
 ) -> bool {
-    let Some(handle) = window_from(handle) else {
-        return false;
-    };
-    if key.is_null() {
-        return false;
-    }
+    ffi_guard("tangent_gpui_window_handle_key", || false, || {
+        let Some(handle) = window_from(handle) else {
+            return false;
+        };
+        if key.is_null() {
+            return false;
+        }
 
-    let keystroke = gpui::Keystroke {
-        modifiers: modifiers_from_bits(modifiers),
-        key: c_str_to_string(key),
-        key_char: (!key_char.is_null()).then(|| c_str_to_string(key_char)),
-    };
+        let keystroke = gpui::Keystroke {
+            modifiers: modifiers_from_bits(modifiers),
+            key: c_str_to_string(key),
+            key_char: (!key_char.is_null()).then(|| c_str_to_string(key_char)),
+        };
 
-    let input = if is_down {
-        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-            keystroke,
-            is_held,
-            // Mac has no AltGr-style modifier ambiguity; mirror MacWindow.
-            prefer_character_input: false,
-        })
-    } else {
-        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
-    };
+        let input = if is_down {
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke,
+                is_held,
+                // Mac has no AltGr-style modifier ambiguity; mirror MacWindow.
+                prefer_character_input: false,
+            })
+        } else {
+            gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
+        };
 
-    handle.entry.window.dispatch_input(input)
+        handle.entry.window.dispatch_input(input)
+})
 }
 
 // =============================================================================
@@ -1095,78 +1238,86 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
 /// Set which global tab this window is viewing; updates the URL bar too.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_set_active_tab(handle: *mut c_void, tab_id: *const u8) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if tab_id.is_null() {
-        return;
-    }
-    let id_bytes = unsafe { std::slice::from_raw_parts(tab_id, 16) };
-    let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-    let tab_id = bytes_to_uuid(id);
-
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        state.active_tab_id = Some(tab_id);
-        if let Some(url) = state
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| tab.url.clone())
-        {
-            state.url_text = url;
+    ffi_guard("tangent_gpui_window_set_active_tab", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if tab_id.is_null() {
+            return;
         }
-    }
-    frame::notify_window(&handle.entry);
+        let id_bytes = unsafe { std::slice::from_raw_parts(tab_id, 16) };
+        let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+        let tab_id = bytes_to_uuid(id);
+
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            state.active_tab_id = Some(tab_id);
+            if let Some(url) = state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .map(|tab| tab.url.clone())
+            {
+                state.url_text = url;
+            }
+        }
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Set the URL bar text for this window (e.g. during navigation).
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_set_url_text(handle: *mut c_void, url: *const c_char) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if url.is_null() {
-        return;
-    }
-    handle.entry.state.borrow_mut().url_text = c_str_to_string(url);
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_set_url_text", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if url.is_null() {
+            return;
+        }
+        handle.entry.state.borrow_mut().url_text = c_str_to_string(url);
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Open the command palette. mode: 0 = navigate, 1 = new tab.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, mode: u8) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    let mode = match mode {
-        1 => PaletteMode::NewTab,
-        _ => PaletteMode::Navigate,
-    };
-    let gpui_window = handle.entry.gpui_window;
-    frame::run_or_defer(move || {
-        frame::with_app(|cx| {
-            gpui_window
-                .update(cx, |frame, window, cx| frame.open_palette(mode, window, cx))
-                .ok();
+    ffi_guard("tangent_gpui_window_open_palette", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let mode = match mode {
+            1 => PaletteMode::NewTab,
+            _ => PaletteMode::Navigate,
+        };
+        let gpui_window = handle.entry.gpui_window;
+        frame::run_or_defer(move || {
+            frame::with_app(|cx| {
+                gpui_window
+                    .update(cx, |frame, window, cx| frame.open_palette(mode, window, cx))
+                    .ok();
+            });
         });
-    });
+})
 }
 
 /// Close the command palette.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    let gpui_window = handle.entry.gpui_window;
-    frame::run_or_defer(move || {
-        frame::with_app(|cx| {
-            gpui_window
-                .update(cx, |frame, _, cx| frame.close_palette(cx))
-                .ok();
+    ffi_guard("tangent_gpui_window_close_palette", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let gpui_window = handle.entry.gpui_window;
+        frame::run_or_defer(move || {
+            frame::with_app(|cx| {
+                gpui_window
+                    .update(cx, |frame, _, cx| frame.close_palette(cx))
+                    .ok();
+            });
         });
-    });
+})
 }
 
 /// Start the inline space-rename editor for `space_id` (host-driven, from the
@@ -1178,24 +1329,26 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_space_rename(
     handle: *mut c_void,
     space_id: *const c_char,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    let id_str = c_str_to_string(space_id);
-    let Ok(uuid) = uuid::Uuid::parse_str(&id_str) else {
-        return;
-    };
-    // Seed with the current name from the global space list.
-    let name = BROWSER.with(|browser| {
-        browser
-            .borrow()
-            .spaces
-            .iter()
-            .find(|s| s.id == uuid)
-            .map(|s| s.name.clone())
-    });
-    handle.entry.state.borrow_mut().rename_space = Some((uuid, name.unwrap_or_default()));
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_begin_space_rename", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let id_str = c_str_to_string(space_id);
+        let Ok(uuid) = uuid::Uuid::parse_str(&id_str) else {
+            return;
+        };
+        // Seed with the current name from the global space list.
+        let name = BROWSER.with(|browser| {
+            browser
+                .borrow()
+                .spaces
+                .iter()
+                .find(|s| s.id == uuid)
+                .map(|s| s.name.clone())
+        });
+        handle.entry.state.borrow_mut().rename_space = Some((uuid, name.unwrap_or_default()));
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Start the inline tab-rename editor for `tab_id` (host-driven, in response to
@@ -1207,24 +1360,26 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_tab_rename(
     handle: *mut c_void,
     tab_id: *const c_char,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    let id_str = c_str_to_string(tab_id);
-    let Ok(uuid) = uuid::Uuid::parse_str(&id_str) else {
-        return;
-    };
-    // Seed with this tab's current title from the window's tab list.
-    let name = {
-        let state = handle.entry.state.borrow();
-        state
-            .tabs
-            .iter()
-            .find(|t| t.id == uuid)
-            .map(|t| t.title.clone())
-    };
-    handle.entry.state.borrow_mut().rename_tab = Some((uuid, name.unwrap_or_default()));
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_begin_tab_rename", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let id_str = c_str_to_string(tab_id);
+        let Ok(uuid) = uuid::Uuid::parse_str(&id_str) else {
+            return;
+        };
+        // Seed with this tab's current title from the window's tab list.
+        let name = {
+            let state = handle.entry.state.borrow();
+            state
+                .tabs
+                .iter()
+                .find(|t| t.id == uuid)
+                .map(|t| t.title.clone())
+        };
+        handle.entry.state.borrow_mut().rename_tab = Some((uuid, name.unwrap_or_default()));
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Show the ghost viewport: another window took this window's last tab.
@@ -1235,63 +1390,73 @@ pub unsafe extern "C" fn tangent_gpui_window_set_ghost(
     tab_uuid: *const c_char,
     title: *const c_char,
 ) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    if tab_uuid.is_null() {
-        return;
-    }
-    let Ok(tab_id) = c_str_to_string(tab_uuid).parse::<uuid::Uuid>() else {
-        return;
-    };
-    let title = if title.is_null() {
-        String::new()
-    } else {
-        c_str_to_string(title)
-    };
-    handle.entry.state.borrow_mut().ghost = Some((tab_id, title));
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_set_ghost", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        if tab_uuid.is_null() {
+            return;
+        }
+        let Ok(tab_id) = c_str_to_string(tab_uuid).parse::<uuid::Uuid>() else {
+            return;
+        };
+        let title = if title.is_null() {
+            String::new()
+        } else {
+            c_str_to_string(title)
+        };
+        handle.entry.state.borrow_mut().ghost = Some((tab_id, title));
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Hide the ghost viewport (a tab is active in this window again).
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_clear_ghost(handle: *mut c_void) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    handle.entry.state.borrow_mut().ghost = None;
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_clear_ghost", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        handle.entry.state.borrow_mut().ghost = None;
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Set/clear this window's no-NTP empty (zero-tab) state. Stored only; no
 /// rendering yet (a future empty-state surface reads `empty_state`).
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empty: bool) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    handle.entry.state.borrow_mut().empty_state = empty;
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_set_empty", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        handle.entry.state.borrow_mut().empty_state = empty;
+        frame::notify_window(&handle.entry);
+})
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_toggle_sidebar(handle: *mut c_void) {
-    let Some(handle) = window_from(handle) else {
-        return;
-    };
-    {
-        let mut state = handle.entry.state.borrow_mut();
-        state.sidebar_collapsed = !state.sidebar_collapsed;
-        state.report_content_bounds();
-    }
-    frame::notify_window(&handle.entry);
+    ffi_guard("tangent_gpui_window_toggle_sidebar", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        {
+            let mut state = handle.entry.state.borrow_mut();
+            state.sidebar_collapsed = !state.sidebar_collapsed;
+            state.report_content_bounds();
+        }
+        frame::notify_window(&handle.entry);
+})
 }
 
 /// Bridge version.
 #[no_mangle]
 pub extern "C" fn tangent_gpui_version() -> *const c_char {
-    static VERSION: &[u8] = b"0.2.0\0";
-    VERSION.as_ptr() as *const c_char
+    ffi_guard("tangent_gpui_version", || ptr::null(), || {
+        static VERSION: &[u8] = b"0.2.0\0";
+        VERSION.as_ptr() as *const c_char
+})
 }
 
 fn modifiers_from_bits(bits: u32) -> gpui::Modifiers {
