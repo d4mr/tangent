@@ -484,6 +484,23 @@ pub unsafe extern "C" fn tangent_gpui_window_open_boost_editor(
     frame::notify_window(&handle.entry);
 }
 
+/// Set ONE window's local hour (0–23) for the empty-state greeting. Pushed by
+/// the host on state syncs; 255 (or >23) leaves the greeting on its fallback.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_local_hour(handle: *mut c_void, hour: u8) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        if state.local_hour == hour {
+            return;
+        }
+        state.local_hour = hour;
+    }
+    frame::notify_window(&handle.entry);
+}
+
 /// Set the active tab's zoom percent for ONE window (100 = default; the URL
 /// strip shows a reset indicator only when != 100).
 #[no_mangle]
