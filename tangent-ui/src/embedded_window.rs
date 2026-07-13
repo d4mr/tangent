@@ -101,11 +101,23 @@ pub struct EmbeddedWindowInner {
 impl EmbeddedWindowInner {
     /// Drive one frame: the host calls this on its vsync/timer. GPUI responds
     /// by laying out and calling `PlatformWindow::draw`.
+    ///
+    /// INVARIANT: never hold the `callbacks`
+    /// borrow across the callback invocation. Host-side UI shown from a GPUI
+    /// event (e.g. ExtensionPopup) pumps a NESTED run loop, and the frame
+    /// timer keeps firing inside it — a borrow held across the callback made
+    /// every one of those ticks a `RefCell already borrowed` panic. Take the
+    /// callback out, drop the borrow, call, put it back; a contended tick
+    /// just skips (one missed frame is invisible).
     pub fn fire_frame(&self) {
         let _guard = crate::frame::DispatchGuard::enter();
-        let mut callbacks = self.callbacks.borrow_mut();
+        let taken = match self.callbacks.try_borrow_mut() {
+            Ok(mut callbacks) => callbacks.request_frame.take(),
+            // Re-entrant tick while another dispatch is live: skip the frame.
+            Err(_) => return,
+        };
         let tick = FRAME_TICKS.with(|t| { t.set(t.get() + 1); t.get() });
-        if let Some(ref mut callback) = callbacks.request_frame {
+        if let Some(mut callback) = taken {
             let retry = self.present_failed.get();
             if tick % 600 == 1 || (retry && tick % 60 == 1) {
                 log::info!("fire_frame #{tick} (present retry: {retry})");
@@ -114,6 +126,7 @@ impl EmbeddedWindowInner {
                 require_presentation: retry,
                 force_render: retry,
             });
+            self.callbacks.borrow_mut().request_frame = Some(callback);
         } else if tick % 120 == 1 {
             log::warn!("fire_frame #{tick}: NO request_frame callback registered");
         }
@@ -138,9 +151,19 @@ impl EmbeddedWindowInner {
         }
 
         let _guard = crate::frame::DispatchGuard::enter();
-        let mut callbacks = self.callbacks.borrow_mut();
-        if let Some(ref mut callback) = callbacks.input {
+        // Same take-call-putback as `fire_frame`: a click handler can make the
+        // host open a popup that nests a run loop; holding this borrow across
+        // the callback would poison every frame tick inside that loop. With
+        // the borrow released, chrome keeps animating while the popup is up.
+        // (A re-entrant input during the nested loop sees `input` taken and
+        // falls through to host-default processing — correct for a modal.)
+        let taken = match self.callbacks.try_borrow_mut() {
+            Ok(mut callbacks) => callbacks.input.take(),
+            Err(_) => None,
+        };
+        if let Some(mut callback) = taken {
             let result = callback(input);
+            self.callbacks.borrow_mut().input = Some(callback);
             !result.propagate
         } else {
             false
