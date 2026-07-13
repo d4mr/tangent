@@ -7470,22 +7470,17 @@ impl BrowserFrame {
             S::ArchivedTabs => self.render_library_archived(cx),
             S::Spaces => self.render_library_spaces(cx),
             S::Boosts => self.render_library_boosts(cx),
-            S::Media | S::Easels => {
-                let copy = match section {
-                    S::Media => "Media from your tabs will appear here",
-                    _ => "Easels are on the roadmap",
-                };
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .px(theme.space.md)
-                    .text_size(theme.text.sidebar_row)
-                    .text_color(theme.text_muted)
-                    .child(copy)
-                    .into_any_element()
-            }
+            S::Media => self.render_library_media(cx),
+            S::Easels => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(theme.space.md)
+                .text_size(theme.text.sidebar_row)
+                .text_color(theme.text_muted)
+                .child("Easels are on the roadmap")
+                .into_any_element(),
         };
 
         // ---- frame --------------------------------------------------------
@@ -7894,6 +7889,83 @@ impl BrowserFrame {
                 )
             })
             .children(rows)
+            .into_any_element()
+    }
+
+    /// Library · Media: a thumbnail grid of downloaded images and video —
+    /// the host renders real 96px thumbnails for image files into icon_png.
+    /// Click opens the file. (v2 grows into page-media capture.)
+    fn render_library_media(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let media: Vec<crate::state::DownloadRow> = self
+            .state
+            .borrow()
+            .downloads_list
+            .iter()
+            .filter(|row| {
+                let k = row.kind.to_ascii_lowercase();
+                kind_matches_filter(&row.kind, 1)
+                    || k == "video"
+                    || ["mp4", "mov", "mkv", "webm"].contains(&k.as_str())
+            })
+            .cloned()
+            .collect();
+        if media.is_empty() {
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .px(theme.space.md)
+                .text_size(theme.text.sidebar_row)
+                .text_color(theme.text_muted)
+                .child("Images and video you download will appear here")
+                .into_any_element();
+        }
+        div()
+            .flex_1()
+            .flex()
+            .flex_wrap()
+            .content_start()
+            .gap(theme.space.sm)
+            .pt(theme.space.sm)
+            .overflow_hidden()
+            .children(media.iter().enumerate().map(|(ix, row)| {
+                let id_open = row.id;
+                let tile = div()
+                    .id(ElementId::Name(format!("lib-media-{ix}").into()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(72.0))
+                    .rounded(theme.radius.md)
+                    .bg(theme.surface_hover)
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.surface_active))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.send_event(&format!(
+                                r#"{{"type":"downloads_open","id":{id_open}}}"#
+                            ));
+                            this.close_downloads_panel(cx);
+                        }),
+                    );
+                if let Some(png) = &row.icon_png {
+                    let image = std::sync::Arc::new(Image::from_bytes(
+                        ImageFormat::Png,
+                        (**png).clone(),
+                    ));
+                    tile.child(img(image).size(px(72.0)).rounded(theme.radius.md))
+                } else {
+                    tile.child(crate::icons::icon(
+                        crate::icons::DOWNLOAD,
+                        px(20.0),
+                        theme.text_muted,
+                    ))
+                }
+            }))
             .into_any_element()
     }
 
