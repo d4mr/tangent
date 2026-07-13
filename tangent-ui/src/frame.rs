@@ -1329,6 +1329,11 @@ impl BrowserFrame {
             self.handle_history_key(event, cx);
             return;
         }
+        // Downloads library panel owns keys while open.
+        if self.state.borrow().downloads_panel.is_some() {
+            self.handle_downloads_key(event, cx);
+            return;
+        }
         // Note capture panel owns keys while open (unless the palette is up).
         if self.state.borrow().note_editor.is_some()
             && self.state.borrow().palette_mode == PaletteMode::Closed
@@ -2923,6 +2928,37 @@ impl Render for BrowserFrame {
                                 .state
                                 .borrow()
                                 .history_panel
+                                .as_ref()
+                                .map(|p| p.opened_at.elapsed().as_millis() < 160)
+                                .unwrap_or(false);
+                            cx.notify();
+                            live
+                        });
+                        if !matches!(keep, Ok(true)) {
+                            break;
+                        }
+                    }
+                }));
+            }
+        }
+
+        // Downloads library panel (History's sibling) over a dismiss scrim.
+        let dl_panel = self.state.borrow().downloads_panel.clone();
+        if let Some(panel) = dl_panel {
+            root = root.child(self.render_downloads_panel(&panel, cx));
+            // Same 120ms open bloom; reuses bloom_task (only one of these
+            // panels can be open at a time).
+            if panel.opened_at.elapsed().as_millis() < 160 && self.bloom_task.is_none() {
+                self.bloom_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                        let keep = this.update(cx, |frame, cx| {
+                            let live = frame
+                                .state
+                                .borrow()
+                                .downloads_panel
                                 .as_ref()
                                 .map(|p| p.opened_at.elapsed().as_millis() < 160)
                                 .unwrap_or(false);
@@ -4872,9 +4908,7 @@ impl BrowserFrame {
             let state = self.state.borrow();
             (state.download_history.clone(), state.download.clone())
         };
-        if history.is_empty() && active.is_none() {
-            return None;
-        }
+        let have_preview = !history.is_empty() || active.is_some();
         let popover = div()
             .absolute()
             .bottom(px(30.0))
@@ -4950,7 +4984,6 @@ impl BrowserFrame {
                             )
                     })),
             );
-        let _ = cx;
         Some(
             div()
                 .id("downloads-zone")
@@ -4963,12 +4996,18 @@ impl BrowserFrame {
                 .rounded(theme.radius.md)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.surface_hover))
+                // Hover previews (popover); CLICK opens the full Downloads
+                // library panel.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.open_downloads_panel(cx)),
+                )
                 .child(crate::icons::icon(
                     crate::icons::DOWNLOAD,
                     px(16.0),
                     theme.text_secondary,
                 ))
-                .child(popover)
+                .when(have_preview, |el| el.child(popover))
                 .into_any_element(),
         )
     }
@@ -6181,6 +6220,7 @@ impl BrowserFrame {
             ("Add to Reading List", "reading list read later save article", crate::icons::BOOKMARK_PLUS),
             ("New Note", "new note quick capture write jot", crate::icons::STICKY_NOTE),
             ("History", "history visited recent browsing back", crate::icons::HISTORY),
+            ("Downloads", "downloads files library saved disk", crate::icons::DOWNLOAD),
         ];
         // Account command — label swaps on sign-in state (only once pushed).
         if let Some(account) = self.state.borrow().account.as_ref() {
@@ -6372,6 +6412,7 @@ impl BrowserFrame {
             "Sign in to Google" => self.send_event(r#"{"type":"account_signin"}"#),
             "Account Settings" => self.send_event(r#"{"type":"account_settings"}"#),
             "History" => self.open_history_panel(cx),
+            "Downloads" => self.open_downloads_panel(cx),
             _ => {}
         }
     }
@@ -6746,6 +6787,381 @@ impl BrowserFrame {
                             .text_size(theme.text.section_header)
                             .text_color(theme.text_muted)
                             .child("History")
+                            .child("↑↓ Select  ↵ Open  ⎋ Close"),
+                    ),
+            )
+    }
+
+    fn open_downloads_panel(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut s = self.state.borrow_mut();
+            s.boost_editor = None;
+            s.note_editor = None;
+            s.history_panel = None;
+            s.downloads_panel = Some(crate::state::DownloadsPanel {
+                input: String::new(),
+                cursor: 0,
+                select_all: false,
+                selection: 0,
+                opened_at: std::time::Instant::now(),
+            });
+        }
+        self.blink_on = true;
+        self.start_caret_blink(cx);
+        self.send_event(r#"{"type":"downloads_opened"}"#);
+        cx.notify();
+    }
+
+    /// Close the Downloads panel; release keys back to the page.
+    fn close_downloads_panel(&mut self, cx: &mut Context<Self>) {
+        self.state.borrow_mut().downloads_panel = None;
+        self.send_event(r#"{"type":"downloads_closed"}"#);
+        cx.notify();
+    }
+
+    /// Keystrokes while the Downloads panel is open: edit the search field
+    /// (emit downloads_query on change), ↑↓ arm a row, ↵ opens it, ⎋ closes.
+    fn handle_downloads_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        self.blink_on = true;
+        let mut query_changed = false;
+        match keystroke.key.as_str() {
+            "escape" => {
+                self.close_downloads_panel(cx);
+                return;
+            }
+            "down" => {
+                let mut s = self.state.borrow_mut();
+                let n = s.downloads_list.len();
+                if let Some(p) = s.downloads_panel.as_mut() {
+                    p.selection = (p.selection + 1).min(n);
+                }
+            }
+            "up" => {
+                if let Some(p) = self.state.borrow_mut().downloads_panel.as_mut() {
+                    p.selection = p.selection.saturating_sub(1);
+                }
+            }
+            "enter" | "return" => {
+                let target = {
+                    let s = self.state.borrow();
+                    s.downloads_panel.as_ref().and_then(|p| {
+                        let sel = if p.selection == 0 { 1 } else { p.selection };
+                        s.downloads_list.get(sel - 1).map(|row| row.id)
+                    })
+                };
+                if let Some(id) = target {
+                    self.send_event(&format!(r#"{{"type":"downloads_open","id":{id}}}"#));
+                    self.close_downloads_panel(cx);
+                    return;
+                }
+            }
+            "backspace" => {
+                if let Some(p) = self.state.borrow_mut().downloads_panel.as_mut() {
+                    p.input.pop();
+                    p.cursor = p.input.len();
+                    p.selection = 0;
+                    query_changed = true;
+                }
+            }
+            _ => {
+                if modifiers.platform || modifiers.control {
+                    return;
+                }
+                if let Some(key_char) = &keystroke.key_char {
+                    if let Some(p) = self.state.borrow_mut().downloads_panel.as_mut() {
+                        p.input.push_str(key_char);
+                        p.cursor = p.input.len();
+                        p.selection = 0;
+                        query_changed = true;
+                    }
+                }
+            }
+        }
+        if query_changed {
+            let text = self
+                .state
+                .borrow()
+                .downloads_panel
+                .as_ref()
+                .map(|p| p.input.clone())
+                .unwrap_or_default();
+            self.send_event(&format!(
+                r#"{{"type":"downloads_query","query":"{}"}}"#,
+                json_escape(&text)
+            ));
+        }
+        cx.notify();
+    }
+
+    /// The Downloads library panel: History's sibling — a centered 560px panel with a search
+    /// field and age-grouped two-line rows ("filename" / "Zip Archive from
+    /// figma.com"), each with hover ✕ remove; ↵/click opens the file.
+    fn render_downloads_panel(
+        &self,
+        panel: &crate::state::DownloadsPanel,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let downloads = self.state.borrow().downloads_list.clone();
+        // Bloom: opacity 0→1 + rise 6px over 120ms.
+        let t = (panel.opened_at.elapsed().as_secs_f32() * 1000.0 / 120.0).min(1.0);
+        let e = 1.0 - (1.0 - t).powi(3);
+        let caret_on = self.blink_on || panel.opened_at.elapsed().as_millis() < 400;
+        let selection = panel.selection;
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        // Search input row.
+        let input_row = div()
+            .flex()
+            .items_center()
+            .h(px(48.0))
+            .px(px(14.0))
+            .gap(theme.space.sm)
+            .child(crate::icons::icon(crate::icons::DOWNLOAD, px(16.0), theme.accent))
+            .child(if panel.input.is_empty() {
+                div()
+                    .flex()
+                    .items_center()
+                    .text_size(theme.text.palette_input)
+                    .text_color(theme.text_muted)
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h(px(16.0))
+                            .rounded(px(1.0))
+                            .bg(if caret_on { theme.text_primary } else { gpui::transparent_black() }),
+                    )
+                    .child("Search downloads…")
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .text_size(theme.text.palette_input)
+                    .text_color(theme.text_primary)
+                    .child(panel.input.clone())
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h(px(16.0))
+                            .ml(px(1.0))
+                            .rounded(px(1.0))
+                            .bg(if caret_on { theme.text_primary } else { gpui::transparent_black() }),
+                    )
+            });
+
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        let mut last_bucket: i64 = -999;
+        for (ix, row_data) in downloads.iter().enumerate() {
+            let age = (now_unix - row_data.time_unix_sec).max(0);
+            let (bucket, label) = match age {
+                a if a < 86_400 => (0, "TODAY".to_string()),
+                a if a < 2 * 86_400 => (1, "YESTERDAY".to_string()),
+                a if a < 7 * 86_400 => (2, "THIS WEEK".to_string()),
+                a if a < 30 * 86_400 => (3, "THIS MONTH".to_string()),
+                a => {
+                    let months = a / (30 * 86_400);
+                    (3 + months, format!("{months} MONTHS AGO"))
+                }
+            };
+            if bucket != last_bucket {
+                last_bucket = bucket;
+                rows.push(
+                    div()
+                        .px(px(14.0))
+                        .pt(theme.space.sm)
+                        .pb(theme.space.xs)
+                        .text_size(theme.text.section_header)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .child(label)
+                        .into_any_element(),
+                );
+            }
+            let armed = selection == ix + 1;
+            let id_open = row_data.id;
+            let id_remove = row_data.id;
+            let subtitle = if row_data.host.is_empty() {
+                row_data.kind.clone()
+            } else {
+                format!("{} from {}", row_data.kind, row_data.host)
+            };
+            let mono = row_data
+                .kind
+                .chars()
+                .next()
+                .map(|c| c.to_uppercase().to_string())
+                .unwrap_or_default();
+            let mut row = div()
+                .id(ElementId::Name(format!("dl-{ix}").into()))
+                .group("dl-row")
+                .relative()
+                .flex()
+                .items_center()
+                .h(px(46.0))
+                .mx(theme.space.xs)
+                .px(px(10.0))
+                .rounded(theme.radius.sm)
+                .cursor_pointer()
+                .text_size(theme.text.sidebar_row)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.send_event(&format!(
+                            r#"{{"type":"downloads_open","id":{id_open}}}"#
+                        ));
+                        this.close_downloads_panel(cx);
+                    }),
+                )
+                // File-kind monogram: the same quiet plate grammar as history's
+                // host monogram (real thumbnails are a later pass).
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(26.0))
+                        .mr(theme.space.md)
+                        .rounded(theme.radius.sm)
+                        .bg(theme.surface_hover)
+                        .text_size(theme.text.section_header)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_secondary)
+                        .child(mono),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_color(theme.text_primary)
+                                .child(row_data.filename.clone()),
+                        )
+                        .child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(theme.text.section_header)
+                                .text_color(theme.text_muted)
+                                .child(subtitle),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .right(theme.space.sm)
+                        .flex()
+                        .items_center()
+                        .invisible()
+                        .group_hover("dl-row", |s| s.visible())
+                        .child(
+                            div()
+                                .id("dl-del")
+                                .size(px(18.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(theme.radius.sm)
+                                .hover(|s| s.bg(theme.surface_hover))
+                                .child(crate::icons::icon(crate::icons::X, px(13.0), theme.text_muted))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.send_event(&format!(
+                                            r#"{{"type":"downloads_remove","id":{id_remove}}}"#
+                                        ));
+                                        cx.notify();
+                                    }),
+                                ),
+                        ),
+                );
+            if armed {
+                row = row.bg(theme.surface_active);
+            } else {
+                row = row.hover(|s| s.bg(theme.surface_hover));
+            }
+            rows.push(row.into_any_element());
+        }
+
+        let empty = downloads.is_empty();
+        div()
+            .id("downloads-overlay")
+            .absolute()
+            .inset_0()
+            .bg(theme.overlay.alpha(theme.overlay.a * e))
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(96.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.close_downloads_panel(cx)),
+            )
+            .child(
+                div()
+                    .id("downloads-panel")
+                    .relative()
+                    .top(px(-6.0 * (1.0 - e)))
+                    .opacity(e)
+                    .w(px(560.0))
+                    .h(px(480.0))
+                    .flex()
+                    .flex_col()
+                    .bg(theme.palette_bg)
+                    .rounded(theme.radius.lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow(theme.panel_shadow())
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(input_row)
+                    .child(div().h(px(1.0)).bg(theme.border))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .py(theme.space.xs)
+                            .overflow_hidden()
+                            .when(empty, |c| {
+                                c.child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(theme.text.sidebar_row)
+                                        .text_color(theme.text_muted)
+                                        .child(if panel.input.is_empty() {
+                                            "Files you download will appear here"
+                                        } else {
+                                            "No matching downloads"
+                                        }),
+                                )
+                            })
+                            .children(rows),
+                    )
+                    .child(div().h(px(1.0)).bg(theme.border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .h(px(28.0))
+                            .px(px(14.0))
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_muted)
+                            .child("Downloads")
                             .child("↑↓ Select  ↵ Open  ⎋ Close"),
                     ),
             )

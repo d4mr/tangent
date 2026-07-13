@@ -233,6 +233,19 @@ pub struct HistoryEntryInfo {
     pub visit_time_unix_sec: i64,
 }
 
+/// One Downloads-library row from the host. Field order and natural alignment
+/// MUST match the C++ `FFIDownloadRow` (four pointers, an i64, then a u32; NOT
+/// packed). Strings are only valid during the call — copy.
+#[repr(C)]
+pub struct DownloadRowInfo {
+    pub filename: *const c_char,
+    pub kind: *const c_char,
+    pub host: *const c_char,
+    pub path: *const c_char,
+    pub time_unix_sec: i64,
+    pub id: u32,
+}
+
 /// An extension toolbar action from the host. Matches the C++
 /// `FFIExtensionActionInfo`: two char*, a byte pointer + length, a char*, then a
 /// trailing bool — natural alignment, NOT packed.
@@ -605,6 +618,39 @@ pub unsafe extern "C" fn tangent_gpui_window_set_history(
         }
         frame::notify_window(&handle.entry);
 })
+}
+
+/// Replace ONE window's Downloads-library rows (host-pushed, newest-first,
+/// already filtered by the current query). Strings only valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_downloads(
+    handle: *mut c_void,
+    rows: *const DownloadRowInfo,
+    count: usize,
+) {
+    ffi_guard("tangent_gpui_window_set_downloads", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
+        let slice = if !rows.is_null() && count > 0 {
+            unsafe { std::slice::from_raw_parts(rows, count) }
+        } else {
+            &[]
+        };
+        let list: Vec<crate::state::DownloadRow> = slice
+            .iter()
+            .map(|row| crate::state::DownloadRow {
+                filename: c_str_to_string(row.filename),
+                kind: c_str_to_string(row.kind),
+                host: c_str_to_string(row.host),
+                path: c_str_to_string(row.path),
+                time_unix_sec: row.time_unix_sec,
+                id: row.id,
+            })
+            .collect();
+        handle.entry.state.borrow_mut().downloads_list = list;
+        frame::notify_window(&handle.entry);
+    })
 }
 
 /// Set ONE window's Google account state (host-pushed per profile). Strings

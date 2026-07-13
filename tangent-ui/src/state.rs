@@ -140,6 +140,31 @@ pub struct HistoryPanel {
     pub opened_at: std::time::Instant,
 }
 
+/// One row in the Downloads library panel (per-profile DownloadManager,
+/// pushed newest-first for the current query). `kind` is the host's
+/// human-readable label ("Zip Archive", "PDF", ...); `id` is the stable
+/// DownloadItem id echoed back in open/remove events.
+#[derive(Clone, Debug)]
+pub struct DownloadRow {
+    pub filename: String,
+    pub kind: String,
+    pub host: String,
+    pub path: String,
+    pub time_unix_sec: i64,
+    pub id: u32,
+}
+
+/// The open Downloads library panel's live state (its own search field).
+#[derive(Clone, Debug)]
+pub struct DownloadsPanel {
+    pub input: String,
+    pub cursor: usize,
+    pub select_all: bool,
+    /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
+    pub selection: usize,
+    pub opened_at: std::time::Instant,
+}
+
 /// The window profile's sync engine state (host pushes u8: 0=off 1=on 2=paused
 /// 3=error). Only Paused/Error surface a tell on the rail chip.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -339,6 +364,9 @@ pub struct WindowState {
     pub history_midnight_unix_sec: i64,
     pub history_today_ymd: u32,
     pub history_panel: Option<HistoryPanel>,
+    /// Downloads library (host pushes newest-first for the current query).
+    pub downloads_list: Vec<DownloadRow>,
+    pub downloads_panel: Option<DownloadsPanel>,
     pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
@@ -486,6 +514,8 @@ impl WindowState {
             history_midnight_unix_sec: 0,
             history_today_ymd: 0,
             history_panel: None,
+            downloads_list: Vec::new(),
+            downloads_panel: None,
             boost_editor: None,
             active_space_id: None,
             space_slide: None,

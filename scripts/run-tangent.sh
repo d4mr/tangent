@@ -59,6 +59,7 @@ export TANGENT_TEST_INPUT=1
 # (stock profile also carries a process-singleton lock that collides).
 exec "$APP" \
     --user-data-dir="$PROJECT_ROOT/.dev-profile" \
+    --remote-debugging-port=9222 \
     --hide-crash-restore-bubble \
     --use-mock-keychain \
     --no-first-run \
