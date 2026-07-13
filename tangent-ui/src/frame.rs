@@ -204,6 +204,10 @@ pub fn create_window(
                         list_anim_task: None,
                         boost_task: None,
                         lib_task: None,
+                        swipe_accum: 0.0,
+                        swipe_fired: false,
+                        swipe_last: None,
+                        gesture_slide: false,
                         landing_arrival: None,
                         prev_empty_state: false,
                         landing_task: None,
@@ -303,6 +307,13 @@ pub struct BrowserFrame {
     /// one modal-ish surface that gets its own clock.
     boost_task: Option<Task<()>>,
     lib_task: Option<Task<()>>,
+    /// Two-finger space-swipe accumulator (horizontal scroll on the sidebar).
+    swipe_accum: f32,
+    swipe_fired: bool,
+    swipe_last: Option<std::time::Instant>,
+    /// The active space_slide was armed by the swipe GESTURE — only then does
+    /// the positional slide render.
+    gesture_slide: bool,
     /// Empty-state "Landing" arrival: set on the
     /// empty_state false→true edge; drives the frost/greeting/tile-stagger
     /// arrival. Cleared when it completes so a bounce back replays it.
@@ -1788,22 +1799,31 @@ impl Render for BrowserFrame {
         // longer moves the sidebar. When the swipe gesture lands, reintroduce
         // the offset for gesture-driven switches only.
         const SLIDE_MS: f32 = 160.0;
-        let slide_live: bool = {
+        let (slide_live, gesture_offset): (bool, f32) = {
             let mut state = self.state.borrow_mut();
             match state.space_slide {
-                Some((_dir, started)) => {
+                Some((dir, started)) => {
                     let t = (started.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
                     if t >= 1.0 {
                         state.space_slide = None;
-                        false
+                        (false, 0.0)
                     } else {
-                        true
+                        let eased = 1.0 - (1.0 - t).powi(3);
+                        (
+                            true,
+                            dir * f32::from(state.effective_sidebar_width()) * (1.0 - eased),
+                        )
                     }
                 }
-                None => false,
+                None => (false, 0.0),
             }
         };
-        let slide_offset: f32 = 0.0;
+        if !slide_live {
+            self.gesture_slide = false;
+        }
+        // Positional slide ONLY for gesture-driven switches (two-finger
+        // swipe); rail clicks ride the color travel alone.
+        let slide_offset: f32 = if self.gesture_slide { gesture_offset } else { 0.0 };
         if slide_live {
             if self.slide_task.is_none() {
                 self.slide_task = Some(cx.spawn(async move |this, cx| {
@@ -2076,6 +2096,33 @@ impl Render for BrowserFrame {
                     .when(sidebar_autohide, |el| {
                         el.border_r_1().border_color(theme.border)
                     })
+                    .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
+                        let (dx, dy) = match event.delta {
+                            gpui::ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+                            gpui::ScrollDelta::Lines(l) => (l.x * 20.0, l.y * 20.0),
+                        };
+                        // A quiet gap starts a fresh gesture.
+                        if this
+                            .swipe_last
+                            .map(|t| t.elapsed().as_millis() > 350)
+                            .unwrap_or(true)
+                        {
+                            this.swipe_accum = 0.0;
+                            this.swipe_fired = false;
+                        }
+                        this.swipe_last = Some(std::time::Instant::now());
+                        if dx.abs() <= dy.abs() {
+                            return;
+                        }
+                        this.swipe_accum += dx;
+                        if !this.swipe_fired && this.swipe_accum.abs() > 70.0 {
+                            this.swipe_fired = true;
+                            // Natural scrolling: fingers LEFT -> negative dx ->
+                            // the NEXT space slides in from the right.
+                            let forward = this.swipe_accum < 0.0;
+                            this.switch_space_relative(forward, cx);
+                        }
+                    }))
                     // Gradient + grain backdrop, behind everything.
                     .child(
                         div()
@@ -7087,6 +7134,36 @@ impl BrowserFrame {
                             .child("↑↓ Select  ↵ Open  ⎋ Close"),
                     ),
             )
+    }
+
+    /// Switch to the neighbouring space in rail order (two-finger swipe).
+    /// `forward` = the next space to the right; clamps at the ends. Arms the
+    /// gesture slide so the resulting host-armed space_slide actually renders.
+    fn switch_space_relative(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let target = BROWSER.with(|browser| {
+            let browser = browser.borrow();
+            let active = self.state.borrow().active_space_id;
+            let pos = browser
+                .spaces
+                .iter()
+                .position(|space| Some(space.id) == active)?;
+            let next = if forward {
+                (pos + 1).min(browser.spaces.len().saturating_sub(1))
+            } else {
+                pos.saturating_sub(1)
+            };
+            if next == pos {
+                return None;
+            }
+            Some(browser.spaces[next].id.to_string())
+        });
+        if let Some(space_id) = target {
+            self.gesture_slide = true;
+            self.send_event(&format!(
+                r#"{{"type":"space_selected","space_id":"{space_id}"}}"#
+            ));
+            cx.notify();
+        }
     }
 
     fn open_library(&mut self, section: crate::state::LibrarySection, cx: &mut Context<Self>) {
