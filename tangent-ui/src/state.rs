@@ -181,6 +181,10 @@ pub struct DownloadsPanel {
     /// 0 = nothing armed; 1.. = 1-based row index (↑↓ navigation).
     pub selection: usize,
     pub opened_at: std::time::Instant,
+    /// Kind filter: 0=All 1=Images 2=Documents 3=Archives 4=Media 5=Other.
+    pub kind_filter: u8,
+    /// The Filter chip's menu is open.
+    pub filter_open: bool,
 }
 
 /// The window profile's sync engine state (host pushes u8: 0=off 1=on 2=paused

@@ -1740,6 +1740,22 @@ impl BrowserFrame {
 
 impl Render for BrowserFrame {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Library exit-slide drain FIRST, before any other state borrow this
+        // frame: at t>=1 the library is gone and this very frame paints the
+        // plain sidebar (no ghost frame, no nested borrow_mut mid-build).
+        {
+            let mut s = self.state.borrow_mut();
+            let done = s
+                .library
+                .as_ref()
+                .and_then(|lib| lib.closing)
+                .map(|closing| closing.elapsed().as_millis() >= 160)
+                .unwrap_or(false);
+            if done {
+                s.library = None;
+                s.report_content_bounds();
+            }
+        }
         let (active_tab_id, url_text, palette_mode, palette_input, sidebar_width, ghost, empty_state, fullscreen) = {
             let state = self.state.borrow();
             (
@@ -2079,27 +2095,26 @@ impl Render for BrowserFrame {
                             let s = self.state.borrow();
                             let w = f32::from(s.effective_sidebar_width());
                             match s.library.as_ref() {
-                                Some(lib) => {
-                                    let t = match lib.closing {
-                                        Some(closing) => {
-                                            let t = (closing.elapsed().as_secs_f32()
-                                                * 1000.0
-                                                / 160.0)
-                                                .min(1.0);
-                                            // Strip arrives back: ease-out of
-                                            // the return leg.
-                                            1.0 - (1.0 - (1.0 - t).powi(3))
-                                        }
-                                        None => {
-                                            let t = (lib.opened_at.elapsed().as_secs_f32()
-                                                * 1000.0
-                                                / 160.0)
-                                                .min(1.0);
-                                            1.0 - (1.0 - t).powi(3)
-                                        }
-                                    };
-                                    w * t
-                                }
+                                Some(lib) => match lib.closing {
+                                    // t>=1 never renders: the top-of-render
+                                    // drain removed it already.
+                                    Some(closing) => {
+                                        let t = (closing.elapsed().as_secs_f32()
+                                            * 1000.0
+                                            / 160.0)
+                                            .min(1.0);
+                                        // Strip arrives back: ease-out of the
+                                        // return leg.
+                                        w * (1.0 - (1.0 - (1.0 - t).powi(3)))
+                                    }
+                                    None => {
+                                        let t = (lib.opened_at.elapsed().as_secs_f32()
+                                            * 1000.0
+                                            / 160.0)
+                                            .min(1.0);
+                                        w * (1.0 - (1.0 - t).powi(3))
+                                    }
+                                },
                                 None => 0.0,
                             }
                         };
@@ -3056,23 +3071,12 @@ impl Render for BrowserFrame {
             let animating = {
                 let mut s = self.state.borrow_mut();
                 match s.library.as_ref() {
-                    Some(lib) => {
-                        if let Some(closing) = lib.closing {
-                            if closing.elapsed().as_millis() >= 160 {
-                                s.library = None;
-                                // Width snaps back — reflow the island, and
-                                // repaint once more (this pass already built
-                                // the sidebar with the stale library).
-                                s.report_content_bounds();
-                                cx.notify();
-                                false
-                            } else {
-                                true
-                            }
-                        } else {
-                            lib.opened_at.elapsed().as_millis() < 160
-                        }
-                    }
+                    Some(lib) => match lib.closing {
+                        // The shift computation drains at t>=1; stay live a
+                        // beat past 160 so that frame definitely renders.
+                        Some(closing) => closing.elapsed().as_millis() < 170,
+                        None => lib.opened_at.elapsed().as_millis() < 160,
+                    },
                     None => false,
                 }
             };
@@ -7066,6 +7070,8 @@ impl BrowserFrame {
                 select_all: false,
                 selection: 0,
                 opened_at: std::time::Instant::now(),
+                kind_filter: 0,
+                filter_open: false,
             });
         }
         self.blink_on = true;
@@ -7408,26 +7414,111 @@ impl BrowserFrame {
                             )
                     }),
             )
-            // Filter: quiet chip; functional filters are a later pass.
-            .child(
-                div()
+            // Filter chip: click opens a kind menu; an active filter tints
+            // the chip and shows its name.
+            .child({
+                let kind_filter = panel.map(|p| p.kind_filter).unwrap_or(0);
+                let filter_open = panel.map(|p| p.filter_open).unwrap_or(false);
+                let label = kind_filter_label(kind_filter);
+                let active = kind_filter != 0;
+                let mut chip = div()
+                    .id("lib-filter")
+                    .relative()
                     .flex()
                     .items_center()
                     .gap(px(4.0))
                     .h(px(30.0))
                     .px(px(10.0))
                     .rounded(theme.radius.full)
-                    .bg(theme.input_bg)
+                    .cursor_pointer()
                     .text_size(theme.text.sidebar_row)
-                    .text_color(theme.text_secondary)
-                    .child(crate::icons::icon(crate::icons::SLIDERS, px(12.0), theme.text_secondary))
-                    .child("Filter"),
-            );
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(p) =
+                                this.state.borrow_mut().downloads_panel.as_mut()
+                            {
+                                p.filter_open = !p.filter_open;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(crate::icons::icon(
+                        crate::icons::SLIDERS,
+                        px(12.0),
+                        if active { theme.on_accent } else { theme.text_secondary },
+                    ))
+                    .child(label.to_string());
+                if active {
+                    chip = chip.bg(theme.accent).text_color(theme.on_accent);
+                } else {
+                    chip = chip.bg(theme.input_bg).text_color(theme.text_secondary);
+                }
+                if filter_open {
+                    chip = chip.child(
+                        div()
+                            .absolute()
+                            .top(px(34.0))
+                            .right_0()
+                            .w(px(130.0))
+                            .flex()
+                            .flex_col()
+                            .p(theme.space.xs)
+                            .rounded(theme.radius.md)
+                            .bg(theme.palette_bg)
+                            .border_1()
+                            .border_color(theme.border)
+                            .shadow(theme.panel_shadow())
+                            .children((0u8..=5).map(|k| {
+                                let selected = k == kind_filter;
+                                div()
+                                    .id(ElementId::Name(format!("lib-filter-{k}").into()))
+                                    .flex()
+                                    .items_center()
+                                    .h(px(26.0))
+                                    .px(px(8.0))
+                                    .rounded(theme.radius.sm)
+                                    .cursor_pointer()
+                                    .text_color(if selected {
+                                        theme.text_primary
+                                    } else {
+                                        theme.text_secondary
+                                    })
+                                    .when(selected, |el| el.bg(theme.surface_active))
+                                    .when(!selected, |el| {
+                                        el.hover(|s| s.bg(theme.surface_hover))
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(p) = this
+                                                .state
+                                                .borrow_mut()
+                                                .downloads_panel
+                                                .as_mut()
+                                            {
+                                                p.kind_filter = k;
+                                                p.filter_open = false;
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(kind_filter_label(k))
+                            })),
+                    );
+                }
+                chip
+            });
 
         // Age-grouped rows.
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         let mut last_bucket: i64 = -999;
+        let kind_filter = panel.map(|p| p.kind_filter).unwrap_or(0);
         for (ix, row_data) in downloads.iter().enumerate() {
+            if !kind_matches_filter(&row_data.kind, kind_filter) {
+                continue;
+            }
             let age = (now_unix - row_data.time_unix_sec).max(0);
             let (bucket, label) = match age {
                 a if a < 86_400 => (0, "Today".to_string()),
@@ -7479,6 +7570,15 @@ impl BrowserFrame {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
+                        // A stray click under the open filter menu dismisses
+                        // the menu; it must not open a file.
+                        if let Some(p) = this.state.borrow_mut().downloads_panel.as_mut() {
+                            if p.filter_open {
+                                p.filter_open = false;
+                                cx.notify();
+                                return;
+                            }
+                        }
                         this.send_event(&format!(
                             r#"{{"type":"downloads_open","id":{id_open}}}"#
                         ));
@@ -8464,4 +8564,37 @@ fn prev_word_boundary(text: &str, index: usize) -> usize {
         boundary = prev;
     }
     boundary
+}
+
+/// Filter-chip labels for the Library's kind buckets.
+fn kind_filter_label(k: u8) -> &'static str {
+    match k {
+        1 => "Images",
+        2 => "Documents",
+        3 => "Archives",
+        4 => "Media",
+        5 => "Other",
+        _ => "Filter",
+    }
+}
+
+/// Bucket membership for the Library's kind filter. Kind strings come from
+/// the host's DownloadKindLabel (mime-derived labels with an uppercased
+/// extension fallback), so match generously.
+fn kind_matches_filter(kind: &str, filter: u8) -> bool {
+    let k = kind.to_ascii_lowercase();
+    match filter {
+        0 => true,
+        1 => k == "image" || ["png", "jpg", "jpeg", "gif", "webp", "heic", "svg"].contains(&k.as_str()),
+        2 => k == "pdf" || k == "text" || ["doc", "docx", "pages", "txt", "md", "csv", "xls", "xlsx", "key", "ppt", "pptx"].contains(&k.as_str()),
+        3 => k == "zip archive" || k == "disk image" || ["zip", "dmg", "rar", "7z", "gz", "tar", "xz"].contains(&k.as_str()),
+        4 => k == "audio" || k == "video" || ["mp3", "mp4", "mov", "mkv", "wav", "flac", "m4a", "webm"].contains(&k.as_str()),
+        _ => {
+            // Other = none of the above buckets.
+            !(kind_matches_filter(kind, 1)
+                || kind_matches_filter(kind, 2)
+                || kind_matches_filter(kind, 3)
+                || kind_matches_filter(kind, 4))
+        }
+    }
 }
