@@ -101,6 +101,9 @@ pub const PUZZLE: &str = "puzzle";
 /// ⫿⫿ — split view (columns-2): context menu, palette rows, split-arm scent.
 pub const SPLIT: &str = "columns-2";
 
+/// ⧉ — Picture-in-Picture (picture-in-picture-2): palette command.
+pub const PIP: &str = "picture-in-picture-2";
+
 // =============================================================================
 // SVG markup
 // =============================================================================
@@ -132,6 +135,9 @@ fn markup(name: &str) -> Option<&'static str> {
         PLUS => lucide!(r#"<path d="M5 12h14"/><path d="M12 5v14"/>"#),
         BOOK_OPEN => lucide!(
             r#"<path d="M12 7v14"/><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>"#
+        ),
+        PIP => lucide!(
+            r#"<path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/>"#
         ),
         SPLIT => lucide!(
             r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/>"#

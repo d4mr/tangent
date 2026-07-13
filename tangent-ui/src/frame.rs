@@ -15,6 +15,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Application, ApplicationHandle, Bounds, Context, ElementId, FocusHandle,
     Image, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    StatefulInteractiveElement,
     Render, Styled, Task, Window, WindowBounds, WindowHandle,
     WindowOptions, div, img, px,
 };
@@ -206,6 +207,9 @@ pub fn create_window(
                         list_anim_task: None,
                         boost_task: None,
                         lib_task: None,
+                        dl_hover: None,
+                        dl_hover_task: None,
+                        image_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
                         swipe_accum: 0.0,
                         swipe_fired: false,
                         swipe_last: None,
@@ -214,6 +218,7 @@ pub fn create_window(
                         prev_empty_state: false,
                         landing_task: None,
                         rl_collapsed: false,
+                        saved_collapsed: false,
                         rl_show_all: false,
                         ghost_morph: None,
                         prev_as_tile: false,
@@ -314,6 +319,10 @@ pub struct BrowserFrame {
     /// one modal-ish surface that gets its own clock.
     boost_task: Option<Task<()>>,
     lib_task: Option<Task<()>>,
+    /// Downloads hover-sheet entrance clock + its frame pump.
+    dl_hover: Option<std::time::Instant>,
+    dl_hover_task: Option<Task<()>>,
+    image_cache: std::cell::RefCell<std::collections::HashMap<usize, std::sync::Arc<Image>>>,
     /// Two-finger space-swipe accumulator (horizontal scroll on the sidebar).
     swipe_accum: f32,
     swipe_fired: bool,
@@ -331,6 +340,7 @@ pub struct BrowserFrame {
     landing_task: Option<Task<()>>,
     /// Reading List section collapsed (per-session, default expanded).
     rl_collapsed: bool,
+    saved_collapsed: bool,
     /// Reading List overflow expanded past the 6-row cap (per-session).
     rl_show_all: bool,
     /// Favorite drag morph: the flip Instant + target form (true = tile)
@@ -1836,7 +1846,7 @@ impl Render for BrowserFrame {
                 self.slide_task = Some(cx.spawn(async move |this, cx| {
                     loop {
                         cx.background_executor()
-                            .timer(Duration::from_millis(8))
+                            .timer(Duration::from_millis(16))
                             .await;
                         let keep_going = this.update(cx, |frame, cx| {
                             let live = frame.state.borrow().space_slide.is_some();
@@ -2266,7 +2276,13 @@ impl Render for BrowserFrame {
                                     .rounded(theme.radius.md)
                                     .child(self.drop_zone_probe(2))
                                     .child(self.render_space_header(&space, cx))
-                                    .children(rows);
+                                    // Collapsed header hides the saved rows;
+                                    // a live drag re-reveals them so the drop
+                                    // target is never blind (favorites-card
+                                    // pattern).
+                                    .when(!self.saved_collapsed || dragging_regular, |zone| {
+                                        zone.children(rows)
+                                    });
                                 if drag_over_saved && dragging_regular {
                                     zone = zone.bg(theme.surface_active);
                                 }
@@ -3341,6 +3357,22 @@ impl BrowserFrame {
     /// a muted pulsing-free dot while loading, else a muted placeholder square
     /// so every row's title aligns. (Bitmaps, not URLs — the embedded GPUI app
     /// can't fetch http favicons; see patches/favicons.md.)
+    /// A cached gpui Image for host-pushed PNG bytes (favicons, file icons,
+    /// media thumbnails). See `image_cache`.
+    fn cached_image(&self, png: &std::sync::Arc<Vec<u8>>) -> std::sync::Arc<Image> {
+        let key = std::sync::Arc::as_ptr(png) as *const u8 as usize;
+        let mut cache = self.image_cache.borrow_mut();
+        if cache.len() > 512 {
+            cache.clear();
+        }
+        cache
+            .entry(key)
+            .or_insert_with(|| {
+                std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()))
+            })
+            .clone()
+    }
+
     /// `gutter`: rows want the favicon to carry its own right margin toward
     /// the label; the pinned TILE centers the favicon in a 34px square, where
     /// that margin shoved it visibly left of center.
@@ -3354,7 +3386,7 @@ impl BrowserFrame {
             .when(gutter, |slot| slot.mr(theme.space.md));
 
         if let Some(png) = &tab.favicon_png {
-            let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+            let image = self.cached_image(png);
             return slot
                 .child(img(image).size(px(16.0)).rounded(theme.radius.xs))
                 .into_any_element();
@@ -3385,22 +3417,37 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = &self.theme;
+        let collapsed = self.saved_collapsed;
         div()
             .id("space-header")
             .group("space-header")
             .flex()
             .items_center()
             .gap(theme.space.sm)
-            // The space name is the sidebar's anchor — give it air above the
-            // 28px tab rows (P0: was rendering at 10px caption size).
-            .h(px(32.0))
+            .h(px(34.0))
             .px(theme.space.md)
+            .rounded(theme.radius.md)
+            .bg(theme.input_bg)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.saved_collapsed = !this.saved_collapsed;
+                    cx.notify();
+                }),
+            )
             .text_size(theme.text.space_title)
             .text_color(theme.text_primary)
-            .child(
-                // Unified space accent (P1-4: one identity color everywhere).
-                div().size(px(10.0)).rounded_full().bg(theme.accent),
-            )
+            .child(crate::icons::icon(
+                if collapsed {
+                    crate::icons::CHEVRON_RIGHT
+                } else {
+                    crate::icons::CHEVRON_DOWN
+                },
+                px(13.0),
+                theme.text_muted,
+            ))
             .child({
                 // Inline rename: show an editable field (buffer + caret) in
                 // place of the name when this space is the rename target.
@@ -3466,6 +3513,29 @@ impl BrowserFrame {
                         }),
                     ),
             )
+            .child({
+                let space_id = space.id.to_string();
+                div()
+                    .id("space-menu-dots")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.0))
+                    .rounded(theme.radius.sm)
+                    .text_color(theme.text_muted)
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.send_event(&format!(
+                                r#"{{"type":"space_menu_requested","space_id":"{space_id}"}}"#
+                            ));
+                            cx.notify();
+                        }),
+                    )
+                    .child("…")
+            })
     }
 
     fn toggle_sidebar_autohide(&mut self, cx: &mut Context<Self>) {
@@ -5019,6 +5089,18 @@ impl BrowserFrame {
         // two contiguous same-group rows inside render_split_pair's plate+rail
         // wrapper — the PAIR is the accented object.
         let _ = ix;
+        if is_active {
+            tab_element = tab_element.relative().child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(6.0))
+                    .bottom(px(6.0))
+                    .w(px(2.0))
+                    .rounded_full()
+                    .bg(self.active_space_accent().unwrap_or(theme.text_secondary)),
+            );
+        }
 
         if viewed_elsewhere && !is_active {
             tab_element = tab_element.text_color(theme.text_muted);
@@ -5274,122 +5356,170 @@ impl BrowserFrame {
 
     fn render_downloads_control(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let theme = &self.theme;
-        let (history, active) = {
+        let (active, persisted, sidebar_w) = {
             let state = self.state.borrow();
-            (state.download_history.clone(), state.download.clone())
+            (
+                state.download.clone(),
+                state.downloads_list.clone(),
+                f32::from(state.effective_sidebar_width()),
+            )
         };
-        let persisted = self.state.borrow().downloads_list.clone();
-        let have_preview = !history.is_empty() || active.is_some() || !persisted.is_empty();
+        // Entrance clock: armed by on_hover(true), cleared on leave. All item
+        // motion derives from this one Instant.
+        let hover_t: Option<f32> = self
+            .dl_hover
+            .map(|since| since.elapsed().as_secs_f32() * 1000.0);
+
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
-        let popover = div()
-            .absolute()
-            .bottom(px(30.0))
-            .left_0()
-            .w(px(280.0))
-            .rounded(theme.radius.md)
-            .bg(theme.palette_bg)
-            .border_1()
-            .border_color(theme.border)
-            .shadow(theme.panel_shadow())
-            .overflow_hidden()
-            .invisible()
-            .group_hover("downloads-zone", |s| s.visible())
-            // Soft top fade so the list reads as sliding out from the rail.
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(px(14.0))
-                    .bg(gpui::linear_gradient(
-                        0.0,
-                        gpui::linear_color_stop(theme.palette_bg, 0.0),
-                        gpui::linear_color_stop(theme.palette_bg.alpha(0.0), 1.0),
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .py(theme.space.xs)
-                    .children({
-                        // (filename, right-cell) rows: the live download
-                        // first, then the persisted list (host-pushed on
-                        // every download-set change — survives relaunch);
-                        // the session vec only backfills if no push landed.
-                        let mut entries: Vec<(String, String)> = Vec::new();
-                        if let Some(dl) = &active {
-                            let status = if dl.state == 1 {
-                                "Done".to_string()
-                            } else if dl.progress >= 0.0 {
-                                format!("{}%", (dl.progress * 100.0) as i32)
-                            } else {
-                                "…".to_string()
+        let age_label = |sec: i64| -> String {
+            match sec.max(0) {
+                s if s < 60 => "just now".to_string(),
+                s if s < 3600 => {
+                    let m = s / 60;
+                    format!("{m} minute{} ago", if m == 1 { "" } else { "s" })
+                }
+                s if s < 86_400 => {
+                    let h = s / 3600;
+                    format!("{h} hour{} ago", if h == 1 { "" } else { "s" })
+                }
+                s => {
+                    let d = s / 86_400;
+                    format!("{d} day{} ago", if d == 1 { "" } else { "s" })
+                }
+            }
+        };
+
+        // Newest first, live download leading.
+        let mut entries: Vec<(Option<std::sync::Arc<Vec<u8>>>, String, String)> = Vec::new();
+        if let Some(dl) = &active {
+            let status = if dl.state == 1 {
+                "Done".to_string()
+            } else if dl.progress >= 0.0 {
+                format!("{}%", (dl.progress * 100.0) as i32)
+            } else {
+                "downloading…".to_string()
+            };
+            entries.push((None, dl.filename.clone(), status));
+        }
+        for row in persisted.iter().take(5) {
+            if active.as_ref().is_some_and(|a| a.filename == row.filename) {
+                continue;
+            }
+            entries.push((
+                row.icon_png.clone(),
+                row.filename.clone(),
+                age_label(now_unix - row.time_unix_sec),
+            ));
+        }
+
+        // The sheet: bottom-anchored over the strip, matching its surface.
+        let sheet = (!entries.is_empty() && hover_t.is_some()).then(|| {
+            let elapsed = hover_t.unwrap_or(400.0);
+            div()
+                .absolute()
+                .bottom(px(30.0))
+                .left(px(-8.0))
+                .w(px(sidebar_w - 16.0))
+                .rounded(theme.radius.md)
+                // Opaque strip tone: FULL occlusion of the tabs behind — the
+                // sheet reads as the strip's own surface rising, not a card.
+                .bg(theme.frame_base)
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col_reverse()
+                        .pt(px(26.0))
+                        .pb(theme.space.sm)
+                        .px(theme.space.sm)
+                        // flex_col_reverse: newest sits nearest the rail, and
+                        // items visually rise INTO the sheet from the bottom.
+                        .children(entries.iter().enumerate().map(|(ix, (png, name, sub))| {
+                            // Staggered rise: each item starts 35ms after the
+                            // one below it; 160ms EASE_OUT_CUBIC apiece.
+                            let t = ((elapsed - ix as f32 * 35.0) / 160.0).clamp(0.0, 1.0);
+                            let e = 1.0 - (1.0 - t).powi(3);
+                            let thumb: gpui::AnyElement = match png {
+                                Some(png) => {
+                                    let image = self.cached_image(png);
+                                    img(image)
+                                        .size(px(34.0))
+                                        .rounded(theme.radius.sm)
+                                        .into_any_element()
+                                }
+                                None => div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(34.0))
+                                    .rounded(theme.radius.sm)
+                                    .bg(theme.surface_hover)
+                                    .child(crate::icons::icon(
+                                        crate::icons::DOWNLOAD,
+                                        px(15.0),
+                                        theme.text_secondary,
+                                    ))
+                                    .into_any_element(),
                             };
-                            entries.push((dl.filename.clone(), status));
-                        }
-                        if persisted.is_empty() {
-                            for dl in history.iter().take(6) {
-                                if active.as_ref().is_some_and(|a| a.filename == dl.filename) {
-                                    continue;
-                                }
-                                entries.push((dl.filename.clone(), "Done".to_string()));
-                            }
-                        } else {
-                            for row in persisted.iter().take(6) {
-                                if active.as_ref().is_some_and(|a| a.filename == row.filename) {
-                                    continue;
-                                }
-                                let age_sec = (now_unix - row.time_unix_sec).max(0);
-                                let age = match age_sec {
-                                    a if a < 3600 => format!("{}m", (a / 60).max(1)),
-                                    a if a < 86_400 => format!("{}h", a / 3600),
-                                    a => format!("{}d", a / 86_400),
-                                };
-                                entries.push((row.filename.clone(), age));
-                            }
-                        }
-                        entries.into_iter().map(|(filename, status)| {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(theme.space.sm)
-                                .h(px(34.0))
-                                .px(theme.space.md)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(16.0))
-                                        .child(crate::icons::icon(
-                                            crate::icons::DOWNLOAD,
-                                            px(14.0),
-                                            theme.text_secondary,
-                                        )),
-                                )
+                                .gap(theme.space.md)
+                                .h(px(52.0))
+                                .px(theme.space.sm)
+                                .relative()
+                                .top(px(16.0 * (1.0 - e)))
+                                .opacity(e)
+                                .child(thumb)
                                 .child(
                                     div()
                                         .flex_1()
-                                        .truncate()
-                                        .text_size(theme.text.sidebar_row)
-                                        .text_color(theme.text_primary)
-                                        .child(filename),
+                                        .flex()
+                                        .flex_col()
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_size(theme.text.sidebar_row)
+                                                .text_color(theme.text_primary)
+                                                .child(name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(theme.text.section_header)
+                                                .text_color(theme.text_muted)
+                                                .child(sub.clone()),
+                                        ),
                                 )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(theme.text.section_header)
-                                        .text_color(theme.text_muted)
-                                        .child(status),
-                                )
-                        }).collect::<Vec<_>>()
-                    }),
-            );
+                        })),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(30.0))
+                        .bg(gpui::linear_gradient(
+                            0.0,
+                            gpui::linear_color_stop(theme.frame_base.alpha(0.0), 0.0),
+                            gpui::linear_color_stop(theme.frame_base, 1.0),
+                        )),
+                )
+                .into_any_element()
+        });
+
+        // The chip: icon bobs on hover-arrival (a 3px dip settling home).
+        let icon_lift = hover_t
+            .map(|t| {
+                let e = 1.0 - (1.0 - (t / 200.0).clamp(0.0, 1.0)).powi(3);
+                3.0 * (1.0 - e)
+            })
+            .unwrap_or(0.0);
         Some(
             div()
                 .id("downloads-zone")
@@ -5402,18 +5532,52 @@ impl BrowserFrame {
                 .rounded(theme.radius.md)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.surface_hover))
-                // Hover previews (popover); CLICK opens the full Downloads
-                // library panel.
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if *hovered {
+                        if this.dl_hover.is_none() {
+                            this.dl_hover = Some(std::time::Instant::now());
+                            // ~500ms of entrance frames, then the sheet is
+                            // static and the clock dies.
+                            this.dl_hover_task = Some(cx.spawn(async move |this, cx| {
+                                loop {
+                                    cx.background_executor()
+                                        .timer(Duration::from_millis(16))
+                                        .await;
+                                    let keep = this.update(cx, |frame, cx| {
+                                        let live = frame
+                                            .dl_hover
+                                            .map(|s| s.elapsed().as_millis() < 500)
+                                            .unwrap_or(false);
+                                        cx.notify();
+                                        live
+                                    });
+                                    if !matches!(keep, Ok(true)) {
+                                        break;
+                                    }
+                                }
+                            }));
+                        }
+                    } else {
+                        this.dl_hover = None;
+                        this.dl_hover_task = None;
+                    }
+                    cx.notify();
+                }))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| this.open_library(crate::state::LibrarySection::Downloads, cx)),
                 )
-                .child(crate::icons::icon(
-                    crate::icons::DOWNLOAD,
-                    px(16.0),
-                    theme.text_secondary,
-                ))
-                .when(have_preview, |el| el.child(popover))
+                .child(
+                    div()
+                        .relative()
+                        .top(px(-icon_lift))
+                        .child(crate::icons::icon(
+                            crate::icons::DOWNLOAD,
+                            px(16.0),
+                            theme.text_secondary,
+                        )),
+                )
+                .children(sheet)
                 .into_any_element(),
         )
     }
@@ -5823,13 +5987,7 @@ impl BrowserFrame {
                             space.icon.clone().into()
                         };
                         if is_active {
-                            // Active: the emoji in full color, full strength.
-                            // 11px — the icons are small marks in a quiet bar,
-                            // not buttons.
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.text_primary)
-                                .child(icon)
+                            components::mono_emoji(icon, px(11.0), px(14.0), 1.0)
                                 .into_any_element()
                         } else {
                             // Inactive: monochrome silhouette
@@ -6653,6 +6811,7 @@ impl BrowserFrame {
             ("New Note", "new note quick capture write jot", crate::icons::STICKY_NOTE),
             ("History", "history visited recent browsing back", crate::icons::HISTORY),
             ("Downloads", "downloads files library saved disk", crate::icons::DOWNLOAD),
+            ("Picture in Picture", "pip video pop out floating picture", crate::icons::PIP),
             ("Settings", "settings preferences options configure passwords autofill privacy", crate::icons::SETTINGS),
             ("Extensions", "extensions addons manage install", crate::icons::PUZZLE),
         ];
@@ -6723,13 +6882,6 @@ impl BrowserFrame {
                                 .child(crate::icons::icon(glyph, px(14.0), theme.text_muted)),
                         )
                         .child(div().flex_1().child(label))
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(theme.text.section_header)
-                                .text_color(theme.text_muted)
-                                .child("Command"),
-                        )
                 }))
                 .into_any_element(),
         )
@@ -6849,6 +7001,7 @@ impl BrowserFrame {
             "Downloads" => self.open_library(crate::state::LibrarySection::Downloads, cx),
             // Chromium's own WebUI pages carry the deep settings surface; the
             // host resolves these through the same navigate path as typed URLs.
+            "Picture in Picture" => self.send_event(r#"{"type":"pip_toggle"}"#),
             "Settings" => self.send_event(
                 r#"{"type":"navigate","target":"new_tab","input":"chrome://settings"}"#,
             ),
@@ -7801,10 +7954,7 @@ impl BrowserFrame {
                         .size(px(28.0))
                         .mr(theme.space.md);
                     if let Some(png) = &row_data.icon_png {
-                        let image = std::sync::Arc::new(Image::from_bytes(
-                            ImageFormat::Png,
-                            (**png).clone(),
-                        ));
+                        let image = self.cached_image(png);
                         slot.child(img(image).size(px(26.0)))
                     } else {
                         slot.rounded(theme.radius.sm)
@@ -7963,10 +8113,7 @@ impl BrowserFrame {
                         }),
                     );
                 if let Some(png) = &row.icon_png {
-                    let image = std::sync::Arc::new(Image::from_bytes(
-                        ImageFormat::Png,
-                        (**png).clone(),
-                    ));
+                    let image = self.cached_image(png);
                     tile.child(img(image).size(px(72.0)).rounded(theme.radius.md))
                 } else {
                     tile.child(crate::icons::icon(
