@@ -3163,7 +3163,7 @@ impl BrowserFrame {
                                 .bg(if self.blink_on {
                                     theme.text_primary
                                 } else {
-                                    gpui::transparent_black()
+                                    theme.text_primary.alpha(0.0)
                                 }),
                         )
                         .into_any_element()
@@ -4140,7 +4140,7 @@ impl BrowserFrame {
                         .w(px(2.0))
                         .h(px(14.0))
                         .rounded(px(1.0))
-                        .bg(if on { theme.text_primary } else { gpui::transparent_black() })
+                        .bg(if on { theme.text_primary } else { theme.text_primary.alpha(0.0) })
                 };
                 if editor.css.is_empty() {
                     // Placeholder: a real, working example that teaches the
@@ -4362,7 +4362,7 @@ impl BrowserFrame {
                         .w(px(2.0))
                         .h(px(16.0))
                         .rounded(px(1.0))
-                        .bg(if on { theme.text_primary } else { gpui::transparent_black() })
+                        .bg(if on { theme.text_primary } else { theme.text_primary.alpha(0.0) })
                 };
                 if editor.buffer.is_empty() {
                     field = field
@@ -4688,7 +4688,7 @@ impl BrowserFrame {
                             .bg(if self.blink_on {
                                 theme.text_primary
                             } else {
-                                gpui::transparent_black()
+                                theme.text_primary.alpha(0.0)
                             }),
                     ),
             );
@@ -6567,7 +6567,7 @@ impl BrowserFrame {
                             .w(px(2.0))
                             .h(px(16.0))
                             .rounded(px(1.0))
-                            .bg(if caret_on { theme.text_primary } else { gpui::transparent_black() }),
+                            .bg(if caret_on { theme.text_primary } else { theme.text_primary.alpha(0.0) }),
                     )
                     .child("Search history…")
             } else {
@@ -6583,7 +6583,7 @@ impl BrowserFrame {
                             .h(px(16.0))
                             .ml(px(1.0))
                             .rounded(px(1.0))
-                            .bg(if caret_on { theme.text_primary } else { gpui::transparent_black() }),
+                            .bg(if caret_on { theme.text_primary } else { theme.text_primary.alpha(0.0) }),
                     )
             });
 
@@ -6941,7 +6941,7 @@ impl BrowserFrame {
                             .w(px(2.0))
                             .h(px(16.0))
                             .rounded(px(1.0))
-                            .bg(if caret_on { theme.text_primary } else { gpui::transparent_black() }),
+                            .bg(if caret_on { theme.text_primary } else { theme.text_primary.alpha(0.0) }),
                     )
                     .child("Search downloads…")
             } else {
@@ -6957,7 +6957,7 @@ impl BrowserFrame {
                             .h(px(16.0))
                             .ml(px(1.0))
                             .rounded(px(1.0))
-                            .bg(if caret_on { theme.text_primary } else { gpui::transparent_black() }),
+                            .bg(if caret_on { theme.text_primary } else { theme.text_primary.alpha(0.0) }),
                     )
             });
 
