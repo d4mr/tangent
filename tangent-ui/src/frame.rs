@@ -2574,9 +2574,16 @@ impl Render for BrowserFrame {
                                         .hover(move |s| s.bg(ext_hover))
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(move |this, _, _, _| {
+                                            cx.listener(move |this, event: &gpui::MouseDownEvent, _, _| {
+                                                // Anchor rect for the popup: the click
+                                                // lands inside the 28px button, so a
+                                                // 28px square centered on the pointer
+                                                // IS the button rect (window-local
+                                                // logical px; host converts to screen).
+                                                let bx = f32::from(event.position.x) - 14.0;
+                                                let by = f32::from(event.position.y) - 14.0;
                                                 this.send_event(&format!(
-                                                    r#"{{"type":"extension_action_clicked","id":"{id}","x":0,"y":0,"w":0,"h":0}}"#
+                                                    r#"{{"type":"extension_action_clicked","id":"{id}","x":{bx:.0},"y":{by:.0},"w":28,"h":28}}"#
                                                 ));
                                             }),
                                         );
@@ -3600,7 +3607,7 @@ impl BrowserFrame {
                         div()
                             .id("rl-read")
                             .group("rl-read-ctl")
-                            .size(px(16.0))
+                            .size(px(18.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -3608,7 +3615,7 @@ impl BrowserFrame {
                             .hover(|s| s.bg(theme.surface_hover))
                             .child(crate::icons::icon(
                                 crate::icons::CHECK,
-                                px(14.0),
+                                px(13.0),
                                 if is_read { theme.accent } else { theme.text_muted },
                             ))
                             .on_mouse_down(
@@ -3627,7 +3634,7 @@ impl BrowserFrame {
                         div()
                             .id("rl-remove")
                             .group("rl-remove-ctl")
-                            .size(px(16.0))
+                            .size(px(18.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -3635,7 +3642,7 @@ impl BrowserFrame {
                             .hover(|s| s.bg(theme.surface_hover))
                             .child(crate::icons::icon(
                                 crate::icons::X,
-                                px(14.0),
+                                px(13.0),
                                 theme.text_muted,
                             ))
                             .on_mouse_down(
@@ -3820,8 +3827,8 @@ impl BrowserFrame {
             )
             .child(
                 div()
-                    .absolute()
-                    .right(theme.space.md)
+                    .flex_none()
+                    .ml(theme.space.sm)
                     .flex()
                     .items_center()
                     .invisible()
@@ -3830,7 +3837,7 @@ impl BrowserFrame {
                         div()
                             .id("nt-del")
                             .group("nt-del-ctl")
-                            .size(px(16.0))
+                            .size(px(18.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -3838,7 +3845,7 @@ impl BrowserFrame {
                             .hover(|s| s.bg(theme.surface_hover))
                             .child(crate::icons::icon(
                                 crate::icons::X,
-                                px(14.0),
+                                px(13.0),
                                 theme.text_muted,
                             ))
                             .on_mouse_down(
@@ -3942,7 +3949,7 @@ impl BrowserFrame {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(16.0))
+                .size(px(18.0))
                 .ml(theme.space.sm)
                 .rounded(theme.radius.sm)
                 .invisible()
@@ -3971,7 +3978,7 @@ impl BrowserFrame {
                         } else {
                             crate::icons::X
                         },
-                        px(14.0),
+                        px(13.0),
                         theme.text_muted,
                     )
                     .group_hover("saved-ctl", |s| s.text_color(theme.text_primary)),
@@ -6682,8 +6689,8 @@ impl BrowserFrame {
                 )
                 .child(
                     div()
-                        .absolute()
-                        .right(theme.space.sm)
+                        .flex_none()
+                        .ml(theme.space.sm)
                         .flex()
                         .items_center()
                         .invisible()
@@ -7057,8 +7064,8 @@ impl BrowserFrame {
                 )
                 .child(
                     div()
-                        .absolute()
-                        .right(theme.space.sm)
+                        .flex_none()
+                        .ml(theme.space.sm)
                         .flex()
                         .items_center()
                         .invisible()
@@ -7571,7 +7578,7 @@ impl BrowserFrame {
                                         .flex()
                                         .items_center()
                                         .gap(theme.space.sm)
-                                        .h(px(36.0))
+                                        .h(px(34.0))
                                         .mx(theme.space.xs)
                                         .px(px(10.0))
                                         .rounded(theme.radius.sm)
