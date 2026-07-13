@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Tangent Test Extension",
+  "version": "1.0",
+  "description": "Verifies content scripts + action popup in Tangent.",
+  "action": {
+    "default_title": "Tangent Test",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

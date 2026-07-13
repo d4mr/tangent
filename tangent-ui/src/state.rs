@@ -75,6 +75,25 @@ pub struct SavedTab {
     pub is_active: bool,
 }
 
+/// An extension toolbar action to surface in the URL strip.
+/// `icon_png` is the rasterized action icon (None -> puzzle-piece glyph);
+/// `badge`/`has_popup` reflect the active tab.
+#[derive(Clone, Debug)]
+pub struct ExtensionAction {
+    pub id: String,
+    pub title: String,
+    pub icon_png: Option<Arc<Vec<u8>>>,
+    pub badge: String,
+    pub has_popup: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ArchivedTab {
+    pub title: String,
+    pub url: String,
+    pub favicon_png: Option<Arc<Vec<u8>>>,
+}
+
 /// What kind of omnibox match a [`PaletteSuggestion`] is (drives the row's
 /// leading glyph). Maps the FFI `kind` byte: 0 url, 1 search, 2 history.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -192,6 +211,11 @@ pub struct WindowState {
     /// Saved tabs for this window's profile (all its spaces; the sidebar
     /// filters to `active_space_id`).
     pub saved_tabs: Vec<SavedTab>,
+    /// Archived tabs for this window's active space (host-pushed), reopenable
+    /// from the command palette.
+    pub archived_tabs: Vec<ArchivedTab>,
+    /// Extension toolbar actions for this window's active tab (host-pushed).
+    pub extension_actions: Vec<ExtensionAction>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
     /// Live sidebar slide on a space switch: (direction, start). Direction is
@@ -326,6 +350,8 @@ impl WindowState {
         Self {
             tabs: Vec::new(),
             saved_tabs: Vec::new(),
+            archived_tabs: Vec::new(),
+            extension_actions: Vec::new(),
             active_space_id: None,
             space_slide: None,
             active_tab_id: None,

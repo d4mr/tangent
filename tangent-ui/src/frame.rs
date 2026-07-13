@@ -2066,6 +2066,62 @@ impl Render for BrowserFrame {
                             .flex()
                             .items_center()
                             .gap(theme.space.xs)
+                            .children({
+                                let actions = self.state.borrow().extension_actions.clone();
+                                actions.into_iter().map(|action| {
+                                    let id = action.id.clone();
+                                    let mut btn = div()
+                                        .id(ElementId::Name(
+                                            format!("ext-{}", action.id).into(),
+                                        ))
+                                        .relative()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(28.0))
+                                        .rounded(theme.radius.md)
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(theme.surface_hover))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, _| {
+                                                this.send_event(&format!(
+                                                    r#"{{"type":"extension_action_clicked","id":"{id}","x":0,"y":0,"w":0,"h":0}}"#
+                                                ));
+                                            }),
+                                        );
+                                    if let Some(png) = &action.icon_png {
+                                        let image = std::sync::Arc::new(Image::from_bytes(
+                                            ImageFormat::Png,
+                                            (**png).clone(),
+                                        ));
+                                        btn = btn.child(
+                                            img(image).size(px(16.0)).rounded(theme.radius.xs),
+                                        );
+                                    } else {
+                                        btn = btn.child(crate::icons::icon(
+                                            crate::icons::PUZZLE,
+                                            px(16.0),
+                                            theme.text_secondary,
+                                        ));
+                                    }
+                                    if !action.badge.is_empty() {
+                                        btn = btn.child(
+                                            div()
+                                                .absolute()
+                                                .bottom(px(1.0))
+                                                .right(px(1.0))
+                                                .px(px(3.0))
+                                                .rounded(theme.radius.full)
+                                                .bg(gpui::rgb(0xdc2626))
+                                                .text_size(px(8.0))
+                                                .text_color(gpui::white())
+                                                .child(action.badge.clone()),
+                                        );
+                                    }
+                                    btn
+                                })
+                            })
                             .child({
                                 let reader_active = {
                                     let s = self.state.borrow();
@@ -2864,6 +2920,22 @@ impl BrowserFrame {
                                         url.clone(),
                                     ));
                                 }
+                                this.state.borrow_mut().tab_menu = None;
+                                cx.notify();
+                            }
+                        }),
+                    ))
+                    .child(row("Archive Tab", crate::icons::DOWNLOAD, theme).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener({
+                            let tid = tab_id_s.clone();
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                // Archive closes the tab but keeps a reopenable
+                                // record (surfaced in the palette).
+                                this.send_event(&format!(
+                                    r#"{{"type":"tab_archived","tab_id":"{tid}"}}"#
+                                ));
                                 this.state.borrow_mut().tab_menu = None;
                                 cx.notify();
                             }
@@ -4224,6 +4296,92 @@ impl BrowserFrame {
         )
     }
 
+    fn render_palette_archived(&self, input: &str, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let theme = &self.theme;
+        let archived = self.state.borrow().archived_tabs.clone();
+        if archived.is_empty() {
+            return None;
+        }
+        let q = input.trim().to_lowercase();
+        // Keep the ORIGINAL index (the host reopens by index) while filtering.
+        let matches: Vec<(usize, crate::state::ArchivedTab)> = archived
+            .into_iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                q.is_empty()
+                    || t.title.to_lowercase().contains(&q)
+                    || t.url.to_lowercase().contains(&q)
+            })
+            .take(5)
+            .collect();
+        if matches.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .py(theme.space.xs)
+                .border_t_1()
+                .border_color(theme.border)
+                .children(matches.into_iter().map(|(index, tab)| {
+                    div()
+                        .id(ElementId::Name(format!("palette-archived-{index}").into()))
+                        .flex()
+                        .items_center()
+                        .gap(theme.space.sm)
+                        .h(px(34.0))
+                        .mx(theme.space.xs)
+                        .px(px(10.0))
+                        .rounded(theme.radius.sm)
+                        .cursor_pointer()
+                        .text_size(theme.text.sidebar_row)
+                        .text_color(theme.text_secondary)
+                        .hover(|s| s.bg(theme.surface_hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.send_event(&format!(
+                                    r#"{{"type":"tab_reopen_archived","index":{index}}}"#
+                                ));
+                                this.close_palette(cx);
+                            }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(16.0))
+                                .child(crate::icons::icon(
+                                    crate::icons::ROTATE_CW,
+                                    px(13.0),
+                                    theme.text_muted,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .max_w(px(280.0))
+                                .text_color(theme.text_primary)
+                                .child(tab.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(theme.text.section_header)
+                                .text_color(theme.text_muted)
+                                .child("Archived"),
+                        )
+                }))
+                .into_any_element(),
+        )
+    }
+
     /// Dispatch a palette command by its label, then close the palette.
     fn run_palette_command(&mut self, label: &str, cx: &mut Context<Self>) {
         match label {
@@ -4374,6 +4532,8 @@ impl BrowserFrame {
                     .children(self.render_palette_autocomplete(cx))
                     // Command actions (New Space / Toggle Sidebar / Copy URL).
                     .children(self.render_palette_commands(input, cx))
+                    // Archived tabs matching the query, reopenable.
+                    .children(self.render_palette_archived(input, cx))
                     .child(
                         div()
                             .flex()

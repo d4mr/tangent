@@ -64,5 +64,6 @@ exec "$APP" \
     --no-first-run \
     --disable-features=MediaRouter \
     --enable-dom-distiller \
+    --load-extension="$PROJECT_ROOT/test-extension" \
     --enable-logging=stderr \
     "$URL" 2>/tmp/chromium.log

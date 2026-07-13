@@ -25,8 +25,8 @@ pub mod theme;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::TangentWindowHandle;
 use state::{
-    BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, PaletteMode, PaletteSuggestion,
-    PaletteSuggestionKind, SavedTab, Space, Tab,
+    ArchivedTab, BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, ExtensionAction,
+    PaletteMode, PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, Tab,
 };
 use theme::{Appearance, SpaceTheme, hsla_from_rgba_u32};
 
@@ -110,6 +110,27 @@ pub struct SavedTabInfo {
     pub is_loaded: bool,
     /// The materialization is the window's current active tab.
     pub is_active: bool,
+}
+
+#[repr(C)]
+pub struct ArchivedTabInfo {
+    pub title: *const c_char,
+    pub url: *const c_char,
+    pub favicon_png: *const u8,
+    pub favicon_png_len: usize,
+}
+
+/// An extension toolbar action from the host. Matches the C++
+/// `FFIExtensionActionInfo`: two char*, a byte pointer + length, a char*, then a
+/// trailing bool — natural alignment, NOT packed.
+#[repr(C)]
+pub struct ExtensionActionInfo {
+    pub id: *const c_char,
+    pub title: *const c_char,
+    pub icon_png: *const u8,
+    pub icon_png_len: usize,
+    pub badge: *const c_char,
+    pub has_popup: bool,
 }
 
 /// One command-palette omnibox autocomplete row from the host. Field order and
@@ -316,6 +337,83 @@ pub unsafe extern "C" fn tangent_gpui_window_set_saved_tabs(
         .collect();
 
     handle.entry.state.borrow_mut().saved_tabs = saved_tabs;
+    frame::notify_window(&handle.entry);
+}
+
+/// Replace ONE window's archived-tabs list (host-pushed for the active space).
+/// Storage + copy only; the palette renders reopen rows.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_archived_tabs(
+    handle: *mut c_void,
+    tabs: *const ArchivedTabInfo,
+    count: usize,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    if tabs.is_null() && count > 0 {
+        return;
+    }
+    let tabs_slice = if count > 0 {
+        unsafe { std::slice::from_raw_parts(tabs, count) }
+    } else {
+        &[]
+    };
+
+    let archived: Vec<ArchivedTab> = tabs_slice
+        .iter()
+        .map(|tab| ArchivedTab {
+            title: c_str_to_string(tab.title),
+            url: c_str_to_string(tab.url),
+            favicon_png: (!tab.favicon_png.is_null() && tab.favicon_png_len > 0).then(|| {
+                std::sync::Arc::new(
+                    unsafe { std::slice::from_raw_parts(tab.favicon_png, tab.favicon_png_len) }
+                        .to_vec(),
+                )
+            }),
+        })
+        .collect();
+
+    handle.entry.state.borrow_mut().archived_tabs = archived;
+    frame::notify_window(&handle.entry);
+}
+
+/// Replace ONE window's extension toolbar actions (host-pushed for the active
+/// tab). Storage + copy only; the URL strip renders the action buttons.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_extension_actions(
+    handle: *mut c_void,
+    actions: *const ExtensionActionInfo,
+    count: usize,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    if actions.is_null() && count > 0 {
+        return;
+    }
+    let slice = if count > 0 {
+        unsafe { std::slice::from_raw_parts(actions, count) }
+    } else {
+        &[]
+    };
+
+    let actions: Vec<ExtensionAction> = slice
+        .iter()
+        .map(|a| ExtensionAction {
+            id: c_str_to_string(a.id),
+            title: c_str_to_string(a.title),
+            icon_png: (!a.icon_png.is_null() && a.icon_png_len > 0).then(|| {
+                std::sync::Arc::new(
+                    unsafe { std::slice::from_raw_parts(a.icon_png, a.icon_png_len) }.to_vec(),
+                )
+            }),
+            badge: c_str_to_string(a.badge),
+            has_popup: a.has_popup,
+        })
+        .collect();
+
+    handle.entry.state.borrow_mut().extension_actions = actions;
     frame::notify_window(&handle.entry);
 }
 
