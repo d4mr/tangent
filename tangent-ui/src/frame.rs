@@ -2399,7 +2399,7 @@ impl Render for BrowserFrame {
                             .h(px(3.0))
                             .w(gpui::relative(frac))
                             .rounded_full()
-                            .bg(gpui::hsla(0.0, 0.0, 1.0, 0.85 * opacity)),
+                            .bg(theme.text_primary.alpha(0.85 * opacity)),
                     );
                 }
                 gutter
@@ -2512,6 +2512,11 @@ impl Render for BrowserFrame {
                             .gap(theme.space.xs)
                             .children({
                                 let zoom = self.state.borrow().zoom_percent;
+                                // Ink resolves against the page-colored strip, not
+                                // space ink (review #4 P0-1: was white-on-white on
+                                // light pages).
+                                let zink = theme
+                                    .strip_ink(url_bar_color.unwrap_or(theme.viewport_top_bg));
                                 (zoom != 100).then(|| {
                                     div()
                                         .id("zoom-indicator")
@@ -2523,10 +2528,9 @@ impl Render for BrowserFrame {
                                         .rounded(theme.radius.sm)
                                         .cursor_pointer()
                                         .text_size(theme.text.section_header)
-                                        .text_color(theme.text_secondary)
-                                        .hover(|s| {
-                                            s.bg(theme.surface_hover)
-                                                .text_color(theme.text_primary)
+                                        .text_color(zink.muted)
+                                        .hover(move |s| {
+                                            s.bg(zink.hover_fill).text_color(zink.text)
                                         })
                                         .on_mouse_down(
                                             MouseButton::Left,
@@ -2637,8 +2641,12 @@ impl Render for BrowserFrame {
                                     }),
                                 );
                                 if reader_active {
-                                    btn.bg(theme.surface_active)
-                                        .text_color(theme.text_primary)
+                                    // Held fill from strip ink; the glyph's own
+                                    // group-hover ink stays correct (P0-1: was
+                                    // white-based space ink on the page strip).
+                                    btn.bg(theme
+                                        .strip_ink(url_bar_color.unwrap_or(theme.viewport_top_bg))
+                                        .active_fill)
                                 } else {
                                     btn
                                 }
@@ -4123,7 +4131,7 @@ impl BrowserFrame {
                                         .cursor_pointer()
                                         .bg(theme.accent)
                                         .text_color(theme.on_accent)
-                                        .hover(|s| s.bg(theme.surface_hover))
+                                        .hover(|s| s.bg(theme.accent_hover))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, _, cx| {

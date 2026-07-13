@@ -384,6 +384,10 @@ pub struct Theme {
     /// The space's identity color, normalized for legibility (focus rings,
     /// selection tint, active-space dot).
     pub accent: Hsla,
+    /// Hover state of an accent-FILLED control (the Save button): a filled
+    /// control needs a brighter accent, not a translucent ink overlay, to avoid
+    /// dissolving on hover.
+    pub accent_hover: Hsla,
     /// A lightened, saturation-floored accent for ghost slots and soft
     /// identity marks where full accent would be too loud.
     pub accent_soft: Hsla,
@@ -532,6 +536,7 @@ impl Theme {
             overlay: black().alpha(if dark { 0.45 } else { 0.25 }),
             shadow_color: black().alpha(if dark { 0.40 } else { 0.22 }),
             accent,
+            accent_hover: hsla(accent.h, accent.s, (accent.l + 0.06).min(0.8), 1.0),
             accent_soft,
             on_accent,
             // Landing tiles sit on glass, not the frame — back input_bg with the
