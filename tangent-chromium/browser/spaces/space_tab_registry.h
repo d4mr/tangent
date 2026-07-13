@@ -1,0 +1,149 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#ifndef TANGENT_BROWSER_SPACES_SPACE_TAB_REGISTRY_H_
+#define TANGENT_BROWSER_SPACES_SPACE_TAB_REGISTRY_H_
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "base/memory/raw_ptr.h"
+#include "base/uuid.h"
+
+class BrowserWindowInterface;
+class Profile;
+
+namespace content {
+class WebContents;
+}  // namespace content
+
+namespace tangent {
+
+// One tab in a space's ordered list. `session_id` is the SessionTabHelper id —
+// stable across cross-window moves, so an entry's slot survives ownership
+// changes (Detach/Append). `pinned` mirrors the TabStripModel pin state
+// (refreshed by Reconcile). A valid `saved_guid` marks an entry as the
+// materialization of a saved tab; such entries render as loaded saved rows and
+// are excluded from the Today serialization + the Cmd+1..9 partition. (Unused
+// this lane — always invalid — but the exclusion logic is kept live and
+// guarded so a follow-up lane can set it without behavior drift.)
+struct SpaceTabEntry {
+  int32_t session_id = 0;
+  bool pinned = false;
+  base::Uuid saved_guid;
+};
+
+// A fifth tab lifecycle state: ARCHIVED. A value snapshot of a closed-but-
+// recoverable tab (url / title / favicon). Unlike SpaceTabEntry it has NO live
+// WebContents and NO session id: it lives in a free-floating per-space list
+// that Reconcile never touches (archived tabs are dead by definition, so there
+// is nothing to sweep). Session-scoped — lost on restart — and capped to the
+// newest N per space so a deleted space cannot leak favicon bytes unbounded.
+struct ArchivedTab {
+  std::string url;
+  std::string title;
+  std::vector<uint8_t> favicon_png;  // snapshot; may be empty
+};
+
+// One side-by-side split occupying two registry entries. primary/secondary are
+// SessionTabHelper ids (same key SpaceTabEntry uses; stable across cross-window
+// moves). ratio mirrors SplitTabVisualData::split_ratio(); active = which pane
+// owns the URL bar (0 = primary, 1 = secondary). Phase 1: side-by-side only.
+// The TabStripModel stays authoritative for rendering; this is the display /
+// session record so the GPUI sidebar + reconcile know the grouping.
+struct SpaceSplit {
+  int32_t primary = 0;
+  int32_t secondary = 0;
+  double ratio = 0.5;
+  uint8_t active = 0;
+};
+
+// An entry resolved to its live host: the window + model index that currently
+// owns the WebContents. Order matches the registry's entry order.
+struct ResolvedTab {
+  int32_t session_id = 0;
+  bool pinned = false;
+  raw_ptr<BrowserWindowInterface> window = nullptr;
+  int model_index = -1;
+  raw_ptr<content::WebContents> contents = nullptr;
+};
+
+// The single source of truth for the ORDER of ONE SPACE's tabs. Keyed per
+// space (user model: a profile is only the isolation layer; one profile can
+// back many spaces, and those spaces PARTITION the profile's tabs).
+// TabStripModel order is irrelevant to display; only this registry decides
+// what the GPUI sidebar shows and in what order.
+//
+// Invariants:
+//   - ORDER lives only here. Ownership moves NEVER touch order.
+//   - New tabs are assigned to their hosting window's ACTIVE space
+//     (ReconcileProfile discovers them). Reorder drops call MoveToIndex.
+class SpaceTabRegistry {
+ public:
+  // Lazily creates + owns one registry per space id (process-lifetime).
+  static SpaceTabRegistry* ForSpace(const std::string& space_id);
+
+  // How ReconcileProfile asks which space a window is showing (installed by
+  // TangentBrowserView at startup; avoids a spaces/ -> ui/views dependency).
+  using WindowSpaceResolver = std::string (*)(BrowserWindowInterface*);
+  static void SetWindowSpaceResolver(WindowSpaceResolver resolver);
+
+  // Reconcile every space registry of `profile` against reality in one
+  // sweep: prune dead ids (keeping saved-tab placeholders), refresh pinned
+  // flags, and assign newly discovered live tabs to their hosting window's
+  // active space. Called from SyncTabsToGpui and the tab-strip observers.
+  static void ReconcileProfile(Profile* profile);
+
+  SpaceTabRegistry();
+  ~SpaceTabRegistry();
+  SpaceTabRegistry(const SpaceTabRegistry&) = delete;
+  SpaceTabRegistry& operator=(const SpaceTabRegistry&) = delete;
+
+  const std::vector<SpaceTabEntry>& entries() const { return entries_; }
+  const std::vector<SpaceSplit>& splits() const { return splits_; }
+  const std::vector<ArchivedTab>& archived() const { return archived_; }
+
+  // Mutations — the ONLY places order changes (plus ReconcileProfile's
+  // prune/append).
+  void MoveToIndex(int32_t session_id, size_t index);  // reorder drop
+  void SetPinned(int32_t session_id, bool pinned);
+  void SetSavedGuid(int32_t session_id, const base::Uuid& guid);
+  // Removes an entry. ALSO dissolves any split that entry was part of (mirror
+  // of how a removed tab is pruned).
+  void Remove(int32_t session_id);
+
+  // Split View (Phase 1). A SpaceSplit is the display / session record of a
+  // native MultiContentsView split. `any_member_session_id` may be either pane.
+  void AddSplit(int32_t primary, int32_t secondary);  // no-op if either split
+  void SetSplitRatio(int32_t any_member_session_id, double ratio);
+  void SetSplitActive(int32_t any_member_session_id, uint8_t active);
+  void RemoveSplit(int32_t any_member_session_id);
+  // Stable non-zero group id per split (index_in_splits_ + 1); 0 if not in any
+  // split. Stamped onto FFITabInfo.split_group so the sidebar draws the pair.
+  uint32_t SplitGroupForSession(int32_t session_id) const;
+  bool IsInSplit(int32_t session_id) const;
+
+  void Archive(ArchivedTab tab);
+  void RemoveArchived(size_t index);
+
+  // Returns the session id of the entry that currently MATERIALIZES
+  // `saved_guid` (the live tab a saved row is loaded into), or -1 when no entry
+  // maps to it. Callers check liveness separately: an unloaded saved row keeps
+  // its placeholder entry with a dead session id.
+  int32_t SessionIdForSavedGuid(const base::Uuid& saved_guid) const;
+
+  // Ordered resolution of every non-saved entry to its live host, shared by the
+  // Today serialization and Cmd+1..9. Entries that do not map to a live tab are
+  // skipped (defensive; Reconcile normally prunes them first).
+  std::vector<ResolvedTab> ResolveAll(Profile* profile) const;
+
+ private:
+  std::vector<SpaceTabEntry> entries_;
+  std::vector<SpaceSplit> splits_;
+  std::vector<ArchivedTab> archived_;
+};
+
+}  // namespace tangent
+
+#endif  // TANGENT_BROWSER_SPACES_SPACE_TAB_REGISTRY_H_

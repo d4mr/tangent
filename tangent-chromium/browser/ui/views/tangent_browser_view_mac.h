@@ -1,0 +1,337 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_MAC_H_
+#define TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_MAC_H_
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace ui {
+class KeyEvent;
+class MouseEvent;
+}  // namespace ui
+
+namespace views {
+class View;
+class Widget;
+}  // namespace views
+
+namespace tangent {
+
+class TangentBrowserView;
+
+// Global tab info for the GPUI sidebar (tabs are process-global; which tab is
+// active is per-window).
+struct GpuiTabInfo {
+  GpuiTabInfo();
+  ~GpuiTabInfo();
+  GpuiTabInfo(const GpuiTabInfo&);
+  GpuiTabInfo& operator=(const GpuiTabInfo&);
+  GpuiTabInfo(GpuiTabInfo&&);
+  GpuiTabInfo& operator=(GpuiTabInfo&&);
+
+  std::array<uint8_t, 16> id{};  // UUID bytes
+  std::string title;
+  std::string url;
+  std::string favicon_url;
+  // Favicon PNG bytes (empty when the host has none yet). Passed as a bitmap
+  // because the embedded GPUI app has a NullHttpClient and can't fetch URLs.
+  std::vector<uint8_t> favicon_png;
+  bool is_pinned = false;
+  bool is_loading = false;
+  bool is_audible = false;
+  bool is_muted = false;
+  // Non-zero id shared by the two tabs of a side-by-side split (0 = not split);
+  // the GPUI sidebar draws same-group rows as an adjacent bracketed pair.
+  uint32_t split_group = 0;
+  // Reader mode: this tab's visible URL is a chrome-distiller:// reading view.
+  // Appended LAST (natural alignment); the Rust #[repr(C)] mirror matches.
+  bool is_reader = false;
+};
+
+// Loads libtangent_ui.dylib (once per process) and creates the GPUI chrome
+// for one browser window, rendering into an NSView at the BACK of the
+// window's content view. Callbacks route to `browser_view` via user_data.
+// Returns an opaque window handle, or 0 on failure.
+uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
+                            views::View* gpui_host);
+
+void DestroyGpuiBridgeMac(uintptr_t handle);
+
+// Drive one GPUI frame (call at display cadence).
+void FrameTickGpuiMac(uintptr_t handle);
+
+// Forward input events (view-local logical coordinates). Return true when
+// GPUI consumed the event.
+bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event);
+bool ForwardKeyEventGpuiMac(uintptr_t handle, const ui::KeyEvent& event);
+
+// Resize + refresh scale factor from the widget's NSWindow.
+void ResizeGpuiBridgeMac(uintptr_t handle,
+                         views::Widget* widget,
+                         double width,
+                         double height);
+
+// While the palette overlay is open, the GPUI host NSView captures mouse
+// events itself (the web-content NSView underneath would swallow clicks on
+// the overlay); otherwise it is fully click-through.
+void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept);
+
+// Ghost viewport: this window's last tab was taken by another window; GPUI
+// renders "open in another window" + bring-back in the content region.
+void WindowSetGhostGpuiMac(uintptr_t handle,
+                           const std::string& tab_uuid,
+                           const std::string& title);
+void WindowClearGhostGpuiMac(uintptr_t handle);
+
+// No-NTP empty viewport: this window has zero tabs under
+// kTangentNewTabPageDisabled. Stored per-window in tangent-ui; NOT rendered yet
+// (a future empty-state surface reads it).
+void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty);
+
+void WindowToggleSidebarGpuiMac(uintptr_t handle);
+
+// Trackpad haptics for GPUI interactions (tab drag row-crossings, slider
+// detents). `pattern` is "alignment" | "level_change" | "generic".
+void PerformHapticGpuiMac(const std::string& pattern);
+
+// Global space info for the GPUI spaces rail.
+struct GpuiSpaceInfo {
+  GpuiSpaceInfo();
+  ~GpuiSpaceInfo();
+  GpuiSpaceInfo(const GpuiSpaceInfo&);
+  GpuiSpaceInfo& operator=(const GpuiSpaceInfo&);
+
+  std::array<uint8_t, 16> id{};
+  std::string name;
+  std::string icon;
+  std::string profile_id;
+  std::string profile_name;
+  // Per-space theme: up to 4 seed colors packed 0xRRGGBBAA (0 = unset;
+  // all-unset falls back to the default dark theme), grain 0..1, and
+  // appearance (0 = dark, 1 = light).
+  std::array<uint32_t, 4> seed_colors{};
+  float grain = 0.f;
+  uint8_t appearance = 0;
+};
+
+// A saved tab belonging to a space's SavedTabGroup.
+struct GpuiSavedTabInfo {
+  GpuiSavedTabInfo();
+  ~GpuiSavedTabInfo();
+  GpuiSavedTabInfo(const GpuiSavedTabInfo&);
+  GpuiSavedTabInfo& operator=(const GpuiSavedTabInfo&);
+  GpuiSavedTabInfo(GpuiSavedTabInfo&&);
+  GpuiSavedTabInfo& operator=(GpuiSavedTabInfo&&);
+
+  std::array<uint8_t, 16> id{};  // saved_tab_guid bytes
+  std::string title;
+  std::string url;
+  std::vector<uint8_t> favicon_png;  // empty when none
+  std::array<uint8_t, 16> space_id{};
+  // Load/unload lifecycle: loaded = a live WebContents materializes this saved
+  // tab; active = that materialization is the window's current active tab.
+  bool is_loaded = false;
+  bool is_active = false;
+};
+
+struct GpuiArchivedTabInfo {
+  GpuiArchivedTabInfo();
+  ~GpuiArchivedTabInfo();
+  GpuiArchivedTabInfo(const GpuiArchivedTabInfo&);
+  GpuiArchivedTabInfo& operator=(const GpuiArchivedTabInfo&);
+  GpuiArchivedTabInfo(GpuiArchivedTabInfo&&);
+  GpuiArchivedTabInfo& operator=(GpuiArchivedTabInfo&&);
+
+  std::string title;
+  std::string url;
+  std::vector<uint8_t> favicon_png;  // empty when none
+};
+
+// One reading-list entry (Chromium's per-profile synced ReadingListModel) for
+// the GPUI reading-list section. C++-owned strings; marshalled to the
+// FFIReadingListEntry POD in SetReadingListGpuiMac.
+struct GpuiReadingListEntryInfo {
+  std::string url;
+  std::string title;
+  bool is_read = false;
+  int64_t added_time_unix_sec = 0;  // seconds since the Unix epoch
+};
+
+struct GpuiNoteInfo {
+  std::string id;     // uuid string
+  std::string title;
+  std::string body;
+  int64_t updated_time_unix_sec = 0;  // seconds since the Unix epoch
+};
+
+// One extension toolbar action to surface in the GPUI URL strip (puzzle-piece
+// row). `icon_png` is the action's rasterized icon (empty -> GPUI draws a
+// fallback glyph). `badge`/`has_popup` reflect the window's active-tab state.
+struct GpuiExtensionActionInfo {
+  GpuiExtensionActionInfo();
+  ~GpuiExtensionActionInfo();
+  GpuiExtensionActionInfo(const GpuiExtensionActionInfo&);
+  GpuiExtensionActionInfo& operator=(const GpuiExtensionActionInfo&);
+  GpuiExtensionActionInfo(GpuiExtensionActionInfo&&);
+  GpuiExtensionActionInfo& operator=(GpuiExtensionActionInfo&&);
+
+  std::string id;     // extension/action id (== extension id)
+  std::string title;  // action title (tooltip) or extension name fallback
+  std::vector<uint8_t> icon_png;  // empty when none
+  std::string badge;  // display badge text ("" when none)
+  bool has_popup = false;
+};
+
+// One command-palette autocomplete row: omnibox history / search-suggestion /
+// URL-completion match. `kind`: 0 url, 1 search, 2 history. `url` is the exact
+// destination to navigate to when chosen.
+struct GpuiPaletteSuggestion {
+  std::string title;
+  std::string url;
+  uint8_t kind = 0;
+};
+
+struct GpuiHistoryEntryInfo {
+  std::string url;
+  std::string title;
+  std::string host;
+  int64_t visit_time_unix_sec = 0;  // seconds since the Unix epoch
+};
+
+struct GpuiDownloadRowInfo {
+  std::string filename;
+  std::string kind;
+  std::string host;
+  std::string path;
+  int64_t time_unix_sec = 0;  // download start, seconds since the Unix epoch
+  uint32_t id = 0;
+  // File-type icon as 32x32 PNG bytes. The .cc producer leaves this empty; it is
+  // resolved host-side (NSWorkspace) in SetDownloadsListGpuiMac's marshalling.
+  std::vector<uint8_t> icon_png;
+};
+
+// One row in the Boosts library panel: a per-origin site customization. `origin`
+// is the serialized origin ("https://figma.com"); `enabled` is its live toggle
+// state; `css_preview` is the first line of the boost's CSS (<=80 chars) shown as
+// the row subtitle. C++-owned strings, marshalled to FFIBoostRow in
+// SetBoostsListGpuiMac.
+struct GpuiBoostRowInfo {
+  std::string origin;
+  bool enabled = true;
+  std::string css_preview;
+};
+
+// Global state push (fans out to every window): the space list only.
+void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces);
+
+// Per-window state pushes. Tabs/saved/active-space are per-window because
+// windows can host different profiles.
+void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs);
+void SetSavedTabsGpuiMac(uintptr_t handle,
+                         const std::vector<GpuiSavedTabInfo>& tabs);
+// Push this window's extension toolbar actions (keyed to the active tab's
+// per-tab badge/popup state). Mirrors SetSavedTabsGpuiMac.
+void SetExtensionActionsGpuiMac(
+    uintptr_t handle,
+    const std::vector<GpuiExtensionActionInfo>& actions);
+void SetArchivedTabsGpuiMac(uintptr_t handle,
+                            const std::vector<GpuiArchivedTabInfo>& tabs);
+// Push this window's profile reading list (Chromium ReadingListModel) to GPUI.
+// Mirrors SetArchivedTabsGpuiMac.
+void SetReadingListGpuiMac(
+    uintptr_t handle,
+    const std::vector<GpuiReadingListEntryInfo>& entries);
+// Push the displayed space's Notes to GPUI, newest-created first. Mirrors
+// SetReadingListGpuiMac.
+void SetNotesGpuiMac(uintptr_t handle,
+                     const std::vector<GpuiNoteInfo>& notes);
+// Ask GPUI to open the notes panel focused on note `id` (used right after a
+// note_create so the fresh note is immediately editable).
+void OpenNoteGpuiMac(uintptr_t handle, const std::string& id);
+// Push this window's Google account state (signed-in identity + a coarse sync
+// state) to GPUI. `avatar_png` is the profile photo (empty -> GPUI draws a
+// monogram); `sync_state`: 0=off 1=on 2=paused 3=error. Mirrors the scalar
+// pushes but carries strings + one optional PNG blob (like set_reading_list's
+// blob, not an array).
+void SetAccountGpuiMac(uintptr_t handle,
+                       bool signed_in,
+                       const std::string& email,
+                       const std::string& name,
+                       const std::vector<uint8_t>& avatar_png,
+                       uint8_t sync_state);
+void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
+void SetSidebarWidthGpuiMac(uintptr_t handle, double width);
+void SetNavStateGpuiMac(uintptr_t handle, bool can_go_back, bool can_go_forward);
+// Per-site zoom indicator: the active tab's current zoom percent (100 = no
+// indicator). GPUI shows a small pill when percent != 100.
+void SetZoomGpuiMac(uintptr_t handle, int percent);
+// Local hour (0–23) for the empty-state greeting; 255 leaves the fallback.
+void SetLocalHourGpuiMac(uintptr_t handle, uint8_t hour);
+// Page theme color (0xRRGGBBAA; 0 alpha = none) tinting the URL strip.
+void WindowSetUrlBarColorGpuiMac(uintptr_t handle, uint32_t rgba);
+// HTML5 fullscreen: GPUI hides all chrome and the content fills the window.
+void WindowSetFullscreenGpuiMac(uintptr_t handle, bool fullscreen);
+// Download indicator pill: filename + progress (0..1, or -1 indeterminate) +
+// state (0 in-progress / 1 complete / 2 cancelled / 3 none/clear).
+void WindowSetDownloadGpuiMac(uintptr_t handle,
+                              const std::string& filename,
+                              float progress,
+                              uint8_t state);
+void WindowSetActiveTabGpuiMac(uintptr_t handle, const uint8_t* tab_id);
+void WindowSetUrlTextGpuiMac(uintptr_t handle, const std::string& url);
+// Start the GPUI inline rename editor for the given space (host-driven; GPUI
+// replies with space_renamed / rename_ended events).
+void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id);
+// Start the GPUI inline rename editor for the given tab (host-driven; GPUI
+// replies with tab_renamed / rename_ended events).
+void BeginTabRenameGpuiMac(uintptr_t handle, const std::string& tab_id);
+// Open the GPUI Boost editor for `origin`, seeded with the origin's current
+// boost CSS + enabled flag (empty css / enabled=true when none exists). GPUI
+// replies with boost_saved / boost_toggled events.
+void OpenBoostEditorGpuiMac(uintptr_t handle,
+                            const std::string& origin,
+                            const std::string& css,
+                            bool enabled);
+// Open the GPUI Boost editor for `origin`, seeded with the origin's current
+// boost CSS + enabled flag (empty css / enabled=true when none exists). GPUI
+// replies with boost_saved / boost_toggled events.
+void OpenBoostEditorGpuiMac(uintptr_t handle,
+                            const std::string& origin,
+                            const std::string& css,
+                            bool enabled);
+void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
+void WindowClosePaletteGpuiMac(uintptr_t handle);
+// Push the omnibox autocomplete rows for the open palette (empty clears them).
+void SetPaletteSuggestionsGpuiMac(
+    uintptr_t handle,
+    const std::vector<GpuiPaletteSuggestion>& suggestions);
+// Push the History browse panel's result set (newest-first, already deduped
+// per (url, day) and capped) plus the local-time scalars GPUI needs for day
+// bucketing: `local_midnight_unix_sec` (start of today, local) and
+// `today_ymd` (today's civil date packed yyyymmdd). Mirrors
+// SetReadingListGpuiMac but carries two trailing scalars.
+void SetHistoryGpuiMac(uintptr_t handle,
+                       const std::vector<GpuiHistoryEntryInfo>& entries,
+                       int64_t local_midnight_unix_sec,
+                       int32_t today_ymd);
+// Push the Downloads library panel's row set (newest-first, already filtered by
+// the panel's search text and capped). Mirrors SetHistoryGpuiMac but carries no
+// trailing time scalars — the panel buckets relative to now from each row's
+// time_unix_sec. Note the plural symbol `..._set_downloads` (this panel push) vs
+// the singular `..._set_download` (WindowSetDownloadGpuiMac, the pill).
+void SetDownloadsListGpuiMac(uintptr_t handle,
+                             const std::vector<GpuiDownloadRowInfo>& rows);
+// Push the Boosts library panel's full row set (every registered origin). Mirrors
+// SetDownloadsListGpuiMac; symbol `tangent_gpui_window_set_boosts`. Pushed on
+// library open (downloads_opened) and after each boost mutation so the panel
+// reconciles.
+void SetBoostsListGpuiMac(uintptr_t handle,
+                          const std::vector<GpuiBoostRowInfo>& rows);
+
+}  // namespace tangent
+
+#endif  // TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_MAC_H_

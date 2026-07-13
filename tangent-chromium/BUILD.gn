@@ -1,0 +1,46 @@
+# Copyright 2026 The Tangent Authors
+# Tangent modifications to Chromium.
+#
+# NOTE: sources are currently wired directly into //chrome/browser/ui's
+# static_library("ui") sources list (see tangent/patches/), matching how v1
+# integrated. This target exists for standalone reference/checks.
+
+import("//build/config/features.gni")
+import("//build/config/ui.gni")
+
+source_set("tangent_browser_ui") {
+  sources = [
+    "browser/ui/views/tangent_browser_view.cc",
+    "browser/ui/views/tangent_browser_view.h",
+    "browser/ui/views/tangent_browser_view_layout.cc",
+    "browser/ui/views/tangent_browser_view_layout.h",
+  ]
+
+  deps = [
+    "//base",
+    "//chrome/browser/dom_distiller",
+    "//chrome/browser/ui",
+    "//components/dom_distiller/core",
+    "//content/public/browser",
+    "//skia",
+    "//ui/base",
+    "//ui/compositor",
+    "//ui/events",
+    "//ui/gfx",
+    "//ui/gfx/geometry",
+    "//ui/views",
+  ]
+
+  if (is_mac) {
+    sources += [
+      "browser/ui/views/tangent_browser_view_mac.h",
+      "browser/ui/views/tangent_browser_view_mac.mm",
+      "browser/ui/views/tangent_content_transplant.h",
+      "browser/ui/views/tangent_content_transplant.mm",
+    ]
+    frameworks = [
+      "AppKit.framework",
+      "QuartzCore.framework",
+    ]
+  }
+}

@@ -55,6 +55,9 @@ URL="${1:-about:blank}"
 # verified autonomously.
 export TANGENT_TEST_INPUT=1
 
+# Dev dylib override consumed by LoadGpuiBridgeDylib (portable; no hardcoded path).
+export TANGENT_DYLIB="$DYLIB"
+
 # Dedicated dev profile: never touch the user's real Chromium profile
 # (stock profile also carries a process-singleton lock that collides).
 exec "$APP" \

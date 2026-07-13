@@ -42,12 +42,17 @@ use theme::{Appearance, SpaceTheme, hsla_from_rgba_u32};
 // from the first guarded call) captures the payload, location, and a full
 // backtrace to a log file before the guard swallows the unwind.
 
-/// Where panic diagnostics are appended (best-effort; IO errors ignored).
-const PANIC_LOG_PATH: &str = "/Users/you/Library/Logs/tangent_ui_panic.log";
-
 /// Ensures the panic hook is installed exactly once, no matter which FFI entry
 /// point the host happens to call first.
 static PANIC_HOOK_ONCE: std::sync::Once = std::sync::Once::new();
+
+/// Where panic diagnostics are appended (best-effort; IO errors ignored):
+/// `~/Library/Logs/tangent_ui_panic.log`, resolved from `$HOME` at runtime.
+fn panic_log_path() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    home.unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+        .join("Library/Logs/tangent_ui_panic.log")
+}
 
 /// Append a line to the panic log. Best-effort: any IO error is dropped so the
 /// firewall itself can never panic or fail.
@@ -56,7 +61,7 @@ fn append_panic_log(msg: &str) {
     if let Ok(mut file) = std::fs::OpenOptions::new()
         .append(true)
         .create(true)
-        .open(PANIC_LOG_PATH)
+        .open(panic_log_path())
     {
         let _ = writeln!(file, "{msg}");
     }

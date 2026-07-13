@@ -1,35 +1,39 @@
-# Build artifacts
-/target/
-*/target/
-
-# Development symlinks for CEF framework
-gpui-shell/target/Frameworks/
-
-# CEF distribution (large binary)
-/cef/cef_binary_*/
-/cef/*.tar.bz2
-
-# Rust
+# === Build artifacts ===
+**/target/
+*.dSYM/
+site/dist/
 **/*.rs.bk
 Cargo.lock
 
-# macOS
-.DS_Store
-*.dSYM/
+# === Fetched externally at pinned versions (see CONTRIBUTING.md) ===
+# The Chromium checkout is ~35GB; only our own code under chromium/src/tangent
+# is committed. The GPUI (Zed) checkout is ~1.2GB; our delta lives in patches/gpui/.
+/chromium/*
+!/chromium/src
+/chromium/src/*
+!/chromium/src/tangent
+/gpui-fork/
+/.depot_tools/
 
-# IDE
+# Development profiles and logs
+/.dev-profile/
+*.log
+
+# === Node ===
+**/node_modules/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# === Editors / OS ===
 .idea/
 .vscode/
 *.swp
 *.swo
+.DS_Store
 
-# Logs
-*.log
-
-# Local environment
+# === Env ===
 .env
 .env.local
-chromium/
-gpui-fork/
-archive/**/target/
-.dev-profile/
