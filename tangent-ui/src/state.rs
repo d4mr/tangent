@@ -221,6 +221,11 @@ pub struct WindowState {
     /// `palette_query`. Empty while the palette is closed or the input is
     /// empty. Rendered below the open-tab matches by the frame.
     pub palette_suggestions: Vec<PaletteSuggestion>,
+    /// Inline space-rename editor: (space id, live edit buffer). Some while the
+    /// user is renaming a space in the sidebar header — the host started it via
+    /// begin_space_rename and routed keys to GPUI (like the palette). Enter
+    /// commits (space_renamed), Escape cancels; both emit rename_ended.
+    pub rename_space: Option<(Uuid, String)>,
     pub sidebar_width: Pixels,
     /// Cmd+S collapses the sidebar; content reflows to full width.
     pub sidebar_collapsed: bool,
@@ -326,6 +331,7 @@ impl WindowState {
             palette_select_all: false,
             palette_selection: 0,
             palette_suggestions: Vec::new(),
+            rename_space: None,
             sidebar_width: px(200.0),
             sidebar_collapsed: false,
             sidebar_autohide: false,

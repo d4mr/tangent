@@ -805,6 +805,35 @@ pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) 
     });
 }
 
+/// Start the inline space-rename editor for `space_id` (host-driven, from the
+/// space context menu's Rename command). Seeds the edit buffer with the space's
+/// current name; GPUI shows an editable field in the space header and routes
+/// keys until it emits space_renamed / rename_ended.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_begin_space_rename(
+    handle: *mut c_void,
+    space_id: *const c_char,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    let id_str = c_str_to_string(space_id);
+    let Ok(uuid) = uuid::Uuid::parse_str(&id_str) else {
+        return;
+    };
+    // Seed with the current name from the global space list.
+    let name = BROWSER.with(|browser| {
+        browser
+            .borrow()
+            .spaces
+            .iter()
+            .find(|s| s.id == uuid)
+            .map(|s| s.name.clone())
+    });
+    handle.entry.state.borrow_mut().rename_space = Some((uuid, name.unwrap_or_default()));
+    frame::notify_window(&handle.entry);
+}
+
 /// Show the ghost viewport: another window took this window's last tab.
 /// `tab_uuid` is the tab's UUID string; `title` its last known title.
 #[no_mangle]

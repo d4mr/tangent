@@ -1208,6 +1208,13 @@ impl BrowserFrame {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Inline space rename intercepts keys while active (the palette is
+        // Closed then, so this must precede the palette early-return). The host
+        // routes keys to GPUI for the duration (gpui_wants_keys_).
+        if self.state.borrow().rename_space.is_some() {
+            self.handle_rename_key(event, cx);
+            return;
+        }
         if self.state.borrow().palette_mode == PaletteMode::Closed {
             return;
         }
@@ -1292,6 +1299,59 @@ impl BrowserFrame {
                 }
             }
         }
+    }
+
+    /// Keystrokes while an inline space rename is active. Enter commits, Escape
+    /// cancels; both tear down via `end_rename`. Plain characters + Backspace
+    /// edit the live buffer.
+    fn handle_rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        self.blink_on = true;
+        match keystroke.key.as_str() {
+            "escape" => self.end_rename(false, cx),
+            "enter" => self.end_rename(true, cx),
+            "backspace" => {
+                if let Some((_, buf)) = self.state.borrow_mut().rename_space.as_mut() {
+                    buf.pop();
+                }
+                cx.notify();
+            }
+            _ => {
+                // Chords are commands, not text.
+                if modifiers.platform || modifiers.control {
+                    return;
+                }
+                if let Some(key_char) = &keystroke.key_char {
+                    if let Some((_, buf)) = self.state.borrow_mut().rename_space.as_mut() {
+                        buf.push_str(key_char);
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Tear down the inline rename. On commit with a non-empty name, emit
+    /// `space_renamed` (host calls SpaceRegistry::RenameSpace). Always emit
+    /// `rename_ended` so the host hands key focus back to the web contents.
+    fn end_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
+        let taken = self.state.borrow_mut().rename_space.take();
+        if commit {
+            if let Some((id, name)) = &taken {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    let event = format!(
+                        r#"{{"type":"space_renamed","space_id":"{}","name":"{}"}}"#,
+                        id,
+                        json_escape(trimmed)
+                    );
+                    self.send_event(&event);
+                }
+            }
+        }
+        self.send_event(r#"{"type":"rename_ended"}"#);
+        cx.notify();
     }
 
     /// Drive host omnibox autocomplete: emit the current palette text so the
@@ -2246,13 +2306,47 @@ impl BrowserFrame {
                     gpui::hsla(accent.h, accent.s.max(0.45), (accent.l + 0.18).min(0.7), 1.0);
                 div().size(px(9.0)).rounded_full().bg(accent)
             })
-            .child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(space.name.clone()),
-            )
+            .child({
+                // Inline rename: show an editable field (buffer + caret) in
+                // place of the name when this space is the rename target.
+                let renaming = self
+                    .state
+                    .borrow()
+                    .rename_space
+                    .as_ref()
+                    .filter(|(id, _)| *id == space.id)
+                    .map(|(_, buf)| buf.clone());
+                if let Some(buf) = renaming {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .child(buf)
+                        .child(
+                            // Blinking caret, matching the palette's.
+                            div()
+                                .w(px(1.5))
+                                .h(px(14.0))
+                                .ml(px(1.0))
+                                .bg(if self.blink_on {
+                                    theme.text_primary
+                                } else {
+                                    gpui::transparent_black()
+                                }),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(space.name.clone())
+                        .into_any_element()
+                }
+            })
             .child(
                 components::icon_button(
                     "space-theme",
