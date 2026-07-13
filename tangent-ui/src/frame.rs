@@ -5365,22 +5365,28 @@ impl BrowserFrame {
                         }),
                     )
                     .child({
-                        let dim = if is_active { 1.0 } else { 0.4 };
-                        if space.icon.trim().is_empty() {
-                            const DEFAULTS: [&str; 8] =
-                                ["\u{1FA90}", "\u{1F30A}", "\u{1F33F}", "\u{1F525}",
-                                 "\u{1F319}", "\u{2B50}", "\u{1F98B}", "\u{1F349}"];
-                            let pick = space.id.as_bytes()[0] as usize % DEFAULTS.len();
-                            div()
-                                .text_size(px(14.0))
-                                .opacity(dim)
-                                .child(DEFAULTS[pick])
+                        const DEFAULTS: [&str; 8] =
+                            ["\u{1FA90}", "\u{1F30A}", "\u{1F33F}", "\u{1F525}",
+                             "\u{1F319}", "\u{2B50}", "\u{1F98B}", "\u{1F349}"];
+                        let icon: gpui::SharedString = if space.icon.trim().is_empty() {
+                            DEFAULTS[space.id.as_bytes()[0] as usize % DEFAULTS.len()].into()
                         } else {
+                            space.icon.clone().into()
+                        };
+                        if is_active {
+                            // Active: the emoji in full color, full strength.
                             div()
                                 .text_size(px(14.0))
                                 .text_color(theme.text_primary)
-                                .opacity(dim)
-                                .child(space.icon.clone())
+                                .child(icon)
+                                .into_any_element()
+                        } else {
+                            // Inactive: monochrome silhouette
+                            // — color emoji
+                            // ignore text_color, so this desaturates the
+                            // glyph through the grayscale sprite path.
+                            components::mono_emoji(icon, px(14.0), px(16.0), 0.55)
+                                .into_any_element()
                         }
                     });
 

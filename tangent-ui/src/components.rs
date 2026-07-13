@@ -508,3 +508,48 @@ mod tests {
         assert_eq!(&NOISE_PNG[..8], b"\x89PNG\r\n\x1a\n");
     }
 }
+
+
+/// A single emoji painted GRAYSCALE — color emoji ignore `text_color`, so an
+/// inactive state icon can't be muted the way glyph icons are. This routes the
+/// glyph through gpui's grayscale sprite path (the one `img().grayscale(true)`
+/// uses; fork delta: `ShapedLine::paint_emoji_grayscale`). `alpha` dims the
+/// silhouette on top of the desaturation; the wrapper is sized `box_size`
+/// square with the glyph centered.
+pub fn mono_emoji(
+    text: SharedString,
+    font_size: gpui::Pixels,
+    box_size: gpui::Pixels,
+    alpha: f32,
+) -> impl IntoElement {
+    gpui::canvas(
+        {
+            let text = text.clone();
+            move |_bounds, window, _cx| {
+                let run = gpui::TextRun {
+                    len: text.len(),
+                    font: window.text_style().font(),
+                    color: gpui::hsla(0.0, 0.0, 1.0, 1.0),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window
+                    .text_system()
+                    .shape_line(text.clone(), font_size, &[run], None)
+            }
+        },
+        move |bounds, line, window, cx| {
+            let origin = gpui::point(
+                bounds.origin.x + (bounds.size.width - line.width) / 2.0,
+                bounds.origin.y + (bounds.size.height - font_size) / 2.0,
+            );
+            // Best-effort: a glyph the font can't rasterize paints nothing.
+            let _ = line.paint_emoji_grayscale(origin, font_size, window, cx);
+        },
+    )
+    .w(box_size)
+    .h(box_size)
+    // Dim rides the element-opacity plumbing paint_emoji already reads.
+    .opacity(alpha)
+}
