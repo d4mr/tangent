@@ -5423,6 +5423,11 @@ impl BrowserFrame {
                 .bottom(px(30.0))
                 .left(px(-8.0))
                 .w(px(sidebar_w - 16.0))
+                // Visibility is gpui's own hover tracking (never sticks when
+                // a synthetic pointer teleports away mid-hover); the dl_hover
+                // clock only drives the entrance motion.
+                .invisible()
+                .group_hover("downloads-zone", |s| s.visible())
                 .rounded(theme.radius.md)
                 // Opaque strip tone: FULL occlusion of the tabs behind — the
                 // sheet reads as the strip's own surface rising, not a card.
