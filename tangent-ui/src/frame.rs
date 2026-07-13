@@ -208,6 +208,8 @@ pub fn create_window(
                         landing_task: None,
                         rl_collapsed: false,
                         rl_show_all: false,
+                        ghost_morph: None,
+                        prev_as_tile: false,
                     })
                 },
             )
@@ -307,6 +309,12 @@ pub struct BrowserFrame {
     rl_collapsed: bool,
     /// Reading List overflow expanded past the 6-row cap (per-session).
     rl_show_all: bool,
+    /// Favorite drag morph: the flip Instant + target form (true = tile)
+    /// when the drag ghost crosses into/out of the favorites zone. The drag's
+    /// own per-frame notifies drive it — no task.
+    ghost_morph: Option<(std::time::Instant, bool)>,
+    /// The ghost's tile-ness last frame, to detect the favorites-zone flip.
+    prev_as_tile: bool,
 }
 
 impl BrowserFrame {
@@ -2670,7 +2678,26 @@ impl Render for BrowserFrame {
         if let Some(drag) = tab_drag.as_ref().filter(|drag| drag.active) {
             let as_tile = drag_over_favorites
                 && drag.source == crate::state::DragSource::List;
-            root = root.child(self.render_drag_ghost(drag, sidebar_width, as_tile));
+            // §3.3: morph between row and tile over 120ms when the zone flips
+            // (the drag already repaints every frame — this is the clock).
+            if as_tile != self.prev_as_tile {
+                self.ghost_morph = Some((std::time::Instant::now(), as_tile));
+                self.prev_as_tile = as_tile;
+            }
+            let tile_ness = match self.ghost_morph {
+                Some((started, target)) => {
+                    let t = (started.elapsed().as_secs_f32() * 1000.0 / 120.0).min(1.0);
+                    let eased = 1.0 - (1.0 - t).powi(3);
+                    if target { eased } else { 1.0 - eased }
+                }
+                None => {
+                    if as_tile { 1.0 } else { 0.0 }
+                }
+            };
+            root = root.child(self.render_drag_ghost(drag, sidebar_width, tile_ness));
+        } else {
+            self.ghost_morph = None;
+            self.prev_as_tile = false;
         }
 
         root
@@ -2906,72 +2933,76 @@ impl BrowserFrame {
         &self,
         drag: &crate::state::TabDrag,
         sidebar_width: gpui::Pixels,
-        as_tile: bool,
+        tile_ness: f32,
     ) -> gpui::AnyElement {
         let theme = &self.theme;
-        if as_tile {
-            let mut tile = div()
-                .absolute()
-                .left(drag.position.x - px(17.0))
-                .top(drag.position.y - px(17.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(34.0))
-                .rounded(theme.radius.md)
-                .bg(theme.surface_active)
-                .shadow_lg();
-            tile = if let Some(png) = &drag.favicon_png {
-                let image =
-                    std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
-                tile.child(img(image).size(px(16.0)).rounded(theme.radius.xs))
-            } else {
-                tile.child(crate::icons::icon(
-                    crate::icons::GLOBE,
-                    px(14.0),
-                    theme.text_muted,
-                ))
-            };
-            return tile.into_any_element();
-        }
-        let row_height = theme.metrics.sidebar_row_height;
+        let k = tile_ness.clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32| a + (b - a) * k;
+        let row_h = f32::from(theme.metrics.sidebar_row_height);
+        let row_w = f32::from(sidebar_width - theme.space.md * 2.0);
+        let md = f32::from(theme.space.md);
+        // Geometry interpolates row → tile: width condenses to 34, height grows
+        // to 34, the left edge slides from the sidebar inset toward the cursor,
+        // radius sm → md. The favicon is the shared element carrying continuity.
+        let w = lerp(row_w, 34.0);
+        let h = lerp(row_h, 34.0);
+        let px_x = f32::from(drag.position.x);
+        let px_y = f32::from(drag.position.y);
+        let left = lerp(md, px_x - 17.0);
+        let top = lerp(px_y - row_h / 2.0, px_y - 17.0);
+        let radius = lerp(f32::from(theme.radius.sm), f32::from(theme.radius.md));
+        // Title fades out over the first 40% of the morph (tile has no label).
+        let title_op = (1.0 - k / 0.4).clamp(0.0, 1.0);
+        // Favicon leaves its 8px row seat and travels to dead center as it tiles.
+        let fav_ml = lerp(0.0, (w - 16.0) / 2.0 - md);
+
         let mut ghost = div()
             .absolute()
-            .left(theme.space.md)
-            .top(drag.position.y - row_height / 2.0)
-            .w(sidebar_width - theme.space.md * 2.0)
-            .h(row_height)
+            .left(px(left))
+            .top(px(top))
+            .w(px(w))
+            .h(px(h))
             .flex()
             .items_center()
-            .px(theme.space.md)
-            .rounded(theme.radius.sm)
+            .px(px(md))
+            .rounded(px(radius))
             .bg(theme.surface_active)
             .shadow_lg()
             .text_size(theme.text.sidebar_row)
             .text_color(theme.text_primary)
             .overflow_hidden()
-            .opacity(0.9);
-        if let Some(png) = &drag.favicon_png {
-            let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+            .opacity(lerp(0.9, 1.0));
+        // Favicon (or globe fallback) — the one element both forms share.
+        ghost = ghost.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(16.0))
+                .ml(px(fav_ml))
+                .mr(px(lerp(md, 0.0)))
+                .child(if let Some(png) = &drag.favicon_png {
+                    let image = std::sync::Arc::new(Image::from_bytes(
+                        ImageFormat::Png,
+                        (**png).clone(),
+                    ));
+                    img(image).size(px(16.0)).rounded(theme.radius.xs).into_any_element()
+                } else {
+                    crate::icons::icon(crate::icons::GLOBE, px(14.0), theme.text_muted)
+                        .into_any_element()
+                }),
+        );
+        if title_op > 0.0 {
             ghost = ghost.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(16.0))
-                    .mr(theme.space.md)
-                    .child(img(image).size(px(16.0)).rounded(theme.radius.xs)),
-            );
-        }
-        ghost
-            .child(
                 div()
                     .flex_1()
                     .overflow_hidden()
                     .whitespace_nowrap()
+                    .opacity(title_op)
                     .child(drag.title.clone()),
-            )
-            .into_any_element()
+            );
+        }
+        ghost.into_any_element()
     }
 
     fn render_reading_list_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
