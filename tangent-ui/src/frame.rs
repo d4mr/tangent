@@ -196,6 +196,12 @@ pub fn create_window(
                         pill_fade_out: None,
                         pill_task: None,
                         theme_travel: None,
+                        palette_opened: None,
+                        bloom_task: None,
+                        row_born: std::collections::HashMap::new(),
+                        known_tab_ids: std::collections::HashSet::new(),
+                        tabs_seeded: false,
+                        list_anim_task: None,
                     })
                 },
             )
@@ -263,6 +269,22 @@ pub struct BrowserFrame {
     /// current slide began, keyed by the slide's start Instant so the from-
     /// theme is captured exactly once when a new slide arms. Rides `slide_task`.
     theme_travel: Option<(std::time::Instant, Theme)>,
+    /// Palette focus bloom: set when the palette opens; drives the
+    /// 120ms opacity+rise and the 400ms solid-caret window. Cleared on close.
+    palette_opened: Option<std::time::Instant>,
+    /// Short 16ms notify loop that lives just long enough to drive the bloom.
+    bloom_task: Option<Task<()>>,
+    /// Tab arrival: when a tab id first appears in this window's list,
+    /// its birth Instant is recorded so the row grows 0→28 + fades in. Entries
+    /// expire after the 140ms arrival; the whole map drives `list_anim_task`.
+    row_born: std::collections::HashMap<uuid::Uuid, std::time::Instant>,
+    /// The tab ids seen last frame — the diff basis for `row_born`.
+    known_tab_ids: std::collections::HashSet<uuid::Uuid>,
+    /// True until the first render has seeded `known_tab_ids`, so the initial
+    /// tab set doesn't cascade-animate on launch.
+    tabs_seeded: bool,
+    /// Shared 16ms notify loop while any row animation is live.
+    list_anim_task: Option<Task<()>>,
 }
 
 impl BrowserFrame {
@@ -1094,6 +1116,11 @@ impl BrowserFrame {
         window.focus(&self.focus_handle, cx);
         self.blink_on = true;
         self.start_caret_blink(cx);
+        // §3.4 focus bloom: arm the open clock and a short notify loop that
+        // dies once the 120ms opacity+rise (and the 400ms solid-caret window)
+        // is spent.
+        self.palette_opened = Some(std::time::Instant::now());
+        self.start_bloom(cx);
         self.send_event(r#"{"type":"palette_opened"}"#);
         cx.notify();
     }
@@ -1103,8 +1130,34 @@ impl BrowserFrame {
         // Cancel the blink loop and leave the caret solid for the next open.
         self.blink_task = None;
         self.blink_on = true;
+        // ⎋ is a scissor cut — no exit animation, just clear the bloom state.
+        self.palette_opened = None;
+        self.bloom_task = None;
         self.send_event(r#"{"type":"palette_closed"}"#);
         cx.notify();
+    }
+
+    /// Drive ~16ms notifies for the palette bloom, alive only while the open
+    /// animation (and the solid-caret window) is still running.
+    fn start_bloom(&mut self, cx: &mut Context<Self>) {
+        self.bloom_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let keep_going = this.update(cx, |frame, cx| {
+                    let live = frame
+                        .palette_opened
+                        .map(|o| o.elapsed().as_millis() < 420)
+                        .unwrap_or(false);
+                    cx.notify();
+                    live
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        }));
     }
 
     /// Spawn a foreground timer that toggles the caret roughly twice a second
@@ -1644,6 +1697,54 @@ impl Render for BrowserFrame {
             (browser.spaces.clone(), browser.favorites_hint_dismissed)
         });
 
+        // §3.1 tab arrival: diff this frame's tab ids against last frame's to
+        // find fresh arrivals, and stamp each with a birth Instant so its row
+        // grows in. The first render only *seeds* the id set (no cascade on
+        // launch); a burst of >8 arrivals (session restore) also seeds silently.
+        {
+            let now = std::time::Instant::now();
+            let current: std::collections::HashSet<uuid::Uuid> =
+                tabs.iter().map(|t| t.id).collect();
+            if self.tabs_seeded {
+                let arrivals: Vec<uuid::Uuid> = current
+                    .iter()
+                    .copied()
+                    .filter(|id| !self.known_tab_ids.contains(id))
+                    .collect();
+                if arrivals.len() <= 8 {
+                    for id in arrivals {
+                        self.row_born.insert(id, now);
+                    }
+                }
+            } else {
+                self.tabs_seeded = true;
+            }
+            self.row_born
+                .retain(|id, born| current.contains(id) && born.elapsed().as_millis() < 140);
+            self.known_tab_ids = current;
+        }
+        if !self.row_born.is_empty() {
+            if self.list_anim_task.is_none() {
+                self.list_anim_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                        let keep_going = this.update(cx, |frame, cx| {
+                            let live = !frame.row_born.is_empty();
+                            cx.notify();
+                            live
+                        });
+                        if !matches!(keep_going, Ok(true)) {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.list_anim_task = None;
+        }
+
         // Re-resolve this window's chrome tokens from the ACTIVE space's theme
         // so switching spaces retints the whole frame. Falls back to
         // default_dark when no space is active/found. Assigning `self.theme`
@@ -1832,16 +1933,33 @@ impl Render for BrowserFrame {
                                     }
                                     let viewed_elsewhere =
                                         other_active_tabs.contains(&tab.id);
-                                    rows.push(
-                                        self.render_tab(
-                                            tab,
-                                            active_tab_id,
-                                            viewed_elsewhere,
-                                            ix,
-                                            cx,
-                                        )
-                                        .into_any_element(),
-                                    );
+                                    let row = self
+                                        .render_tab(tab, active_tab_id, viewed_elsewhere, ix, cx)
+                                        .into_any_element();
+                                    // §3.1: a freshly-arrived row breathes open —
+                                    // height 0→28 (eased), ink fades in on the
+                                    // back 60% so structure leads, title follows.
+                                    let born = self.row_born.get(&tab.id).map(|born| {
+                                        (born.elapsed().as_secs_f32() * 1000.0 / 140.0).min(1.0)
+                                    });
+                                    match born {
+                                        Some(t) if t < 1.0 => {
+                                            let e = 1.0 - (1.0 - t).powi(3);
+                                            let row_h = f32::from(
+                                                theme.metrics.sidebar_row_height,
+                                            );
+                                            let op = ((e - 0.4) / 0.6).clamp(0.0, 1.0);
+                                            rows.push(
+                                                div()
+                                                    .h(px(row_h * e))
+                                                    .overflow_hidden()
+                                                    .opacity(op)
+                                                    .child(row)
+                                                    .into_any_element(),
+                                            );
+                                        }
+                                        _ => rows.push(row),
+                                    }
                                 }
                                 if drag_insert_slot == Some(regular.len()) {
                                     rows.push(self.render_insert_line().into_any_element());
@@ -4716,6 +4834,15 @@ impl BrowserFrame {
     ) -> impl IntoElement {
         let theme = &self.theme;
         let suggestions = self.palette_tab_suggestions(input);
+        // §3.4 focus bloom: over 120ms the panel fades 0→1 and rises 6px, and
+        // (overlay mode) the scrim fades in on the same eased t. Base top is
+        // unified at 96px for both modes so the bloom masks any residual jump.
+        let bloom = self
+            .palette_opened
+            .map(|o| (o.elapsed().as_secs_f32() * 1000.0 / 120.0).min(1.0))
+            .unwrap_or(1.0);
+        let bloom_e = 1.0 - (1.0 - bloom).powi(3);
+        let rise = px(-6.0 * (1.0 - bloom_e));
         // Empty state: the palette floats over the ISLAND only — no dimming
         // overlay, no outside-click dismiss; the sidebar stays interactive.
         let mut overlay = if inline_over_island {
@@ -4729,17 +4856,17 @@ impl BrowserFrame {
                 .flex()
                 .flex_col()
                 .items_center()
-                .pt(px(120.0))
+                .pt(px(96.0))
         } else {
             div()
                 .id("palette-overlay")
                 .absolute()
                 .inset_0()
-                .bg(theme.overlay)
+                .bg(theme.overlay.alpha(theme.overlay.a * bloom_e))
                 .flex()
                 .flex_col()
                 .items_center()
-                .pt(px(80.0))
+                .pt(px(96.0))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
@@ -4751,6 +4878,9 @@ impl BrowserFrame {
                 div()
                     .id("palette")
                     .w(px(560.0))
+                    .relative()
+                    .top(rise)
+                    .opacity(bloom_e)
                     .bg(theme.palette_bg)
                     .rounded(theme.radius.lg)
                     .border_1()
@@ -4880,8 +5010,14 @@ impl BrowserFrame {
     ) -> impl IntoElement {
         let theme = &self.theme;
         // Toggle the caret's color rather than its presence so its 2px slot
-        // never reflows the surrounding text as it blinks.
-        let caret_color = if self.blink_on {
+        // never reflows the surrounding text as it blinks. §3.4: for the first
+        // 400ms after open the caret stays solid (a caret caught mid-blink-off
+        // at focus reads as dead input).
+        let just_opened = self
+            .palette_opened
+            .map(|o| o.elapsed().as_millis() < 400)
+            .unwrap_or(false);
+        let caret_color = if self.blink_on || just_opened {
             theme.text_primary
         } else {
             gpui::hsla(0.0, 0.0, 0.0, 0.0)
