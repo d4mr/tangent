@@ -269,6 +269,9 @@ pub struct TypeScale {
     pub sidebar_row: Pixels,
     /// Muted ALL-CAPS-ish section headers ("PINNED", "TODAY").
     pub section_header: Pixels,
+    /// The space name in the sidebar header — the sidebar's strongest identity
+    /// element, set clearly above tab-row size.
+    pub space_title: Pixels,
     /// The stealth URL pill in the sidebar header.
     pub url_text: Pixels,
     /// Command-palette input line.
@@ -280,6 +283,7 @@ impl Default for TypeScale {
         Self {
             sidebar_row: px(12.0),
             section_header: px(10.0),
+            space_title: px(13.0),
             url_text: px(11.0),
             palette_input: px(14.0),
         }
@@ -639,6 +643,44 @@ pub fn relative_luminance(color: Hsla) -> f32 {
         }
     }
     0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+}
+
+/// Ink colors for the URL strip, chosen to CONTRAST the strip's actual
+/// background — which is the page's theme-color, not the space ink. Without
+/// this a light page (Google, Wikipedia, most of the web) paints white glyphs
+/// and white text on a near-white strip.
+#[derive(Clone, Copy)]
+pub struct StripInk {
+    /// Nav glyphs + the URL text on hover (primary).
+    pub text: Hsla,
+    /// The stealth URL text at rest.
+    pub muted: Hsla,
+    /// Hover fill behind strip controls.
+    pub hover_fill: Hsla,
+    /// The strip's bottom hairline.
+    pub border: Hsla,
+}
+
+impl Theme {
+    /// Resolve strip ink from the strip's background. Light bg -> black-based
+    /// ink; dark bg -> the space's default (white-based) tokens.
+    pub fn strip_ink(&self, bg: Hsla) -> StripInk {
+        if relative_luminance(bg) > 0.5 {
+            StripInk {
+                text: gpui::hsla(0.0, 0.0, 0.28, 1.0),
+                muted: gpui::hsla(0.0, 0.0, 0.45, 1.0),
+                hover_fill: gpui::hsla(0.0, 0.0, 0.0, 0.05),
+                border: gpui::hsla(0.0, 0.0, 0.0, 0.08),
+            }
+        } else {
+            StripInk {
+                text: self.text_secondary,
+                muted: self.text_muted,
+                hover_fill: self.surface_hover,
+                border: self.border,
+            }
+        }
+    }
 }
 
 /// Decode a packed `0xRRGGBBAA` seed color (as pushed over FFI) into an

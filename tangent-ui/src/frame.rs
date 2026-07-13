@@ -1986,7 +1986,14 @@ impl Render for BrowserFrame {
                     .rounded_tl(radius)
                     .rounded_tr(radius)
                     .border_b_1()
-                    .border_color(theme.border)
+                    // P0: derive the hairline from the ACTUAL strip color so a
+                    // light page (Google/Wikipedia) doesn't get a white-on-white
+                    // strip. Same for the URL text + nav/site glyphs below.
+                    .border_color(
+                        theme
+                            .strip_ink(url_bar_color.unwrap_or(theme.viewport_top_bg))
+                            .border,
+                    )
                     .flex()
                     .items_center()
                     .gap(theme.space.sm)
@@ -2033,14 +2040,21 @@ impl Render for BrowserFrame {
                                     .overflow_hidden()
                                     .cursor_pointer()
                                     .text_size(theme.text.url_text)
-                                    .text_color(if url_text.is_empty() {
-                                        theme.text_muted
-                                    } else {
-                                        theme.text_secondary
-                                    })
+                                    // P0: ink derived from the strip's real
+                                    // (page-color) background for legibility.
+                                    .text_color(
+                                        theme
+                                            .strip_ink(
+                                                url_bar_color
+                                                    .unwrap_or(theme.viewport_top_bg),
+                                            )
+                                            .muted,
+                                    )
                                     .hover(|s| {
-                                        s.bg(theme.surface_hover)
-                                            .text_color(theme.text_primary)
+                                        let ink = theme.strip_ink(
+                                            url_bar_color.unwrap_or(theme.viewport_top_bg),
+                                        );
+                                        s.bg(ink.hover_fill).text_color(ink.text)
                                     })
                                     .on_mouse_down(
                                         MouseButton::Left,
@@ -2407,21 +2421,16 @@ impl BrowserFrame {
             .flex()
             .items_center()
             .gap(theme.space.sm)
-            .h(theme.metrics.sidebar_row_height)
+            // The space name is the sidebar's anchor — give it air above the
+            // 28px tab rows (P0: was rendering at 10px caption size).
+            .h(px(32.0))
             .px(theme.space.md)
-            .text_size(theme.text.section_header)
-            .text_color(theme.text_secondary)
-            .child({
-                let accent = space
-                    .theme
-                    .seed_colors
-                    .first()
-                    .copied()
-                    .unwrap_or(theme.frame_base);
-                let accent =
-                    gpui::hsla(accent.h, accent.s.max(0.45), (accent.l + 0.18).min(0.7), 1.0);
-                div().size(px(9.0)).rounded_full().bg(accent)
-            })
+            .text_size(theme.text.space_title)
+            .text_color(theme.text_primary)
+            .child(
+                // Unified space accent (P1-4: one identity color everywhere).
+                div().size(px(10.0)).rounded_full().bg(theme.accent),
+            )
             .child({
                 // Inline rename: show an editable field (buffer + caret) in
                 // place of the name when this space is the rename target.
@@ -2509,86 +2518,28 @@ impl BrowserFrame {
         cx.notify();
     }
 
-    fn render_favorites_card(&self, hovered: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_favorites_card(&self, hovered: bool, _cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &self.theme;
-        let title_color = if hovered {
-            theme.text_secondary
-        } else {
-            theme.text_primary
-        };
-        let sub_color = if hovered {
-            theme.text_muted
-        } else {
-            theme.text_secondary
-        };
-        let mut card = div()
-            .relative()
+        // P0: one quiet 28px dashed row, not a 96px billboard. The space header
+        // should be the first thing you read; a drag re-arms this if hidden.
+        let mut row = div()
             .flex()
-            .flex_col()
             .items_center()
-            .text_center()
-            .gap(theme.space.sm)
+            .justify_center()
+            .h(theme.metrics.sidebar_row_height)
             .px(theme.space.md)
-            .py(px(18.0))
             .rounded(theme.radius.md)
             .border_1()
-            .border_color(theme.surface_active)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(28.0))
-                    .rounded_full()
-                    .bg(theme.surface_active)
-                    .child(crate::icons::icon(crate::icons::STAR, px(14.0), title_color)),
-            )
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_size(theme.text.sidebar_row)
-                    .text_color(title_color)
-                    .child("Drag to add Favorites"),
-            )
-            .child(
-                div()
-                    .text_size(theme.text.section_header)
-                    .text_color(sub_color)
-                    .child("Favorites keep your most used sites and apps close"),
-            )
-            // Dismiss: hides the card until a drag re-arms it (session flag,
-            // shared by every window).
-            .child(
-                div()
-                    .id("fav-card-dismiss")
-                    .absolute()
-                    .top(theme.space.sm)
-                    .right(theme.space.sm)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(16.0))
-                    .rounded(theme.radius.sm)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.surface_hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|_, _, _, cx| {
-                            cx.stop_propagation();
-                            BROWSER.with(|browser| {
-                                browser.borrow_mut().favorites_hint_dismissed = true;
-                            });
-                            cx.notify();
-                        }),
-                    )
-                    .child(crate::icons::icon(crate::icons::X, px(12.0), sub_color)),
-            );
+            .border_color(theme.border)
+            .text_size(theme.text.section_header)
+            .text_color(theme.text_muted)
+            .child("Drag tabs here to favorite");
         if hovered {
-            card = card.bg(theme.surface_hover);
+            row = row.bg(theme.surface_hover).border_color(theme.text_muted);
         } else {
-            card = card.border_dashed();
+            row = row.border_dashed();
         }
-        card
+        row
     }
 
     /// The thin insertion-slot indicator shown between Today rows while a
