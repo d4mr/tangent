@@ -417,6 +417,23 @@ pub unsafe extern "C" fn tangent_gpui_window_set_extension_actions(
     frame::notify_window(&handle.entry);
 }
 
+/// Set the active tab's zoom percent for ONE window (100 = default; the URL
+/// strip shows a reset indicator only when != 100).
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_zoom(handle: *mut c_void, percent: i32) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    {
+        let mut state = handle.entry.state.borrow_mut();
+        if state.zoom_percent == percent {
+            return;
+        }
+        state.zoom_percent = percent;
+    }
+    frame::notify_window(&handle.entry);
+}
+
 /// Replace ONE window's command-palette autocomplete rows (history + search
 /// suggestions + URL completion). The host runs a Chromium
 /// `AutocompleteController` on each `palette_query` and pushes the top matches

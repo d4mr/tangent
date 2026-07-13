@@ -2081,6 +2081,33 @@ impl Render for BrowserFrame {
                             .items_center()
                             .gap(theme.space.xs)
                             .children({
+                                let zoom = self.state.borrow().zoom_percent;
+                                (zoom != 100).then(|| {
+                                    div()
+                                        .id("zoom-indicator")
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .h(px(24.0))
+                                        .px(px(6.0))
+                                        .rounded(theme.radius.sm)
+                                        .cursor_pointer()
+                                        .text_size(theme.text.section_header)
+                                        .text_color(theme.text_secondary)
+                                        .hover(|s| {
+                                            s.bg(theme.surface_hover)
+                                                .text_color(theme.text_primary)
+                                        })
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, _| {
+                                                this.send_event(r#"{"type":"zoom_reset"}"#);
+                                            }),
+                                        )
+                                        .child(format!("{zoom}%"))
+                                })
+                            })
+                            .children({
                                 let actions = self.state.borrow().extension_actions.clone();
                                 actions.into_iter().map(|action| {
                                     let id = action.id.clone();

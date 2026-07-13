@@ -216,6 +216,8 @@ pub struct WindowState {
     pub archived_tabs: Vec<ArchivedTab>,
     /// Extension toolbar actions for this window's active tab (host-pushed).
     pub extension_actions: Vec<ExtensionAction>,
+    /// Active tab's zoom percent (host-pushed). 100 = default (no indicator).
+    pub zoom_percent: i32,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
     /// Live sidebar slide on a space switch: (direction, start). Direction is
@@ -352,6 +354,7 @@ impl WindowState {
             saved_tabs: Vec::new(),
             archived_tabs: Vec::new(),
             extension_actions: Vec::new(),
+            zoom_percent: 100,
             active_space_id: None,
             space_slide: None,
             active_tab_id: None,
