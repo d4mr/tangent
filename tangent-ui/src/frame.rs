@@ -2152,13 +2152,75 @@ impl Render for BrowserFrame {
                             .child({
                                 // Today list. While a List drag hovers it, a
                                 // thin line marks the insertion slot.
+                                // Split members render ADJACENT (registry
+                                // order doesn't track the native tab-strip
+                                // reorder): the group's second member is
+                                // pulled up under the first.
+                                let regular: Vec<&crate::state::Tab> = {
+                                    let mut ordered = Vec::with_capacity(regular.len());
+                                    let mut used: std::collections::HashSet<uuid::Uuid> =
+                                        std::collections::HashSet::new();
+                                    for tab in regular.iter().copied() {
+                                        if used.contains(&tab.id) {
+                                            continue;
+                                        }
+                                        used.insert(tab.id);
+                                        ordered.push(tab);
+                                        if tab.split_group != 0 {
+                                            if let Some(partner) = regular
+                                                .iter()
+                                                .copied()
+                                                .find(|t| {
+                                                    t.split_group == tab.split_group
+                                                        && t.id != tab.id
+                                                        && !used.contains(&t.id)
+                                                })
+                                            {
+                                                used.insert(partner.id);
+                                                ordered.push(partner);
+                                            }
+                                        }
+                                    }
+                                    ordered
+                                };
                                 let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                                let mut skip_next = false;
                                 for (ix, tab) in regular.iter().enumerate() {
+                                    if skip_next {
+                                        skip_next = false;
+                                        continue;
+                                    }
                                     if drag_insert_slot == Some(ix) {
                                         rows.push(self.render_insert_line().into_any_element());
                                     }
                                     let viewed_elsewhere =
                                         other_active_tabs.contains(&tab.id);
+                                    // Split pair: two contiguous same-group
+                                    // rows fuse into one plate+rail object; the
+                                    // top row is the LEFT pane.
+                                    if tab.split_group != 0
+                                        && regular
+                                            .get(ix + 1)
+                                            .is_some_and(|next| next.split_group == tab.split_group)
+                                    {
+                                        let next = regular[ix + 1];
+                                        let top = self
+                                            .render_tab(tab, active_tab_id, viewed_elsewhere, ix, cx)
+                                            .into_any_element();
+                                        let bottom_viewed =
+                                            other_active_tabs.contains(&next.id);
+                                        let bottom = self
+                                            .render_tab(next, active_tab_id, bottom_viewed, ix + 1, cx)
+                                            .into_any_element();
+                                        rows.push(self.render_split_pair(
+                                            tab.split_group,
+                                            top,
+                                            bottom,
+                                            cx,
+                                        ));
+                                        skip_next = true;
+                                        continue;
+                                    }
                                     let row = self
                                         .render_tab(tab, active_tab_id, viewed_elsewhere, ix, cx)
                                         .into_any_element();
@@ -4447,14 +4509,20 @@ impl BrowserFrame {
     ) -> impl IntoElement {
         let theme = &self.theme;
         let tab_id_s = tab_id.to_string();
-        let url = self
-            .state
-            .borrow()
-            .tabs
-            .iter()
-            .find(|t| t.id == tab_id)
-            .map(|t| t.url.clone())
-            .unwrap_or_default();
+        // Split-slot variant data: the item shifts
+        // between "Split with active tab" / "Unsplit" / absent based on the
+        // TARGET's and the ACTIVE tab's split membership.
+        let (url, target_group, active_splittable, is_active_target) = {
+            let s = self.state.borrow();
+            let target = s.tabs.iter().find(|t| t.id == tab_id);
+            let active = s.active_tab_id.and_then(|aid| s.tabs.iter().find(|t| t.id == aid));
+            (
+                target.map(|t| t.url.clone()).unwrap_or_default(),
+                target.map(|t| t.split_group).unwrap_or(0),
+                active.is_some_and(|t| t.split_group == 0),
+                s.active_tab_id == Some(tab_id),
+            )
+        };
 
         // (label, glyph, action-id)
         let row = |label: &'static str, glyph: &'static str, theme: &Theme| {
@@ -4515,20 +4583,42 @@ impl BrowserFrame {
                     .shadow(theme.panel_shadow())
                     // Clicks inside the menu must not reach the dismiss backdrop.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(row("Split with active tab", crate::icons::PANEL_LEFT, theme).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener({
-                            let other = tab_id_s.clone();
-                            move |this, _, _, cx| {
+                    // Split slot: the only LAYOUT action, so it leads.
+                    // Absent (not disabled) when it can't apply — a disabled
+                    // row teaches nothing here.
+                    .when(target_group != 0, |menu| {
+                        menu.child(row("Unsplit", crate::icons::SPLIT, theme).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.send_event(&format!(
-                                    r#"{{"type":"split_create","other":"{other}"}}"#
-                                ));
+                                // split_close = Phase-1 host verb for dissolve-
+                                // keep-both; renames to tab_unsplit when the
+                                // Phase-2 host contract lands.
+                                this.send_event(r#"{"type":"split_close"}"#);
                                 this.state.borrow_mut().tab_menu = None;
                                 cx.notify();
-                            }
-                        }),
-                    ))
+                            }),
+                        ))
+                    })
+                    .when(
+                        target_group == 0 && !is_active_target && active_splittable,
+                        |menu| {
+                            menu.child(row("Split with active tab", crate::icons::SPLIT, theme).on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener({
+                                    let other = tab_id_s.clone();
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.send_event(&format!(
+                                            r#"{{"type":"split_create","other":"{other}"}}"#
+                                        ));
+                                        this.state.borrow_mut().tab_menu = None;
+                                        cx.notify();
+                                    }
+                                }),
+                            ))
+                        },
+                    )
                     .child(row("Rename Tab", crate::icons::EXTERNAL, theme).on_mouse_down(
                         MouseButton::Left,
                         cx.listener({
@@ -4594,6 +4684,81 @@ impl BrowserFrame {
             )
     }
 
+    /// The split-pair wrapper: the two same-group rows
+    /// render inside one plate (`input_bg`) with a single accent rail spanning
+    /// both — one space-colored object, not two accented rows. A seam-centered
+    /// unsplit button appears on pair hover: a button ON the join reads
+    /// "break this join".
+    fn render_split_pair(
+        &self,
+        group: u32,
+        top: gpui::AnyElement,
+        bottom: gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let accent = self.active_space_accent().unwrap_or(theme.text_secondary);
+        let _ = group; // Phase-2 host contract will carry this in tab_unsplit.
+        div()
+            .id(ElementId::Name(format!("split-pair-{group}").into()))
+            .group("split-pair")
+            .relative()
+            .flex()
+            .flex_col()
+            .rounded(theme.radius.md)
+            .bg(theme.input_bg)
+            // 2px rail + 4px gap: the rows sit right of the bracket.
+            .pl(px(6.0))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(4.0))
+                    .bottom(px(4.0))
+                    .w(px(2.0))
+                    .rounded_full()
+                    .bg(accent),
+            )
+            .child(top)
+            // 1px seam shows the plate between the rows.
+            .child(div().h(px(1.0)))
+            .child(bottom)
+            // Unsplit control straddling the seam at the right edge; punch-out
+            // ring (badge grammar) so it reads die-cut from the rows beneath.
+            .child(
+                div()
+                    .id(ElementId::Name(format!("pair-unsplit-{group}").into()))
+                    .absolute()
+                    .right(px(6.0))
+                    .top(px(19.5))
+                    .size(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radius.sm)
+                    .bg(theme.palette_bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .invisible()
+                    .group_hover("split-pair", |s| s.visible())
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            // Phase-1 host verb (dissolve, keep both tabs);
+                            // becomes tab_unsplit{group} with the Phase-2
+                            // host contract.
+                            this.send_event(r#"{"type":"split_close"}"#);
+                            cx.notify();
+                        }),
+                    )
+                    .child(crate::icons::icon(crate::icons::SPLIT, px(13.0), theme.text_muted)),
+            )
+            .into_any_element()
+    }
+
     fn render_tab(
         &self,
         tab: &crate::state::Tab,
@@ -4646,15 +4811,9 @@ impl BrowserFrame {
                 }),
             );
         }
-        if tab.split_group != 0 {
-            let accent = self
-                .active_space_accent()
-                .unwrap_or(theme.text_secondary);
-            tab_element = tab_element.border_l_2().border_color(accent);
-            if !is_active {
-                tab_element = tab_element.bg(theme.input_bg);
-            }
-        }
+        // Split members carry no per-row treatment: the Today loop fuses the
+        // two contiguous same-group rows inside render_split_pair's plate+rail
+        // wrapper — the PAIR is the accented object.
         let _ = ix;
 
         if viewed_elsewhere && !is_active {
