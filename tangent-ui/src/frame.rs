@@ -202,6 +202,7 @@ pub fn create_window(
                         known_tab_ids: std::collections::HashSet::new(),
                         tabs_seeded: false,
                         list_anim_task: None,
+                        boost_task: None,
                     })
                 },
             )
@@ -285,6 +286,10 @@ pub struct BrowserFrame {
     tabs_seeded: bool,
     /// Shared 16ms notify loop while any row animation is live.
     list_anim_task: Option<Task<()>>,
+    /// Drives the boost editor's own 16ms notify loop (open bloom + Saved
+    /// flash); alive only while the panel is open. §0: the boost editor is the
+    /// one modal-ish surface that gets its own clock.
+    boost_task: Option<Task<()>>,
 }
 
 impl BrowserFrame {
@@ -1479,20 +1484,26 @@ impl BrowserFrame {
     }
 
     /// Commit the boost editor: emit boost_saved (host persists + re-injects
-    /// live), then close the panel.
+    /// live). §1.5 — the panel STAYS open; the seeded baseline advances (Save
+    /// goes inert again) and the button flashes "Saved" for 800ms. The page
+    /// updating live is the real confirmation.
     fn save_boost(&mut self, cx: &mut Context<Self>) {
-        let taken = self.state.borrow_mut().boost_editor.take();
-        if let Some(b) = taken {
+        let payload = {
+            let mut state = self.state.borrow_mut();
+            state.boost_editor.as_mut().map(|b| {
+                b.seeded_css = b.css.clone();
+                b.saved_flash = Some(std::time::Instant::now());
+                (b.origin.clone(), b.css.clone(), b.enabled)
+            })
+        };
+        if let Some((origin, css, enabled)) = payload {
             self.send_event(&format!(
                 r#"{{"type":"boost_saved","origin":"{}","css":"{}","enabled":{}}}"#,
-                json_escape(&b.origin),
-                json_escape(&b.css),
-                b.enabled
+                json_escape(&origin),
+                json_escape(&css),
+                enabled
             ));
         }
-        // rename_ended is the shared "release keys back to the web contents"
-        // signal (host clears gpui_wants_keys_ + refocuses the page).
-        self.send_event(r#"{"type":"rename_ended"}"#);
         cx.notify();
     }
 
@@ -2437,17 +2448,30 @@ impl Render for BrowserFrame {
                                         }),
                                     ),
                             )
-                            .child(
-                                components::icon_button_ink("site-settings", crate::icons::SLIDERS, &theme, true, theme.strip_ink(url_bar_color.unwrap_or(theme.viewport_top_bg)))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, _| {
-                                            this.send_event(
-                                                r#"{"type":"site_settings_requested"}"#,
-                                            );
-                                        }),
-                                    ),
-                            ),
+                            .child({
+                                // §1.7: SLIDERS opens the Boost editor (host path
+                                // already built); held while the panel is open.
+                                let strip_ink =
+                                    theme.strip_ink(url_bar_color.unwrap_or(theme.viewport_top_bg));
+                                let boost_open = self.state.borrow().boost_editor.is_some();
+                                let mut btn = components::icon_button_ink(
+                                    "site-settings",
+                                    crate::icons::SLIDERS,
+                                    &theme,
+                                    true,
+                                    strip_ink,
+                                )
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, _| {
+                                        this.send_event(r#"{"type":"boost_editor_requested"}"#);
+                                    }),
+                                );
+                                if boost_open {
+                                    btn = btn.bg(strip_ink.active_fill);
+                                }
+                                btn
+                            }),
                     ),
             )
             // Right frame edge (full height; 2-stop gradient approximation of
@@ -2578,6 +2602,26 @@ impl Render for BrowserFrame {
         let boost = self.state.borrow().boost_editor.clone();
         if let Some(editor) = boost {
             root = root.child(self.render_boost_editor(&editor, cx));
+            // Its own 16ms clock drives the open bloom + the Saved flash.
+            if self.boost_task.is_none() {
+                self.boost_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                        let keep_going = this.update(cx, |frame, cx| {
+                            let live = frame.state.borrow().boost_editor.is_some();
+                            cx.notify();
+                            live
+                        });
+                        if !matches!(keep_going, Ok(true)) {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else {
+            self.boost_task = None;
         }
 
         // Drag ghost: a floating favicon+title pill trailing the pointer while
@@ -3019,11 +3063,25 @@ impl BrowserFrame {
         let origin = editor.origin.clone();
         let enabled = editor.enabled;
         let caret_on = self.blink_on;
+        // §1.6 open bloom: fade 0→1 and rise 8px over 140ms EASE_OUT_CUBIC; the
+        // identity bar unfurls its insets from the panel's mid-line to 12px.
+        let t = (editor.opened_at.elapsed().as_secs_f32() * 1000.0 / 140.0).min(1.0);
+        let bloom_e = 1.0 - (1.0 - t).powi(3);
+        let rise = px(8.0 * (1.0 - bloom_e));
+        let bar_inset = px(12.0 + 150.0 * (1.0 - bloom_e));
+        // §1.5 Save affordances: pristine (nothing changed since the seed) makes
+        // Save inert; a fresh save flashes "Saved" for 800ms.
+        let dirty = editor.css != editor.seeded_css;
+        let saved_flash = editor
+            .saved_flash
+            .map(|s| s.elapsed().as_millis() < 800)
+            .unwrap_or(false);
         div()
             .absolute()
             .right(edge + px(12.0))
-            .top(top)
+            .top(top + rise)
             .w(px(420.0))
+            .opacity(bloom_e)
             .bg(theme.palette_bg)
             .rounded(theme.radius.lg)
             .border_1()
@@ -3036,8 +3094,8 @@ impl BrowserFrame {
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(12.0))
-                    .bottom(px(12.0))
+                    .top(bar_inset)
+                    .bottom(bar_inset)
                     .w(px(2.0))
                     .rounded_full()
                     .bg(theme.accent),
@@ -3076,20 +3134,25 @@ impl BrowserFrame {
                                     .child(format_url(&origin)),
                             ),
                     )
-                    // Enable toggle pill.
+                    // Enable toggle — a 32×18 pill with a punched-through knob
+                    //. Flipping emits boost_toggled immediately (host
+                    // reinjects live); it does not wait for Save.
                     .child(
                         div()
                             .id("boost-toggle")
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .h(px(22.0))
-                            .px(px(8.0))
+                            .w(px(32.0))
+                            .h(px(18.0))
+                            .p(px(2.0))
                             .rounded(theme.radius.full)
                             .cursor_pointer()
-                            .text_size(theme.text.section_header)
-                            .bg(if enabled { theme.accent } else { theme.surface_active })
-                            .text_color(if enabled { gpui::white() } else { theme.text_muted })
+                            .when(enabled, |s| s.justify_end().bg(theme.accent))
+                            .when(!enabled, |s| {
+                                s.bg(theme.input_bg)
+                                    .border_1()
+                                    .border_color(theme.border_strong)
+                            })
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener({
@@ -3108,46 +3171,73 @@ impl BrowserFrame {
                                     }
                                 }),
                             )
-                            .child(if enabled { "On" } else { "Off" }),
+                            // Knob: the panel's own surface punched through the
+                            // track — self-contrasting in both appearances.
+                            .child(
+                                div()
+                                    .size(px(14.0))
+                                    .rounded_full()
+                                    .bg(theme.palette_bg),
+                            ),
                     ),
             )
-            // CSS code field (mono, editable) with a trailing caret.
-            .child(
-                div()
+            // CSS code field (mono, editable). §1.4: quiet input bg, 1.5 line
+            // height, rendered line-by-line with the caret riding the end of the
+            // buffer (this is an append editor — the cursor is always at EOF).
+            .child({
+                let mut field = div()
                     .mx(px(14.0))
                     .my(px(12.0))
                     .p(px(10.0))
                     .h(px(220.0))
+                    .flex()
+                    .flex_col()
                     .rounded(theme.radius.md)
-                    .bg(theme.surface_active)
+                    .bg(theme.input_bg)
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(if editor.css.is_empty() {
+                        theme.border
+                    } else {
+                        theme.accent.alpha(0.55)
+                    })
                     .overflow_hidden()
                     .font_family("SF Mono")
-                    .text_size(px(12.0))
-                    .text_color(if editor.css.is_empty() {
-                        theme.text_muted
-                    } else {
-                        theme.text_secondary
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_start()
-                            .child(if editor.css.is_empty() {
-                                "/* CSS for this site, e.g. body{filter:invert(1)} */".to_string()
-                            } else {
-                                editor.css.clone()
-                            })
-                            .child(
-                                div()
-                                    .w(px(1.5))
-                                    .h(px(15.0))
-                                    .ml(px(1.0))
-                                    .bg(if caret_on { theme.text_primary } else { gpui::transparent_black() }),
-                            ),
-                    ),
-            )
+                    .text_size(theme.text.code_text)
+                    .line_height(px(18.0));
+                let caret = |on: bool| {
+                    div()
+                        .w(px(2.0))
+                        .h(px(14.0))
+                        .rounded(px(1.0))
+                        .bg(if on { theme.text_primary } else { gpui::transparent_black() })
+                };
+                if editor.css.is_empty() {
+                    // Placeholder: a real, working example that teaches the
+                    // feature in five words. Caret sits before it.
+                    field = field
+                        .text_color(theme.text_muted)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .child(caret(caret_on))
+                                .child("/* CSS for every page on this origin */"),
+                        )
+                        .child("img { filter: grayscale(1); }");
+                } else {
+                    field = field.text_color(theme.text_primary);
+                    let lines: Vec<&str> = editor.css.split('\n').collect();
+                    let last = lines.len().saturating_sub(1);
+                    for (i, line) in lines.iter().enumerate() {
+                        let mut row = div().flex().items_center().child(line.to_string());
+                        if i == last {
+                            row = row.child(caret(caret_on));
+                        }
+                        field = field.child(row);
+                    }
+                }
+                field
+            })
             // Footer: hint + Close + Save.
             .child(
                 div()
@@ -3158,30 +3248,35 @@ impl BrowserFrame {
                     .px(px(14.0))
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .text_color(theme.text_muted)
-                            .child("⌘↵ Save · esc Close"),
-                    )
+                    // Keycap hints (review #3 P2-14): each key in a chip.
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(theme.space.sm)
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_muted)
+                            .child(boost_keycap("⌘↵ Save", theme))
+                            .child(boost_keycap("⎋ Close", theme)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.md)
                             .child(
                                 div()
                                     .id("boost-close")
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .h(px(26.0))
+                                    .h(px(28.0))
                                     .px(px(12.0))
-                                    .rounded(theme.radius.sm)
+                                    .rounded(theme.radius.md)
                                     .cursor_pointer()
                                     .text_size(theme.text.sidebar_row)
                                     .text_color(theme.text_secondary)
-                                    .hover(|s| s.bg(theme.surface_hover))
+                                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
@@ -3190,28 +3285,38 @@ impl BrowserFrame {
                                     )
                                     .child("Close"),
                             )
-                            .child(
-                                div()
+                            .child({
+                                // Save is the sole filled button; inert when
+                                // there's nothing to persist (pristine), and it
+                                // flashes "Saved" for 800ms after a commit.
+                                let active = dirty || saved_flash;
+                                let mut save = div()
                                     .id("boost-save")
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .h(px(26.0))
+                                    .h(px(28.0))
                                     .px(px(14.0))
-                                    .rounded(theme.radius.sm)
-                                    .cursor_pointer()
+                                    .rounded(theme.radius.md)
                                     .text_size(theme.text.sidebar_row)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .bg(theme.accent)
-                                    .text_color(gpui::white())
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.save_boost(cx);
-                                        }),
-                                    )
-                                    .child("Save"),
-                            ),
+                                    .font_weight(gpui::FontWeight::SEMIBOLD);
+                                if active {
+                                    save = save
+                                        .cursor_pointer()
+                                        .bg(theme.accent)
+                                        .text_color(theme.on_accent)
+                                        .hover(|s| s.bg(theme.surface_hover))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.save_boost(cx);
+                                            }),
+                                        );
+                                } else {
+                                    save = save.bg(theme.input_bg).text_color(theme.text_disabled);
+                                }
+                                save.child(if saved_flash { "Saved" } else { "Save" })
+                            }),
                     ),
             )
     }
@@ -5091,6 +5196,17 @@ impl BrowserFrame {
 
         row
     }
+}
+
+/// A footer keycap hint chip (review #3 P2-14): the shortcut label on a quiet
+/// rounded surface. Used by the boost editor footer.
+fn boost_keycap(label: &str, theme: &Theme) -> impl IntoElement {
+    div()
+        .px(theme.space.sm)
+        .py(px(1.0))
+        .rounded(theme.radius.xs)
+        .bg(theme.surface_hover)
+        .child(label.to_string())
 }
 
 fn format_url(url: &str) -> String {

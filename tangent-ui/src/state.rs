@@ -80,6 +80,14 @@ pub struct BoostEditor {
     pub origin: String,
     pub css: String,
     pub enabled: bool,
+    /// The css as seeded by the host — Save is inert while `css == seeded_css`
+    /// (nothing to persist).
+    pub seeded_css: String,
+    /// When the panel opened; drives the 140ms open bloom.
+    pub opened_at: std::time::Instant,
+    /// Set on Save; the button reads "Saved" for 800ms, then reverts. The page
+    /// updating live is the real confirmation — this is just closure.
+    pub saved_flash: Option<std::time::Instant>,
 }
 
 /// An extension toolbar action to surface in the URL strip.

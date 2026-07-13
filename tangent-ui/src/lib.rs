@@ -429,10 +429,14 @@ pub unsafe extern "C" fn tangent_gpui_window_open_boost_editor(
     let Some(handle) = window_from(handle) else {
         return;
     };
+    let css = c_str_to_string(css);
     let editor = BoostEditor {
         origin: c_str_to_string(origin),
-        css: c_str_to_string(css),
+        seeded_css: css.clone(),
+        css,
         enabled,
+        opened_at: std::time::Instant::now(),
+        saved_flash: None,
     };
     handle.entry.state.borrow_mut().boost_editor = Some(editor);
     frame::notify_window(&handle.entry);
