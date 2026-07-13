@@ -154,6 +154,24 @@ pub struct DownloadRow {
     pub id: u32,
 }
 
+/// Which surface the Library (the view that replaces the sidebar) is showing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LibrarySection {
+    Media,
+    Downloads,
+    Easels,
+    Spaces,
+    Boosts,
+    ArchivedTabs,
+}
+
+#[derive(Clone, Debug)]
+pub struct LibraryState {
+    pub section: LibrarySection,
+    pub opened_at: std::time::Instant,
+    pub closing: Option<std::time::Instant>,
+}
+
 /// The open Downloads library panel's live state (its own search field).
 #[derive(Clone, Debug)]
 pub struct DownloadsPanel {
@@ -367,6 +385,8 @@ pub struct WindowState {
     /// Downloads library (host pushes newest-first for the current query).
     pub downloads_list: Vec<DownloadRow>,
     pub downloads_panel: Option<DownloadsPanel>,
+    /// The Library view (sidebar-replacing): `Some` while open/animating.
+    pub library: Option<LibraryState>,
     pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
@@ -516,6 +536,7 @@ impl WindowState {
             history_panel: None,
             downloads_list: Vec::new(),
             downloads_panel: None,
+            library: None,
             boost_editor: None,
             active_space_id: None,
             space_slide: None,
@@ -583,6 +604,10 @@ impl WindowState {
     /// while peeked (content reflows right — the sidebar is fully interactive
     /// then, no mouse-intercept plumbing needed).
     pub fn effective_sidebar_width(&self) -> Pixels {
+        if self.library.is_some() {
+            let base = if self.sidebar_collapsed { px(0.0) } else { self.sidebar_width };
+            return px(f32::from(base).max(300.0));
+        }
         if self.sidebar_collapsed {
             px(0.0)
         } else if self.sidebar_autohide {

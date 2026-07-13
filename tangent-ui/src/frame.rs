@@ -203,6 +203,7 @@ pub fn create_window(
                         tabs_seeded: false,
                         list_anim_task: None,
                         boost_task: None,
+                        lib_task: None,
                         landing_arrival: None,
                         prev_empty_state: false,
                         landing_task: None,
@@ -301,6 +302,7 @@ pub struct BrowserFrame {
     /// flash); alive only while the panel is open. §0: the boost editor is the
     /// one modal-ish surface that gets its own clock.
     boost_task: Option<Task<()>>,
+    lib_task: Option<Task<()>>,
     /// Empty-state "Landing" arrival: set on the
     /// empty_state false→true edge; drives the frost/greeting/tile-stagger
     /// arrival. Cleared when it completes so a bounce back replays it.
@@ -2065,15 +2067,51 @@ impl Render for BrowserFrame {
                             .inset_0()
                             .child(components::space_backdrop(&theme)),
                     )
+                    .when_some(self.state.borrow().library.clone(), |el, lib| {
+                        el.child(self.render_library(&lib, cx))
+                    })
                     // Chrome column, above the backdrop. During a space
                     // switch it slides in from the target's rail direction
                     // (left/right override the inset for a pure translate).
-                    .child(
+                    // The library adds its own rightward shift.
+                    .child({
+                        let lib_shift: f32 = {
+                            let s = self.state.borrow();
+                            let w = f32::from(s.effective_sidebar_width());
+                            match s.library.as_ref() {
+                                Some(lib) => {
+                                    let t = match lib.closing {
+                                        Some(closing) => {
+                                            let t = (closing.elapsed().as_secs_f32()
+                                                * 1000.0
+                                                / 160.0)
+                                                .min(1.0);
+                                            // Strip arrives back: ease-out of
+                                            // the return leg.
+                                            1.0 - (1.0 - (1.0 - t).powi(3))
+                                        }
+                                        None => {
+                                            let t = (lib.opened_at.elapsed().as_secs_f32()
+                                                * 1000.0
+                                                / 160.0)
+                                                .min(1.0);
+                                            1.0 - (1.0 - t).powi(3)
+                                        }
+                                    };
+                                    w * t
+                                }
+                                None => 0.0,
+                            }
+                        };
                         div()
                             .absolute()
                             .inset_0()
-                            .left(px(slide_offset))
-                            .right(px(-slide_offset))
+                            .left(px(slide_offset + lib_shift))
+                            .right(px(-(slide_offset + lib_shift)))
+                            // While the library is beneath, the strip is an
+                            // opaque card sliding over it (else the rows
+                            // ghost against the library).
+                            .when(lib_shift > 0.0, |el| el.bg(theme.frame_base))
                             .flex()
                             .flex_col()
                             .pt(bar_height)
@@ -2263,8 +2301,8 @@ impl Render for BrowserFrame {
                                     .child(self.drop_zone_probe(3))
                                     .children(rows)
                             })
-                            .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
-                    ),
+                            .child(self.render_spaces_rail(&spaces, active_space_id, cx))
+                    }),
             )
         };
 
@@ -3011,14 +3049,37 @@ impl Render for BrowserFrame {
             }
         }
 
-        // Downloads library panel (History's sibling) over a dismiss scrim.
-        let dl_panel = self.state.borrow().downloads_panel.clone();
-        if let Some(panel) = dl_panel {
-            root = root.child(self.render_downloads_panel(&panel, cx));
-            // Same 120ms open bloom; reuses bloom_task (only one of these
-            // panels can be open at a time).
-            if panel.opened_at.elapsed().as_millis() < 160 && self.bloom_task.is_none() {
-                self.bloom_task = Some(cx.spawn(async move |this, cx| {
+        // Library slide clock: while the enter/exit slide runs, keep frames
+        // coming; the exit drains `library` at t=1 (render-side, like the
+        // space-slide clock). Reuses bloom_task (one of these at a time).
+        {
+            let animating = {
+                let mut s = self.state.borrow_mut();
+                match s.library.as_ref() {
+                    Some(lib) => {
+                        if let Some(closing) = lib.closing {
+                            if closing.elapsed().as_millis() >= 160 {
+                                s.library = None;
+                                // Width snaps back — reflow the island, and
+                                // repaint once more (this pass already built
+                                // the sidebar with the stale library).
+                                s.report_content_bounds();
+                                cx.notify();
+                                false
+                            } else {
+                                true
+                            }
+                        } else {
+                            lib.opened_at.elapsed().as_millis() < 160
+                        }
+                    }
+                    None => false,
+                }
+            };
+            if !animating {
+                self.lib_task = None;
+            } else if self.lib_task.is_none() {
+                self.lib_task = Some(cx.spawn(async move |this, cx| {
                     loop {
                         cx.background_executor()
                             .timer(Duration::from_millis(16))
@@ -3027,9 +3088,13 @@ impl Render for BrowserFrame {
                             let live = frame
                                 .state
                                 .borrow()
-                                .downloads_panel
+                                .library
                                 .as_ref()
-                                .map(|p| p.opened_at.elapsed().as_millis() < 160)
+                                .map(|lib| {
+                                    lib.closing
+                                        .map(|c| c.elapsed().as_millis() < 170)
+                                        .unwrap_or(lib.opened_at.elapsed().as_millis() < 170)
+                                })
                                 .unwrap_or(false);
                             cx.notify();
                             live
@@ -5166,7 +5231,7 @@ impl BrowserFrame {
                 // library panel.
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.open_downloads_panel(cx)),
+                    cx.listener(|this, _, _, cx| this.open_library(crate::state::LibrarySection::Downloads, cx)),
                 )
                 .child(crate::icons::icon(
                     crate::icons::DOWNLOAD,
@@ -5529,8 +5594,12 @@ impl BrowserFrame {
                 // Captured for the interim alt-click theme-cycle affordance.
                 let space_theme = space.theme.clone();
 
+                let space_group: gpui::SharedString =
+                    format!("space-dot-{}", space.id).into();
                 let mut space_element = div()
                     .id(ElementId::Name(format!("space-{}", space.id).into()))
+                    .group(space_group.clone())
+                    .relative()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -5580,8 +5649,10 @@ impl BrowserFrame {
                         };
                         if is_active {
                             // Active: the emoji in full color, full strength.
+                            // 11px — the icons are small marks in a quiet bar,
+                            // not buttons.
                             div()
-                                .text_size(px(14.0))
+                                .text_size(px(11.0))
                                 .text_color(theme.text_primary)
                                 .child(icon)
                                 .into_any_element()
@@ -5590,10 +5661,30 @@ impl BrowserFrame {
                             // — color emoji
                             // ignore text_color, so this desaturates the
                             // glyph through the grayscale sprite path.
-                            components::mono_emoji(icon, px(14.0), px(16.0), 0.55)
+                            components::mono_emoji(icon, px(11.0), px(14.0), 0.55)
                                 .into_any_element()
                         }
-                    });
+                    })
+                    // Hover tip: the space's name floating above the rail.
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(32.0))
+                            .left(px(-4.0))
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(theme.radius.sm)
+                            .bg(theme.palette_bg)
+                            .border_1()
+                            .border_color(theme.border)
+                            .shadow(theme.panel_shadow())
+                            .whitespace_nowrap()
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_secondary)
+                            .invisible()
+                            .group_hover(space_group.clone(), |s| s.visible())
+                            .child(space.name.clone()),
+                    );
 
                 space_element = space_element.hover(|s| s.bg(theme.surface_hover));
                 space_element
@@ -6578,7 +6669,7 @@ impl BrowserFrame {
             "Sign in to Google" => self.send_event(r#"{"type":"account_signin"}"#),
             "Account Settings" => self.send_event(r#"{"type":"account_settings"}"#),
             "History" => self.open_history_panel(cx),
-            "Downloads" => self.open_downloads_panel(cx),
+            "Downloads" => self.open_library(crate::state::LibrarySection::Downloads, cx),
             _ => {}
         }
     }
@@ -6958,12 +7049,17 @@ impl BrowserFrame {
             )
     }
 
-    fn open_downloads_panel(&mut self, cx: &mut Context<Self>) {
+    fn open_library(&mut self, section: crate::state::LibrarySection, cx: &mut Context<Self>) {
         {
             let mut s = self.state.borrow_mut();
             s.boost_editor = None;
             s.note_editor = None;
             s.history_panel = None;
+            s.library = Some(crate::state::LibraryState {
+                section,
+                opened_at: std::time::Instant::now(),
+                closing: None,
+            });
             s.downloads_panel = Some(crate::state::DownloadsPanel {
                 input: String::new(),
                 cursor: 0,
@@ -6974,13 +7070,45 @@ impl BrowserFrame {
         }
         self.blink_on = true;
         self.start_caret_blink(cx);
+        // Sidebar widens for the library — reflow the island now.
+        self.state.borrow().report_content_bounds();
         self.send_event(r#"{"type":"downloads_opened"}"#);
         cx.notify();
     }
 
-    /// Close the Downloads panel; release keys back to the page.
+    /// Switch the open Library to another section (nav-rail click).
+    fn set_library_section(&mut self, section: crate::state::LibrarySection, cx: &mut Context<Self>) {
+        {
+            let mut s = self.state.borrow_mut();
+            if let Some(lib) = s.library.as_mut() {
+                lib.section = section;
+            }
+            // Fresh search per section visit (only Downloads consumes it).
+            if let Some(p) = s.downloads_panel.as_mut() {
+                p.input.clear();
+                p.cursor = 0;
+                p.selection = 0;
+            }
+        }
+        if section == crate::state::LibrarySection::Downloads {
+            // Re-run the unfiltered enumeration on re-entry.
+            self.send_event(r#"{"type":"downloads_query","query":""}"#);
+        }
+        cx.notify();
+    }
+
+    /// Close the Library: arm the reverse slide (the strip returns); keys go
+    /// back to the page. The render drains `library` at slide end.
     fn close_downloads_panel(&mut self, cx: &mut Context<Self>) {
-        self.state.borrow_mut().downloads_panel = None;
+        {
+            let mut s = self.state.borrow_mut();
+            if let Some(lib) = s.library.as_mut() {
+                if lib.closing.is_none() {
+                    lib.closing = Some(std::time::Instant::now());
+                }
+            }
+            s.downloads_panel = None;
+        }
         self.send_event(r#"{"type":"downloads_closed"}"#);
         cx.notify();
     }
@@ -7061,84 +7189,260 @@ impl BrowserFrame {
         cx.notify();
     }
 
-    /// The Downloads library panel: History's sibling — a centered 560px panel with a search
-    /// field and age-grouped two-line rows ("filename" / "Zip Archive from
-    /// figma.com"), each with hover ✕ remove; ↵/click opens the file.
-    fn render_downloads_panel(
+    /// The Library: opened from the
+    /// bottom-left chip, it replaces the sidebar — the tab strip slides right
+    /// to reveal it. Left icon nav (Media / Downloads / Easels / Spaces /
+    /// Boosts / Archived Tabs, labels under icons), content per section, and
+    /// a ← back button bottom-left that slides the strip home.
+    fn render_library(
         &self,
-        panel: &crate::state::DownloadsPanel,
+        lib: &crate::state::LibraryState,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
+        use crate::state::LibrarySection as S;
+        let theme = &self.theme;
+        let section = lib.section;
+        let panel = self.state.borrow().downloads_panel.clone();
+
+        // ---- left icon nav ------------------------------------------------
+        let nav_item = |label: &'static str,
+                        glyph: &'static str,
+                        target: S,
+                        current: S,
+                        theme: &Theme,
+                        cx: &mut Context<Self>| {
+            let selected = target == current;
+            div()
+                .id(ElementId::Name(format!("lib-nav-{label}").into()))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(4.0))
+                .w(px(56.0))
+                .h(px(52.0))
+                .rounded(theme.radius.md)
+                .cursor_pointer()
+                .when(selected, |el| el.bg(theme.surface_active))
+                .when(!selected, |el| el.hover(|s| s.bg(theme.surface_hover)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        this.set_library_section(target, cx);
+                    }),
+                )
+                .child(crate::icons::icon(
+                    glyph,
+                    px(17.0),
+                    if selected { theme.accent } else { theme.text_muted },
+                ))
+                .child(
+                    div()
+                        .text_size(px(9.0))
+                        .text_color(if selected { theme.text_primary } else { theme.text_muted })
+                        .child(label),
+                )
+        };
+        let nav = div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(2.0))
+            .pt(px(8.0))
+            .px(px(4.0))
+            .child(nav_item("Media", crate::icons::EXTERNAL, S::Media, section, theme, cx))
+            .child(nav_item("Downloads", crate::icons::DOWNLOAD, S::Downloads, section, theme, cx))
+            .child(nav_item("Easels", crate::icons::PALETTE, S::Easels, section, theme, cx))
+            .child(nav_item("Spaces", crate::icons::PANEL_LEFT, S::Spaces, section, theme, cx))
+            .child(nav_item("Boosts", crate::icons::SLIDERS, S::Boosts, section, theme, cx))
+            .child(nav_item("Archived", crate::icons::HISTORY, S::ArchivedTabs, section, theme, cx));
+
+        // ---- section content ---------------------------------------------
+        let content: gpui::AnyElement = match section {
+            S::Downloads => self.render_library_downloads(panel.as_ref(), cx),
+            S::ArchivedTabs => self.render_library_archived(cx),
+            S::Spaces => self.render_library_spaces(cx),
+            S::Media | S::Easels | S::Boosts => {
+                let copy = match section {
+                    S::Media => "Media from your tabs will appear here",
+                    S::Easels => "Easels are on the roadmap",
+                    _ => "Sites you Boost will appear here",
+                };
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(theme.space.md)
+                    .text_size(theme.text.sidebar_row)
+                    .text_color(theme.text_muted)
+                    .child(copy)
+                    .into_any_element()
+            }
+        };
+
+        // ---- frame --------------------------------------------------------
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            // Clear the traffic lights.
+            .pt(px(38.0))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .overflow_hidden()
+                    .child(nav)
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .pr(theme.space.md)
+                            .child(content),
+                    ),
+            )
+            // Bottom bar: ← back home (the strip slides back over).
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(36.0))
+                    .px(theme.space.md)
+                    .child(
+                        div()
+                            .id("library-back")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.0))
+                            .rounded(theme.radius.md)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme.surface_hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.close_downloads_panel(cx)),
+                            )
+                            .child(crate::icons::icon(
+                                crate::icons::CHEVRON_LEFT,
+                                px(16.0),
+                                theme.text_secondary,
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Library · Downloads: search pill + Filter chip + age-grouped two-line
+    /// rows (filename / "kind from host"), hover ✕ remove, click opens.
+    fn render_library_downloads(
+        &self,
+        panel: Option<&crate::state::DownloadsPanel>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let theme = &self.theme;
         let downloads = self.state.borrow().downloads_list.clone();
-        // Bloom: opacity 0→1 + rise 6px over 120ms.
-        let t = (panel.opened_at.elapsed().as_secs_f32() * 1000.0 / 120.0).min(1.0);
-        let e = 1.0 - (1.0 - t).powi(3);
-        let caret_on = self.blink_on || panel.opened_at.elapsed().as_millis() < 400;
-        let selection = panel.selection;
+        let input = panel.map(|p| p.input.clone()).unwrap_or_default();
+        let selection = panel.map(|p| p.selection).unwrap_or(0);
+        let caret_on = self.blink_on;
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
-        // Search input row.
-        let input_row = div()
+        let search_row = div()
             .flex()
             .items_center()
-            .h(px(48.0))
-            .px(px(14.0))
             .gap(theme.space.sm)
-            .child(crate::icons::icon(crate::icons::DOWNLOAD, px(16.0), theme.accent))
-            .child(if panel.input.is_empty() {
+            .h(px(44.0))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .h(px(30.0))
+                    .px(px(10.0))
+                    .rounded(theme.radius.full)
+                    .bg(theme.input_bg)
+                    .child(crate::icons::icon(crate::icons::SEARCH, px(13.0), theme.text_muted))
+                    .child(if input.is_empty() {
+                        div()
+                            .flex()
+                            .items_center()
+                            .text_size(theme.text.sidebar_row)
+                            .text_color(theme.text_muted)
+                            .child(
+                                div()
+                                    .w(px(2.0))
+                                    .h(px(13.0))
+                                    .rounded(px(1.0))
+                                    .bg(if caret_on {
+                                        theme.text_primary
+                                    } else {
+                                        theme.text_primary.alpha(0.0)
+                                    }),
+                            )
+                            .child("Search Downloads…")
+                    } else {
+                        div()
+                            .flex()
+                            .items_center()
+                            .text_size(theme.text.sidebar_row)
+                            .text_color(theme.text_primary)
+                            .child(input.clone())
+                            .child(
+                                div()
+                                    .w(px(2.0))
+                                    .h(px(13.0))
+                                    .ml(px(1.0))
+                                    .rounded(px(1.0))
+                                    .bg(if caret_on {
+                                        theme.text_primary
+                                    } else {
+                                        theme.text_primary.alpha(0.0)
+                                    }),
+                            )
+                    }),
+            )
+            // Filter: quiet chip; functional filters are a later pass.
+            .child(
                 div()
                     .flex()
                     .items_center()
-                    .text_size(theme.text.palette_input)
-                    .text_color(theme.text_muted)
-                    .child(
-                        div()
-                            .w(px(2.0))
-                            .h(px(16.0))
-                            .rounded(px(1.0))
-                            .bg(if caret_on { theme.text_primary } else { theme.text_primary.alpha(0.0) }),
-                    )
-                    .child("Search downloads…")
-            } else {
-                div()
-                    .flex()
-                    .items_center()
-                    .text_size(theme.text.palette_input)
-                    .text_color(theme.text_primary)
-                    .child(panel.input.clone())
-                    .child(
-                        div()
-                            .w(px(2.0))
-                            .h(px(16.0))
-                            .ml(px(1.0))
-                            .rounded(px(1.0))
-                            .bg(if caret_on { theme.text_primary } else { theme.text_primary.alpha(0.0) }),
-                    )
-            });
+                    .gap(px(4.0))
+                    .h(px(30.0))
+                    .px(px(10.0))
+                    .rounded(theme.radius.full)
+                    .bg(theme.input_bg)
+                    .text_size(theme.text.sidebar_row)
+                    .text_color(theme.text_secondary)
+                    .child(crate::icons::icon(crate::icons::SLIDERS, px(12.0), theme.text_secondary))
+                    .child("Filter"),
+            );
 
+        // Age-grouped rows.
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         let mut last_bucket: i64 = -999;
         for (ix, row_data) in downloads.iter().enumerate() {
             let age = (now_unix - row_data.time_unix_sec).max(0);
             let (bucket, label) = match age {
-                a if a < 86_400 => (0, "TODAY".to_string()),
-                a if a < 2 * 86_400 => (1, "YESTERDAY".to_string()),
-                a if a < 7 * 86_400 => (2, "THIS WEEK".to_string()),
-                a if a < 30 * 86_400 => (3, "THIS MONTH".to_string()),
+                a if a < 86_400 => (0, "Today".to_string()),
+                a if a < 2 * 86_400 => (1, "Yesterday".to_string()),
+                a if a < 7 * 86_400 => (2, "This week".to_string()),
+                a if a < 30 * 86_400 => (3, "This month".to_string()),
                 a => {
                     let months = a / (30 * 86_400);
-                    (3 + months, format!("{months} MONTHS AGO"))
+                    (3 + months, format!("{months} months ago"))
                 }
             };
             if bucket != last_bucket {
                 last_bucket = bucket;
                 rows.push(
                     div()
-                        .px(px(14.0))
                         .pt(theme.space.sm)
                         .pb(theme.space.xs)
                         .text_size(theme.text.section_header)
@@ -7163,14 +7467,12 @@ impl BrowserFrame {
                 .map(|c| c.to_uppercase().to_string())
                 .unwrap_or_default();
             let mut row = div()
-                .id(ElementId::Name(format!("dl-{ix}").into()))
+                .id(ElementId::Name(format!("lib-dl-{ix}").into()))
                 .group("dl-row")
-                .relative()
                 .flex()
                 .items_center()
                 .h(px(46.0))
-                .mx(theme.space.xs)
-                .px(px(10.0))
+                .px(px(6.0))
                 .rounded(theme.radius.sm)
                 .cursor_pointer()
                 .text_size(theme.text.sidebar_row)
@@ -7183,14 +7485,12 @@ impl BrowserFrame {
                         this.close_downloads_panel(cx);
                     }),
                 )
-                // File-kind monogram: the same quiet plate grammar as history's
-                // host monogram (real thumbnails are a later pass).
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(26.0))
+                        .size(px(28.0))
                         .mr(theme.space.md)
                         .rounded(theme.radius.sm)
                         .bg(theme.surface_hover)
@@ -7231,7 +7531,7 @@ impl BrowserFrame {
                         .group_hover("dl-row", |s| s.visible())
                         .child(
                             div()
-                                .id("dl-del")
+                                .id("lib-dl-del")
                                 .size(px(18.0))
                                 .flex()
                                 .items_center()
@@ -7261,77 +7561,139 @@ impl BrowserFrame {
 
         let empty = downloads.is_empty();
         div()
-            .id("downloads-overlay")
-            .absolute()
-            .inset_0()
-            .bg(theme.overlay.alpha(theme.overlay.a * e))
+            .flex_1()
             .flex()
             .flex_col()
-            .items_center()
-            .pt(px(96.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.close_downloads_panel(cx)),
-            )
-            .child(
-                div()
-                    .id("downloads-panel")
-                    .relative()
-                    .top(px(-6.0 * (1.0 - e)))
-                    .opacity(e)
-                    .w(px(560.0))
-                    .h(px(480.0))
-                    .flex()
-                    .flex_col()
-                    .bg(theme.palette_bg)
-                    .rounded(theme.radius.lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow(theme.panel_shadow())
-                    .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(input_row)
-                    .child(div().h(px(1.0)).bg(theme.border))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .py(theme.space.xs)
-                            .overflow_hidden()
-                            .when(empty, |c| {
-                                c.child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(theme.text.sidebar_row)
-                                        .text_color(theme.text_muted)
-                                        .child(if panel.input.is_empty() {
-                                            "Files you download will appear here"
-                                        } else {
-                                            "No matching downloads"
-                                        }),
-                                )
-                            })
-                            .children(rows),
-                    )
-                    .child(div().h(px(1.0)).bg(theme.border))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .h(px(28.0))
-                            .px(px(14.0))
-                            .text_size(theme.text.section_header)
-                            .text_color(theme.text_muted)
-                            .child("Downloads")
-                            .child("↑↓ Select  ↵ Open  ⎋ Close"),
-                    ),
-            )
+            .overflow_hidden()
+            .child(search_row)
+            .when(empty, |c| {
+                c.child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(theme.text.sidebar_row)
+                        .text_color(theme.text_muted)
+                        .child(if input.is_empty() {
+                            "Files you download will appear here"
+                        } else {
+                            "No matching downloads"
+                        }),
+                )
+            })
+            .children(rows)
+            .into_any_element()
     }
+
+    /// Library · Archived Tabs: title rows; click reopens (palette's
+    /// tab_reopen_archived by ORIGINAL index).
+    fn render_library_archived(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let archived = self.state.borrow().archived_tabs.clone();
+        if archived.is_empty() {
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(theme.text.sidebar_row)
+                .text_color(theme.text_muted)
+                .child("Tabs you archive will appear here")
+                .into_any_element();
+        }
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .pt(theme.space.sm)
+            .overflow_hidden()
+            .children(archived.iter().enumerate().map(|(ix, tab)| {
+                let title = if tab.title.trim().is_empty() {
+                    tab.url.clone()
+                } else {
+                    tab.title.clone()
+                };
+                div()
+                    .id(ElementId::Name(format!("lib-arch-{ix}").into()))
+                    .flex()
+                    .items_center()
+                    .h(theme.metrics.sidebar_row_height)
+                    .px(px(6.0))
+                    .rounded(theme.radius.sm)
+                    .cursor_pointer()
+                    .text_size(theme.text.sidebar_row)
+                    .text_color(theme.text_secondary)
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.send_event(&format!(
+                                r#"{{"type":"tab_reopen_archived","index":{ix}}}"#
+                            ));
+                            this.close_downloads_panel(cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(title),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    /// Library · Spaces: one row per space (icon + name); click switches and
+    /// closes the library.
+    fn render_library_spaces(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .pt(theme.space.sm)
+            .overflow_hidden()
+            .children(spaces.iter().map(|space| {
+                let space_id = space.id.to_string();
+                let icon = if space.icon.trim().is_empty() {
+                    "\u{1FA90}".to_string()
+                } else {
+                    space.icon.clone()
+                };
+                div()
+                    .id(ElementId::Name(format!("lib-space-{}", space.id).into()))
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .h(theme.metrics.sidebar_row_height)
+                    .px(px(6.0))
+                    .rounded(theme.radius.sm)
+                    .cursor_pointer()
+                    .text_size(theme.text.sidebar_row)
+                    .text_color(theme.text_secondary)
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.send_event(&format!(
+                                r#"{{"type":"space_selected","space_id":"{space_id}"}}"#
+                            ));
+                            this.close_downloads_panel(cx);
+                        }),
+                    )
+                    .child(div().text_size(px(11.0)).child(icon))
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(space.name.clone()),
+                    )
+            }))
+            .into_any_element()
+    }
+
 
     #[allow(clippy::too_many_arguments)]
     fn render_landing(
