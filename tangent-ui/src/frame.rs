@@ -4501,6 +4501,9 @@ impl BrowserFrame {
                 .active_space_accent()
                 .unwrap_or(theme.text_secondary);
             tab_element = tab_element.border_l_2().border_color(accent);
+            if !is_active {
+                tab_element = tab_element.bg(theme.input_bg);
+            }
         }
         let _ = ix;
 
