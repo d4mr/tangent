@@ -200,6 +200,8 @@ pub fn create_window(
                         bloom_task: None,
                         row_born: std::collections::HashMap::new(),
                         known_tab_ids: std::collections::HashSet::new(),
+                        row_dying: std::collections::HashMap::new(),
+                        last_regular: Vec::new(),
                         tabs_seeded: false,
                         list_anim_task: None,
                         boost_task: None,
@@ -297,6 +299,11 @@ pub struct BrowserFrame {
     row_born: std::collections::HashMap<uuid::Uuid, std::time::Instant>,
     /// The tab ids seen last frame — the diff basis for `row_born`.
     known_tab_ids: std::collections::HashSet<uuid::Uuid>,
+    /// §3.1 tab departure: rows that just left, keyed by id — (death Instant,
+    /// former index in the regular list, snapshot to draw). Expire after 100ms.
+    row_dying: std::collections::HashMap<uuid::Uuid, (std::time::Instant, usize, crate::state::Tab)>,
+    /// Last frame's regular (non-pinned) rows — the departure snapshot basis.
+    last_regular: Vec<crate::state::Tab>,
     /// True until the first render has seeded `known_tab_ids`, so the initial
     /// tab set doesn't cascade-animate on launch.
     tabs_seeded: bool,
@@ -1978,14 +1985,39 @@ impl Render for BrowserFrame {
                         self.row_born.insert(id, now);
                     }
                 }
+                // Departure twins: ids gone from the push collapse shut in
+                // place from a last-frame snapshot (same burst guard — a
+                // space switch must not play a cascade of funerals).
+                let departures: Vec<uuid::Uuid> = self
+                    .known_tab_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| !current.contains(id))
+                    .collect();
+                if departures.len() <= 8 {
+                    for id in departures {
+                        if let Some((ix, tab)) = self
+                            .last_regular
+                            .iter()
+                            .enumerate()
+                            .find(|(_, t)| t.id == id)
+                            .map(|(ix, t)| (ix, t.clone()))
+                        {
+                            self.row_dying.insert(id, (now, ix, tab));
+                        }
+                    }
+                }
             } else {
                 self.tabs_seeded = true;
             }
             self.row_born
                 .retain(|id, born| current.contains(id) && born.elapsed().as_millis() < 140);
+            self.row_dying
+                .retain(|_, (died, _, _)| died.elapsed().as_millis() < 100);
+            self.last_regular = tabs.iter().filter(|t| !t.is_pinned).cloned().collect();
             self.known_tab_ids = current;
         }
-        if !self.row_born.is_empty() {
+        if !self.row_born.is_empty() || !self.row_dying.is_empty() {
             if self.list_anim_task.is_none() {
                 self.list_anim_task = Some(cx.spawn(async move |this, cx| {
                     loop {
@@ -1993,7 +2025,8 @@ impl Render for BrowserFrame {
                             .timer(Duration::from_millis(16))
                             .await;
                         let keep_going = this.update(cx, |frame, cx| {
-                            let live = !frame.row_born.is_empty();
+                            let live =
+                                !frame.row_born.is_empty() || !frame.row_dying.is_empty();
                             cx.notify();
                             live
                         });
@@ -2284,8 +2317,60 @@ impl Render for BrowserFrame {
                                     ordered
                                 };
                                 let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                                // §3.1 departures: rows that just closed
+                                // collapse shut at their former index — the
+                                // reverse of the arrival breathe (100ms
+                                // EASE_IN_CUBIC, ink leads out).
+                                let mut dying: Vec<(usize, f32, crate::state::Tab)> = self
+                                    .row_dying
+                                    .values()
+                                    .map(|(died, ix, tab)| {
+                                        let t = (died.elapsed().as_secs_f32() * 1000.0
+                                            / 100.0)
+                                            .min(1.0);
+                                        (*ix, t, tab.clone())
+                                    })
+                                    .collect();
+                                dying.sort_by_key(|(ix, _, _)| *ix);
+                                let row_h = f32::from(theme.metrics.sidebar_row_height);
+                                let mut push_ghost =
+                                    |rows: &mut Vec<gpui::AnyElement>, t: f32, tab: &crate::state::Tab| {
+                                        let e = t * t * t;
+                                        let op = (1.0 - t / 0.4).clamp(0.0, 1.0);
+                                        rows.push(
+                                            div()
+                                                .h(px(row_h * (1.0 - e)))
+                                                .overflow_hidden()
+                                                .opacity(op)
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .h(px(row_h))
+                                                        .px(px(10.0))
+                                                        .text_size(theme.text.sidebar_row)
+                                                        .text_color(theme.text_secondary)
+                                                        .child(self.render_favicon_slot(tab, true))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .overflow_hidden()
+                                                                .whitespace_nowrap()
+                                                                .child(tab.title.clone()),
+                                                        ),
+                                                )
+                                                .into_any_element(),
+                                        );
+                                    };
                                 let mut skip_next = false;
                                 for (ix, tab) in regular.iter().enumerate() {
+                                    while dying
+                                        .first()
+                                        .is_some_and(|(dix, _, _)| *dix <= ix)
+                                    {
+                                        let (_, t, dead) = dying.remove(0);
+                                        push_ghost(&mut rows, t, &dead);
+                                    }
                                     if skip_next {
                                         skip_next = false;
                                         continue;
@@ -2348,6 +2433,9 @@ impl Render for BrowserFrame {
                                         }
                                         _ => rows.push(row),
                                     }
+                                }
+                                for (_, t, dead) in dying {
+                                    push_ghost(&mut rows, t, &dead);
                                 }
                                 if drag_insert_slot == Some(regular.len()) {
                                     rows.push(self.render_insert_line().into_any_element());
