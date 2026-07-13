@@ -276,6 +276,8 @@ pub struct TypeScale {
     pub url_text: Pixels,
     /// Command-palette input line.
     pub palette_input: Pixels,
+    /// Monospace code (the boost editor CSS field).
+    pub code_text: Pixels,
 }
 
 impl Default for TypeScale {
@@ -286,6 +288,7 @@ impl Default for TypeScale {
             space_title: px(13.0),
             url_text: px(11.0),
             palette_input: px(14.0),
+            code_text: px(12.0),
         }
     }
 }
@@ -372,6 +375,17 @@ pub struct Theme {
     /// The space's identity color, normalized for legibility (focus rings,
     /// selection tint, active-space dot).
     pub accent: Hsla,
+    /// A lightened, saturation-floored accent for ghost slots and soft
+    /// identity marks where full accent would be too loud.
+    pub accent_soft: Hsla,
+    /// Legible label ink to sit ON `accent` (Save button, filled chips):
+    /// near-black on a light accent, near-white on a dark one.
+    pub on_accent: Hsla,
+    /// Notification badge fill — red stays red in both appearances (a
+    /// cross-platform signal, not a theme surface).
+    pub badge_bg: Hsla,
+    /// Badge text (white).
+    pub badge_text: Hsla,
 
     // --- Scales ---------------------------------------------------------------
     pub space: SpacingScale,
@@ -463,6 +477,21 @@ impl Theme {
         } else {
             hsla(accent_seed.h, accent_seed.s.max(0.55), 0.42, 1.0)
         };
+        // Soft accent: floor saturation, lift lightness — for ghost slots and
+        // low-emphasis identity marks (review #3 P1-4).
+        let accent_soft = hsla(
+            accent.h,
+            accent.s.max(0.45),
+            (accent.l + 0.10).min(0.72),
+            1.0,
+        );
+        // Ink that sits ON the accent: pick by the accent's own luminance so
+        // the Save label / filled chips stay legible on any space color.
+        let on_accent = if relative_luminance(accent) > 0.5 {
+            hsla(0.0, 0.0, 0.10, 1.0)
+        } else {
+            hsla(0.0, 0.0, 0.97, 1.0)
+        };
 
         Self {
             appearance: input.appearance,
@@ -491,6 +520,11 @@ impl Theme {
             overlay: black().alpha(if dark { 0.45 } else { 0.25 }),
             shadow_color: black().alpha(if dark { 0.40 } else { 0.22 }),
             accent,
+            accent_soft,
+            on_accent,
+            // Badge red — fixed across appearances (hsla(4/360, 0.72, 0.50)).
+            badge_bg: hsla(4.0 / 360.0, 0.72, 0.50, 1.0),
+            badge_text: hsla(0.0, 0.0, 1.0, 1.0),
             space: SpacingScale::default(),
             radius: RadiusScale::default(),
             text: TypeScale::default(),
@@ -657,6 +691,8 @@ pub struct StripInk {
     pub muted: Hsla,
     /// Hover fill behind strip controls.
     pub hover_fill: Hsla,
+    /// Pressed / held fill behind strip controls (deeper than hover).
+    pub active_fill: Hsla,
     /// The strip's bottom hairline.
     pub border: Hsla,
 }
@@ -670,6 +706,7 @@ impl Theme {
                 text: gpui::hsla(0.0, 0.0, 0.28, 1.0),
                 muted: gpui::hsla(0.0, 0.0, 0.45, 1.0),
                 hover_fill: gpui::hsla(0.0, 0.0, 0.0, 0.05),
+                active_fill: gpui::hsla(0.0, 0.0, 0.0, 0.09),
                 border: gpui::hsla(0.0, 0.0, 0.0, 0.08),
             }
         } else {
@@ -677,6 +714,7 @@ impl Theme {
                 text: self.text_secondary,
                 muted: self.text_muted,
                 hover_fill: self.surface_hover,
+                active_fill: self.surface_active,
                 border: self.border,
             }
         }

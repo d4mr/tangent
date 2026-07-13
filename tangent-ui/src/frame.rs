@@ -2177,8 +2177,14 @@ impl Render for BrowserFrame {
                             })
                             .children({
                                 let actions = self.state.borrow().extension_actions.clone();
+                                let strip_bg = url_bar_color.unwrap_or(theme.viewport_top_bg);
+                                let ink = theme.strip_ink(strip_bg);
+                                let ext_hover = ink.hover_fill;
+                                let ext_muted = ink.muted;
                                 actions.into_iter().map(|action| {
                                     let id = action.id.clone();
+                                    // P0-2/§2.1: radius.sm to match the strip button
+                                    // family; hover fill + glyph derive from strip ink.
                                     let mut btn = div()
                                         .id(ElementId::Name(
                                             format!("ext-{}", action.id).into(),
@@ -2188,9 +2194,9 @@ impl Render for BrowserFrame {
                                         .items_center()
                                         .justify_center()
                                         .size(px(28.0))
-                                        .rounded(theme.radius.md)
+                                        .rounded(theme.radius.sm)
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(theme.surface_hover))
+                                        .hover(move |s| s.bg(ext_hover))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(move |this, _, _, _| {
@@ -2204,32 +2210,47 @@ impl Render for BrowserFrame {
                                             ImageFormat::Png,
                                             (**png).clone(),
                                         ));
+                                        // Full-color favicons shouldn't outshine the
+                                        // strip's muted ink.
                                         btn = btn.child(
-                                            img(image).size(px(16.0)).rounded(theme.radius.xs),
+                                            img(image)
+                                                .size(px(16.0))
+                                                .rounded(theme.radius.xs)
+                                                .opacity(0.80),
                                         );
                                     } else {
                                         btn = btn.child(crate::icons::icon(
                                             crate::icons::PUZZLE,
                                             px(16.0),
-                                            theme.text_secondary,
+                                            ext_muted,
                                         ));
                                     }
+                                    // Badge: a count chip die-cut from the strip
+                                    // (punch-out ring), overhanging the corner.
                                     if !action.badge.is_empty() {
                                         btn = btn.child(
                                             div()
                                                 .absolute()
-                                                .bottom(px(1.0))
-                                                .right(px(1.0))
+                                                .bottom(px(-2.0))
+                                                .right(px(-2.0))
+                                                .h(px(13.0))
+                                                .min_w(px(13.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
                                                 .px(px(3.0))
                                                 .rounded(theme.radius.full)
-                                                .bg(gpui::rgb(0xdc2626))
+                                                .border_1()
+                                                .border_color(strip_bg)
+                                                .bg(theme.badge_bg)
                                                 .text_size(px(8.0))
-                                                .text_color(gpui::white())
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(theme.badge_text)
                                                 .child(action.badge.clone()),
                                         );
                                     }
                                     btn
-                                })
+                                }).collect::<Vec<_>>()
                             })
                             .child({
                                 let reader_active = {
