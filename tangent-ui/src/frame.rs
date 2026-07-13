@@ -209,6 +209,10 @@ pub fn create_window(
                         lib_task: None,
                         dl_hover: None,
                         dl_hover_task: None,
+                        dl_zone_hover: false,
+                        dl_sheet_hover: false,
+                        dl_hover_gone: None,
+                        last_mouse: None,
                         image_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
                         swipe_accum: 0.0,
                         swipe_fired: false,
@@ -322,6 +326,15 @@ pub struct BrowserFrame {
     /// Downloads hover-sheet entrance clock + its frame pump.
     dl_hover: Option<std::time::Instant>,
     dl_hover_task: Option<Task<()>>,
+    /// Sheet visibility = chip-hover ∪ sheet-hover (+ a grace window when
+    /// both go dark, so the pointer can cross the gap between them).
+    dl_zone_hover: bool,
+    dl_sheet_hover: bool,
+    dl_hover_gone: Option<std::time::Instant>,
+    /// Last window-local pointer position (root mouse-move tap): the hover
+    /// pump uses it to EVICT the sheet when hover-false never fires (fast
+    /// exits / teleporting synthetic pointers).
+    last_mouse: Option<gpui::Point<gpui::Pixels>>,
     image_cache: std::cell::RefCell<std::collections::HashMap<usize, std::sync::Arc<Image>>>,
     /// Two-finger space-swipe accumulator (horizontal scroll on the sidebar).
     swipe_accum: f32,
@@ -2474,13 +2487,20 @@ impl Render for BrowserFrame {
                                     .children(rows)
                             })
                             .child(self.render_spaces_rail(&spaces, active_space_id, cx))
-                    }),
+                    })
+                    // Downloads hover sheet: sidebar-level so it occludes the
+                    // strip rows and stays interactive under the pointer.
+                    .children(self.render_downloads_sheet(cx)),
             )
         };
 
         let mut root = div()
             .id("browser-frame")
             .size_full()
+            // Position tap only — no notify; hover eviction reads it.
+            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, _| {
+                this.last_mouse = Some(event.position);
+            }))
             .font_family(".SystemUIFont")
             .text_xs()
             .text_color(theme.text_primary)
@@ -5362,20 +5382,151 @@ impl BrowserFrame {
 
     fn render_downloads_control(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let theme = &self.theme;
-        let (active, persisted, sidebar_w) = {
+        // Icon bob on sheet arrival (a 3px dip settling home).
+        let icon_lift = self
+            .dl_hover
+            .filter(|_| self.dl_zone_hover || self.dl_sheet_hover)
+            .map(|since| {
+                let t = (since.elapsed().as_secs_f32() * 1000.0 / 200.0).clamp(0.0, 1.0);
+                3.0 * (1.0 - (1.0 - (1.0 - t).powi(3)))
+            })
+            .unwrap_or(0.0);
+        Some(
+            div()
+                .id("downloads-zone")
+                .relative()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(28.0))
+                .rounded(theme.radius.md)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.surface_hover))
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.set_dl_hover_zone(*hovered, false, cx);
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| this.open_library(crate::state::LibrarySection::Downloads, cx)),
+                )
+                .child(
+                    div()
+                        .relative()
+                        .top(px(-icon_lift))
+                        .child(crate::icons::icon(
+                            crate::icons::DOWNLOAD,
+                            px(16.0),
+                            theme.text_secondary,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The sheet's hit rect (top y, sidebar width) — shared by the renderer
+    /// and the pump's eviction check so they can never disagree.
+    fn dl_sheet_geometry(&self) -> (f32, f32) {
+        let state = self.state.borrow();
+        let sidebar_w = f32::from(state.effective_sidebar_width());
+        let win_h = state.height as f32;
+        let mut count = state.downloads_list.len().min(5);
+        if state.download.is_some() {
+            count += 1;
+        }
+        let sheet_h = 20.0 + count as f32 * 52.0 + 8.0;
+        (win_h - 40.0 - sheet_h, sidebar_w)
+    }
+
+    /// Hover bookkeeping shared by the chip and the sheet: visibility is the
+    /// union of both zones; when BOTH go dark a 180ms grace keeps the sheet
+    /// alive across the 2-4px gap between chip and sheet.
+    fn set_dl_hover_zone(&mut self, hovered: bool, is_sheet: bool, cx: &mut Context<Self>) {
+        let was_visible = self.dl_zone_hover || self.dl_sheet_hover;
+        if is_sheet {
+            self.dl_sheet_hover = hovered;
+        } else {
+            self.dl_zone_hover = hovered;
+        }
+        let now_visible = self.dl_zone_hover || self.dl_sheet_hover;
+        if now_visible {
+            self.dl_hover_gone = None;
+            if !was_visible && self.dl_hover_gone.is_none() && self.dl_hover.is_none() {
+                self.dl_hover = Some(std::time::Instant::now());
+            }
+            if self.dl_hover_task.is_none() {
+                // Pump frames for the entrance and to fire the grace-expiry
+                // re-render after the pointer leaves both zones.
+                self.dl_hover_task = Some(cx.spawn(async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(16))
+                            .await;
+                        let keep = this.update(cx, |frame, cx| {
+                            // Eviction: hover-false can be skipped entirely
+                            // when the pointer exits fast — if the tracked
+                            // position is outside chip ∪ sheet, force the
+                            // flags dark ourselves.
+                            if frame.dl_zone_hover || frame.dl_sheet_hover {
+                                if let Some(pos) = frame.last_mouse {
+                                    let (sheet_top, sidebar_w) = frame.dl_sheet_geometry();
+                                    let x = f32::from(pos.x);
+                                    let y = f32::from(pos.y);
+                                    let inside = x >= 0.0
+                                        && x <= sidebar_w
+                                        && y >= sheet_top - 8.0;
+                                    if !inside {
+                                        frame.dl_zone_hover = false;
+                                        frame.dl_sheet_hover = false;
+                                        frame.dl_hover_gone =
+                                            Some(std::time::Instant::now());
+                                    }
+                                }
+                            }
+                            let hovering = frame.dl_zone_hover || frame.dl_sheet_hover;
+                            let grace = frame
+                                .dl_hover_gone
+                                .map(|t| t.elapsed().as_millis() < 220)
+                                .unwrap_or(false);
+                            if !hovering && !grace {
+                                frame.dl_hover = None;
+                            }
+                            cx.notify();
+                            hovering || grace
+                        });
+                        if !matches!(keep, Ok(true)) {
+                            break;
+                        }
+                    }
+                }));
+            }
+        } else if was_visible {
+            self.dl_hover_gone = Some(std::time::Instant::now());
+        }
+        if !now_visible && self.dl_hover_gone.is_none() {
+            self.dl_hover = None;
+        }
+        cx.notify();
+    }
+
+    fn render_downloads_sheet(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let theme = &self.theme;
+        let hovering = self.dl_zone_hover || self.dl_sheet_hover;
+        let grace = self
+            .dl_hover_gone
+            .map(|t| t.elapsed().as_millis() < 180)
+            .unwrap_or(false);
+        if !hovering && !grace {
+            return None;
+        }
+        let (active, persisted, sidebar_w, win_h) = {
             let state = self.state.borrow();
             (
                 state.download.clone(),
                 state.downloads_list.clone(),
                 f32::from(state.effective_sidebar_width()),
+                state.height as f32,
             )
         };
-        // Entrance clock: armed by on_hover(true), cleared on leave. All item
-        // motion derives from this one Instant.
-        let hover_t: Option<f32> = self
-            .dl_hover
-            .map(|since| since.elapsed().as_secs_f32() * 1000.0);
-
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs() as i64)
@@ -5397,9 +5548,9 @@ impl BrowserFrame {
                 }
             }
         };
-
-        // Newest first, live download leading.
-        let mut entries: Vec<(Option<std::sync::Arc<Vec<u8>>>, String, String)> = Vec::new();
+        // (thumb, name, subtitle, open-id) — newest first, live download leads.
+        let mut entries: Vec<(Option<std::sync::Arc<Vec<u8>>>, String, String, Option<u32>)> =
+            Vec::new();
         if let Some(dl) = &active {
             let status = if dl.state == 1 {
                 "Done".to_string()
@@ -5408,7 +5559,7 @@ impl BrowserFrame {
             } else {
                 "downloading…".to_string()
             };
-            entries.push((None, dl.filename.clone(), status));
+            entries.push((None, dl.filename.clone(), status, None));
         }
         for row in persisted.iter().take(5) {
             if active.as_ref().is_some_and(|a| a.filename == row.filename) {
@@ -5418,41 +5569,68 @@ impl BrowserFrame {
                 row.icon_png.clone(),
                 row.filename.clone(),
                 age_label(now_unix - row.time_unix_sec),
+                Some(row.id),
             ));
         }
+        if entries.is_empty() {
+            return None;
+        }
+        let elapsed = self
+            .dl_hover
+            .map(|since| since.elapsed().as_secs_f32() * 1000.0)
+            .unwrap_or(400.0);
+        let count = entries.len() as f32;
+        let rail_clear = 40.0;
+        let sheet_h = 20.0 + count * 52.0 + 8.0;
+        let sheet_top = win_h - rail_clear - sheet_h;
 
-        // The sheet: bottom-anchored over the strip, matching its surface.
-        let sheet = (!entries.is_empty() && hover_t.is_some()).then(|| {
-            let elapsed = hover_t.unwrap_or(400.0);
+        Some(
             div()
+                .id("downloads-sheet")
                 .absolute()
-                .bottom(px(30.0))
-                .left(px(-8.0))
-                .w(px(sidebar_w - 16.0))
-                // Visibility is gpui's own hover tracking (never sticks when
-                // a synthetic pointer teleports away mid-hover); the dl_hover
-                // clock only drives the entrance motion.
-                .invisible()
-                .group_hover("downloads-zone", |s| s.visible())
-                .rounded(theme.radius.md)
-                // Opaque strip tone: FULL occlusion of the tabs behind — the
-                // sheet reads as the strip's own surface rising, not a card.
-                .bg(theme.frame_base)
+                .left(px(8.0))
+                .right(px(8.0))
+                .bottom(px(rail_clear))
+                .h(px(sheet_h))
                 .overflow_hidden()
+                .rounded(theme.radius.md)
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    this.set_dl_hover_zone(*hovered, true, cx);
+                }))
+                // Background continuity: the sidebar backdrop re-rendered at
+                // the sidebar's exact geometry, shifted so this clip shows
+                // the very slice the sheet sits over — gradient AND grain
+                // line up, so the sheet has no visible edge, only its items.
                 .child(
                     div()
+                        .absolute()
+                        .left(px(-8.0))
+                        .top(px(-sheet_top))
+                        .w(px(sidebar_w))
+                        .h(px(win_h))
+                        .child(components::space_backdrop(&theme)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
                         .flex()
                         .flex_col_reverse()
-                        .pt(px(26.0))
                         .pb(theme.space.sm)
                         .px(theme.space.sm)
-                        // flex_col_reverse: newest sits nearest the rail, and
-                        // items visually rise INTO the sheet from the bottom.
-                        .children(entries.iter().enumerate().map(|(ix, (png, name, sub))| {
-                            // Staggered rise: each item starts 35ms after the
-                            // one below it; 160ms EASE_OUT_CUBIC apiece.
+                        .children(entries.iter().enumerate().map(|(ix, (png, name, sub, open_id))| {
+                            // Staggered rise from the rail; older rows dim
+                            // toward the sheet's top (reference image 2).
                             let t = ((elapsed - ix as f32 * 35.0) / 160.0).clamp(0.0, 1.0);
                             let e = 1.0 - (1.0 - t).powi(3);
+                            let depth_dim = match ix {
+                                0..=2 => 1.0,
+                                3 => 0.75,
+                                4 => 0.5,
+                                _ => 0.3,
+                            };
                             let thumb: gpui::AnyElement = match png {
                                 Some(png) => {
                                     let image = self.cached_image(png);
@@ -5475,15 +5653,33 @@ impl BrowserFrame {
                                     ))
                                     .into_any_element(),
                             };
+                            let open_id = *open_id;
                             div()
+                                .id(ElementId::Name(format!("dl-sheet-{ix}").into()))
                                 .flex()
                                 .items_center()
                                 .gap(theme.space.md)
                                 .h(px(52.0))
                                 .px(theme.space.sm)
+                                .rounded(theme.radius.sm)
                                 .relative()
                                 .top(px(16.0 * (1.0 - e)))
-                                .opacity(e)
+                                .opacity(e * depth_dim)
+                                .when(open_id.is_some(), |row| {
+                                    row.cursor_pointer()
+                                        .hover(|s| s.bg(theme.surface_hover))
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(id) = open_id {
+                                                    this.send_event(&format!(
+                                                        r#"{{"type":"downloads_open","id":{id}}}"#
+                                                    ));
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )
+                                })
                                 .child(thumb)
                                 .child(
                                     div()
@@ -5508,90 +5704,10 @@ impl BrowserFrame {
                                 )
                         })),
                 )
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(30.0))
-                        .bg(gpui::linear_gradient(
-                            0.0,
-                            gpui::linear_color_stop(theme.frame_base.alpha(0.0), 0.0),
-                            gpui::linear_color_stop(theme.frame_base, 1.0),
-                        )),
-                )
-                .into_any_element()
-        });
-
-        // The chip: icon bobs on hover-arrival (a 3px dip settling home).
-        let icon_lift = hover_t
-            .map(|t| {
-                let e = 1.0 - (1.0 - (t / 200.0).clamp(0.0, 1.0)).powi(3);
-                3.0 * (1.0 - e)
-            })
-            .unwrap_or(0.0);
-        Some(
-            div()
-                .id("downloads-zone")
-                .group("downloads-zone")
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(28.0))
-                .rounded(theme.radius.md)
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.surface_hover))
-                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                    if *hovered {
-                        if this.dl_hover.is_none() {
-                            this.dl_hover = Some(std::time::Instant::now());
-                            // ~500ms of entrance frames, then the sheet is
-                            // static and the clock dies.
-                            this.dl_hover_task = Some(cx.spawn(async move |this, cx| {
-                                loop {
-                                    cx.background_executor()
-                                        .timer(Duration::from_millis(16))
-                                        .await;
-                                    let keep = this.update(cx, |frame, cx| {
-                                        let live = frame
-                                            .dl_hover
-                                            .map(|s| s.elapsed().as_millis() < 500)
-                                            .unwrap_or(false);
-                                        cx.notify();
-                                        live
-                                    });
-                                    if !matches!(keep, Ok(true)) {
-                                        break;
-                                    }
-                                }
-                            }));
-                        }
-                    } else {
-                        this.dl_hover = None;
-                        this.dl_hover_task = None;
-                    }
-                    cx.notify();
-                }))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| this.open_library(crate::state::LibrarySection::Downloads, cx)),
-                )
-                .child(
-                    div()
-                        .relative()
-                        .top(px(-icon_lift))
-                        .child(crate::icons::icon(
-                            crate::icons::DOWNLOAD,
-                            px(16.0),
-                            theme.text_secondary,
-                        )),
-                )
-                .children(sheet)
                 .into_any_element(),
         )
     }
+
 
     #[allow(dead_code)]
     fn render_account_chip(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
