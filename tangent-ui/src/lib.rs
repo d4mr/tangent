@@ -25,8 +25,8 @@ pub mod theme;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::TangentWindowHandle;
 use state::{
-    ArchivedTab, BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, ExtensionAction,
-    PaletteMode, PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, Tab,
+    ArchivedTab, BROWSER, BoostEditor, ContentBoundsCallback, DownloadStatus, EventCallback,
+    ExtensionAction, PaletteMode, PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, Tab,
 };
 use theme::{Appearance, SpaceTheme, hsla_from_rgba_u32};
 
@@ -414,6 +414,27 @@ pub unsafe extern "C" fn tangent_gpui_window_set_extension_actions(
         .collect();
 
     handle.entry.state.borrow_mut().extension_actions = actions;
+    frame::notify_window(&handle.entry);
+}
+
+/// Open the boost editor for ONE window, seeded with the active origin's current
+/// CSS + enabled state (host-driven from the "Boost this site" trigger).
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_open_boost_editor(
+    handle: *mut c_void,
+    origin: *const c_char,
+    css: *const c_char,
+    enabled: bool,
+) {
+    let Some(handle) = window_from(handle) else {
+        return;
+    };
+    let editor = BoostEditor {
+        origin: c_str_to_string(origin),
+        css: c_str_to_string(css),
+        enabled,
+    };
+    handle.entry.state.borrow_mut().boost_editor = Some(editor);
     frame::notify_window(&handle.entry);
 }
 

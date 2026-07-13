@@ -75,6 +75,13 @@ pub struct SavedTab {
     pub is_active: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct BoostEditor {
+    pub origin: String,
+    pub css: String,
+    pub enabled: bool,
+}
+
 /// An extension toolbar action to surface in the URL strip.
 /// `icon_png` is the rasterized action icon (None -> puzzle-piece glyph);
 /// `badge`/`has_popup` reflect the active tab.
@@ -218,6 +225,7 @@ pub struct WindowState {
     pub extension_actions: Vec<ExtensionAction>,
     /// Active tab's zoom percent (host-pushed). 100 = default (no indicator).
     pub zoom_percent: i32,
+    pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
     /// Live sidebar slide on a space switch: (direction, start). Direction is
@@ -355,6 +363,7 @@ impl WindowState {
             archived_tabs: Vec::new(),
             extension_actions: Vec::new(),
             zoom_percent: 100,
+            boost_editor: None,
             active_space_id: None,
             space_slide: None,
             active_tab_id: None,

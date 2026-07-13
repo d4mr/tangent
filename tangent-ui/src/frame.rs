@@ -1219,6 +1219,11 @@ impl BrowserFrame {
             self.handle_rename_key(event, cx);
             return;
         }
+        // Boost editor owns keys while open (multi-line CSS editing).
+        if self.state.borrow().boost_editor.is_some() {
+            self.handle_boost_key(event, cx);
+            return;
+        }
         if self.state.borrow().palette_mode == PaletteMode::Closed {
             return;
         }
@@ -1374,6 +1379,68 @@ impl BrowserFrame {
                 ));
             }
         }
+        self.send_event(r#"{"type":"rename_ended"}"#);
+        cx.notify();
+    }
+
+    /// Keystrokes while the boost (per-site CSS) editor is open. Cmd+Enter or
+    /// Cmd+S saves; Escape closes without saving; Enter inserts a newline;
+    /// printable chars + Backspace edit the CSS buffer.
+    fn handle_boost_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        self.blink_on = true;
+        match keystroke.key.as_str() {
+            "escape" => self.close_boost_editor(cx),
+            "enter" | "return" if modifiers.platform => self.save_boost(cx),
+            "s" if modifiers.platform => self.save_boost(cx),
+            "enter" | "return" => {
+                if let Some(b) = self.state.borrow_mut().boost_editor.as_mut() {
+                    b.css.push('\n');
+                }
+                cx.notify();
+            }
+            "backspace" => {
+                if let Some(b) = self.state.borrow_mut().boost_editor.as_mut() {
+                    b.css.pop();
+                }
+                cx.notify();
+            }
+            _ => {
+                if modifiers.platform || modifiers.control {
+                    return;
+                }
+                if let Some(key_char) = &keystroke.key_char {
+                    if let Some(b) = self.state.borrow_mut().boost_editor.as_mut() {
+                        b.css.push_str(key_char);
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Commit the boost editor: emit boost_saved (host persists + re-injects
+    /// live), then close the panel.
+    fn save_boost(&mut self, cx: &mut Context<Self>) {
+        let taken = self.state.borrow_mut().boost_editor.take();
+        if let Some(b) = taken {
+            self.send_event(&format!(
+                r#"{{"type":"boost_saved","origin":"{}","css":"{}","enabled":{}}}"#,
+                json_escape(&b.origin),
+                json_escape(&b.css),
+                b.enabled
+            ));
+        }
+        // rename_ended is the shared "release keys back to the web contents"
+        // signal (host clears gpui_wants_keys_ + refocuses the page).
+        self.send_event(r#"{"type":"rename_ended"}"#);
+        cx.notify();
+    }
+
+    /// Close the boost editor without saving; hand key focus back to the page.
+    fn close_boost_editor(&mut self, cx: &mut Context<Self>) {
+        self.state.borrow_mut().boost_editor = None;
         self.send_event(r#"{"type":"rename_ended"}"#);
         cx.notify();
     }
@@ -2341,6 +2408,12 @@ impl Render for BrowserFrame {
             root = root.child(self.render_tab_context_menu(menu_tab_id, pos, cx));
         }
 
+        // Boost editor (per-site CSS) floats top-right over the island.
+        let boost = self.state.borrow().boost_editor.clone();
+        if let Some(editor) = boost {
+            root = root.child(self.render_boost_editor(&editor, cx));
+        }
+
         // Drag ghost: a floating favicon+title pill trailing the pointer while
         // a tab drag is past the threshold. Offset from the cursor so it never
         // sits under it (the pointer must keep hitting rows and drop zones).
@@ -2771,6 +2844,210 @@ impl BrowserFrame {
                 ),
         );
         row
+    }
+
+    fn render_boost_editor(&self, editor: &crate::state::BoostEditor, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &self.theme;
+        let edge = theme.metrics.edge_padding;
+        let top = edge + theme.metrics.top_bar_height + px(12.0);
+        let origin = editor.origin.clone();
+        let enabled = editor.enabled;
+        let caret_on = self.blink_on;
+        div()
+            .absolute()
+            .right(edge + px(12.0))
+            .top(top)
+            .w(px(420.0))
+            .bg(theme.palette_bg)
+            .rounded(theme.radius.lg)
+            .border_1()
+            .border_color(theme.border)
+            .shadow(theme.panel_shadow())
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // Accent identity bar — the same vocabulary as split-group / drop caret.
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(12.0))
+                    .bottom(px(12.0))
+                    .w(px(2.0))
+                    .rounded_full()
+                    .bg(theme.accent),
+            )
+            // Header: BOOST kicker + origin + enable toggle.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .h(px(52.0))
+                    .px(px(14.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(crate::icons::icon(crate::icons::SLIDERS, px(15.0), theme.accent))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(theme.text.section_header)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_muted)
+                                    .child("BOOST"),
+                            )
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(theme.text.space_title)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(theme.text_primary)
+                                    .child(format_url(&origin)),
+                            ),
+                    )
+                    // Enable toggle pill.
+                    .child(
+                        div()
+                            .id("boost-toggle")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(22.0))
+                            .px(px(8.0))
+                            .rounded(theme.radius.full)
+                            .cursor_pointer()
+                            .text_size(theme.text.section_header)
+                            .bg(if enabled { theme.accent } else { theme.surface_active })
+                            .text_color(if enabled { gpui::white() } else { theme.text_muted })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener({
+                                    let origin = origin.clone();
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let now = !enabled;
+                                        if let Some(b) = this.state.borrow_mut().boost_editor.as_mut() {
+                                            b.enabled = now;
+                                        }
+                                        this.send_event(&format!(
+                                            r#"{{"type":"boost_toggled","origin":"{}","enabled":{}}}"#,
+                                            json_escape(&origin), now
+                                        ));
+                                        cx.notify();
+                                    }
+                                }),
+                            )
+                            .child(if enabled { "On" } else { "Off" }),
+                    ),
+            )
+            // CSS code field (mono, editable) with a trailing caret.
+            .child(
+                div()
+                    .mx(px(14.0))
+                    .my(px(12.0))
+                    .p(px(10.0))
+                    .h(px(220.0))
+                    .rounded(theme.radius.md)
+                    .bg(theme.surface_active)
+                    .border_1()
+                    .border_color(theme.border)
+                    .overflow_hidden()
+                    .font_family("SF Mono")
+                    .text_size(px(12.0))
+                    .text_color(if editor.css.is_empty() {
+                        theme.text_muted
+                    } else {
+                        theme.text_secondary
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .child(if editor.css.is_empty() {
+                                "/* CSS for this site, e.g. body{filter:invert(1)} */".to_string()
+                            } else {
+                                editor.css.clone()
+                            })
+                            .child(
+                                div()
+                                    .w(px(1.5))
+                                    .h(px(15.0))
+                                    .ml(px(1.0))
+                                    .bg(if caret_on { theme.text_primary } else { gpui::transparent_black() }),
+                            ),
+                    ),
+            )
+            // Footer: hint + Close + Save.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(40.0))
+                    .px(px(14.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_muted)
+                            .child("⌘↵ Save · esc Close"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.sm)
+                            .child(
+                                div()
+                                    .id("boost-close")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .h(px(26.0))
+                                    .px(px(12.0))
+                                    .rounded(theme.radius.sm)
+                                    .cursor_pointer()
+                                    .text_size(theme.text.sidebar_row)
+                                    .text_color(theme.text_secondary)
+                                    .hover(|s| s.bg(theme.surface_hover))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.close_boost_editor(cx);
+                                        }),
+                                    )
+                                    .child("Close"),
+                            )
+                            .child(
+                                div()
+                                    .id("boost-save")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .h(px(26.0))
+                                    .px(px(14.0))
+                                    .rounded(theme.radius.sm)
+                                    .cursor_pointer()
+                                    .text_size(theme.text.sidebar_row)
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .bg(theme.accent)
+                                    .text_color(gpui::white())
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.save_boost(cx);
+                                        }),
+                                    )
+                                    .child("Save"),
+                            ),
+                    ),
+            )
     }
 
     /// Right-click tab context menu (Split / Rename / Copy URL / Close) over a
@@ -4206,6 +4483,7 @@ impl BrowserFrame {
             ("New Space", "new space create workspace", crate::icons::PLUS),
             ("Toggle Sidebar", "toggle sidebar hide show panel", crate::icons::PANEL_LEFT),
             ("Copy Current URL", "copy url link address", crate::icons::LINK),
+            ("Boost This Site", "boost css customize site style", crate::icons::SLIDERS),
         ];
         let q = input.trim().to_lowercase();
         let matches: Vec<&(&str, &str, &str)> = commands
@@ -4358,6 +4636,10 @@ impl BrowserFrame {
 
     /// Dispatch a palette command by its label, then close the palette.
     fn run_palette_command(&mut self, label: &str, cx: &mut Context<Self>) {
+        // Close FIRST so palette_closed (gpui_wants_keys_ = false) fires BEFORE
+        // any command that re-grabs key focus (e.g. Boost opens an editor whose
+        // boost_editor_requested sets gpui_wants_keys_ = true — it must win).
+        self.close_palette(cx);
         match label {
             "New Space" => self.send_event(r#"{"type":"space_create_requested"}"#),
             "Toggle Sidebar" => self.toggle_sidebar_autohide(cx),
@@ -4367,9 +4649,11 @@ impl BrowserFrame {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
                 }
             }
+            // Host resolves the active origin + current boost, then pushes back
+            // via open_boost_editor to show the panel.
+            "Boost This Site" => self.send_event(r#"{"type":"boost_editor_requested"}"#),
             _ => {}
         }
-        self.close_palette(cx);
     }
 
     fn render_command_palette(
