@@ -6653,6 +6653,8 @@ impl BrowserFrame {
             ("New Note", "new note quick capture write jot", crate::icons::STICKY_NOTE),
             ("History", "history visited recent browsing back", crate::icons::HISTORY),
             ("Downloads", "downloads files library saved disk", crate::icons::DOWNLOAD),
+            ("Settings", "settings preferences options configure passwords autofill privacy", crate::icons::SETTINGS),
+            ("Extensions", "extensions addons manage install", crate::icons::PUZZLE),
         ];
         // Account command — label swaps on sign-in state (only once pushed).
         if let Some(account) = self.state.borrow().account.as_ref() {
@@ -6845,6 +6847,14 @@ impl BrowserFrame {
             "Account Settings" => self.send_event(r#"{"type":"account_settings"}"#),
             "History" => self.open_history_panel(cx),
             "Downloads" => self.open_library(crate::state::LibrarySection::Downloads, cx),
+            // Chromium's own WebUI pages carry the deep settings surface; the
+            // host resolves these through the same navigate path as typed URLs.
+            "Settings" => self.send_event(
+                r#"{"type":"navigate","target":"new_tab","input":"chrome://settings"}"#,
+            ),
+            "Extensions" => self.send_event(
+                r#"{"type":"navigate","target":"new_tab","input":"chrome://extensions"}"#,
+            ),
             _ => {}
         }
     }
