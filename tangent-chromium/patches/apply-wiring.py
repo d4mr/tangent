@@ -4,7 +4,7 @@
 Idempotent, anchored on exact strings from the 150.0.7871.115 tree.
 Run only AFTER the stock chrome build launches (Phase 1):
 
-    cd chromium/src && python3 tangent/patches/apply-wiring.py
+    python3 tangent-chromium/patches/apply-wiring.py chromium/src
     autoninja -C out/Tangent chrome
 
 Revert with:  git checkout -- chrome/browser/ui/BUILD.gn \
@@ -14,10 +14,90 @@ Revert with:  git checkout -- chrome/browser/ui/BUILD.gn \
 import pathlib
 import sys
 
-SRC = pathlib.Path(__file__).resolve().parents[2]
+PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 EDITS = [
     # (file, anchor, insertion, marker-that-means-already-applied)
+    (
+        "chrome/browser/ui/views/frame/browser_view.h",
+        "  gfx::Rect GetFindBarBoundingBox() const;\n",
+        "  // TangentBrowserView positions the find bar against its GPUI content\n"
+        "  // island instead of Chromium's hidden native toolbar.\n"
+        "  virtual gfx::Rect GetFindBarBoundingBox() const;\n",
+        "virtual gfx::Rect GetFindBarBoundingBox() const",
+    ),
+    (
+        "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.h",
+        "  ~JavaScriptTabModalDialogManagerDelegateDesktop() override;\n",
+        "  ~JavaScriptTabModalDialogManagerDelegateDesktop() override;\n"
+        "\n"
+        "  // Tangent: a cross-profile tab transplanted into the active window is\n"
+        "  // foremost even though it is absent from that window's TabStripModel.\n"
+        "  static void SetContentsTransplanted(content::WebContents* contents,\n"
+        "                                       bool transplanted);\n",
+        "SetContentsTransplanted(content::WebContents* contents",
+    ),
+    (
+        "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc",
+        '#include "content/public/browser/navigation_handle.h"\n',
+        '#include "content/public/browser/navigation_handle.h"\n'
+        '#include "content/public/browser/web_contents_user_data.h"\n',
+        "content/public/browser/web_contents_user_data.h",
+    ),
+    (
+        "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc",
+        "#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)\n",
+        "namespace {\n"
+        "\n"
+        "// Lifetime-safe marker for WebContents temporarily hosted by Tangent's\n"
+        "// visible window. WebContents owns and automatically destroys the flag.\n"
+        "class TangentTransplantedContents\n"
+        "    : public content::WebContentsUserData<TangentTransplantedContents> {\n"
+        " public:\n"
+        "  ~TangentTransplantedContents() override = default;\n"
+        "\n"
+        " private:\n"
+        "  explicit TangentTransplantedContents(content::WebContents* contents)\n"
+        "      : WebContentsUserData(*contents) {}\n"
+        "\n"
+        "  friend WebContentsUserData;\n"
+        "  WEB_CONTENTS_USER_DATA_KEY_DECL();\n"
+        "};\n"
+        "\n"
+        "WEB_CONTENTS_USER_DATA_KEY_IMPL(TangentTransplantedContents);\n"
+        "\n"
+        "}  // namespace\n"
+        "\n"
+        "#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)\n",
+        "class TangentTransplantedContents",
+    ),
+    (
+        "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc",
+        "void JavaScriptTabModalDialogManagerDelegateDesktop::WillRunDialog() {\n",
+        "// static\n"
+        "void JavaScriptTabModalDialogManagerDelegateDesktop::\n"
+        "    SetContentsTransplanted(content::WebContents* contents,\n"
+        "                             bool transplanted) {\n"
+        "  if (transplanted) {\n"
+        "    TangentTransplantedContents::CreateForWebContents(contents);\n"
+        "  } else {\n"
+        "    contents->RemoveUserData(TangentTransplantedContents::UserDataKey());\n"
+        "  }\n"
+        "}\n"
+        "\n"
+        "void JavaScriptTabModalDialogManagerDelegateDesktop::WillRunDialog() {\n",
+        "TangentTransplantedContents::CreateForWebContents",
+    ),
+    (
+        "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc",
+        "bool JavaScriptTabModalDialogManagerDelegateDesktop::IsWebContentsForemost() {\n",
+        "bool JavaScriptTabModalDialogManagerDelegateDesktop::IsWebContentsForemost() {\n"
+        "  if (TangentTransplantedContents::FromWebContents(web_contents_)) {\n"
+        "    return true;\n"
+        "  }\n"
+        "\n",
+        "TangentTransplantedContents::FromWebContents(web_contents_)",
+    ),
     (
         "chrome/browser/ui/views/frame/browser_window_factory.cc",
         '#include "ui/views/widget/widget.h"\n',
@@ -169,12 +249,42 @@ EDITS = [
         '      "//tangent/browser/ui/tangent_commands.h",\n',
         "tangent_browser_view.cc",
     ),
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/ui/views/tangent_browser_view_mac.mm",\n',
+        '      "//tangent/browser/ui/views/tangent_browser_view_mac.mm",\n'
+        '      "//tangent/browser/ui/views/tangent_content_transplant.h",\n'
+        '      "//tangent/browser/ui/views/tangent_content_transplant.mm",\n'
+        '      "//tangent/browser/boosts/boost_registry.cc",\n'
+        '      "//tangent/browser/boosts/boost_registry.h",\n'
+        '      "//tangent/browser/boosts/boost_tab_helper.cc",\n'
+        '      "//tangent/browser/boosts/boost_tab_helper.h",\n'
+        '      "//tangent/browser/notes/notes_registry.cc",\n'
+        '      "//tangent/browser/notes/notes_registry.h",\n'
+        '      "//tangent/browser/reading_list/reading_list_bridge.cc",\n'
+        '      "//tangent/browser/reading_list/reading_list_bridge.h",\n'
+        '      "//tangent/browser/tangent_features.h",\n',
+        "tangent_content_transplant.mm",
+    ),
 ]
 
 
 def main() -> int:
+    if len(sys.argv) > 2:
+        print(f"usage: {pathlib.Path(sys.argv[0]).name} [chromium-src]", file=sys.stderr)
+        return 2
+
+    src = (
+        pathlib.Path(sys.argv[1]).resolve()
+        if len(sys.argv) == 2
+        else PROJECT_ROOT / "chromium/src"
+    )
+    if not (src / "chrome").is_dir():
+        print(f"ERROR: Chromium source not found at {src}", file=sys.stderr)
+        return 1
+
     for rel_path, anchor, insertion, applied_marker in EDITS:
-        path = SRC / rel_path
+        path = src / rel_path
         text = path.read_text()
         if applied_marker in text:
             print(f"already applied: {rel_path} ({applied_marker})")

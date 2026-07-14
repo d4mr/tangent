@@ -48,6 +48,10 @@ TransplantController::~TransplantController() {
   // The host view still owns transplant_host_ at this point (members are
   // destroyed before the BrowserView base tears down child views). Detach the
   // NSView so it does not dangle; do NOT re-bind to a possibly-closing home.
+  if (transplanted_contents_) {
+    JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
+        transplanted_contents_, /*transplanted=*/false);
+  }
   if (transplant_host_ && transplant_host_->native_view()) {
     transplant_host_->Detach();
   }

@@ -23,7 +23,8 @@ fi
 # absolute dev path, so this is belt-and-braces).
 if [ -f "$DYLIB" ]; then
     # macOS 27 beta dyld rejects the 4-byte-aligned LINKEDIT string pool that
-    # current linkers emit; the fixer is idempotent.
+    # current linkers emit; the fixer validates the Mach-O layout, repairs only
+    # affected files, and atomically ad-hoc re-signs them.
     python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$DYLIB"
     ln -sf "$DYLIB" "$OUT_DIR/libtangent_ui.dylib"
 
@@ -31,19 +32,15 @@ if [ -f "$DYLIB" ]; then
     # code) faulted in Chromium's OWN component dylibs (libui_views,
     # libui_base_metadata), not libtangent_ui. In a component build every one of
     # them is a file-backed mmap the beta dyld may reject on page-in. Normalize +
-    # re-sign the whole set once per launch (the fixer no-ops already-aligned
-    # files quickly; re-sign refreshes stale/invalid signatures).
+    # repair the whole set once per launch (already-aligned files are no-ops).
+    shopt -s nullglob
     for lib in "$OUT_DIR"/*.dylib; do
         [ "$lib" = "$OUT_DIR/libtangent_ui.dylib" ] && continue
-        # Re-sign ONLY if the aligner changed the file: blanket re-signing made
-        # beta dyld revalidate every dylib on first launch (minutes-long hang
-        # in fcntl/mapSegments).
-        if python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$lib" 2>/dev/null | grep -q "patched"; then
-            codesign -f -s - "$lib" >/dev/null 2>&1 || true
-        fi
+        # Keep launch output readable; validation errors still go to stderr.
+        python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$lib" >/dev/null
     done
 else
-    echo "NOTE: libtangent_ui.dylib not built (cd tangent-ui && cargo build --release);"
+    echo "NOTE: libtangent_ui.dylib not built (run ./scripts/build-ui.sh);"
     echo "      browser will run with stock (hidden) chrome UI."
 fi
 

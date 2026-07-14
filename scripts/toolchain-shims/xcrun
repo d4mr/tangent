@@ -1,0 +1,25 @@
+#!/bin/bash
+# Work around Xcode beta builds that report an installed Metal component but
+# whose xcrun launcher cannot resolve it. The build script enables this shim
+# only after validating the component through xcodebuild.
+set -euo pipefail
+
+case "${1:-}" in
+    metal|metallib)
+        metal_bin="${TANGENT_METAL_TOOLCHAIN_BIN:-}"
+        if [ -z "$metal_bin" ]; then
+            component_json="$(
+                /usr/bin/xcodebuild -showComponent MetalToolchain -json 2>/dev/null
+            )"
+            search_path="$(
+                printf '%s' "$component_json" | python3 -c \
+                    'import json, sys; print(json.load(sys.stdin)["toolchainSearchPath"])'
+            )"
+            metal_bin="$search_path/Metal.xctoolchain/usr/bin"
+        fi
+        exec "$metal_bin/$1" "${@:2}"
+        ;;
+    *)
+        exec /usr/bin/xcrun "$@"
+        ;;
+esac

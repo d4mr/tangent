@@ -18,11 +18,17 @@ if [ ! -d "$PROJECT_ROOT/chromium/src" ]; then
     exit 1
 fi
 
-# Replace any existing dir/symlink with a fresh relative symlink.
-rm -rf "$DEST"
+# Replace an existing Tangent symlink, but never recursively delete an
+# unexpected real checkout at the destination.
+if [ -L "$DEST" ]; then
+    rm "$DEST"
+elif [ -e "$DEST" ]; then
+    echo "ERROR: refusing to replace non-symlink path: $DEST" >&2
+    exit 1
+fi
 ln -s "../../tangent-chromium" "$DEST"
 echo "Linked chromium/src/tangent -> tangent-chromium"
 
 # Apply the surgical edits to stock Chromium files (idempotent).
-python3 "$SRC/patches/apply-wiring.py"
+python3 "$SRC/patches/apply-wiring.py" "$PROJECT_ROOT/chromium/src"
 echo "Applied wiring patches. Next: ./scripts/build-chromium.sh chrome"

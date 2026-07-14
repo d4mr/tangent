@@ -11,21 +11,14 @@ DEPOT_TOOLS="$PROJECT_ROOT/.depot_tools"
 CHROMIUM_SRC="$PROJECT_ROOT/chromium/src"
 BUILD_DIR="out/Tangent"
 BUILD_TARGET="${1:-chrome}"
+BUILD_LOG="$CHROMIUM_SRC/$BUILD_DIR/tangent-build.log"
 
 export PATH="$DEPOT_TOOLS:$PATH"
 
-# Chromium needs full Xcode (xcodebuild), not CommandLineTools. Prefer stable,
-# fall back to beta.
-for xcode in "/Applications/Xcode.app" "/Applications/Xcode-beta.app"; do
-    if [ -d "$xcode/Contents/Developer" ]; then
-        export DEVELOPER_DIR="$xcode/Contents/Developer"
-        break
-    fi
-done
-if [ -z "${DEVELOPER_DIR:-}" ] || ! DEVELOPER_DIR="$DEVELOPER_DIR" xcodebuild -version >/dev/null 2>&1; then
-    echo "ERROR: no working full Xcode found (checked Xcode.app, Xcode-beta.app)." >&2
-    exit 1
-fi
+# shellcheck source=scripts/lib/xcode-env.sh
+source "$SCRIPT_DIR/lib/xcode-env.sh"
+tangent_select_xcode
+tangent_configure_metal_toolchain
 echo "Using Xcode at: $DEVELOPER_DIR ($(xcodebuild -version | head -1))"
 
 if [ ! -d "$CHROMIUM_SRC" ]; then
@@ -34,6 +27,10 @@ if [ ! -d "$CHROMIUM_SRC" ]; then
 fi
 
 cd "$CHROMIUM_SRC"
+
+# Backport narrow upstream fixes needed by newer host toolchains. The script is
+# idempotent and becomes a no-op once a future Chromium pin includes them.
+python3 "$SCRIPT_DIR/apply-chromium-compat.py" "$CHROMIUM_SRC"
 
 if [ ! -f "$BUILD_DIR/args.gn" ]; then
     mkdir -p "$BUILD_DIR"
@@ -67,7 +64,20 @@ fi
 gn gen "$BUILD_DIR"
 
 echo "Building $BUILD_TARGET (start: $(date))..."
-autoninja -C "$BUILD_DIR" "$BUILD_TARGET"
+set +e
+autoninja -C "$BUILD_DIR" "$BUILD_TARGET" 2>&1 | tee "$BUILD_LOG"
+build_status=${PIPESTATUS[0]}
+set -e
+
+# Siso has occasionally printed a terminal failure while its wrapper returned
+# success. Preserve the real command status and independently reject those
+# known failure summaries so automation never reports a false success.
+if [ "$build_status" -ne 0 ] || \
+    grep -Eq '(^FAILED:|ninja: build stopped|finished with an error|[Bb]uild failed)' "$BUILD_LOG"; then
+    echo "ERROR: Chromium build failed; see $BUILD_LOG" >&2
+    exit 1
+fi
 
 echo "=== Build complete: $(date) ==="
+echo "Build log: $BUILD_LOG"
 echo "Run: $CHROMIUM_SRC/$BUILD_DIR/Chromium.app/Contents/MacOS/Chromium --use-mock-keychain"
