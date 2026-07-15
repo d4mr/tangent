@@ -1,0 +1,18 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [ "extension_topology_unittest.cc" ]
+
+  deps = [
+    "//base",
+    "//chrome/browser/ui",
+    "//chrome/test:test_support_unit",
+    "//components/sessions:session_id",
+    "//content/public/browser",
+    "//content/test:test_support",
+    "//testing/gtest",
+  ]
+}

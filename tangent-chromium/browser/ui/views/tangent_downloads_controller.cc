@@ -28,6 +28,10 @@ namespace tangent {
 
 namespace {
 
+// Human display kind for a download row ("Zip Archive from example.com").
+// Prefers the mime type; falls back to the uppercased final extension, then
+// "File". Kept deliberately small; everything else degrades to the extension so
+// no download is ever unlabeled.
 std::string DownloadKindLabel(const std::string& mime_type,
                               const base::FilePath& path) {
   if (mime_type == "application/zip" ||
@@ -52,8 +56,9 @@ std::string DownloadKindLabel(const std::string& mime_type,
   if (base::StartsWith(mime_type, "text/")) {
     return "Text";
   }
-  // Fallback: uppercase the final extension (".dmg" -> "DMG"). GetTargetFilePath
-  // still carries the extension even when the mime type is generic/empty.
+  // Fallback: uppercase the final extension (".dmg" -> "DMG").
+  // GetTargetFilePath still carries the extension even when the mime type is
+  // generic/empty.
   std::string ext = path.FinalExtension();
   if (!ext.empty() && ext[0] == '.') {
     ext.erase(0, 1);
@@ -66,14 +71,37 @@ std::string DownloadKindLabel(const std::string& mime_type,
 
 }  // namespace
 
-TangentDownloadsController::TangentDownloadsController(
-    TangentBrowserView* view)
+TangentDownloadsController::TangentDownloadsController(TangentBrowserView* view)
     : view_(view) {
+  RebindProfile(view_->DisplayedProfile());
+}
+
+void TangentDownloadsController::RebindProfile(Profile* profile) {
+  const std::string profile_key =
+      profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
+  if (profile_key_ == profile_key &&
+      download_manager_observation_.IsObserving()) {
+    return;
+  }
+  weak_factory_.InvalidateWeakPtrs();
+  downloads_refresh_pending_ = false;
+  download_item_observation_.Reset();
+  download_manager_observation_.Reset();
+  profile_key_ = profile_key;
+  PushDownloadNone();
+  if (!profile) {
+#if BUILDFLAG(IS_MAC)
+    if (view_->gpui_handle()) {
+      SetDownloadsListGpuiMac(view_->gpui_handle(), {});
+    }
+#endif
+    return;
+  }
   // Observe this profile's DownloadManager for new downloads. Adoption is
   // gated on IN_PROGRESS in OnDownloadCreated so history replay on startup
   // does not resurrect old completed downloads.
   if (content::DownloadManager* download_manager =
-          profile()->GetDownloadManager()) {
+          profile->GetDownloadManager()) {
     download_manager_observation_.Observe(download_manager);
   }
   // Warm the persisted download history NOW: GetAllDownloads (the Downloads
@@ -82,15 +110,16 @@ TangentDownloadsController::TangentDownloadsController(
   // chrome://downloads, which Tangent never opens. Without this poke,
   // past-session downloads silently never appear in the panel.
   if (DownloadCoreService* download_core_service =
-          DownloadCoreServiceFactory::GetForBrowserContext(profile())) {
+          DownloadCoreServiceFactory::GetForBrowserContext(profile)) {
     download_core_service->GetDownloadHistory();
   }
+  HandleDownloadsQuery(downloads_query_text_);
 }
 
 TangentDownloadsController::~TangentDownloadsController() = default;
 
 Profile* TangentDownloadsController::profile() {
-  return view_->browser()->profile();
+  return view_->DisplayedProfile();
 }
 
 void TangentDownloadsController::HandleDownloadsQuery(
@@ -99,12 +128,15 @@ void TangentDownloadsController::HandleDownloadsQuery(
   if (!view_->gpui_handle()) {
     return;
   }
-  content::DownloadManager* manager = profile()->GetDownloadManager();
+  Profile* displayed_profile = profile();
+  content::DownloadManager* manager =
+      displayed_profile ? displayed_profile->GetDownloadManager() : nullptr;
   if (!manager) {
     return;
   }
-  // Retain the query so a subsequent downloads_remove can re-run it to reconcile
-  // the panel (the history-delete discipline: mutate, then re-push truth).
+  // Retain the query so a subsequent downloads_remove can re-run it to
+  // reconcile the panel (the history-delete discipline: mutate, then re-push
+  // truth).
   downloads_query_text_ = query;
   // Case-insensitive substring on filename OR origin host.
   std::string needle = base::ToLowerASCII(query);
@@ -140,9 +172,8 @@ void TangentDownloadsController::HandleDownloadsQuery(
     info.path = item->GetTargetFilePath().AsUTF8Unsafe();
     // Received time = when the download started (the row's date bucket). Empty
     // (e.g. never-started) rows sort to the end via ToTimeT()==0.
-    info.time_unix_sec = item->GetStartTime().is_null()
-                             ? 0
-                             : item->GetStartTime().ToTimeT();
+    info.time_unix_sec =
+        item->GetStartTime().is_null() ? 0 : item->GetStartTime().ToTimeT();
     info.id = item->GetId();
     rows.push_back(std::move(info));
   }
@@ -161,7 +192,9 @@ void TangentDownloadsController::HandleDownloadsQuery(
 }
 
 void TangentDownloadsController::HandleDownloadsOpen(uint32_t id) {
-  content::DownloadManager* manager = profile()->GetDownloadManager();
+  Profile* displayed_profile = profile();
+  content::DownloadManager* manager =
+      displayed_profile ? displayed_profile->GetDownloadManager() : nullptr;
   if (!manager) {
     return;
   }
@@ -172,18 +205,20 @@ void TangentDownloadsController::HandleDownloadsOpen(uint32_t id) {
   // Complete: open the file in its default app; otherwise reveal the partial
   // (temp/.crdownload) file in Finder, falling back to the target path.
   if (item->GetState() == download::DownloadItem::COMPLETE) {
-    platform_util::OpenItem(profile(), item->GetTargetFilePath(),
+    platform_util::OpenItem(displayed_profile, item->GetTargetFilePath(),
                             platform_util::OPEN_FILE,
                             platform_util::OpenOperationCallback());
   } else {
     const base::FilePath& path = item->GetFullPath();
     platform_util::ShowItemInFolder(
-        profile(), path.empty() ? item->GetTargetFilePath() : path);
+        displayed_profile, path.empty() ? item->GetTargetFilePath() : path);
   }
 }
 
 void TangentDownloadsController::HandleDownloadsRemove(uint32_t id) {
-  content::DownloadManager* manager = profile()->GetDownloadManager();
+  Profile* displayed_profile = profile();
+  content::DownloadManager* manager =
+      displayed_profile ? displayed_profile->GetDownloadManager() : nullptr;
   if (!manager) {
     return;
   }

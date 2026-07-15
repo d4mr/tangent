@@ -31,11 +31,35 @@ TangentHistoryController::TangentHistoryController(TangentBrowserView* view)
 
 TangentHistoryController::~TangentHistoryController() = default;
 
+void TangentHistoryController::RebindProfile(Profile* profile) {
+  const std::string profile_key =
+      profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
+  if (profile_key_ == profile_key) {
+    return;
+  }
+  history_task_tracker_.TryCancelAll();
+  profile_key_ = profile_key;
+  query_profile_key_.clear();
+  history_query_text_.clear();
+#if BUILDFLAG(IS_MAC)
+  if (view_->gpui_handle()) {
+    base::Time now = base::Time::Now();
+    base::Time::Exploded exploded;
+    now.LocalExplode(&exploded);
+    const uint32_t today_ymd = static_cast<uint32_t>(
+        exploded.year * 10000 + exploded.month * 100 + exploded.day_of_month);
+    SetHistoryGpuiMac(view_->gpui_handle(), {}, now.LocalMidnight().ToTimeT(),
+                      today_ymd);
+  }
+#endif
+}
+
 void TangentHistoryController::HandleHistoryQuery(const std::string& text) {
-  Profile* profile = view_->browser()->profile();
+  Profile* profile = view_->DisplayedProfile();
   if (!profile) {
     return;
   }
+  RebindProfile(profile);
   history::HistoryService* history = HistoryServiceFactory::GetForProfile(
       profile, ServiceAccessType::EXPLICIT_ACCESS);
   if (!history) {
@@ -44,6 +68,7 @@ void TangentHistoryController::HandleHistoryQuery(const std::string& text) {
   // Retain the query so a subsequent history_delete can re-run it to reconcile
   // the panel (the reading-list unsave discipline: mutate, then re-push truth).
   history_query_text_ = base::UTF8ToUTF16(text);
+  query_profile_key_ = profile_key_;
 
   history::QueryOptions options;
   // Cap the push (empty text = most recent visits, newest first by default).
@@ -66,7 +91,9 @@ void TangentHistoryController::HandleHistoryQuery(const std::string& text) {
 void TangentHistoryController::OnHistoryQueryComplete(
     history::QueryResults results) {
 #if BUILDFLAG(IS_MAC)
-  if (!view_->gpui_handle()) {
+  Profile* profile = view_->DisplayedProfile();
+  if (!view_->gpui_handle() || !profile ||
+      profile->GetBaseName().AsUTF8Unsafe() != query_profile_key_) {
     return;
   }
   std::vector<GpuiHistoryEntryInfo> entries;
@@ -94,12 +121,15 @@ void TangentHistoryController::OnHistoryQueryComplete(
 #endif
 }
 
-void TangentHistoryController::HandleHistoryOpen(const std::string& url_string) {
+void TangentHistoryController::HandleHistoryOpen(
+    const std::string& url_string) {
   GURL url(url_string);
   if (!url.is_valid()) {
     return;
   }
-  chrome::AddTabAt(view_->browser(), url, /*index=*/-1, /*foreground=*/true);
+  if (Browser* owner = view_->EffectiveCommandBrowser()) {
+    chrome::AddTabAt(owner, url, /*index=*/-1, /*foreground=*/true);
+  }
 }
 
 void TangentHistoryController::HandleHistoryDelete(
@@ -108,7 +138,7 @@ void TangentHistoryController::HandleHistoryDelete(
   if (!url.is_valid()) {
     return;
   }
-  Profile* profile = view_->browser()->profile();
+  Profile* profile = view_->DisplayedProfile();
   if (!profile) {
     return;
   }

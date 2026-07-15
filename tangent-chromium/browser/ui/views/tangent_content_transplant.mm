@@ -26,7 +26,9 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
+#include "tangent/browser/session/tangent_session_restore.h"
 #include "tangent/browser/spaces/space_tab_registry.h"
+#include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/views/controls/native/native_view_host.h"
@@ -121,8 +123,8 @@ void TransplantController::EnsureHiddenBrowser(
       path, /*incognito=*/false,
       base::BindOnce(
           [](base::OnceCallback<void(Browser*)> cb, Profile* profile) {
-            std::move(cb).Run(
-                profile ? ResolveOrCreateHiddenBrowser(profile) : nullptr);
+            std::move(cb).Run(profile ? ResolveOrCreateHiddenBrowser(profile)
+                                      : nullptr);
           },
           std::move(cb)));
 }
@@ -149,9 +151,8 @@ Browser* TransplantController::ResolveOrCreateHiddenBrowser(Profile* profile) {
     if (!browser || browser->IsAttemptingToCloseBrowser()) {
       continue;
     }
-    auto* view = views::AsViewClass<TangentBrowserView>(
-        BrowserView::GetBrowserViewForBrowser(browser));
-    if (view && view->is_headless_home_browser()) {
+    if (GetInternalBrowserRole(browser->session_id().id()) ==
+        InternalBrowserRole::kParking) {
       return browser;
     }
   }
@@ -172,6 +173,13 @@ Browser* TransplantController::ResolveOrCreateHiddenBrowser(Profile* profile) {
   Browser::CreateParams params(profile, /*user_gesture=*/false);
   params.omit_from_session_restore = true;
   params.should_trigger_session_restore = false;
+  // Creation-time role: Browser registers this parking Browser before
+  // BrowserWindowFeatures constructs extension controllers. Marking it after
+  // Browser::Create returns is observably too late (windows.onCreated and a
+  // popup's dispatcher can already expose/target the raw infrastructure
+  // controller).
+  params.tangent_internal_browser_role =
+      static_cast<int32_t>(InternalBrowserRole::kParking);
   Browser* browser = Browser::Create(params);
   // Mark headless BEFORE the first tab insert: everything reachable from
   // AddTabAt/Navigate — and every later entry point (renderer
@@ -182,16 +190,20 @@ Browser* TransplantController::ResolveOrCreateHiddenBrowser(Profile* profile) {
           BrowserView::GetBrowserViewForBrowser(browser))) {
     view->MarkHeadlessHomeBrowser();
   }
+  const bool restored_authoritative_session =
+      RestoreTangentProfileInto(browser);
   // The blank placeholder tab exists ONLY so the widget (and the active tab's
   // WebContents NSView) realizes. Load about:blank explicitly — an empty GURL
   // resolves to chrome://newtab, which Tangent has no NTP for — and mark the
   // contents as infrastructure so the space partition sweep never files it
   // into a space (it used to show up as a ghost row in the displayed foreign
   // space). TangentBrowserView closes it once the home owns a real tab.
-  chrome::AddTabAt(browser, GURL(url::kAboutBlankURL), /*index=*/-1,
-                   /*foreground=*/true);
-  SpaceTabRegistry::MarkInfrastructure(
-      browser->tab_strip_model()->GetActiveWebContents());
+  if (!restored_authoritative_session || browser->tab_strip_model()->empty()) {
+    chrome::AddTabAt(browser, GURL(url::kAboutBlankURL), /*index=*/-1,
+                     /*foreground=*/true);
+    SpaceTabRegistry::MarkInfrastructure(
+        browser->tab_strip_model()->GetActiveWebContents());
+  }
   return browser;
 }
 
@@ -211,8 +223,7 @@ void TransplantController::Attach(content::WebContents* contents,
   // 1. Free the NSView from the home hidden Browser's WebView so the
   //    ViewsHostable bookkeeping is consistent (a clean ViewsHostableDetach),
   //    not orphaned by a second ViewsHostableAttach.
-  BrowserView* home_view =
-      BrowserView::GetBrowserViewForBrowser(home_browser);
+  BrowserView* home_view = BrowserView::GetBrowserViewForBrowser(home_browser);
   if (home_view && home_view->contents_web_view()) {
     home_view->contents_web_view()->SetWebContents(nullptr);
   }
@@ -236,21 +247,22 @@ void TransplantController::Attach(content::WebContents* contents,
                           base::Unretained(this)));
 
   // 3. Rewire JS dialogs (alert/confirm/prompt) so they SHOW, and show at the
-  //    visible island, for this transplanted tab. Two independent Chromium gates
-  //    otherwise misfire because the foreign contents is not in the visible
-  //    window's tab strip:
+  //    visible island, for this transplanted tab. Two independent Chromium
+  //    gates otherwise misfire because the foreign contents is not in the
+  //    visible window's tab strip:
   //      a) Anchoring: point the contents' WebContentsModalDialogManager at the
   //         VISIBLE browser's delegate. Its GetWebContentsModalDialogHostFor()
   //         finds no matching ContentsContainerView (the foreign contents isn't
   //         in the visible multi_contents_view) and falls back to the active
-  //         contents container's host, which the layout positions at the visible
-  //         island rect -- instead of the hidden home window's offscreen host.
+  //         contents container's host, which the layout positions at the
+  //         visible island rect -- instead of the hidden home window's
+  //         offscreen host.
   //      b) Foremost gate: register the contents so TabModalDialogManager's
   //         IsWebContentsForemost() reports it as foremost rather than
   //         suppressing the dialog as a background alert.
   //    Both are undone in Detach(). (beforeunload is app-modal and already
-  //    parents to this now-visible NSWindow via GetTopLevelNativeWindow(), so it
-  //    needs no rewire.)
+  //    parents to this now-visible NSWindow via GetTopLevelNativeWindow(), so
+  //    it needs no rewire.)
   if (auto* modal_manager =
           web_modal::WebContentsModalDialogManager::FromWebContents(contents)) {
     modal_manager->SetDelegate(
@@ -302,8 +314,7 @@ void TransplantController::Detach() {
     if (auto* modal_manager =
             web_modal::WebContentsModalDialogManager::FromWebContents(
                 contents)) {
-      modal_manager->SetDelegate(
-          BrowserWindowModalDialogDelegate::From(owner));
+      modal_manager->SetDelegate(BrowserWindowModalDialogDelegate::From(owner));
     }
   }
 }

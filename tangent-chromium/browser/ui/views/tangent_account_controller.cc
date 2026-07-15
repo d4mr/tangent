@@ -31,7 +31,24 @@ namespace tangent {
 
 TangentAccountController::TangentAccountController(TangentBrowserView* view)
     : view_(view) {
-  Profile* profile = view_->browser()->profile();
+  RebindProfile(view_->DisplayedProfile());
+  SyncAccountToGpui();
+}
+
+void TangentAccountController::RebindProfile(Profile* profile) {
+  const std::string profile_key =
+      profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
+  if (profile_key_ == profile_key &&
+      (identity_manager_observation_.IsObserving() &&
+       sync_service_observation_.IsObserving())) {
+    return;
+  }
+  identity_manager_observation_.Reset();
+  sync_service_observation_.Reset();
+  profile_key_ = profile_key;
+  if (!profile) {
+    return;
+  }
   if (signin::IdentityManager* identity_manager =
           IdentityManagerFactory::GetForProfile(profile)) {
     identity_manager_observation_.Observe(identity_manager);
@@ -40,7 +57,6 @@ TangentAccountController::TangentAccountController(TangentBrowserView* view)
           SyncServiceFactory::GetForProfile(profile)) {
     sync_service_observation_.Observe(sync_service);
   }
-  SyncAccountToGpui();
 }
 
 TangentAccountController::~TangentAccountController() = default;
@@ -50,7 +66,7 @@ void TangentAccountController::SyncAccountToGpui() {
   if (!view_->gpui_handle()) {
     return;
   }
-  Profile* profile = view_->browser()->profile();
+  Profile* profile = view_->DisplayedProfile();
   signin::IdentityManager* identity_manager =
       profile ? IdentityManagerFactory::GetForProfile(profile) : nullptr;
 
@@ -75,7 +91,7 @@ void TangentAccountController::SyncAccountToGpui() {
         image && !image->IsEmpty()) {
       if (scoped_refptr<base::RefCountedMemory> png = image->As1xPNGBytes();
           png && png->size() > 0) {
-        avatar_png.assign(png->data(), png->data() + png->size());
+        avatar_png.assign(png->begin(), png->end());
       }
     }
   }
@@ -123,7 +139,7 @@ void TangentAccountController::SyncAccountToGpui() {
 }
 
 void TangentAccountController::HandleAccountSignin() {
-  Profile* profile = view_->browser()->profile();
+  Profile* profile = view_->DisplayedProfile();
   if (!profile) {
     return;
   }
@@ -144,8 +160,10 @@ void TangentAccountController::HandleAccountSignin() {
 }
 
 void TangentAccountController::HandleAccountSettings() {
-  chrome::AddTabAt(view_->browser(), GURL("chrome://settings/people"),
-                   /*index=*/-1, /*foreground=*/true);
+  if (Browser* owner = view_->EffectiveCommandBrowser()) {
+    chrome::AddTabAt(owner, GURL("chrome://settings/people"), /*index=*/-1,
+                     /*foreground=*/true);
+  }
 }
 
 void TangentAccountController::OnPrimaryAccountChanged(

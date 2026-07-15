@@ -1,0 +1,38 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+import("//third_party/protobuf/proto_library.gni")
+
+proto_library("tangent_workspace_proto") {
+  proto_in_dir = "//"
+  sources = [ "tangent_workspace.proto" ]
+}
+
+source_set("session_store") {
+  sources = [
+    "tangent_session_store.cc",
+    "tangent_session_store.h",
+  ]
+
+  public_deps = [ ":tangent_workspace_proto" ]
+
+  deps = [
+    "//base",
+    "//chrome/common",
+    "//crypto",
+  ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [ "tangent_session_store_unittest.cc" ]
+
+  deps = [
+    ":session_store",
+    "//base",
+    "//base/test:test_support",
+    "//crypto",
+    "//testing/gtest",
+  ]
+}

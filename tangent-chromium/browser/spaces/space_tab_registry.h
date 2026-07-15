@@ -5,7 +5,9 @@
 #define TANGENT_BROWSER_SPACES_SPACE_TAB_REGISTRY_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -29,6 +31,9 @@ namespace tangent {
 // by HandleTabSaveRequested / MaterializeOrActivateSavedTab; also what routes
 // Cmd+W on a persistent tab to the unload path instead of a close.
 struct SpaceTabEntry {
+  // Durable identity. `session_id` is only the current process binding and may
+  // be zero while this record is restored headlessly at startup.
+  base::Uuid tab_id;
   int32_t session_id = 0;
   bool pinned = false;
   base::Uuid saved_guid;
@@ -46,15 +51,14 @@ struct ArchivedTab {
   std::vector<uint8_t> favicon_png;  // snapshot; may be empty
 };
 
-// One side-by-side split occupying two registry entries. primary/secondary are
-// SessionTabHelper ids (same key SpaceTabEntry uses; stable across cross-window
-// moves). ratio mirrors SplitTabVisualData::split_ratio(); active = which pane
-// owns the URL bar (0 = primary, 1 = secondary). Phase 1: side-by-side only.
-// The TabStripModel stays authoritative for rendering; this is the display /
-// session record so the GPUI sidebar + reconcile know the grouping.
+// One side-by-side split occupying two registry entries. The pane identities
+// are durable Tangent tab UUIDs. Runtime SessionTabHelper ids are deliberately
+// excluded: they are regenerated after restart and therefore cannot identify
+// a persisted collection. `ratio` mirrors SplitTabVisualData::split_ratio();
+// active = which pane owns the URL bar (0 = primary, 1 = secondary).
 struct SpaceSplit {
-  int32_t primary = 0;
-  int32_t secondary = 0;
+  base::Uuid primary;
+  base::Uuid secondary;
   double ratio = 0.5;
   uint8_t active = 0;
 };
@@ -62,6 +66,7 @@ struct SpaceSplit {
 // An entry resolved to its live host: the window + model index that currently
 // owns the WebContents. Order matches the registry's entry order.
 struct ResolvedTab {
+  base::Uuid tab_id;
   int32_t session_id = 0;
   bool pinned = false;
   raw_ptr<BrowserWindowInterface> window = nullptr;
@@ -125,6 +130,25 @@ class SpaceTabRegistry {
   // of how a removed tab is pruned).
   void Remove(int32_t session_id);
 
+  // Removes a durable entry immediately before its WebContents is destroyed,
+  // returning both the entry and its logical space index. This is the close
+  // journal's atomic handoff: once it succeeds the tab exists in exactly one
+  // logical collection (closed entries), even while TabStripModel is still
+  // finishing its physical removal. No workspace notification is emitted;
+  // the journal persists the combined mutation.
+  std::optional<std::pair<SpaceTabEntry, size_t>> ExtractForClose(
+      const base::Uuid& tab_id);
+
+  // Reinstalls a journaled tab at its original logical position. Any
+  // observer-driven provisional assignment of the same UUID is removed from
+  // every other same-profile partition in the same task, before the target
+  // insertion becomes visible. Runtime ownership and logical order remain
+  // independent, so the physical model index is deliberately not accepted.
+  static void RestoreEntry(const std::string& profile_key,
+                           const std::string& target_space_id,
+                           SpaceTabEntry entry,
+                           size_t index);
+
   // Drops the whole live partition (entries + splits) of this space. Used by
   // the profile-deletion rebind (docs/cross-profile-spaces.md rule 4): the
   // session ids belonged to the deleted profile's tabs and are meaningless
@@ -132,6 +156,14 @@ class SpaceTabRegistry {
   // (url/title/favicon) and survive — reopening one simply loads the URL in
   // the space's new profile.
   void ResetPartition();
+
+  // Installs a complete durable partition before reconciliation. Used only by
+  // shadow/custom session restoration; ordinary UI mutations go through the
+  // focused methods above. The replacement is atomic from observer/event
+  // perspective and contains no runtime-identity inference.
+  void ReplacePartitionForRestore(std::vector<SpaceTabEntry> entries,
+                                  std::vector<SpaceSplit> splits,
+                                  std::vector<ArchivedTab> archived);
 
   // Split View (Phase 1). A SpaceSplit is the display / session record of a
   // native MultiContentsView split. `any_member_session_id` may be either pane.
@@ -143,6 +175,16 @@ class SpaceTabRegistry {
   // split. Stamped onto FFITabInfo.split_group so the sidebar draws the pair.
   uint32_t SplitGroupForSession(int32_t session_id) const;
   bool IsInSplit(int32_t session_id) const;
+
+  // Stable-identity forms used by persistence, restoration, and the future
+  // workspace reducer. Session-id methods above are compatibility adapters for
+  // existing Chromium command call sites only.
+  void AddSplitById(const base::Uuid& primary, const base::Uuid& secondary);
+  void SetSplitRatioById(const base::Uuid& any_member, double ratio);
+  void SetSplitActiveById(const base::Uuid& any_member, uint8_t active);
+  void RemoveSplitById(const base::Uuid& any_member);
+  uint32_t SplitGroupForTab(const base::Uuid& tab_id) const;
+  bool IsTabInSplit(const base::Uuid& tab_id) const;
 
   void Archive(ArchivedTab tab);
   void RemoveArchived(size_t index);
@@ -159,6 +201,8 @@ class SpaceTabRegistry {
   std::vector<ResolvedTab> ResolveAll(Profile* profile) const;
 
  private:
+  const SpaceTabEntry* FindBySessionId(int32_t session_id) const;
+
   std::vector<SpaceTabEntry> entries_;
   std::vector<SpaceSplit> splits_;
   std::vector<ArchivedTab> archived_;

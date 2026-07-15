@@ -55,6 +55,7 @@ class TangentHistoryController;
 class TangentPaletteAutocompleteController;
 class TransplantController;
 class ReadingListBridge;
+struct PresenterTransactionResult;
 #if BUILDFLAG(IS_MAC)
 class TangentContentFrameCapturer;
 #endif
@@ -103,8 +104,8 @@ class TangentBrowserView : public BrowserView,
   // Piggybacks on SyncSavedTabsToGpui so it refreshes on every saved-tab push.
   void SyncArchivedTabsToGpui();
 
-  // Push this window's profile reading list (Chromium's per-profile synced
-  // ReadingListModel) to GPUI, newest-first. Driven by the per-window
+  // Push the displayed space profile's reading list (Chromium's per-profile
+  // synced ReadingListModel) to GPUI, newest-first. Driven by the per-window
   // ReadingListBridge on model load and on every entry change.
   void SyncReadingListToGpui();
 
@@ -174,6 +175,11 @@ class TangentBrowserView : public BrowserView,
   // a foreign-profile tab is transplanted this is its tagged headless home.
   // BrowserCommandController uses it as the generic command-routing target.
   Browser* EffectiveCommandBrowser();
+
+  // Profile backing the space this viewport currently displays. Feature
+  // controllers must use this instead of browser()->profile(); the viewport
+  // Browser is only a physical window shell.
+  Profile* DisplayedProfile();
 
   // Called by TransplantController when the transplanted foreign contents was
   // destroyed OUT FROM UNDER the window (home hidden browser closed, renderer
@@ -281,6 +287,7 @@ class TangentBrowserView : public BrowserView,
  private:
   void InitGpuiBridge();
   void InstallCustomLayoutManager();
+  void RefreshDisplayContext();
 
   // Single recompute point for AppKit-level mouse interception by the GPUI
   // host NSView. Every reason to intercept ORs in here so one feature's
@@ -304,6 +311,16 @@ class TangentBrowserView : public BrowserView,
   // foreign space is displayed via transplant).
   std::string ActiveSpaceIdString();
   Profile* ActiveSpaceProfile();
+
+  // Mounts one logical space into this viewport's profile presenter. The
+  // compatibility NativeViewHost displays only the selected presenter's
+  // native view; Browser ownership, command routing, extensions, and the
+  // complete ordered tab collection all remain on the presenter.
+  void MountDisplayedSpace(Profile* profile,
+                           const std::string& space_id,
+                           int32_t preferred_session_id = -1);
+  void OnPresenterMountCompleted(int32_t preferred_session_id,
+                                 PresenterTransactionResult result);
 
   // Makes this (hidden, foreign-profile home) browser's registry-assignment
   // space follow the space a visible window is currently displaying via
@@ -599,6 +616,10 @@ class TangentBrowserView : public BrowserView,
   // MarkHeadlessHomeBrowser.
   bool headless_home_browser_ = false;
 
+  // Stable process-lifetime identity of this physical user viewport. Empty
+  // for internal presenter/parking Browsers, which are never viewports.
+  std::string viewport_id_;
+
   // While the sidebar resize handle is being dragged (GPUI emits
   // sidebar_resize_started/_ended), mouse events are forwarded to GPUI even
   // inside the content bounds so the drag keeps tracking over web content.
@@ -690,6 +711,7 @@ class TangentBrowserView : public BrowserView,
   // list to GPUI on load / change. Owned here so its observation ends with the
   // window; created in InitGpuiBridge.
   std::unique_ptr<ReadingListBridge> reading_list_bridge_;
+  std::string reading_list_profile_key_;
 
   // Per-feature controllers (the ReadingListBridge shape: owned unique_ptr,
   // raw_ptr back-reference into this view), created in InitGpuiBridge once

@@ -59,8 +59,7 @@ GURL FaviconSignalUrl(content::WebContents* contents) {
   if (!contents) {
     return GURL();
   }
-  content::NavigationEntry* entry =
-      contents->GetController().GetVisibleEntry();
+  content::NavigationEntry* entry = contents->GetController().GetVisibleEntry();
   if (!entry || !entry->GetFavicon().valid) {
     return GURL();
   }
@@ -136,7 +135,7 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
   if (!png || !png->size()) {
     return {};
   }
-  return std::vector<uint8_t>(png->data(), png->data() + png->size());
+  return std::vector<uint8_t>(png->begin(), png->end());
 }
 
 TangentFaviconController::TangentFaviconController(TangentBrowserView* view)
@@ -146,8 +145,8 @@ TangentFaviconController::~TangentFaviconController() = default;
 
 TangentFaviconController::HostIcon::HostIcon() = default;
 TangentFaviconController::HostIcon::HostIcon(HostIcon&&) = default;
-TangentFaviconController::HostIcon& TangentFaviconController::HostIcon::
-operator=(HostIcon&&) = default;
+TangentFaviconController::HostIcon&
+TangentFaviconController::HostIcon::operator=(HostIcon&&) = default;
 TangentFaviconController::HostIcon::~HostIcon() = default;
 
 std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
@@ -181,10 +180,10 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
     // smaller fresh DB hit cannot transiently downgrade the icon.
     const bool icon_swapped =
         signal_changed && !entry.signal_icon_url.is_empty();
-    entry.min_accept = (icon_swapped || entry.image.IsEmpty())
-                           ? 0
-                           : std::min(entry.image.Width(),
-                                      entry.image.Height());
+    entry.min_accept =
+        (icon_swapped || entry.image.IsEmpty())
+            ? 0
+            : std::min(entry.image.Width(), entry.image.Height());
     entry.signal_icon_url = signal;
     StartLookup(host, page_url, profile, contents);
   }
@@ -193,12 +192,12 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
     return {};
   }
   const size_t appearance = dark_background ? 1 : 0;
-  if (!entry.processed_done[appearance]) {
-    entry.processed_png[appearance] =
+  if (!entry.processed_done.at(appearance)) {
+    entry.processed_png.at(appearance) =
         FaviconPngForAppearance(entry.image, dark_background);
-    entry.processed_done[appearance] = true;
+    entry.processed_done.at(appearance) = true;
   }
-  return entry.processed_png[appearance];
+  return entry.processed_png.at(appearance);
 }
 
 void TangentFaviconController::StartLookup(const std::string& host,
@@ -256,10 +255,9 @@ void TangentFaviconController::OnFaviconServiceResult(
         size > std::max(entry.pixel_size, entry.min_accept)) {
       entry.image = gfx::Image::CreateFrom1xPNGBytes(result.bitmap_data);
       entry.pixel_size = size;
-      entry.processed_done[0] = entry.processed_done[1] = false;
+      entry.processed_done.fill(false);
       improved = true;
-      VLOG(1) << "Tangent favicon: local DB icon " << size << "px for "
-              << host;
+      VLOG(1) << "Tangent favicon: local DB icon " << size << "px for " << host;
     }
   }
   // Below the hi-res bar: chase the page's own declared large icon while the
@@ -356,7 +354,7 @@ void TangentFaviconController::OnPageIconDownloaded(
   }
   entry.image = gfx::Image::CreateFrom1xBitmap(*best);
   entry.pixel_size = best_size;
-  entry.processed_done[0] = entry.processed_done[1] = false;
+  entry.processed_done.fill(false);
   VLOG(1) << "Tangent favicon: page icon " << best_size << "px for " << host;
   ResyncFavicons();
 }

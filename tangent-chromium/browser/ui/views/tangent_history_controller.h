@@ -14,6 +14,8 @@ namespace history {
 class QueryResults;
 }
 
+class Profile;
+
 namespace tangent {
 
 class TangentBrowserView;
@@ -22,13 +24,13 @@ class TangentHistoryController {
  public:
   explicit TangentHistoryController(TangentBrowserView* view);
   TangentHistoryController(const TangentHistoryController&) = delete;
-  TangentHistoryController& operator=(const TangentHistoryController&) =
-      delete;
+  TangentHistoryController& operator=(const TangentHistoryController&) = delete;
   ~TangentHistoryController();
 
   void HandleHistoryQuery(const std::string& text);
   void HandleHistoryOpen(const std::string& url);
   void HandleHistoryDelete(const std::string& url);
+  void RebindProfile(Profile* profile);
 
   // Panel closed: cancel any in-flight HistoryService query (the
   // StopPaletteAutocomplete precedent).
@@ -45,6 +47,8 @@ class TangentHistoryController {
   // result set.
   base::CancelableTaskTracker history_task_tracker_;
   std::u16string history_query_text_;
+  std::string profile_key_;
+  std::string query_profile_key_;
 
   base::WeakPtrFactory<TangentHistoryController> weak_factory_{this};
 };

@@ -4,6 +4,7 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_FAVICON_CONTROLLER_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_FAVICON_CONTROLLER_H_
 
+#include <array>
 #include <map>
 #include <string>
 #include <vector>
@@ -68,8 +69,7 @@ class TangentFaviconController {
  public:
   explicit TangentFaviconController(TangentBrowserView* view);
   TangentFaviconController(const TangentFaviconController&) = delete;
-  TangentFaviconController& operator=(const TangentFaviconController&) =
-      delete;
+  TangentFaviconController& operator=(const TangentFaviconController&) = delete;
   ~TangentFaviconController();
 
   // Appearance-processed PNG of the best icon known for `page_url`'s host,
@@ -119,8 +119,8 @@ class TangentFaviconController {
 
     // Appearance-processed PNG, encoded once per appearance then served
     // from here ([0] light space, [1] dark space).
-    std::vector<uint8_t> processed_png[2];
-    bool processed_done[2] = {false, false};
+    std::array<std::vector<uint8_t>, 2> processed_png;
+    std::array<bool, 2> processed_done = {false, false};
   };
 
   // Kicks stage 1 for `host`. `contents` may be null (no stage 2 then).

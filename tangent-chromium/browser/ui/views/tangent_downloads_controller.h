@@ -28,6 +28,9 @@ class TangentDownloadsController : public content::DownloadManager::Observer,
       delete;
   ~TangentDownloadsController() override;
 
+  // Rebinds the DownloadManager observation to the displayed space profile.
+  void RebindProfile(Profile* profile);
+
   // Downloads library panel (`downloads_*` GPUI events). HandleDownloadsQuery
   // enumerates GetAllDownloads (synchronous — no task tracker), filters by
   // substring on filename/host, sorts newest-first, caps, and pushes
@@ -67,6 +70,7 @@ class TangentDownloadsController : public content::DownloadManager::Observer,
   void RefreshDownloadsList();
 
   raw_ptr<TangentBrowserView> view_;
+  std::string profile_key_;
 
   // Downloads library panel's current search text, retained so a
   // downloads_remove can re-run the same query to reconcile the pushed list.

@@ -10,6 +10,8 @@
 #include "base/memory/raw_ptr.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 
+class Profile;
+
 namespace tangent {
 
 class TangentBrowserView;
@@ -36,6 +38,7 @@ class TangentPaletteAutocompleteController
   void HandlePaletteSuggestionChosen(const std::string& target,
                                      const std::string& url);
   void StopPaletteAutocomplete();
+  void RebindProfile(Profile* profile);
 
   // AutocompleteController::Observer: fires synchronously during Start()
   // (history/URL/what-you-typed matches) and again as async search
@@ -48,6 +51,11 @@ class TangentPaletteAutocompleteController
   void PushPaletteSuggestions();
 
   raw_ptr<TangentBrowserView> view_;
+
+  // The displayed profile that constructed `controller_`. A viewport may switch
+  // profiles without being recreated; profile-scoped autocomplete state must be
+  // rebuilt at that boundary.
+  std::string profile_key_;
 
   // Omnibox autocomplete stack backing the command palette (lazily created on
   // the first `palette_query`; owned + observed via AddObserver(this)).

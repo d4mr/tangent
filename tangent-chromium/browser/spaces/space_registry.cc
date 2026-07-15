@@ -10,11 +10,11 @@
 #include "base/files/file_util.h"
 #include "base/files/important_file_writer.h"
 #include "base/functional/bind.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/path_service.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
@@ -24,6 +24,7 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
+#include "tangent/browser/session/tangent_workspace_model.h"
 #include "tangent/browser/spaces/space_tab_registry.h"
 
 namespace tangent {
@@ -38,8 +39,8 @@ std::string UuidToString(const std::array<uint8_t, 16>& id) {
   snprintf(buffer, sizeof(buffer),
            "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-"
            "%02x%02x%02x%02x%02x%02x",
-           id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7], id[8],
-           id[9], id[10], id[11], id[12], id[13], id[14], id[15]);
+           id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7], id[8], id[9],
+           id[10], id[11], id[12], id[13], id[14], id[15]);
   return std::string(buffer);
 }
 
@@ -64,8 +65,8 @@ std::optional<std::array<uint8_t, 16>> UuidFromString(
 
 std::array<uint8_t, 16> GenerateSpaceId() {
   base::Uuid uuid = base::Uuid::GenerateRandomV4();
-  return UuidFromString(uuid.AsLowercaseString()).value_or(
-      std::array<uint8_t, 16>{});
+  return UuidFromString(uuid.AsLowercaseString())
+      .value_or(std::array<uint8_t, 16>{});
 }
 
 }  // namespace
@@ -188,9 +189,9 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
     space.saved_group_guid.clear();
     SpaceTabRegistry::ForSpace(IdToString(space.id))->ResetPartition();
     rebound_any = true;
-    VLOG(1) << "Tangent spaces: profile '" << deleted_key
-            << "' deleted; space " << IdToString(space.id)
-            << " re-bound to '" << target_key << "' (partition reset)";
+    VLOG(1) << "Tangent spaces: profile '" << deleted_key << "' deleted; space "
+            << IdToString(space.id) << " re-bound to '" << target_key
+            << "' (partition reset)";
   }
   if (!rebound_any) {
     return;
@@ -335,6 +336,8 @@ std::string SpaceRegistry::RemoveSpace(const std::string& id_string) {
   bool was_active = (active_space_id_ == *id);
   for (auto it = spaces_.begin(); it != spaces_.end(); ++it) {
     if (it->id == *id) {
+      TangentWorkspaceModel::GetInstance()->RemoveClosedEntriesForSpace(
+          id_string);
       spaces_.erase(it);
       break;
     }
@@ -399,7 +402,8 @@ void SpaceRegistry::Load() {
   if (!base::ReadFileToString(path, &contents)) {
     return;  // First run.
   }
-  std::optional<base::Value> parsed = base::JSONReader::Read(contents, base::JSON_PARSE_RFC);
+  std::optional<base::Value> parsed =
+      base::JSONReader::Read(contents, base::JSON_PARSE_RFC);
   if (!parsed || !parsed->is_dict()) {
     LOG(WARNING) << "TangentSpaces.json unparseable; starting fresh";
     return;
@@ -483,12 +487,15 @@ void SpaceRegistry::Save() {
   root.Set("spaces", std::move(spaces));
   root.Set("active_space", UuidToString(active_space_id_));
 
-  std::optional<std::string> json = base::WriteJsonWithOptions(
-      root, base::JSONWriter::OPTIONS_PRETTY_PRINT);
-  if (json &&
-      !base::ImportantFileWriter::WriteFileAtomically(path, *json)) {
+  std::optional<std::string> json =
+      base::WriteJsonWithOptions(root, base::JSONWriter::OPTIONS_PRETTY_PRINT);
+  if (json && !base::ImportantFileWriter::WriteFileAtomically(path, *json)) {
     LOG(ERROR) << "Failed to persist Tangent spaces to " << path;
   }
+  // TangentSpaces.json remains a migration-era compatibility file. The
+  // account-global protobuf snapshot is the crash-safe coherent record.
+  TangentWorkspaceModel::GetInstance()->NotifyMutation(
+      WorkspaceMutationUrgency::kCoalesced);
 }
 
 }  // namespace tangent

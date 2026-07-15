@@ -3,7 +3,8 @@
 
 #include "tangent/browser/tangent_headless_registry.h"
 
-#include <set>
+#include <map>
+#include <utility>
 
 #include "base/no_destructor.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -13,27 +14,71 @@ namespace tangent {
 
 namespace {
 
-std::set<int32_t>& HeadlessHomeWindowIds() {
-  static base::NoDestructor<std::set<int32_t>> ids;
-  return *ids;
+std::map<int32_t, InternalBrowserInfo>& InternalBrowsers() {
+  static base::NoDestructor<std::map<int32_t, InternalBrowserInfo>> browsers;
+  return *browsers;
 }
 
 }  // namespace
 
+void RegisterInternalBrowser(int32_t window_session_id,
+                             InternalBrowserRole role,
+                             std::string viewport_id) {
+  if (role == InternalBrowserRole::kNone) {
+    return;
+  }
+  InternalBrowsers().insert_or_assign(
+      window_session_id,
+      InternalBrowserInfo{role, std::move(viewport_id), std::string()});
+}
+
+void UnregisterInternalBrowser(int32_t window_session_id) {
+  InternalBrowsers().erase(window_session_id);
+}
+
+const InternalBrowserInfo* GetInternalBrowserInfo(int32_t window_session_id) {
+  auto it = InternalBrowsers().find(window_session_id);
+  return it == InternalBrowsers().end() ? nullptr : &it->second;
+}
+
+InternalBrowserRole GetInternalBrowserRole(int32_t window_session_id) {
+  const InternalBrowserInfo* info = GetInternalBrowserInfo(window_session_id);
+  return info ? info->role : InternalBrowserRole::kNone;
+}
+
+bool IsInternalBrowserWindowId(int32_t window_session_id) {
+  return GetInternalBrowserRole(window_session_id) !=
+         InternalBrowserRole::kNone;
+}
+
+void SetInternalBrowserMountedSpace(int32_t window_session_id,
+                                    std::string space_id) {
+  auto it = InternalBrowsers().find(window_session_id);
+  if (it != InternalBrowsers().end()) {
+    it->second.mounted_space_id = std::move(space_id);
+  }
+}
+
 void RegisterHeadlessHomeWindow(int32_t window_session_id) {
-  HeadlessHomeWindowIds().insert(window_session_id);
+  RegisterInternalBrowser(window_session_id, InternalBrowserRole::kParking,
+                          std::string());
 }
 
 void UnregisterHeadlessHomeWindow(int32_t window_session_id) {
-  HeadlessHomeWindowIds().erase(window_session_id);
+  UnregisterInternalBrowser(window_session_id);
 }
 
 bool IsHeadlessHomeWindowId(int32_t window_session_id) {
-  return HeadlessHomeWindowIds().count(window_session_id) > 0;
+  return GetInternalBrowserRole(window_session_id) ==
+         InternalBrowserRole::kParking;
 }
 
 bool IsHeadlessHomeBrowser(const BrowserWindowInterface* browser) {
   return browser && IsHeadlessHomeWindowId(browser->GetSessionID().id());
+}
+
+bool IsInternalBrowser(const BrowserWindowInterface* browser) {
+  return browser && IsInternalBrowserWindowId(browser->GetSessionID().id());
 }
 
 }  // namespace tangent

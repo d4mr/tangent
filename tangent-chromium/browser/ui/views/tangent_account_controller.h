@@ -4,11 +4,15 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_ACCOUNT_CONTROLLER_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_ACCOUNT_CONTROLLER_H_
 
+#include <string>
+
 #include "base/memory/raw_ptr.h"
 #include "base/scoped_observation.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_service_observer.h"
+
+class Profile;
 
 namespace tangent {
 
@@ -28,13 +32,15 @@ class TangentAccountController : public signin::IdentityManager::Observer,
  public:
   explicit TangentAccountController(TangentBrowserView* view);
   TangentAccountController(const TangentAccountController&) = delete;
-  TangentAccountController& operator=(const TangentAccountController&) =
-      delete;
+  TangentAccountController& operator=(const TangentAccountController&) = delete;
   ~TangentAccountController() override;
 
   // Push the profile's account state (signed-in identity, avatar, coarse sync
   // state) to GPUI.
   void SyncAccountToGpui();
+
+  // Rebinds profile-keyed observations when the viewport changes spaces.
+  void RebindProfile(Profile* profile);
 
   // account_signin / account_settings GPUI event handlers (account chip).
   void HandleAccountSignin();
@@ -57,6 +63,7 @@ class TangentAccountController : public signin::IdentityManager::Observer,
 
  private:
   raw_ptr<TangentBrowserView> view_;
+  std::string profile_key_;
 
   base::ScopedObservation<signin::IdentityManager,
                           signin::IdentityManager::Observer>

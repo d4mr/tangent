@@ -37,12 +37,31 @@ TangentPaletteAutocompleteController::TangentPaletteAutocompleteController(
 TangentPaletteAutocompleteController::~TangentPaletteAutocompleteController() =
     default;
 
+void TangentPaletteAutocompleteController::RebindProfile(Profile* profile) {
+  const std::string profile_key =
+      profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
+  if (profile_key_ == profile_key) {
+    return;
+  }
+  if (controller_) {
+    controller_->RemoveObserver(this);
+    controller_.reset();
+  }
+  profile_key_ = profile_key;
+#if BUILDFLAG(IS_MAC)
+  if (view_->gpui_handle()) {
+    SetPaletteSuggestionsGpuiMac(view_->gpui_handle(), {});
+  }
+#endif
+}
+
 void TangentPaletteAutocompleteController::HandlePaletteQuery(
     const std::string& input) {
-  Profile* profile = view_->browser()->profile();
+  Profile* profile = view_->DisplayedProfile();
   if (!profile) {
     return;
   }
+  RebindProfile(profile);
   // Empty input: no query to run. Tangent's palette shows its own open-tab
   // matches while empty, so just stop + clear any prior suggestions.
   if (input.empty()) {
@@ -86,6 +105,10 @@ void TangentPaletteAutocompleteController::HandlePaletteQuery(
 void TangentPaletteAutocompleteController::OnResultChanged(
     AutocompleteController* controller,
     bool default_match_changed) {
+  Profile* profile = view_->DisplayedProfile();
+  if (!profile || profile->GetBaseName().AsUTF8Unsafe() != profile_key_) {
+    return;
+  }
   PushPaletteSuggestions();
 }
 
@@ -120,9 +143,9 @@ void TangentPaletteAutocompleteController::PushPaletteSuggestions() {
     suggestion.kind = kind;
     // Title: search rows show the query text (contents); url/history rows show
     // the page title (description) when present, else the URL text (contents).
-    const std::u16string& title =
-        (kind != 1 && !match.description.empty()) ? match.description
-                                                  : match.contents;
+    const std::u16string& title = (kind != 1 && !match.description.empty())
+                                      ? match.description
+                                      : match.contents;
     suggestion.title = base::UTF16ToUTF8(title);
     suggestion.url = match.destination_url.spec();
     suggestions.push_back(std::move(suggestion));

@@ -1,0 +1,113 @@
+// Copyright 2026 The Tangent Authors
+
+syntax = "proto3";
+
+package tangent.proto;
+
+option optimize_for = LITE_RUNTIME;
+
+message NavigationSnapshot {
+  // SerializedNavigationEntry::WriteToPickle output.
+  bytes pickle = 1;
+  int32 original_index = 2;
+}
+
+message TabSnapshot {
+  string tab_uuid = 1;
+  string profile_key = 2;
+  string space_uuid = 3;
+  bool pinned = 4;
+  string saved_guid = 5;
+  string custom_title = 6;
+  string opener_tab_uuid = 7;
+  int64 last_active_time_micros = 8;
+  string extension_app_id = 9;
+  string session_storage_namespace_id = 10;
+  int32 selected_navigation_index = 11;
+  repeated NavigationSnapshot navigations = 12;
+  string fallback_url = 13;
+  string fallback_title = 14;
+  bytes favicon_png = 15;
+}
+
+message SplitSnapshot {
+  string primary_tab_uuid = 1;
+  string secondary_tab_uuid = 2;
+  double ratio = 3;
+  uint32 active_pane = 4;
+}
+
+message ArchiveSnapshot {
+  string url = 1;
+  string title = 2;
+  bytes favicon_png = 3;
+}
+
+message ThemeSnapshot {
+  repeated string colors = 1;
+  double grain = 2;
+  int32 appearance = 3;
+}
+
+message SpaceSnapshot {
+  string space_uuid = 1;
+  string name = 2;
+  string icon = 3;
+  string profile_key = 4;
+  string saved_group_guid = 5;
+  ThemeSnapshot theme = 6;
+  repeated string ordered_tab_uuids = 7;
+  repeated SplitSnapshot splits = 8;
+  repeated ArchiveSnapshot archive = 9;
+}
+
+message SpaceTabSelection {
+  string space_uuid = 1;
+  string tab_uuid = 2;
+}
+
+message ViewportSnapshot {
+  string viewport_uuid = 1;
+  string displayed_space_uuid = 2;
+  string selected_tab_uuid = 3;
+  repeated SpaceTabSelection per_space_last_tab = 4;
+  int32 x = 5;
+  int32 y = 6;
+  int32 width = 7;
+  int32 height = 8;
+  int32 show_state = 9;
+  string workspace = 10;
+  bool visible_on_all_workspaces = 11;
+  uint64 focus_rank = 12;
+}
+
+message ClosedEntrySnapshot {
+  string closed_entry_uuid = 1;
+  TabSnapshot tab = 2;
+  string original_space_uuid = 3;
+  uint32 original_index = 4;
+  int64 closed_at_micros = 5;
+  string reason = 6;
+}
+
+message WorkspaceSnapshot {
+  uint32 schema_version = 1;
+  uint32 minimum_reader_version = 2;
+  uint64 sequence = 3;
+  int64 written_at_micros = 4;
+  bool clean_shutdown = 5;
+  string migration_state = 6;
+  repeated SpaceSnapshot spaces = 7;
+  repeated TabSnapshot tabs = 8;
+  repeated ViewportSnapshot viewports = 9;
+  repeated ClosedEntrySnapshot closed_entries = 10;
+  repeated string profile_tombstones = 11;
+}
+
+message WorkspaceEnvelope {
+  uint32 magic = 1;
+  uint32 envelope_version = 2;
+  uint64 sequence = 3;
+  bytes payload = 4;
+  bytes sha256 = 5;
+}
