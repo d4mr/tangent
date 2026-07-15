@@ -1,35 +1,42 @@
 /*
  * Tangent's browser chrome - C FFI
  *
- * Tabs and spaces are PROCESS-GLOBAL; each host window is a viewport with its
- * own active tab, URL bar, and palette. All functions must be called on the
+ * Spaces are PROCESS-GLOBAL; each host window is a viewport with its own
+ * tab set, active tab, URL bar, and palette. (Tabs, saved tabs, and the
+ * active space are PER-WINDOW because windows can host different Chrome
+ * profiles.) All functions must be called on the
  * host's main (UI) thread.
  *
  * Lifecycle:
  * 1. tangent_gpui_init() once at startup
  * 2. tangent_gpui_create_window() per browser window (user_data routes
  *    callbacks back to the host's window object)
- * 3. Push global state with set_tabs()/set_spaces(); per-window state with
- *    window_set_active_tab()/window_set_url_text()
+ * 3. Push global state with tangent_gpui_set_spaces(); per-window state
+ *    with tangent_gpui_window_set_tabs()/window_set_active_tab()/
+ *    window_set_url_text()/...
  * 4. Drive with window_on_frame() at display cadence; forward input with
  *    window_handle_mouse()/window_handle_key()
  * 5. tangent_gpui_destroy_window() when the host window closes
  *
- * Event JSON contract (TangentEventCallback):
- *   {"type":"tab_selected","tab_id":"<uuid>"}      user clicked a tab
- *   {"type":"space_selected","space_id":"<uuid>"}  user clicked a space
- *   {"type":"space_menu_requested","space_id":"<uuid>"}
- *                                                  right-click: rename/icon/
- *                                                  switch-profile menu
- *   {"type":"navigate","target":"active"|"new_tab","input":"<text>"}
- *                                                  palette submitted
- *   {"type":"palette_opened"}                      start forwarding key events
- *   {"type":"palette_closed"}                      stop forwarding key events
- *   {"type":"tab_save_requested","tab_id":"<uuid>"} save a tab to the space
- *   {"type":"saved_tab_open","url":"<url>"}        open/focus a saved tab
- *   {"type":"space_theme_changed","space_id":"<uuid>",
- *          "colors":["#rrggbb",...],"grain":<f>,"appearance":0|1}
- *                                                  interim alt-click theme cycle
+ * Event contract (TangentEventCallback):
+ *   Every chrome->host event is a serde-serialized `HostEvent` variant
+ *   (see src/host_event.rs), one JSON object per callback, shaped as
+ *   `{"type":"snake_case_variant", ...fields}`. The C++ side dispatches
+ *   on the `type` string. Examples:
+ *     {"type":"tab_selected","tab_id":"<uuid>"}      user clicked a tab
+ *     {"type":"space_selected","space_id":"<uuid>"}  user clicked a space
+ *     {"type":"navigate","target":"active"|"new_tab","input":"<text>"}
+ *     {"type":"palette_opened"} / {"type":"palette_closed"}
+ *                                        start/stop forwarding key events
+ *   Field names are part of the contract; adding a message means adding a
+ *   HostEvent variant in Rust and a handler in the C++ dispatch table.
+ *
+ * ABI rules:
+ *   All structs use natural (default) alignment — NEVER pack(1); Rust's
+ *   #[repr(C)] mirrors are not packed. Struct evolution is APPEND-ONLY:
+ *   new fields go last so the leading layout never moves. Field order
+ *   below matches the Rust declaration order exactly; the layout is
+ *   frozen by tests/abi_drift.rs.
  */
 
 #ifndef TANGENT_GPUI_H
@@ -43,51 +50,170 @@
 extern "C" {
 #endif
 
-/* Global tab info. Active-ness is per-window, not part of the tab. */
+/* ===== Structs (mirror src/lib.rs #[repr(C)] types by layout) ===== */
+
+/* One tab row (Rust: TabInfo). Whether a tab is active is per-window
+ * (tangent_gpui_window_set_active_tab), not part of the tab.
+ * Layout (64-bit): size 88, align 8. */
 typedef struct {
-    uint8_t id[16];            /* UUID bytes */
-    const char* title;         /* null-terminated UTF-8 */
-    const char* url;           /* null-terminated UTF-8 */
-    const char* favicon_url;   /* null-terminated UTF-8, may be NULL */
-    bool is_pinned;
+    uint8_t id[16];             /* tab UUID bytes */
+    const char* title;          /* null-terminated UTF-8 */
+    const char* url;            /* null-terminated UTF-8 */
+    const char* favicon_url;    /* null-terminated UTF-8, may be NULL */
+    const uint8_t* favicon_png; /* favicon PNG bytes, may be NULL; owned by
+                                 * the host only for the duration of the
+                                 * call — Rust copies before returning */
+    size_t favicon_png_len;     /* 0 when favicon_png is NULL */
+    bool is_pinned;             /* tab is pinned */
+    bool is_loading;            /* WebContents is currently loading */
+    bool is_audible;            /* tab is producing audible sound */
+    bool is_muted;              /* tab audio is muted */
+    uint32_t split_group;       /* non-zero split group id: two tabs in the
+                                 * same side-by-side split carry the same
+                                 * value so the sidebar renders them as a
+                                 * grouped pair; 0 = not in any split */
+    bool is_reader;             /* tab is showing the distilled reader view
+                                 * (chrome-distiller:// URL); drives the
+                                 * URL-strip reader toggle's active state.
+                                 * Appended after split_group (append-only
+                                 * ABI). */
+    uint8_t space_id[16];       /* owning space UUID bytes. The host pushes
+                                 * the union of the displayed profile's
+                                 * spaces' tabs (space swipe renders neighbor
+                                 * columns); the chrome filters renders to
+                                 * the active space. Appended LAST (append-only
+                                 * ABI). */
 } TangentTabInfo;
 
-/* Global space (workspace) info. Every space is pinned to one Chrome
- * profile; profiles give full isolation and independent per-profile sync. */
+/* Global space (workspace) info (Rust: SpaceInfo). Every space is pinned to
+ * one Chrome profile; profiles give full isolation and independent
+ * per-profile sync. Switching a space's profile is a host-side operation
+ * that re-pushes the space list.
+ * Layout (64-bit): size 72, align 8. */
 typedef struct {
-    uint8_t id[16];            /* UUID bytes */
+    uint8_t id[16];            /* space UUID bytes */
     const char* name;          /* null-terminated UTF-8 */
-    const char* icon;          /* null-terminated UTF-8 (emoji) */
+    const char* icon;          /* null-terminated UTF-8: emoji or namespaced
+                                * vector id, e.g. "phosphor:house" */
     const char* profile_id;    /* profile dir key, e.g. "Profile 1" */
     const char* profile_name;  /* human-readable profile name */
-    /* Per-space theme. Up to 4 seed colors packed 0xRRGGBBAA (0 = unset;
-     * all-unset falls back to the default dark theme), grain 0..1, and
-     * appearance (0 = dark, 1 = light). Field order MUST match Rust's
-     * SpaceInfo (natural alignment, not packed). */
-    uint32_t seed_colors[4];
-    float grain;
-    uint8_t appearance;
+    uint32_t seed_colors[4];   /* per-space theme: up to 4 seed colors packed
+                                * 0xRRGGBBAA; 0 = unset (all-unset falls back
+                                * to the default dark theme) */
+    float grain;               /* film-noise amount, 0..1 */
+    uint8_t appearance;        /* 0 = dark, 1 = light */
 } TangentSpaceInfo;
 
-/* A saved tab belonging to a space's SavedTabGroup. */
+/* A saved tab belonging to a space's SavedTabGroup
+ * (Rust: SavedTabInfo). Layout (64-bit): size 72, align 8. */
 typedef struct {
-    uint8_t id[16];            /* saved-tab UUID bytes */
-    const char* title;         /* null-terminated UTF-8 */
-    const char* url;           /* null-terminated UTF-8 */
-    const uint8_t* favicon_png;/* PNG bytes, may be NULL; copied during call */
-    size_t favicon_png_len;    /* 0 when NULL */
-    uint8_t space_id[16];      /* owning space UUID bytes */
+    uint8_t id[16];             /* SavedTabGroupTab saved_tab_guid bytes */
+    const char* title;          /* null-terminated UTF-8 */
+    const char* url;            /* null-terminated UTF-8 */
+    const uint8_t* favicon_png; /* PNG bytes, may be NULL; copied during call */
+    size_t favicon_png_len;     /* 0 when NULL */
+    uint8_t space_id[16];       /* owning space UUID bytes; the sidebar shows
+                                 * the active space's saved tabs */
+    bool is_loaded;             /* a live WebContents currently materializes
+                                 * this saved tab */
+    bool is_active;             /* the materialization is the window's current
+                                 * active tab */
 } TangentSavedTabInfo;
 
 
 typedef struct {
-    const char* title;         /* display title, null-terminated UTF-8 */
-    const char* url;           /* exact destination URL, null-terminated UTF-8 */
-    uint8_t kind;              /* 0 = url, 1 = search, 2 = history */
+    const char* title;          /* null-terminated UTF-8 */
+    const char* url;            /* null-terminated UTF-8 */
+    const uint8_t* favicon_png; /* PNG bytes, may be NULL; copied during call */
+    size_t favicon_png_len;     /* 0 when NULL */
+} TangentArchivedTabInfo;
+
+/* A Reading List entry (Rust: ReadingListEntryInfo). Strings are only valid
+ * for the duration of the call. Layout (64-bit): size 32, align 8. */
+typedef struct {
+    const char* url;            /* null-terminated UTF-8 */
+    const char* title;          /* null-terminated UTF-8 */
+    bool is_read;               /* entry has been marked read */
+    int64_t added_time_unix_sec;/* when the entry was added (unix seconds) */
+} TangentReadingListEntryInfo;
+
+/* A Note (Rust: NoteInfo). Bodies ride the push so a row-click opens with
+ * zero round-trip. Layout (64-bit): size 40, align 8. */
+typedef struct {
+    const char* id;             /* note UUID as a string, null-terminated */
+    const char* title;          /* null-terminated UTF-8 */
+    const char* body;           /* null-terminated UTF-8 */
+    int64_t updated_time_unix_sec; /* last update (unix seconds) */
+    const char* space_id;       /* owning space UUID as a string (same
+                                 * convention as id). The host pushes the
+                                 * whole displayed profile's notes,
+                                 * space-tagged; GPUI filters renders to the
+                                 * active space. Appended LAST (append-only
+                                 * ABI). */
+} TangentNoteInfo;
+
+/* A History entry (Rust: HistoryEntryInfo). Layout: size 32, align 8. */
+typedef struct {
+    const char* url;            /* null-terminated UTF-8 */
+    const char* title;          /* null-terminated UTF-8 */
+    const char* host;           /* null-terminated UTF-8 (display host) */
+    int64_t visit_time_unix_sec;/* visit time (unix seconds) */
+} TangentHistoryEntryInfo;
+
+/* One Downloads-library row (Rust: DownloadRowInfo) — the plural list push,
+ * NOT the singular download pill (tangent_gpui_window_set_download). Strings
+ * and icon bytes are only valid during the call — Rust copies.
+ * Layout (64-bit): size 64, align 8. */
+typedef struct {
+    const char* filename;       /* null-terminated UTF-8 */
+    const char* kind;           /* file-kind label, null-terminated UTF-8 */
+    const char* host;           /* originating host, null-terminated UTF-8 */
+    const char* path;           /* local file path, null-terminated UTF-8 */
+    int64_t time_unix_sec;      /* download time (unix seconds) */
+    uint32_t id;                /* host-side download id */
+    const uint8_t* icon_png;    /* 32px PNG of the file-type icon (NULL when
+                                 * the host has none). Appended LAST
+                                 * (append-only ABI). */
+    size_t icon_png_len;        /* 0 when NULL */
+} TangentDownloadRowInfo;
+
+/* One Boosts-library row (Rust: BoostRowInfo). Strings only valid for the
+ * call. Layout (64-bit): origin@0, enabled@8, css_preview@16; size 24,
+ * align 8. */
+typedef struct {
+    const char* origin;         /* boosted site origin, null-terminated UTF-8 */
+    bool enabled;               /* boost is currently enabled */
+    const char* css_preview;    /* CSS preview snippet, null-terminated UTF-8 */
+} TangentBoostRowInfo;
+
+/* An extension toolbar action (Rust: ExtensionActionInfo). Layout (64-bit):
+ * size 48, align 8. */
+typedef struct {
+    const char* id;             /* extension id, null-terminated UTF-8 */
+    const char* title;          /* action title, null-terminated UTF-8 */
+    const uint8_t* icon_png;    /* action icon PNG bytes, may be NULL;
+                                 * copied during the call */
+    size_t icon_png_len;        /* 0 when NULL */
+    const char* badge;          /* badge text, null-terminated UTF-8 */
+    bool has_popup;             /* action opens a popup when clicked */
+} TangentExtensionActionInfo;
+
+/* One command-palette omnibox autocomplete row (Rust: PaletteSuggestionInfo):
+ * history / search-suggestion / URL-completion match.
+ * Layout (64-bit): two pointers then a uint8_t; size 24, align 8. */
+typedef struct {
+    const char* title;          /* display title, null-terminated UTF-8 */
+    const char* url;            /* exact destination URL to navigate to when
+                                 * chosen, null-terminated UTF-8 */
+    uint8_t kind;               /* 0 = url, 1 = search, 2 = history */
 } TangentPaletteSuggestion;
 
-/* Callbacks carry the user_data given to tangent_gpui_create_window. */
+/* ===== Callbacks ===== */
+
+/* Callbacks carry the user_data given to tangent_gpui_create_window, so the
+ * host can route events without global lookups. */
 typedef void (*TangentEventCallback)(void* user_data, const char* event_json);
+/* Reports where web content should be positioned within a window. */
 typedef void (*TangentContentBoundsCallback)(void* user_data,
                                              int32_t x, int32_t y,
                                              int32_t width, int32_t height,
@@ -95,14 +221,23 @@ typedef void (*TangentContentBoundsCallback)(void* user_data,
 
 /* ===== Global ===== */
 
+/* Initialize logging. Call once before anything else. Returns 0. */
 int32_t tangent_gpui_init(void);
 
-void tangent_gpui_set_tabs(const TangentTabInfo* tabs, size_t count);
+/* Replace the global space set. Every window re-renders. */
 void tangent_gpui_set_spaces(const TangentSpaceInfo* spaces, size_t count);
-void tangent_gpui_set_saved_tabs(const TangentSavedTabInfo* tabs, size_t count);
-void tangent_gpui_set_active_space(const uint8_t* space_id);
 
+/* Bridge version string (static, never freed). */
 const char* tangent_gpui_version(void);
+
+/* ABI fingerprint: FNV-1a over (sizeof, alignof) of every row struct in this
+ * header, in declaration order (TabInfo, SpaceInfo, SavedTabInfo,
+ * ArchivedTabInfo, ReadingListEntry, Note, PaletteSuggestion,
+ * ExtensionAction, HistoryEntry, DownloadRow, BoostRow). The host computes
+ * the same fold over its POD mirrors at dlopen and refuses to bridge on
+ * mismatch — a stale dylib/host pair logs loudly instead of segfaulting on
+ * the first list push. Append new structs at the END; never reorder. */
+uint64_t tangent_gpui_abi_fingerprint(void);
 
 /* ===== Window lifecycle ===== */
 
@@ -121,25 +256,44 @@ void* tangent_gpui_create_window(
     TangentContentBoundsCallback content_bounds_callback
 );
 
+/* Destroy a window created with tangent_gpui_create_window. */
 void tangent_gpui_destroy_window(void* window);
 
 /* ===== Window events from the host ===== */
 
-/* Drive one GPUI frame; call at display cadence (e.g. 120Hz timer). */
-void tangent_gpui_window_on_frame(void* window);
+/* Drive one GPUI frame; call at display cadence (e.g. 120Hz timer).
+ * Returns false once the window is dead (a draw panicked and GPUI dropped
+ * it) — stop the frame timer for this window. */
+bool tangent_gpui_window_on_frame(void* window);
 
+/* Host window resized (logical points). */
 void tangent_gpui_window_resized(void* window, double width, double height);
+/* Backing scale factor changed (display move). */
 void tangent_gpui_window_set_scale(void* window, double scale_factor);
+/* Host window activation changed. */
 void tangent_gpui_window_set_active(void* window, bool active);
+/* Light/dark appearance changed. */
 void tangent_gpui_window_set_appearance(void* window, bool dark);
 
-/* Mouse kinds. */
+/* Mouse kinds. Scroll transport: SCROLL (3) is a plain wheel update — mouse
+ * wheel ticks, and fingers-down trackpad updates. Kinds 5/6/7 carry the
+ * trackpad gesture phase (NSEvent phase/momentumPhase, which the host's
+ * views-tree wheel fallback would otherwise drop) so the chrome can tell
+ * fingers-down scrolling from system momentum: a trackpad gesture forwards
+ * as SCROLL_BEGAN, SCROLL*, SCROLL_ENDED [, SCROLL_MOMENTUM*, SCROLL_ENDED]
+ * — the trailing ENDED closes the momentum stream when one ran; begins and
+ * ends carry zero deltas. Kinds 5/6/7 dispatch the same scroll-wheel
+ * event as 3, with touch_phase Started/Ended/Moved respectively (7 also
+ * flags the dispatch as momentum for phase-aware listeners). */
 typedef enum {
     TANGENT_MOUSE_DOWN = 0,
     TANGENT_MOUSE_UP = 1,
     TANGENT_MOUSE_MOVE = 2,
     TANGENT_MOUSE_SCROLL = 3,
     TANGENT_MOUSE_EXITED = 4,
+    TANGENT_MOUSE_SCROLL_BEGAN = 5,    /* scroll gesture began (fingers down) */
+    TANGENT_MOUSE_SCROLL_ENDED = 6,    /* gesture ended/cancelled (fingers up) */
+    TANGENT_MOUSE_SCROLL_MOMENTUM = 7, /* system-generated fling tick */
 } TangentMouseEventKind;
 
 /* Modifier bitmask: 1=control, 2=alt/option, 4=shift, 8=command, 16=fn. */
@@ -147,7 +301,8 @@ typedef enum {
 /*
  * Forward a mouse event in view-local logical points (origin top-left).
  * button: 0=left, 1=right, 2=middle, UINT32_MAX=none (moves).
- * click_count: for down/up; nonzero on moves means a drag.
+ * click_count: for down/up; nonzero on moves means a drag (tells which
+ * button is held during the move).
  * Returns true when the chrome consumed the event.
  */
 bool tangent_gpui_window_handle_mouse(
@@ -179,23 +334,193 @@ bool tangent_gpui_window_handle_key(
     bool is_held
 );
 
-/* ===== Window state from the host ===== */
+/* ===== Window state from the host: lists ===== */
 
-/* Which global tab this window is viewing (also updates the URL bar). */
-void tangent_gpui_window_set_active_tab(void* window, const uint8_t* tab_id);
+/* Replace ONE window's tab set (the union of its profile's windows). */
+void tangent_gpui_window_set_tabs(void* window,
+                                  const TangentTabInfo* tabs,
+                                  size_t count);
 
-/* URL bar text (e.g. while a navigation is in flight). */
-void tangent_gpui_window_set_url_text(void* window, const char* url);
+/* Replace ONE window's saved-tab set (all its profile's spaces; the sidebar
+ * filters to the window's active space). */
+void tangent_gpui_window_set_saved_tabs(void* window,
+                                        const TangentSavedTabInfo* tabs,
+                                        size_t count);
 
-/* Command palette. mode: 0=navigate, 1=new tab. */
-void tangent_gpui_window_open_palette(void* window, uint8_t mode);
-void tangent_gpui_window_close_palette(void* window);
-/* Omnibox autocomplete rows for the open palette (empty/count 0 clears them).
+/* Replace ONE window's archived-tabs list (host-pushed for the active
+ * space). */
+void tangent_gpui_window_set_archived_tabs(void* window,
+                                           const TangentArchivedTabInfo* tabs,
+                                           size_t count);
+
+/* Replace ONE window's Reading List (host-pushed newest-first from the
+ * profile's ReadingListModel). Strings are only valid for this call. */
+void tangent_gpui_window_set_reading_list(
+    void* window,
+    const TangentReadingListEntryInfo* entries,
+    size_t count);
+
+/* Replace ONE window's Notes (host-pushed newest-created-first for the
+ * active space). */
+void tangent_gpui_window_set_notes(void* window,
+                                   const TangentNoteInfo* notes,
+                                   size_t count);
+
+/* Replace ONE window's History result set (host-pushed newest-first for the
+ * current query). midnight_unix_sec = start of today in local time (unix
+ * seconds); today_ymd = today's civil date packed yyyymmdd. The two anchors
+ * let GPUI bucket by day without any timezone logic (host owns local time). */
+void tangent_gpui_window_set_history(void* window,
+                                     const TangentHistoryEntryInfo* entries,
+                                     size_t count,
+                                     int64_t midnight_unix_sec,
+                                     uint32_t today_ymd);
+
+/* Replace ONE window's Downloads-library rows (host-pushed, newest-first,
+ * already filtered by the current query). */
+void tangent_gpui_window_set_downloads(void* window,
+                                       const TangentDownloadRowInfo* rows,
+                                       size_t count);
+
+/* Replace ONE window's Boosts-library rows (host-pushed on library open and
+ * after every boost save). */
+void tangent_gpui_window_set_boosts(void* window,
+                                    const TangentBoostRowInfo* rows,
+                                    size_t count);
+
+/* Replace ONE window's extension toolbar actions (host-pushed for the
+ * active tab). */
+void tangent_gpui_window_set_extension_actions(
+    void* window,
+    const TangentExtensionActionInfo* actions,
+    size_t count);
+
+/* Omnibox autocomplete rows for the open palette (count 0 clears them).
  * Pushed by the host on each `palette_query` event. */
 void tangent_gpui_window_set_palette_suggestions(
     void* window,
     const TangentPaletteSuggestion* items,
     size_t count);
+
+/* ===== Window state from the host: scalars ===== */
+
+/* Which global tab this window is viewing (16 UUID bytes; also updates the
+ * URL bar). */
+void tangent_gpui_window_set_active_tab(void* window, const uint8_t* tab_id);
+
+/* Set the space ONE window is showing (16 UUID bytes). */
+void tangent_gpui_window_set_active_space(void* window,
+                                          const uint8_t* space_id);
+
+/* URL bar text (e.g. while a navigation is in flight). */
+void tangent_gpui_window_set_url_text(void* window, const char* url);
+
+/* Set ONE window's Google account state (host-pushed per profile). Strings
+ * only valid for the call. sync_state: 0=off, 1=on, 2=paused, 3=error. */
+void tangent_gpui_window_set_account(void* window,
+                                     bool signed_in,
+                                     const char* email,
+                                     const char* name,
+                                     const uint8_t* avatar_png,
+                                     size_t avatar_len,
+                                     uint8_t sync_state);
+
+/* Update a window's nav-cluster state (active tab's back/forward stack). */
+void tangent_gpui_window_set_nav_state(void* window,
+                                       bool can_go_back,
+                                       bool can_go_forward);
+
+/* Toggle HTML5 fullscreen: the chrome hides and the content hole fills
+ * the window; clearing restores the normal frame. */
+void tangent_gpui_window_set_fullscreen(void* window, bool fullscreen);
+
+/* Page theme color tinting the URL strip (0xRRGGBBAA; 0 alpha or 0 = none,
+ * strip falls back to the neutral viewport-top tone). */
+void tangent_gpui_window_set_url_bar_color(void* window, uint32_t rgba);
+
+/* Restore a window's sidebar width (logical px, clamped 160..420) — used by
+ * the space-switch handoff so the target window keeps the source's layout. */
+void tangent_gpui_window_set_sidebar_width(void* window, double width);
+
+/* Set the active tab's zoom percent (100 = default; the URL strip shows a
+ * reset indicator only when != 100). */
+void tangent_gpui_window_set_zoom(void* window, int32_t percent);
+
+/* Set ONE window's local hour (0-23) for the empty-state greeting. 255 (or
+ * any value > 23) leaves the greeting on its fallback. */
+void tangent_gpui_window_set_local_hour(void* window, uint8_t hour);
+
+/* Set (or clear) this window's download-pill indicator. state: 0=in
+ * progress, 1=complete, 2=cancelled, 3=none (clears the pill;
+ * filename/progress ignored). progress is a 0..1 fraction, or -1 when
+ * indeterminate. */
+void tangent_gpui_window_set_download(void* window,
+                                      const char* filename,
+                                      float progress,
+                                      uint8_t state);
+
+/* Set/clear this window's no-NTP empty (zero-tab) state. */
+void tangent_gpui_window_set_empty(void* window, bool empty);
+
+/* Latest captured web-content frame for glass overlays to blur (macOS: a
+ * borrowed IOSurfaceRef, retained by the callee for as long as the frame is
+ * displayed; the host may release its reference after return). NULL clears
+ * the frame when capture stops. Streamed per captured frame while a glass
+ * overlay is open. */
+void tangent_gpui_window_set_content_frame(void* window, void* io_surface);
+
+/* Show the ghost viewport: another window took this window's last tab.
+ * tab_uuid is the tab's UUID string; title its last known title. */
+void tangent_gpui_window_set_ghost(void* window,
+                                   const char* tab_uuid,
+                                   const char* title);
+
+/* Hide the ghost viewport (a tab is active in this window again). */
+void tangent_gpui_window_clear_ghost(void* window);
+
+/* ===== Host-driven UI (palette, editors, pickers) ===== */
+
+/* Command palette. mode: 0=navigate, 1=new tab. */
+void tangent_gpui_window_open_palette(void* window, uint8_t mode);
+void tangent_gpui_window_close_palette(void* window);
+
+/* Close any GPUI-owned transient surface. Extension popups use this only
+ * after Chromium's native popup has actually become visible, preserving the
+ * originating tile as a stable visual anchor while the document loads. */
+void tangent_gpui_window_close_transient_ui(void* window);
+
+/* Start the inline space-rename editor for space_id (a UUID string; from
+ * the space context menu's Rename command). The chrome seeds the buffer with the
+ * space's current name and routes keys until it emits space_renamed /
+ * rename_ended. */
+void tangent_gpui_window_begin_space_rename(void* window,
+                                            const char* space_id);
+
+/* Open the searchable emoji/Phosphor picker for a space (UUID
+ * string). */
+void tangent_gpui_window_begin_space_icon_picker(void* window,
+                                                 const char* space_id);
+
+/* Start the inline tab-rename editor for tab_id (a UUID string; in response
+ * to the tab menu's Rename). The chrome seeds the buffer with the tab's
+ * current title and routes keys until it emits tab_renamed / rename_ended. */
+void tangent_gpui_window_begin_tab_rename(void* window, const char* tab_id);
+
+/* Open the note capture panel for id (a note UUID string; the create
+ * round-trip / deep-link path). GPUI seeds the editor from the
+ * already-pushed note, so the host must push state (window_set_notes)
+ * BEFORE calling this. */
+void tangent_gpui_window_open_note(void* window, const char* id);
+
+/* Open the boost editor, seeded with the active origin's current CSS +
+ * enabled state (host-driven from the "Boost this site" trigger). */
+void tangent_gpui_window_open_boost_editor(void* window,
+                                           const char* origin,
+                                           const char* css,
+                                           bool enabled);
+
+
+void tangent_gpui_window_toggle_sidebar(void* window);
 
 #ifdef __cplusplus
 }

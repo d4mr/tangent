@@ -4,20 +4,20 @@
 //! ONLY from tokens — no literal colors here (that discipline is the design
 //! system). Builders return `Div`/`Stateful<Div>` so callers can keep
 //! composing: add children, chain listeners (`cx.listener(...)`), position.
-//!
-//! Interaction events the host consumes (JSON contract, see
-//! include/tangent_gpui.h and patches/design.md):
-//! - `{"type":"nav_back"}` / `{"type":"nav_forward"}` / `{"type":"nav_reload"}`
-//! - `{"type":"haptic","pattern":"alignment"|"level_change"|"generic"}`
-//! - `{"type":"tab_reordered","tab_id":"<uuid>","to_index":N}`
+//! Interaction events the host consumes are typed
+//! [`crate::host_event::HostEvent`] values (see include/tangent_gpui.h),
+//! emitted by the frame modules via `BrowserFrame::emit`.
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::time::Duration;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Context, Div, ElementId, Image, ImageFormat, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, ObjectFit, ParentElement, Render, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+    div, img, percentage, px, Animation, AnimationExt, App, AppContext, Context, Div, ElementId,
+    Hsla, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ObjectFit, ParentElement, Pixels, Point, Render, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, StyledImage, Transformation, Window,
 };
 use uuid::Uuid;
 
@@ -75,27 +75,22 @@ fn noise_image() -> Arc<Image> {
 /// ```
 pub fn space_backdrop(theme: &Theme) -> Div {
     let mut backdrop = div().size_full().relative().child(
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .flex_col()
-            .children(
-                theme
-                    .sidebar_segments()
-                    .into_iter()
-                    // Weight each segment by its stop gap so dragged offsets
-                    // reshape the sidebar gradient live (flex_1 = grow 1, basis
-                    // 0; here the grow factor carries the weight).
-                    .map(|(segment, weight)| {
-                        div()
-                            .w_full()
-                            .flex_grow(weight)
-                            .flex_shrink(1.0)
-                            .flex_basis(px(0.0))
-                            .bg(segment)
-                    }),
-            ),
+        div().absolute().inset_0().flex().flex_col().children(
+            theme
+                .sidebar_segments()
+                .into_iter()
+                // Weight each segment by its stop gap so dragged offsets
+                // reshape the sidebar gradient live (flex_1 = grow 1, basis
+                // 0; here the grow factor carries the weight).
+                .map(|(segment, weight)| {
+                    div()
+                        .w_full()
+                        .flex_grow(weight)
+                        .flex_shrink(1.0)
+                        .flex_basis(px(0.0))
+                        .bg(segment)
+                }),
+        ),
     );
     if theme.grain > 0.0 {
         backdrop = backdrop.child(grain_overlay(theme));
@@ -113,17 +108,280 @@ pub fn grain_overlay(theme: &Theme) -> Div {
         .overflow_hidden()
         .opacity(theme.grain.clamp(0.0, 1.0) * GRAIN_MAX_OPACITY)
         .child(
-            div().flex().flex_wrap().w(px(NOISE_TILE * GRAIN_COLS as f32)).children(
-                (0..GRAIN_COLS * GRAIN_ROWS).map({
+            div()
+                .flex()
+                .flex_wrap()
+                .w(px(NOISE_TILE * GRAIN_COLS as f32))
+                .children((0..GRAIN_COLS * GRAIN_ROWS).map({
                     let image = image.clone();
                     move |_| {
                         img(image.clone())
                             .size(px(NOISE_TILE))
                             .object_fit(ObjectFit::Fill)
                     }
-                }),
-            ),
+                })),
         )
+}
+
+// =============================================================================
+// Overlay / menu primitives
+// =============================================================================
+
+/// The glass recipe [`menu_surface`] paints, factored out so the worst-case
+/// contrast test composites EXACTLY what the surface renders.
+pub(crate) struct MenuGlass {
+    /// Surface tint (source-over, on top of the graded blur).
+    pub tint: Hsla,
+    /// Saturation multiplier for the blurred backdrop.
+    pub saturation: f32,
+    /// Linear-space luminance range the blurred backdrop is compressed into.
+    pub luma_min: f32,
+    pub luma_max: f32,
+    /// Inner top highlight (1px inset shadow) selling the glass edge.
+    pub highlight: Hsla,
+}
+
+/// Backdrop blur radius shared by every menu surface.
+pub(crate) const MENU_GLASS_BLUR: f32 = 40.0;
+
+/// Resolve the glass recipe for the theme's appearance (keyed off the
+/// palette tint's luminance, as the old recipe was). Values are documented
+/// on [`menu_surface`].
+pub(crate) fn menu_glass(theme: &Theme) -> MenuGlass {
+    let light = crate::theme::relative_luminance(theme.palette_bg) >= 0.5;
+    if light {
+        MenuGlass {
+            tint: theme.palette_bg.alpha(0.55),
+            saturation: 1.6,
+            luma_min: 0.35,
+            luma_max: 0.90,
+            highlight: gpui::hsla(0.0, 0.0, 1.0, 0.55),
+        }
+    } else {
+        MenuGlass {
+            tint: theme.palette_bg.alpha(0.62),
+            saturation: 1.8,
+            luma_min: 0.02,
+            luma_max: 0.25,
+            highlight: gpui::hsla(0.0, 0.0, 1.0, 0.10),
+        }
+    }
+}
+
+/// The floating-panel plate every transient surface shares — glass done the
+/// way native materials actually do it, not the way CSS tutorials do.
+///
+/// Why the first recipe failed: a 0.32-0.45α tint source-over a plain blur
+/// means the BACKDROP owns the surface's luminance — over a white page a
+/// dark menu washed out to illegible gray mush. Native materials never let
+/// that happen:
+///
+///
+/// The fork's `backdrop_luminance(min, max)` knob is that middle step:
+/// blurred linear-space luma is remapped into `[min, max]` (down = exposure
+/// scale so hue survives; up = additive lift so black can rise), then the
+/// tint composites source-over on top.
+///
+/// The recipe (guarantees text_primary ≥ 4.5:1 on the composite in the
+/// worst case — see `menu_glass_survives_hostile_backdrops`):
+/// - **dark**: `palette_bg` tint @ **0.62α**, blur **40px**, saturation
+///   **1.8**, luma range **[0.02, 0.25]** (linear) — a white page shows
+///   through as a dim ~0.28-gray glow, a black page floors just above
+///   pitch (macOS dark materials never hit true black); worst-case
+///   composite ≈ 0.29 sRGB → text_primary ≈ 8:1.
+/// - **light**: tint @ **0.55α**, saturation **1.6**, luma range
+///   **[0.35, 0.90]** — a black page shows through as a ~0.63-gray wash so
+///   the surface stays ≈0.82 sRGB, a white page caps at 0.90 so the
+///   material never reads as bare white; worst case ≈ 11:1.
+/// - edge grammar: hairline `theme.border` ring, **1px inner top highlight**
+///   (inset white shadow — 0.10α dark / 0.55α light), and the panel
+///   elevation shadow. Inset shadows paint after the tint, so the highlight
+///   sits on the finished material.
+///
+/// Hover/selection fills on this surface (menu rows' `surface_hover`, tiles'
+/// [`favorite_tile_style`] inks) oppose `palette_bg`'s luminance; the luma
+/// clamp is what makes that sound — the surface now provably stays on
+/// `palette_bg`'s side of mid-gray over any page, where before a white page
+/// could flip the surface light while the inks still assumed dark.
+///
+/// Callers position it, then may override the parts their surface tunes
+/// (`.bg(..)`, `.rounded(..)`, `.overflow_hidden()`) — chained setters
+/// replace the base values.
+pub fn menu_surface(theme: &Theme) -> Div {
+    let glass = menu_glass(theme);
+    let mut shadows = theme.panel_shadow();
+    shadows.push(gpui::BoxShadow {
+        color: glass.highlight,
+        offset: gpui::point(px(0.0), px(1.0)),
+        blur_radius: px(0.0),
+        spread_radius: px(0.0),
+        inset: true,
+    });
+    div()
+        .bg(glass.tint)
+        .backdrop_blur(px(MENU_GLASS_BLUR))
+        .backdrop_saturation(glass.saturation)
+        .backdrop_luminance(glass.luma_min, glass.luma_max)
+        .rounded(theme.radius.lg)
+        .border_1()
+        .border_color(theme.border)
+        .shadow(shadows)
+}
+
+/// The transparent full-window click-catcher behind transient UI: callers
+/// attach their own dismiss listener(s) and the panel as a child (with the
+/// panel stopping propagation so inside-clicks don't dismiss).
+pub fn dismiss_backdrop(id: impl Into<ElementId>) -> Stateful<Div> {
+    div().id(id).absolute().inset_0()
+}
+
+/// [`dismiss_backdrop`] with one dismiss handler wired to BOTH mouse buttons
+/// (the context-menu grammar: any outside click, left or right, closes).
+pub fn dismiss_backdrop_on(
+    id: impl Into<ElementId>,
+    on_dismiss: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let on_dismiss = std::rc::Rc::new(on_dismiss);
+    let on_right = on_dismiss.clone();
+    dismiss_backdrop(id)
+        .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+            on_dismiss(event, window, cx)
+        })
+        .on_mouse_down(MouseButton::Right, move |event, window, cx| {
+            on_right(event, window, cx)
+        })
+}
+
+pub const MENU_TILE_W: f32 = 66.0;
+pub const MENU_TILE_H: f32 = 44.0;
+
+pub const MENU_TILE_ICON: f32 = 18.0;
+
+pub const MENU_ROW_HEIGHT: f32 = 34.0;
+
+/// Menu row label size, a step up from `text.sidebar_row` (12px): the menu is a
+/// focal surface, not chrome furniture, and 13px reads confident at this row
+/// height.
+pub const MENU_ROW_TEXT: f32 = 13.0;
+
+/// Hover dwell before a menu-tile tooltip appears.
+const MENU_TOOLTIP_DELAY: Duration = Duration::from_millis(450);
+
+/// The label pill a menu tile's tooltip renders. Built on CORE gpui's
+/// `.tooltip()` — that machinery lives in `Window` itself
+/// (`Window::set_tooltip` + the draw pass), so it works in the embedded
+/// window. gpui_component's `Tooltip` does NOT: it registers with `Root`'s
+/// per-window `TooltipOverlay`, and Tangent windows never mount `Root`
+/// (docs/idioms.md, "The gpui-component contract").
+struct TooltipLabel {
+    label: SharedString,
+    theme: Theme,
+}
+
+impl Render for TooltipLabel {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // Outer padding offsets the pill from the cursor anchor gpui uses.
+        div().pl(px(6.0)).pt(px(12.0)).child(
+            div()
+                .px(self.theme.space.md)
+                .py(px(3.0))
+                .rounded(self.theme.radius.sm)
+                .bg(self.theme.palette_bg)
+                .border_1()
+                .border_color(self.theme.border)
+                .shadow_sm()
+                .text_size(self.theme.text.url_text)
+                .text_color(self.theme.text_secondary)
+                .child(self.label.clone()),
+        )
+    }
+}
+
+/// The bare menu-tile plate: a soft luminance-opposing fill derived the same
+/// way [`favorite_tile_style`] derives favorites tiles (translucent ink
+/// overlay — near-white on a dark surface, near-black on a light one), NO
+/// border, gentle radius. Hover brightens the fill one legible alpha step,
+/// press deepens it a further step. `tooltip` labels the tile after a short
+/// hover dwell — tiles carry no text. Caller centers its own content
+/// (icon/img/badge) and attaches listeners.
+pub fn menu_tile_base(
+    id: impl Into<ElementId>,
+    tooltip: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let style = favorite_tile_style(theme, theme.palette_bg, None);
+    let (fill, fill_hover, fill_active) = (style.fill, style.fill_hover, style.fill_active);
+    let label = tooltip.into();
+    let tooltip_theme = theme.clone();
+    div()
+        .id(id)
+        .w(px(MENU_TILE_W))
+        .h(px(MENU_TILE_H))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radius.md)
+        .bg(fill)
+        .cursor_pointer()
+        .hover(move |s| s.bg(fill_hover))
+        .active(move |s| s.bg(fill_active))
+        .tooltip_show_delay(MENU_TOOLTIP_DELAY)
+        .tooltip(move |_, cx| {
+            cx.new(|_| TooltipLabel {
+                label: label.clone(),
+                theme: tooltip_theme.clone(),
+            })
+            .into()
+        })
+}
+
+/// [`menu_tile_base`] with a centered glyph that brightens on hover — the
+/// site menu's quick actions and the "+" manage-extensions tile.
+pub fn menu_tile(
+    id: &'static str,
+    tooltip: impl Into<SharedString>,
+    glyph: &'static str,
+    theme: &Theme,
+) -> Stateful<Div> {
+    menu_tile_base(id, tooltip, theme).group(id).child(
+        crate::icons::icon(glyph, px(MENU_TILE_ICON), theme.text_secondary)
+            .group_hover(id, |s| s.text_color(theme.text_primary)),
+    )
+}
+
+pub fn menu_row(
+    id: &'static str,
+    label: &'static str,
+    glyph: &'static str,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let chip_fill = favorite_tile_style(theme, theme.palette_bg, None).fill;
+    div()
+        .id(id)
+        .h(px(MENU_ROW_HEIGHT))
+        .flex()
+        .items_center()
+        .gap(theme.space.md)
+        .px(theme.space.md)
+        .rounded(theme.radius.sm)
+        .cursor_pointer()
+        .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
+        .active(|s| s.bg(theme.surface_active))
+        .text_size(px(MENU_ROW_TEXT))
+        .text_color(theme.text_secondary)
+        .child(
+            div()
+                .size(px(22.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(chip_fill)
+                .child(crate::icons::icon(glyph, px(13.0), theme.text_secondary)),
+        )
+        .child(label)
 }
 
 // =============================================================================
@@ -156,6 +414,128 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
             .hover(|style| style.bg(theme.surface_hover));
     }
     row
+}
+
+/// Leading 16x16 favicon slot for tab rows and pinned tiles: an animated
+/// loader while the tab is loading, otherwise the resolved favicon bitmap or
+/// a muted globe placeholder. Loading wins over a cached favicon so reloads
+/// have the same clear feedback as first navigations. The caller resolves the
+/// image (bitmaps, not URLs — the embedded GPUI app cannot fetch HTTP
+/// favicons; see patches/favicons.md) and supplies a stable per-tab
+/// `loader_id` so the spin animation tracks each tab independently.
+///
+/// `gutter`: rows want the favicon to carry its own right margin toward the
+/// label; the pinned TILE centers the favicon in a 34px square, where that
+/// margin shoved it visibly left of center.
+#[derive(IntoElement)]
+pub struct FaviconSlot {
+    theme: Theme,
+    loader_id: ElementId,
+    image: Option<Arc<Image>>,
+    loading: bool,
+    gutter: bool,
+}
+
+impl FaviconSlot {
+    pub fn new(theme: &Theme, loader_id: impl Into<ElementId>) -> Self {
+        Self {
+            theme: theme.clone(),
+            loader_id: loader_id.into(),
+            image: None,
+            loading: false,
+            gutter: false,
+        }
+    }
+
+    /// The resolved favicon bitmap (callers keep their own decode cache);
+    /// `None` renders the globe placeholder.
+    pub fn image(mut self, image: Option<Arc<Image>>) -> Self {
+        self.image = image;
+        self
+    }
+
+    pub fn loading(mut self, loading: bool) -> Self {
+        self.loading = loading;
+        self
+    }
+
+    pub fn gutter(mut self, gutter: bool) -> Self {
+        self.gutter = gutter;
+        self
+    }
+}
+
+impl RenderOnce for FaviconSlot {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let FaviconSlot {
+            theme,
+            loader_id,
+            image,
+            loading,
+            gutter,
+        } = self;
+        let slot = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .when(gutter, |slot| slot.mr(theme.space.md));
+
+        if loading {
+            return slot
+                .child(
+                    crate::icons::icon(crate::icons::LOADER, px(15.0), theme.accent)
+                        .with_animation(
+                            loader_id,
+                            Animation::new(Duration::from_millis(820)).repeat(),
+                            |icon, delta| {
+                                icon.with_transformation(Transformation::rotate(percentage(delta)))
+                            },
+                        ),
+                )
+                .into_any_element();
+        }
+        if let Some(image) = image {
+            return slot
+                .child(img(image).size(px(16.0)).rounded(theme.radius.xs))
+                .into_any_element();
+        }
+        slot.child(crate::icons::icon(
+            crate::icons::GLOBE,
+            px(14.0),
+            theme.text_muted,
+        ))
+        .into_any_element()
+    }
+}
+
+/// A footer keycap hint chip (review #3 P2-14): the shortcut label on a quiet
+/// rounded surface. Text size and color inherit from the surrounding footer.
+/// Used by the boost and note editor footers.
+#[derive(IntoElement)]
+pub struct Keycap {
+    label: SharedString,
+    theme: Theme,
+}
+
+impl Keycap {
+    pub fn new(label: impl Into<SharedString>, theme: &Theme) -> Self {
+        Self {
+            label: label.into(),
+            theme: theme.clone(),
+        }
+    }
+}
+
+impl RenderOnce for Keycap {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        div()
+            .px(self.theme.space.sm)
+            .py(px(1.0))
+            .rounded(self.theme.radius.xs)
+            .bg(self.theme.surface_hover)
+            .child(self.label)
+    }
 }
 
 /// Square icon button (nav arrows, reload, row close). `enabled == false`
@@ -231,7 +611,14 @@ pub fn icon_button_ink(
     ink: crate::theme::StripInk,
 ) -> Stateful<Div> {
     let group = "icon-btn";
-    let color = if enabled { ink.muted } else { ink.muted };
+    // Available navigation is deliberately stronger than surrounding strip
+    // furniture; unavailable navigation recedes enough to read inert at a
+    // glance on both light and dark page-derived strip colors.
+    let color = if enabled {
+        ink.text.alpha(0.78)
+    } else {
+        ink.muted.alpha(0.28)
+    };
     let mut glyph = crate::icons::icon(icon_name, px(16.0), color);
     if enabled {
         glyph = glyph.group_hover(group, move |style| style.text_color(ink.text));
@@ -259,14 +646,36 @@ pub fn nav_buttons_ink(
     theme: &Theme,
     back_enabled: bool,
     forward_enabled: bool,
+    is_loading: bool,
     handlers: NavHandlers,
     ink: crate::theme::StripInk,
 ) -> Div {
-    let mut back = icon_button_ink("nav-back", crate::icons::CHEVRON_LEFT, theme, back_enabled, ink);
-    let mut forward =
-        icon_button_ink("nav-forward", crate::icons::CHEVRON_RIGHT, theme, forward_enabled, ink);
-    let reload = icon_button_ink("nav-reload", crate::icons::ROTATE_CW, theme, true, ink)
-        .on_mouse_down(MouseButton::Left, handlers.on_reload);
+    let mut back = icon_button_ink(
+        "nav-back",
+        crate::icons::CHEVRON_LEFT,
+        theme,
+        back_enabled,
+        ink,
+    );
+    let mut forward = icon_button_ink(
+        "nav-forward",
+        crate::icons::CHEVRON_RIGHT,
+        theme,
+        forward_enabled,
+        ink,
+    );
+    let reload = icon_button_ink(
+        "nav-reload",
+        if is_loading {
+            crate::icons::X
+        } else {
+            crate::icons::ROTATE_CW
+        },
+        theme,
+        true,
+        ink,
+    )
+    .on_mouse_down(MouseButton::Left, handlers.on_reload);
     if back_enabled {
         back = back.on_mouse_down(MouseButton::Left, handlers.on_back);
     }
@@ -280,6 +689,17 @@ pub fn nav_buttons_ink(
         .child(back)
         .child(forward)
         .child(reload)
+}
+
+pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(24.0))
+        .text_size(px(MENU_ROW_TEXT))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.text_primary.alpha(0.88))
+        .child(label.into())
 }
 
 /// Muted section label ("PINNED", "TODAY").
@@ -329,7 +749,7 @@ pub fn url_pill(
 
 /// Handler bundle for [`sidebar_header`] / [`nav_buttons`]; each is invoked
 /// on mouse-down of its control. Build with `cx.listener(...)` closures that
-/// call `send_event` with [`NAV_BACK_EVENT`] etc.
+/// emit [`crate::host_event::HostEvent::NavBack`] etc.
 type MouseHandler = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App) + 'static>;
 
 pub struct NavHandlers {
@@ -339,9 +759,19 @@ pub struct NavHandlers {
 }
 
 /// Back / forward / reload cluster. Disabled directions render inert.
-pub fn nav_buttons(theme: &Theme, back_enabled: bool, forward_enabled: bool, handlers: NavHandlers) -> Div {
+pub fn nav_buttons(
+    theme: &Theme,
+    back_enabled: bool,
+    forward_enabled: bool,
+    handlers: NavHandlers,
+) -> Div {
     let mut back = icon_button("nav-back", crate::icons::CHEVRON_LEFT, theme, back_enabled);
-    let mut forward = icon_button("nav-forward", crate::icons::CHEVRON_RIGHT, theme, forward_enabled);
+    let mut forward = icon_button(
+        "nav-forward",
+        crate::icons::CHEVRON_RIGHT,
+        theme,
+        forward_enabled,
+    );
     let reload = icon_button("nav-reload", crate::icons::ROTATE_CW, theme, true)
         .on_mouse_down(MouseButton::Left, handlers.on_reload);
     if back_enabled {
@@ -375,8 +805,7 @@ pub fn sidebar_header(
         .px(theme.space.sm)
         .child(nav_buttons(theme, back_enabled, forward_enabled, handlers))
         .child(
-            url_pill("url-pill", theme, url_display)
-                .on_mouse_down(MouseButton::Left, on_url_click),
+            url_pill("url-pill", theme, url_display).on_mouse_down(MouseButton::Left, on_url_click),
         )
 }
 
@@ -424,89 +853,285 @@ impl Render for TabDragPreview {
 /// 2px accent insertion line shown between rows while a [`DraggedTab`] hovers
 /// a boundary.
 pub fn drop_indicator(theme: &Theme) -> Div {
+    div().w_full().h(px(2.0)).rounded(px(1.0)).bg(theme.accent)
+}
+
+pub fn insert_line(theme: &Theme) -> Div {
     div()
-        .w_full()
         .h(px(2.0))
-        .rounded(px(1.0))
+        .mx(theme.space.sm)
+        .rounded_full()
         .bg(theme.accent)
 }
 
-// =============================================================================
-// Host event payloads (JSON contract helpers)
-// =============================================================================
-
-pub const NAV_BACK_EVENT: &str = r#"{"type":"nav_back"}"#;
-pub const NAV_FORWARD_EVENT: &str = r#"{"type":"nav_forward"}"#;
-pub const NAV_RELOAD_EVENT: &str = r#"{"type":"nav_reload"}"#;
-
-/// NSHapticFeedbackPattern analogues, performed host-side (GPUI can't reach
-/// AppKit). Fire `Alignment` when a dragged tab crosses a row boundary,
-/// `LevelChange` for theme-slider detents, `Generic` elsewhere.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum HapticPattern {
-    Alignment,
-    LevelChange,
-    Generic,
+/// The ghost that trails the pointer during an active tab drag: a
+/// full-width clone of the sidebar row, pinned to the sidebar's x and
+/// riding the cursor's y — so a drag reads as carrying the row itself.
+/// Over the Favorites zone (`tile_ness` → 1) it morphs into the favicon
+/// tile it would become when pinned.
+#[derive(IntoElement)]
+pub struct DragGhost {
+    theme: Theme,
+    title: SharedString,
+    favicon: Option<Arc<Image>>,
+    tile_ness: f32,
+    position: Point<Pixels>,
+    sidebar_width: Pixels,
 }
 
-/// `{"type":"haptic","pattern":...}` — send via `send_event`.
-pub fn haptic_event_json(pattern: HapticPattern) -> &'static str {
-    match pattern {
-        HapticPattern::Alignment => r#"{"type":"haptic","pattern":"alignment"}"#,
-        HapticPattern::LevelChange => r#"{"type":"haptic","pattern":"level_change"}"#,
-        HapticPattern::Generic => r#"{"type":"haptic","pattern":"generic"}"#,
+impl DragGhost {
+    pub fn new(
+        theme: &Theme,
+        title: impl Into<SharedString>,
+        position: Point<Pixels>,
+        sidebar_width: Pixels,
+    ) -> Self {
+        Self {
+            theme: theme.clone(),
+            title: title.into(),
+            favicon: None,
+            tile_ness: 0.0,
+            position,
+            sidebar_width,
+        }
+    }
+
+    /// The dragged tab's favicon bitmap; `None` renders the globe fallback.
+    pub fn favicon(mut self, favicon: Option<Arc<Image>>) -> Self {
+        self.favicon = favicon;
+        self
+    }
+
+    /// 0 = sidebar row form, 1 = Favorites tile form; geometry interpolates.
+    pub fn tile_ness(mut self, tile_ness: f32) -> Self {
+        self.tile_ness = tile_ness;
+        self
     }
 }
 
-/// `{"type":"tab_reordered",...}` — `to_index` is a UNION-list index; the
-/// host maps it to the owning window's model index (patches/design.md).
-pub fn tab_reordered_event(tab_id: Uuid, to_index: usize) -> String {
-    format!(r#"{{"type":"tab_reordered","tab_id":"{tab_id}","to_index":{to_index}}}"#)
-}
+impl RenderOnce for DragGhost {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let DragGhost {
+            theme,
+            title,
+            favicon,
+            tile_ness,
+            position,
+            sidebar_width,
+        } = self;
+        let k = tile_ness.clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32| a + (b - a) * k;
+        let row_h = f32::from(theme.metrics.sidebar_row_height);
+        let row_w = f32::from(sidebar_width - theme.space.md * 2.0);
+        let md = f32::from(theme.space.md);
+        // Geometry interpolates row → tile: width condenses to 34, height grows
+        // to 34, the left edge slides from the sidebar inset toward the cursor,
+        // radius sm → md. The favicon is the shared element carrying continuity.
+        let w = lerp(row_w, 34.0);
+        let h = lerp(row_h, 34.0);
+        let px_x = f32::from(position.x);
+        let px_y = f32::from(position.y);
+        let left = lerp(md, px_x - 17.0);
+        let top = lerp(px_y - row_h / 2.0, px_y - 17.0);
+        let radius = lerp(f32::from(theme.radius.sm), f32::from(theme.radius.md));
+        // Title fades out over the first 40% of the morph (tile has no label).
+        let title_op = (1.0 - k / 0.4).clamp(0.0, 1.0);
+        // Favicon leaves its 8px row seat and travels to dead center as it tiles.
+        let fav_ml = lerp(0.0, (w - 16.0) / 2.0 - md);
 
-/// `{"type":"space_theme_changed",...}` — the interim alt-click affordance
-/// serializes a preset [`SpaceTheme`] as `"#rrggbb"` seed strings + grain +
-/// appearance (0 dark, 1 light). The host persists it in the registry and
-/// re-pushes the space list, which retints the frame on the next render.
-pub fn space_theme_changed_event(space_id: &str, theme: &crate::theme::SpaceTheme) -> String {
-    let colors: Vec<String> = theme
-        .seed_colors
-        .iter()
-        .map(|color| format!("\"{}\"", crate::theme::hsla_to_rgb_hex(*color)))
-        .collect();
-    let appearance = match theme.appearance {
-        crate::theme::Appearance::Light => 1,
-        crate::theme::Appearance::Dark => 0,
-    };
-    format!(
-        r#"{{"type":"space_theme_changed","space_id":"{}","colors":[{}],"grain":{},"appearance":{}}}"#,
-        space_id,
-        colors.join(","),
-        theme.grain,
-        appearance
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn event_payloads_are_wellformed_json() {
-        let id = Uuid::nil();
-        let reorder = tab_reordered_event(id, 3);
-        assert_eq!(
-            reorder,
-            r#"{"type":"tab_reordered","tab_id":"00000000-0000-0000-0000-000000000000","to_index":3}"#
+        let mut ghost = div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(w))
+            .h(px(h))
+            .flex()
+            .items_center()
+            .px(px(md))
+            .rounded(px(radius))
+            .bg(theme.surface_active)
+            .shadow_lg()
+            .text_size(theme.text.sidebar_row)
+            .text_color(theme.text_primary)
+            .overflow_hidden()
+            .opacity(lerp(0.9, 1.0));
+        // Favicon (or globe fallback) — the one element both forms share.
+        ghost = ghost.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(16.0))
+                .ml(px(fav_ml))
+                .mr(px(lerp(md, 0.0)))
+                .child(if let Some(image) = favicon {
+                    img(image)
+                        .size(px(16.0))
+                        .rounded(theme.radius.xs)
+                        .into_any_element()
+                } else {
+                    crate::icons::icon(crate::icons::GLOBE, px(14.0), theme.text_muted)
+                        .into_any_element()
+                }),
         );
-        assert!(haptic_event_json(HapticPattern::Alignment).contains("alignment"));
-        assert!(haptic_event_json(HapticPattern::LevelChange).contains("level_change"));
+        if title_op > 0.0 {
+            ghost = ghost.child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .opacity(title_op)
+                    .child(title),
+            );
+        }
+        ghost
     }
+}
 
-    #[test]
-    fn noise_asset_is_a_png() {
-        assert_eq!(&NOISE_PNG[..8], b"\x89PNG\r\n\x1a\n");
+// =============================================================================
+// Favorites tiles
+// =============================================================================
+
+/// Minimum comfortable width of one favorites-grid cell — the tile face plus
+/// the ring wrapper's chrome. Drives how many columns a sidebar width can
+/// carry (see [`favorites_grid_rows`]). At the resize range (160..=420 px
+/// sidebar, 24 px of card padding) this yields 2 columns at the narrow stop,
+/// 3 at the default 200 px, and hits the 5-column ceiling near 380 px.
+pub const FAVORITE_TILE_MIN_WIDTH: f32 = 54.0;
+
+/// Fixed tile-face height: tiles stretch horizontally to fill their row but
+/// keep a constant, roughly 4:3-at-minimum-width silhouette vertically.
+pub const FAVORITE_TILE_HEIGHT: f32 = 40.0;
+
+/// Tile face corner radius — generous relative to the 40 px face for the
+/// Apple-continuous-corner feel, but well under half the height so the tile
+/// still reads as a rounded rectangle, not a pill (GPUI corners are circular;
+/// this is as squircle as tasteful radius allows).
+pub const FAVORITE_TILE_RADIUS: f32 = 9.0;
+
+/// Active-ring geometry: the ring is OUTSET from the tile face — a clear gap,
+/// then the stroke — with a concentric outer radius (face + gap + stroke) so
+/// the ring's curve tracks the tile's.
+pub const FAVORITE_RING_GAP: f32 = 1.5;
+pub const FAVORITE_RING_WIDTH: f32 = 1.5;
+pub const FAVORITE_RING_RADIUS: f32 =
+    FAVORITE_TILE_RADIUS + FAVORITE_RING_GAP + FAVORITE_RING_WIDTH;
+
+pub fn favorites_grid_rows(count: usize, available_width: f32, gap: f32) -> Vec<usize> {
+    if count == 0 {
+        return Vec::new();
     }
+    if count == 1 {
+        return vec![1];
+    }
+    let per_column = FAVORITE_TILE_MIN_WIDTH + gap;
+    // Negative/zero widths (mid-collapse animation) cast to 0 and clamp to 2.
+    let fit = ((available_width + gap).max(0.0) / per_column).floor() as usize;
+    let columns = fit.clamp(2, 5).min(count);
+    let rows = count.div_ceil(columns);
+    let base = count / rows;
+    let extra = count % rows;
+    (0..rows)
+        .map(|row| base + usize::from(row < extra))
+        .collect()
+}
+
+/// Adaptive favorites-tile colors, resolved against the ACTUAL surface under
+/// the grid (any space gradient, light or dark). See [`favorite_tile_style`].
+/// NOTE: color-derivation math of this shape may belong in theme.rs
+/// eventually; it lives here because components.rs is the shared-component
+/// home and theme.rs is owned elsewhere right now.
+pub struct FavoriteTileStyle {
+    /// Tile plate at rest.
+    pub fill: Hsla,
+    /// Tile plate under the pointer (one legible alpha step up).
+    pub fill_hover: Hsla,
+    /// Tile plate while pressed (a further step; also the active tab's rest).
+    pub fill_active: Hsla,
+    /// Active-tab outline ring: the favicon's own color normalized into a
+    /// legible band, or the space accent when no usable tint exists.
+    pub ring: Hsla,
+}
+
+/// Derive tile colors from the backdrop's luminance and the favicon's
+/// dominant color:
+///
+/// - The fill is ALWAYS a translucent overlay opposing the surface —
+///   near-white on a dark backdrop, near-black on a light one — so tiles read
+///   on any gradient (the old fixed `tile_bg` washed out on some seeds).
+/// - `tint` (the favicon's dominant color, [`favicon_dominant_color`]) pulls
+///   the overlay's hue toward the site's identity at reduced saturation:
+///   present but subordinate to the favicon itself.
+/// - The ring keeps the tint's hue at full strength (saturation floored,
+///   lightness pinned legible against the backdrop); a near-gray tint has no
+///   meaningful hue, so it falls back to the space accent.
+pub fn favorite_tile_style(theme: &Theme, backdrop: Hsla, tint: Option<Hsla>) -> FavoriteTileStyle {
+    let dark = crate::theme::relative_luminance(backdrop) < 0.5;
+    let (overlay_l, tint_s_scale, rest_a, hover_a, active_a) = if dark {
+        (0.92, 0.45, 0.14, 0.21, 0.28)
+    } else {
+        (0.16, 0.35, 0.10, 0.15, 0.21)
+    };
+    let (h, s) = match tint {
+        Some(t) => (t.h, (t.s * tint_s_scale).min(0.40)),
+        None => (backdrop.h, 0.0),
+    };
+    let ring = match tint {
+        Some(t) if t.s >= 0.15 => {
+            gpui::hsla(t.h, t.s.max(0.45), if dark { 0.62 } else { 0.44 }, 1.0)
+        }
+        _ => theme.accent,
+    };
+    FavoriteTileStyle {
+        fill: gpui::hsla(h, s, overlay_l, rest_a),
+        fill_hover: gpui::hsla(h, s, overlay_l, hover_a),
+        fill_active: gpui::hsla(h, s, overlay_l, active_a),
+        ring,
+    }
+}
+
+/// The dominant color of a decoded favicon: an alpha- and chroma-weighted
+/// average of its first frame's pixels. `None` when the frame is missing or
+/// effectively empty (all transparent).
+pub fn favicon_dominant_color(image: &gpui::RenderImage) -> Option<Hsla> {
+    dominant_from_bgra(image.as_bytes(0)?)
+}
+
+/// Weighted average over BGRA pixels (the [`gpui::RenderImage`] layout).
+/// Transparent padding (alpha < ~12%) is skipped outright; remaining pixels
+/// weigh in by `alpha × (chroma + 0.05)` so the colorful part of a
+/// mostly-white/black glyph dominates — that colored area is what "the
+/// icon's color" means perceptually, and the +0.05 floor keeps genuinely
+/// monochrome icons converging on their true gray instead of `None`.
+fn dominant_from_bgra(bytes: &[u8]) -> Option<Hsla> {
+    let mut rgb_acc = [0.0f32; 3];
+    let mut weight_sum = 0.0f32;
+    for pixel in bytes.chunks_exact(4) {
+        let alpha = pixel[3] as f32 / 255.0;
+        if alpha < 0.125 {
+            continue;
+        }
+        let b = pixel[0] as f32 / 255.0;
+        let g = pixel[1] as f32 / 255.0;
+        let r = pixel[2] as f32 / 255.0;
+        let chroma = r.max(g).max(b) - r.min(g).min(b);
+        let weight = alpha * (chroma + 0.05);
+        rgb_acc[0] += r * weight;
+        rgb_acc[1] += g * weight;
+        rgb_acc[2] += b * weight;
+        weight_sum += weight;
+    }
+    if weight_sum <= f32::EPSILON {
+        return None;
+    }
+    let to_byte = |c: f32| ((c / weight_sum).clamp(0.0, 1.0) * 255.0).round() as u32;
+    // Pack 0xRRGGBBAA (alpha forced opaque, so the word is never the zero
+    // sentinel) and reuse the theme's RGB->HSL conversion.
+    let packed = (to_byte(rgb_acc[0]) << 24)
+        | (to_byte(rgb_acc[1]) << 16)
+        | (to_byte(rgb_acc[2]) << 8)
+        | 0xFF;
+    crate::theme::hsla_from_rgba_u32(packed)
 }
 
 
@@ -552,4 +1177,241 @@ pub fn mono_emoji(
     .h(box_size)
     // Dim rides the element-opacity plumbing paint_emoji already reads.
     .opacity(alpha)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noise_asset_is_a_png() {
+        assert_eq!(&NOISE_PNG[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    /// Card inner widths corresponding to sidebar widths of ~420 (5-col cap),
+    /// ~240 (3-col cap), and the 160 minimum (2-col cap), with the 4px gap.
+    const WIDE: f32 = 396.0;
+    const MID: f32 = 216.0;
+    const NARROW: f32 = 136.0;
+    const GAP: f32 = 4.0;
+
+    #[test]
+    fn favorites_grid_matches_arc_examples() {
+        // 1 tile: one full-width tile at any width.
+        assert_eq!(favorites_grid_rows(1, WIDE, GAP), vec![1]);
+        assert_eq!(favorites_grid_rows(1, NARROW, GAP), vec![1]);
+        // 2 -> one row of 2; 3 -> one row of 3 (when it fits).
+        assert_eq!(favorites_grid_rows(2, WIDE, GAP), vec![2]);
+        assert_eq!(favorites_grid_rows(3, WIDE, GAP), vec![3]);
+        assert_eq!(favorites_grid_rows(3, NARROW, GAP), vec![2, 1]);
+        // 4 -> 1×4 wide, 2×2 narrow (never 3+1: even beats larger-uneven).
+        assert_eq!(favorites_grid_rows(4, WIDE, GAP), vec![4]);
+        assert_eq!(favorites_grid_rows(4, MID, GAP), vec![2, 2]);
+        assert_eq!(favorites_grid_rows(4, NARROW, GAP), vec![2, 2]);
+        // 5 -> 3+2 or 2+2+1 depending on width (never 4+1).
+        assert_eq!(favorites_grid_rows(5, MID, GAP), vec![3, 2]);
+        assert_eq!(favorites_grid_rows(5, NARROW, GAP), vec![2, 2, 1]);
+        // 6 -> 3×2 wide, 2×3 narrow.
+        assert_eq!(favorites_grid_rows(6, WIDE, GAP), vec![3, 3]);
+        assert_eq!(favorites_grid_rows(6, MID, GAP), vec![3, 3]);
+        assert_eq!(favorites_grid_rows(6, NARROW, GAP), vec![2, 2, 2]);
+        // 7 wide -> two balanced rows under the 5-column ceiling.
+        assert_eq!(favorites_grid_rows(7, WIDE, GAP), vec![4, 3]);
+    }
+
+    #[test]
+    fn favorites_grid_invariants_hold_at_any_width() {
+        for count in 0..=14usize {
+            for width in [-10.0, 0.0, 90.0, NARROW, 176.0, MID, 276.0, WIDE, 900.0] {
+                let rows = favorites_grid_rows(count, width, GAP);
+                assert_eq!(
+                    rows.iter().sum::<usize>(),
+                    count,
+                    "count {count} width {width}"
+                );
+                let widest = rows.iter().copied().max().unwrap_or(0);
+                assert!(widest <= 5, "more than 5 columns: {rows:?}");
+                if count >= 2 {
+                    // Never a single column of stacked tiles.
+                    assert!(widest >= 2, "single column for {count} tiles: {rows:?}");
+                }
+                // Wider rows first, and rows differ by at most one (balanced).
+                for pair in rows.windows(2) {
+                    assert!(pair[0] >= pair[1] && pair[0] - pair[1] <= 1, "{rows:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dominant_color_prefers_chromatic_pixels() {
+        // BGRA: two grays, one pure red, one fully transparent green.
+        let bytes: Vec<u8> = [
+            [128u8, 128, 128, 255],
+            [128, 128, 128, 255],
+            [0, 0, 255, 255],
+            [0, 255, 0, 0],
+        ]
+        .concat();
+        let color = dominant_from_bgra(&bytes).expect("has opaque pixels");
+        // Red dominates the gray despite being outnumbered.
+        assert!(color.h < 0.02 || color.h > 0.98, "hue {}", color.h);
+        assert!(color.s > 0.5, "saturation {}", color.s);
+    }
+
+    #[test]
+    fn dominant_color_of_transparent_icon_is_none() {
+        let bytes = vec![255u8, 0, 0, 0, 0, 255, 0, 8];
+        assert_eq!(dominant_from_bgra(&bytes), None);
+    }
+
+    #[test]
+    fn dominant_color_of_monochrome_icon_is_achromatic() {
+        let bytes: Vec<u8> = [[30u8, 30, 30, 255]; 4].concat();
+        let color = dominant_from_bgra(&bytes).expect("opaque");
+        assert!(color.s < 0.05, "saturation {}", color.s);
+    }
+
+    #[test]
+    fn tile_fill_opposes_backdrop_luminance() {
+        let dark_theme = Theme::default_dark();
+        let dark_style = favorite_tile_style(&dark_theme, dark_theme.frame_base, None);
+        // Lighten overlay on a dark backdrop, with enough alpha to read.
+        assert!(dark_style.fill.l > 0.5);
+        assert!(dark_style.fill.a >= 0.10);
+        assert!(dark_style.fill_hover.a > dark_style.fill.a);
+        assert!(dark_style.fill_active.a > dark_style.fill_hover.a);
+
+        let light_theme = Theme::resolve(&crate::theme::SpaceTheme::preset_sand());
+        let light_style = favorite_tile_style(&light_theme, light_theme.frame_base, None);
+        // Darken overlay on a light backdrop.
+        assert!(light_style.fill.l < 0.5);
+        assert!(light_style.fill.a >= 0.08);
+    }
+
+    #[test]
+    fn tile_ring_prefers_favicon_color_with_accent_fallback() {
+        let theme = Theme::default_dark();
+        let backdrop = theme.frame_base;
+        let red = gpui::hsla(0.0, 0.8, 0.5, 1.0);
+        let ring = favorite_tile_style(&theme, backdrop, Some(red)).ring;
+        assert!(ring.h < 0.02 || ring.h > 0.98);
+        assert!(ring.s >= 0.45);
+        // Near-gray favicon or none: the space accent carries the ring.
+        let gray = gpui::hsla(0.3, 0.05, 0.4, 1.0);
+        assert_eq!(
+            favorite_tile_style(&theme, backdrop, Some(gray)).ring,
+            theme.accent
+        );
+        assert_eq!(
+            favorite_tile_style(&theme, backdrop, None).ring,
+            theme.accent
+        );
+    }
+
+    // --- menu_surface worst-case composite contrast -------------------------
+    //
+    // Mirrors the render pipeline for a UNIFORM backdrop (blur of a constant
+    // is that constant, and the shader's saturation mix is a no-op on gray):
+    // linear-space luma compression into the recipe's [min, max]
+    // (fs_backdrop_blur in gpui_wgpu/src/shaders.wgsl), conversion back to
+    // sRGB, then the tint source-over in sRGB space (how quads blend into
+    // the framebuffer).
+
+    fn srgb_to_linear(c: f32) -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn linear_to_srgb(c: f32) -> f32 {
+        if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    fn hsla_to_rgb(color: Hsla) -> [f32; 3] {
+        let c = (1.0 - (2.0 * color.l - 1.0).abs()) * color.s;
+        let h6 = color.h * 6.0;
+        let x = c * (1.0 - (h6 % 2.0 - 1.0).abs());
+        let m = color.l - c / 2.0;
+        let (r, g, b) = match h6 as u32 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        [r + m, g + m, b + m]
+    }
+
+    fn wcag_luminance(rgb: [f32; 3]) -> f32 {
+        0.2126 * srgb_to_linear(rgb[0])
+            + 0.7152 * srgb_to_linear(rgb[1])
+            + 0.0722 * srgb_to_linear(rgb[2])
+    }
+
+    fn contrast_ratio(a: f32, b: f32) -> f32 {
+        let (hi, lo) = if a > b { (a, b) } else { (b, a) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Composite the glass over a uniform gray backdrop (sRGB `pole`),
+    /// returning the surface's sRGB color.
+    fn glass_composite(glass: &MenuGlass, pole: f32) -> [f32; 3] {
+        let luma = srgb_to_linear(pole);
+        // Shader: luma remapped into [min, max]; on a gray backdrop both the
+        // scale-down and add-up branches land exactly on the target.
+        let graded = linear_to_srgb(glass.luma_min + luma * (glass.luma_max - glass.luma_min));
+        let tint = hsla_to_rgb(glass.tint);
+        let a = glass.tint.a;
+        [
+            a * tint[0] + (1.0 - a) * graded,
+            a * tint[1] + (1.0 - a) * graded,
+            a * tint[2] + (1.0 - a) * graded,
+        ]
+    }
+
+    #[test]
+    fn menu_glass_survives_hostile_backdrops() {
+        let themes = [
+            Theme::default_dark(),
+            Theme::resolve(&crate::theme::SpaceTheme::preset_sand()),
+        ];
+        for theme in &themes {
+            let glass = menu_glass(theme);
+            let dark_glass = crate::theme::relative_luminance(theme.palette_bg) < 0.5;
+            for (label, ink) in [
+                ("text_primary", theme.text_primary),
+                ("text_secondary", theme.text_secondary),
+            ] {
+                let text = wcag_luminance(hsla_to_rgb(ink));
+                for pole in [0.0, 1.0] {
+                    let surface = wcag_luminance(glass_composite(&glass, pole));
+                    let ratio = contrast_ratio(text, surface);
+                    assert!(
+                        ratio >= 4.5,
+                        "{label} {ratio:.2}:1 on {} glass over pole {pole}",
+                        if dark_glass { "dark" } else { "light" },
+                    );
+                }
+            }
+            // The material must also stay convincingly on its own pole in
+            // the worst case (the "washed-out gray mush" regression guard):
+            // dark glass over a WHITE page, light glass over a BLACK page.
+            let hostile = if dark_glass { 1.0 } else { 0.0 };
+            let worst = glass_composite(&glass, hostile);
+            let mean = (worst[0] + worst[1] + worst[2]) / 3.0;
+            if dark_glass {
+                assert!(mean < 0.35, "dark glass washed out over white: {mean:.3}");
+            } else {
+                assert!(mean > 0.75, "light glass swallowed by black: {mean:.3}");
+            }
+        }
+    }
 }

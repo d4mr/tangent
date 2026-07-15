@@ -25,9 +25,9 @@ namespace tangent {
 // changes (Detach/Append). `pinned` mirrors the TabStripModel pin state
 // (refreshed by Reconcile). A valid `saved_guid` marks an entry as the
 // materialization of a saved tab; such entries render as loaded saved rows and
-// are excluded from the Today serialization + the Cmd+1..9 partition. (Unused
-// this lane — always invalid — but the exclusion logic is kept live and
-// guarded so a follow-up lane can set it without behavior drift.)
+// are excluded from the Today serialization + the Cmd+1..9 partition. Stamped
+// by HandleTabSaveRequested / MaterializeOrActivateSavedTab; also what routes
+// Cmd+W on a persistent tab to the unload path instead of a close.
 struct SpaceTabEntry {
   int32_t session_id = 0;
   bool pinned = false;
@@ -95,6 +95,18 @@ class SpaceTabRegistry {
   // active space. Called from SyncTabsToGpui and the tab-strip observers.
   static void ReconcileProfile(Profile* profile);
 
+  // Infrastructure tab marker. A hidden home browser is created with one
+  // blank placeholder tab that exists only so the widget/NSView realizes;
+  // it is Tangent plumbing, not user state, and must never be swept into a
+  // space partition (it used to appear as a ghost row in the displayed
+  // foreign space). The marker is WebContents user data (owned + destroyed
+  // by the contents), set where the placeholder is created
+  // (TransplantController::ResolveOrCreateHiddenBrowser); SweepLiveTabs
+  // skips marked contents so neither ReconcileProfile nor ResolveAll ever
+  // sees them.
+  static void MarkInfrastructure(content::WebContents* contents);
+  static bool IsInfrastructure(content::WebContents* contents);
+
   SpaceTabRegistry();
   ~SpaceTabRegistry();
   SpaceTabRegistry(const SpaceTabRegistry&) = delete;
@@ -112,6 +124,14 @@ class SpaceTabRegistry {
   // Removes an entry. ALSO dissolves any split that entry was part of (mirror
   // of how a removed tab is pruned).
   void Remove(int32_t session_id);
+
+  // Drops the whole live partition (entries + splits) of this space. Used by
+  // the profile-deletion rebind (docs/cross-profile-spaces.md rule 4): the
+  // session ids belonged to the deleted profile's tabs and are meaningless
+  // under the space's new profile. Archived snapshots are value records
+  // (url/title/favicon) and survive — reopening one simply loads the URL in
+  // the space's new profile.
+  void ResetPartition();
 
   // Split View (Phase 1). A SpaceSplit is the display / session record of a
   // native MultiContentsView split. `any_member_session_id` may be either pane.

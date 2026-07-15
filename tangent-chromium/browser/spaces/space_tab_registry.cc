@@ -16,9 +16,33 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_user_data.h"
 #include "tangent/browser/spaces/space_registry.h"
 
 namespace tangent {
+
+namespace {
+
+// Marks a WebContents as Tangent infrastructure (the hidden home browser's
+// blank placeholder tab). Owned and automatically destroyed by the
+// WebContents, so the flag can never outlive the tab. See
+// SpaceTabRegistry::MarkInfrastructure.
+class TangentInfrastructureContents
+    : public content::WebContentsUserData<TangentInfrastructureContents> {
+ public:
+  ~TangentInfrastructureContents() override = default;
+
+ private:
+  explicit TangentInfrastructureContents(content::WebContents* contents)
+      : WebContentsUserData(*contents) {}
+
+  friend WebContentsUserData;
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(TangentInfrastructureContents);
+
+}  // namespace
 
 namespace {
 
@@ -39,14 +63,24 @@ std::pair<std::vector<int32_t>, std::map<int32_t, LiveTab>> SweepLiveTabs(
   std::vector<int32_t> order;
   std::map<int32_t, LiveTab> live;
   for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    // A window scheduled for deletion is mid-teardown: its model/contents are
+    // about to die, and handing them out as "live" would let ResolvedTab
+    // raw_ptrs point into a dying window (the callers of ResolveAll deref
+    // window/contents within the same task, so exclude the dying ones here).
     if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->GetProfile() != profile) {
+        window->IsDeleteScheduled() || window->GetProfile() != profile) {
       continue;
     }
     TabStripModel* model = window->GetTabStripModel();
     for (int i = 0; i < model->count(); i++) {
       content::WebContents* contents = model->GetWebContentsAt(i);
       if (!contents) {
+        continue;
+      }
+      // Infrastructure tabs (the hidden home's blank placeholder) are
+      // Tangent plumbing: never sweep them into a space partition and never
+      // resolve them as live space tabs.
+      if (TangentInfrastructureContents::FromWebContents(contents)) {
         continue;
       }
       int32_t session_id =
@@ -83,6 +117,19 @@ SpaceTabRegistry* SpaceTabRegistry::ForSpace(const std::string& space_id) {
 // static
 void SpaceTabRegistry::SetWindowSpaceResolver(WindowSpaceResolver resolver) {
   g_window_space_resolver = resolver;
+}
+
+// static
+void SpaceTabRegistry::MarkInfrastructure(content::WebContents* contents) {
+  if (contents) {
+    TangentInfrastructureContents::CreateForWebContents(contents);
+  }
+}
+
+// static
+bool SpaceTabRegistry::IsInfrastructure(content::WebContents* contents) {
+  return contents &&
+         TangentInfrastructureContents::FromWebContents(contents) != nullptr;
 }
 
 // static
@@ -127,6 +174,20 @@ void SpaceTabRegistry::ReconcileProfile(Profile* profile) {
     std::string space_id;
     if (g_window_space_resolver && tab.window) {
       space_id = g_window_space_resolver(tab.window);
+      // The resolver returns the window's DISPLAYED space, which — for a
+      // window showing a cross-profile space via transplant — belongs to
+      // ANOTHER profile. A tab of `profile` filed into a foreign profile's
+      // space could never resolve there, and the next reconcile of the
+      // foreign profile would prune it again: an assign/prune ping-pong that
+      // scatters tabs across spaces ("tabs all over the place" after a
+      // space-profile change). Only accept a same-profile space.
+      if (!space_id.empty()) {
+        std::optional<Space> space =
+            SpaceRegistry::GetInstance()->FindSpace(space_id);
+        if (!space || space->profile_key != profile_key) {
+          space_id.clear();
+        }
+      }
     }
     if (space_id.empty()) {
       // Fallback: the profile's first space.
@@ -188,6 +249,11 @@ void SpaceTabRegistry::Remove(int32_t session_id) {
   std::erase_if(splits_, [&](const SpaceSplit& s) {
     return s.primary == session_id || s.secondary == session_id;
   });
+}
+
+void SpaceTabRegistry::ResetPartition() {
+  entries_.clear();
+  splits_.clear();
 }
 
 void SpaceTabRegistry::Archive(ArchivedTab tab) {

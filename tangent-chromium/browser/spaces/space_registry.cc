@@ -3,22 +3,35 @@
 
 #include "tangent/browser/spaces/space_registry.h"
 
-#include <algorithm>
 #include <cstdio>
+#include <set>
+#include <utility>
 
 #include "base/files/file_util.h"
+#include "base/files/important_file_writer.h"
+#include "base/functional/bind.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/path_service.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/uuid.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
+#include "tangent/browser/spaces/space_tab_registry.h"
 
 namespace tangent {
 
 namespace {
+
+SpaceRegistry::ChangedExternallyCallback g_changed_externally_callback =
+    nullptr;
 
 std::string UuidToString(const std::array<uint8_t, 16>& id) {
   char buffer[37];
@@ -75,6 +88,142 @@ SpaceRegistry* SpaceRegistry::GetInstance() {
 
 SpaceRegistry::SpaceRegistry() {
   Load();
+  UpdateProfileKeepAlives();
+}
+
+SpaceRegistry::~SpaceRegistry() = default;
+
+void SpaceRegistry::UpdateProfileKeepAlives() {
+  ProfileManager* manager =
+      g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  if (!manager) {
+    return;  // Early startup / unit tests; retried on the next mutation.
+  }
+  if (!observed_profile_manager_) {
+    // Lazy registration (GetInstance can run before a ProfileManager exists).
+    // NoDestructor means no destructor-side Remove; the observation ends in
+    // OnProfileManagerDestroying instead.
+    manager->AddObserver(this);
+    observed_profile_manager_ = manager;
+  }
+  std::set<std::string> referenced;
+  for (const Space& space : spaces_) {
+    referenced.insert(space.profile_key);
+  }
+  // Release pins for profiles no space references anymore, so an orphaned
+  // profile can unload normally once its windows close.
+  std::erase_if(profile_keep_alives_, [&](const auto& entry) {
+    return !referenced.count(entry.first);
+  });
+  base::FilePath user_data_dir;
+  if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
+    return;
+  }
+  for (const std::string& profile_key : referenced) {
+    if (profile_keep_alives_.count(profile_key)) {
+      continue;
+    }
+    Profile* profile =
+        manager->GetProfileByPath(user_data_dir.Append(profile_key));
+    if (!profile) {
+      continue;  // Not loaded yet; acquired in OnProfileAdded when it loads.
+    }
+    // kAppWindow is the closest existing origin for "an embedder surface (the
+    // space rail) needs this profile"; the origin only affects metrics.
+    if (std::unique_ptr<ScopedProfileKeepAlive> keep_alive =
+            ScopedProfileKeepAlive::TryAcquire(
+                profile, ProfileKeepAliveOrigin::kAppWindow)) {
+      VLOG(1) << "Tangent spaces: keep-alive acquired for profile "
+              << profile_key;
+      profile_keep_alives_[profile_key] = std::move(keep_alive);
+    }
+  }
+}
+
+void SpaceRegistry::OnProfileAdded(Profile* profile) {
+  // A referenced profile may have just finished loading (e.g. the transplant
+  // controller reloading a space's profile that had been destroyed when its
+  // last window closed): pin it now.
+  UpdateProfileKeepAlives();
+}
+
+void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
+  // The user deleted the profile from Chrome's own UI: release our pin FIRST
+  // so the deletion proceeds.
+  const std::string deleted_key = profile->GetBaseName().AsUTF8Unsafe();
+  profile_keep_alives_.erase(deleted_key);
+
+  // Profile-deletion rebind (docs/cross-profile-spaces.md rule 4): spaces
+  // still bound to the deleted key re-bind to the default profile and their
+  // tab partitions reset (the session ids belonged to the dead profile's
+  // tabs). Without this, stale profile_key values linger forever: switches
+  // to those spaces try to load a profile directory that no longer exists.
+  std::string target_key = chrome::kInitialProfile;  // "Default"
+  if (deleted_key == target_key) {
+    // Deleting the default profile itself (possible once another profile
+    // exists): re-bind to the first profile some OTHER space references, so
+    // the spaces stay on a real directory. If none exists the keys are left
+    // as-is — Chromium recreates "Default" on next use.
+    for (const Space& space : spaces_) {
+      if (space.profile_key != deleted_key) {
+        target_key = space.profile_key;
+        break;
+      }
+    }
+    if (target_key == deleted_key) {
+      VLOG(1) << "Tangent spaces: default profile deleted with no other "
+                 "referenced profile; leaving space bindings for recreation";
+      return;
+    }
+  }
+  bool rebound_any = false;
+  for (Space& space : spaces_) {
+    if (space.profile_key != deleted_key) {
+      continue;
+    }
+    space.profile_key = target_key;
+    // The saved group lived in the deleted profile's TabGroupSyncService;
+    // drop the dangling guid so the next save creates a fresh group in the
+    // new profile.
+    space.saved_group_guid.clear();
+    SpaceTabRegistry::ForSpace(IdToString(space.id))->ResetPartition();
+    rebound_any = true;
+    VLOG(1) << "Tangent spaces: profile '" << deleted_key
+            << "' deleted; space " << IdToString(space.id)
+            << " re-bound to '" << target_key << "' (partition reset)";
+  }
+  if (!rebound_any) {
+    return;
+  }
+  Save();
+  UpdateProfileKeepAlives();
+  // Fan the change out to the UI — DEFERRED: this notification fires inside
+  // the profile-deletion flow, and the sync fan-out walks windows/profiles
+  // that are mid-teardown right now (rule 13: deferred tasks re-resolve the
+  // world when they run).
+  if (g_changed_externally_callback) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(g_changed_externally_callback));
+  }
+}
+
+// static
+void SpaceRegistry::SetChangedExternallyCallback(
+    ChangedExternallyCallback callback) {
+  g_changed_externally_callback = callback;
+}
+
+void SpaceRegistry::OnProfileManagerDestroying() {
+  // Shutdown: drop every pin while the ProfileManager can still process the
+  // releases (the actual RemoveKeepAlive is a posted task that no-ops safely
+  // during shutdown), and end the observation — the manager's observer list
+  // CHECKs emptiness on destruction. Removal during this notification is
+  // supported by base::ObserverList.
+  profile_keep_alives_.clear();
+  if (observed_profile_manager_) {
+    observed_profile_manager_->RemoveObserver(this);
+    observed_profile_manager_ = nullptr;
+  }
 }
 
 std::optional<Space> SpaceRegistry::FindSpace(
@@ -108,6 +257,7 @@ void SpaceRegistry::SetSpaceProfile(const std::string& id_string,
     if (space.id == *id) {
       space.profile_key = profile_key;
       Save();
+      UpdateProfileKeepAlives();
       return;
     }
   }
@@ -194,24 +344,8 @@ std::string SpaceRegistry::RemoveSpace(const std::string& id_string) {
         spaces_.empty() ? std::array<uint8_t, 16>{} : spaces_.front().id;
   }
   Save();
+  UpdateProfileKeepAlives();
   return spaces_.empty() ? std::string() : IdToString(active_space_id_);
-}
-
-void SpaceRegistry::MoveSpace(const std::string& id_string, size_t new_index) {
-  auto id = UuidFromString(id_string);
-  if (!id) {
-    return;
-  }
-  auto it = std::find_if(spaces_.begin(), spaces_.end(),
-                         [&](const Space& s) { return s.id == *id; });
-  if (it == spaces_.end()) {
-    return;
-  }
-  Space moved = *it;
-  spaces_.erase(it);
-  new_index = std::min(new_index, spaces_.size());
-  spaces_.insert(spaces_.begin() + new_index, std::move(moved));
-  Save();
 }
 
 void SpaceRegistry::EnsureDefaultSpace(Profile* profile) {
@@ -226,6 +360,7 @@ void SpaceRegistry::EnsureDefaultSpace(Profile* profile) {
   spaces_.push_back(space);
   active_space_id_ = spaces_.front().id;
   Save();
+  UpdateProfileKeepAlives();
 }
 
 const Space& SpaceRegistry::AddSpace(const std::string& name,
@@ -242,6 +377,7 @@ const Space& SpaceRegistry::AddSpace(const std::string& name,
     active_space_id_ = spaces_.back().id;
   }
   Save();
+  UpdateProfileKeepAlives();
   return spaces_.back();
 }
 
@@ -349,9 +485,9 @@ void SpaceRegistry::Save() {
 
   std::optional<std::string> json = base::WriteJsonWithOptions(
       root, base::JSONWriter::OPTIONS_PRETTY_PRINT);
-  if (json) {
-    // Read on the UI thread, before anything asks for a space.
-    base::WriteFile(path, *json);
+  if (json &&
+      !base::ImportantFileWriter::WriteFileAtomically(path, *json)) {
+    LOG(ERROR) << "Failed to persist Tangent spaces to " << path;
   }
 }
 

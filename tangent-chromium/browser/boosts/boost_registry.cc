@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "base/files/file_util.h"
+#include "base/files/important_file_writer.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
@@ -145,9 +146,9 @@ void BoostRegistry::Save() {
 
   std::optional<std::string> json = base::WriteJsonWithOptions(
       root, base::JSONWriter::OPTIONS_PRETTY_PRINT);
-  if (json) {
-    // TODO(tangent): move file IO off the UI thread once the model settles.
-    base::WriteFile(path, *json);
+  if (json &&
+      !base::ImportantFileWriter::WriteFileAtomically(path, *json)) {
+    LOG(ERROR) << "Failed to persist Tangent boosts to " << path;
   }
 }
 

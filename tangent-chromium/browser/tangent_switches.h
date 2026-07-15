@@ -1,0 +1,24 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#ifndef TANGENT_BROWSER_TANGENT_SWITCHES_H_
+#define TANGENT_BROWSER_TANGENT_SWITCHES_H_
+
+namespace tangent {
+namespace switches {
+
+// Dev-only synthetic-input harness: the ACTIVE window replays mouse events
+// from /tmp/tangent-test-input.txt through the real input path
+// (TangentBrowserView::PollTestInput). Boolean switch; passed by
+// scripts/run-tangent.sh.
+extern const char kTangentTestInput[];
+
+// Development override for fast iteration: value is the path to a freshly
+// built libtangent_ui.dylib (scripts/run-tangent.sh passes this). A normal
+// install falls through to the bundle-adjacent copies.
+extern const char kTangentDylib[];
+
+}  // namespace switches
+}  // namespace tangent
+
+#endif  // TANGENT_BROWSER_TANGENT_SWITCHES_H_

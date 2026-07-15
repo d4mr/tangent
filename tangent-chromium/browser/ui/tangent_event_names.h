@@ -1,0 +1,93 @@
+// Copyright 2026 The Tangent Authors
+//
+// GENERATED from tangent-ui/src/host_event.rs by
+// tangent-ui/tests/event_names.rs — do not edit by hand.
+// Regenerate: UPDATE_EVENT_NAMES=1 cargo test --test event_names
+//
+// One constant per chrome->host HostEvent variant; the dispatch
+// table in TangentBrowserView::OnGpuiEvent keys on these so a typo
+// or rename on either side fails loudly instead of dropping events.
+
+#ifndef TANGENT_BROWSER_UI_TANGENT_EVENT_NAMES_H_
+#define TANGENT_BROWSER_UI_TANGENT_EVENT_NAMES_H_
+
+#include <string_view>
+
+namespace tangent::events {
+
+inline constexpr std::string_view kAccountSettings = "account_settings";
+inline constexpr std::string_view kAccountSignin = "account_signin";
+inline constexpr std::string_view kBoostDeleted = "boost_deleted";
+inline constexpr std::string_view kBoostEditorRequested = "boost_editor_requested";
+inline constexpr std::string_view kBoostSaved = "boost_saved";
+inline constexpr std::string_view kBoostToggled = "boost_toggled";
+inline constexpr std::string_view kDownloadsClosed = "downloads_closed";
+inline constexpr std::string_view kDownloadsOpen = "downloads_open";
+inline constexpr std::string_view kDownloadsOpened = "downloads_opened";
+inline constexpr std::string_view kDownloadsQuery = "downloads_query";
+inline constexpr std::string_view kDownloadsRemove = "downloads_remove";
+inline constexpr std::string_view kExtensionActionClicked = "extension_action_clicked";
+inline constexpr std::string_view kExtensionContextRequested = "extension_context_requested";
+inline constexpr std::string_view kExtensionsManage = "extensions_manage";
+inline constexpr std::string_view kGeneralCommand = "general_command";
+inline constexpr std::string_view kHaptic = "haptic";
+inline constexpr std::string_view kHistoryClosed = "history_closed";
+inline constexpr std::string_view kHistoryDelete = "history_delete";
+inline constexpr std::string_view kHistoryOpen = "history_open";
+inline constexpr std::string_view kHistoryOpened = "history_opened";
+inline constexpr std::string_view kHistoryQuery = "history_query";
+inline constexpr std::string_view kNavBack = "nav_back";
+inline constexpr std::string_view kNavForward = "nav_forward";
+inline constexpr std::string_view kNavReload = "nav_reload";
+inline constexpr std::string_view kNavigate = "navigate";
+inline constexpr std::string_view kNoteCreate = "note_create";
+inline constexpr std::string_view kNoteDelete = "note_delete";
+inline constexpr std::string_view kNoteFocusRequested = "note_focus_requested";
+inline constexpr std::string_view kNoteOpen = "note_open";
+inline constexpr std::string_view kNoteSave = "note_save";
+inline constexpr std::string_view kPaletteClosed = "palette_closed";
+inline constexpr std::string_view kPaletteOpened = "palette_opened";
+inline constexpr std::string_view kPaletteQuery = "palette_query";
+inline constexpr std::string_view kPaletteSuggestionChosen = "palette_suggestion_chosen";
+inline constexpr std::string_view kPipToggle = "pip_toggle";
+inline constexpr std::string_view kReaderToggle = "reader_toggle";
+inline constexpr std::string_view kReadingListAdd = "reading_list_add";
+inline constexpr std::string_view kReadingListMarkRead = "reading_list_mark_read";
+inline constexpr std::string_view kReadingListOpen = "reading_list_open";
+inline constexpr std::string_view kReadingListRemove = "reading_list_remove";
+inline constexpr std::string_view kRenameEnded = "rename_ended";
+inline constexpr std::string_view kSavedTabActivated = "saved_tab_activated";
+inline constexpr std::string_view kSavedTabRemoved = "saved_tab_removed";
+inline constexpr std::string_view kSavedTabUnloaded = "saved_tab_unloaded";
+inline constexpr std::string_view kSidebarResizeEnded = "sidebar_resize_ended";
+inline constexpr std::string_view kSidebarResizeStarted = "sidebar_resize_started";
+inline constexpr std::string_view kSiteMenuGlass = "site_menu_glass";
+inline constexpr std::string_view kSiteSettingsRequested = "site_settings_requested";
+inline constexpr std::string_view kSpaceCreateRequested = "space_create_requested";
+inline constexpr std::string_view kSpaceIconChanged = "space_icon_changed";
+inline constexpr std::string_view kSpaceMenuRequested = "space_menu_requested";
+inline constexpr std::string_view kSpaceRenameRequested = "space_rename_requested";
+inline constexpr std::string_view kSpaceRenamed = "space_renamed";
+inline constexpr std::string_view kSpaceSelected = "space_selected";
+inline constexpr std::string_view kSpaceThemeChanged = "space_theme_changed";
+inline constexpr std::string_view kSplitClose = "split_close";
+inline constexpr std::string_view kSplitCreate = "split_create";
+inline constexpr std::string_view kTabArchived = "tab_archived";
+inline constexpr std::string_view kTabBringBack = "tab_bring_back";
+inline constexpr std::string_view kTabClosed = "tab_closed";
+inline constexpr std::string_view kTabContextRequested = "tab_context_requested";
+inline constexpr std::string_view kTabMuteToggled = "tab_mute_toggled";
+inline constexpr std::string_view kTabPinToggled = "tab_pin_toggled";
+inline constexpr std::string_view kTabRenameRequested = "tab_rename_requested";
+inline constexpr std::string_view kTabRenamed = "tab_renamed";
+inline constexpr std::string_view kTabReopenArchived = "tab_reopen_archived";
+inline constexpr std::string_view kTabReordered = "tab_reordered";
+inline constexpr std::string_view kTabSaveRequested = "tab_save_requested";
+inline constexpr std::string_view kTabSelected = "tab_selected";
+inline constexpr std::string_view kTransientUiClosed = "transient_ui_closed";
+inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
+inline constexpr std::string_view kZoomReset = "zoom_reset";
+
+}  // namespace tangent::events
+
+#endif  // TANGENT_BROWSER_UI_TANGENT_EVENT_NAMES_H_

@@ -3,13 +3,11 @@
 *.dSYM/
 site/dist/
 **/*.rs.bk
-Cargo.lock
 
-# === Fetched externally at pinned versions (see CONTRIBUTING.md) ===
-# The Chromium checkout is ~35GB; only our own code under chromium/src/tangent
-# is committed. The GPUI (Zed) checkout is ~1.2GB; our delta lives in patches/gpui/.
+# Fetched by scripts (see CONTRIBUTING.md)
 /chromium/
 /gpui-fork/
+/gpui-component/
 /.depot_tools/
 
 # Development profiles and logs
@@ -40,3 +38,4 @@ Cargo.lock
 /tangent-sound/
 /gpui-shell/
 /.opencode/
+.dev-profile-backups/

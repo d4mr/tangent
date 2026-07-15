@@ -1,0 +1,1991 @@
+//! Sidebar chrome: the [`SidebarView`] child entity (rail + tab strip +
+//! sections + library + account), plus the root-owned sidebar machinery
+//! (Cmd+S collapse animation and the resize drag) that stays on
+//! [`BrowserFrame`] because it moves the window-level layout.
+//!
+//! The sidebar is its own child entity (E5a of the entity split): it owns the
+//! row arrival/departure animation state, the saved/reading-list/notes
+//! collapse flags, the Downloads panel search state, the downloads hover
+//! sheet, the account popover latch, and its own caret-blink clock. Everything
+//! it displays (tabs, saved tabs, spaces, reading list, notes, downloads) is
+//! host-pushed [`WindowState`]/`BROWSER` data read through the shared state
+//! Rc. Host-bound clicks go straight out via the bridge; cross-region actions
+//! (palette, library-displaces-history, note editors, the root drag machine)
+//! are reached through [`SidebarEvent`]s the parent routes.
+//!
+//! T4: the strip renders as a horizontal SHEET of per-space columns
+//! ([`SidebarView::render_space_column`]) clipped above a FIXED spaces rail.
+//! Steady state is one column at offset 0; while the root's continuous
+//! space-swipe (frame/swipe.rs, shared [`swipe::SwipeUi`] cell) is live, the
+//! anchor's column tracks the finger 1:1 and the rail-order neighbor rides
+//! in beside it, display-only ([`ColumnRole::Neighbor`]).
+
+use super::*;
+use crate::host_event::HostEvent;
+
+/// Events the sidebar emits to its parent frame (`cx.subscribe_in` in
+/// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
+pub(super) enum SidebarEvent {
+    /// The New Tab row was clicked: open the command palette (a sibling
+    /// entity only the root can reach) in the given mode.
+    OpenPalette(PaletteMode),
+    /// The downloads chip was clicked: open the Library. Routed through the
+    /// root because opening the library must FIRST displace the history
+    /// panel (a sibling entity) — see `BrowserFrame::open_library`.
+    OpenLibrary(crate::state::LibrarySection),
+    /// A note row was clicked: open the capture panel (root-owned,
+    /// editors.rs).
+    OpenNote(uuid::Uuid),
+    /// A note row's ✕ was clicked: delete it (root-owned, editors.rs — it
+    /// also closes the capture panel if that note is open).
+    DeleteNote(uuid::Uuid),
+    /// A tab row was right-clicked. Routed through the root so
+    /// `close_transient_ui` runs BEFORE the host event is queued — same
+    /// relative order (TransientUiClosed then TabContextRequested) as when
+    /// the row lived on the root.
+    TabContextRequested { tab_id: String },
+    /// A row/tile mouse-down armed a drag candidate. The drag state machine
+    /// (drag.rs) is root-owned — its window-level move/up listeners live on
+    /// the root hitbox — so the rows hand the payload up and the parent calls
+    /// `begin_tab_drag`. This view shares the machine's [`DragUi`] cell for
+    /// the drop-zone probes and insert-line rendering.
+    BeginTabDrag {
+        tab_id: uuid::Uuid,
+        title: String,
+        url: String,
+        favicon_png: Option<std::sync::Arc<Vec<u8>>>,
+        source: crate::state::DragSource,
+        position: gpui::Point<gpui::Pixels>,
+    },
+}
+
+impl gpui::EventEmitter<SidebarEvent> for SidebarView {}
+
+/// The spaces rail's fixed height: it renders as an absolute bottom footer
+/// (outside the swipe sheet) and the sheet's clip region ends exactly on it.
+pub(super) const SPACES_RAIL_HEIGHT: f32 = 36.0;
+
+/// Which part a space column plays in the swipe sheet ([`SidebarView`]'s
+/// render): the anchor column keeps every behavior; the neighbor sliding in
+/// under the finger is DISPLAY-ONLY — no drop-zone probes (they'd fight over
+/// the shared [`DragUi`] bounds cells), no rename editors, and an event
+/// shield over the column keeps its row listeners inert.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ColumnRole {
+    Active,
+    Neighbor,
+}
+
+pub(super) struct SidebarView {
+    /// Shared per-window state — read for tabs/saved/spaces/downloads and the
+    /// host-seeded rename buffers; written for the Library open/close state
+    /// (which drives `effective_sidebar_width`). Never the root entity
+    /// handle: the root may update this view, never the reverse.
+    pub(super) state: Rc<RefCell<WindowState>>,
+    /// The frame's resolved chrome tokens, written at the top of the root
+    /// render. Cloned out under a scoped borrow at the top of render.
+    pub(super) theme: Rc<RefCell<Theme>>,
+    /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
+    pub(super) bridge: HostBridge,
+    /// The root's tab-drag machine state (E5b, [`DragUi`]), shared so this
+    /// view's drop-zone canvas probes can record their bounds and the row
+    /// rendering can read the live drag / insert slots. The machine itself
+    /// (begin/update/end/cancel) stays on the root — this view only writes
+    /// the zone bounds (probe `try_borrow_mut`) and reads for display.
+    drag_ui: Rc<RefCell<DragUi>>,
+    /// Content-keyed favicon/thumbnail decode cache, shared with the root
+    /// (`BrowserFrame::cached_image` serves menus.rs from the same cache).
+    favicon_cache: FaviconCache,
+    /// Favorites-tile dominant-color cache, keyed by the decoded gpui
+    /// `Image`'s content id (stable across host favicon re-pushes with
+    /// identical bytes). `None` entries are favicons with no usable pixels
+    /// (fully transparent) — cached so they aren't rescanned every frame.
+    /// Bounded the same way [`FaviconCache`] is.
+    tile_tints: std::collections::HashMap<u64, Option<gpui::Hsla>>,
+    /// Last window-local pointer position, written by the ROOT's mouse-move
+    /// tap (the root hitbox spans the window; this view only covers the
+    /// sidebar). The downloads hover pump reads it to EVICT the sheet when
+    /// hover-false never fires.
+    pub(super) last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
+    /// Current on/off phase of the rename/library-search carets this view
+    /// renders. Starts (and rests) `true` so a caret is solid whenever the
+    /// blink timer isn't running. (The note/boost editor carets read the
+    /// ROOT's `blink_on` — that split is deliberate, see editors.rs.)
+    pub(super) blink_on: bool,
+    /// Drives this view's caret blink (530ms half-period), alive while a
+    /// rename editor or the Downloads panel is open.
+    blink_clock: AnimClock,
+    /// Tab arrival: when a tab id first appears in this window's list,
+    /// its birth Instant is recorded so the row grows 0→28 + fades in. Entries
+    /// expire after the 140ms arrival; the whole map drives `list_clock`.
+    row_born: std::collections::HashMap<uuid::Uuid, std::time::Instant>,
+    /// The tab ids seen last frame — the diff basis for `row_born`.
+    known_tab_ids: std::collections::HashSet<uuid::Uuid>,
+    /// §3.1 tab departure: rows that just left, keyed by id — (death Instant,
+    /// former index in the regular list, snapshot to draw). Expire after 100ms.
+    row_dying:
+        std::collections::HashMap<uuid::Uuid, (std::time::Instant, usize, crate::state::Tab)>,
+    /// Last frame's regular (non-pinned) rows — the departure snapshot basis.
+    last_regular: Vec<crate::state::Tab>,
+    /// True until the first render has seeded `known_tab_ids`, so the initial
+    /// tab set doesn't cascade-animate on launch.
+    tabs_seeded: bool,
+    /// Shared 16ms notify loop while any row animation is live.
+    list_clock: AnimClock,
+    pub(super) saved_collapsed: bool,
+    /// Saved-tabs reveal/collapse ease; direction is `saved_collapsed` at
+    /// stamp time (the transition always animates TOWARD the current flag).
+    saved_clock: AnimClock,
+    /// Reading List section collapsed (per-session, default expanded).
+    pub(super) rl_collapsed: bool,
+    /// Reading List overflow expanded past the 6-row cap (per-session).
+    pub(super) rl_show_all: bool,
+    /// Notes section collapsed / overflow-expanded (per-session).
+    pub(super) nt_collapsed: bool,
+    pub(super) nt_show_all: bool,
+    /// The open Downloads library panel's search state. Nothing host-side
+    /// writes it and only this view reads it.
+    pub(super) downloads_panel: Option<crate::state::DownloadsPanel>,
+    /// Downloads hover-sheet entrance clock + its frame pump.
+    pub(super) dl_hover_clock: AnimClock,
+    /// Sheet visibility = chip-hover ∪ sheet-hover (+ a grace window when
+    /// both go dark, so the pointer can cross the gap between them).
+    pub(super) dl_zone_hover: bool,
+    pub(super) dl_sheet_hover: bool,
+    pub(super) dl_hover_gone: Option<std::time::Instant>,
+    /// Library enter/exit slide clock (the strip sliding over/off the
+    /// library beneath); the exit drains `WindowState::library` at t=1.
+    lib_clock: AnimClock,
+    /// Account popover (rail avatar chip) open-latched. The chip is parked
+    /// (dead code) so this is currently never set; if the chip returns, note
+    /// the popover's dismiss backdrop now clips to the sidebar.
+    pub(super) acct_popover: bool,
+    /// Root-written mirrors, refreshed (dedup) every root render: the active
+    /// space's brightened seed accent (split-pair rail — the accent math
+    /// lives on the root, `BrowserFrame::active_space_accent` in
+    /// theme_picker.rs) and the palette's mode (New Tab button active state —
+    /// the palette is a sibling entity only the root can read).
+    space_accent: Option<gpui::Hsla>,
+    palette_mode: PaletteMode,
+    /// The root-owned continuous space-swipe machine's shared cell (
+    /// frame/swipe.rs). This view only READS it — `anchor` +
+    /// `display_progress()` — to render the sliding two-column sheet and the
+    /// rail's activity blend; the machine (begin/move/release/settle/commit)
+    /// stays on the root. `None` = no gesture live (steady state renders
+    /// exactly one column at offset 0). `pub(super)` for the rail's activity
+    /// blend (spaces.rs).
+    pub(super) swipe_ui: swipe::SwipeUi,
+}
+
+impl BrowserFrame {
+    pub(super) fn toggle_sidebar_animated(&mut self, cx: &mut Context<Self>) {
+        let (from, to) = {
+            let mut state = self.state.borrow_mut();
+            let from = f32::from(state.effective_sidebar_width());
+            let collapsing = !state.sidebar_collapsed;
+            state.sidebar_collapsed = collapsing;
+            let to = if collapsing {
+                0.0
+            } else {
+                f32::from(state.sidebar_width)
+            };
+            state.sidebar_transition_width = Some(px(from));
+            (from, to)
+        };
+        self.state.borrow().report_content_bounds();
+
+        self.sidebar_clock.start(cx, move |frame| {
+            let t = frame.sidebar_clock.progress(190.0);
+            let eased = eased_out_cubic(t);
+            let width = from + (to - from) * eased;
+            {
+                let mut state = frame.state.borrow_mut();
+                state.sidebar_transition_width = (t < 1.0).then_some(px(width.max(0.0)));
+            }
+            frame.state.borrow().report_content_bounds();
+            t < 1.0
+        });
+        cx.notify();
+    }
+
+    pub(super) fn begin_sidebar_resize(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if state.sidebar_resizing {
+                return;
+            }
+            state.sidebar_resizing = true;
+        }
+        // Tell the host: it lifts the content-bounds filter so drag moves that
+        // travel over the web-content region still reach the chrome.
+        self.emit(HostEvent::SidebarResizeStarted);
+        cx.notify();
+    }
+
+    pub(super) fn update_sidebar_resize(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
+        let x: f32 = x.into();
+        let width = px(x.clamp(160.0, 420.0));
+        let changed = {
+            let mut state = self.state.borrow_mut();
+            if !state.sidebar_resizing || state.sidebar_width == width {
+                false
+            } else {
+                state.sidebar_width = width;
+                true
+            }
+        };
+        if changed {
+            // borrow_mut dropped above; the bounds callback re-enters the
+            // host (relayout), which must not observe a live mutable borrow.
+            self.state.borrow().report_content_bounds();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn end_sidebar_resize(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            if !state.sidebar_resizing {
+                return;
+            }
+            state.sidebar_resizing = false;
+        }
+        self.emit(HostEvent::SidebarResizeEnded);
+        self.state.borrow().report_content_bounds();
+        cx.notify();
+    }
+}
+
+impl SidebarView {
+    pub(super) fn new(
+        state: Rc<RefCell<WindowState>>,
+        theme: Rc<RefCell<Theme>>,
+        bridge: HostBridge,
+        favicon_cache: FaviconCache,
+        last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
+        drag_ui: Rc<RefCell<DragUi>>,
+        swipe_ui: swipe::SwipeUi,
+    ) -> Self {
+        SidebarView {
+            state,
+            theme,
+            bridge,
+            drag_ui,
+            favicon_cache,
+            tile_tints: std::collections::HashMap::new(),
+            last_mouse,
+            blink_on: true,
+            blink_clock: AnimClock::new(),
+            row_born: std::collections::HashMap::new(),
+            known_tab_ids: std::collections::HashSet::new(),
+            row_dying: std::collections::HashMap::new(),
+            last_regular: Vec::new(),
+            tabs_seeded: false,
+            list_clock: AnimClock::new(),
+            saved_collapsed: false,
+            saved_clock: AnimClock::new(),
+            rl_collapsed: false,
+            rl_show_all: false,
+            nt_collapsed: false,
+            nt_show_all: false,
+            downloads_panel: None,
+            dl_hover_clock: AnimClock::new(),
+            dl_zone_hover: false,
+            dl_sheet_hover: false,
+            dl_hover_gone: None,
+            lib_clock: AnimClock::new(),
+            acct_popover: false,
+            space_accent: None,
+            palette_mode: PaletteMode::Closed,
+            swipe_ui,
+        }
+    }
+
+    /// Whether the Downloads library panel is open (the root's on_key_down
+    /// routes keys here while it is).
+    pub(super) fn downloads_panel_open(&self) -> bool {
+        self.downloads_panel.is_some()
+    }
+
+    /// Root-written display mirrors (dedups, so the root may write
+    /// unconditionally every render).
+    pub(super) fn set_root_mirrors(
+        &mut self,
+        accent: Option<gpui::Hsla>,
+        palette_mode: PaletteMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.space_accent != accent || self.palette_mode != palette_mode {
+            self.space_accent = accent;
+            self.palette_mode = palette_mode;
+            cx.notify();
+        }
+    }
+
+    /// (Re)spawn this view's caret-blink loop: toggles roughly twice a second
+    /// while a rename editor or the Downloads panel is open, then rests
+    /// solid. View-scoped twin of `BrowserFrame::start_caret_blink` (which
+    /// stays root-owned for the note/boost editor carets).
+    fn ensure_caret_blink(&mut self, cx: &mut Context<Self>) {
+        if self.blink_clock.is_running() {
+            return;
+        }
+        self.blink_clock.start_every(530, cx, |view| {
+            let caret_visible = view.downloads_panel.is_some() || {
+                let s = view.state.borrow();
+                s.rename_space.is_some() || s.rename_tab.is_some()
+            };
+            if !caret_visible {
+                view.blink_on = true;
+                return false;
+            }
+            view.blink_on = !view.blink_on;
+            true
+        });
+    }
+
+    pub(super) fn toggle_saved_tabs(&mut self, cx: &mut Context<Self>) {
+        self.saved_collapsed = !self.saved_collapsed;
+        self.saved_clock
+            .start(cx, |view| view.saved_clock.progress(170.0) < 1.0);
+        cx.notify();
+    }
+
+    /// Keystrokes while an inline space rename is active. Enter commits, Escape
+    /// cancels; both tear down via `end_rename`. Plain characters + Backspace
+    /// edit the live buffer. (The rename buffers live in [`WindowState`] —
+    /// they are host-seeded via FFI; the root routes keys here.)
+    pub(super) fn handle_rename_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        self.blink_on = true;
+        match keystroke.key.as_str() {
+            "escape" => self.end_rename(false, cx),
+            "enter" => self.end_rename(true, cx),
+            "backspace" => {
+                {
+                    let mut state = self.state.borrow_mut();
+                    if let Some((_, buf)) = state.rename_space.as_mut() {
+                        buf.pop();
+                    } else if let Some((_, buf)) = state.rename_tab.as_mut() {
+                        buf.pop();
+                    }
+                }
+                cx.notify();
+            }
+            _ => {
+                // Chords are commands, not text.
+                if modifiers.platform || modifiers.control {
+                    return;
+                }
+                if let Some(key_char) = &keystroke.key_char {
+                    {
+                        let mut state = self.state.borrow_mut();
+                        if let Some((_, buf)) = state.rename_space.as_mut() {
+                            buf.push_str(key_char);
+                        } else if let Some((_, buf)) = state.rename_tab.as_mut() {
+                            buf.push_str(key_char);
+                        }
+                    }
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    /// Tear down the inline rename (space or tab). On commit with a non-empty
+    /// name, emit `space_renamed` / `tab_renamed` (host applies it). Always emit
+    /// `rename_ended` so the host hands key focus back to the web contents.
+    pub(super) fn end_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
+        let (space, tab) = {
+            let mut state = self.state.borrow_mut();
+            (state.rename_space.take(), state.rename_tab.take())
+        };
+        if commit {
+            if let Some((id, name)) = &space {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    self.bridge.emit(HostEvent::SpaceRenamed {
+                        space_id: id.to_string(),
+                        name: trimmed.to_string(),
+                    });
+                }
+            } else if let Some((id, name)) = &tab {
+                // A tab rename commits even when empty: clearing the custom
+                // title restores the page's real title (host erases the entry).
+                self.bridge.emit(HostEvent::TabRenamed {
+                    tab_id: id.to_string(),
+                    name: name.trim().to_string(),
+                });
+            }
+        }
+        self.bridge.emit(HostEvent::RenameEnded);
+        cx.notify();
+    }
+
+    /// Records a drop zone's window-space bounds into the shared [`DragUi`]
+    /// cell each paint so the ROOT's window-level drag handlers (drag.rs) can
+    /// map an absolute pointer position onto the probed region. Parent must
+    /// be `relative()`; the probe overlays it. `try_borrow_mut` because paint
+    /// can run while a render helper still holds the cell's borrow. Zones:
+    /// 1 = favorites grid, 2 = space header + saved list, 3 = Today tab list.
+    pub(super) fn drop_zone_probe(&self, zone: u8) -> impl IntoElement {
+        let drag_ui = self.drag_ui.clone();
+        gpui::canvas(
+            move |bounds, _window, _cx| {
+                if let Ok(mut ui) = drag_ui.try_borrow_mut() {
+                    match zone {
+                        1 => ui.favorites_zone_bounds = Some(bounds),
+                        2 => ui.saved_zone_bounds = Some(bounds),
+                        _ => ui.today_zone_bounds = Some(bounds),
+                    }
+                }
+            },
+            |_bounds, _prepaint, _window, _cx| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    pub(super) fn render_new_tab_button(
+        &self,
+        palette_mode: PaletteMode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.borrow().clone();
+        let is_active = palette_mode == PaletteMode::NewTab;
+
+        let mut button = div()
+            .id("new-tab")
+            .flex()
+            .items_center()
+            .h(theme.metrics.sidebar_row_height)
+            .px(theme.space.md)
+            .rounded(theme.radius.sm)
+            .cursor_pointer()
+            .text_size(theme.text.sidebar_row)
+            .text_color(theme.text_muted)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.emit(SidebarEvent::OpenPalette(PaletteMode::NewTab));
+                }),
+            );
+
+        if is_active {
+            button = button
+                .bg(theme.surface_active)
+                .text_color(theme.text_primary);
+        } else {
+            button = button.hover(|s| s.bg(theme.surface_hover).text_color(theme.text_secondary));
+        }
+
+        button
+            .gap(theme.space.sm)
+            .child(crate::icons::icon(
+                crate::icons::PLUS,
+                px(16.0),
+                if is_active {
+                    theme.text_primary
+                } else {
+                    theme.text_muted
+                },
+            ))
+            .child("New Tab")
+    }
+
+    /// A cached gpui Image for host-pushed PNG bytes (favicons, file icons,
+    /// media thumbnails) — the shared [`FaviconCache`].
+    pub(super) fn cached_image(&self, png: &std::sync::Arc<Vec<u8>>) -> std::sync::Arc<Image> {
+        self.favicon_cache.get_or_insert(png)
+    }
+
+    /// A tab's leading favicon slot — thin adapter over
+    /// [`components::FaviconSlot`]: resolves the host-pushed PNG through the
+    /// shared decode cache and derives the per-tab loader-animation id; the
+    /// component owns the rendering.
+    pub(super) fn render_favicon_slot(
+        &self,
+        tab: &crate::state::Tab,
+        gutter: bool,
+    ) -> gpui::AnyElement {
+        let image = if tab.is_loading {
+            // Loading wins over a cached favicon; skip the cache lookup.
+            None
+        } else {
+            tab.favicon_png.as_ref().map(|png| self.cached_image(png))
+        };
+        let theme = self.theme.borrow().clone();
+        components::FaviconSlot::new(
+            &theme,
+            ElementId::Name(format!("favicon-loader-{}", tab.id).into()),
+        )
+        .image(image)
+        .loading(tab.is_loading)
+        .gutter(gutter)
+        .into_any_element()
+    }
+
+    pub(super) fn render_space_header(
+        &self,
+        space: &crate::state::Space,
+        role: ColumnRole,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.borrow().clone();
+        let collapsed = self.saved_collapsed;
+        div()
+            .id("space-header")
+            .group("space-header")
+            .flex()
+            .items_center()
+            .gap(theme.space.sm)
+            // Collapsible header: transparent at rest; hover alone reveals the
+            // row affordance so it cannot read as another selected tab.
+            .h(px(34.0))
+            .px(theme.space.md)
+            .rounded(theme.radius.md)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.toggle_saved_tabs(cx);
+                }),
+            )
+            .text_size(theme.text.space_title)
+            .text_color(theme.text_primary)
+            .child(
+                div()
+                    .size(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::icons::icon(
+                        if collapsed {
+                            crate::icons::CHEVRON_RIGHT
+                        } else {
+                            crate::icons::CHEVRON_DOWN
+                        },
+                        px(13.0),
+                        theme.text_muted,
+                    )),
+            )
+            .child({
+                // Inline rename: show an editable field (buffer + caret) in
+                // place of the name when this space is the rename target.
+                // Neighbor columns are display-only — never an editor.
+                let renaming = if role == ColumnRole::Active {
+                    self.state
+                        .borrow()
+                        .rename_space
+                        .as_ref()
+                        .filter(|(id, _)| *id == space.id)
+                        .map(|(_, buf)| buf.clone())
+                } else {
+                    None
+                };
+                if let Some(buf) = renaming {
+                    div()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_primary)
+                        .child(buf)
+                        .child(
+                            // Blinking caret, matching the palette's.
+                            div()
+                                .w(px(1.5))
+                                .h(px(14.0))
+                                .ml(px(1.0))
+                                .bg(if self.blink_on {
+                                    theme.text_primary
+                                } else {
+                                    theme.text_primary.alpha(0.0)
+                                }),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(space.name.clone())
+                        .into_any_element()
+                }
+            })
+            // Native macOS space menu, revealed only when the header is
+            // hovered. A Lucide glyph stays optically centered unlike a text
+            // ellipsis, whose font baseline sat visibly low.
+            .child({
+                let space_id = space.id.to_string();
+                div()
+                    .id("space-menu-dots")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.0))
+                    .rounded(theme.radius.sm)
+                    .text_color(theme.text_muted)
+                    .invisible()
+                    .group_hover("space-header", |s| s.visible())
+                    .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.bridge.emit(HostEvent::SpaceMenuRequested {
+                                space_id: space_id.clone(),
+                            });
+                        }),
+                    )
+                    .child(crate::icons::icon(
+                        crate::icons::MORE_HORIZONTAL,
+                        px(15.0),
+                        theme.text_muted,
+                    ))
+            })
+    }
+
+    pub(super) fn render_favorites_card(
+        &self,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.borrow().clone();
+        let mut card = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .text_center()
+            .pt(px(18.0))
+            .pb(px(16.0))
+            .px(theme.space.md)
+            .rounded(theme.radius.md)
+            .border_1()
+            // Star badge: a quiet filled circle, the card's one bright note.
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(30.0))
+                    .rounded_full()
+                    .mb(px(8.0))
+                    .bg(theme.surface_active)
+                    .child(crate::icons::icon(
+                        crate::icons::STAR,
+                        px(14.0),
+                        if hovered {
+                            theme.text_muted
+                        } else {
+                            theme.text_primary
+                        },
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(theme.text.sidebar_row)
+                    .text_color(if hovered {
+                        theme.text_muted
+                    } else {
+                        theme.text_primary
+                    })
+                    .child("Drag to add Favorites"),
+            )
+            .child(
+                div()
+                    .mt(px(2.0))
+                    .text_size(theme.text.section_header)
+                    .text_color(theme.text_muted)
+                    .max_w(px(160.0))
+                    .child("Favorites keep your most used sites and apps close"),
+            )
+            // Dismiss ✕, top-right: the row-control grammar (18px box, 13px
+            // glyph). Sets the process-level hint flag — after this, the card
+            // only materializes mid-drag as the live drop target.
+            .child(
+                div()
+                    .id("favorites-card-dismiss")
+                    .absolute()
+                    .top(px(6.0))
+                    .right(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.0))
+                    .rounded(theme.radius.sm)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            BROWSER.with(|browser| {
+                                browser.borrow_mut().favorites_hint_dismissed = true;
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(crate::icons::icon(
+                        crate::icons::X,
+                        px(13.0),
+                        theme.text_muted,
+                    )),
+            );
+        if hovered {
+            // Armed drop target: solid border, copy recedes, plate lights.
+            card = card.bg(theme.surface_hover).border_color(theme.text_muted);
+        } else {
+            card = card.border_dashed().border_color(theme.border);
+        }
+        card
+    }
+
+    /// The insertion-slot indicator shown between Today rows while a dragged
+    /// tab hovers the list — [`components::insert_line`].
+    pub(super) fn render_insert_line(&self) -> impl IntoElement {
+        components::insert_line(&self.theme.borrow().clone())
+    }
+
+    /// One saved-tab row: favicon + title; click opens/focuses the URL. Saved
+    /// tabs are "listed, not loaded" so there's no active/loading treatment.
+    pub(super) fn render_saved_tab_row(
+        &self,
+        saved: &crate::state::SavedTab,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.borrow().clone();
+        let title = if saved.title.is_empty() {
+            saved.url.clone()
+        } else {
+            saved.title.clone()
+        };
+        let url = saved.url.clone();
+
+        let favicon_slot = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .mr(theme.space.md);
+        let favicon: gpui::AnyElement = if let Some(png) = &saved.favicon_png {
+            let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
+            favicon_slot
+                .child(img(image).size(px(16.0)).rounded(theme.radius.xs))
+                .into_any_element()
+        } else {
+            favicon_slot
+                .child(crate::icons::icon(
+                    crate::icons::GLOBE,
+                    px(14.0),
+                    theme.text_muted,
+                ))
+                .into_any_element()
+        };
+
+        let saved_for_drag = saved.clone();
+        let is_loaded = saved.is_loaded;
+        let is_active = saved.is_active;
+        let control_id = saved.id;
+        let mut row = components::sidebar_row(
+            ElementId::Name(format!("saved-{}", saved.id).into()),
+            &theme,
+            is_active,
+        )
+        .group("saved-row")
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
+                // Arm a drag candidate only; ACTIVATION happens on click-up in
+                // `end_tab_drag` (so dragging a saved tab out doesn't also
+                // open it). Dragging out of the saved area unsaves. The drag
+                // machine is root-owned — hand the payload up.
+                cx.emit(SidebarEvent::BeginTabDrag {
+                    tab_id: saved_for_drag.id,
+                    title: saved_for_drag.title.clone(),
+                    url: url.clone(),
+                    favicon_png: saved_for_drag.favicon_png.clone(),
+                    source: crate::state::DragSource::Saved,
+                    position: event.position,
+                });
+                cx.notify();
+            }),
+        )
+        .child(favicon)
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .text_color(if is_loaded {
+                    theme.text_primary
+                } else {
+                    theme.text_secondary
+                })
+                .child(title),
+        );
+        // Hover control: "−" unloads a LOADED saved tab (closes its contents,
+        // the row stays); "✕" removes an UNLOADED one from saved.
+        row = row.child(
+            div()
+                .id(ElementId::Name(format!("saved-ctl-{control_id}").into()))
+                .group("saved-ctl")
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(18.0))
+                .ml(theme.space.sm)
+                .rounded(theme.radius.sm)
+                .invisible()
+                .group_hover("saved-row", |s| s.visible())
+                .hover(|s| s.bg(theme.surface_hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let event = if is_loaded {
+                            HostEvent::SavedTabUnloaded {
+                                saved_id: control_id.to_string(),
+                            }
+                        } else {
+                            HostEvent::SavedTabRemoved {
+                                saved_id: control_id.to_string(),
+                            }
+                        };
+                        this.bridge.emit(event);
+                    }),
+                )
+                .child(
+                    crate::icons::icon(
+                        if is_loaded {
+                            crate::icons::MINUS
+                        } else {
+                            crate::icons::X
+                        },
+                        px(13.0),
+                        theme.text_muted,
+                    )
+                    .group_hover("saved-ctl", |s| s.text_color(theme.text_primary)),
+                ),
+        );
+        row
+    }
+
+    /// The split-pair wrapper: the two same-group rows
+    /// render inside one plate (`input_bg`) with a single accent rail spanning
+    /// both — one space-colored object, not two accented rows. A seam-centered
+    /// unsplit button appears on pair hover: a button ON the join reads
+    /// "break this join".
+    pub(super) fn render_split_pair(
+        &self,
+        group: u32,
+        top: gpui::AnyElement,
+        bottom: gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme.borrow().clone();
+        let accent = self.space_accent.unwrap_or(theme.text_secondary);
+        let _ = group; // Phase-2 host contract will carry this in tab_unsplit.
+        div()
+            .id(ElementId::Name(format!("split-pair-{group}").into()))
+            .group("split-pair")
+            .relative()
+            .flex()
+            .flex_col()
+            .rounded(theme.radius.md)
+            .bg(theme.input_bg)
+            // 2px rail + 4px gap: the rows sit right of the bracket.
+            .pl(px(6.0))
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(4.0))
+                    .bottom(px(4.0))
+                    .w(px(2.0))
+                    .rounded_full()
+                    .bg(accent),
+            )
+            .child(top)
+            // 1px seam shows the plate between the rows.
+            .child(div().h(px(1.0)))
+            .child(bottom)
+            // Unsplit control straddling the seam at the right edge; punch-out
+            // ring (badge grammar) so it reads die-cut from the rows beneath.
+            .child(
+                div()
+                    .id(ElementId::Name(format!("pair-unsplit-{group}").into()))
+                    .absolute()
+                    .right(px(6.0))
+                    .top(px(19.5))
+                    .size(px(18.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(theme.radius.sm)
+                    .bg(theme.palette_bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .invisible()
+                    .group_hover("split-pair", |s| s.visible())
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            // Phase-1 host verb (dissolve, keep both tabs);
+                            // becomes tab_unsplit{group} with the Phase-2
+                            // host contract.
+                            this.bridge.emit(HostEvent::SplitClose);
+                            cx.notify();
+                        }),
+                    )
+                    .child(crate::icons::icon(
+                        crate::icons::SPLIT,
+                        px(13.0),
+                        theme.text_muted,
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_tab(
+        &self,
+        tab: &crate::state::Tab,
+        active_tab_id: Option<uuid::Uuid>,
+        viewed_elsewhere: bool,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.borrow().clone();
+        let is_active = Some(tab.id) == active_tab_id;
+        let tab_id_string = tab.id.to_string();
+        let close_id = tab.id.to_string();
+        let title = tab.title.clone();
+        let tab_for_drag = tab.clone();
+
+        let mut tab_element = components::sidebar_row(
+            ElementId::Name(format!("tab-{}", tab.id).into()),
+            &theme,
+            is_active,
+        )
+        .group("tab-row")
+        .justify_between()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                // Select immediately on press (snappy, and independent
+                // of the drag machinery), then arm a drag candidate:
+                // it only becomes a drag past the movement threshold.
+                this.bridge.emit(HostEvent::TabSelected {
+                    tab_id: tab_id_string.clone(),
+                });
+                cx.emit(SidebarEvent::BeginTabDrag {
+                    tab_id: tab_for_drag.id,
+                    title: tab_for_drag.title.clone(),
+                    url: tab_for_drag.url.clone(),
+                    favicon_png: tab_for_drag.favicon_png.clone(),
+                    source: crate::state::DragSource::List,
+                    position: event.position,
+                });
+                cx.notify();
+            }),
+        );
+        // Right-click a row: open the tab context menu (Split / Rename / Copy /
+        // Close) anchored at the cursor. The menu rows carry the actions;
+        // right-click no longer directly splits. Routed through the root so
+        // close_transient_ui runs first (menus are root-owned).
+        {
+            let menu_tab_id = tab.id.to_string();
+            tab_element = tab_element.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, _, _, cx| {
+                    cx.emit(SidebarEvent::TabContextRequested {
+                        tab_id: menu_tab_id.clone(),
+                    });
+                }),
+            );
+        }
+        // Split members carry no per-row treatment: the Today loop fuses the
+        // two contiguous same-group rows inside render_split_pair's plate+rail
+        // wrapper — the PAIR is the accented object.
+        let _ = ix;
+        // The selected row fill is sufficient. The former colored leading
+        // rail competed with favicons and looked like a stray drag marker.
+
+        if viewed_elsewhere && !is_active {
+            tab_element = tab_element.text_color(theme.text_muted);
+        }
+
+        tab_element = tab_element.child(self.render_favicon_slot(tab, true));
+        // Title, or an inline editable field + caret when this tab is being
+        // renamed (mirrors the space-header rename editor).
+        let renaming_tab = self
+            .state
+            .borrow()
+            .rename_tab
+            .as_ref()
+            .filter(|(id, _)| *id == tab.id)
+            .map(|(_, buf)| buf.clone());
+        if let Some(buf) = renaming_tab {
+            tab_element = tab_element.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .text_color(theme.text_primary)
+                    .child(buf)
+                    .child(
+                        div()
+                            .w(px(1.5))
+                            .h(px(13.0))
+                            .ml(px(1.0))
+                            .bg(if self.blink_on {
+                                theme.text_primary
+                            } else {
+                                theme.text_primary.alpha(0.0)
+                            }),
+                    ),
+            );
+        } else {
+            tab_element = tab_element.child(div().flex_1().truncate().child(title));
+        }
+        if viewed_elsewhere && !is_active {
+            // Compact icon indicator (no wrapping text): this tab is the active
+            // tab of another window.
+            tab_element = tab_element.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .ml(theme.space.sm)
+                    .child(crate::icons::icon(
+                        crate::icons::EXTERNAL,
+                        px(13.0),
+                        theme.text_muted,
+                    )),
+            );
+        }
+        // Audio indicator: persistent (not hover-gated) speaker for an audible
+        // tab, slashed speaker for a muted one. Click toggles mute; it must
+        // stop_propagation on mouse_down so the row's select+drag-arm handler
+        // (also on mouse_down) does not fire — same guard the close button uses.
+        if tab.is_audible || tab.is_muted {
+            let mute_id = tab.id.to_string();
+            let audio_icon = if tab.is_muted {
+                crate::icons::VOLUME_X
+            } else {
+                crate::icons::VOLUME_2
+            };
+            tab_element = tab_element.child(
+                div()
+                    .id(ElementId::Name(format!("tab-audio-{}", tab.id).into()))
+                    .group("tab-audio-ctl")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .ml(theme.space.sm)
+                    .rounded(theme.radius.sm)
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.bridge.emit(HostEvent::TabMuteToggled {
+                                tab_id: mute_id.clone(),
+                            });
+                        }),
+                    )
+                    .child(
+                        crate::icons::icon(audio_icon, px(13.0), theme.text_muted)
+                            .group_hover("tab-audio-ctl", |s| s.text_color(theme.text_primary)),
+                    ),
+            );
+        }
+        tab_element.child(
+            div()
+                .id(ElementId::Name(format!("tab-close-{}", tab.id).into()))
+                .group("tab-close-ctl")
+                .flex()
+                .items_center()
+                .justify_center()
+                // P1-5: 18px box + 13px glyph so the hover pill has inset
+                // breathing room instead of clipping the strokes.
+                .size(px(18.0))
+                .ml(theme.space.sm)
+                .rounded(theme.radius.sm)
+                .invisible()
+                .group_hover("tab-row", |s| s.visible())
+                .hover(|s| s.bg(theme.surface_hover))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.bridge.emit(HostEvent::TabClosed {
+                            tab_id: close_id.clone(),
+                        });
+                    }),
+                )
+                .child(
+                    crate::icons::icon(crate::icons::X, px(13.0), theme.text_muted)
+                        .group_hover("tab-close-ctl", |s| s.text_color(theme.text_primary)),
+                ),
+        )
+    }
+
+    pub(super) fn render_pinned_tab(
+        &self,
+        tab: &crate::state::Tab,
+        active_tab_id: Option<uuid::Uuid>,
+        tint: Option<gpui::Hsla>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.borrow().clone();
+        let is_active = Some(tab.id) == active_tab_id;
+        // The grid sits at the very top of the sidebar, so the surface under
+        // the tiles is the space gradient's FIRST stop (frame_base averages
+        // the whole sweep and can land on the wrong side of mid-luminance
+        // for a strongly vertical gradient).
+        let backdrop = theme
+            .frame_stops
+            .first()
+            .copied()
+            .unwrap_or(theme.frame_base);
+        let style = components::favorite_tile_style(&theme, backdrop, tint);
+        let tab_id_string = tab.id.to_string();
+        let tab_id_for_menu = tab_id_string.clone();
+        let tab_for_drag = tab.clone();
+        let tile = div()
+            .id(ElementId::Name(format!("pinned-{}", tab.id).into()))
+            .flex()
+            .items_center()
+            .justify_center()
+            .w_full()
+            .h(px(components::FAVORITE_TILE_HEIGHT))
+            .rounded(px(components::FAVORITE_TILE_RADIUS))
+            // Active tab rests one alpha step up; hover meets it there and
+            // both read on light and dark fills (the steps are alpha-only,
+            // so the lighten/darken direction is preserved).
+            .bg(if is_active {
+                style.fill_hover
+            } else {
+                style.fill
+            })
+            .hover(|s| s.bg(style.fill_hover))
+            // No `.active()` pressed fill, same rationale as sidebar_row:
+            // activating a tile hands focus to the web contents, so the
+            // mouse-up that clears the pressed state may never reach GPUI
+            // and the fill would stick.
+            .cursor_pointer()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.bridge.emit(HostEvent::TabSelected {
+                        tab_id: tab_id_string.clone(),
+                    });
+                    cx.emit(SidebarEvent::BeginTabDrag {
+                        tab_id: tab_for_drag.id,
+                        title: tab_for_drag.title.clone(),
+                        url: tab_for_drag.url.clone(),
+                        favicon_png: tab_for_drag.favicon_png.clone(),
+                        source: crate::state::DragSource::Favorites,
+                        position: event.position,
+                    });
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.bridge.emit(HostEvent::TabContextRequested {
+                        tab_id: tab_id_for_menu.clone(),
+                        favorite: true,
+                    });
+                }),
+            )
+            // Tile: centered, no row gutter.
+            .child(self.render_favicon_slot(tab, false));
+        // Ring wrapper: every tile (active or not) wears the same gap +
+        // stroke geometry so the ring lighting up never reflows the grid;
+        // inactive tiles just stroke transparent. `flex_1` is what stretches
+        // each cell to fill its row (the grid fill contract).
+        div()
+            .flex_1()
+            .min_w(px(0.0))
+            .p(px(components::FAVORITE_RING_GAP))
+            .border(px(components::FAVORITE_RING_WIDTH))
+            .rounded(px(components::FAVORITE_RING_RADIUS))
+            .border_color(if is_active {
+                style.ring
+            } else {
+                gpui::transparent_black()
+            })
+            .child(tile)
+    }
+}
+
+impl SidebarView {
+    /// One space's full sidebar column — favorites grid, space header +
+    /// saved rows, reading list, notes, the divider, New Tab, and the Today
+    /// list: everything that visually belongs to ONE space, the unit the
+    /// swipe sheet slides. `space` is `None` only before the host has pushed
+    /// any spaces (the column skeleton still renders, empty). The role
+    /// decides interactivity: [`ColumnRole::Active`] keeps every behavior
+    /// (drop-zone probes, drag arming, rename editors, row birth/death
+    /// animation); [`ColumnRole::Neighbor`] is display-only — no probes
+    /// (they would fight over the shared [`DragUi`] bounds cells; the zone
+    /// bounds in the cell are the active column's), no rename editors, and
+    /// the sheet's event shield keeps its listeners inert.
+    fn render_space_column(
+        &mut self,
+        space: Option<&crate::state::Space>,
+        role: ColumnRole,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.borrow().clone();
+        let interactive = role == ColumnRole::Active;
+        let bar_height = theme.metrics.top_bar_height;
+        let space_id = space.map(|space| space.id);
+
+        // Per-column data: THIS space's rows out of the profile-union pools
+        // (T1's space tagging); the reading list is per-profile and renders
+        // unfiltered in every column.
+        let (active_tab_id, tabs, saved_tabs, sidebar_width) = {
+            let state = self.state.borrow();
+            let tabs: Vec<crate::state::Tab> = space_id
+                .map(|id| state.tabs_for_space(id).cloned().collect())
+                .unwrap_or_default();
+            (
+                state.active_tab_id,
+                tabs,
+                state.saved_tabs.clone(),
+                state.effective_sidebar_width(),
+            )
+        };
+        // Root-mirrored palette mode (the New Tab button's active state)
+        // belongs to the window's REAL column; a display column is at rest.
+        let palette_mode = if interactive {
+            self.palette_mode
+        } else {
+            PaletteMode::Closed
+        };
+        let favorites_hint_dismissed =
+            BROWSER.with(|browser| browser.borrow().favorites_hint_dismissed);
+
+        // Zone-hover flags for the live drag (bounds are last paint's — one
+        // frame of lag is imperceptible). The drag itself is root-owned; its
+        // state lives in the shared [`DragUi`] cell. A Neighbor column never
+        // reads it: the zone bounds in the cell are the active column's.
+        let (
+            dragging_regular,
+            drag_over_favorites,
+            drag_over_saved,
+            (drag_insert_slot, saved_insert_slot),
+        ) = if interactive {
+            let ui = self.drag_ui.borrow();
+            match ui.tab_drag.as_ref().filter(|drag| drag.active) {
+                Some(drag) => (
+                    drag.source == crate::state::DragSource::List,
+                    ui.favorites_zone_bounds
+                        .is_some_and(|bounds| bounds.contains(&drag.position)),
+                    ui.saved_zone_bounds
+                        .is_some_and(|bounds| bounds.contains(&drag.position)),
+                    (ui.drag_insert_slot, ui.saved_insert_slot),
+                ),
+                None => (false, false, false, (None, None)),
+            }
+        } else {
+            (false, false, false, (None, None))
+        };
+        let own_state = Rc::as_ptr(&self.state);
+        let other_active_tabs: Vec<uuid::Uuid> = WINDOWS.with(|windows| {
+            windows
+                .borrow()
+                .entries()
+                .filter(|entry| !std::ptr::eq(Rc::as_ptr(&entry.state), own_state))
+                .filter_map(|entry| entry.state.try_borrow().ok().and_then(|s| s.active_tab_id))
+                .collect()
+        });
+
+        let active_saved: Vec<crate::state::SavedTab> = saved_tabs
+            .into_iter()
+            .filter(|saved| Some(saved.space_id) == space_id)
+            .collect();
+        let saved_visibility = {
+            let t = self.saved_clock.progress(170.0);
+            if t < 1.0 {
+                let eased = eased_out_cubic(t);
+                if self.saved_collapsed {
+                    1.0 - eased
+                } else {
+                    eased
+                }
+            } else if self.saved_collapsed {
+                0.0
+            } else {
+                1.0
+            }
+        };
+
+        let (pinned, regular): (Vec<_>, Vec<_>) = tabs.iter().partition(|tab| tab.is_pinned);
+        // Favorite-tile tint pass: resolve each pinned favicon's dominant
+        // color once, cached by decoded-image content id (the cache is
+        // shared across columns — identical favicons resolve once).
+        // `use_render_image` rides the same asset decode the tiles' img()
+        // elements use; a favicon still decoding contributes no tint THIS
+        // frame — use_asset notifies this view when the decode lands, and
+        // the next render picks the color up.
+        let tile_tints: Vec<Option<gpui::Hsla>> = {
+            let mut tints = Vec::with_capacity(pinned.len());
+            for tab in &pinned {
+                let mut tint = None;
+                if let Some(png) = tab.favicon_png.as_ref() {
+                    let image = self.favicon_cache.get_or_insert(png);
+                    let image_id = image.id();
+                    if let Some(cached) = self.tile_tints.get(&image_id) {
+                        tint = *cached;
+                    } else if let Some(decoded) = image.use_render_image(window, cx) {
+                        tint = components::favicon_dominant_color(&decoded);
+                        if self.tile_tints.len() > 256 {
+                            self.tile_tints.clear();
+                        }
+                        self.tile_tints.insert(image_id, tint);
+                    }
+                }
+                tints.push(tint);
+            }
+            tints
+        };
+        let favorites_card = pinned.is_empty() && (!favorites_hint_dismissed || dragging_regular);
+        let show_favorites = !pinned.is_empty() || favorites_card;
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .pt(bar_height)
+            .px(theme.space.md)
+            .when(show_favorites, |sidebar| {
+                let hovered = drag_over_favorites && dragging_regular;
+                let mut zone = div()
+                    .relative()
+                    .mb(theme.space.md)
+                    .rounded(theme.radius.md)
+                    .when(interactive, |zone| zone.child(self.drop_zone_probe(1)));
+                if pinned.is_empty() {
+                    zone = zone.child(self.render_favorites_card(hovered, cx));
+                } else {
+                    let gap = f32::from(theme.space.sm);
+                    let available =
+                        f32::from(sidebar_width) - 2.0 * f32::from(theme.space.md) - 2.0 * gap;
+                    let row_sizes = components::favorites_grid_rows(pinned.len(), available, gap);
+                    let mut tiles = pinned.iter().zip(tile_tints.iter());
+                    let mut grid = div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme.space.sm)
+                        .p(theme.space.sm)
+                        .rounded(theme.radius.md)
+                        .children(row_sizes.into_iter().map(|row_len| {
+                            div().flex().gap(theme.space.sm).children(
+                                tiles.by_ref().take(row_len).map(|(tab, tint)| {
+                                    self.render_pinned_tab(tab, active_tab_id, *tint, cx)
+                                }),
+                            )
+                        }));
+                    // No armed outline on the grid: it simply
+                    // lights up under the dragged tab.
+                    if hovered {
+                        grid = grid.bg(theme.surface_active);
+                    }
+                    zone = zone.child(grid);
+                }
+                sidebar.child(zone)
+            })
+            .when_some(space.cloned(), |col, space| {
+                // Saved rows with the insertion line at the
+                // hovered slot while a Today tab drags over.
+                let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                for (ix, saved_tab) in active_saved.iter().enumerate() {
+                    if saved_insert_slot == Some(ix) {
+                        rows.push(self.render_insert_line().into_any_element());
+                    }
+                    rows.push(self.render_saved_tab_row(saved_tab, cx).into_any_element());
+                }
+                if saved_insert_slot == Some(active_saved.len()) {
+                    rows.push(self.render_insert_line().into_any_element());
+                }
+                let mut zone = div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .pb(theme.space.md)
+                    .rounded(theme.radius.md)
+                    .when(interactive, |el| el.child(self.drop_zone_probe(2)))
+                    .child(self.render_space_header(&space, role, cx))
+                    // Rows compress/fade as one group. A live
+                    // tab drag reveals them immediately so the
+                    // drop target is never blind.
+                    .child({
+                        let visibility = if dragging_regular {
+                            1.0
+                        } else {
+                            saved_visibility
+                        };
+                        let row_height = f32::from(theme.metrics.sidebar_row_height);
+                        div()
+                            .flex()
+                            .flex_col()
+                            .h(px(row_height * active_saved.len() as f32 * visibility))
+                            .opacity(visibility)
+                            .overflow_hidden()
+                            .children(rows)
+                    });
+                if drag_over_saved && dragging_regular {
+                    zone = zone.bg(theme.surface_active);
+                }
+                col.child(zone)
+            })
+            .child(self.render_reading_list_section(cx))
+            .child(self.render_notes_section(space_id, cx))
+            .child(
+                div()
+                    .h(px(1.0))
+                    .mx(theme.space.md)
+                    .my(theme.space.sm)
+                    .bg(theme.border),
+            )
+            .child(self.render_new_tab_button(palette_mode, cx))
+            .child({
+                // Today list. While a List drag hovers it, a
+                // thin line marks the insertion slot.
+                // Split members render ADJACENT (registry
+                // order doesn't track the native tab-strip
+                // reorder): the group's second member is
+                // pulled up under the first.
+                let regular: Vec<&crate::state::Tab> = {
+                    let mut ordered = Vec::with_capacity(regular.len());
+                    let mut used: std::collections::HashSet<uuid::Uuid> =
+                        std::collections::HashSet::new();
+                    for tab in regular.iter().copied() {
+                        if used.contains(&tab.id) {
+                            continue;
+                        }
+                        used.insert(tab.id);
+                        ordered.push(tab);
+                        if tab.split_group != 0 {
+                            if let Some(partner) = regular.iter().copied().find(|t| {
+                                t.split_group == tab.split_group
+                                    && t.id != tab.id
+                                    && !used.contains(&t.id)
+                            }) {
+                                used.insert(partner.id);
+                                ordered.push(partner);
+                            }
+                        }
+                    }
+                    ordered
+                };
+                let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                // §3.1 departures: rows that just closed
+                // collapse shut at their former index — the
+                // reverse of the arrival breathe (100ms
+                // EASE_IN_CUBIC, ink leads out).
+                let mut dying: Vec<(usize, f32, crate::state::Tab)> = self
+                    .row_dying
+                    .values()
+                    .map(|(died, ix, tab)| {
+                        let t = (died.elapsed().as_secs_f32() * 1000.0 / 100.0).min(1.0);
+                        (*ix, t, tab.clone())
+                    })
+                    .collect();
+                dying.sort_by_key(|(ix, _, _)| *ix);
+                let row_h = f32::from(theme.metrics.sidebar_row_height);
+                let push_ghost =
+                    |rows: &mut Vec<gpui::AnyElement>, t: f32, tab: &crate::state::Tab| {
+                        let e = t * t * t;
+                        let op = (1.0 - t / 0.4).clamp(0.0, 1.0);
+                        rows.push(
+                            div()
+                                .h(px(row_h * (1.0 - e)))
+                                .overflow_hidden()
+                                .opacity(op)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .h(px(row_h))
+                                        .px(px(10.0))
+                                        .text_size(theme.text.sidebar_row)
+                                        .text_color(theme.text_secondary)
+                                        .child(self.render_favicon_slot(tab, true))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .child(tab.title.clone()),
+                                        ),
+                                )
+                                .into_any_element(),
+                        );
+                    };
+                let mut skip_next = false;
+                for (ix, tab) in regular.iter().enumerate() {
+                    while dying.first().is_some_and(|(dix, _, _)| *dix <= ix) {
+                        let (_, t, dead) = dying.remove(0);
+                        push_ghost(&mut rows, t, &dead);
+                    }
+                    if skip_next {
+                        skip_next = false;
+                        continue;
+                    }
+                    if drag_insert_slot == Some(ix) {
+                        rows.push(self.render_insert_line().into_any_element());
+                    }
+                    let viewed_elsewhere = other_active_tabs.contains(&tab.id);
+                    // Split pair: two contiguous same-group
+                    // rows fuse into one plate+rail object; the
+                    // top row is the LEFT pane.
+                    if tab.split_group != 0
+                        && regular
+                            .get(ix + 1)
+                            .is_some_and(|next| next.split_group == tab.split_group)
+                    {
+                        let next = regular[ix + 1];
+                        let top = self
+                            .render_tab(tab, active_tab_id, viewed_elsewhere, ix, cx)
+                            .into_any_element();
+                        let bottom_viewed = other_active_tabs.contains(&next.id);
+                        let bottom = self
+                            .render_tab(next, active_tab_id, bottom_viewed, ix + 1, cx)
+                            .into_any_element();
+                        rows.push(self.render_split_pair(tab.split_group, top, bottom, cx));
+                        skip_next = true;
+                        continue;
+                    }
+                    let row = self
+                        .render_tab(tab, active_tab_id, viewed_elsewhere, ix, cx)
+                        .into_any_element();
+                    // §3.1: a freshly-arrived row breathes open —
+                    // height 0→28 (eased), ink fades in on the
+                    // back 60% so structure leads, title follows.
+                    let born = self
+                        .row_born
+                        .get(&tab.id)
+                        .map(|born| (born.elapsed().as_secs_f32() * 1000.0 / 140.0).min(1.0));
+                    match born {
+                        Some(t) if t < 1.0 => {
+                            let e = eased_out_cubic(t);
+                            let row_h = f32::from(theme.metrics.sidebar_row_height);
+                            let op = ((e - 0.4) / 0.6).clamp(0.0, 1.0);
+                            rows.push(
+                                div()
+                                    .h(px(row_h * e))
+                                    .overflow_hidden()
+                                    .opacity(op)
+                                    .child(row)
+                                    .into_any_element(),
+                            );
+                        }
+                        _ => rows.push(row),
+                    }
+                }
+                for (_, t, dead) in dying {
+                    push_ghost(&mut rows, t, &dead);
+                }
+                if drag_insert_slot == Some(regular.len()) {
+                    rows.push(self.render_insert_line().into_any_element());
+                }
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .pt(theme.space.md)
+                    .gap(px(1.0))
+                    .overflow_hidden()
+                    .when(interactive, |el| el.child(self.drop_zone_probe(3)))
+                    .children(rows)
+            })
+    }
+}
+
+/// The sheet's positioned slot for one space column: sidebar-width, full
+/// sheet height, keyed by space id so interior element state survives the
+/// display-to-interactive handoff when a committed neighbor becomes the
+/// active column.
+fn column_slot(space_id: uuid::Uuid, width: gpui::Pixels, left: f32) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(ElementId::Name(format!("space-col-{space_id}").into()))
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(width)
+        .left(px(left))
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // (The library exit-slide drain runs at the top of the ROOT render —
+        // the root paints every window redraw, while this view unmounts
+        // whenever the sidebar hides. By the time this render runs, a
+        // finished exit has already been drained; `lib_shift` below only ever
+        // sees t < 1.)
+
+        // Scoped borrows, cloned out: no RefCell borrow may live across the
+        // listeners built below.
+        let theme = self.theme.borrow().clone();
+        // For slicing the window-space frame gradient (the library-slide
+        // card below; the sidebar view spans the full window height, so its
+        // own backdrop needs no slicing).
+        let viewport_height = window.viewport_size().height;
+
+        // The active space is PER-WINDOW (windows can host different
+        // profiles); only the space list is global. Everything column-scoped
+        // — tabs, saved, notes, drag-zone flags, favorite tints — is read
+        // inside [`Self::render_space_column`], once per column the sheet
+        // shows this frame.
+        let (active_space_id, sidebar_width) = {
+            let state = self.state.borrow();
+            (state.active_space_id, state.effective_sidebar_width())
+        };
+        let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
+
+        // Swipe-sheet snapshot: anchor + display progress, under a scoped
+        // borrow. The machine (begin/move/release/settle/commit) lives on
+        // the root — frame/swipe.rs; this view only reads the shared cell to
+        // place the sheet's columns and blend the rail.
+        let sheet_swipe: Option<(uuid::Uuid, f32)> = self
+            .swipe_ui
+            .borrow()
+            .as_ref()
+            .map(|swipe| (swipe.anchor, swipe.display_progress()));
+        let swipe_live = sheet_swipe.is_some();
+
+        // §3.1 tab arrival: diff this frame's tab ids against last frame's to
+        // find fresh arrivals, and stamp each with a birth Instant so its row
+        // grows in. The first render only *seeds* the id set (no cascade on
+        // launch); a burst of >8 arrivals (session restore) also seeds silently.
+        if swipe_live {
+            // T4 §5: while the swipe sheet is live the diff pass is
+            // suppressed — the sheet moves whole columns, and a committed
+            // switch must not replay arrival cascades over rows already on
+            // screen. Dropping the seeded flag makes the first post-swipe
+            // render re-seed `known_tab_ids` from the current tabs silently.
+            self.row_born.clear();
+            self.row_dying.clear();
+            self.tabs_seeded = false;
+        } else {
+            let tabs: Vec<crate::state::Tab> = {
+                let state = self.state.borrow();
+                active_space_id
+                    .map(|id| state.tabs_for_space(id).cloned().collect())
+                    .unwrap_or_default()
+            };
+            let now = std::time::Instant::now();
+            let current: std::collections::HashSet<uuid::Uuid> =
+                tabs.iter().map(|t| t.id).collect();
+            if self.tabs_seeded {
+                let arrivals: Vec<uuid::Uuid> = current
+                    .iter()
+                    .copied()
+                    .filter(|id| !self.known_tab_ids.contains(id))
+                    .collect();
+                if arrivals.len() <= 8 {
+                    for id in arrivals {
+                        self.row_born.insert(id, now);
+                    }
+                }
+                // Departure twins: ids gone from the push collapse shut in
+                // place from a last-frame snapshot (same burst guard — a
+                // space switch must not play a cascade of funerals).
+                let departures: Vec<uuid::Uuid> = self
+                    .known_tab_ids
+                    .iter()
+                    .copied()
+                    .filter(|id| !current.contains(id))
+                    .collect();
+                if departures.len() <= 8 {
+                    for id in departures {
+                        if let Some((ix, tab)) = self
+                            .last_regular
+                            .iter()
+                            .enumerate()
+                            .find(|(_, t)| t.id == id)
+                            .map(|(ix, t)| (ix, t.clone()))
+                        {
+                            self.row_dying.insert(id, (now, ix, tab));
+                        }
+                    }
+                }
+            } else {
+                self.tabs_seeded = true;
+            }
+            self.row_born
+                .retain(|id, born| current.contains(id) && born.elapsed().as_millis() < 140);
+            self.row_dying
+                .retain(|_, (died, _, _)| died.elapsed().as_millis() < 100);
+            self.last_regular = tabs.iter().filter(|t| !t.is_pinned).cloned().collect();
+            self.known_tab_ids = current;
+        }
+        if !self.row_born.is_empty() || !self.row_dying.is_empty() {
+            self.list_clock.ensure_running(cx, |view| {
+                !view.row_born.is_empty() || !view.row_dying.is_empty()
+            });
+        } else {
+            self.list_clock.stop();
+        }
+
+        // Caret blink: keep the loop alive while a caret surface (rename
+        // editor / Downloads search) is up. Renames are host-seeded straight
+        // into WindowState (FFI), so render is the reliable arming point.
+        {
+            let renaming = {
+                let s = self.state.borrow();
+                s.rename_space.is_some() || s.rename_tab.is_some()
+            };
+            if renaming || self.downloads_panel.is_some() {
+                self.ensure_caret_blink(cx);
+            }
+        }
+
+        // Library slide clock: while the enter/exit slide runs, keep frames
+        // coming; the exit is drained at t=1 by the ROOT render (see the note
+        // at the top of this render).
+        {
+            let animating = {
+                let s = self.state.borrow();
+                match s.library.as_ref() {
+                    Some(lib) => match lib.closing {
+                        // The shift computation drains at t>=1; stay live a
+                        // beat past 160 so that frame definitely renders.
+                        Some(closing) => closing.elapsed().as_millis() < 170,
+                        None => lib.opened_at.elapsed().as_millis() < 160,
+                    },
+                    None => false,
+                }
+            };
+            if !animating {
+                self.lib_clock.stop();
+            } else {
+                self.lib_clock.ensure_running(cx, |view| {
+                    view.state
+                        .borrow()
+                        .library
+                        .as_ref()
+                        .map(|lib| {
+                            lib.closing
+                                .map(|c| c.elapsed().as_millis() < 170)
+                                .unwrap_or(lib.opened_at.elapsed().as_millis() < 170)
+                        })
+                        .unwrap_or(false)
+                });
+            }
+        }
+
+        // Cloned out (not borrowed inline): the chain below takes `&mut
+        // self` for the column renders, so no state Ref may span it.
+        let library = self.state.borrow().library.clone();
+        let mut root = div()
+            .id("sidebar-view")
+            .relative()
+            .size_full()
+            // Gradient + grain backdrop, behind everything. During a swipe
+            // this already paints the BLENDED theme (the root morphs the
+            // frame theme in |progress| and writes the shared cell), so the
+            // sheet's columns ride over a continuously-correct fill.
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(components::space_backdrop(&theme)),
+            )
+            .when_some(library, |el, lib| el.child(self.render_library(&lib, cx)))
+            // Chrome layer, above the backdrop: the swipe sheet (the
+            // space column(s)) over a FIXED spaces rail. The library
+            // enter/exit adds its rightward translate to the whole layer,
+            // exactly as it shifted the old single column.
+            .child({
+                let lib_shift: f32 = {
+                    let s = self.state.borrow();
+                    let w = f32::from(s.effective_sidebar_width());
+                    match s.library.as_ref() {
+                        Some(lib) => match lib.closing {
+                            // t>=1 never renders: the root's top-of-
+                            // render drain removed it already.
+                            Some(closing) => {
+                                let t = (closing.elapsed().as_secs_f32() * 1000.0 / 160.0).min(1.0);
+                                // Strip arrives back: ease-out of the
+                                // return leg.
+                                w * (1.0 - eased_out_cubic(t))
+                            }
+                            None => {
+                                let t = (lib.opened_at.elapsed().as_secs_f32() * 1000.0 / 160.0)
+                                    .min(1.0);
+                                w * eased_out_cubic(t)
+                            }
+                        },
+                        None => 0.0,
+                    }
+                };
+                let w = f32::from(sidebar_width);
+
+                // The sheet: the space column(s), clipped above the rail.
+                // Steady state (no swipe) is exactly one column at offset 0
+                // — zero cost. While a swipe is live the LEFT column is the
+                // swipe's ANCHOR space — which may differ from
+                // active_space_id once a commit lands mid-settle; keying the
+                // sheet off the anchor is what makes that handoff jump-free
+                // — and the rail-order neighbor in the gesture's direction
+                // rides in at one sidebar-width offset.
+                let mut sheet = div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top_0()
+                    .bottom(px(SPACES_RAIL_HEIGHT))
+                    .overflow_hidden();
+                let swipe_columns = sheet_swipe.and_then(|(anchor_id, p)| {
+                    let pos = spaces.iter().position(|space| space.id == anchor_id)?;
+                    let sign: f32 = if p >= 0.0 { 1.0 } else { -1.0 };
+                    let neighbor = if sign > 0.0 {
+                        spaces.get(pos + 1)
+                    } else {
+                        pos.checked_sub(1).and_then(|i| spaces.get(i))
+                    };
+                    Some((spaces[pos].clone(), p, sign, neighbor.cloned()))
+                });
+                match swipe_columns {
+                    Some((anchor, p, sign, neighbor)) => {
+                        sheet = sheet.child(column_slot(anchor.id, sidebar_width, -p * w).child(
+                            self.render_space_column(Some(&anchor), ColumnRole::Active, window, cx),
+                        ));
+                        if let Some(neighbor) = neighbor {
+                            // Cross-profile neighbors render the SAME column
+                            // as same-profile ones: the host pushes every
+                            // loaded profile's rows space-tagged (spec rule
+                            // 9), so tabs/favorites/saved appear mid-drag. A
+                            // genuinely unloaded profile simply has no rows
+                            // yet — the column degrades to header + empty
+                            // sections (identity) on its own.
+                            let column: gpui::AnyElement = self
+                                .render_space_column(
+                                    Some(&neighbor),
+                                    ColumnRole::Neighbor,
+                                    window,
+                                    cx,
+                                )
+                                .into_any_element();
+                            sheet = sheet.child(
+                                column_slot(neighbor.id, sidebar_width, (sign - p) * w)
+                                    .child(column)
+                                    // Event shield: painted last in the
+                                    // column, so its stop_propagation runs
+                                    // before any row listener beneath — the
+                                    // display column is inert. Deliberately
+                                    // NOT occlude(): an opaque hitbox would
+                                    // also swallow the root wrapper's swipe
+                                    // scroll stream mid-gesture.
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            }),
+                                    ),
+                            );
+                        }
+                    }
+                    None => {
+                        let active_space = spaces
+                            .iter()
+                            .find(|space| Some(space.id) == active_space_id)
+                            .cloned();
+                        sheet = sheet.child(
+                            column_slot(
+                                active_space_id.unwrap_or_else(uuid::Uuid::nil),
+                                sidebar_width,
+                                0.0,
+                            )
+                            .child(self.render_space_column(
+                                active_space.as_ref(),
+                                ColumnRole::Active,
+                                window,
+                                cx,
+                            )),
+                        );
+                    }
+                }
+
+                div()
+                    .absolute()
+                    .inset_0()
+                    .left(px(lib_shift))
+                    .right(px(-lib_shift))
+                    // While the library is beneath, the strip is an
+                    // opaque card sliding over it (else the rows
+                    // ghost against the library). The card's fill is
+                    // the full-height window-space gradient slice
+                    // (solid themes: frame_base, as before) so the
+                    // slide doesn't flatten the space gradient; the
+                    // slide is horizontal and the gradient vertical,
+                    // so the moving card stays color-aligned.
+                    .when(lib_shift > 0.0, |el| {
+                        el.child(div().absolute().inset_0().flex().flex_col().children(
+                            super::frame_fill_children(
+                                &theme,
+                                px(0.0),
+                                viewport_height,
+                                viewport_height,
+                            ),
+                        ))
+                    })
+                    .child(sheet)
+                    // The spaces rail: a FIXED footer outside the sheet —
+                    // the columns slide, navigation holds still. Its active
+                    // indicator blends with the swipe's progress
+                    // (render_spaces_rail reads the same cell).
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .px(theme.space.md)
+                            .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
+                    )
+            })
+            // Downloads hover sheet: sidebar-level so it occludes the
+            // strip rows and stays interactive under the pointer.
+            .children(self.render_downloads_sheet(cx));
+
+        // Account popover (rail avatar chip): a context-menu panel over a
+        // dismiss backdrop. NOTE: now that it renders inside this view, the
+        // backdrop clips to the sidebar (the chip itself is parked dead code,
+        // so this surface is currently unreachable).
+        if self.acct_popover {
+            let account = self.state.borrow().account.clone();
+            match account {
+                Some(account) if account.signed_in => {
+                    root = root.child(self.render_account_popover(&account, cx));
+                }
+                _ => self.acct_popover = false,
+            }
+        }
+
+        root
+    }
+}

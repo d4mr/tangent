@@ -3,10 +3,9 @@
 //! Run with: cargo run --bin tangent-ui-dev
 
 use gpui::{
-    App, AppContext, Application, Bounds, Context, IntoElement, KeyDownEvent, ParentElement,
-    Render, Styled, Window, WindowBounds, WindowOptions, div, px, size, hsla,
-    FocusHandle, Focusable, MouseButton, InteractiveElement, Pixels,
-    ElementId, Hsla, MouseMoveEvent, CursorStyle,
+    div, hsla, px, size, App, AppContext, Application, Bounds, Context, CursorStyle, ElementId,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseMoveEvent, ParentElement, Pixels, Render, Styled, Window, WindowBounds, WindowOptions,
 };
 
 fn main() {
@@ -16,7 +15,7 @@ fn main() {
     let platform = std::rc::Rc::new(gpui_macos::MacPlatform::new(false));
     Application::with_platform(platform).run(|cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
-        
+
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -25,10 +24,10 @@ fn main() {
                 show: true,
                 ..Default::default()
             },
-            |_window, cx| cx.new(|cx| TangentDevApp::new(cx)),
+            |_window, cx| cx.new(TangentDevApp::new),
         )
         .expect("Failed to open window");
-        
+
         cx.activate(true);
     });
 }
@@ -65,18 +64,14 @@ mod theme {
         hsla(0.0, 0.0, 0.38, 1.0)
     }
 
-    pub fn transparent() -> Hsla {
-        hsla(0.0, 0.0, 0.0, 0.0)
-    }
-
     pub fn overlay() -> Hsla {
         hsla(0.0, 0.0, 0.0, 0.6)
     }
-    
+
     pub fn input_bg() -> Hsla {
         hsla(220.0 / 360.0, 0.06, 0.12, 1.0)
     }
-    
+
     pub fn cursor() -> Hsla {
         hsla(210.0 / 360.0, 0.8, 0.6, 1.0)
     }
@@ -112,9 +107,18 @@ impl TangentDevApp {
     fn new(cx: &mut Context<Self>) -> Self {
         Self {
             tabs: vec![
-                Tab { title: "GitHub".into(), url: "https://github.com".into() },
-                Tab { title: "Hacker News".into(), url: "https://news.ycombinator.com".into() },
-                Tab { title: "Rust Docs".into(), url: "https://doc.rust-lang.org".into() },
+                Tab {
+                    title: "GitHub".into(),
+                    url: "https://github.com".into(),
+                },
+                Tab {
+                    title: "Hacker News".into(),
+                    url: "https://news.ycombinator.com".into(),
+                },
+                Tab {
+                    title: "Rust Docs".into(),
+                    url: "https://doc.rust-lang.org".into(),
+                },
             ],
             active_tab: 0,
             command_palette_open: false,
@@ -126,11 +130,14 @@ impl TangentDevApp {
             resizing_sidebar: false,
         }
     }
-    
+
     fn current_url(&self) -> &str {
-        self.tabs.get(self.active_tab).map(|t| t.url.as_str()).unwrap_or("")
+        self.tabs
+            .get(self.active_tab)
+            .map(|t| t.url.as_str())
+            .unwrap_or("")
     }
-    
+
     fn open_command_palette(&mut self, mode: CommandPaletteMode, cx: &mut Context<Self>) {
         self.command_palette_mode = mode;
         self.command_palette_open = true;
@@ -141,12 +148,12 @@ impl TangentDevApp {
         self.cursor_position = self.command_input.len();
         cx.notify();
     }
-    
+
     fn close_command_palette(&mut self, cx: &mut Context<Self>) {
         self.command_palette_open = false;
         cx.notify();
     }
-    
+
     fn navigate_to(&mut self, url: String, cx: &mut Context<Self>) {
         let url = if url.contains('.') && !url.starts_with("http") {
             format!("https://{}", url)
@@ -155,7 +162,7 @@ impl TangentDevApp {
         } else {
             url
         };
-        
+
         match self.command_palette_mode {
             CommandPaletteMode::Navigate => {
                 if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -173,17 +180,17 @@ impl TangentDevApp {
         }
         self.close_command_palette(cx);
     }
-    
+
     fn switch_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.tabs.len() {
             self.active_tab = index;
             cx.notify();
         }
     }
-    
+
     fn handle_input_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
-        
+
         match key {
             "escape" => self.close_command_palette(cx),
             "enter" => {
@@ -227,7 +234,10 @@ impl TangentDevApp {
 fn extract_domain(url: &str) -> String {
     url::Url::parse(url)
         .ok()
-        .and_then(|u| u.host_str().map(|s| s.strip_prefix("www.").unwrap_or(s).to_string()))
+        .and_then(|u| {
+            u.host_str()
+                .map(|s| s.strip_prefix("www.").unwrap_or(s).to_string())
+        })
         .unwrap_or_else(|| url.to_string())
 }
 
@@ -279,12 +289,15 @@ impl Render for TangentDevApp {
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if this.resizing_sidebar {
-                    this.resizing_sidebar = false;
-                    cx.notify();
-                }
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.resizing_sidebar {
+                        this.resizing_sidebar = false;
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 if this.command_palette_open {
                     this.handle_input_key(event, cx);
@@ -324,12 +337,15 @@ impl Render for TangentDevApp {
                             .hover(|s| s.bg(theme::surface_hover()))
                             .cursor_pointer()
                             .text_color(theme::text_secondary())
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                                this.open_command_palette(CommandPaletteMode::Navigate, cx);
-                            }))
-                            .child(url_display)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.open_command_palette(CommandPaletteMode::Navigate, cx);
+                                }),
+                            )
+                            .child(url_display),
                     )
-                    .child(div().w(px(70.0)))
+                    .child(div().w(px(70.0))),
             )
             // Main content row
             .child(
@@ -354,7 +370,11 @@ impl Render for TangentDevApp {
                                     .pt(px(4.0))
                                     .gap(px(1.0))
                                     // New Tab button at TOP
-                                    .child(render_new_tab_button(command_palette_open, command_palette_mode, cx))
+                                    .child(render_new_tab_button(
+                                        command_palette_open,
+                                        command_palette_mode,
+                                        cx,
+                                    ))
                                     // Tabs list
                                     .child(
                                         div()
@@ -365,8 +385,8 @@ impl Render for TangentDevApp {
                                             .gap(px(1.0))
                                             .children(tabs.iter().enumerate().map(|(i, tab)| {
                                                 render_tab(i, &tab.title, i == active_tab, cx)
-                                            }))
-                                    )
+                                            })),
+                                    ),
                             )
                             // Resize handle
                             .child(
@@ -376,39 +396,42 @@ impl Render for TangentDevApp {
                                     .h_full()
                                     .cursor(CursorStyle::ResizeLeftRight)
                                     .hover(|s| s.bg(theme::surface_hover()))
-                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                                        this.resizing_sidebar = true;
-                                        cx.notify();
-                                    }))
-                            )
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.resizing_sidebar = true;
+                                            cx.notify();
+                                        }),
+                                    ),
+                            ),
                     )
                     // Content area
                     .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .pr(px(6.0))
-                            .pb(px(6.0))
-                            .child(
-                                div()
-                                    .size_full()
-                                    .rounded(px(8.0))
-                                    .bg(theme::content_background())
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_sm()
-                                    .text_color(hsla(0.0, 0.0, 0.5, 1.0))
-                                    .child(format!("Web content: {}", self.current_url()))
-                            )
-                    )
+                        div().flex_1().h_full().pr(px(6.0)).pb(px(6.0)).child(
+                            div()
+                                .size_full()
+                                .rounded(px(8.0))
+                                .bg(theme::content_background())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_sm()
+                                .text_color(hsla(0.0, 0.0, 0.5, 1.0))
+                                .child(format!("Web content: {}", self.current_url())),
+                        ),
+                    ),
             );
-        
+
         // Command palette overlay
         if command_palette_open {
-            root = root.child(render_command_palette(command_palette_mode, &command_input, cursor_position, cx));
+            root = root.child(render_command_palette(
+                command_palette_mode,
+                &command_input,
+                cursor_position,
+                cx,
+            ));
         }
-        
+
         root
     }
 }
@@ -419,7 +442,7 @@ fn render_new_tab_button(
     cx: &mut Context<TangentDevApp>,
 ) -> impl IntoElement {
     let is_active = palette_open && palette_mode == CommandPaletteMode::NewTab;
-    
+
     let mut btn = div()
         .id("new-tab")
         .flex()
@@ -429,16 +452,21 @@ fn render_new_tab_button(
         .rounded(px(5.0))
         .cursor_pointer()
         .text_color(theme::text_secondary())
-        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-            this.open_command_palette(CommandPaletteMode::NewTab, cx);
-        }));
-    
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.open_command_palette(CommandPaletteMode::NewTab, cx);
+            }),
+        );
+
     if is_active {
-        btn = btn.bg(theme::surface_active()).text_color(theme::text_primary());
+        btn = btn
+            .bg(theme::surface_active())
+            .text_color(theme::text_primary());
     } else {
         btn = btn.hover(|s| s.bg(theme::surface_hover()));
     }
-    
+
     btn.child("+ New Tab")
 }
 
@@ -449,7 +477,7 @@ fn render_tab(
     cx: &mut Context<TangentDevApp>,
 ) -> impl IntoElement {
     let title = title.to_string();
-    
+
     let mut tab = div()
         .id(ElementId::Name(format!("tab-{}", index).into()))
         .flex()
@@ -459,16 +487,19 @@ fn render_tab(
         .px(px(8.0))
         .rounded(px(5.0))
         .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
-            this.switch_tab(index, cx);
-        }));
-    
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                this.switch_tab(index, cx);
+            }),
+        );
+
     if is_active {
         tab = tab.bg(theme::surface_active());
     } else {
         tab = tab.hover(|s| s.bg(theme::surface_hover()));
     }
-    
+
     tab.child(title)
 }
 
@@ -479,7 +510,7 @@ fn render_command_palette(
     cx: &mut Context<TangentDevApp>,
 ) -> impl IntoElement {
     let input = input.to_string();
-    
+
     div()
         .id("overlay")
         .absolute()
@@ -489,9 +520,12 @@ fn render_command_palette(
         .flex_col()
         .items_center()
         .pt(px(80.0))
-        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-            this.close_command_palette(cx);
-        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.close_command_palette(cx);
+            }),
+        )
         .child(
             div()
                 .id("palette")
@@ -512,7 +546,7 @@ fn render_command_palette(
                         .on_mouse_down(MouseButton::Left, |_, _, _| {
                             // Capture click, don't propagate
                         })
-                        .child(render_input_with_cursor(&input, cursor_pos))
+                        .child(render_input_with_cursor(&input, cursor_pos)),
                 )
                 .child(
                     div()
@@ -529,15 +563,15 @@ fn render_command_palette(
                             CommandPaletteMode::Navigate => "Navigate",
                             CommandPaletteMode::NewTab => "New Tab",
                         })
-                        .child("↵ Go  ⎋ Close")
-                )
+                        .child("↵ Go  ⎋ Close"),
+                ),
         )
 }
 
 fn render_input_with_cursor(text: &str, cursor_pos: usize) -> impl IntoElement {
     let before = &text[..cursor_pos.min(text.len())];
     let after = &text[cursor_pos.min(text.len())..];
-    
+
     div()
         .flex()
         .items_center()
@@ -546,17 +580,12 @@ fn render_input_with_cursor(text: &str, cursor_pos: usize) -> impl IntoElement {
         .child(
             div()
                 .text_color(theme::text_primary())
-                .child(before.to_string())
+                .child(before.to_string()),
         )
-        .child(
-            div()
-                .w(px(1.5))
-                .h(px(16.0))
-                .bg(theme::cursor())
-        )
+        .child(div().w(px(1.5)).h(px(16.0)).bg(theme::cursor()))
         .child(
             div()
                 .text_color(theme::text_primary())
-                .child(after.to_string())
+                .child(after.to_string()),
         )
 }

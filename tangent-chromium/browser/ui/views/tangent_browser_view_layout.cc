@@ -5,7 +5,6 @@
 
 #include <functional>
 
-#include "base/logging.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -95,10 +94,13 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
     }
   };
   views::View* gpui_host_view = browser_view_->gpui_host();
+  views::View* extension_popup_anchor =
+      browser_view_->extension_popup_anchor();
   views::View* contents_container_view = browser_view_->contents_container();
   views::View* transplant_host_view = browser_view_->transplant_content_host();
   for (views::View* child : host->children()) {
-    if (child == gpui_host_view || child == contents_container_view ||
+    if (child == gpui_host_view || child == extension_popup_anchor ||
+        child == contents_container_view ||
         child == transplant_host_view) {
       continue;
     }

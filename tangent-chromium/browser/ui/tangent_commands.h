@@ -14,6 +14,14 @@ namespace tangent {
 // command execution. Returns true when Tangent handled the command.
 bool MaybeHandleBrowserCommand(Browser* browser, int command_id);
 
+// Resolves the Browser that should execute a command Tangent did not consume.
+// A visible Tangent window is only the physical shell while it displays a
+// cross-profile transplant; tab/page/profile commands belong to the hidden
+// Browser that actually owns that displayed WebContents. Physical-window
+// commands remain on the visible shell. This is the single routing boundary
+// for every Chromium command rather than a list of shortcut-specific fixes.
+Browser* BrowserForUnhandledCommand(Browser* browser, int command_id);
+
 // True when `browser`'s window must stay open with an empty tab strip: its
 // last tab was taken by another window and the ghost viewport (bring-back
 // UI) is showing. Called from Browser::TabStripEmpty.

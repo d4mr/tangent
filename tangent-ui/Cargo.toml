@@ -2,6 +2,11 @@
 name = "tangent-ui"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.95.0"
+publish = false
+license = "MIT"
+repository = "https://github.com/d4mr/tangent"
+description = "Tangent's GPUI browser chrome and Chromium FFI bridge"
 
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
@@ -13,6 +18,7 @@ path = "src/bin/dev.rs"
 
 [dependencies]
 gpui = { path = "../gpui-fork/crates/gpui" }
+gpui-component = { path = "../gpui-component/crates/ui" }
 gpui_macos = { path = "../gpui-fork/crates/gpui_macos", features = ["font-kit", "runtime_shaders"] }
 gpui_wgpu = { path = "../gpui-fork/crates/gpui_wgpu" }
 # Same version gpui_wgpu resolves; used to bootstrap a Metal-backed instance
@@ -23,6 +29,15 @@ anyhow = "1"
 futures = "0.3"
 log = "0.4"
 env_logger = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 url = "2"
 urlencoding = "2"
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Captured web-content frames arrive over FFI as IOSurfaceRefs and are wrapped
+# into CVPixelBuffers for gpui's surface element. Versions track gpui-fork.
+core-video = "0.5.2"
+io-surface = "0.16"
+core-foundation = "0.10"

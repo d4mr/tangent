@@ -4,10 +4,16 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_MAC_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_MAC_H_
 
+#include <IOSurface/IOSurfaceRef.h>
+
 #include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
+
+namespace gfx {
+class Rect;
+}  // namespace gfx
 
 namespace ui {
 class KeyEvent;
@@ -48,8 +54,13 @@ struct GpuiTabInfo {
   // the GPUI sidebar draws same-group rows as an adjacent bracketed pair.
   uint32_t split_group = 0;
   // Reader mode: this tab's visible URL is a chrome-distiller:// reading view.
-  // Appended LAST (natural alignment); the Rust #[repr(C)] mirror matches.
+  // Appended after split_group (natural alignment); the Rust #[repr(C)]
+  // mirror matches.
   bool is_reader = false;
+  // Owning space UUID bytes. The push carries the union of the displayed
+  // profile's spaces' tabs (the space swipe renders neighbor columns); GPUI
+  // filters renders to the active space. Appended LAST (append-only ABI).
+  std::array<uint8_t, 16> space_id{};
 };
 
 // Loads libtangent_ui.dylib (once per process) and creates the GPUI chrome
@@ -61,13 +72,44 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
 
 void DestroyGpuiBridgeMac(uintptr_t handle);
 
+// Hide/show the native traffic lights when the sidebar is fully collapsed.
+void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden);
+
 // Drive one GPUI frame (call at display cadence).
-void FrameTickGpuiMac(uintptr_t handle);
+/* Returns false once the GPUI window is dead (a draw panicked); the caller
+ * should stop the frame timer for this window. */
+bool FrameTickGpuiMac(uintptr_t handle);
 
 // Forward input events (view-local logical coordinates). Return true when
 // GPUI consumed the event.
 bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event);
 bool ForwardKeyEventGpuiMac(uintptr_t handle, const ui::KeyEvent& event);
+
+// The scroll subset of the FFI mouse-kind encoding
+// (tangent_gpui_window_handle_mouse; see tangent-ui/include/tangent_gpui.h,
+// TangentMouseEventKind). A fingers-down trackpad gesture forwards as
+// BEGAN, UPDATE*, ENDED [, MOMENTUM*, ENDED] — the trailing ENDED closes the
+// momentum stream when one ran; plain mouse-wheel ticks are standalone
+// UPDATEs.
+inline constexpr uint32_t kGpuiScrollKindUpdate = 3;
+inline constexpr uint32_t kGpuiScrollKindBegan = 5;
+inline constexpr uint32_t kGpuiScrollKindEnded = 6;
+inline constexpr uint32_t kGpuiScrollKindMomentum = 7;
+
+// Forward a scroll with its gesture phase encoded as one of the
+// kGpuiScrollKind* values above (TangentBrowserView::OnScrollEvent derives
+// the kind from ui::ScrollEvent phases; the AppKit intercept path derives it
+// from the NSEvent directly). x/y are view-local logical points (top-left
+// origin), dx/dy the scroll deltas (zero on begins/ends), `event_flags` raw
+// ui::Event flags (converted to the FFI modifier bitmask inside). Returns
+// true when GPUI consumed the event.
+bool ForwardScrollEventGpuiMac(uintptr_t handle,
+                               uint32_t kind,
+                               float x,
+                               float y,
+                               float dx,
+                               float dy,
+                               int event_flags);
 
 // Resize + refresh scale factor from the widget's NSWindow.
 void ResizeGpuiBridgeMac(uintptr_t handle,
@@ -79,6 +121,13 @@ void ResizeGpuiBridgeMac(uintptr_t handle,
 // events itself (the web-content NSView underneath would swallow clicks on
 // the overlay); otherwise it is fully click-through.
 void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept);
+
+// Sidebar-resize handle zone (top-down view coords) that the GPUI host
+// NSView claims in hitTest even while otherwise click-through, so resize
+// drags start from BOTH sides of the island edge. Pass an empty rect to
+// clear (sidebar collapsed / fullscreen).
+void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
+                                 const gfx::Rect& zone_top_down);
 
 // Ghost viewport: this window's last tab was taken by another window; GPUI
 // renders "open in another window" + bring-back in the content region.
@@ -93,6 +142,20 @@ void WindowClearGhostGpuiMac(uintptr_t handle);
 void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty);
 
 void WindowToggleSidebarGpuiMac(uintptr_t handle);
+
+// NSWindow key-state changed: gpui gates caret blink, hover states, and focus
+// visuals on window activity.
+void WindowSetActiveGpuiMac(uintptr_t handle, bool active);
+
+// System light/dark appearance changed (space themes still own the chrome
+// palette; this keeps gpui's WindowAppearance truthful for anything that
+// consults it).
+void WindowSetAppearanceGpuiMac(uintptr_t handle, bool dark);
+
+// Latest captured web-content frame for glass overlays to blur (borrowed for
+// the duration of the call; Rust retains it while displayed). Null clears the
+// frame when capture stops.
+void WindowSetContentFrameGpuiMac(uintptr_t handle, IOSurfaceRef io_surface);
 
 // Trackpad haptics for GPUI interactions (tab drag row-crossings, slider
 // detents). `pattern` is "alignment" | "level_change" | "generic".
@@ -166,6 +229,10 @@ struct GpuiNoteInfo {
   std::string title;
   std::string body;
   int64_t updated_time_unix_sec = 0;  // seconds since the Unix epoch
+  // Owning space UUID string (same convention as `id`). The push carries the
+  // whole displayed profile's notes, space-tagged; GPUI filters renders to
+  // the active space. Appended LAST (append-only ABI).
+  std::string space_id;
 };
 
 // One extension toolbar action to surface in the GPUI URL strip (puzzle-piece
@@ -305,6 +372,9 @@ void OpenBoostEditorGpuiMac(uintptr_t handle,
                             bool enabled);
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
 void WindowClosePaletteGpuiMac(uintptr_t handle);
+void WindowCloseTransientUiGpuiMac(uintptr_t handle);
+void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
+                                const std::string& space_id);
 // Push the omnibox autocomplete rows for the open palette (empty clears them).
 void SetPaletteSuggestionsGpuiMac(
     uintptr_t handle,
@@ -317,7 +387,7 @@ void SetPaletteSuggestionsGpuiMac(
 void SetHistoryGpuiMac(uintptr_t handle,
                        const std::vector<GpuiHistoryEntryInfo>& entries,
                        int64_t local_midnight_unix_sec,
-                       int32_t today_ymd);
+                       uint32_t today_ymd);
 // Push the Downloads library panel's row set (newest-first, already filtered by
 // the panel's search text and capped). Mirrors SetHistoryGpuiMac but carries no
 // trailing time scalars — the panel buckets relative to now from each row's

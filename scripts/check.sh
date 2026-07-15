@@ -1,0 +1,45 @@
+#!/bin/bash
+# Fast, deterministic checks for Tangent-owned code. It starts a
+# Chromium build only when --chromium is requested.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+UI_DIR="$PROJECT_ROOT/tangent-ui"
+
+if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != "--chromium" ]; }; then
+    echo "Usage: $0 [--chromium]" >&2
+    exit 2
+fi
+
+if ! command -v rustup >/dev/null 2>&1; then
+    echo "ERROR: rustup is required (https://rustup.rs)." >&2
+    exit 1
+fi
+
+cd "$UI_DIR"
+CARGO_BIN="$(rustup which cargo)"
+RUSTC_BIN="$(rustup which rustc)"
+RUSTFMT_BIN="$(rustup which rustfmt)"
+export RUSTC="$RUSTC_BIN"
+
+RUST_SOURCES=()
+while IFS= read -r -d '' source; do
+    RUST_SOURCES+=("$source")
+done < <(find src tests -type f -name '*.rs' -print0)
+
+"$RUSTFMT_BIN" --edition 2021 --check "${RUST_SOURCES[@]}"
+"$CARGO_BIN" test --locked
+"$CARGO_BIN" clippy --locked --all-targets -- -D warnings
+
+cd "$PROJECT_ROOT"
+for script in scripts/*.sh scripts/lib/*.sh; do
+    bash -n "$script"
+done
+git diff --check
+
+if [ "$#" -eq 1 ]; then
+    "$SCRIPT_DIR/build-chromium.sh" chrome
+fi
+
+echo "Tangent checks passed."

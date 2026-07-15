@@ -13,7 +13,7 @@
 //!   [`Theme::grain`].
 
 use gpui::{
-    Background, BoxShadow, Hsla, Pixels, hsla, linear_color_stop, linear_gradient, point, px,
+    hsla, linear_color_stop, linear_gradient, point, px, Background, BoxShadow, Hsla, Pixels,
 };
 
 /// Light or dark resolution of a space's seed colors.
@@ -116,6 +116,71 @@ impl SpaceTheme {
         }
     }
 
+    /// Deep ocean blue into ultraviolet — saturated without turning neon.
+    pub fn preset_cobalt() -> Self {
+        Self {
+            seed_colors: vec![
+                hsla(208.0 / 360.0, 0.68, 0.43, 1.0),
+                hsla(252.0 / 360.0, 0.58, 0.31, 1.0),
+            ],
+            stop_offsets: Vec::new(),
+            grain: 0.16,
+            appearance: Appearance::Dark,
+        }
+    }
+
+    /// Moss and blue-green glass; the quieter natural dark preset.
+    pub fn preset_forest() -> Self {
+        Self {
+            seed_colors: vec![
+                hsla(148.0 / 360.0, 0.45, 0.34, 1.0),
+                hsla(188.0 / 360.0, 0.48, 0.27, 1.0),
+            ],
+            stop_offsets: Vec::new(),
+            grain: 0.24,
+            appearance: Appearance::Dark,
+        }
+    }
+
+    /// Warm paper with a rose cast — a low-chroma light workspace.
+    pub fn preset_sand() -> Self {
+        Self {
+            seed_colors: vec![
+                hsla(42.0 / 360.0, 0.48, 0.86, 1.0),
+                hsla(350.0 / 360.0, 0.38, 0.83, 1.0),
+            ],
+            stop_offsets: Vec::new(),
+            grain: 0.12,
+            appearance: Appearance::Light,
+        }
+    }
+
+    /// Airy periwinkle into lilac, tuned for readable dark ink.
+    pub fn preset_lilac() -> Self {
+        Self {
+            seed_colors: vec![
+                hsla(246.0 / 360.0, 0.50, 0.84, 1.0),
+                hsla(302.0 / 360.0, 0.42, 0.81, 1.0),
+            ],
+            stop_offsets: Vec::new(),
+            grain: 0.10,
+            appearance: Appearance::Light,
+        }
+    }
+
+    /// Near-neutral graphite with a subtle indigo falloff.
+    pub fn preset_graphite() -> Self {
+        Self {
+            seed_colors: vec![
+                hsla(218.0 / 360.0, 0.16, 0.20, 1.0),
+                hsla(268.0 / 360.0, 0.12, 0.13, 1.0),
+            ],
+            stop_offsets: Vec::new(),
+            grain: 0.08,
+            appearance: Appearance::Dark,
+        }
+    }
+
     /// The ordered preset ring the interim alt-click affordance cycles
     /// through (until the real theme picker lands). Index 0 is the default.
     pub fn preset_ring() -> Vec<SpaceTheme> {
@@ -146,24 +211,31 @@ impl SpaceTheme {
     /// implicit stop resolves to `[0.0]`).
     pub fn offsets(&self) -> Vec<f32> {
         if !self.stop_offsets.is_empty() && self.stop_offsets.len() == self.seed_colors.len() {
-            return self.stop_offsets.iter().map(|o| o.clamp(0.0, 1.0)).collect();
+            return self
+                .stop_offsets
+                .iter()
+                .map(|o| o.clamp(0.0, 1.0))
+                .collect();
         }
         even_offsets(self.seed_colors.len().max(1))
     }
 
-    /// The swatch strip the theme picker shows: the curated multi-seed presets
-    /// followed by a handful of single-hue seeds. Clicking a swatch applies the
-    /// whole [`SpaceTheme`] (colors + grain + appearance).
+    /// The two-row swatch gallery shown in the picker. Every option is a
+    /// deliberately tuned workspace rather than a raw hue chip: both ink mode
+    /// and texture travel with the gradient when selected.
     pub fn picker_swatches() -> Vec<SpaceTheme> {
-        let mut swatches = Self::preset_ring();
-        swatches.extend([
-            Self::single_seed(0.0, Appearance::Dark),   // red
-            Self::single_seed(45.0, Appearance::Dark),  // amber
-            Self::single_seed(140.0, Appearance::Dark), // green
-            Self::single_seed(210.0, Appearance::Dark), // blue
-            Self::single_seed(300.0, Appearance::Dark), // magenta
-        ]);
-        swatches
+        vec![
+            Self::default_dark(),
+            Self::preset_graphite(),
+            Self::preset_purple(),
+            Self::preset_cobalt(),
+            Self::preset_teal(),
+            Self::preset_forest(),
+            Self::preset_orange(),
+            Self::preset_pink(),
+            Self::preset_sand(),
+            Self::preset_lilac(),
+        ]
     }
 
     /// The next preset after `self` in [`preset_ring`], matched by approximate
@@ -194,9 +266,7 @@ impl SpaceTheme {
             .iter()
             .zip(other.seed_colors.iter())
             .all(|(a, b)| {
-                (a.h - b.h).abs() < 0.01
-                    && (a.s - b.s).abs() < 0.02
-                    && (a.l - b.l).abs() < 0.02
+                (a.h - b.h).abs() < 0.01 && (a.s - b.s).abs() < 0.02 && (a.l - b.l).abs() < 0.02
             });
         // A theme whose stops were repositioned no longer matches the evenly
         // spaced preset, so the swatch highlight correctly clears.
@@ -573,7 +643,11 @@ impl Theme {
         let n = to.frame_stops.len();
         out.frame_stops = (0..n)
             .map(|i| {
-                let frac = if n <= 1 { 0.0 } else { i as f32 / (n - 1) as f32 };
+                let frac = if n <= 1 {
+                    0.0
+                } else {
+                    i as f32 / (n - 1) as f32
+                };
                 lerp_hsla(sample_stops(&from.frame_stops, frac), to.frame_stops[i], t)
             })
             .collect();
@@ -595,7 +669,10 @@ impl Theme {
 
     /// A single-`Background` approximation of the frame surface: solid for
     /// one stop, a 2-stop top-to-bottom gradient otherwise. Exact for <= 2
-    /// seeds; for 3-4 seeds prefer [`Theme::sidebar_segments`].
+    /// seeds; for 3-4 seeds prefer [`Theme::sidebar_segments`]. NOTE: this
+    /// spans whatever element it fills — frame REGIONS must instead slice
+    /// the window-space gradient ([`Theme::frame_fill_band`] /
+    /// [`Theme::frame_fill_stack`]) or they seam against their neighbors.
     pub fn frame_background(&self) -> Background {
         match self.frame_stops.as_slice() {
             [only] => (*only).into(),
@@ -635,6 +712,177 @@ impl Theme {
                 )
             })
             .collect()
+    }
+
+    // --- Window-space frame fill (seamless region slicing) -------------------
+    //
+    // The web-content island is a transparent HOLE in the GPUI layer, so the
+    // frame cannot be one full-window gradient div — it is painted as
+    // separate regions (sidebar column, top gutter, edge strips, island
+    // corners). Each region therefore slices the SAME window-space vertical
+    // gradient to its own bounds: the color any region paints at a window-y
+    // is identical, so shared boundaries have no seams.
+    //
+    // The window-space gradient: `frame_stops` laid vertically with the first
+    // stop at the window top and the last at the bottom
+    // ([`Theme::window_offsets`], the same normalization the flex weights in
+    // [`Theme::sidebar_segments`] imply, so a full-height stack of those
+    // renders exactly this gradient).
+    //
+    // Slices are exact by RE-PARAMETERIZATION, not color sampling: a slice
+    // keeps the original stop colors and moves the stop PERCENTAGES
+    // (possibly outside 0..=1 — the renderer supports that: gpui_wgpu
+    // shaders.wgsl `gradient_color` resolves `(t - p0) / (p1 - p0)` and only
+    // then clamps), so the GPU interpolates the identical math a full-height
+    // gradient would, in the identical color space.
+
+    /// Normalized window-space stop positions: `frame_offsets` rescaled so
+    /// the first stop sits at the window top (0) and the last at the bottom
+    /// (1), ascending. Falls back to an even spread when offsets are
+    /// missing/degenerate.
+    fn window_offsets(&self) -> Vec<f32> {
+        let n = self.frame_stops.len();
+        if self.frame_offsets.len() != n || n < 2 {
+            return even_offsets(n.max(1));
+        }
+        let first = self.frame_offsets[0];
+        let span = self.frame_offsets[n - 1] - first;
+        if span <= f32::EPSILON {
+            return even_offsets(n);
+        }
+        self.frame_offsets
+            .iter()
+            .map(|offset| ((offset - first) / span).clamp(0.0, 1.0))
+            .collect()
+    }
+
+    /// The window-space frame color at vertical fraction `t` (0 = window
+    /// top, 1 = bottom). Interpolates component-wise in non-linear sRGB —
+    /// the same mix the renderer applies between gradient stops (gpui_wgpu
+    /// shaders.wgsl, sRGB color space) — so a solid sampled here sits
+    /// seamlessly beside a gradient-filled region. For surfaces that can
+    /// only carry one color (the island's corner ring).
+    pub fn frame_color_at(&self, t: f32) -> Hsla {
+        if self.frame_stops.len() < 2 {
+            return self.frame_base;
+        }
+        let offsets = self.window_offsets();
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let i = segment_index(&offsets, t);
+        let span = offsets[i + 1] - offsets[i];
+        let u = if span <= f32::EPSILON {
+            1.0
+        } else {
+            ((t - offsets[i]) / span).clamp(0.0, 1.0)
+        };
+        mix_srgb(self.frame_stops[i], self.frame_stops[i + 1], u)
+    }
+
+    /// A single-`Background` slice of the window-space frame gradient for a
+    /// thin horizontal band spanning window-ys `[y0, y1]` (the 8px top and
+    /// bottom frame strips). Solid themes return `frame_base` — bit-exact
+    /// with the old per-region solids. Gradient themes get the containing
+    /// segment's stop colors with re-parameterized percentages, which is
+    /// EXACT wherever the band lies inside one gradient segment — always
+    /// true for 2-stop themes, and true for multi-stop themes unless a
+    /// dragged stop lands INSIDE the band (i.e. within the strip's ~8px of
+    /// the window edge); the residual there is a clamped tail bounded by
+    /// the band height, and the band's boundary against the segment it
+    /// samples stays exact. Use [`Theme::frame_fill_stack`] for tall
+    /// regions, which is exact for any stop count.
+    pub fn frame_fill_band(&self, y0: Pixels, y1: Pixels, window_height: Pixels) -> Background {
+        if !self.has_gradient() {
+            return self.frame_base.into();
+        }
+        let height = f32::from(window_height).max(1.0);
+        let t0 = (f32::from(y0) / height).clamp(0.0, 1.0);
+        let t1 = (f32::from(y1) / height).clamp(0.0, 1.0);
+        if t1 - t0 <= f32::EPSILON {
+            return self.frame_color_at(t0).into();
+        }
+        self.slice_background(t0, t1, &self.window_offsets())
+    }
+
+    /// The window-space frame gradient sliced to the horizontal band `[y0,
+    /// y1]`, as (fill, flex weight) entries to stack top-to-bottom. The band
+    /// splits at every interior gradient stop, so the composition is EXACT for
+    /// any stop count: at any window-y this stack and any other region's slice
+    /// resolve the identical color, the invariant that makes separately-painted
+    /// frame regions read as one surface. One full-weight solid entry for a
+    /// solid theme.
+    pub fn frame_fill_stack(
+        &self,
+        y0: Pixels,
+        y1: Pixels,
+        window_height: Pixels,
+    ) -> Vec<(Background, f32)> {
+        if !self.has_gradient() {
+            return vec![(self.frame_base.into(), 1.0)];
+        }
+        let height = f32::from(window_height).max(1.0);
+        let t0 = (f32::from(y0) / height).clamp(0.0, 1.0);
+        let t1 = (f32::from(y1) / height).clamp(0.0, 1.0);
+        let band = t1 - t0;
+        if band <= f32::EPSILON {
+            return vec![(self.frame_color_at(t0).into(), 1.0)];
+        }
+        let offsets = self.window_offsets();
+        let mut cuts = vec![t0];
+        cuts.extend(offsets.iter().copied().filter(|&o| o > t0 && o < t1));
+        cuts.push(t1);
+        let slices: Vec<(Background, f32)> = cuts
+            .windows(2)
+            .filter(|pair| pair[1] - pair[0] > f32::EPSILON)
+            .map(|pair| {
+                (
+                    self.slice_background(pair[0], pair[1], &offsets),
+                    (pair[1] - pair[0]) / band,
+                )
+            })
+            .collect();
+        if slices.is_empty() {
+            return vec![(self.frame_color_at(t0).into(), 1.0)];
+        }
+        slices
+    }
+
+    /// The re-parameterized 2-stop slice for a piece `[a, b]` (window
+    /// fractions) lying within one gradient segment: the segment's own stop
+    /// colors, with percentages placed so the renderer's
+    /// `(t - p0) / (p1 - p0)` resolves to the segment-local fraction the
+    /// full window gradient would use at the same y. Percentages may fall
+    /// outside 0..=1; the shader clamps the RESOLVED fraction, which is the
+    /// CSS behavior past the end stops. Split from
+    /// [`Theme::slice_background`] so tests can evaluate the math without
+    /// reaching into `gpui::Background`'s private fields.
+    fn slice_stops(&self, a: f32, b: f32, offsets: &[f32]) -> [(Hsla, f32); 2] {
+        let i = segment_index(offsets, (a + b) * 0.5);
+        let segment_span = offsets[i + 1] - offsets[i];
+        if segment_span <= f32::EPSILON {
+            // Degenerate (coincident stops): constant color.
+            return [
+                (self.frame_stops[i + 1], 0.0),
+                (self.frame_stops[i + 1], 1.0),
+            ];
+        }
+        let piece = b - a;
+        [
+            (self.frame_stops[i], (offsets[i] - a) / piece),
+            (self.frame_stops[i + 1], (offsets[i + 1] - a) / piece),
+        ]
+    }
+
+    fn slice_background(&self, a: f32, b: f32, offsets: &[f32]) -> Background {
+        let [(color0, p0), (color1, p1)] = self.slice_stops(a, b, offsets);
+        linear_gradient(
+            180.0,
+            linear_color_stop(color0, p0),
+            linear_color_stop(color1, p1),
+        )
     }
 
     /// Elevation for the content island (web-content hole) — a soft ambient
@@ -751,6 +999,40 @@ pub fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
     }
 }
 
+/// Index `i` of the gradient segment `[offsets[i], offsets[i + 1]]`
+/// containing window fraction `t` (ties resolve to the later segment;
+/// out-of-range clamps to the end segments). `offsets` is ascending with at
+/// least two entries.
+fn segment_index(offsets: &[f32], t: f32) -> usize {
+    match offsets.iter().rposition(|&offset| offset <= t) {
+        Some(i) => i.min(offsets.len() - 2),
+        None => 0,
+    }
+}
+
+/// Component-wise mix in non-linear sRGB — the renderer's gradient
+/// interpolation (sRGB color space) — so CPU samples of the frame gradient
+/// match GPU-painted gradient neighbors. Endpoints return the stop exactly
+/// (no RGB round-trip).
+fn mix_srgb(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    if t <= 0.0 {
+        return a;
+    }
+    if t >= 1.0 {
+        return b;
+    }
+    let (ar, ag, ab) = hsl_to_rgb(a.h, a.s, a.l);
+    let (br, bg, bb) = hsl_to_rgb(b.h, b.s, b.l);
+    let mix = |x: f32, y: f32| x + (y - x) * t;
+    let (h, s, l) = rgb_to_hsl(mix(ar, br), mix(ag, bg), mix(ab, bb));
+    Hsla {
+        h,
+        s,
+        l,
+        a: mix(a.a, b.a),
+    }
+}
+
 /// Sample a gradient-stop list at `frac` (0..=1) with linear interpolation, so
 /// two stop-lists of different lengths can be blended by resampling the shorter
 /// one against the target's stop count.
@@ -861,7 +1143,11 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     if s == 0.0 {
         return (l, l, l);
     }
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let q = if l < 0.5 {
+        l * (1.0 + s)
+    } else {
+        l + s - l * s
+    };
     let p = 2.0 * l - q;
     fn hue_to_rgb(p: f32, q: f32, mut t: f32) -> f32 {
         if t < 0.0 {
@@ -959,5 +1245,141 @@ mod tests {
         // Overlays become black-based.
         assert_eq!(theme.surface_hover.l, 0.0);
         assert!(theme.text_primary.l < 0.5);
+    }
+
+    /// Replicates the renderer's per-pixel gradient resolve for a slice
+    /// (gpui_wgpu shaders.wgsl `gradient_color`, sRGB color space): local
+    /// element fraction `u` -> stop re-parameterization -> clamp -> sRGB
+    /// mix. Evaluating a slice here at a window-y must equal evaluating any
+    /// OTHER region's slice at the same window-y.
+    fn eval_slice(stops: &[(Hsla, f32); 2], u: f32) -> Hsla {
+        let (c0, p0) = stops[0];
+        let (c1, p1) = stops[1];
+        let s = ((u - p0) / (p1 - p0)).clamp(0.0, 1.0);
+        mix_srgb(c0, c1, s)
+    }
+
+    #[track_caller]
+    fn assert_close(a: Hsla, b: Hsla) {
+        assert!(
+            (a.h - b.h).abs() < 1e-4
+                && (a.s - b.s).abs() < 1e-4
+                && (a.l - b.l).abs() < 1e-4
+                && (a.a - b.a).abs() < 1e-4,
+            "{a:?} != {b:?}"
+        );
+    }
+
+    /// The seamless-frame invariant: two adjacent regions slicing the same
+    /// window-space gradient resolve IDENTICAL colors at their shared
+    /// boundary y — checked for the 8px edge strips against a full-height
+    /// column, for a boundary inside a segment, and for a boundary exactly
+    /// on an interior stop.
+    #[test]
+    fn adjacent_region_slices_agree_at_shared_boundaries() {
+        let theme = Theme::resolve(&SpaceTheme::preset_purple()); // 3 stops
+        let offsets = theme.window_offsets();
+        assert_eq!(offsets, vec![0.0, 0.5, 1.0]);
+        let h = 900.0_f32;
+        let edge = 8.0 / h;
+
+        // Top gutter [0, edge] against the sidebar column's first segment
+        // at y = edge (the gutter/sidebar boundary line).
+        let gutter = theme.slice_stops(0.0, edge, &offsets);
+        let first_segment = theme.slice_stops(offsets[0], offsets[1], &offsets);
+        let at_boundary = eval_slice(&gutter, 1.0);
+        assert_close(
+            at_boundary,
+            eval_slice(&first_segment, edge / (offsets[1] - offsets[0])),
+        );
+        assert_close(at_boundary, theme.frame_color_at(edge));
+
+        // Bottom strip [1 - edge, 1] against the column's last segment.
+        let bottom = theme.slice_stops(1.0 - edge, 1.0, &offsets);
+        let last_segment = theme.slice_stops(offsets[1], offsets[2], &offsets);
+        let at_boundary = eval_slice(&bottom, 0.0);
+        assert_close(
+            at_boundary,
+            eval_slice(
+                &last_segment,
+                (1.0 - edge - offsets[1]) / (offsets[2] - offsets[1]),
+            ),
+        );
+        assert_close(at_boundary, theme.frame_color_at(1.0 - edge));
+
+        // A boundary INSIDE a segment: regions [0, 0.3] and [0.3, 0.5].
+        let above = theme.slice_stops(0.0, 0.3, &offsets);
+        let below = theme.slice_stops(0.3, 0.5, &offsets);
+        assert_close(eval_slice(&above, 1.0), eval_slice(&below, 0.0));
+        assert_close(eval_slice(&above, 1.0), theme.frame_color_at(0.3));
+
+        // A boundary exactly ON the interior stop (0.5): both sides resolve
+        // the stop color itself.
+        let stack = theme.frame_fill_stack(px(0.3 * h), px(0.7 * h), px(h));
+        assert_eq!(stack.len(), 2, "band crossing one stop splits in two");
+        let above = theme.slice_stops(0.3, 0.5, &offsets);
+        let below = theme.slice_stops(0.5, 0.7, &offsets);
+        assert_close(eval_slice(&above, 1.0), theme.frame_stops[1]);
+        assert_close(eval_slice(&below, 0.0), theme.frame_stops[1]);
+    }
+
+    /// A solid theme slices to itself — bit-exact with the old per-region
+    /// solid fills, so uniform-color spaces render identically.
+    #[test]
+    fn solid_theme_slices_are_the_solid() {
+        let theme = Theme::default_dark();
+        assert_eq!(
+            theme
+                .frame_fill_band(px(0.0), px(8.0), px(900.0))
+                .as_solid(),
+            Some(theme.frame_base)
+        );
+        let stack = theme.frame_fill_stack(px(0.0), px(900.0), px(900.0));
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack[0].0.as_solid(), Some(theme.frame_base));
+        assert_eq!(stack[0].1, 1.0);
+        assert_eq!(theme.frame_color_at(0.37), theme.frame_base);
+    }
+
+    /// Full-band slice weights partition the band (they drive flex grow
+    /// factors), and dragged offsets normalize so the first stop pins to
+    /// the window top and the last to the bottom — matching the flex-weight
+    /// layout `sidebar_segments` produces for the full-height backdrop.
+    #[test]
+    fn window_gradient_normalizes_offsets_and_weights() {
+        let theme = Theme::resolve(&SpaceTheme {
+            seed_colors: vec![
+                hsla(190.0 / 360.0, 0.55, 0.40, 1.0),
+                hsla(170.0 / 360.0, 0.45, 0.30, 1.0),
+            ],
+            stop_offsets: vec![0.2, 1.0],
+            grain: 0.0,
+            appearance: Appearance::Dark,
+        });
+        assert_eq!(theme.window_offsets(), vec![0.0, 1.0]);
+        assert_close(theme.frame_color_at(0.0), theme.frame_stops[0]);
+        assert_close(theme.frame_color_at(1.0), theme.frame_stops[1]);
+
+        let purple = Theme::resolve(&SpaceTheme::preset_purple());
+        let stack = purple.frame_fill_stack(px(0.0), px(900.0), px(900.0));
+        let total: f32 = stack.iter().map(|(_, weight)| weight).sum();
+        assert!((total - 1.0).abs() < 1e-5);
+        assert_eq!(stack.len(), 2);
+        assert!((stack[0].1 - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn picker_gallery_is_curated_and_bounded() {
+        let swatches = SpaceTheme::picker_swatches();
+        assert_eq!(swatches.len(), 10);
+        assert!(swatches.iter().all(|theme| {
+            (1..=3).contains(&theme.seed_colors.len()) && (0.0..=1.0).contains(&theme.grain)
+        }));
+        assert!(swatches
+            .iter()
+            .any(|theme| theme.appearance == Appearance::Light));
+        assert!(swatches
+            .iter()
+            .any(|theme| theme.appearance == Appearance::Dark));
     }
 }

@@ -10,13 +10,8 @@ pub unsafe fn c_str_to_string(ptr: *const c_char) -> String {
     if ptr.is_null() {
         return String::new();
     }
-    
-    unsafe {
-        CStr::from_ptr(ptr)
-            .to_str()
-            .unwrap_or("")
-            .to_string()
-    }
+
+    unsafe { CStr::from_ptr(ptr).to_str().unwrap_or("").to_string() }
 }
 
 /// Convert a Rust string to a C string

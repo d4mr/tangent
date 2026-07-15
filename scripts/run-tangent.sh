@@ -2,7 +2,7 @@
 # Launch the built browser for development.
 #
 # Usage:
-#   ./scripts/run-tangent.sh            # launch with about:blank
+#   ./scripts/run-tangent.sh            # restore/open the dev profile normally
 #   ./scripts/run-tangent.sh <url>      # launch with a url
 #
 # Logs to /tmp/chromium.log (tail -f it in another terminal).
@@ -16,6 +16,19 @@ OUT_DIR="$PROJECT_ROOT/chromium/src/out/Tangent"
 
 if [ ! -f "$APP" ]; then
     echo "ERROR: Chromium not built yet ($APP missing)" >&2
+    exit 1
+fi
+
+# A bare Finder/open launch and this dev-profile launch use different Chromium
+# process-singleton domains, so macOS can keep both copies of this exact build
+# alive. They look nearly identical but have different profiles, flags, and
+# Tangent state, so a person can't tell which one a window belongs to. Never
+# create that ambiguous state. Multiple windows inside ONE
+# running Tangent process still work normally (File > New Window / Cmd+N).
+RUNNING_PIDS="$(pgrep -f "^${APP}([[:space:]]|$)" || true)"
+if [ -n "$RUNNING_PIDS" ]; then
+    echo "ERROR: this Tangent build is already running (PID(s): ${RUNNING_PIDS//$'\n'/, })." >&2
+    echo "       Quit every window from that build before launching the dev profile." >&2
     exit 1
 fi
 
@@ -44,28 +57,46 @@ else
     echo "      browser will run with stock (hidden) chrome UI."
 fi
 
-URL="${1:-about:blank}"
-
+if [ "$#" -gt 1 ]; then
+    echo "Usage: $0 [url]" >&2
+    exit 2
+fi
 # Dev-only synthetic-input harness: the ACTIVE window replays mouse events
 # from /tmp/tangent-test-input.txt through the real input path
 # (TangentBrowserView::PollTestInput), so the chrome can be exercised and
-# verified autonomously.
-export TANGENT_TEST_INPUT=1
-
-# Dev dylib override consumed by LoadGpuiBridgeDylib (portable; no hardcoded path).
-export TANGENT_DYLIB="$DYLIB"
+# verified autonomously. The browser takes --tangent-test-input; this
+# script passes it when TANGENT_TEST_INPUT=1 is set. Opt-in (anything with write access to /tmp can inject input while the
+# harness is live, so it never defaults on).
+TANGENT_TEST_INPUT="${TANGENT_TEST_INPUT-}"
 
 # Dedicated dev profile: never touch the user's real Chromium profile
 # (stock profile also carries a process-singleton lock that collides).
-exec "$APP" \
-    --user-data-dir="$PROJECT_ROOT/.dev-profile" \
-    --remote-debugging-port=9222 \
-    --hide-crash-restore-bubble \
-    --use-mock-keychain \
-    --no-first-run \
-    --disable-features=MediaRouter \
-    --enable-features=AllowLegacyMV2Extensions \
-    --enable-dom-distiller \
-    --load-extension="$PROJECT_ROOT/test-extension" \
-    --enable-logging=stderr \
-    "$URL" 2>/tmp/chromium.log
+LAUNCH_ARGS=(
+    --user-data-dir="$PROJECT_ROOT/.dev-profile"
+    --remote-debugging-port=9222
+    --hide-crash-restore-bubble
+    --use-mock-keychain
+    --no-first-run
+    # Never show Chromium's profile picker at startup (it appears once a
+    # second profile exists and its window has no Tangent chrome — spec
+    # rule 6, docs/cross-profile-spaces.md). Tangent windows always open
+    # the Default home profile; SPACES manage which profile content uses.
+    --profile-directory=Default
+    --disable-features=MediaRouter
+    --enable-features=AllowLegacyMV2Extensions
+    --enable-dom-distiller
+    --load-extension="$PROJECT_ROOT/test-extension"
+    --enable-logging=stderr
+)
+if [ -n "$TANGENT_TEST_INPUT" ]; then
+    LAUNCH_ARGS+=(--tangent-test-input)
+fi
+# Dev dylib override consumed by LoadGpuiBridgeDylib (portable; no hardcoded
+# path).
+if [ -f "$DYLIB" ]; then
+    LAUNCH_ARGS+=(--tangent-dylib="$DYLIB")
+fi
+if [ "$#" -eq 1 ]; then
+    LAUNCH_ARGS+=("$1")
+fi
+exec "$APP" "${LAUNCH_ARGS[@]}" 2>/tmp/chromium.log

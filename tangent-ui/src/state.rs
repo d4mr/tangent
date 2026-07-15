@@ -4,10 +4,11 @@
 //! and GPUI itself run on the host's main thread.
 
 use std::cell::RefCell;
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{c_char, c_void};
 use std::sync::Arc;
 
-use gpui::{Bounds, Pixels, Point, px};
+use core_video::pixel_buffer::CVPixelBuffer;
+use gpui::{px, Pixels, Point};
 use uuid::Uuid;
 
 use crate::theme::SpaceTheme;
@@ -18,8 +19,14 @@ use crate::theme::SpaceTheme;
 pub type EventCallback = extern "C" fn(user_data: *mut c_void, event_json: *const c_char);
 
 /// Reports where web content should be positioned within a window.
-pub type ContentBoundsCallback =
-    extern "C" fn(user_data: *mut c_void, x: i32, y: i32, width: i32, height: i32, corner_radius: i32);
+pub type ContentBoundsCallback = extern "C" fn(
+    user_data: *mut c_void,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    corner_radius: i32,
+);
 
 #[derive(Clone, Debug)]
 pub struct Tab {
@@ -43,6 +50,10 @@ pub struct Tab {
     pub split_group: u32,
     /// True when the tab shows the distilled reader view (chrome-distiller://).
     pub is_reader: bool,
+    /// The space this tab belongs to. `WindowState::tabs` holds the union of
+    /// the displayed profile's spaces' tabs; renders filter by this (see
+    /// [`WindowState::tabs_for_space`]).
+    pub space_id: Uuid,
 }
 
 #[derive(Clone, Debug)]
@@ -166,6 +177,14 @@ pub struct BoostRow {
     pub css_preview: String,
 }
 
+/// Which catalog the space identity picker is browsing. Icons are the default:
+/// they are cross-platform, monochrome, and visually consistent in the rail.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconPickerTab {
+    Icons,
+    Emoji,
+}
+
 /// Which surface the Library (the view that replaces the sidebar) is showing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LibrarySection {
@@ -235,6 +254,8 @@ pub struct Note {
     pub title: String,
     pub body: String,
     pub updated_time_unix_sec: i64,
+    /// The space this note belongs to; renders filter by it.
+    pub space_id: Uuid,
 }
 
 /// The open note capture panel's live state.
@@ -366,8 +387,10 @@ pub struct TabDrag {
 
 /// Per-window viewport state.
 pub struct WindowState {
-    /// This window's tab pool (the union of its profile's windows, pushed by
-    /// the host per-window).
+    /// This window's tab pool: the union of the displayed profile's spaces'
+    /// resolved tabs, space-tagged (pushed by the host per-window). Render
+    /// sites filter to the active space via [`Self::tabs_for_space`]; the
+    /// space swipe renders neighbor space columns from the same list.
     pub tabs: Vec<Tab>,
     /// Saved tabs for this window's profile (all its spaces; the sidebar
     /// filters to `active_space_id`).
@@ -385,7 +408,9 @@ pub struct WindowState {
     /// The profile's Reading List entries (newest-first), pushed by the host's
     /// ReadingListBridge. Rendered as a collapsible sidebar section.
     pub reading_list: Vec<ReadingListEntry>,
-    /// The active space's Notes (newest-created-first), host-filtered per space.
+    /// The displayed profile's Notes (all its spaces, space-tagged,
+    /// newest-created-first within each space); renders filter to the
+    /// active space.
     pub notes: Vec<Note>,
     /// The open note capture panel, if any.
     pub note_editor: Option<NoteEditor>,
@@ -397,10 +422,8 @@ pub struct WindowState {
     /// panel's TODAY/YESTERDAY/date grouping without timezone logic in GPUI.
     pub history_midnight_unix_sec: i64,
     pub history_today_ymd: u32,
-    pub history_panel: Option<HistoryPanel>,
     /// Downloads library (host pushes newest-first for the current query).
     pub downloads_list: Vec<DownloadRow>,
-    pub downloads_panel: Option<DownloadsPanel>,
     /// The Library view (sidebar-replacing): `Some` while open/animating.
     pub library: Option<LibraryState>,
     /// Site boosts for the Library's Boosts section (host-pushed).
@@ -412,6 +435,15 @@ pub struct WindowState {
     /// +1.0 when moving to a space RIGHTWARD in the rail (content slides in
     /// from the right), -1.0 leftward. Cleared when the ease completes.
     pub space_slide: Option<(f32, std::time::Instant)>,
+    /// Write-through MIRROR maintained by the root's space-swipe machine
+    /// (frame/swipe.rs) — its ONLY writer. Set to the swipe's commit target
+    /// right before the `SpaceSelected` emit; the foreign reader is the
+    /// `tangent_gpui_window_set_active_space` FFI setter, which `take()`s a
+    /// matching flag and skips arming `space_slide` (the swipe already moved
+    /// the sheet continuously — rail clicks still arm the discrete slide).
+    /// Every swipe teardown path clears it, so it can never outlive the
+    /// gesture that wrote it.
+    pub suppress_space_slide_for: Option<Uuid>,
     pub active_tab_id: Option<Uuid>,
     pub url_text: String,
     /// Whether the active tab can navigate back/forward (host-pushed; the
@@ -421,17 +453,11 @@ pub struct WindowState {
     /// Page theme color (<meta name=theme-color>) tinting the URL strip so it
     /// reads as the top of the page; None -> neutral viewport-top tone.
     pub url_bar_color: Option<gpui::Hsla>,
+    /// Write-through MIRROR of the palette's open/closed mode, maintained by
+    /// `PaletteView` (`frame/palette.rs`) on every open/close. Kept because
+    /// foreign readers (e.g. `start_caret_blink`'s guard) need the mode
+    /// without a handle to the palette entity. Never written elsewhere.
     pub palette_mode: PaletteMode,
-    pub palette_input: String,
-    /// Byte offset of the insertion caret within `palette_input`
-    /// (`0..=palette_input.len()`, always kept on a UTF-8 char boundary).
-    pub palette_cursor: usize,
-    /// True after cmd+a: the whole input is selected, so the next text input
-    /// or deletion replaces all of it and the render draws a selection band.
-    pub palette_select_all: bool,
-    /// Which palette row is armed: 0 = the typed input's default action
-    /// (navigate/search), 1..=N = the Nth tab suggestion (up/down arrows).
-    pub palette_selection: usize,
     /// Omnibox autocomplete rows for the current palette input (history +
     /// search suggestions + URL completion), pushed by the host on each
     /// `palette_query`. Empty while the palette is closed or the input is
@@ -445,10 +471,19 @@ pub struct WindowState {
     /// Inline tab-rename editor: (tab id, live edit buffer). Mirrors
     /// `rename_space` but for a sidebar tab row; seeded by begin_tab_rename.
     pub rename_tab: Option<(Uuid, String)>,
+    /// Searchable curated icon picker opened by the native space menu.
+    pub icon_picker_space: Option<Uuid>,
+    pub icon_picker_query: String,
+    pub icon_picker_tab: IconPickerTab,
+    /// Unicode's nine user-facing emoji groups, in emoji-test ordering.
+    pub icon_picker_emoji_group: u8,
     /// Open tab context menu: (tab id, anchor position in window coords). Some
     /// while a right-click menu (Split / Rename / Copy / Close) is shown.
     pub tab_menu: Option<(Uuid, Point<Pixels>)>,
     pub sidebar_width: Pixels,
+    /// Temporary effective width while the sidebar eases between expanded and
+    /// collapsed. `sidebar_width` remains the user's persisted expanded width.
+    pub sidebar_transition_width: Option<Pixels>,
     /// Cmd+S collapses the sidebar; content reflows to full width.
     pub sidebar_collapsed: bool,
     /// Auto-hide mode: the sidebar is out of the content flow (content
@@ -462,6 +497,17 @@ pub struct WindowState {
     /// Mirrored to the host via sidebar_resize_started/_ended events so it
     /// keeps forwarding drag moves that cross the web-content region.
     pub sidebar_resizing: bool,
+    /// True while the scroll-wheel event currently being dispatched is a
+    /// system momentum (fling) tick — FFI mouse kind 7 — false for
+    /// fingers-down updates / gesture begins / ends (kinds 3/5/6).
+    ///
+    /// Synchronous side-channel: `tangent_gpui_window_handle_mouse` writes it
+    /// immediately BEFORE `dispatch_input`, and scroll listeners read it
+    /// DURING that dispatch — set-before, read-within one dispatch, no borrow
+    /// ever spans the write and the read, so no reentrancy hazard. Outside a
+    /// scroll dispatch its value is the last scroll's phase and means
+    /// nothing.
+    pub scroll_is_momentum: bool,
     /// Set when another window took this window's last tab: (tab id, title).
     /// The frame renders a bring-back ghost in the content region.
     pub ghost: Option<(Uuid, String)>,
@@ -472,58 +518,14 @@ pub struct WindowState {
     /// HTML5 fullscreen on the active/transplanted tab: the chrome hides
     /// and the content hole fills the whole window.
     pub fullscreen: bool,
-    pub theme_picker_open: bool,
-    /// Current page of the picker's preset-swatch strip (paged by the </>
-    /// arrows).
-    pub theme_picker_page: usize,
-    /// Which picker control is being dragged, if any. `Some` keeps the
-    /// window-level move/up listeners live (like `sidebar_resizing`).
-    pub picker_drag: Option<PickerDrag>,
-    /// Window-space bounds of the hue/saturation field, captured each paint by
-    /// a `canvas` probe so pointer positions can be mapped to hue/saturation.
-    pub picker_field_bounds: Option<Bounds<Pixels>>,
-    /// Window-space bounds of the grain track, captured the same way.
-    pub picker_grain_bounds: Option<Bounds<Pixels>>,
-    /// Window-space bounds of the gradient stop bar, captured the same way so
-    /// stop drags (and empty-bar add clicks) map a pointer x to an offset.
-    pub picker_stop_bar_bounds: Option<Bounds<Pixels>>,
-    /// The preset hue the puck is currently snapped to, if any — used to fire
-    /// the alignment haptic only on ENTERING a snap, not every move within it.
-    pub picker_snapped_hue: Option<f32>,
-    /// Which gradient stop the picker edits: the color field and remove control
-    /// act on `seed_colors[picker_selected_stop]`.
-    pub picker_selected_stop: usize,
-    pub picker_link_stops: bool,
-    /// Previous normalized pointer x during a stop drag, so link-mode moves
-    /// apply an incremental delta rather than an absolute position.
-    pub picker_stop_drag_prev: Option<f32>,
-    /// The offset a dragged stop is currently snapped to (edge/neighbour), so
-    /// the alignment haptic fires only on ENTERING a snap.
-    pub picker_stop_snap: Option<f32>,
-    /// A live tab drag gesture (drag-to-pin / drag-to-save), if any. `Some`
-    /// keeps window-level move/up listeners live (like `sidebar_resizing`).
-    pub tab_drag: Option<TabDrag>,
-    /// Window-space bounds of the Favorites (pinned) grid drop zone, captured
-    /// each paint by a `canvas` probe so drops can be hit-tested manually.
-    pub favorites_zone_bounds: Option<Bounds<Pixels>>,
-    /// Window-space bounds of the space-header + saved-tabs drop zone.
-    pub saved_zone_bounds: Option<Bounds<Pixels>>,
-    /// Window-space bounds of the ephemeral (Today) tab list.
-    pub today_zone_bounds: Option<Bounds<Pixels>>,
-    /// While a drag (any source) hovers the Today list: the insertion slot
-    /// under the cursor (index into the regular-tab list; `len` = after the
-    /// last row). Drives the insertion-line indicator and positioned drops.
-    pub drag_insert_slot: Option<usize>,
-    /// While a List drag hovers the saved area: the insertion slot within the
-    /// saved rows (`len` = end). Drives the saved-side insertion line.
-    pub saved_insert_slot: Option<usize>,
-    /// Which drop zone the drag currently hovers (0 none / 1 favorites /
-    /// 2 saved / 3 today-list) — haptics fire on transitions only.
-    pub drag_hover_zone: u8,
     pub download: Option<DownloadStatus>,
     pub download_history: Vec<DownloadStatus>,
     pub width: f64,
     pub height: f64,
+    /// Latest captured web-content frame (IOSurface-backed CVPixelBuffer),
+    /// streamed by the host while a glass overlay needs live page pixels to
+    /// blur. `None` whenever capture is idle.
+    pub content_frame: Option<CVPixelBuffer>,
     pub user_data: *mut c_void,
     pub event_callback: Option<EventCallback>,
     pub content_bounds_callback: Option<ContentBoundsCallback>,
@@ -551,70 +553,53 @@ impl WindowState {
             history: Vec::new(),
             history_midnight_unix_sec: 0,
             history_today_ymd: 0,
-            history_panel: None,
             downloads_list: Vec::new(),
-            downloads_panel: None,
             library: None,
             boosts_list: Vec::new(),
             boost_editor: None,
             active_space_id: None,
             space_slide: None,
+            suppress_space_slide_for: None,
             active_tab_id: None,
             url_text: String::new(),
             can_go_back: false,
             can_go_forward: false,
             url_bar_color: None,
             palette_mode: PaletteMode::Closed,
-            palette_input: String::new(),
-            palette_cursor: 0,
-            palette_select_all: false,
-            palette_selection: 0,
             palette_suggestions: Vec::new(),
             rename_space: None,
             rename_tab: None,
+            icon_picker_space: None,
+            icon_picker_query: String::new(),
+            icon_picker_tab: IconPickerTab::Icons,
+            icon_picker_emoji_group: 0,
             tab_menu: None,
             sidebar_width: px(200.0),
+            sidebar_transition_width: None,
             sidebar_collapsed: false,
             sidebar_autohide: false,
             sidebar_peek: false,
             sidebar_resizing: false,
+            scroll_is_momentum: false,
             ghost: None,
             empty_state: false,
             fullscreen: false,
-            theme_picker_open: false,
-            theme_picker_page: 0,
-            picker_drag: None,
-            picker_field_bounds: None,
-            picker_grain_bounds: None,
-            picker_stop_bar_bounds: None,
-            picker_snapped_hue: None,
-            picker_selected_stop: 0,
-            picker_link_stops: false,
-            picker_stop_drag_prev: None,
-            picker_stop_snap: None,
-            tab_drag: None,
-            favorites_zone_bounds: None,
-            saved_zone_bounds: None,
-            today_zone_bounds: None,
-            drag_insert_slot: None,
-            saved_insert_slot: None,
-            drag_hover_zone: 0,
             download: None,
             download_history: Vec::new(),
             width,
             height,
+            content_frame: None,
             user_data,
             event_callback,
             content_bounds_callback,
         }
     }
 
-    pub fn send_event(&self, event_json: &str) {
-        if let Some(callback) = self.event_callback {
-            if let Ok(c_str) = CString::new(event_json) {
-                callback(self.user_data, c_str.as_ptr());
-            }
-        }
+    /// The tabs belonging to space `id`, in host (registry) order. `tabs` is
+    /// the union of the displayed profile's spaces' tabs; every render site
+    /// that LISTS tabs filters through here (pure id-lookups stay on `tabs`).
+    pub fn tabs_for_space(&self, id: Uuid) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().filter(move |tab| tab.space_id == id)
     }
 
     /// Width the CONTENT reserves for the sidebar. Cmd+S collapse = 0.
@@ -623,14 +608,25 @@ impl WindowState {
     /// while peeked (content reflows right — the sidebar is fully interactive
     /// then, no mouse-intercept plumbing needed).
     pub fn effective_sidebar_width(&self) -> Pixels {
+        if let Some(width) = self.sidebar_transition_width {
+            return width;
+        }
         if self.library.is_some() {
-            let base = if self.sidebar_collapsed { px(0.0) } else { self.sidebar_width };
+            let base = if self.sidebar_collapsed {
+                px(0.0)
+            } else {
+                self.sidebar_width
+            };
             return px(f32::from(base).max(300.0));
         }
         if self.sidebar_collapsed {
             px(0.0)
         } else if self.sidebar_autohide {
-            if self.sidebar_peek { self.sidebar_width } else { px(8.0) }
+            if self.sidebar_peek {
+                self.sidebar_width
+            } else {
+                px(8.0)
+            }
         } else {
             self.sidebar_width
         }

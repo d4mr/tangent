@@ -1,0 +1,608 @@
+//! The top bar: frame gutter (loading pill) + URL strip.
+//!
+//! The bar is its own child entity ([`TopBar`], E4 of the entity split): it
+//! owns the loading-pill clock/fade state that used to live on
+//! [`BrowserFrame`] and renders the gutter, nav cluster, stealth URL, zoom
+//! chip, reader toggle, and site-menu button. Everything it displays
+//! (url_text, url_bar_color, can_go_back/forward, zoom, the active tab's
+//! loading/reader flags, empty_state) is host-pushed [`WindowState`] data read
+//! through the shared state Rc. Nav/zoom/reader clicks go straight to the
+//! host via the bridge; the palette and the root-owned site-menu overlay are
+//! reached through [`TopBarEvent`]s the parent routes. The parent positions
+//! the bar (the absolute wrapper in the root render) and mirrors the site
+//! menu's open state into [`TopBar::set_site_menu_held`] so the button shows
+//! pressed while the overlay is up.
+
+use super::*;
+use crate::host_event::HostEvent;
+
+/// Events the bar emits to its parent frame (`cx.subscribe_in` in
+/// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
+pub(super) enum TopBarEvent {
+    /// The stealth URL was clicked: open the command palette (a sibling
+    /// entity only the root can reach) in Navigate mode.
+    OpenPalette,
+    /// The site-menu button was clicked: toggle the root-owned page-controls
+    /// overlay (menus.rs). The parent flips it and mirrors the new state back
+    /// via [`TopBar::set_site_menu_held`].
+    ToggleSiteMenu,
+}
+
+impl gpui::EventEmitter<TopBarEvent> for TopBar {}
+
+pub(super) struct TopBar {
+    /// Shared per-window state — read for the host-pushed URL/nav/zoom/tab
+    /// data the bar displays. Never the root entity handle: the root may
+    /// update this view, never the reverse.
+    state: Rc<RefCell<WindowState>>,
+    /// The frame's resolved chrome tokens, written at the top of the root
+    /// render. Cloned out under a scoped borrow at the top of render.
+    theme: Rc<RefCell<Theme>>,
+    /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
+    bridge: HostBridge,
+    /// Loading pill: stamped while the active tab loads (fade-in + width
+    /// oscillation), and briefly after (fade-out).
+    pill_clock: AnimClock,
+    pill_fade_out: Option<std::time::Instant>,
+    /// Display mirror of the root's `site_menu_open` (the overlay itself
+    /// stays root-owned in menus.rs). The parent writes it on every
+    /// open/close so the button shows held while the menu is up.
+    site_menu_held: bool,
+    /// Copy-link feedback: stamped when the URL lands on the clipboard.
+    /// Drives both the link→check glyph morph and the "Link copied" toast;
+    /// cleared by [`TopBar::copy_frame`] once the toast has faded.
+    copied_at: Option<std::time::Instant>,
+    /// Notify loop behind the copy feedback (morph + toast).
+    copy_clock: AnimClock,
+    /// Reload spin: press timestamp while the reload button is held (the
+    /// icon eases toward ~90° over the hold).
+    reload_pressed: Option<std::time::Instant>,
+    /// Reload spin tail: release timestamp plus the angle (degrees) the icon
+    /// had at release — it overshoots a touch, then settles back to 0.
+    reload_release: Option<(std::time::Instant, f32)>,
+    /// Notify loop behind the reload spin.
+    reload_clock: AnimClock,
+}
+
+impl TopBar {
+    pub(super) fn new(
+        state: Rc<RefCell<WindowState>>,
+        theme: Rc<RefCell<Theme>>,
+        bridge: HostBridge,
+    ) -> Self {
+        TopBar {
+            state,
+            theme,
+            bridge,
+            pill_clock: AnimClock::new(),
+            pill_fade_out: None,
+            site_menu_held: false,
+            copied_at: None,
+            copy_clock: AnimClock::new(),
+            reload_pressed: None,
+            reload_release: None,
+            reload_clock: AnimClock::new(),
+        }
+    }
+
+    /// Parent-written mirror of the site menu's open state (dedups, so every
+    /// open/close call path may write unconditionally).
+    pub(super) fn set_site_menu_held(&mut self, held: bool, cx: &mut Context<Self>) {
+        if self.site_menu_held != held {
+            self.site_menu_held = held;
+            cx.notify();
+        }
+    }
+
+    /// Loading-pill state machine: stamp on load-start, arm the fade-out on
+    /// load-end, clear after the fade. Returns `(opacity, width_fraction)`
+    /// while the pill is visible.
+    fn pill_frame(
+        &mut self,
+        active_is_loading: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<(f32, f32)> {
+        if active_is_loading {
+            self.pill_fade_out = None;
+            if self.pill_clock.started().is_none() {
+                self.pill_clock.stamp();
+            }
+        } else if self.pill_clock.started().is_some() && self.pill_fade_out.is_none() {
+            self.pill_fade_out = Some(std::time::Instant::now());
+        }
+        if let Some(out) = self.pill_fade_out {
+            if out.elapsed().as_millis() > 260 {
+                self.pill_clock.clear_stamp();
+                self.pill_fade_out = None;
+            }
+        }
+        let pill: Option<(f32, f32)> = self.pill_clock.started().map(|started| {
+            let t = started.elapsed().as_secs_f32();
+            let fade_in = (t * 5.0).min(1.0);
+            let fade_out = self
+                .pill_fade_out
+                .map(|out| 1.0 - (out.elapsed().as_secs_f32() * 4.0).min(1.0))
+                .unwrap_or(1.0);
+            // Length breathes between ~22% and ~42% of the island width.
+            let frac = 0.32 + 0.10 * (t * 2.4).sin();
+            (fade_in * fade_out, frac)
+        });
+        if pill.is_some() {
+            self.pill_clock
+                .ensure_running(cx, |view| view.pill_clock.started().is_some());
+        } else {
+            self.pill_clock.stop();
+        }
+        pill
+    }
+
+    /// Copy-feedback state machine, driven by `copied_at`. Returns
+    /// `(glyph_morph, toast)`: `glyph_morph` is the link→check crossfade
+    /// fraction (`None` once the glyph has settled back to the link), `toast`
+    /// is `(opacity, rise_px)` for the "Link copied" pill (`None` after it
+    /// fades). Clears `copied_at` when both are done.
+    fn copy_frame(&mut self, cx: &mut Context<Self>) -> (Option<f32>, Option<(f32, f32)>) {
+        // Toast: 150ms in, hold to 1.65s, 250ms out => 1.9s total (the glyph
+        // morph — 150ms in, hold to 1.2s, 150ms back — ends earlier).
+        const TOTAL_S: f32 = 1.9;
+        if let Some(at) = self.copied_at {
+            if at.elapsed().as_secs_f32() >= TOTAL_S {
+                self.copied_at = None;
+            }
+        }
+        let Some(at) = self.copied_at else {
+            self.copy_clock.stop();
+            return (None, None);
+        };
+        self.copy_clock
+            .ensure_running(cx, |view| view.copied_at.is_some());
+        let t = at.elapsed().as_secs_f32();
+        let glyph = (t < 1.35).then(|| {
+            if t < 1.2 {
+                eased_out_cubic(t / 0.15)
+            } else {
+                1.0 - eased_out_cubic((t - 1.2) / 0.15)
+            }
+        });
+        let opacity = if t < 1.65 {
+            eased_out_cubic(t / 0.15)
+        } else {
+            1.0 - eased_out_cubic((t - 1.65) / 0.25)
+        };
+        // Entry slide: starts 6px high, settles onto its rest position.
+        let rise = 6.0 * (1.0 - eased_out_cubic(t / 0.15));
+        (glyph, Some((opacity, rise)))
+    }
+
+    fn held_angle(pressed: std::time::Instant) -> f32 {
+        90.0 * eased_out_cubic(pressed.elapsed().as_secs_f32() / 0.5)
+    }
+
+    /// Reload-spin state machine. Held: wind toward 90°. Released: continue
+    /// ~18° past the release angle (140ms), then settle back to 0 (420ms).
+    /// Returns the current angle in degrees and keeps the clock alive while
+    /// any phase is active.
+    fn reload_frame(&mut self, cx: &mut Context<Self>) -> f32 {
+        if let Some((released, from)) = self.reload_release {
+            let r = released.elapsed().as_secs_f32();
+            if r >= 0.56 {
+                self.reload_release = None;
+            } else {
+                self.reload_clock.ensure_running(cx, |view| {
+                    view.reload_pressed.is_some() || view.reload_release.is_some()
+                });
+                return if r < 0.14 {
+                    from + 18.0 * eased_out_cubic(r / 0.14)
+                } else {
+                    (from + 18.0) * (1.0 - eased_out_cubic((r - 0.14) / 0.42))
+                };
+            }
+        }
+        if let Some(pressed) = self.reload_pressed {
+            self.reload_clock.ensure_running(cx, |view| {
+                view.reload_pressed.is_some() || view.reload_release.is_some()
+            });
+            return Self::held_angle(pressed);
+        }
+        self.reload_clock.stop();
+        0.0
+    }
+
+    /// Shared release path for the reload button (`on_mouse_up` inside the
+    /// button and `on_mouse_up_out` for drags that leave it): hand the held
+    /// angle to the overshoot-and-settle tail.
+    fn end_reload_press(&mut self, cx: &mut Context<Self>) {
+        if let Some(pressed) = self.reload_pressed.take() {
+            self.reload_release = Some((std::time::Instant::now(), Self::held_angle(pressed)));
+            cx.notify();
+        }
+    }
+}
+
+impl Render for TopBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Scoped borrows, cloned out: no RefCell borrow may live across the
+        // listeners built below.
+        let theme = self.theme.borrow().clone();
+        // For slicing the window-space frame gradient (the gutter is the
+        // gradient's top band).
+        let viewport_height = window.viewport_size().height;
+        let (
+            url_text,
+            url_bar_color,
+            can_go_back,
+            can_go_forward,
+            zoom,
+            active_is_loading,
+            reader_active,
+            empty_state,
+            sidebar_collapsed,
+        ) = {
+            let s = self.state.borrow();
+            let active_tab = s
+                .active_tab_id
+                .and_then(|id| s.tabs.iter().find(|tab| tab.id == id));
+            (
+                format_url(&s.url_text),
+                s.url_bar_color,
+                s.can_go_back,
+                s.can_go_forward,
+                s.zoom_percent,
+                active_tab.map(|tab| tab.is_loading).unwrap_or(false),
+                active_tab.map(|tab| tab.is_reader).unwrap_or(false),
+                s.empty_state,
+                s.effective_sidebar_width() == px(0.0),
+            )
+        };
+        // No tab, no address: the empty state's URL bar shows the quiet
+        // placeholder, never the last tab's leftover text.
+        let url_text = if empty_state { String::new() } else { url_text };
+
+        // Loading pill: while the ACTIVE tab loads, a thin pill floats in the
+        // top frame gutter — fades in, oscillates its length, fades out.
+        let pill = self.pill_frame(active_is_loading, cx);
+        // Copy-link feedback (glyph morph + toast) and the reload spin angle.
+        let (copy_glyph, copy_toast) = self.copy_frame(cx);
+        let reload_angle = self.reload_frame(cx);
+
+        let edge = theme.metrics.edge_padding;
+        let bar_height = theme.metrics.top_bar_height;
+        let radius = theme.metrics.island_radius;
+        // P0: ink derived from the ACTUAL strip color so a light page
+        // (Google/Wikipedia) doesn't get white-on-white glyphs/hairline.
+        let strip_bg = url_bar_color.unwrap_or(theme.viewport_top_bg);
+        let ink = theme.strip_ink(strip_bg);
+
+        // Top frame gutter above the strip; the loading pill floats inside
+        // it. Full width — the parent wrapper's right edge is the window's.
+        // Its fill is the window-space gradient's TOP band (the parent
+        // positions the bar at the window top), so it meets the sidebar
+        // column at the identical color instead of painting the gradient's
+        // bottom color along the top of the window.
+        let mut gutter = div()
+            .w_full()
+            .h(edge)
+            .bg(theme.frame_fill_band(px(0.0), edge, viewport_height))
+            .flex()
+            .items_center()
+            .justify_center();
+        if let Some((opacity, frac)) = pill {
+            gutter = gutter.child(
+                div()
+                    .h(px(3.0))
+                    .w(gpui::relative(frac))
+                    .rounded_full()
+                    .bg(theme.text_primary.alpha(0.85 * opacity)),
+            );
+        }
+
+        let strip = div()
+            .h(bar_height)
+            .mr(edge)
+            .bg(strip_bg)
+            .rounded_tl(radius)
+            .rounded_tr(radius)
+            .border_b_1()
+            .border_color(ink.border)
+            .flex()
+            .items_center()
+            .gap(theme.space.sm)
+            .px(theme.space.md)
+            // Collapsed: keep the nav cluster clear of the traffic lights,
+            // which the bar now spans across.
+            .when(sidebar_collapsed, |bar| bar.pl(px(80.0)))
+            // Nav cluster, built here (not `components::nav_buttons_ink`)
+            // because the reload button carries the press-spin transform:
+            // same icon_button_ink primitives, same order/gap.
+            .child({
+                let mut back = components::icon_button_ink(
+                    "nav-back",
+                    crate::icons::CHEVRON_LEFT,
+                    &theme,
+                    can_go_back,
+                    ink,
+                );
+                if can_go_back {
+                    back = back.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.bridge.emit(HostEvent::NavBack)),
+                    );
+                }
+                let mut forward = components::icon_button_ink(
+                    "nav-forward",
+                    crate::icons::CHEVRON_RIGHT,
+                    &theme,
+                    can_go_forward,
+                    ink,
+                );
+                if can_go_forward {
+                    forward = forward.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, _| this.bridge.emit(HostEvent::NavForward)),
+                    );
+                }
+                let spin_active = self.reload_pressed.is_some() || self.reload_release.is_some();
+                let group = "icon-btn";
+                let mut glyph = crate::icons::icon(
+                    if active_is_loading && !spin_active {
+                        crate::icons::X
+                    } else {
+                        crate::icons::ROTATE_CW
+                    },
+                    px(16.0),
+                    ink.text.alpha(0.78),
+                )
+                .group_hover(group, move |style| style.text_color(ink.text));
+                if spin_active && reload_angle != 0.0 {
+                    glyph = glyph.with_transformation(Transformation::rotate(percentage(
+                        reload_angle / 360.0,
+                    )));
+                }
+                let reload = div()
+                    .id("nav-reload")
+                    .group(group)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(28.0))
+                    .rounded(theme.radius.sm)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(ink.hover_fill))
+                    .child(glyph)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.bridge.emit(HostEvent::NavReload);
+                            if !active_is_loading {
+                                this.reload_pressed = Some(std::time::Instant::now());
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.end_reload_press(cx)),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.end_reload_press(cx)),
+                    );
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.xs)
+                    .child(back)
+                    .child(forward)
+                    .child(reload)
+            })
+            // Stealth URL: quiet centered text, brightens on hover, click
+            // opens the palette (via the parent) in Navigate mode. A copy-link
+            // button sits beside it whenever there IS a URL (never in the
+            // empty state).
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(theme.space.xs)
+                    .child(
+                        div()
+                            .id("url-bar")
+                            .min_w(px(220.0))
+                            .max_w(px(520.0))
+                            .h(px(26.0))
+                            .px(px(12.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius.full)
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .text_size(theme.text.url_text)
+                            .text_color(ink.muted)
+                            .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(TopBarEvent::OpenPalette);
+                                }),
+                            )
+                            .child(if url_text.is_empty() {
+                                "Search or enter address".to_string()
+                            } else {
+                                url_text.clone()
+                            }),
+                    )
+                    // Copy link: writes the FULL url (WindowState.url_text —
+                    // same source the palette's "Copy Current URL" uses; the
+                    // pill shows the format_url-trimmed host) to the
+                    // clipboard, then morphs link→check and raises the toast.
+                    .children((!url_text.is_empty()).then(|| {
+                        let group = "icon-btn";
+                        let button = div()
+                            .id("copy-link")
+                            .group(group)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.0))
+                            .rounded(theme.radius.sm)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(ink.hover_fill))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    let url = this.state.borrow().url_text.clone();
+                                    if url.is_empty() {
+                                        return;
+                                    }
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
+                                    this.copied_at = Some(std::time::Instant::now());
+                                    cx.notify();
+                                }),
+                            );
+                        match copy_glyph {
+                            // At rest: a plain link glyph with the standard
+                            // group-hover brighten.
+                            None => button.child(
+                                crate::icons::icon(
+                                    crate::icons::LINK,
+                                    px(16.0),
+                                    ink.text.alpha(0.78),
+                                )
+                                .group_hover(group, move |style| style.text_color(ink.text)),
+                            ),
+                            // Mid-feedback: link and check stacked, opacity
+                            // crossfaded (colors pinned for the morph; hover
+                            // recolor resumes when it settles).
+                            Some(f) => button.child(
+                                div()
+                                    .relative()
+                                    .size(px(16.0))
+                                    .child(div().absolute().inset_0().child(crate::icons::icon(
+                                        crate::icons::LINK,
+                                        px(16.0),
+                                        ink.text.alpha(0.78 * (1.0 - f)),
+                                    )))
+                                    .child(div().absolute().inset_0().child(crate::icons::icon(
+                                        crate::icons::CHECK,
+                                        px(16.0),
+                                        ink.text.alpha(0.90 * f),
+                                    ))),
+                            ),
+                        }
+                    })),
+            )
+            // Site controls (placeholders until the host grows handlers;
+            // unknown events just log as unhandled).
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.xs)
+                    .children((zoom != 100).then(|| {
+                        div()
+                            .id("zoom-indicator")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(24.0))
+                            .px(px(6.0))
+                            .rounded(theme.radius.sm)
+                            .cursor_pointer()
+                            .text_size(theme.text.section_header)
+                            .text_color(ink.muted)
+                            .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, _| {
+                                    this.bridge.emit(HostEvent::ZoomReset);
+                                }),
+                            )
+                            .child(format!("{zoom}%"))
+                    }))
+                    .child({
+                        let btn = components::icon_button_ink(
+                            "reader-toggle",
+                            crate::icons::BOOK_OPEN,
+                            &theme,
+                            true,
+                            ink,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, _| {
+                                this.bridge.emit(HostEvent::ReaderToggle);
+                            }),
+                        );
+                        if reader_active {
+                            // Held fill from strip ink; the glyph's own
+                            // group-hover ink stays correct (P0-1: was
+                            // white-based space ink on the page strip).
+                            btn.bg(ink.active_fill)
+                        } else {
+                            btn
+                        }
+                    })
+                    .child({
+                        let mut button = components::icon_button_ink(
+                            "site-menu",
+                            crate::icons::SLIDERS,
+                            &theme,
+                            true,
+                            ink,
+                        )
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, _, _, cx| {
+                                cx.emit(TopBarEvent::ToggleSiteMenu);
+                            }),
+                        );
+                        if self.site_menu_held {
+                            button = button.bg(ink.active_fill);
+                        }
+                        button
+                    }),
+            );
+
+        // "Link copied" toast: a rounded pill at the window's top-right, just
+        // below the strip. Absolute within the bar's wrapper (which spans to
+        // the window's right edge); nothing is clipped since neither wrapper
+        // hides overflow, and overlays below the strip are established
+        // grammar (the site menu draws there too).
+        let toast = copy_toast.map(|(opacity, rise)| {
+            div()
+                .absolute()
+                .top(edge + bar_height + px(10.0 - rise))
+                .right(edge + px(12.0))
+                .opacity(opacity)
+                .child(
+                    components::menu_surface(&theme)
+                        .rounded(theme.radius.full)
+                        .h(px(30.0))
+                        .px(px(12.0))
+                        .flex()
+                        .items_center()
+                        .gap(theme.space.sm)
+                        .text_size(theme.text.section_header)
+                        .text_color(theme.text_primary)
+                        .child(crate::icons::icon(
+                            crate::icons::CHECK,
+                            px(13.0),
+                            theme.accent,
+                        ))
+                        .child("Link copied"),
+                )
+        });
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(gutter)
+            .child(strip)
+            .children(toast)
+    }
+}

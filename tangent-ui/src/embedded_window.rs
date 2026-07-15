@@ -13,11 +13,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
-    Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
-    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams,
-    point, px, size,
+    point, px, size, AnyWindowHandle, Bounds, Capslock, DevicePixels, DispatchEventResult,
+    GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
+    Scene, Size, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    WindowParams,
 };
 use gpui_wgpu::{GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use raw_window_handle as rwh;
@@ -96,6 +96,12 @@ pub struct EmbeddedWindowInner {
     /// dirty, so a skipped present would blank the window forever. Force
     /// render+present on subsequent ticks until one sticks.
     present_failed: Cell<bool>,
+    /// Set when a panic unwound through a frame draw. gpui's `update_window`
+    /// takes the window out of its slot and only puts it back on the normal
+    /// return path, so a panicking draw permanently kills the gpui window —
+    /// there is nothing useful left for this surface to do. `fire_frame`
+    /// reports it so the host can stop its frame timer.
+    poisoned: Cell<bool>,
 }
 
 impl EmbeddedWindowInner {
@@ -109,27 +115,54 @@ impl EmbeddedWindowInner {
     /// every one of those ticks a `RefCell already borrowed` panic. Take the
     /// callback out, drop the borrow, call, put it back; a contended tick
     /// just skips (one missed frame is invisible).
-    pub fn fire_frame(&self) {
+    /// Returns false once the window is poisoned (a draw panicked and gpui
+    /// dropped the window); the host should stop its frame timer.
+    pub fn fire_frame(&self) -> bool {
+        if self.poisoned.get() {
+            return false;
+        }
         let _guard = crate::frame::DispatchGuard::enter();
         let taken = match self.callbacks.try_borrow_mut() {
             Ok(mut callbacks) => callbacks.request_frame.take(),
             // Re-entrant tick while another dispatch is live: skip the frame.
-            Err(_) => return,
+            Err(_) => return true,
         };
-        let tick = FRAME_TICKS.with(|t| { t.set(t.get() + 1); t.get() });
+        let tick = FRAME_TICKS.with(|t| {
+            t.set(t.get() + 1);
+            t.get()
+        });
         if let Some(mut callback) = taken {
             let retry = self.present_failed.get();
-            if tick % 600 == 1 || (retry && tick % 60 == 1) {
-                log::info!("fire_frame #{tick} (present retry: {retry})");
+            if retry && tick % 60 == 1 {
+                log::debug!("fire_frame #{tick} retrying present");
             }
-            callback(RequestFrameOptions {
-                require_presentation: retry,
-                force_render: retry,
-            });
-            self.callbacks.borrow_mut().request_frame = Some(callback);
+            // Second firewall inside the FFI guard: a panic that unwinds
+            // through gpui's draw leaves the gpui window slot empty (see
+            // `poisoned`). Catch here so the blast radius is one window, mark
+            // it dead, and keep the callback un-restored — no further frames.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                callback(RequestFrameOptions {
+                    require_presentation: retry,
+                    force_render: retry,
+                });
+            }));
+            match result {
+                Ok(()) => {
+                    self.callbacks.borrow_mut().request_frame = Some(callback);
+                }
+                Err(_) => {
+                    self.poisoned.set(true);
+                    log::error!(
+                        "fire_frame #{tick}: draw panicked; window poisoned, \
+                         telling host to stop its frame timer"
+                    );
+                    return false;
+                }
+            }
         } else if tick % 120 == 1 {
             log::warn!("fire_frame #{tick}: NO request_frame callback registered");
         }
+        true
     }
 
     /// Dispatch a host-translated input event into GPUI. Returns true when
@@ -236,10 +269,7 @@ pub struct TangentEmbeddedWindow {
 /// `WgpuContext::instance` requests only VULKAN|GL because gpui_wgpu backs
 /// the Linux/web platforms there; on macOS that yields zero usable backends,
 /// so the first window bootstraps the context itself.
-fn ensure_metal_context(
-    gpu_context: &GpuContext,
-    ns_view: &NsViewHandle,
-) -> anyhow::Result<()> {
+fn ensure_metal_context(gpu_context: &GpuContext, ns_view: &NsViewHandle) -> anyhow::Result<()> {
     if gpu_context.borrow().is_some() {
         return Ok(());
     }
@@ -319,6 +349,7 @@ impl TangentEmbeddedWindow {
             pending_physical_size: Cell::new(None),
             // Force the very first tick to render+present.
             present_failed: Cell::new(true),
+            poisoned: Cell::new(false),
         });
 
         Ok((
@@ -484,12 +515,16 @@ impl PlatformWindow for TangentEmbeddedWindow {
     }
 
     fn draw(&self, scene: &Scene) {
-        let draws = DRAW_COUNT.with(|d| { d.set(d.get() + 1); d.get() });
+        let draws = DRAW_COUNT.with(|d| {
+            d.set(d.get() + 1);
+            d.get()
+        });
         if draws <= 3 {
             let state = self.inner.state.borrow();
             log::info!(
                 "draw #{draws}: bounds={:?} scale={} pending_resize={}",
-                state.bounds, state.scale_factor,
+                state.bounds,
+                state.scale_factor,
                 self.inner.pending_physical_size.get().is_some()
             );
         }

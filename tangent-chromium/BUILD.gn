@@ -10,10 +10,29 @@ import("//build/config/ui.gni")
 
 source_set("tangent_browser_ui") {
   sources = [
+    "browser/tangent_headless_registry.cc",
+    "browser/tangent_headless_registry.h",
+    "browser/tangent_switches.cc",
+    "browser/tangent_switches.h",
+    "browser/ui/tangent_event_names.h",
+    "browser/ui/tangent_startup.cc",
+    "browser/ui/tangent_startup.h",
+    "browser/ui/tangent_toasts.cc",
+    "browser/ui/tangent_toasts.h",
+    "browser/ui/views/tangent_account_controller.cc",
+    "browser/ui/views/tangent_account_controller.h",
     "browser/ui/views/tangent_browser_view.cc",
     "browser/ui/views/tangent_browser_view.h",
     "browser/ui/views/tangent_browser_view_layout.cc",
     "browser/ui/views/tangent_browser_view_layout.h",
+    "browser/ui/views/tangent_downloads_controller.cc",
+    "browser/ui/views/tangent_downloads_controller.h",
+    "browser/ui/views/tangent_favicon_controller.cc",
+    "browser/ui/views/tangent_favicon_controller.h",
+    "browser/ui/views/tangent_history_controller.cc",
+    "browser/ui/views/tangent_history_controller.h",
+    "browser/ui/views/tangent_palette_autocomplete_controller.cc",
+    "browser/ui/views/tangent_palette_autocomplete_controller.h",
   ]
 
   deps = [
@@ -21,6 +40,8 @@ source_set("tangent_browser_ui") {
     "//chrome/browser/dom_distiller",
     "//chrome/browser/ui",
     "//components/dom_distiller/core",
+    "//components/favicon/core",
+    "//components/favicon_base",
     "//content/public/browser",
     "//skia",
     "//ui/base",
@@ -35,11 +56,18 @@ source_set("tangent_browser_ui") {
     sources += [
       "browser/ui/views/tangent_browser_view_mac.h",
       "browser/ui/views/tangent_browser_view_mac.mm",
+      "browser/ui/views/tangent_content_frame_capturer.cc",
+      "browser/ui/views/tangent_content_frame_capturer.h",
       "browser/ui/views/tangent_content_transplant.h",
       "browser/ui/views/tangent_content_transplant.mm",
     ]
+    deps += [
+      "//components/viz/host",
+      "//services/viz/privileged/mojom/compositing",
+    ]
     frameworks = [
       "AppKit.framework",
+      "IOSurface.framework",
       "QuartzCore.framework",
     ]
   }
