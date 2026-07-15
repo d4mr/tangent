@@ -1155,6 +1155,50 @@ EDITS = [
         "SidePanelUI* BrowserWindowFeatures::side_panel_ui() {\n",
         "void BrowserWindowFeatures::RebindExtensionKeybindingRegistry(\n",
     ),
+    # A registry is intentionally absent while a foreign profile loads. Route
+    # BrowserView activation through an optional-aware feature method instead
+    # of dereferencing the nullable registry, and synchronize a newly rebound
+    # registry immediately when the viewport is already active.
+    (
+        "chrome/browser/ui/browser_window/public/browser_window_features.h",
+        "  void RebindExtensionKeybindingRegistry(Profile* profile,\n"
+        "                                         TabListInterface* tab_list);\n",
+        "  void RebindExtensionKeybindingRegistry(Profile* profile,\n"
+        "                                         TabListInterface* tab_list);\n\n"
+        "  // Forwards physical-window activation when a registry is currently bound.\n"
+        "  // The registry is intentionally absent while a Tangent viewport waits for\n"
+        "  // its displayed profile to load.\n"
+        "  void OnExtensionKeybindingRegistryHostActivationChanged(bool active);\n",
+        "void OnExtensionKeybindingRegistryHostActivationChanged(bool active)",
+    ),
+    (
+        "chrome/browser/ui/browser_window/internal/browser_window_features.cc",
+        "          extensions::ExtensionKeybindingRegistry::ALL_EXTENSIONS,\n"
+        "          extension_keybinding_focus_manager_);\n"
+        "}\n\n"
+        "SidePanelUI* BrowserWindowFeatures::side_panel_ui() {\n",
+        "          extensions::ExtensionKeybindingRegistry::ALL_EXTENSIONS,\n"
+        "          extension_keybinding_focus_manager_);\n"
+        "  OnExtensionKeybindingRegistryHostActivationChanged(browser_->IsActive());\n"
+        "}\n\n"
+        "void BrowserWindowFeatures::\n"
+        "    OnExtensionKeybindingRegistryHostActivationChanged(bool active) {\n"
+        "  if (extension_keybinding_registry_) {\n"
+        "    extension_keybinding_registry_->OnHostActivationChanged(active);\n"
+        "  }\n"
+        "}\n\n"
+        "SidePanelUI* BrowserWindowFeatures::side_panel_ui() {\n",
+        "extension_keybinding_registry_->OnHostActivationChanged(active);",
+    ),
+    (
+        "chrome/browser/ui/views/frame/browser_view.cc",
+        "  browser_->GetFeatures()\n"
+        "      .extension_keybinding_registry()\n"
+        "      ->OnHostActivationChanged(active);\n",
+        "  browser_->GetFeatures().OnExtensionKeybindingRegistryHostActivationChanged(\n"
+        "      active);\n",
+        "OnExtensionKeybindingRegistryHostActivationChanged(\n      active)",
+    ),
     # Tangent extension-model Stage 1: all extension-visible identity and
     # lookup flows through ExtensionTopology. Physical presenter/parking
     # controllers remain mutation executors but their SessionIDs never escape.
