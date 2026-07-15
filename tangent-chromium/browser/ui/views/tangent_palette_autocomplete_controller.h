@@ -8,6 +8,7 @@
 #include <string>
 
 #include "base/memory/raw_ptr.h"
+#include "base/scoped_observation.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 
 class Profile;
@@ -58,9 +59,13 @@ class TangentPaletteAutocompleteController
   std::string profile_key_;
 
   // Omnibox autocomplete stack backing the command palette (lazily created on
-  // the first `palette_query`; owned + observed via AddObserver(this)).
+  // the first `palette_query`; observation teardown is scoped and precedes
+  // controller destruction by member order.
   // Stop()ed when the palette closes; destroyed with this controller.
   std::unique_ptr<AutocompleteController> controller_;
+  base::ScopedObservation<AutocompleteController,
+                          AutocompleteController::Observer>
+      controller_observation_{this};
 };
 
 }  // namespace tangent

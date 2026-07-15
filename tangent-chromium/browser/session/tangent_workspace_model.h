@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/sequence_checker.h"
 #include "base/timer/timer.h"
@@ -103,6 +104,7 @@ class TangentWorkspaceModel {
   base::OneShotTimer coalesce_timer_;
 
   SEQUENCE_CHECKER(sequence_checker_);
+  base::WeakPtrFactory<TangentWorkspaceModel> weak_factory_{this};
 };
 
 }  // namespace tangent

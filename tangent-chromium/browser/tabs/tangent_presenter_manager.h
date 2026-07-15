@@ -193,6 +193,7 @@ class TangentPresenterManager {
                          std::vector<int> indices);
   bool UnmountPresenter(PresenterEntry& presenter);
   void ClearEmptyPresenterMetadata();
+  void PruneStaleEntries();
 
   OrderedSpaceTabsResolver resolver_;
   BrowserFactory browser_factory_;

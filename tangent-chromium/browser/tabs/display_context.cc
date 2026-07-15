@@ -67,8 +67,8 @@ void DisplayContextRegistry::UpdateViewport(Browser* viewport_browser,
   it->profile_key = profile_key;
   it->contents =
       contents ? contents->GetWeakPtr() : base::WeakPtr<content::WebContents>();
-  Browser* owner = owner_browser ? owner_browser : viewport_browser;
-  it->owner = owner->GetWeakPtr();
+  it->owner = owner_browser ? owner_browser->GetWeakPtr()
+                            : base::WeakPtr<BrowserWindowInterface>();
   it->focused = focused;
 
   // `profile` is intentionally not stored: Profile destruction can be

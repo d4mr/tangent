@@ -5,12 +5,17 @@
 
 #include <algorithm>
 #include <functional>
+#include <set>
 #include <utility>
 
 #include "base/check.h"
+#include "base/functional/bind.h"
 #include "base/no_destructor.h"
+#include "base/task/sequenced_task_runner.h"
+#include "chrome/browser/profiles/profile.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 
 namespace tangent {
 
@@ -73,6 +78,7 @@ struct ExtensionTopology::TabRecord {
   SpaceUuid space_id{base::Uuid()};
   raw_ptr<Profile> profile = nullptr;
   base::WeakPtr<content::WebContents> contents;
+  uintptr_t contents_key = 0;
   bool highlighted = false;
   bool pinned = false;
   std::optional<int32_t> group_id;
@@ -85,7 +91,49 @@ struct ExtensionTopology::State {
   std::map<WindowKey, LogicalWindowId> window_by_viewport_profile;
   std::map<TangentTabUuid, TabRecord> tabs;
   std::map<ExtensionTabId, TangentTabUuid> tab_by_extension_id;
-  std::map<content::WebContents*, TangentTabUuid> tab_by_contents;
+  std::map<uintptr_t, TangentTabUuid> tab_by_contents;
+};
+
+class ExtensionTopology::TabLifetimeObserver final
+    : public content::WebContentsObserver {
+ public:
+  TabLifetimeObserver(ExtensionTopology* owner,
+                      TangentTabUuid tab_id,
+                      content::WebContents* contents)
+      : content::WebContentsObserver(contents), owner_(owner), tab_id_(tab_id) {
+    CHECK(owner_);
+    CHECK(contents);
+  }
+
+  TabLifetimeObserver(const TabLifetimeObserver&) = delete;
+  TabLifetimeObserver& operator=(const TabLifetimeObserver&) = delete;
+  ~TabLifetimeObserver() override = default;
+
+  bool destruction_callback_active() const {
+    return destruction_callback_active_;
+  }
+  bool finished() const { return finished_; }
+
+  void WebContentsDestroyed() override {
+    // Stop observing before crossing into the model. The model transaction
+    // may reconcile its observer map, but must not delete this object while
+    // this callback is still on the stack.
+    Observe(nullptr);
+    finished_ = true;
+    destruction_callback_active_ = true;
+    owner_->OnTabWebContentsDestroyed(tab_id_);
+    destruction_callback_active_ = false;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&ExtensionTopology::RemoveFinishedTabLifetimeObserver,
+                       owner_->weak_factory_.GetWeakPtr(), tab_id_));
+  }
+
+ private:
+  const raw_ptr<ExtensionTopology> owner_;
+  const TangentTabUuid tab_id_;
+  bool finished_ = false;
+  bool destruction_callback_active_ = false;
 };
 
 ExtensionTopology::Transaction::Transaction(ExtensionTopology* topology)
@@ -266,7 +314,9 @@ ExtensionTopology::MutationResult ExtensionTopology::RegisterTab(
       state_->tab_by_extension_id.contains(registration.extension_tab_id)) {
     return base::unexpected(ExtensionTopologyError::kDuplicateTab);
   }
-  if (state_->tab_by_contents.contains(registration.contents)) {
+  const uintptr_t contents_key =
+      reinterpret_cast<uintptr_t>(registration.contents.get());
+  if (state_->tab_by_contents.contains(contents_key)) {
     return base::unexpected(ExtensionTopologyError::kDuplicateTab);
   }
   if ((registration.group_id && *registration.group_id < 0) ||
@@ -295,6 +345,7 @@ ExtensionTopology::MutationResult ExtensionTopology::RegisterTab(
   tab.space_id = registration.space_id;
   tab.profile = registration.profile;
   tab.contents = registration.contents->GetWeakPtr();
+  tab.contents_key = contents_key;
   tab.highlighted = registration.highlighted;
   tab.pinned = registration.pinned;
   tab.group_id = registration.group_id;
@@ -308,8 +359,7 @@ ExtensionTopology::MutationResult ExtensionTopology::RegisterTab(
   state_->tabs.emplace(registration.tangent_tab_id, std::move(tab));
   state_->tab_by_extension_id.emplace(registration.extension_tab_id,
                                       registration.tangent_tab_id);
-  state_->tab_by_contents.emplace(registration.contents,
-                                  registration.tangent_tab_id);
+  state_->tab_by_contents.emplace(contents_key, registration.tangent_tab_id);
 
   if (first_tab || registration.make_active) {
     window->active_tab = registration.tangent_tab_id;
@@ -360,7 +410,7 @@ ExtensionTopology::MutationResult ExtensionTopology::RemoveTab(
   if (was_active) {
     window->active_tab.reset();
   }
-  state_->tab_by_contents.erase(tab->contents.get());
+  state_->tab_by_contents.erase(tab->contents_key);
   state_->tab_by_extension_id.erase(tab->extension_tab_id);
   state_->tabs.erase(tab_id);
   ActivateFallback(*window);
@@ -687,7 +737,8 @@ std::optional<LogicalTabSnapshot> ExtensionTopology::TabByExtensionId(
 std::optional<LogicalTabSnapshot> ExtensionTopology::TabForContents(
     content::WebContents* contents) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  auto it = state_->tab_by_contents.find(contents);
+  const uintptr_t contents_key = reinterpret_cast<uintptr_t>(contents);
+  auto it = state_->tab_by_contents.find(contents_key);
   if (it == state_->tab_by_contents.end()) {
     return std::nullopt;
   }
@@ -806,7 +857,7 @@ bool ExtensionTopology::CheckInvariants(std::string* error) const {
       return false;
     }
     auto extension_it = state_->tab_by_extension_id.find(tab.extension_tab_id);
-    auto contents_it = state_->tab_by_contents.find(tab.contents.get());
+    auto contents_it = state_->tab_by_contents.find(tab.contents_key);
     if (extension_it == state_->tab_by_extension_id.end() ||
         extension_it->second != tab_id ||
         contents_it == state_->tab_by_contents.end() ||
@@ -829,6 +880,9 @@ bool ExtensionTopology::CheckInvariants(std::string* error) const {
 
 void ExtensionTopology::ResetForTesting() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  weak_factory_.InvalidateWeakPtrs();
+  tab_lifetime_observers_.clear();
+  profile_observations_.RemoveAllObservations();
   state_ = std::make_unique<State>();
   rollback_state_.reset();
   pending_events_.clear();
@@ -866,7 +920,7 @@ LogicalWindowSnapshot ExtensionTopology::SnapshotWindow(
   LogicalWindowSnapshot snapshot;
   snapshot.id = window.id;
   snapshot.viewport_id = window.viewport_id;
-  snapshot.profile = window.profile;
+  snapshot.profile = window.profile->GetWeakPtr();
   snapshot.mounted = window.mounted;
   snapshot.focused = window.focused;
   snapshot.tabs.reserve(window.tabs.size());
@@ -885,7 +939,7 @@ LogicalTabSnapshot ExtensionTopology::SnapshotTab(const TabRecord& tab) const {
   snapshot.extension_tab_id = tab.extension_tab_id;
   snapshot.window_id = tab.window_id;
   snapshot.space_id = tab.space_id;
-  snapshot.profile = tab.profile;
+  snapshot.profile = tab.profile->GetWeakPtr();
   snapshot.contents = tab.contents;
   snapshot.highlighted = tab.highlighted;
   snapshot.pinned = tab.pinned;
@@ -962,9 +1016,11 @@ ExtensionTopology::CommitTransactionInternal() {
     state_ = std::move(rollback_state_);
     pending_events_.clear();
     abort_requested_ = false;
+    ReconcileLifetimeObservers();
     return base::unexpected(ExtensionTopologyError::kInvariantViolation);
   }
   rollback_state_.reset();
+  ReconcileLifetimeObservers();
   FlushEvents();
   return base::ok();
 }
@@ -978,7 +1034,94 @@ void ExtensionTopology::AbortTransactionInternal() {
     state_ = std::move(rollback_state_);
     pending_events_.clear();
     abort_requested_ = false;
+    ReconcileLifetimeObservers();
   }
+}
+
+void ExtensionTopology::ReconcileLifetimeObservers() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  std::set<Profile*> live_profiles;
+  for (const auto& [window_id, window] : state_->windows) {
+    live_profiles.insert(window.profile);
+  }
+  std::vector<Profile*> profiles_to_remove;
+  for (Profile* profile : profile_observations_.sources()) {
+    if (!live_profiles.contains(profile)) {
+      profiles_to_remove.push_back(profile);
+    }
+  }
+  for (Profile* profile : profiles_to_remove) {
+    profile_observations_.RemoveObservation(profile);
+  }
+  for (Profile* profile : live_profiles) {
+    if (!profile_observations_.IsObservingSource(profile)) {
+      profile_observations_.AddObservation(profile);
+    }
+  }
+
+  for (auto it = tab_lifetime_observers_.begin();
+       it != tab_lifetime_observers_.end();) {
+    if ((!state_->tabs.contains(it->first) || it->second->finished()) &&
+        !it->second->destruction_callback_active()) {
+      it = tab_lifetime_observers_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+  for (const auto& [tab_id, tab] : state_->tabs) {
+    if (!tab_lifetime_observers_.contains(tab_id) && tab.contents) {
+      tab_lifetime_observers_.emplace(
+          tab_id, std::make_unique<TabLifetimeObserver>(this, tab_id,
+                                                        tab.contents.get()));
+    }
+  }
+}
+
+void ExtensionTopology::OnTabWebContentsDestroyed(TangentTabUuid tab_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (state_->tabs.contains(tab_id)) {
+    std::ignore = RemoveTab(tab_id, /*window_closing=*/false);
+  }
+}
+
+void ExtensionTopology::RemoveFinishedTabLifetimeObserver(
+    TangentTabUuid tab_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto it = tab_lifetime_observers_.find(tab_id);
+  if (it != tab_lifetime_observers_.end() &&
+      !it->second->destruction_callback_active() && it->second->finished()) {
+    tab_lifetime_observers_.erase(it);
+    ReconcileLifetimeObservers();
+  }
+}
+
+void ExtensionTopology::OnProfileWillBeDestroyed(Profile* profile) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!profile) {
+    return;
+  }
+
+  auto transaction = BeginTransaction();
+  std::vector<TangentTabUuid> tabs_to_remove;
+  std::vector<LogicalWindowId> windows_to_remove;
+  for (const auto& [tab_id, tab] : state_->tabs) {
+    if (tab.profile == profile) {
+      tabs_to_remove.push_back(tab_id);
+    }
+  }
+  for (const auto& [window_id, window] : state_->windows) {
+    if (window.profile == profile) {
+      windows_to_remove.push_back(window_id);
+    }
+  }
+  for (TangentTabUuid tab_id : tabs_to_remove) {
+    std::ignore = RemoveTab(tab_id, /*window_closing=*/true);
+  }
+  for (LogicalWindowId window_id : windows_to_remove) {
+    std::ignore = RemoveWindow(window_id);
+  }
+  std::ignore = transaction.Commit();
 }
 
 }  // namespace tangent

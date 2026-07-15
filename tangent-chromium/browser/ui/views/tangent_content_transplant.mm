@@ -75,6 +75,7 @@ TransplantController::TransplantController(TangentBrowserView* host_view)
 }
 
 TransplantController::~TransplantController() {
+  home_close_subscription_ = {};
   // The host view still owns transplant_host_ at this point (members are
   // destroyed before the BrowserView base tears down child views). Detach the
   // NSView so it does not dangle; do NOT re-bind to a possibly-closing home.
@@ -87,11 +88,20 @@ TransplantController::~TransplantController() {
   }
   transplant_host_ = nullptr;
   transplanted_contents_ = nullptr;
-  home_browser_ = nullptr;
+  home_browser_ = {};
 }
 
 views::View* TransplantController::content_host_view() const {
   return transplant_host_;
+}
+
+Browser* TransplantController::home_browser() const {
+  BrowserWindowInterface* window = home_browser_.get();
+  if (!window || window->IsDeleteScheduled()) {
+    return nullptr;
+  }
+  Browser* browser = window->GetBrowserForMigrationOnly();
+  return browser && !browser->IsAttemptingToCloseBrowser() ? browser : nullptr;
 }
 
 void TransplantController::EnsureHiddenBrowser(
@@ -234,7 +244,7 @@ void TransplantController::Attach(content::WebContents* contents,
   //    NativeViewHostMac::AttachNativeView).
   transplant_host_->Attach(contents->GetNativeView());
   transplanted_contents_ = contents;
-  home_browser_ = home_browser;
+  home_browser_ = home_browser->GetWeakPtr();
   space_id_ = space_id;
   // Both pointers are now held across time into a Browser we do not own:
   // observe the contents (WebContentsDestroyed clears the transplant before
@@ -244,7 +254,7 @@ void TransplantController::Attach(content::WebContents* contents,
   Observe(contents);
   home_close_subscription_ = home_browser->RegisterBrowserDidClose(
       base::BindRepeating(&TransplantController::OnHomeBrowserDidClose,
-                          base::Unretained(this)));
+                          weak_factory_.GetWeakPtr()));
 
   // 3. Rewire JS dialogs (alert/confirm/prompt) so they SHOW, and show at the
   //    visible island, for this transplanted tab. Two independent Chromium
@@ -285,7 +295,7 @@ void TransplantController::Detach() {
   content::WebContents* contents = transplanted_contents_;
   Browser* owner = FindOwningBrowser(contents);
   transplanted_contents_ = nullptr;
-  home_browser_ = nullptr;
+  home_browser_ = {};
   Observe(nullptr);
   home_close_subscription_ = {};
 
@@ -328,7 +338,7 @@ void TransplantController::WebContentsDestroyed() {
   // too, and re-binding a doomed contents helps nobody).
   content::WebContents* contents = transplanted_contents_;
   transplanted_contents_ = nullptr;
-  home_browser_ = nullptr;
+  home_browser_ = {};
   Observe(nullptr);
   home_close_subscription_ = {};
   if (contents) {
@@ -353,10 +363,10 @@ void TransplantController::OnHomeBrowserDidClose(
   // no-op. It exists so `home_browser_` STRUCTURALLY cannot dangle (e.g. a
   // contents moved out of the home strip by some future path, leaving the
   // home to close with the transplant still recorded).
-  if (!home_browser_) {
-    return;
-  }
-  home_browser_ = nullptr;
+  // The subscription is bound to exactly the current home and is replaced on
+  // every Attach, so the callback itself is the identity proof. The weak
+  // Browser pointer may already be invalid by this notification.
+  home_browser_ = {};
   home_close_subscription_ = {};
   if (transplanted_contents_) {
     // The contents may outlive its Browser only if something re-parented it;
@@ -385,10 +395,10 @@ void TransplantController::LoadInCurrent(const GURL& url) {
 }
 
 void TransplantController::OpenInNewTab(const GURL& url) {
-  if (!home_browser_ || !url.is_valid()) {
+  Browser* home = home_browser();
+  if (!home || !url.is_valid()) {
     return;
   }
-  Browser* home = home_browser_;
   std::array<uint8_t, 16> space = space_id_;
   chrome::AddTabAt(home, url, /*index=*/-1, /*foreground=*/true);
   // Re-transplant the home's new active tab into this window.

@@ -100,12 +100,11 @@ void SpaceRegistry::UpdateProfileKeepAlives() {
   if (!manager) {
     return;  // Early startup / unit tests; retried on the next mutation.
   }
-  if (!observed_profile_manager_) {
+  if (!profile_manager_observation_.IsObserving()) {
     // Lazy registration (GetInstance can run before a ProfileManager exists).
     // NoDestructor means no destructor-side Remove; the observation ends in
     // OnProfileManagerDestroying instead.
-    manager->AddObserver(this);
-    observed_profile_manager_ = manager;
+    profile_manager_observation_.Observe(manager);
   }
   std::set<std::string> referenced;
   for (const Space& space : spaces_) {
@@ -221,10 +220,7 @@ void SpaceRegistry::OnProfileManagerDestroying() {
   // CHECKs emptiness on destruction. Removal during this notification is
   // supported by base::ObserverList.
   profile_keep_alives_.clear();
-  if (observed_profile_manager_) {
-    observed_profile_manager_->RemoveObserver(this);
-    observed_profile_manager_ = nullptr;
-  }
+  profile_manager_observation_.Reset();
 }
 
 std::optional<Space> SpaceRegistry::FindSpace(

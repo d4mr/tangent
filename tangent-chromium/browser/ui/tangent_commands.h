@@ -18,8 +18,10 @@ bool MaybeHandleBrowserCommand(Browser* browser, int command_id);
 // A visible Tangent window is only the physical shell while it displays a
 // cross-profile transplant; tab/page/profile commands belong to the hidden
 // Browser that actually owns that displayed WebContents. Physical-window
-// commands remain on the visible shell. This is the single routing boundary
-// for every Chromium command rather than a list of shortcut-specific fixes.
+// commands remain on the visible shell. Returns null while a foreign display
+// context is loading and has no owner; callers must disable/reject the command
+// rather than fall through to the shell profile. This is the single routing
+// boundary for every Chromium command rather than a list of shortcut fixes.
 Browser* BrowserForUnhandledCommand(Browser* browser, int command_id);
 
 // True when `browser`'s window must stay open with an empty tab strip: its

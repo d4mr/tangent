@@ -582,7 +582,7 @@ void TangentWorkspaceModel::WriteNow() {
   TangentSessionStore::GetInstance()->Write(
       std::move(snapshot),
       base::BindOnce(&TangentWorkspaceModel::OnWriteComplete,
-                     base::Unretained(this)));
+                     weak_factory_.GetWeakPtr()));
 }
 
 void TangentWorkspaceModel::OnWriteComplete(bool success) {

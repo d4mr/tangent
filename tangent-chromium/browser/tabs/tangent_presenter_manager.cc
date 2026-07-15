@@ -20,7 +20,6 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -117,8 +116,7 @@ Browser* TangentPresenterManager::CreateInternalBrowser(
 // static
 std::string TangentPresenterManager::ProfileKey(Profile* profile) {
   CHECK(profile);
-  return profile->GetPath().AsUTF8Unsafe() + "#" +
-         base::NumberToString(reinterpret_cast<uintptr_t>(profile));
+  return profile->GetPath().AsUTF8Unsafe();
 }
 
 void TangentPresenterManager::SetOrderedSpaceTabsResolver(
@@ -166,6 +164,7 @@ uint64_t TangentPresenterManager::MountSpace(const std::string& viewport_id,
                                              const std::string& space_id,
                                              TransactionCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  PruneStaleEntries();
   if (viewport_id.empty() || !profile || space_id.empty()) {
     RunCallback(std::move(callback),
                 ResultFor(PresenterTransactionStatus::kInvalidRequest,
@@ -195,6 +194,7 @@ uint64_t TangentPresenterManager::UnmountViewport(
     const std::string& viewport_id,
     TransactionCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  PruneStaleEntries();
   if (viewport_id.empty()) {
     RunCallback(std::move(callback),
                 ResultFor(PresenterTransactionStatus::kInvalidRequest,
@@ -342,6 +342,12 @@ Browser* TangentPresenterManager::ResolveBrowser(
 
 Browser* TangentPresenterManager::GetOrCreateParkingBrowser(Profile* profile) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // CommitMount/CommitUnmount may call this while iterating presenters_. Do
+  // not erase registry entries from inside that transaction; public request
+  // entry points already prune before taking references/iterators.
+  if (!transaction_in_progress_) {
+    PruneStaleEntries();
+  }
   if (!profile) {
     return nullptr;
   }
@@ -533,6 +539,15 @@ void TangentPresenterManager::ClearEmptyPresenterMetadata() {
       SetInternalBrowserMountedSpace(browser->session_id().id(), std::string());
     }
   }
+}
+
+void TangentPresenterManager::PruneStaleEntries() {
+  std::erase_if(parking_browsers_, [this](const auto& entry) {
+    return !entry.second.profile || !ResolveBrowser(entry.second.browser);
+  });
+  std::erase_if(presenters_, [this](const auto& entry) {
+    return !entry.second.profile || !ResolveBrowser(entry.second.browser);
+  });
 }
 
 PresenterTransactionResult TangentPresenterManager::CommitMount(

@@ -12,8 +12,8 @@
 #include <vector>
 
 #include "base/files/file_path.h"
-#include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
+#include "base/scoped_observation.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
 
 class Profile;
@@ -159,12 +159,11 @@ class SpaceRegistry : public ProfileManagerObserver {
   // while at least one space references it. See the class comment.
   std::map<std::string, std::unique_ptr<ScopedProfileKeepAlive>>
       profile_keep_alives_;
-  // The manager this registry observes (null until the lazy registration in
-  // UpdateProfileKeepAlives). Kept explicitly so OnProfileManagerDestroying
-  // can unregister from the SAME object even if g_browser_process has already
-  // dropped its pointer mid-teardown (the observer list CHECKs emptiness on
-  // destruction).
-  raw_ptr<ProfileManager> observed_profile_manager_ = nullptr;
+  // Lazily attached because GetInstance may run before ProfileManager exists.
+  // ScopedObservation guarantees symmetric teardown against the same source
+  // even when g_browser_process has already dropped its manager pointer.
+  base::ScopedObservation<ProfileManager, ProfileManagerObserver>
+      profile_manager_observation_{this};
 };
 
 }  // namespace tangent

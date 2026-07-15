@@ -79,7 +79,10 @@ Browser* BrowserForUnhandledCommand(Browser* browser, int command_id) {
   // Every tab/page/profile command follows the displayed context. This is a
   // topology rule, not a shortcut allowlist, so commands introduced upstream
   // inherit correct cross-profile routing automatically.
-  return context.owner_browser ? context.owner_browser.get() : browser;
+  if (!context.viewport_id.empty()) {
+    return context.owner_browser ? context.owner_browser.get() : nullptr;
+  }
+  return browser;
 }
 
 bool ShouldKeepEmptyWindowOpen(Browser* browser) {

@@ -127,6 +127,44 @@ EDITS = [
     ),
     (
         "chrome/browser/ui/browser_command_controller.cc",
+        "bool BrowserCommandController::SupportsCommand(int id) const {\n"
+        "  return command_updater_.SupportsCommand(id);\n"
+        "}\n\n"
+        "bool BrowserCommandController::IsCommandEnabled(int id) const {\n"
+        "  return command_updater_.IsCommandEnabled(id);\n"
+        "}\n",
+        "bool BrowserCommandController::SupportsCommand(int id) const {\n"
+        "  // Route command capability through the displayed owner too; callers may\n"
+        "  // consult support/enablement without attempting execution.\n"
+        "  Browser* command_browser =\n"
+        "      tangent::BrowserForUnhandledCommand(browser_, id);\n"
+        "  if (!command_browser) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  if (command_browser != browser_) {\n"
+        "    BrowserCommandController* command_controller =\n"
+        "        command_browser->GetFeatures().browser_command_controller();\n"
+        "    return command_controller && command_controller->SupportsCommand(id);\n"
+        "  }\n"
+        "  return command_updater_.SupportsCommand(id);\n"
+        "}\n\n"
+        "bool BrowserCommandController::IsCommandEnabled(int id) const {\n"
+        "  Browser* command_browser =\n"
+        "      tangent::BrowserForUnhandledCommand(browser_, id);\n"
+        "  if (!command_browser) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  if (command_browser != browser_) {\n"
+        "    BrowserCommandController* command_controller =\n"
+        "        command_browser->GetFeatures().browser_command_controller();\n"
+        "    return command_controller && command_controller->IsCommandEnabled(id);\n"
+        "  }\n"
+        "  return command_updater_.IsCommandEnabled(id);\n"
+        "}\n",
+        "Route command capability through the displayed owner too",
+    ),
+    (
+        "chrome/browser/ui/browser_command_controller.cc",
         "  // Doesn't go through the command_updater_ to avoid dealing with having a\n",
         "  // Tangent owns a small set of browser-chrome semantics. Offer those\n"
         "  // before source-window enablement, then route every remaining command\n"
@@ -137,7 +175,10 @@ EDITS = [
         "\n"
         "  Browser* command_browser =\n"
         "      tangent::BrowserForUnhandledCommand(browser_, id);\n"
-        "  if (command_browser && command_browser != browser_) {\n"
+        "  if (!command_browser) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  if (command_browser != browser_) {\n"
         "    chrome::BrowserCommandController* command_controller =\n"
         "        command_browser->GetFeatures().browser_command_controller();\n"
         "    return command_controller &&\n"
@@ -1025,7 +1066,13 @@ EDITS = [
         "  }\n"
         "  if (!web_contents && tab_list_interface_) {\n"
         "    auto* active_tab = tab_list_interface_->GetActiveTab();\n"
-        "    web_contents = active_tab ? active_tab->GetContents() : nullptr;\n"
+        "    content::WebContents* fallback_contents =\n"
+        "        active_tab ? active_tab->GetContents() : nullptr;\n"
+        "    if (fallback_contents &&\n"
+        "        Profile::FromBrowserContext(fallback_contents->GetBrowserContext()) ==\n"
+        "            profile) {\n"
+        "      web_contents = fallback_contents;\n"
+        "    }\n"
         "  }\n"
         "  if (tab_list_interface_) {\n",
         "DisplayContextRegistry::GetInstance()->ForProfile(profile)",
@@ -1095,11 +1142,12 @@ EDITS = [
         "  ExtensionKeybindingRegistryViews* extension_keybinding_registry() {\n"
         "    return extension_keybinding_registry_.get();\n"
         "  }\n\n"
-        "  // Rebinds extension-command accelerators to the profile and logical tab\n"
-        "  // collection displayed by this physical window. Tangent viewports can show\n"
-        "  // a presenter Browser from another profile without recreating the window;\n"
-        "  // resetting the registry unregisters the previous profile's accelerators\n"
-        "  // before installing the displayed profile's commands on this FocusManager.\n"
+        "  // Rebinds extension-command accelerators to the displayed profile. The tab\n"
+        "  // list is only a fallback when no Tangent DisplayContext is published and\n"
+        "  // must outlive the registry. Tangent therefore passes the stable viewport\n"
+        "  // Browser's tab list here, never a transient presenter Browser's. Resetting\n"
+        "  // unregisters the previous profile's accelerators before installing the\n"
+        "  // displayed profile's commands on this FocusManager.\n"
         "  void RebindExtensionKeybindingRegistry(Profile* profile,\n"
         "                                         TabListInterface* tab_list);\n",
         "void RebindExtensionKeybindingRegistry(Profile* profile",

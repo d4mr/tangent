@@ -43,10 +43,8 @@ void TangentPaletteAutocompleteController::RebindProfile(Profile* profile) {
   if (profile_key_ == profile_key) {
     return;
   }
-  if (controller_) {
-    controller_->RemoveObserver(this);
-    controller_.reset();
-  }
+  controller_observation_.Reset();
+  controller_.reset();
   profile_key_ = profile_key;
 #if BUILDFLAG(IS_MAC)
   if (view_->gpui_handle()) {
@@ -78,7 +76,7 @@ void TangentPaletteAutocompleteController::HandlePaletteQuery(
         AutocompleteControllerConfig{
             .provider_types =
                 AutocompleteClassifier::DefaultOmniboxProviders()});
-    controller_->AddObserver(this);
+    controller_observation_.Observe(controller_.get());
   }
 
   AutocompleteInput autocomplete_input(

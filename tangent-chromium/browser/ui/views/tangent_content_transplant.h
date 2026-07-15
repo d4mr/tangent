@@ -11,6 +11,7 @@
 #include "base/callback_list.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "url/gurl.h"
 
@@ -25,7 +26,7 @@ class WebContents;
 namespace views {
 class NativeViewHost;
 class View;
-}
+}  // namespace views
 
 namespace tangent {
 
@@ -34,8 +35,8 @@ class TangentBrowserView;
 // Phase 1 view-transplant machinery (Architecture B). Reparents the active tab
 // NSView of a hidden, foreign-profile Browser into the single visible Tangent
 // window's content island, using the same ViewsHostable / NativeViewHost path
-// that tab-drag-between-windows rides. See tangent_content_transplant.mm for the
-// attach/detach contract.
+// that tab-drag-between-windows rides. See tangent_content_transplant.mm for
+// the attach/detach contract.
 //
 // Owned by TangentBrowserView (the "host" window). Creates a NativeViewHost
 // child of that view; the layout positions it at gpui_content_bounds_.
@@ -78,11 +79,11 @@ class TransplantController : public content::WebContentsObserver {
   content::WebContents* transplanted_contents() const {
     return transplanted_contents_;
   }
-  Browser* home_browser() const { return home_browser_; }
+  Browser* home_browser() const;
   const std::array<uint8_t, 16>& space_id() const { return space_id_; }
 
-  // Navigate the transplanted contents (Cmd+L / palette while a foreign space is
-  // shown). No-op if no transplant is active.
+  // Navigate the transplanted contents (Cmd+L / palette while a foreign space
+  // is shown). No-op if no transplant is active.
   void LoadInCurrent(const GURL& url);
   void OpenInNewTab(const GURL& url);
 
@@ -107,10 +108,11 @@ class TransplantController : public content::WebContentsObserver {
   raw_ptr<TangentBrowserView> host_view_;
   raw_ptr<views::NativeViewHost> transplant_host_;  // owned by the view tree
   raw_ptr<content::WebContents> transplanted_contents_ = nullptr;
-  raw_ptr<Browser> home_browser_ = nullptr;
+  base::WeakPtr<BrowserWindowInterface> home_browser_;
   // Clears home_browser_ when the home Browser closes; cancelled on Detach.
   base::CallbackListSubscription home_close_subscription_;
   std::array<uint8_t, 16> space_id_{};
+  base::WeakPtrFactory<TransplantController> weak_factory_{this};
 };
 
 }  // namespace tangent

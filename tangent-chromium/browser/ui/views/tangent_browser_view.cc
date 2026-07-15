@@ -1212,6 +1212,11 @@ content::WebContents* TangentBrowserView::EffectiveActiveWebContents() {
   if (transplant_controller_ && transplant_controller_->has_transplant()) {
     return transplant_controller_->transplanted_contents();
   }
+  const DisplayContext context =
+      DisplayContextRegistry::GetInstance()->ForViewport(browser());
+  if (!context.viewport_id.empty()) {
+    return context.contents;
+  }
   return GetActiveWebContents();
 }
 
@@ -1221,6 +1226,9 @@ Browser* TangentBrowserView::EffectiveCommandBrowser() {
   if (context.owner_browser && !context.owner_browser->IsDeleteScheduled() &&
       !context.owner_browser->IsAttemptingToCloseBrowser()) {
     return context.owner_browser;
+  }
+  if (!context.viewport_id.empty()) {
+    return nullptr;
   }
 #if BUILDFLAG(IS_MAC)
   if (transplant_controller_ && transplant_controller_->has_transplant()) {
@@ -1263,14 +1271,14 @@ void TangentBrowserView::RefreshDisplayContext() {
 
   content::WebContents* contents = nullptr;
   Browser* owner = FindMountedPresenter(viewport_id_, profile, space_id);
-  if (!owner) {
+  if (!owner && profile == browser()->profile()) {
     owner = browser();
   }
   if (!empty_state_ && !ghost_active_) {
     if (transplant_controller_ && transplant_controller_->has_transplant()) {
       contents = transplant_controller_->transplanted_contents();
       owner = transplant_controller_->home_browser();
-    } else if (owner != browser()) {
+    } else if (owner && owner != browser()) {
       contents = owner->tab_strip_model()->GetActiveWebContents();
     } else if (profile == browser()->profile()) {
       content::WebContents* candidate =
@@ -1451,11 +1459,12 @@ void TangentBrowserView::StartContentFrameCapture() {
     return;
   }
   if (!content_frame_capturer_) {
-    // Unretained is safe: the capturer (and its mojo receiver, the only
-    // caller of this callback) is owned by this view and destroyed with it.
+    // Mojo delivery may be queued while teardown begins. A weak receiver makes
+    // the callback's lifetime explicit instead of relying on member destruction
+    // order to justify an Unretained view pointer.
     content_frame_capturer_ = std::make_unique<TangentContentFrameCapturer>(
         base::BindRepeating(&TangentBrowserView::OnContentFrameCaptured,
-                            base::Unretained(this)));
+                            weak_factory_.GetWeakPtr()));
   }
   content_frame_capturer_->Start(EffectiveActiveWebContents());
 }
@@ -4198,10 +4207,13 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
     palette_controller_->RebindProfile(profile);
   }
 
-  Browser* command_browser = EffectiveCommandBrowser();
+  // The registry is owned by this physical viewport, so its fallback tab list
+  // must have the same lifetime. The displayed presenter is intentionally
+  // transient; retaining its TabListInterface here would make space switching
+  // a use-after-free boundary. DisplayContext still resolves the actual
+  // displayed tab before the stable viewport fallback is considered.
   browser()->GetFeatures().RebindExtensionKeybindingRegistry(
-      profile,
-      command_browser ? TabListInterface::From(command_browser) : nullptr);
+      profile, TabListInterface::From(browser()));
 
   tab_groups::TabGroupSyncService* saved_tab_service =
       profile ? tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile)

@@ -15,10 +15,12 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/scoped_multi_source_observation.h"
 #include "base/sequence_checker.h"
 #include "base/types/expected.h"
 #include "base/types/strong_alias.h"
 #include "base/uuid.h"
+#include "chrome/browser/profiles/profile_observer.h"
 
 class Profile;
 
@@ -56,7 +58,7 @@ enum class ExtensionTopologyError {
 struct LogicalWindowSnapshot {
   LogicalWindowId id{0};
   ViewportId viewport_id{base::Uuid()};
-  raw_ptr<Profile> profile = nullptr;
+  base::WeakPtr<Profile> profile;
   bool mounted = false;
   bool focused = false;
   std::vector<ExtensionTabId> tabs;
@@ -69,7 +71,7 @@ struct LogicalTabSnapshot {
   LogicalWindowId window_id{0};
   ViewportId viewport_id{base::Uuid()};
   SpaceUuid space_id{base::Uuid()};
-  raw_ptr<Profile> profile = nullptr;
+  base::WeakPtr<Profile> profile;
   base::WeakPtr<content::WebContents> contents;
   size_t index = 0;
   bool active = false;
@@ -138,7 +140,7 @@ struct ExtensionTopologyEvent {
 // presenter/parking moves update no topology and therefore produce no
 // extension event. Integration code mutates this model only when the user's
 // logical world changes.
-class ExtensionTopology {
+class ExtensionTopology : public ProfileObserver {
  public:
   using MutationResult = base::expected<void, ExtensionTopologyError>;
   using WindowResult = base::expected<LogicalWindowId, ExtensionTopologyError>;
@@ -221,9 +223,10 @@ class ExtensionTopology {
   struct WindowRecord;
   struct TabRecord;
   struct State;
+  class TabLifetimeObserver;
 
   ExtensionTopology();
-  ~ExtensionTopology();
+  ~ExtensionTopology() override;
 
   WindowRecord* FindWindow(LogicalWindowId window_id);
   const WindowRecord* FindWindow(LogicalWindowId window_id) const;
@@ -239,6 +242,12 @@ class ExtensionTopology {
   void BeginTransactionInternal();
   MutationResult CommitTransactionInternal();
   void AbortTransactionInternal();
+  void ReconcileLifetimeObservers();
+  void OnTabWebContentsDestroyed(TangentTabUuid tab_id);
+  void RemoveFinishedTabLifetimeObserver(TangentTabUuid tab_id);
+
+  // ProfileObserver:
+  void OnProfileWillBeDestroyed(Profile* profile) override;
 
   std::unique_ptr<State> state_;
   std::unique_ptr<State> rollback_state_;
@@ -247,7 +256,16 @@ class ExtensionTopology {
   size_t transaction_depth_ = 0;
   bool abort_requested_ = false;
 
+  // These observers are deliberately outside transactional State. They are
+  // reconciled only when the outer transaction commits or rolls back, so a
+  // failed mutation cannot leave lifetime wiring out of sync with the model.
+  std::map<TangentTabUuid, std::unique_ptr<TabLifetimeObserver>>
+      tab_lifetime_observers_;
+  base::ScopedMultiSourceObservation<Profile, ProfileObserver>
+      profile_observations_{this};
+
   SEQUENCE_CHECKER(sequence_checker_);
+  base::WeakPtrFactory<ExtensionTopology> weak_factory_{this};
 };
 
 }  // namespace tangent

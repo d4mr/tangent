@@ -428,21 +428,43 @@ TEST_F(ExtensionTopologyTest, RemovingOrMovingOpenerClearsRelationships) {
   EXPECT_TRUE(topology_->CheckInvariants());
 }
 
-TEST_F(ExtensionTopologyTest, DestroyedWebContentsIsDetectedAsStale) {
+TEST_F(ExtensionTopologyTest, DestroyedWebContentsIsRemovedAtomically) {
   const LogicalWindowId window = RegisterWindow(NewViewportId());
   auto contents = CreateOwnedWebContents();
   content::WebContents* contents_address = contents.get();
   const TangentTabUuid tab = RegisterTab(window, contents.get(), 0);
 
   ASSERT_TRUE(topology_->TabForContents(contents_address));
+  event_batches_.clear();
   contents.reset();
 
-  ASSERT_TRUE(topology_->TabByUuid(tab));
-  EXPECT_FALSE(topology_->TabByUuid(tab)->contents);
+  EXPECT_FALSE(topology_->TabByUuid(tab));
   EXPECT_FALSE(topology_->TabForContents(contents_address));
-  std::string error;
-  EXPECT_FALSE(topology_->CheckInvariants(&error));
-  EXPECT_EQ(error, "invalid logical tab identity or lifetime");
+  ASSERT_TRUE(topology_->WindowById(window));
+  EXPECT_TRUE(topology_->TabsForWindow(window).empty());
+  EXPECT_FALSE(topology_->WindowById(window)->active_tab);
+  EXPECT_TRUE(topology_->CheckInvariants());
+  ASSERT_EQ(event_batches_.size(), 1u);
+  ASSERT_EQ(event_batches_[0].size(), 1u);
+  EXPECT_EQ(event_batches_[0][0].kind,
+            ExtensionTopologyEvent::Kind::kTabRemoved);
+  task_environment_.RunUntilIdle();
+}
+
+TEST_F(ExtensionTopologyTest, ProfileDestructionRetiresLogicalWindows) {
+  auto profile = std::make_unique<TestingProfile>();
+  const LogicalWindowId window = RegisterWindow(NewViewportId(), profile.get());
+  ASSERT_TRUE(topology_->WindowById(window));
+
+  event_batches_.clear();
+  profile.reset();
+
+  EXPECT_FALSE(topology_->WindowById(window));
+  EXPECT_TRUE(topology_->CheckInvariants());
+  ASSERT_EQ(event_batches_.size(), 1u);
+  ASSERT_EQ(event_batches_[0].size(), 1u);
+  EXPECT_EQ(event_batches_[0][0].kind,
+            ExtensionTopologyEvent::Kind::kWindowRemoved);
 }
 
 TEST_F(ExtensionTopologyTest, InvalidMutationsFailWithoutChangingState) {

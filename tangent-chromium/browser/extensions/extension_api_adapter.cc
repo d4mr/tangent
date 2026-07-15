@@ -42,7 +42,7 @@ using extensions::ExtensionTabUtil;
 using extensions::WindowController;
 
 bool WillDispatchTabValue(
-    content::WebContents* contents,
+    base::WeakPtr<content::WebContents> weak_contents,
     bool created,
     std::set<std::string> changed_properties,
     content::BrowserContext* browser_context,
@@ -52,6 +52,7 @@ bool WillDispatchTabValue(
     std::optional<base::ListValue>& event_args_out,
     extensions::mojom::EventFilteringInfoPtr& event_filtering_info_out,
     bool* dispatch_separate_event_out) {
+  content::WebContents* contents = weak_contents.get();
   if (!contents) {
     return false;
   }
@@ -105,15 +106,16 @@ void BroadcastTabValue(Profile* profile,
   auto event = std::make_unique<extensions::Event>(histogram, name,
                                                    base::ListValue(), profile);
   event->user_gesture = extensions::EventRouter::UserGestureState::kNotEnabled;
-  event->will_dispatch_callback = base::BindRepeating(
-      &WillDispatchTabValue, contents, created, std::move(changed_properties));
+  event->will_dispatch_callback =
+      base::BindRepeating(&WillDispatchTabValue, contents->GetWeakPtr(),
+                          created, std::move(changed_properties));
   router->BroadcastEvent(std::move(event));
 }
 
 void DispatchTopologyEvents(ExtensionTopology::EventBatch batch) {
   for (const ExtensionTopologyEvent& event : batch) {
-    Profile* profile = event.tab      ? event.tab->profile
-                       : event.window ? event.window->profile
+    Profile* profile = event.tab      ? event.tab->profile.get()
+                       : event.window ? event.window->profile.get()
                                       : nullptr;
     if (!profile) {
       continue;
@@ -336,7 +338,8 @@ WindowController* ControllerForWindow(const LogicalWindowSnapshot& window) {
   const std::string viewport = window.viewport_id.value().AsLowercaseString();
   for (const DisplayContext& context :
        DisplayContextRegistry::GetInstance()->All()) {
-    if (context.viewport_id != viewport || context.profile != window.profile) {
+    if (context.viewport_id != viewport ||
+        context.profile != window.profile.get()) {
       continue;
     }
     Browser* owner = context.owner_browser;
@@ -550,7 +553,8 @@ bool TangentExtensionApi::ResolveTab(int tab_id,
   auto tab = ExtensionTopology::GetInstance()->TabByExtensionId(
       ExtensionTabId(tab_id));
   Profile* requested = Profile::FromBrowserContext(browser_context);
-  if (!tab || !ProfileMatches(requested, tab->profile, include_incognito)) {
+  if (!tab ||
+      !ProfileMatches(requested, tab->profile.get(), include_incognito)) {
     return false;
   }
   content::WebContents* contents = tab->contents.get();
@@ -587,7 +591,7 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
     return std::nullopt;
   }
   Profile* requested = Profile::FromBrowserContext(browser_context);
-  if (!ProfileMatches(requested, tab->profile, include_incognito) ||
+  if (!ProfileMatches(requested, tab->profile.get(), include_incognito) ||
       !tab->contents) {
     return false;
   }
@@ -632,7 +636,8 @@ WindowController* TangentExtensionApi::ResolveWindow(Profile* profile,
                                                      bool include_incognito) {
   auto window = ExtensionTopology::GetInstance()->WindowById(
       tangent::LogicalWindowId(window_id));
-  if (!window || !ProfileMatches(profile, window->profile, include_incognito)) {
+  if (!window ||
+      !ProfileMatches(profile, window->profile.get(), include_incognito)) {
     return nullptr;
   }
   return ControllerForWindow(*window);
@@ -772,7 +777,8 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
   }
   value.Set(extension_misc::kId, logical->id.value());
   value.Set("focused", logical->focused);
-  value.Set("incognito", logical->profile->IsOffTheRecord());
+  value.Set("incognito",
+            logical->profile && logical->profile->IsOffTheRecord());
   value.Set("type", "normal");
   if (populate_tabs == WindowController::kPopulateTabs) {
     value.Set(ExtensionTabUtil::kTabsKey,

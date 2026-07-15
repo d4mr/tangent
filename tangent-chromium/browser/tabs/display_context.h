@@ -51,6 +51,8 @@ class DisplayContextRegistry {
 
   // Atomically replaces the viewport's displayed context. `profile` may be
   // null while a foreign profile loads; profile_key remains authoritative.
+  // `owner_browser` may also be null in that gap. A null owner is meaningful:
+  // tab/page commands must not fall through to the viewport shell's profile.
   void UpdateViewport(Browser* viewport_browser,
                       const std::string& space_id,
                       const std::string& profile_key,
