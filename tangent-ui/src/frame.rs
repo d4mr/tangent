@@ -1607,7 +1607,7 @@ impl Render for BrowserFrame {
                 .find(|s| Some(s.id) == active_space_id)
                 .map(|s| s.name.clone())
                 .unwrap_or_default();
-            let (tabs, saved_tabs, archived) = {
+            let (tabs, saved_tabs) = {
                 let state = self.state.borrow();
                 // Landing "recent tabs" show the ACTIVE space only —
                 // `state.tabs` is the whole profile's union, space-tagged.
@@ -1615,7 +1615,7 @@ impl Render for BrowserFrame {
                     .active_space_id
                     .map(|id| state.tabs_for_space(id).cloned().collect())
                     .unwrap_or_default();
-                (tabs, state.saved_tabs.clone(), state.archived_tabs.clone())
+                (tabs, state.saved_tabs.clone())
             };
             // The active space's saved tabs (the landing page's Saved tiles).
             let active_saved: Vec<crate::state::SavedTab> = saved_tabs
@@ -1625,7 +1625,6 @@ impl Render for BrowserFrame {
             root = root.child(self.render_landing(
                 &tabs,
                 &active_saved,
-                &archived,
                 &space_name,
                 &palette_input,
                 sidebar_width,

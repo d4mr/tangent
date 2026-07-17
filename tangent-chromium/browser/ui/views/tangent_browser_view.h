@@ -48,6 +48,11 @@ class View;
 
 namespace tangent {
 
+namespace workspace {
+enum class RefreshOutcome;
+enum class SelectionOutcome;
+}  // namespace workspace
+
 class TangentAccountController;
 class TangentBrowserViewLayout;
 class TangentDownloadsController;
@@ -56,7 +61,6 @@ class TangentHistoryController;
 class TangentPaletteAutocompleteController;
 class TransplantController;
 class ReadingListBridge;
-struct PresenterTransactionResult;
 #if BUILDFLAG(IS_MAC)
 class TangentContentFrameCapturer;
 #endif
@@ -78,11 +82,21 @@ class TangentBrowserView : public BrowserView,
   views::View* gpui_host() { return gpui_host_; }
   views::View* extension_popup_anchor() { return extension_popup_anchor_; }
 
-  // The NativeViewHost hosting a transplanted foreign-profile tab's NSView
-  // (Phase 1 view-transplant). Null until the controller is created; the
-  // layout positions it at the GPUI island rect. See
-  // tangent_content_transplant.
+  // The NativeViewHost hosting a transplanted space-host tab's NSView. Null
+  // until the controller is created; the layout positions it at the GPUI
+  // island rect. See tangent_content_transplant.
   views::View* transplant_content_host();
+
+  // The per-viewport native-attachment controller. The workspace service's
+  // presentation backend drives it for every checked attach/detach; the view
+  // itself never re-parents contents outside that seam.
+  TransplantController* transplant_controller() {
+    return transplant_controller_.get();
+  }
+
+  // Stable process-lifetime identity of this physical viewport (empty for
+  // internal space-host Browsers).
+  const std::string& viewport_id() const { return viewport_id_; }
 
   // Called from the FFI callback when GPUI reports where web content goes.
   void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
@@ -101,9 +115,16 @@ class TangentBrowserView : public BrowserView,
   // GPUI. The sidebar filters to the active space.
   void SyncSavedTabsToGpui();
 
-  // Push the active space's archive list (recoverable closed tabs) to GPUI.
-  // Piggybacks on SyncSavedTabsToGpui so it refreshes on every saved-tab push.
-  void SyncArchivedTabsToGpui();
+  // Publishes whether the committed presentation's native attachment agrees
+  // with the committed space host (DisplayContextRegistry::UpdateViewport).
+  // Called by the workspace projection sink after every committed change and
+  // by focus/attachment transitions.
+  void RefreshDisplayContext();
+
+  // Recompute the DISPLAYED SPACE's empty state from the committed space
+  // host's TabStripModel; enters/exits the GPUI Landing accordingly. Public
+  // because the workspace projection sink runs it in the committed fan-out.
+  void UpdateSpaceEmptyState();
 
   // Push the displayed space profile's reading list (Chromium's per-profile
   // synced ReadingListModel) to GPUI, newest-first. Driven by the per-window
@@ -127,11 +148,11 @@ class TangentBrowserView : public BrowserView,
 
   // Re-points toolbar_actions_model_observation_ at the displayed space
   // profile's ToolbarActionsModel (no-op when already observing it) and
-  // re-pushes the action strip. Called after every space switch — including
-  // the async EnsureHiddenBrowser attach, where the foreign profile may only
-  // just have loaded — so badge/install updates keep flowing from the
-  // profile whose actions are shown. Same-profile spaces resolve to the
-  // window's own profile: identical behavior to before.
+  // re-pushes the action strip. Runs in the workspace projection sink's
+  // committed fan-out — including a cross-profile commit, where the foreign
+  // profile may only just have loaded — so badge/install updates keep
+  // flowing from the profile whose actions are shown. Same-profile spaces
+  // resolve to the window's own profile: identical behavior to before.
   void RebindExtensionActionsToDisplayedProfile();
 
   // Push the EFFECTIVE active tab's current zoom percent to GPUI so the URL
@@ -198,24 +219,15 @@ class TangentBrowserView : public BrowserView,
                    const GURL& url,
                    const base::Uuid& saved_guid = base::Uuid());
 
-  // Headless home browser (docs/tab-model.md: internal hosts are
-  // non-presentable). The hidden
-  // per-profile home Browser created by
-  // TransplantController::ResolveOrCreateHiddenBrowser must NEVER reach the
-  // window server: tiling WMs (AeroSpace) manage every listed window, so any
-  // placement trick gets the "hidden" window tiled straight back on-screen
-  // and focused. Marking the view headless makes the window OBJECT refuse:
+  // Internal (space-host) Browsers are non-presentable: they must NEVER reach
+  // the window server — tiling WMs (AeroSpace) manage every listed window, so
+  // any placement trick gets the "hidden" window tiled straight back on-screen
+  // and focused. The flag is derived from creation-time role identity in the
+  // constructor; the window OBJECT refuses every entry point:
   // Show()/ShowInactive()/Activate() no-op and CanActivate() is false, so no
-  // Chromium entry point — Navigate's ScopedBrowserShower, Browser::
-  // ActivateContents on renderer window.focus(), AppController's
-  // ActivateBrowser on app reactivation, tab restore — can order the NSWindow
-  // in or make it key. Set once at creation, before the first tab insert;
-  // never cleared (a hidden home browser never becomes a user window).
-  // Also tears down the GPUI bridge AddedToWidget already created (frame
-  // timer, wgpu renderer, the registered GPUI window whose active_tab_id
-  // would mark the displayed foreign tab "viewed elsewhere" in every visible
-  // window's sidebar): a headless home never runs a GPUI instance.
-  void MarkHeadlessHomeBrowser();
+  // Chromium path — Navigate's ScopedBrowserShower, Browser::ActivateContents
+  // on renderer window.focus(), AppController's ActivateBrowser, tab restore —
+  // can order the NSWindow in or make it key. Never cleared.
   bool is_headless_home_browser() const { return headless_home_browser_; }
 
  protected:
@@ -264,8 +276,8 @@ class TangentBrowserView : public BrowserView,
   // focus restoration after tab open) must not focus a hidden omnibox.
   void SetFocusToLocationBar(bool is_user_initiated) override;
 
-  // Headless home browsers refuse every show/activate entry point (see
-  // MarkHeadlessHomeBrowser); pass-through for normal windows.
+  // Internal space-host browsers refuse every show/activate entry point (see
+  // is_headless_home_browser()); pass-through for normal windows.
   void Show() override;
   void ShowInactive() override;
   void Activate() override;
@@ -292,11 +304,10 @@ class TangentBrowserView : public BrowserView,
   void InitGpuiBridge();
   // Runs after Chromium has finished constructing the Browser window and its
   // synchronous session-restore pass. AddedToWidget is too early for Browser
-  // creation, presenter resolution, or BrowserWindowFeatures rebinding: those
+  // creation, host resolution, or BrowserWindowFeatures rebinding: those
   // operations can re-enter a half-built BrowserActions/page-action tree.
   void FinishStartupInitialization();
   void InstallCustomLayoutManager();
-  void RefreshDisplayContext();
 
   // Single recompute point for AppKit-level mouse interception by the GPUI
   // host NSView. Every reason to intercept ORs in here so one feature's
@@ -315,22 +326,26 @@ class TangentBrowserView : public BrowserView,
   // Drives one GPUI frame; called by frame_timer_ at display cadence.
   void OnFrameTick();
 
-  // The space this window shows (derives + caches the default on first use)
-  // and that space's profile (may differ from browser()->profile() while a
-  // foreign space is displayed via transplant).
+  // The COMMITTED space this viewport presents — a pure read of the
+  // workspace service's presentation map (empty until the first selection
+  // commits; callers fail closed) — and that space's profile (may differ
+  // from browser()->profile(); the viewport Browser is only a shell).
   std::string ActiveSpaceIdString();
   Profile* ActiveSpaceProfile();
+  // The identity GPUI should paint: the pending selection target while a
+  // selection is in flight (identity-only "loading" rendering), else the
+  // committed space. Never used for command routing.
+  std::string DisplayedSpaceIdString();
+  // The startup selection candidate, read ONCE from the persisted catalog
+  // default (SpaceRegistry active space) by FinishStartupInitialization. Not
+  // a runtime authority.
+  std::string StartupDefaultSpaceId();
 
-  // Mounts one logical space into this viewport's profile presenter. The
-  // compatibility NativeViewHost displays only the selected presenter's
-  // native view; Browser ownership, command routing, extensions, and the
-  // complete ordered tab collection all remain on the presenter.
-  void MountDisplayedSpace(Profile* profile,
-                           const std::string& space_id,
-                           bool commit_selection = false);
-  void OnPresenterMountCompleted(const std::string& expected_space_id,
-                                 bool commit_selection,
-                                 PresenterTransactionResult result);
+  // Selection completion from the workspace service; logs the outcome and
+  // writes the persisted catalog default on commit.
+  void OnSpaceSelectionFinished(const std::string& space_id,
+                                workspace::SelectionOutcome outcome);
+  void OnPresentationRefreshed(workspace::RefreshOutcome outcome);
 
   // GPUI event handlers.
   void HandleTabSelected(const std::string& tab_id);
@@ -339,10 +354,6 @@ class TangentBrowserView : public BrowserView,
   // host); -1 selects the last. Backs Cmd+1..9.
   void SelectVisibleTabAtIndex(int visible_index);
   void HandleTabClosed(const std::string& tab_id);
-  // Archive: snapshot {url,title,favicon} into the space registry's archive
-  // list then close the tab; reopen re-opens the URL and drops the record.
-  void HandleTabArchived(const std::string& tab_id);
-  void HandleReopenArchived(size_t index);
   void HandleTabPinToggled(const std::string& tab_id);
   void HandleTabMuteToggled(const std::string& tab_id);
   void HandleTabReordered(const std::string& tab_id, int to_index);
@@ -359,19 +370,11 @@ class TangentBrowserView : public BrowserView,
   void SuppressNativeSplitChrome();
   void HandleSpaceSelected(const std::string& space_id);
 
-  // Recompute the DISPLAYED SPACE's empty state from its resolved tab
-  // partition (NOT the shared strip: the per-profile TabStripModel holds
-  // every space's tabs, so "strip empty" misses a space going empty while
-  // other spaces still have tabs — closing a space's last tab used to show
-  // whatever cross-space tab the model auto-activated). Enters/exits the
-  // Landing empty state accordingly. Called from HandleSpaceSelected and
-  // (post-Reconcile, deferred) from OnTabStripModelChanged.
-  void UpdateSpaceEmptyState();
-  // Reconciles the physical viewport from the committed permanent space host.
-  // This is the only normal tab-strip transition path allowed to attach or
-  // detach the native WebContents view. Selection, Landing, URL/nav state,
-  // Today, and Saved are all projected after the attachment matches the
-  // host's current active tab.
+  // Re-derives the committed presentation from the committed space host via
+  // the workspace service's RefreshPresentation (the coordinator queue
+  // serializes it against selections), then re-runs the per-viewport
+  // projections. This is the only normal tab-strip transition path that may
+  // change the native attachment — through the presentation backend.
   void ReconcileCommittedPresentationFromHost();
   // No-NTP invariant for INHERITED tabs: a restored session can carry a tab
   // whose REAL (committed) URL is chrome://newtab — restored entries bypass
@@ -382,11 +385,6 @@ class TangentBrowserView : public BrowserView,
   // about:blank, replacing the poisoned entry. Idempotent; called from the
   // deferred strip-change task so restored inserts are covered.
   void SanitizeInheritedNewTabs();
-  // Headless homes only: closes the blank infrastructure placeholder tab
-  // (created by ResolveOrCreateHiddenBrowser so the widget/NSView realizes)
-  // once the home owns at least one real tab. Runs from the deferred
-  // strip-change task; a no-op everywhere else.
-  void CloseHomePlaceholderIfRedundant();
   void HandleCreateSpace();
   void HandleNavigate(const std::string& target, const std::string& input);
   // Creates a new WebContents in an explicit logical space and records that
@@ -456,9 +454,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabSelected(const base::DictValue& event);
   void OnEventSpaceSelected(const base::DictValue& event);
   void OnEventTabClosed(const base::DictValue& event);
-  void OnEventTabArchived(const base::DictValue& event);
-  void OnEventTabReopenArchived(const base::DictValue& event);
-  void OnEventTabBringBack(const base::DictValue& event);
   void OnEventSpaceCreateRequested(const base::DictValue& event);
   void OnEventSpaceRenameRequested(const base::DictValue& event);
   void OnEventSpaceMenuRequested(const base::DictValue& event);
@@ -622,9 +617,9 @@ class TangentBrowserView : public BrowserView,
   // by the shared-tab-pool handoff. See tab_handoff_in_progress().
   bool tab_handoff_in_progress_ = false;
 
-  // True for hidden per-profile home browsers: this window must never be
-  // ordered into the window server or become key. See
-  // MarkHeadlessHomeBrowser.
+  // True for internal (space-host) Browsers: this window must never be
+  // ordered into the window server or become key. Creation-time role
+  // identity; see is_headless_home_browser().
   bool headless_home_browser_ = false;
 
   // Stable process-lifetime identity of this physical user viewport. Empty
@@ -644,20 +639,10 @@ class TangentBrowserView : public BrowserView,
   // the frame tick; drives GPUI's chrome-hide).
   bool last_fullscreen_ = false;
 
-  // Startup candidate used only until WorkspaceState commits this viewport's
-  // first presentation. ActiveSpaceIdString reads the committed workspace map
-  // first, so this never becomes a second runtime authority.
-  std::string active_space_id_;
-
-  // A selection being prepared by the presenter manager. The committed
-  // WorkspaceState entry, catalog state, and GPUI projection do not move until
-  // the corresponding ownership transaction succeeds.
-  std::string pending_space_id_;
-
   // False while Chromium is constructing/restoring the physical viewport.
-  // Tangent observers must not reconcile or persist that transient topology;
-  // FinishStartupInitialization flips this only after restored shells have
-  // been consolidated into the presenter/parking ownership model.
+  // Tangent observers must not project or persist that transient topology;
+  // FinishStartupInitialization flips this once the surviving viewport shell
+  // is known and the startup selection has been dispatched.
   bool startup_initialization_finished_ = false;
 
   // True from a press forwarded to GPUI until its release: while set, EVERY

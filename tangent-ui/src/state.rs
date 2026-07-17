@@ -200,7 +200,6 @@ pub enum LibrarySection {
     Easels,
     Spaces,
     Boosts,
-    ArchivedTabs,
 }
 
 #[derive(Clone, Debug)]

@@ -75,6 +75,16 @@ enum class SelectionOutcome {
   kPresentationFailed,
 };
 
+enum class RefreshOutcome {
+  kRefreshed,
+  // A selection is in flight for this viewport; its commit will attach the
+  // correct contents, so the refresh is intentionally dropped.
+  kSkippedPendingSelection,
+  kNoCommittedSpace,
+  kInvalidRequest,
+  kPresentationFailed,
+};
+
 // Serialized orchestration shell around WorkspaceState. Backend completions,
 // projection callbacks, and result callbacks may synchronously re-enter; all
 // such work joins `queue_` and runs only after the current transition reaches a
@@ -83,6 +93,7 @@ class WorkspaceCoordinator {
  public:
   using StatusCallback = base::OnceCallback<void(Status)>;
   using SelectionCallback = base::OnceCallback<void(SelectionOutcome)>;
+  using RefreshCallback = base::OnceCallback<void(RefreshOutcome)>;
 
   WorkspaceCoordinator(ProfileLoader& profile_loader,
                        SpaceHostBackend& host_backend,
@@ -96,13 +107,25 @@ class WorkspaceCoordinator {
   void AddSpace(SpaceId space_id,
                 ProfileKey profile_key,
                 StatusCallback callback = {});
+  // Removing or rebinding a space retires its physical host through the
+  // backend and clears the native presentation of any viewport that showed
+  // it; the caller re-selects a fallback space explicitly.
   void RemoveSpace(SpaceId space_id, StatusCallback callback = {});
+  void RebindSpaceProfile(SpaceId space_id,
+                          ProfileKey profile_key,
+                          StatusCallback callback = {});
   void RegisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void UnregisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void SetFocusedViewport(ViewportId viewport_id, StatusCallback callback = {});
   void SelectSpace(ViewportId viewport_id,
                    SpaceId target_space_id,
                    SelectionCallback callback = {});
+  // Re-performs the committed presentation effect for `viewport_id` without
+  // changing any logical state — used when the committed host's derived
+  // presentation (e.g. its active contents) changed underneath the viewport.
+  // Serialized with selections on the same queue, so a refresh can never
+  // interleave with an in-flight transition; it never focuses the target.
+  void RefreshPresentation(ViewportId viewport_id, RefreshCallback callback = {});
 
   const WorkspaceState& state() const { return state_; }
 
@@ -112,6 +135,13 @@ class WorkspaceCoordinator {
                       ProfileKey profile_key,
                       StatusCallback callback);
   void ReduceRemoveSpace(SpaceId space_id, StatusCallback callback);
+  void ReduceRebindSpaceProfile(SpaceId space_id,
+                                ProfileKey profile_key,
+                                StatusCallback callback);
+  // Shared teardown for remove/rebind: releases every viewport presentation
+  // of `space_id` and retires its host. Must run BEFORE the state mutation
+  // so the host is still resolvable.
+  void ReleaseSpacePresentationAndHost(const SpaceId& space_id);
   void ReduceRegisterViewport(ViewportId viewport_id, StatusCallback callback);
   void ReduceUnregisterViewport(ViewportId viewport_id,
                                 StatusCallback callback);
@@ -120,6 +150,8 @@ class WorkspaceCoordinator {
   void ReduceSelectSpace(ViewportId viewport_id,
                          SpaceId target_space_id,
                          SelectionCallback callback);
+  void ReduceRefreshPresentation(ViewportId viewport_id,
+                                 RefreshCallback callback);
   void OnProfileLoaded(SelectionToken token, bool success);
   void OnHostPrepared(SelectionToken token, HostPreparationResult result);
 

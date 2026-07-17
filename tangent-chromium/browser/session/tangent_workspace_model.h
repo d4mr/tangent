@@ -43,7 +43,7 @@ enum class WorkspaceMutationUrgency {
 //
 // Legacy description (valid until deletion):
 // UI-sequence coordinator for Tangent's account-global logical workspace.
-// SpaceRegistry and SpaceTabRegistry act as compatibility storage adapters.
+// SpaceRegistry acts as a compatibility storage adapter.
 // Every mutation must notify this coordinator, which captures one coherent,
 // stable-UUID snapshot and persists it through TangentSessionStore. Once
 // authoritative restore lands, those adapters become
@@ -66,13 +66,6 @@ public:
   // Forces the newest coherent snapshot to the store. The session store uses
   // BLOCK_SHUTDOWN IO, so the posted write completes during orderly shutdown.
   void FlushForShutdown();
-
-  // During shadow migration, Chromium reconstructs WebContents while Tangent
-  // restores only logical placement. Returns true once every non-placeholder
-  // tab for the profile is present with its persisted Tangent UUID and the
-  // complete partition has been installed atomically.
-  bool MaybeImportShadowPlacement(Profile *profile);
-  bool HasPendingShadowImport(Profile *profile);
 
   // Atomically moves a historical close from its live space partition into
   // the durable account-global journal. The returned immutable record lets
@@ -103,8 +96,6 @@ private:
   ~TangentWorkspaceModel();
 
   void EnsureStoreLoaded();
-  bool AreShadowImportsComplete() const;
-  bool ShadowPlacementMatchesLiveModel() const;
   void WriteNow();
   void OnWriteComplete(bool success);
   proto::WorkspaceSnapshot CaptureSnapshot() const;
@@ -117,7 +108,6 @@ private:
   bool dirty_during_restore_ = false;
   std::string migration_state_ = "legacy";
   std::optional<proto::WorkspaceSnapshot> loaded_snapshot_;
-  std::set<std::string> imported_profiles_;
   std::vector<proto::ClosedEntrySnapshot> closed_entries_;
   base::OneShotTimer coalesce_timer_;
 

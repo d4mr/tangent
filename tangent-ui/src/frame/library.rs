@@ -517,8 +517,8 @@ impl SidebarView {
     /// The Library: opened from the
     /// bottom-left chip, it replaces the sidebar — the tab strip slides right
     /// to reveal it. Left icon nav (Media / Downloads / Easels / Spaces /
-    /// Boosts / Archived Tabs, labels under icons), content per section, and
-    /// a ← back button bottom-left that slides the strip home.
+    /// Boosts, labels under icons), content per section, and a ← back button
+    /// bottom-left that slides the strip home.
     pub(super) fn render_library(
         &self,
         lib: &crate::state::LibraryState,
@@ -623,20 +623,11 @@ impl SidebarView {
                 section,
                 theme,
                 cx,
-            ))
-            .child(nav_item(
-                "Archived",
-                crate::icons::HISTORY,
-                S::ArchivedTabs,
-                section,
-                theme,
-                cx,
             ));
 
         // ---- section content ---------------------------------------------
         let content: gpui::AnyElement = match section {
             S::Downloads => self.render_library_downloads(panel.as_ref(), cx),
-            S::ArchivedTabs => self.render_library_archived(cx),
             S::Spaces => self.render_library_spaces(cx),
             S::Boosts => self.render_library_boosts(cx),
             S::Media => self.render_library_media(cx),
@@ -1117,58 +1108,6 @@ impl SidebarView {
                         theme.text_muted,
                     ))
                 }
-            }))
-            .into_any_element()
-    }
-
-    /// Library · Archived Tabs: title rows; click reopens (palette's
-    /// tab_reopen_archived by ORIGINAL index).
-    pub(super) fn render_library_archived(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = self.theme.borrow().clone();
-        let theme = &theme;
-        let archived = self.state.borrow().archived_tabs.clone();
-        if archived.is_empty() {
-            return div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(theme.text.sidebar_row)
-                .text_color(theme.text_muted)
-                .child("Tabs you archive will appear here")
-                .into_any_element();
-        }
-        div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .pt(theme.space.sm)
-            .overflow_hidden()
-            .children(archived.iter().enumerate().map(|(ix, tab)| {
-                let title = if tab.title.trim().is_empty() {
-                    tab.url.clone()
-                } else {
-                    tab.title.clone()
-                };
-                div()
-                    .id(ElementId::Name(format!("lib-arch-{ix}").into()))
-                    .flex()
-                    .items_center()
-                    .h(theme.metrics.sidebar_row_height)
-                    .px(px(6.0))
-                    .rounded(theme.radius.sm)
-                    .cursor_pointer()
-                    .text_size(theme.text.sidebar_row)
-                    .text_color(theme.text_secondary)
-                    .hover(|s| s.bg(theme.surface_hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
-                            this.bridge.emit(HostEvent::TabReopenArchived { index: ix });
-                            this.close_downloads_panel(cx);
-                        }),
-                    )
-                    .child(div().overflow_hidden().whitespace_nowrap().child(title))
             }))
             .into_any_element()
     }

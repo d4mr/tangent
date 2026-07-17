@@ -60,7 +60,10 @@ impl BrowserFrame {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, _cx| {
-                            this.emit(HostEvent::TabBringBack {
+                            // Selecting the tab is the bring-back: the host
+                            // activates it in its owning space host and the
+                            // ghost clears via the model observer.
+                            this.emit(HostEvent::TabSelected {
                                 tab_id: tab_id_string.clone(),
                             });
                         }),
@@ -79,7 +82,6 @@ impl BrowserFrame {
         // for the caller's shape until landing needs live tabs again.
         _tabs: &[crate::state::Tab],
         saved: &[crate::state::SavedTab],
-        archived: &[crate::state::ArchivedTab],
         space_name: &str,
         palette_input: &str,
         sidebar_width: gpui::Pixels,
@@ -286,67 +288,6 @@ impl BrowserFrame {
                 );
             }
             frost_div = frost_div.child(grid);
-        }
-
-        // Recently-archived reopen chips (the forgiveness row), bottom-pinned.
-        if !archived.is_empty() && launcher_op > 0.0 {
-            let mut chips = div().flex().justify_center().gap(theme.space.md);
-            for (ix, a) in archived.iter().take(3).enumerate() {
-                let title = a.title.clone();
-                chips = chips.child(
-                    div()
-                        .id(ElementId::Name(format!("landing-arch-{ix}").into()))
-                        .flex()
-                        .items_center()
-                        .h(px(24.0))
-                        .px(px(10.0))
-                        .rounded(theme.radius.full)
-                        .bg(theme.tile_bg)
-                        .border_1()
-                        .border_color(theme.border)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.surface_hover))
-                        .text_size(theme.text.url_text)
-                        .text_color(theme.text_secondary)
-                        .child(
-                            div()
-                                .max_w(px(160.0))
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(if title.is_empty() {
-                                    format_url(&a.url)
-                                } else {
-                                    title
-                                }),
-                        )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.emit(HostEvent::TabReopenArchived { index: ix });
-                                this.close_palette(cx);
-                            }),
-                        ),
-                );
-            }
-            frost_div = frost_div.child(
-                div()
-                    .absolute()
-                    .bottom(px(40.0))
-                    .left_0()
-                    .right_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(theme.space.sm)
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text_muted)
-                            .child("RECENTLY ARCHIVED"),
-                    )
-                    .child(chips),
-            );
         }
 
         frost_div

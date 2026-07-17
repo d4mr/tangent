@@ -24,8 +24,8 @@ namespace tangent {
 // empty, which routes LaunchBrowserForLastProfiles into its plain
 // single-window launch of the primary — never the profile picker, never a
 // foreign profile's window. Foreign profiles lose nothing: their sessions
-// stay in their session stores and attach to hidden home browsers on demand
-// (TransplantController::EnsureHiddenBrowser).
+// stay in their session stores and materialize into hidden space hosts on
+// demand (the workspace service's ProfileLoader + PrepareSpace).
 std::vector<Profile*> FilterStartupProfilesToPrimary(
     Profile* primary_profile,
     const std::vector<Profile*>& last_opened_profiles);

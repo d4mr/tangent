@@ -22,6 +22,8 @@ source_set("tangent_browser_ui") {
     "browser/session/tangent_workspace_model.h",
     "browser/tabs/display_context.cc",
     "browser/tabs/display_context.h",
+    "browser/tabs/tangent_infrastructure_tab.cc",
+    "browser/tabs/tangent_infrastructure_tab.h",
     "browser/tabs/tangent_presenter_manager.cc",
     "browser/tabs/tangent_presenter_manager.h",
     "browser/tabs/tangent_tab_id.cc",
@@ -49,6 +51,8 @@ source_set("tangent_browser_ui") {
     "browser/ui/views/tangent_history_controller.h",
     "browser/ui/views/tangent_palette_autocomplete_controller.cc",
     "browser/ui/views/tangent_palette_autocomplete_controller.h",
+    "browser/workspace/tangent_workspace_service.cc",
+    "browser/workspace/tangent_workspace_service.h",
   ]
 
   deps = [

@@ -25,7 +25,7 @@
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
 #include "tangent/browser/session/tangent_workspace_model.h"
-#include "tangent/browser/spaces/space_tab_registry.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
 
@@ -154,10 +154,8 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
   profile_keep_alives_.erase(deleted_key);
 
   // Profile-deletion rebind (docs/tab-model.md, "Profile binding and
-  // lifetime"): spaces
-  // still bound to the deleted key re-bind to the default profile and their
-  // tab partitions reset (the session ids belonged to the dead profile's
-  // tabs). Without this, stale profile_key values linger forever: switches
+  // lifetime"): spaces still bound to the deleted key re-bind to the default
+  // profile. Without this, stale profile_key values linger forever: switches
   // to those spaces try to load a profile directory that no longer exists.
   std::string target_key = chrome::kInitialProfile;  // "Default"
   if (deleted_key == target_key) {
@@ -177,23 +175,35 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
       return;
     }
   }
-  bool rebound_any = false;
+  std::vector<std::string> rebound_space_ids;
   for (Space& space : spaces_) {
     if (space.profile_key != deleted_key) {
       continue;
     }
     space.profile_key = target_key;
-    SpaceTabRegistry::ForSpace(IdToString(space.id))->ResetPartition();
-    rebound_any = true;
+    rebound_space_ids.push_back(IdToString(space.id));
     VLOG(1) << "Tangent spaces: profile '" << deleted_key << "' deleted; space "
-            << IdToString(space.id) << " re-bound to '" << target_key
-            << "' (partition reset)";
+            << IdToString(space.id) << " re-bound to '" << target_key << "'";
   }
-  if (!rebound_any) {
+  if (rebound_space_ids.empty()) {
     return;
   }
   Save();
   UpdateProfileKeepAlives();
+  // Runtime rebind through the workspace service (retires the dead profile's
+  // hosts and uncommits their viewports) — DEFERRED: this notification fires
+  // inside the profile-deletion flow, and host retirement walks Browsers that
+  // are mid-teardown right now.
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](std::vector<std::string> space_ids, std::string profile_key) {
+            for (const std::string& space_id : space_ids) {
+              TangentWorkspaceService::GetInstance()->RebindSpaceProfile(
+                  space_id, profile_key);
+            }
+          },
+          rebound_space_ids, target_key));
   // Fan the change out to the UI — DEFERRED: this notification fires inside
   // the profile-deletion flow, and the sync fan-out walks windows/profiles
   // that are mid-teardown right now (rule 13: deferred tasks re-resolve the

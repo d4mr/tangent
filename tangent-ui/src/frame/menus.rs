@@ -459,23 +459,6 @@ impl BrowserFrame {
                         }
                     }),
                 ))
-                .child(
-                    row("Archive Tab", crate::icons::DOWNLOAD, theme).on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener({
-                            let tid = tab_id_s.clone();
-                            move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                // Archive closes the tab but keeps a reopenable
-                                // record (surfaced in the palette).
-                                this.emit(HostEvent::TabArchived {
-                                    tab_id: tid.clone(),
-                                });
-                                this.close_tab_menu(cx);
-                            }
-                        }),
-                    ),
-                )
                 .child(row("Close Tab", crate::icons::X, theme).on_mouse_down(
                     MouseButton::Left,
                     cx.listener({

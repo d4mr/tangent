@@ -114,18 +114,18 @@ class SpaceRegistry : public ProfileManagerObserver {
   // ProfileManagerObserver — keeps profile_keep_alives_ in sync with which
   // referenced profiles are actually loaded, and implements the
   // profile-deletion rebind (docs/tab-model.md, "Profile binding and
-  // lifetime"): spaces
-  // bound to a permanently-deleted profile re-bind to the default profile
-  // with their tab partitions reset.
+  // lifetime"): spaces bound to a permanently-deleted profile re-bind to the
+  // default profile; the runtime host retirement runs through the workspace
+  // service (posted).
   void OnProfileAdded(Profile* profile) override;
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override;
   void OnProfileManagerDestroying() override;
 
   // How the registry tells the UI layer that spaces changed OUTSIDE a GPUI
   // event (today: the profile-deletion rebind). Installed by
-  // TangentBrowserView at startup (avoids a spaces/ -> ui/views dependency,
-  // same shape as SpaceTabRegistry::SetWindowSpaceResolver); invoked from a
-  // posted task so it never runs mid profile-teardown notification.
+  // TangentBrowserView at startup (avoids a spaces/ -> ui/views dependency);
+  // invoked from a posted task so it never runs mid profile-teardown
+  // notification.
   using ChangedExternallyCallback = void (*)();
   static void SetChangedExternallyCallback(ChangedExternallyCallback callback);
 

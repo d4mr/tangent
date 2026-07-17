@@ -4,12 +4,7 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTENT_TRANSPLANT_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTENT_TRANSPLANT_H_
 
-#include <array>
-#include <cstdint>
-#include <string>
-
 #include "base/callback_list.h"
-#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -17,7 +12,6 @@
 
 class Browser;
 class BrowserWindowInterface;
-class Profile;
 
 namespace content {
 class WebContents;
@@ -59,18 +53,21 @@ class TransplantController : public content::WebContentsObserver {
   TransplantController& operator=(const TransplantController&) = delete;
   ~TransplantController() override;
 
-  // Ensures the profile named by `profile_key` (user-data-dir basename) has a
-  // hidden Browser (loading the profile and/or creating an off-screen,
-  // never-shown Browser as needed), then runs `cb` with it (or nullptr).
-  void EnsureHiddenBrowser(const std::string& profile_key,
-                           base::OnceCallback<void(Browser*)> cb);
-
   // Transplant `contents` (the active tab of hidden `home_browser`) into the
-  // host window's island. `space_id` is the foreign space whose theme the host
-  // window should show. Detaches any current transplant first.
+  // host window's island. Detaches any current transplant first. `focus`
+  // makes the contents first responder after the reparent; the workspace
+  // presentation backend attaches WITHOUT focus
+  // and focuses separately after commit (step 8).
   void Attach(content::WebContents* contents,
               Browser* home_browser,
-              const std::array<uint8_t, 16>& space_id);
+              bool focus);
+
+  // Checked presentation replace: detach the
+  // current transplant, attach `new_contents` (active tab of `new_home`)
+  // WITHOUT focusing. Strong guarantee: on failure the previously attached
+  // contents is re-attached before returning false. Attaching the already
+  // attached contents is a cheap no-op returning true.
+  bool ReplaceAttached(content::WebContents* new_contents, Browser* new_home);
 
   // Restore the current transplant to its home hidden window. No-op if none.
   void Detach();
@@ -80,12 +77,10 @@ class TransplantController : public content::WebContentsObserver {
     return transplanted_contents_;
   }
   Browser* home_browser() const;
-  const std::array<uint8_t, 16>& space_id() const { return space_id_; }
 
   // Navigate the transplanted contents (Cmd+L / palette while a foreign space
   // is shown). No-op if no transplant is active.
   void LoadInCurrent(const GURL& url);
-  void OpenInNewTab(const GURL& url);
 
   // The NativeViewHost the layout positions at the island rect (never null).
   views::View* content_host_view() const;
@@ -97,8 +92,6 @@ class TransplantController : public content::WebContentsObserver {
   void WebContentsDestroyed() override;
 
  private:
-  static Browser* ResolveOrCreateHiddenBrowser(Profile* profile);
-
   // The home hidden Browser finished closing (scheduled for deletion). Its
   // tabs are destroyed first, so WebContentsDestroyed normally cleared the
   // transplant already; this is the structural backstop that keeps
@@ -111,7 +104,6 @@ class TransplantController : public content::WebContentsObserver {
   base::WeakPtr<BrowserWindowInterface> home_browser_;
   // Clears home_browser_ when the home Browser closes; cancelled on Detach.
   base::CallbackListSubscription home_close_subscription_;
-  std::array<uint8_t, 16> space_id_{};
   base::WeakPtrFactory<TransplantController> weak_factory_{this};
 };
 

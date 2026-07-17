@@ -15,8 +15,8 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/spaces/space_registry.h"
-#include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
 
@@ -83,11 +83,11 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
     return result;
   }
   result.profile_key = space->profile_key;
-  TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
+  TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
   result.owner_browser =
-      hosts->GetCommittedSpaceBrowser(result.viewport_id);
-  if (!hosts->IsCommittedPresentation(result.viewport_id, result.space_id,
-                                      result.owner_browser) ||
+      workspace->CommittedSpaceBrowser(result.viewport_id);
+  if (!workspace->IsCommittedPresentation(result.viewport_id, result.space_id,
+                                          result.owner_browser) ||
       !result.owner_browser ||
       result.owner_browser->profile()->GetBaseName().AsUTF8Unsafe() !=
           result.profile_key) {
@@ -105,6 +105,19 @@ void DisplayContextRegistry::PruneStaleEntries() {
     BrowserWindowInterface* viewport = entry.viewport.get();
     return !viewport || viewport->IsDeleteScheduled();
   });
+}
+
+Browser* DisplayContextRegistry::ViewportBrowserById(
+    const std::string& viewport_id) {
+  PruneStaleEntries();
+  auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
+    return entry.viewport_id == viewport_id;
+  });
+  if (it == entries_.end()) {
+    return nullptr;
+  }
+  BrowserWindowInterface* viewport = it->viewport.get();
+  return viewport ? viewport->GetBrowserForMigrationOnly() : nullptr;
 }
 
 DisplayContext DisplayContextRegistry::ForViewport(Browser* viewport_browser) {
@@ -134,7 +147,7 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
       info->space_id != context.space_id) {
     return false;
   }
-  if (!TangentPresenterManager::GetInstance()->IsCommittedPresentation(
+  if (!TangentWorkspaceService::GetInstance()->IsCommittedPresentation(
           context.viewport_id, context.space_id, context.owner_browser)) {
     return false;
   }

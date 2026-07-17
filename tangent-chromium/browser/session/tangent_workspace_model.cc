@@ -52,7 +52,6 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/session/tangent_session_store.h"
 #include "tangent/browser/spaces/space_registry.h"
-#include "tangent/browser/spaces/space_tab_registry.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -142,117 +141,6 @@ void CaptureLiveTab(content::WebContents *contents, proto::TabSnapshot *tab) {
     }
   }
   CaptureNavigations(contents, tab);
-}
-
-std::vector<std::string>
-LiveOrderedTabIds(const proto::WorkspaceSnapshot &snapshot,
-                  const proto::SpaceSnapshot &space) {
-  std::vector<std::string> result;
-  for (const std::string &tab_id : space.ordered_tab_uuids()) {
-    auto tab = std::ranges::find_if(snapshot.tabs(),
-                                    [&](const proto::TabSnapshot &candidate) {
-                                      return candidate.tab_uuid() == tab_id;
-                                    });
-    if (tab == snapshot.tabs().end() ||
-        tab->lifecycle() == proto::TAB_LIFECYCLE_SAVED_UNLOADED) {
-      continue;
-    }
-    result.push_back(tab_id);
-  }
-  return result;
-}
-
-bool SameSplits(const proto::SpaceSnapshot &left,
-                const proto::SpaceSnapshot &right) {
-  if (left.splits_size() != right.splits_size()) {
-    return false;
-  }
-  for (int index = 0; index < left.splits_size(); ++index) {
-    const proto::SplitSnapshot &left_split = left.splits(index);
-    const proto::SplitSnapshot &right_split = right.splits(index);
-    if (left_split.primary_tab_uuid() != right_split.primary_tab_uuid() ||
-        left_split.secondary_tab_uuid() != right_split.secondary_tab_uuid() ||
-        left_split.ratio() != right_split.ratio() ||
-        left_split.active_pane() != right_split.active_pane() ||
-        left_split.layout() != right_split.layout()) {
-      return false;
-    }
-  }
-  return true;
-}
-
-struct LogicalTabGroup {
-  std::vector<std::string> members;
-  std::string title;
-  uint32_t color = 0;
-  bool collapsed = false;
-  std::string saved_guid;
-
-  friend bool operator==(const LogicalTabGroup &,
-                         const LogicalTabGroup &) = default;
-};
-
-std::optional<std::vector<LogicalTabGroup>>
-LogicalTabGroups(const proto::WorkspaceSnapshot &snapshot,
-                 const proto::SpaceSnapshot &space) {
-  std::map<std::string, size_t> group_index;
-  std::vector<LogicalTabGroup> groups;
-  groups.reserve(space.tab_groups_size());
-  for (const proto::TabGroupSnapshot &group : space.tab_groups()) {
-    if (group.restore_id().empty() ||
-        !group_index.emplace(group.restore_id(), groups.size()).second) {
-      return std::nullopt;
-    }
-    groups.push_back(LogicalTabGroup{{},
-                                     group.title(),
-                                     group.color(),
-                                     group.collapsed(),
-                                     group.saved_guid()});
-  }
-  for (const std::string &tab_id : space.ordered_tab_uuids()) {
-    auto tab = std::ranges::find_if(snapshot.tabs(), [&](const auto &value) {
-      return value.tab_uuid() == tab_id;
-    });
-    if (tab == snapshot.tabs().end() || tab->group_restore_id().empty()) {
-      continue;
-    }
-    auto group = group_index.find(tab->group_restore_id());
-    if (group == group_index.end()) {
-      return std::nullopt;
-    }
-    groups[group->second].members.push_back(tab_id);
-  }
-  if (std::ranges::any_of(
-          groups, [](const auto &group) { return group.members.empty(); })) {
-    return std::nullopt;
-  }
-  std::ranges::sort(groups, {}, &LogicalTabGroup::members);
-  return groups;
-}
-
-bool SameTabGroups(const proto::WorkspaceSnapshot &left_snapshot,
-                   const proto::SpaceSnapshot &left,
-                   const proto::WorkspaceSnapshot &right_snapshot,
-                   const proto::SpaceSnapshot &right) {
-  return LogicalTabGroups(left_snapshot, left) ==
-         LogicalTabGroups(right_snapshot, right);
-}
-
-bool SameArchive(const proto::SpaceSnapshot &left,
-                 const proto::SpaceSnapshot &right) {
-  if (left.archive_size() != right.archive_size()) {
-    return false;
-  }
-  for (int index = 0; index < left.archive_size(); ++index) {
-    const proto::ArchiveSnapshot &left_entry = left.archive(index);
-    const proto::ArchiveSnapshot &right_entry = right.archive(index);
-    if (left_entry.url() != right_entry.url() ||
-        left_entry.title() != right_entry.title() ||
-        left_entry.favicon_png() != right_entry.favicon_png()) {
-      return false;
-    }
-  }
-  return true;
 }
 
 } // namespace
@@ -419,193 +307,6 @@ void TangentWorkspaceModel::RemoveClosedEntriesForSpace(
   });
 }
 
-bool TangentWorkspaceModel::MaybeImportShadowPlacement(Profile *profile) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!profile) {
-    return false;
-  }
-  EnsureStoreLoaded();
-  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
-  if (imported_profiles_.contains(profile_key)) {
-    return true;
-  }
-  if (!loaded_snapshot_ || migration_state_ == "legacy") {
-    return false;
-  }
-
-  struct PartitionRestore {
-    std::string space_id;
-    std::vector<SpaceTabEntry> entries;
-    std::vector<SpaceSplit> splits;
-    std::vector<ArchivedTab> archived;
-  };
-  std::vector<PartitionRestore> restores;
-  for (const proto::SpaceSnapshot &saved_space : loaded_snapshot_->spaces()) {
-    if (saved_space.profile_key() != profile_key) {
-      continue;
-    }
-    // A profile deletion between generations must not resurrect a removed or
-    // rebound space. Shadow import fails closed against current metadata.
-    std::optional<Space> live_space =
-        SpaceRegistry::GetInstance()->FindSpace(saved_space.space_uuid());
-    if (!live_space || live_space->profile_key != profile_key) {
-      continue;
-    }
-
-    PartitionRestore restore;
-    restore.space_id = saved_space.space_uuid();
-    Browser *const host = SpaceHostFor(profile, restore.space_id);
-    for (const std::string &tab_id_string : saved_space.ordered_tab_uuids()) {
-      const base::Uuid tab_id = base::Uuid::ParseLowercase(tab_id_string);
-      if (!tab_id.is_valid()) {
-        return false;
-      }
-      auto saved_tab = std::ranges::find_if(
-          loaded_snapshot_->tabs(), [&](const proto::TabSnapshot &tab) {
-            return tab.tab_uuid() == tab_id_string &&
-                   tab.space_uuid() == saved_space.space_uuid() &&
-                   tab.profile_key() == profile_key;
-          });
-      if (saved_tab == loaded_snapshot_->tabs().end()) {
-        return false;
-      }
-
-      if (saved_tab->lifecycle() == proto::TAB_LIFECYCLE_SAVED_UNLOADED) {
-        // Unloaded rows are not live workspace entries. SavedTabGroup local
-        // metadata is their sole runtime representation.
-        continue;
-      }
-
-      content::WebContents *contents =
-          host ? TangentTabId::FindInModel(host->tab_strip_model(), tab_id)
-               : nullptr;
-      if (!contents) {
-        // Chromium may still be creating lazy-restored tabs. Do not install a
-        // partial partition; the next reconciliation retries atomically.
-        return false;
-      }
-      SpaceTabEntry entry;
-      entry.tab_id = tab_id;
-      entry.session_id =
-          contents ? sessions::SessionTabHelper::IdForTab(contents).id() : 0;
-      entry.pinned = saved_tab->pinned();
-      restore.entries.push_back(std::move(entry));
-    }
-    for (const proto::SplitSnapshot &saved_split : saved_space.splits()) {
-      SpaceSplit split;
-      split.primary =
-          base::Uuid::ParseLowercase(saved_split.primary_tab_uuid());
-      split.secondary =
-          base::Uuid::ParseLowercase(saved_split.secondary_tab_uuid());
-      if (!split.primary.is_valid() || !split.secondary.is_valid() ||
-          split.primary == split.secondary) {
-        return false;
-      }
-      split.ratio = std::clamp(saved_split.ratio(), 0.1, 0.9);
-      split.active = saved_split.active_pane() == 0 ? 0 : 1;
-      restore.splits.push_back(std::move(split));
-    }
-    for (const proto::ArchiveSnapshot &saved_archive : saved_space.archive()) {
-      ArchivedTab archived;
-      archived.url = saved_archive.url();
-      archived.title = saved_archive.title();
-      base::span<const uint8_t> favicon =
-          base::as_byte_span(saved_archive.favicon_png());
-      archived.favicon_png.assign(favicon.begin(), favicon.end());
-      restore.archived.push_back(std::move(archived));
-    }
-    restores.push_back(std::move(restore));
-  }
-
-  for (PartitionRestore &restore : restores) {
-    SpaceTabRegistry *partition = SpaceTabRegistry::ForSpace(restore.space_id);
-    partition->ReplacePartitionForRestore(std::move(restore.entries),
-                                          std::move(restore.splits),
-                                          std::move(restore.archived));
-  }
-  imported_profiles_.insert(profile_key);
-  if (migration_state_ == "shadow_valid" && AreShadowImportsComplete()) {
-    if (!ShadowPlacementMatchesLiveModel()) {
-      LOG(ERROR) << "Tangent shadow session placement failed round-trip "
-                    "verification; Chromium restore remains authoritative";
-      return false;
-    }
-
-    // This transition is deliberately a separate durable generation. The
-    // restore coordinator reads it only on the next process launch, so the
-    // current launch continues using Chromium from beginning to end.
-    migration_state_ = "authoritative";
-    NotifyMutation(WorkspaceMutationUrgency::kImmediate);
-  }
-  return true;
-}
-
-bool TangentWorkspaceModel::HasPendingShadowImport(Profile *profile) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!profile) {
-    return false;
-  }
-  EnsureStoreLoaded();
-  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
-  return loaded_snapshot_.has_value() && migration_state_ != "legacy" &&
-         !imported_profiles_.contains(profile_key);
-}
-
-bool TangentWorkspaceModel::AreShadowImportsComplete() const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!loaded_snapshot_ || migration_state_ == "legacy") {
-    return true;
-  }
-  for (const proto::SpaceSnapshot &space : loaded_snapshot_->spaces()) {
-    if (!imported_profiles_.contains(space.profile_key())) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool TangentWorkspaceModel::ShadowPlacementMatchesLiveModel() const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CHECK(loaded_snapshot_);
-
-  const proto::WorkspaceSnapshot live = CaptureSnapshot();
-  if (live.spaces_size() != loaded_snapshot_->spaces_size() ||
-      live.tabs_size() != loaded_snapshot_->tabs_size()) {
-    return false;
-  }
-
-  for (const proto::SpaceSnapshot &saved_space : loaded_snapshot_->spaces()) {
-    auto live_space = std::ranges::find_if(
-        live.spaces(), [&](const proto::SpaceSnapshot &candidate) {
-          return candidate.space_uuid() == saved_space.space_uuid();
-        });
-    if (live_space == live.spaces().end() ||
-        live_space->profile_key() != saved_space.profile_key() ||
-        LiveOrderedTabIds(live, *live_space) !=
-            LiveOrderedTabIds(*loaded_snapshot_, saved_space) ||
-        !SameSplits(*live_space, saved_space) ||
-        !SameTabGroups(live, *live_space, *loaded_snapshot_, saved_space) ||
-        !SameArchive(*live_space, saved_space)) {
-      return false;
-    }
-  }
-
-  for (const proto::TabSnapshot &saved_tab : loaded_snapshot_->tabs()) {
-    auto live_tab = std::ranges::find_if(
-        live.tabs(), [&](const proto::TabSnapshot &candidate) {
-          return candidate.tab_uuid() == saved_tab.tab_uuid();
-        });
-    if (live_tab == live.tabs().end() ||
-        live_tab->profile_key() != saved_tab.profile_key() ||
-        live_tab->space_uuid() != saved_tab.space_uuid() ||
-        live_tab->pinned() != saved_tab.pinned() ||
-        live_tab->saved_guid() != saved_tab.saved_guid()) {
-      return false;
-    }
-  }
-  return true;
-}
-
 void TangentWorkspaceModel::NotifyMutation(WorkspaceMutationUrgency urgency) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (shutdown_snapshot_enqueued_) {
@@ -728,7 +429,6 @@ proto::WorkspaceSnapshot TangentWorkspaceModel::CaptureSnapshot() const {
 
   for (const Space &space : SpaceRegistry::GetInstance()->spaces()) {
     const std::string space_id = SpaceRegistry::IdToString(space.id);
-    SpaceTabRegistry *partition = SpaceTabRegistry::ForSpace(space_id);
     proto::SpaceSnapshot *output_space = snapshot.add_spaces();
     output_space->set_space_uuid(space_id);
     output_space->set_name(space.name);
@@ -807,9 +507,6 @@ proto::WorkspaceSnapshot TangentWorkspaceModel::CaptureSnapshot() const {
         }
         for (const proto::TabGroupSnapshot &group : saved_space->tab_groups()) {
           *output_space->add_tab_groups() = group;
-        }
-        for (const proto::ArchiveSnapshot &archived : saved_space->archive()) {
-          *output_space->add_archive() = archived;
         }
         output_space->set_active_tab_uuid(saved_space->active_tab_uuid());
         if (output_space->active_tab_uuid().empty() &&
@@ -994,13 +691,6 @@ proto::WorkspaceSnapshot TangentWorkspaceModel::CaptureSnapshot() const {
                                        split_tabs::SplitTabLayout::kStacked
                                    ? proto::SPLIT_LAYOUT_STACKED
                                    : proto::SPLIT_LAYOUT_SIDE_BY_SIDE);
-    }
-    for (const ArchivedTab &archived : partition->archived()) {
-      proto::ArchiveSnapshot *output_archive = output_space->add_archive();
-      output_archive->set_url(archived.url);
-      output_archive->set_title(archived.title);
-      output_archive->set_favicon_png(
-          base::as_string_view(base::span(archived.favicon_png)));
     }
   }
 

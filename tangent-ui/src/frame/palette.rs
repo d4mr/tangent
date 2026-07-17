@@ -36,7 +36,7 @@ pub(super) enum PaletteEvent {
 impl gpui::EventEmitter<PaletteEvent> for PaletteView {}
 
 pub(super) struct PaletteView {
-    /// Shared per-window state — read for tabs/account/archived/url_text and
+    /// Shared per-window state — read for tabs/account/url_text and
     /// the host-pushed `palette_suggestions`; written only to keep the legacy
     /// `WindowState::palette_mode` mirror in sync (see [`Self::open`]). Never
     /// the root entity handle: the root may update this view, never the
@@ -272,11 +272,11 @@ impl PaletteView {
             "enter" | "return" => {}
             "down" | "up" => {
                 // ↑↓ arms across EVERY section in visual order: open-tab
-                // matches, host autocomplete rows, command actions, archived
-                // reopens. `arming_counts` mirrors each section's render
-                // filter exactly so the index math never drifts.
-                let (tabs, auto, cmds, arch) = self.arming_counts();
-                let count = tabs + auto + cmds + arch;
+                // matches, host autocomplete rows, command actions.
+                // `arming_counts` mirrors each section's render filter
+                // exactly so the index math never drifts.
+                let (tabs, auto, cmds) = self.arming_counts();
+                let count = tabs + auto + cmds;
                 if keystroke.key == "down" {
                     self.selection = (self.selection + 1).min(count);
                 } else {
@@ -344,10 +344,10 @@ impl PaletteView {
         }
         // An armed row acts instead of navigating, mirroring its click
         // handler: tab rows switch, autocomplete rows load their exact URL,
-        // command rows run, archived rows reopen. Ranges follow the visual
-        // section order (see `arming_counts`).
+        // command rows run. Ranges follow the visual section order (see
+        // `arming_counts`).
         if selection > 0 {
-            let (tabs, auto, cmds, _arch) = self.arming_counts();
+            let (tabs, auto, cmds) = self.arming_counts();
             let ix = selection - 1;
             if ix < tabs {
                 if let Some(tab) = self.palette_tab_suggestions(&input).get(ix) {
@@ -384,13 +384,6 @@ impl PaletteView {
                     self.run_command(&label, cx);
                     return;
                 }
-            } else if let Some(&index) = self
-                .filtered_archived_indices(&input)
-                .get(ix - tabs - auto - cmds)
-            {
-                self.bridge.emit(HostEvent::TabReopenArchived { index });
-                self.close(cx);
-                return;
             }
         }
         // A strong command match outranks search: "pip" runs Picture in
@@ -614,33 +607,13 @@ impl PaletteView {
             .collect()
     }
 
-    /// Original archive indices matching the query — the EXACT filter (and
-    /// cap) `render_palette_archived` renders.
-    fn filtered_archived_indices(&self, input: &str) -> Vec<usize> {
-        let q = input.trim().to_lowercase();
-        self.state
-            .borrow()
-            .archived_tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                q.is_empty()
-                    || t.title.to_lowercase().contains(&q)
-                    || t.url.to_lowercase().contains(&q)
-            })
-            .take(5)
-            .map(|(index, _)| index)
-            .collect()
-    }
-
     /// Per-section armable row counts in visual order:
-    /// (open-tab matches, host autocomplete, commands, archived).
-    fn arming_counts(&self) -> (usize, usize, usize, usize) {
+    /// (open-tab matches, host autocomplete, commands).
+    fn arming_counts(&self) -> (usize, usize, usize) {
         (
             self.palette_tab_suggestions(&self.input).len(),
             self.state.borrow().palette_suggestions.len(),
             self.filtered_command_labels(&self.input).len(),
-            self.filtered_archived_indices(&self.input).len(),
         )
     }
 
@@ -663,7 +636,7 @@ impl PaletteView {
             return None;
         }
         // ↑↓ arming continues into this section after tabs + autocomplete.
-        let (tabs, auto, _, _) = self.arming_counts();
+        let (tabs, auto, _) = self.arming_counts();
         let arm_base = tabs + auto;
         let selection = self.selection;
         Some(
@@ -723,109 +696,6 @@ impl PaletteView {
                                         )),
                                 )
                                 .child(div().flex_1().child(label))
-                        }),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn render_palette_archived(
-        &self,
-        input: &str,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        let archived = self.state.borrow().archived_tabs.clone();
-        if archived.is_empty() {
-            return None;
-        }
-        let q = input.trim().to_lowercase();
-        // Keep the ORIGINAL index (the host reopens by index) while filtering.
-        let matches: Vec<(usize, crate::state::ArchivedTab)> = archived
-            .into_iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                q.is_empty()
-                    || t.title.to_lowercase().contains(&q)
-                    || t.url.to_lowercase().contains(&q)
-            })
-            .take(5)
-            .collect();
-        if matches.is_empty() {
-            return None;
-        }
-        // ↑↓ arming continues into this final section.
-        let (tabs, auto, cmds, _) = self.arming_counts();
-        let arm_base = tabs + auto + cmds;
-        let selection = self.selection;
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .py(theme.space.xs)
-                .border_t_1()
-                .border_color(theme.border)
-                .children(
-                    matches
-                        .into_iter()
-                        .enumerate()
-                        .map(|(row_ix, (index, tab))| {
-                            let is_armed = selection == arm_base + row_ix + 1;
-                            let mut row = div()
-                                .id(ElementId::Name(format!("palette-archived-{index}").into()))
-                                .flex()
-                                .items_center()
-                                .gap(theme.space.sm)
-                                .h(px(34.0))
-                                .mx(theme.space.xs)
-                                .px(px(10.0))
-                                .rounded(theme.radius.sm)
-                                .cursor_pointer()
-                                .text_size(theme.text.sidebar_row)
-                                .text_color(theme.text_secondary)
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.bridge.emit(HostEvent::TabReopenArchived { index });
-                                        this.close(cx);
-                                    }),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(16.0))
-                                        .child(crate::icons::icon(
-                                            crate::icons::ROTATE_CW,
-                                            px(13.0),
-                                            theme.text_muted,
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .max_w(px(280.0))
-                                        .text_color(theme.text_primary)
-                                        .child(tab.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_size(theme.text.section_header)
-                                        .text_color(theme.text_muted)
-                                        .child("Archived"),
-                                );
-                            if is_armed {
-                                row = row.bg(theme.surface_active).text_color(theme.text_primary);
-                            } else {
-                                row = row.hover(|s| s.bg(theme.surface_hover));
-                            }
-                            row
                         }),
                 )
                 .into_any_element(),
@@ -1037,8 +907,6 @@ impl PaletteView {
                 .children(self.render_palette_autocomplete(theme, cx))
                 // Command actions (New Space / Toggle Sidebar / Copy URL).
                 .children(self.render_palette_commands(input, theme, cx))
-                // Archived tabs matching the query, reopenable.
-                .children(self.render_palette_archived(input, theme, cx))
                 .child(
                     div()
                         .flex()

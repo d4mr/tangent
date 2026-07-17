@@ -35,6 +35,14 @@ void WorkspaceCoordinator::RemoveSpace(SpaceId space_id,
                          std::move(callback)));
 }
 
+void WorkspaceCoordinator::RebindSpaceProfile(SpaceId space_id,
+                                              ProfileKey profile_key,
+                                              StatusCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRebindSpaceProfile,
+                         weak_factory_.GetWeakPtr(), std::move(space_id),
+                         std::move(profile_key), std::move(callback)));
+}
+
 void WorkspaceCoordinator::RegisterViewport(ViewportId viewport_id,
                                             StatusCallback callback) {
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRegisterViewport,
@@ -64,6 +72,13 @@ void WorkspaceCoordinator::SelectSpace(ViewportId viewport_id,
                          std::move(target_space_id), std::move(callback)));
 }
 
+void WorkspaceCoordinator::RefreshPresentation(ViewportId viewport_id,
+                                               RefreshCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRefreshPresentation,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(callback)));
+}
+
 void WorkspaceCoordinator::Enqueue(base::OnceClosure operation) {
   queue_.push_back(std::move(operation));
   if (dispatching_) {
@@ -91,17 +106,49 @@ void WorkspaceCoordinator::ReduceAddSpace(SpaceId space_id,
 
 void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
                                              StatusCallback callback) {
+  if (state_.FindSpace(space_id)) {
+    ReleaseSpacePresentationAndHost(space_id);
+  }
+  const Status status = state_.RemoveSpace(space_id);
+  PublishIfChanged();
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReduceRebindSpaceProfile(SpaceId space_id,
+                                                    ProfileKey profile_key,
+                                                    StatusCallback callback) {
+  const SpaceRecord* space = state_.FindSpace(space_id);
+  if (space && space->profile_key != profile_key) {
+    ReleaseSpacePresentationAndHost(space_id);
+  }
+  const Status status =
+      state_.RebindSpaceProfile(space_id, std::move(profile_key));
+  PublishIfChanged();
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReleaseSpacePresentationAndHost(
+    const SpaceId& space_id) {
+  const SpaceRecord* space = state_.FindSpace(space_id);
+  const std::optional<HostHandle> host = space ? space->host : std::nullopt;
   for (const ViewportRecord& viewport : state_.Snapshot().viewports) {
     if (viewport.pending &&
         viewport.pending->token.target_space_id == space_id) {
       FinishSelection(viewport.pending->token,
                       SelectionOutcome::kInvalidRequest);
     }
+    if (viewport.committed_space_id == space_id) {
+      // Detach the space's contents from the viewport (GPUI Landing owns the
+      // island) while the host Browser is still alive.
+      presentation_backend_->Replace(viewport.id, host, std::nullopt);
+    }
   }
-  const Status status = state_.RemoveSpace(space_id);
-  PublishIfChanged();
-  if (callback) {
-    std::move(callback).Run(status);
+  if (host) {
+    host_backend_->RetireHost(*host);
   }
 }
 
@@ -290,6 +337,38 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
   presentation_backend_->Focus(token.viewport_id);
   PublishIfChanged();
   FinishSelection(token, SelectionOutcome::kCommitted);
+}
+
+void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
+                                                     RefreshCallback callback) {
+  const auto finish = [&callback](RefreshOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  const ViewportRecord* viewport = state_.FindViewport(viewport_id);
+  if (!viewport) {
+    finish(RefreshOutcome::kInvalidRequest);
+    return;
+  }
+  if (viewport->pending) {
+    finish(RefreshOutcome::kSkippedPendingSelection);
+    return;
+  }
+  if (!viewport->committed_space_id) {
+    finish(RefreshOutcome::kNoCommittedSpace);
+    return;
+  }
+  // No logical state changes and no focus: this is a pure re-derivation of
+  // the committed presentation effect (the backend resolves the host's
+  // current active contents at Replace time).
+  const std::optional<HostHandle> host =
+      HostForCommittedViewport(viewport_id);
+  if (!presentation_backend_->Replace(viewport_id, host, host)) {
+    finish(RefreshOutcome::kPresentationFailed);
+    return;
+  }
+  finish(RefreshOutcome::kRefreshed);
 }
 
 void WorkspaceCoordinator::PublishIfChanged() {

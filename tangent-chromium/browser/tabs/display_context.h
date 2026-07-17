@@ -49,6 +49,11 @@ class DisplayContextRegistry {
   std::string RegisterViewport(Browser* viewport_browser);
   void UnregisterViewport(Browser* viewport_browser);
 
+  // Resolves the live viewport Browser registered under `viewport_id`, or
+  // null. Pure lookup; used by the workspace service's production adapters
+  // to reach a viewport's view/controllers from workspace identity.
+  Browser* ViewportBrowserById(const std::string& viewport_id);
+
   // Publishes only that the native attachment for `space_id` has committed.
   // Passing an empty id clears publication during a selection gap. Owner,
   // profile, active contents, and focus are never copied here: Resolve derives

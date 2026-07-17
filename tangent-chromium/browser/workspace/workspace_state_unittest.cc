@@ -139,12 +139,18 @@ TEST(WorkspaceStateTest, ProfileRebindRequiresUnhostedUnclaimedSpace) {
   WorkspaceState state;
   ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
   EXPECT_EQ(state.RebindSpaceProfile(Space(1), Profile(2)), Status::kOk);
+
+  // Rebinding is transactional: a bound host is unbound (the coordinator
+  // retires the physical Browser) and presentation claims are released.
   ASSERT_EQ(state.BindHost(Space(1), Profile(2), HostHandle(1)), Status::kOk);
-  EXPECT_EQ(state.RebindSpaceProfile(Space(1), Profile(3)), Status::kSpaceBusy);
-  ASSERT_EQ(state.UnbindHost(Space(1), HostHandle(1)), Status::kOk);
+  EXPECT_EQ(state.RebindSpaceProfile(Space(1), Profile(3)), Status::kOk);
+  EXPECT_FALSE(state.FindSpace(Space(1))->host.has_value());
+  EXPECT_EQ(state.FindSpace(Space(1))->profile_key, Profile(3));
+
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.BeginSelection(Viewport(1), Space(1)).status, Status::kOk);
-  EXPECT_EQ(state.RebindSpaceProfile(Space(1), Profile(3)), Status::kSpaceBusy);
+  EXPECT_EQ(state.RebindSpaceProfile(Space(1), Profile(2)), Status::kOk);
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->pending.has_value());
   ExpectValid(state);
 }
 

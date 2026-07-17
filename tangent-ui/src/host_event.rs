@@ -215,12 +215,6 @@ pub enum HostEvent {
     },
 
     // --- Tabs ---
-    TabArchived {
-        tab_id: String,
-    },
-    TabBringBack {
-        tab_id: String,
-    },
     TabClosed {
         tab_id: String,
     },
@@ -240,9 +234,6 @@ pub enum HostEvent {
     TabRenamed {
         tab_id: String,
         name: String,
-    },
-    TabReopenArchived {
-        index: usize,
     },
     /// `to_index` is a UNION-list index; the host maps it to the owning
     /// window's model index (patches/design.md).

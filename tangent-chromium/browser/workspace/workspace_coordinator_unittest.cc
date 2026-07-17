@@ -360,5 +360,111 @@ TEST_F(WorkspaceCoordinatorTest, ReentrantProjectionSelectionRunsAfterCommit) {
   ExpectValid();
 }
 
+TEST_F(WorkspaceCoordinatorTest, RemoveSpaceRetiresHostAndClearsPresentation) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(5));
+  ASSERT_EQ(presentation.attached[Viewport(1)], HostHandle(5));
+
+  std::optional<Status> status;
+  coordinator.RemoveSpace(
+      Space(1), base::BindOnce([](std::optional<Status>* out,
+                                  Status s) { *out = s; },
+                               &status));
+
+  EXPECT_EQ(status, Status::kOk);
+  EXPECT_EQ(hosts.retired, std::vector{HostHandle(5)});
+  // The viewport's native presentation was released (Landing owns the
+  // island), not left pointing at a retired host.
+  EXPECT_EQ(presentation.attached[Viewport(1)], std::nullopt);
+  EXPECT_FALSE(
+      coordinator.state().FindViewport(Viewport(1))->committed_space_id);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, RebindProfileRetiresHostAndUncommits) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(6));
+  ASSERT_EQ(presentation.attached[Viewport(1)], HostHandle(6));
+
+  std::optional<Status> status;
+  coordinator.RebindSpaceProfile(
+      Space(1), Profile(2),
+      base::BindOnce([](std::optional<Status>* out, Status s) { *out = s; },
+                     &status));
+
+  EXPECT_EQ(status, Status::kOk);
+  EXPECT_EQ(hosts.retired, std::vector{HostHandle(6)});
+  EXPECT_EQ(presentation.attached[Viewport(1)], std::nullopt);
+  EXPECT_EQ(coordinator.state().FindSpace(Space(1))->profile_key, Profile(2));
+  EXPECT_FALSE(coordinator.state().FindSpace(Space(1))->host);
+
+  // Re-selecting materializes a fresh host under the new profile.
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  ASSERT_EQ(profile_loader.requests.size(), 1u);
+  EXPECT_EQ(profile_loader.requests.front().profile_key, Profile(2));
+  CompleteSelectionWithHost(HostHandle(7));
+  EXPECT_EQ(presentation.attached[Viewport(1)], HostHandle(7));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, RefreshReattachesCommittedHostWithoutFocus) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(7));
+  ASSERT_EQ(presentation.attached[Viewport(1)], HostHandle(7));
+  const size_t replaces_before = presentation.calls.size();
+  const size_t focuses_before = presentation.focused.size();
+  const uint64_t revision_before = coordinator.state().revision();
+
+  std::optional<RefreshOutcome> outcome;
+  coordinator.RefreshPresentation(
+      Viewport(1), base::BindOnce([](std::optional<RefreshOutcome>* out,
+                                     RefreshOutcome o) { *out = o; },
+                                  &outcome));
+
+  ASSERT_EQ(outcome, RefreshOutcome::kRefreshed);
+  ASSERT_EQ(presentation.calls.size(), replaces_before + 1);
+  EXPECT_EQ(presentation.calls.back().old_host, HostHandle(7));
+  EXPECT_EQ(presentation.calls.back().target_host, HostHandle(7));
+  // Refresh must never steal focus or change logical state.
+  EXPECT_EQ(presentation.focused.size(), focuses_before);
+  EXPECT_EQ(coordinator.state().revision(), revision_before);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, RefreshSkipsWhilePendingAndFailsClosed) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+
+  std::optional<RefreshOutcome> outcome;
+  auto record = [&outcome] {
+    return base::BindOnce([](std::optional<RefreshOutcome>* out,
+                             RefreshOutcome o) { *out = o; },
+                          &outcome);
+  };
+  coordinator.RefreshPresentation(Viewport(1), record());
+  EXPECT_EQ(outcome, RefreshOutcome::kNoCommittedSpace);
+
+  coordinator.RefreshPresentation(Viewport(2), record());
+  EXPECT_EQ(outcome, RefreshOutcome::kInvalidRequest);
+
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  coordinator.RefreshPresentation(Viewport(1), record());
+  EXPECT_EQ(outcome, RefreshOutcome::kSkippedPendingSelection);
+  CompleteSelectionWithHost(HostHandle(3));
+
+  presentation.fail_next = true;
+  coordinator.RefreshPresentation(Viewport(1), record());
+  EXPECT_EQ(outcome, RefreshOutcome::kPresentationFailed);
+  // A failed refresh changes nothing: the committed space stays committed.
+  EXPECT_EQ(coordinator.state().CommittedSpace(Viewport(1))->id, Space(1));
+  ExpectValid();
+}
+
 }  // namespace
 }  // namespace tangent::workspace

@@ -75,8 +75,22 @@ Status WorkspaceState::RebindSpaceProfile(const SpaceId& space_id,
   if (it->second.profile_key == profile_key) {
     return Status::kOk;
   }
-  if (it->second.host || ClaimingViewport(space_id)) {
-    return Status::kSpaceBusy;
+  // Transactional, mirroring RemoveSpace: the old-profile host cannot
+  // survive a rebind (a WebContents' BrowserContext is immutable), and any
+  // viewport presenting or targeting the space loses that claim — the
+  // caller re-selects explicitly. The coordinator retires the physical host.
+  if (it->second.host) {
+    space_by_host_.erase(*it->second.host);
+    it->second.host.reset();
+  }
+  for (auto& [viewport_id, viewport] : viewports_) {
+    if (viewport.committed_space_id == space_id) {
+      viewport.committed_space_id.reset();
+    }
+    if (viewport.pending &&
+        viewport.pending->token.target_space_id == space_id) {
+      viewport.pending.reset();
+    }
   }
   it->second.profile_key = std::move(profile_key);
   BumpRevision();

@@ -70,12 +70,6 @@ message TabGroupSnapshot {
   string saved_guid = 5;
 }
 
-message ArchiveSnapshot {
-  string url = 1;
-  string title = 2;
-  bytes favicon_png = 3;
-}
-
 message ThemeSnapshot {
   repeated string colors = 1;
   double grain = 2;
@@ -91,7 +85,8 @@ message SpaceSnapshot {
   ThemeSnapshot theme = 6;
   repeated string ordered_tab_uuids = 7;
   repeated SplitSnapshot splits = 8;
-  repeated ArchiveSnapshot archive = 9;
+  // 9 was `repeated ArchiveSnapshot archive` (Archive feature, deleted).
+  reserved 9;
   // Ordered recovery rows from SavedTabGroup. These are deliberately not part
   // of the host-owned live order above.
   repeated string saved_recovery_tab_uuids = 10;

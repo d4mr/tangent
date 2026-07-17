@@ -1,0 +1,109 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#ifndef TANGENT_BROWSER_WORKSPACE_TANGENT_WORKSPACE_SERVICE_H_
+#define TANGENT_BROWSER_WORKSPACE_TANGENT_WORKSPACE_SERVICE_H_
+
+#include <memory>
+#include <string>
+
+#include "base/no_destructor.h"
+#include "base/sequence_checker.h"
+#include "tangent/browser/workspace/workspace_coordinator.h"
+#include "tangent/browser/workspace/workspace_state.h"
+
+class Browser;
+
+namespace tangent {
+
+// The single production workspace authority. Owns the
+// WorkspaceCoordinator plus the four production adapters:
+//
+//   ProfileLoader        -> ProfileManager (synchronous already-loaded fast
+//                           path; async LoadProfileByPath otherwise);
+//   SpaceHostBackend     -> TangentPresenterManager host creation/retirement
+//                           (the coordinator owns host binding);
+//   PresentationBackend  -> TransplantController checked no-focus replace
+//                           with restore-old-on-failure;
+//   WorkspaceProjectionSink -> per-viewport committed-change diffing driving
+//                           the ordered extension/GPUI projection fan-out.
+//
+// The coordinator's WorkspaceState is the ONLY runtime authority for the
+// space catalog, profile binding, host binding, and per-viewport pending
+// generation + committed space. SpaceRegistry remains persistence-DTO I/O;
+// no view, registry, or projection may keep an independently committed copy.
+// All methods are UI-sequence only.
+class TangentWorkspaceService {
+ public:
+  using SelectionCallback = workspace::WorkspaceCoordinator::SelectionCallback;
+  using RefreshCallback = workspace::WorkspaceCoordinator::RefreshCallback;
+  using StatusCallback = workspace::WorkspaceCoordinator::StatusCallback;
+
+  static TangentWorkspaceService* GetInstance();
+
+  TangentWorkspaceService(const TangentWorkspaceService&) = delete;
+  TangentWorkspaceService& operator=(const TangentWorkspaceService&) = delete;
+
+  // Catalog transactions. Removing or rebinding a space retires its physical
+  // host and clears any viewport presentation of it; the caller re-selects a
+  // fallback space explicitly.
+  void AddSpace(const std::string& space_id,
+                const std::string& profile_key,
+                StatusCallback callback = {});
+  void RemoveSpace(const std::string& space_id, StatusCallback callback = {});
+  void RebindSpaceProfile(const std::string& space_id,
+                          const std::string& profile_key,
+                          StatusCallback callback = {});
+
+  // Viewport lifecycle.
+  void RegisterViewport(const std::string& viewport_id,
+                        StatusCallback callback = {});
+  void UnregisterViewport(const std::string& viewport_id,
+                          StatusCallback callback = {});
+  void SetFocusedViewport(const std::string& viewport_id,
+                          StatusCallback callback = {});
+
+  // The one space-selection entry point. Lazily mirrors the space's catalog
+  // record (id + profile binding) from SpaceRegistry into the runtime state,
+  // then runs the coordinator's staged selection: load profile -> prepare
+  // host -> checked native attach -> commit -> focus -> project.
+  void SelectSpace(const std::string& viewport_id,
+                   const std::string& space_id,
+                   SelectionCallback callback = {});
+
+  // Re-performs the committed presentation effect (e.g. after the committed
+  // host's active tab changed, or a transplant was lost). Serialized with
+  // selections; skipped while a selection is pending for the viewport.
+  void RefreshPresentation(const std::string& viewport_id,
+                           RefreshCallback callback = {});
+
+  // Read facades over the runtime authority. All fail closed (empty/null).
+  std::string CommittedSpaceId(const std::string& viewport_id) const;
+  std::string PendingTargetSpaceId(const std::string& viewport_id) const;
+  bool HasPendingSelection(const std::string& viewport_id) const;
+  Browser* CommittedSpaceBrowser(const std::string& viewport_id) const;
+  Browser* SpaceHostBrowser(const std::string& space_id) const;
+  bool IsCommittedPresentation(const std::string& viewport_id,
+                               const std::string& space_id,
+                               Browser* space_browser) const;
+
+  const workspace::WorkspaceState& state() const;
+
+ private:
+  friend class base::NoDestructor<TangentWorkspaceService>;
+
+  TangentWorkspaceService();
+  ~TangentWorkspaceService();
+
+  std::unique_ptr<workspace::ProfileLoader> profile_loader_;
+  std::unique_ptr<workspace::SpaceHostBackend> host_backend_;
+  std::unique_ptr<workspace::PresentationBackend> presentation_backend_;
+  std::unique_ptr<workspace::WorkspaceProjectionSink> projection_sink_;
+  std::unique_ptr<workspace::WorkspaceCoordinator> coordinator_;
+
+  SEQUENCE_CHECKER(sequence_checker_);
+};
+
+}  // namespace tangent
+
+#endif  // TANGENT_BROWSER_WORKSPACE_TANGENT_WORKSPACE_SERVICE_H_
