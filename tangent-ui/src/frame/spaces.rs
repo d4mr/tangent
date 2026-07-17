@@ -247,19 +247,10 @@ impl SidebarView {
                                 }),
                             )
                             .child({
-                                const DEFAULTS: [&str; 8] = [
-                                    "\u{1FA90}",
-                                    "\u{1F30A}",
-                                    "\u{1F33F}",
-                                    "\u{1F525}",
-                                    "\u{1F319}",
-                                    "\u{2B50}",
-                                    "\u{1F98B}",
-                                    "\u{1F349}",
-                                ];
+                                // Empty icon values fall back to the shared
+                                // curated defaults (crate::space_icon).
                                 let icon: String = if space.icon.trim().is_empty() {
-                                    DEFAULTS[space.id.as_bytes()[0] as usize % DEFAULTS.len()]
-                                        .to_string()
+                                    crate::space_icon::default_emoji(&space.id).to_string()
                                 } else {
                                     space.icon.clone()
                                 };

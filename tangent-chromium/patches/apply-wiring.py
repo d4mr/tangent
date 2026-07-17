@@ -865,6 +865,34 @@ EDITS = [
         '      "//tangent/browser/spaces/space_registry.cc",\n',
         "tangent/browser/session/tangent_window_tag_controller.cc",
     ),
+    # Space-scoped closed-tab reopen: entries are tagged with the owning
+    # space at close-record time; IDC_RESTORE_TAB picks per-space, not
+    # globally (TabRestoreService recency spans every host of a profile).
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/session/tangent_window_tag_controller.cc",\n',
+        '      "//tangent/browser/session/tangent_tab_restore_scope.cc",\n'
+        '      "//tangent/browser/session/tangent_tab_restore_scope.h",\n'
+        '      "//tangent/browser/session/tangent_window_tag_controller.cc",\n',
+        "tangent/browser/session/tangent_tab_restore_scope.cc",
+    ),
+    (
+        "chrome/browser/ui/browser_live_tab_context.cc",
+        '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
+        '#include "tangent/browser/tabs/tangent_tab_id.h"\n'
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+        "tangent/browser/session/tangent_tab_restore_scope.h",
+    ),
+    (
+        "chrome/browser/ui/browser_live_tab_context.cc",
+        "  tangent::TangentTabId::PopulateExtraData(\n"
+        "      tab_strip_model_->GetWebContentsAt(index), &extra_data);\n",
+        "  tangent::TangentTabId::PopulateExtraData(\n"
+        "      tab_strip_model_->GetWebContentsAt(index), &extra_data);\n"
+        "  tangent::PopulateClosedTabSpace(\n"
+        "      tab_strip_model_->GetWebContentsAt(index), &extra_data);\n",
+        "tangent::PopulateClosedTabSpace",
+    ),
     (
         "chrome/browser/ui/BUILD.gn",
         '    ":url_identity",\n',

@@ -25,6 +25,11 @@ namespace {
 // displayed WebContents to its owning Browser.
 bool IsVisibleWindowCommand(int command_id) {
   switch (command_id) {
+  // New Window is a window-level command with no tab/page context: it must
+  // execute on the viewport shell even when the viewport has no committed
+  // owner (Landing, empty space, profile still loading). Routing it through
+  // the displayed-context seam would fail closed there and eat Cmd+N.
+  case IDC_NEW_WINDOW:
   case IDC_CLOSE_WINDOW:
   case IDC_FULLSCREEN:
   case IDC_NAME_WINDOW:

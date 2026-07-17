@@ -14,6 +14,23 @@ pub enum SpaceIconValue<'a> {
     Empty,
 }
 
+/// Default emoji for spaces whose icon value is empty: a stable pick from the
+/// uuid, not list position, so a reorder never reshuffles identities. Shared by
+/// every surface that renders a space's identity (the rail, the space header).
+pub fn default_emoji(space_id: &uuid::Uuid) -> &'static str {
+    const DEFAULTS: [&str; 8] = [
+        "\u{1FA90}",
+        "\u{1F30A}",
+        "\u{1F33F}",
+        "\u{1F525}",
+        "\u{1F319}",
+        "\u{2B50}",
+        "\u{1F98B}",
+        "\u{1F349}",
+    ];
+    DEFAULTS[space_id.as_bytes()[0] as usize % DEFAULTS.len()]
+}
+
 pub fn parse(value: &str) -> SpaceIconValue<'_> {
     let value = value.trim();
     if value.is_empty() {

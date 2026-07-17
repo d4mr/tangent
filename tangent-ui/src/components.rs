@@ -433,12 +433,22 @@ pub fn menu_row(
 // Rows, buttons, headers
 // =============================================================================
 
+/// The one group name every sidebar row carries. Rows used to set their own
+/// per-caller groups ("saved-row", "tab-row"); the squircle hover plate below
+/// keys off the row's group, so the name is unified here and callers' hover
+/// controls reference it too. One shared name is safe — groups resolve on a
+/// paint-time stack, so each row's `group_hover` binds to that row alone.
+pub const SIDEBAR_ROW_GROUP: &str = "sidebar-row";
+
 /// Base sidebar row (tabs, folders, actions): fixed height, token hover /
 /// active / selected treatment. Caller adds content (favicon, title, close
-/// button) and listeners.
+/// button) and listeners. The hover/selected fills are squircle plates
+/// (superellipse corners, `crate::squircle`) painted behind the caller's
+/// children, replacing the old rectangular `.bg()` fills.
 pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> Stateful<Div> {
     let mut row = div()
         .id(id)
+        .group(SIDEBAR_ROW_GROUP)
         .flex()
         .items_center()
         .w_full()
@@ -448,7 +458,13 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
         .text_size(theme.text.sidebar_row)
         .cursor_pointer();
     if selected {
-        row = row.bg(theme.surface_active).text_color(theme.text_primary);
+        row = row
+            .child(crate::squircle::plate(
+                theme.radius.sm,
+                Some(theme.surface_active),
+                None,
+            ))
+            .text_color(theme.text_primary);
     } else {
         // No `.active()` pressed-state fill: mouse-up isn't guaranteed to reach
         // GPUI through the host forwarding, so a pressed row could keep its
@@ -456,7 +472,12 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
         // `selected` (active tab) state is the sole persistent indicator.
         row = row
             .text_color(theme.text_secondary)
-            .hover(|style| style.bg(theme.surface_hover));
+            .child(crate::squircle::hover_plate(
+                SIDEBAR_ROW_GROUP,
+                theme.radius.sm,
+                Some(theme.surface_hover),
+                None,
+            ));
     }
     row
 }
@@ -1062,6 +1083,15 @@ pub const FAVORITE_RING_GAP: f32 = 1.5;
 pub const FAVORITE_RING_WIDTH: f32 = 1.5;
 pub const FAVORITE_RING_RADIUS: f32 =
     FAVORITE_TILE_RADIUS + FAVORITE_RING_GAP + FAVORITE_RING_WIDTH;
+
+/// Horizontal inset from the sidebar column's content edge to the favorites
+/// grid's cell edges — the grid's own inner padding, i.e. where the active
+/// tile's ring strokes. Sibling chrome that must share the grid's optical
+/// edges (the space-header hover plate, the sidebar divider) insets by this
+/// same amount instead of restating a number.
+pub fn favorites_grid_inset(theme: &Theme) -> Pixels {
+    theme.space.sm
+}
 
 pub fn favorites_grid_rows(count: usize, available_width: f32, gap: f32) -> Vec<usize> {
     if count == 0 {

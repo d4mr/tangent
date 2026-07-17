@@ -353,14 +353,14 @@ pub enum PaletteMode {
 /// drag that travels over the web-content region keeps updating the value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PickerDrag {
-    /// The 2D hue/saturation field puck (x -> hue, y -> saturation).
+    /// The circular manifold field (angle -> hue, radius -> depth).
     ColorField,
-    /// The horizontal grain (film-noise) track (x -> 0..1).
-    Grain,
-    /// A gradient stop marker on the stop bar (the wrapped index selects which
-    /// seed color). x -> the stop's offset (or shifts all stops when the
-    /// move-together link is on).
-    Stop(usize),
+    /// The wavy saturation dial (x -> s).
+    Saturation,
+    /// The rotating texture knob. `angular` when the grab started on the
+    /// ring (pointer angle drives the value); otherwise vertical drag-to-
+    /// rotate (1 degree per 1.2 px).
+    Knob { angular: bool },
 }
 
 /// Where a drag gesture started; decides what dropping means.

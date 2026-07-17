@@ -14,6 +14,8 @@ source_set("tangent_browser_ui") {
     "browser/extensions/extension_api_adapter.h",
     "browser/extensions/extension_topology.cc",
     "browser/extensions/extension_topology.h",
+    "browser/session/tangent_tab_restore_scope.cc",
+    "browser/session/tangent_tab_restore_scope.h",
     "browser/session/tangent_window_tag_controller.cc",
     "browser/session/tangent_window_tag_controller.h",
     "browser/tabs/display_context.cc",

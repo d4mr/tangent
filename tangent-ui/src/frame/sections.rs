@@ -80,7 +80,14 @@ impl SidebarView {
                 }),
             );
 
-        let mut section = div().flex().flex_col().pb(theme.space.md).child(header);
+        // flex_none: this section is a scroll-region child now — it must
+        // keep its content height, never compress to fit the viewport.
+        let mut section = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .pb(theme.space.md)
+            .child(header);
         if !collapsed {
             let visible = if show_all {
                 list.len()
@@ -390,7 +397,14 @@ impl SidebarView {
                 }),
             );
 
-        let mut section = div().flex().flex_col().pb(theme.space.md).child(header);
+        // flex_none: this section is a scroll-region child now — it must
+        // keep its content height, never compress to fit the viewport.
+        let mut section = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .pb(theme.space.md)
+            .child(header);
         if !collapsed {
             let visible = if show_all {
                 notes.len()

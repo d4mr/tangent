@@ -191,7 +191,35 @@ pub(super) struct SidebarView {
     /// exactly one column at offset 0). `pub(super)` for the rail's activity
     /// blend (spaces.rs).
     pub(super) swipe_ui: swipe::SwipeUi,
+    /// Scroll state of the ACTIVE column's mid region — everything between
+    /// the fixed space-header row and the fixed spaces rail (saved rows,
+    /// reading list, notes, divider, New Tab, the Today list) scrolls as ONE
+    /// region tracked here. Neighbor columns render the same region
+    /// `overflow_hidden` (display-only, from the top); the handle stays with
+    /// whichever column is Active.
+    scroll_handle: gpui::ScrollHandle,
+    /// The space the scroll offset currently belongs to; a space switch
+    /// resets the region to the top (matching the neighbor-column preview a
+    /// swipe showed).
+    scroll_space: Option<uuid::Uuid>,
+    /// Paint-derived scroll facts: (content exists above the viewport,
+    /// content exists below), written by the scroll region's paint probe from
+    /// the handle's offset/extent — layout-accurate, no polling. Render reads
+    /// this to drive the two hairline indicators; the probe requests one
+    /// animation frame when the pair changes so the flip is picked up even
+    /// when nothing else notifies.
+    hairline_targets: Rc<std::cell::Cell<(bool, bool)>>,
+    /// Hairline fade state (target visibility + flip Instant): a hairline
+    /// eases its opacity toward its target over ~120ms — top under the space
+    /// header, bottom above the spaces rail.
+    hairline_top: (bool, std::time::Instant),
+    hairline_bottom: (bool, std::time::Instant),
+    /// Frame pump alive while either hairline fade is mid-flight.
+    hairline_clock: AnimClock,
 }
+
+/// Hairline scroll-indicator fade duration.
+const HAIRLINE_FADE_MS: f32 = 120.0;
 
 impl BrowserFrame {
     pub(super) fn toggle_sidebar_animated(&mut self, cx: &mut Context<Self>) {
@@ -314,6 +342,12 @@ impl SidebarView {
             space_accent: None,
             palette_mode: PaletteMode::Closed,
             swipe_ui,
+            scroll_handle: gpui::ScrollHandle::new(),
+            scroll_space: None,
+            hairline_targets: Rc::new(std::cell::Cell::new((false, false))),
+            hairline_top: (false, std::time::Instant::now()),
+            hairline_bottom: (false, std::time::Instant::now()),
+            hairline_clock: AnimClock::new(),
         }
     }
 
@@ -444,7 +478,10 @@ impl SidebarView {
     /// map an absolute pointer position onto the probed region. Parent must
     /// be `relative()`; the probe overlays it. `try_borrow_mut` because paint
     /// can run while a render helper still holds the cell's borrow. Zones:
-    /// 1 = favorites grid, 2 = space header + saved list, 3 = Today tab list.
+    /// 1 = favorites grid, 2 = saved rows, 3 = Today tab list, 4 = the fixed
+    /// space-header row (the "drop under the space name" half of the saved
+    /// target), 5 = the scroll viewport (clips zone 2/3 hit-tests in
+    /// drag.rs — those zones live in scroll-content space).
     pub(super) fn drop_zone_probe(&self, zone: u8) -> impl IntoElement {
         let drag_ui = self.drag_ui.clone();
         gpui::canvas(
@@ -453,11 +490,39 @@ impl SidebarView {
                     match zone {
                         1 => ui.favorites_zone_bounds = Some(bounds),
                         2 => ui.saved_zone_bounds = Some(bounds),
+                        4 => ui.saved_header_bounds = Some(bounds),
+                        5 => ui.scroll_viewport_bounds = Some(bounds),
                         _ => ui.today_zone_bounds = Some(bounds),
                     }
                 }
             },
             |_bounds, _prepaint, _window, _cx| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    /// The scroll region's paint probe: derives the hairline-indicator facts
+    /// (content above the viewport / content below) from the scroll handle
+    /// AFTER layout has clamped the offset and measured the extent, writes
+    /// them into the shared cell, and requests exactly one animation frame on
+    /// a change so render picks the flip up — event-driven, no polling. Must
+    /// be a LATER sibling of the tracked scroll container (prepaint runs in
+    /// child order, so the handle's `max_offset` is current by this paint).
+    fn hairline_probe(&self) -> impl IntoElement {
+        let handle = self.scroll_handle.clone();
+        let targets = self.hairline_targets.clone();
+        gpui::canvas(
+            |_bounds, _window, _cx| {},
+            move |_bounds, _prepaint, window, _cx| {
+                let scrolled: f32 = -f32::from(handle.offset().y);
+                let extent: f32 = handle.max_offset().y.into();
+                let pair = (scrolled > 0.5, extent - scrolled > 0.5);
+                if targets.get() != pair {
+                    targets.set(pair);
+                    window.request_animation_frame();
+                }
+            },
         )
         .absolute()
         .inset_0()
@@ -473,6 +538,7 @@ impl SidebarView {
 
         let mut button = div()
             .id("new-tab")
+            .flex_none()
             .flex()
             .items_center()
             .h(theme.metrics.sidebar_row_height)
@@ -497,7 +563,9 @@ impl SidebarView {
         }
 
         button
-            .gap(theme.space.sm)
+            // md gap after the 16px glyph slot: the label starts on the same
+            // vertical axis as the tab-row titles (favicon slot 16 + mr md).
+            .gap(theme.space.md)
             .child(crate::icons::icon(
                 crate::icons::PLUS,
                 px(16.0),
@@ -542,51 +610,125 @@ impl SidebarView {
         .into_any_element()
     }
 
+    /// The leading slot shows the SPACE'S ICON, becoming a chevron only while
+    /// the row is hovered — except when the saved section is collapsed WITH
+    /// saved tabs in it, where the chevron affordance stays put.
     pub(super) fn render_space_header(
         &self,
         space: &crate::state::Space,
         role: ColumnRole,
+        has_saved: bool,
+        drag_highlight: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme.borrow().clone();
         let collapsed = self.saved_collapsed;
+        let show_identity = !collapsed || !has_saved;
+        let menu_space_id = space.id.to_string();
+        let chevron = crate::icons::icon(
+            if collapsed {
+                crate::icons::CHEVRON_RIGHT
+            } else {
+                crate::icons::CHEVRON_DOWN
+            },
+            px(13.0),
+            theme.text_muted,
+        );
         div()
             .id("space-header")
             .group("space-header")
+            .relative()
             .flex()
             .items_center()
-            .gap(theme.space.sm)
             // Collapsible header: transparent at rest; hover alone reveals the
             // row affordance so it cannot read as another selected tab.
             .h(px(34.0))
             .px(theme.space.md)
             .rounded(theme.radius.md)
             .cursor_pointer()
-            .hover(|s| s.bg(theme.surface_hover))
+            // A dragged tab hovering the saved target lights the whole row
+            // (the rows half lights in the scroll region beneath).
+            .when(drag_highlight, |el| el.bg(theme.surface_active))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.toggle_saved_tabs(cx);
                 }),
             )
+            // Right-click anywhere on the row = the ellipsis menu (same host
+            // event, so items and anchoring are identical by construction).
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, _| {
+                    this.bridge.emit(HostEvent::SpaceMenuRequested {
+                        space_id: menu_space_id.clone(),
+                    });
+                }),
+            )
             .text_size(theme.text.space_title)
             .text_color(theme.text_primary)
+            // Hover plate as an INSET layer (first child paints beneath the
+            // content): its edges align exactly with the favorites grid's
+            // cell edges (components::favorites_grid_inset), not the full row.
             .child(
                 div()
-                    .size(px(18.0))
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(components::favorites_grid_inset(&theme))
+                    .right(components::favorites_grid_inset(&theme))
+                    .rounded(theme.radius.md)
+                    .invisible()
+                    .group_hover("space-header", |s| s.visible())
+                    .bg(theme.surface_hover),
+            )
+            .child({
+                // Leading slot: 16px (row-favicon geometry — its center sits
+                // on the same axis as the tab rows' favicons) + md gutter so
+                // the space name aligns with the row titles beneath.
+                let slot = div()
+                    .size(px(16.0))
+                    .mr(theme.space.md)
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .child(crate::icons::icon(
-                        if collapsed {
-                            crate::icons::CHEVRON_RIGHT
-                        } else {
-                            crate::icons::CHEVRON_DOWN
-                        },
-                        px(13.0),
-                        theme.text_muted,
-                    )),
-            )
+                    .justify_center();
+                if show_identity {
+                    // Icon at rest, chevron only under the pointer.
+                    let icon_value = if space.icon.trim().is_empty() {
+                        crate::space_icon::default_emoji(&space.id).to_string()
+                    } else {
+                        space.icon.clone()
+                    };
+                    slot.relative()
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .group_hover("space-header", |s| s.invisible())
+                                .child(crate::space_icon::render(
+                                    &icon_value,
+                                    px(14.0),
+                                    theme.text_secondary,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .invisible()
+                                .group_hover("space-header", |s| s.visible())
+                                .child(chevron),
+                        )
+                } else {
+                    slot.child(chevron)
+                }
+            })
             .child({
                 // Inline rename: show an editable field (buffer + caret) in
                 // place of the name when this space is the rename target.
@@ -643,6 +785,7 @@ impl SidebarView {
                     .items_center()
                     .justify_center()
                     .size(px(20.0))
+                    .ml(theme.space.sm)
                     .rounded(theme.radius.sm)
                     .text_color(theme.text_muted)
                     .invisible()
@@ -811,7 +954,9 @@ impl SidebarView {
             &theme,
             is_active,
         )
-        .group("saved-row")
+        // The row's group comes from `sidebar_row` (SIDEBAR_ROW_GROUP): its
+        // squircle hover plate keys off it, and the hover control below
+        // shares it. Setting a per-caller group here would REPLACE it.
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |_, event: &gpui::MouseDownEvent, _, cx| {
@@ -855,7 +1000,7 @@ impl SidebarView {
                 .ml(theme.space.sm)
                 .rounded(theme.radius.sm)
                 .invisible()
-                .group_hover("saved-row", |s| s.visible())
+                .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
                 .hover(|s| s.bg(theme.surface_hover))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -988,7 +1133,8 @@ impl SidebarView {
             &theme,
             is_active,
         )
-        .group("tab-row")
+        // Group comes from `sidebar_row` (SIDEBAR_ROW_GROUP) — the squircle
+        // hover plate and the close control both key off it.
         .justify_between()
         .on_mouse_down(
             MouseButton::Left,
@@ -1137,7 +1283,7 @@ impl SidebarView {
                 .ml(theme.space.sm)
                 .rounded(theme.radius.sm)
                 .invisible()
-                .group_hover("tab-row", |s| s.visible())
+                .group_hover(components::SIDEBAR_ROW_GROUP, |s| s.visible())
                 .hover(|s| s.bg(theme.surface_hover))
                 .on_mouse_down(
                     MouseButton::Left,
@@ -1187,21 +1333,37 @@ impl SidebarView {
                 }
                 .into(),
             ))
+            .group("favorite-tile")
             .flex()
             .items_center()
             .justify_center()
             .w_full()
             .h(px(components::FAVORITE_TILE_HEIGHT))
             .rounded(px(components::FAVORITE_TILE_RADIUS))
+            // The plate is a squircle path (crate::squircle), not a quad bg.
             // Active tab rests one alpha step up; hover meets it there and
             // both read on light and dark fills (the steps are alpha-only,
-            // so the lighten/darken direction is preserved).
-            .bg(if is_active {
-                style.fill_hover
-            } else {
-                style.fill
+            // so the lighten/darken direction is preserved). Hover REPLACES
+            // the rest fill (visibility swap), never stacks on it.
+            .map(|tile| {
+                let radius = px(components::FAVORITE_TILE_RADIUS);
+                if is_active {
+                    tile.child(crate::squircle::plate(radius, Some(style.fill_hover), None))
+                } else {
+                    tile.child(crate::squircle::rest_plate(
+                        "favorite-tile",
+                        radius,
+                        Some(style.fill),
+                        None,
+                    ))
+                    .child(crate::squircle::hover_plate(
+                        "favorite-tile",
+                        radius,
+                        Some(style.fill_hover),
+                        None,
+                    ))
+                }
             })
-            .hover(|s| s.bg(style.fill_hover))
             // No `.active()` pressed fill, same rationale as sidebar_row:
             // activating a tile hands focus to the web contents, so the
             // mouse-up that clears the pressed state may never reach GPUI
@@ -1337,6 +1499,42 @@ impl SidebarView {
         let favorites_hint_dismissed =
             BROWSER.with(|browser| browser.borrow().favorites_hint_dismissed);
 
+        // Hairline scroll indicators (Active column only): targets are the
+        // paint probe's derived facts (content above / below the viewport);
+        // a flip restamps the fade Instant and the ~120ms ease runs toward
+        // the new target. The clock pumps frames only while a fade is
+        // mid-flight — steady state costs nothing.
+        let (hairline_top_alpha, hairline_bottom_alpha) = if interactive {
+            let (top_target, bottom_target) = self.hairline_targets.get();
+            let now = std::time::Instant::now();
+            if top_target != self.hairline_top.0 {
+                self.hairline_top = (top_target, now);
+            }
+            if bottom_target != self.hairline_bottom.0 {
+                self.hairline_bottom = (bottom_target, now);
+            }
+            let fade = |(visible, since): (bool, std::time::Instant)| {
+                let t = eased_out_cubic(
+                    (since.elapsed().as_secs_f32() * 1000.0 / HAIRLINE_FADE_MS).min(1.0),
+                );
+                if visible {
+                    t
+                } else {
+                    1.0 - t
+                }
+            };
+            let fading = |view: &SidebarView| {
+                view.hairline_top.1.elapsed().as_millis() < HAIRLINE_FADE_MS as u128 + 20
+                    || view.hairline_bottom.1.elapsed().as_millis() < HAIRLINE_FADE_MS as u128 + 20
+            };
+            if fading(self) {
+                self.hairline_clock.ensure_running(cx, move |view| fading(view));
+            }
+            (fade(self.hairline_top), fade(self.hairline_bottom))
+        } else {
+            (0.0, 0.0)
+        };
+
         // Zone-hover flags for the live drag (bounds are last paint's — one
         // frame of lag is imperceptible). The drag itself is root-owned; its
         // state lives in the shared [`DragUi`] cell. A Neighbor column never
@@ -1353,8 +1551,17 @@ impl SidebarView {
                     drag.source == crate::state::DragSource::List,
                     ui.favorites_zone_bounds
                         .is_some_and(|bounds| bounds.contains(&drag.position)),
-                    ui.saved_zone_bounds
-                        .is_some_and(|bounds| bounds.contains(&drag.position)),
+                    // The saved target is the fixed header ∪ the rows zone;
+                    // the rows live in scroll-content space, so their hit is
+                    // clipped by the scroll viewport — mirrors drag.rs.
+                    ui.saved_header_bounds
+                        .is_some_and(|bounds| bounds.contains(&drag.position))
+                        || (ui
+                            .saved_zone_bounds
+                            .is_some_and(|bounds| bounds.contains(&drag.position))
+                            && ui
+                                .scroll_viewport_bounds
+                                .is_none_or(|viewport| viewport.contains(&drag.position))),
                     (ui.drag_insert_slot, ui.saved_insert_slot),
                 ),
                 None => (false, false, false, (None, None)),
@@ -1502,61 +1709,172 @@ impl SidebarView {
                 }
                 sidebar.child(zone)
             })
+            // Space header (FIXED chrome, like the favorites grid above it):
+            // dropping a tab on it saves the tab (zone 4 — the saved rows,
+            // zone 2, live at the top of the scroll region beneath).
             .when_some(space.cloned(), |col, space| {
-                // Saved rows with the insertion line at the
-                // hovered slot while a Today tab drags over.
-                let mut rows: Vec<gpui::AnyElement> = Vec::new();
-                for (ix, saved_tab) in active_saved.iter().enumerate() {
-                    if saved_insert_slot == Some(ix) {
-                        rows.push(self.render_insert_line().into_any_element());
-                    }
-                    rows.push(self.render_saved_tab_row(saved_tab, cx).into_any_element());
-                }
-                if saved_insert_slot == Some(active_saved.len()) {
-                    rows.push(self.render_insert_line().into_any_element());
-                }
-                let mut zone = div()
-                    .relative()
+                col.child(
+                    div()
+                        .relative()
+                        .when(interactive, |el| el.child(self.drop_zone_probe(4)))
+                        .child(self.render_space_header(
+                            &space,
+                            role,
+                            !active_saved.is_empty(),
+                            drag_over_saved && dragging_regular,
+                            cx,
+                        )),
+                )
+            })
+            // THE SCROLL REGION: everything between the fixed space header
+            // and the fixed spaces rail — saved rows, reading list, notes,
+            // divider, New Tab, Today list — scrolls as ONE surface. The
+            // outer wrapper is the viewport (relative, for the hairline
+            // indicators and the paint probes); the inner stateful column
+            // owns the scroll, tracked by `scroll_handle` on the Active
+            // column. While the swipe sheet is live the region keeps its
+            // tracked offset but drops to overflow_hidden so wheel deltas
+            // cannot scroll a column riding under the finger; a Neighbor
+            // column is display-only and always overflow_hidden (top).
+            .child({
+                let swipe_live = self.swipe_ui.borrow().is_some();
+                let scroll = div()
+                    .id("space-scroll")
+                    .size_full()
                     .flex()
                     .flex_col()
-                    .pb(theme.space.md)
-                    .rounded(theme.radius.md)
-                    .when(interactive, |el| el.child(self.drop_zone_probe(2)))
-                    .child(self.render_space_header(&space, role, cx))
-                    // Rows compress/fade as one group. A live
-                    // tab drag reveals them immediately so the
-                    // drop target is never blind.
-                    .child({
-                        let visibility = if dragging_regular {
+                    .map(|scroll| {
+                        if interactive {
+                            let scroll = scroll.track_scroll(&self.scroll_handle);
+                            if swipe_live {
+                                scroll.overflow_hidden()
+                            } else {
+                                scroll.overflow_y_scroll()
+                            }
+                        } else {
+                            scroll.overflow_hidden()
+                        }
+                    })
+                    .when_some(space.cloned(), |col, _space| {
+                        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                        for (ix, saved_tab) in active_saved.iter().enumerate() {
+                            if saved_insert_slot == Some(ix) {
+                                rows.push(self.render_insert_line().into_any_element());
+                            }
+                            rows.push(self.render_saved_tab_row(saved_tab, cx).into_any_element());
+                        }
+                        if saved_insert_slot == Some(active_saved.len()) {
+                            rows.push(self.render_insert_line().into_any_element());
+                        }
+                        // Reveal factor: rows compress/fade as one group; a
+                        // live tab drag reveals them immediately so the drop
+                        // target is never blind. The zone's trailing padding
+                        // scales with it so a collapsed/empty section adds no
+                        // phantom gap above the divider (vertical rhythm).
+                        let reveal = if dragging_regular {
                             1.0
+                        } else if active_saved.is_empty() {
+                            0.0
                         } else {
                             saved_visibility
                         };
-                        let row_height = f32::from(theme.metrics.sidebar_row_height);
-                        div()
+                        let mut zone = div()
+                            .relative()
+                            .flex_none()
                             .flex()
                             .flex_col()
-                            .h(px(row_height * active_saved.len() as f32 * visibility))
-                            .opacity(visibility)
-                            .overflow_hidden()
-                            .children(rows)
-                    });
-                if drag_over_saved && dragging_regular {
-                    zone = zone.bg(theme.surface_active);
-                }
-                col.child(zone)
-            })
-            .child(self.render_reading_list_section(cx))
-            .child(self.render_notes_section(space_id, cx))
-            .child(
+                            .pb(px(f32::from(theme.space.md) * reveal))
+                            .rounded(theme.radius.md)
+                            .when(interactive, |el| el.child(self.drop_zone_probe(2)))
+                            .child({
+                                let visibility = if dragging_regular {
+                                    1.0
+                                } else {
+                                    saved_visibility
+                                };
+                                let row_height = f32::from(theme.metrics.sidebar_row_height);
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .h(px(row_height * active_saved.len() as f32 * visibility))
+                                    .opacity(visibility)
+                                    .overflow_hidden()
+                                    .children(rows)
+                            });
+                        if drag_over_saved && dragging_regular {
+                            zone = zone.bg(theme.surface_active);
+                        }
+                        col.child(zone)
+                    })
+                    .child(self.render_reading_list_section(cx))
+                    .child(self.render_notes_section(space_id, cx))
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(1.0))
+                            .mx(components::favorites_grid_inset(&theme))
+                            .my(theme.space.sm)
+                            .bg(theme.border),
+                    )
+                    .child(self.render_new_tab_button(palette_mode, cx))
+                    .child(self.render_today_list(
+                        &regular,
+                        active_tab_id,
+                        &other_active_tabs,
+                        drag_insert_slot,
+                        interactive,
+                        cx,
+                    ));
                 div()
-                    .h(px(1.0))
-                    .mx(theme.space.md)
-                    .my(theme.space.sm)
-                    .bg(theme.border),
-            )
-            .child(self.render_new_tab_button(palette_mode, cx))
-            .child({
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .child(scroll)
+                    .when(interactive, |el| {
+                        // Viewport probe (drop-zone clipping) + the hairline
+                        // probe — both AFTER the scroll child so its prepaint
+                        // has already clamped the offset / measured the
+                        // extent this frame.
+                        el.child(self.drop_zone_probe(5))
+                            .child(self.hairline_probe())
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(1.0))
+                                    .bg(theme.border)
+                                    .opacity(hairline_top_alpha),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .bottom_0()
+                                    .left_0()
+                                    .right_0()
+                                    .h(px(1.0))
+                                    .bg(theme.border)
+                                    .opacity(hairline_bottom_alpha),
+                            )
+                    })
+            })
+    }
+
+    /// The Today (ephemeral) tab list: the regular rows with split pairs
+    /// fused, arrival/departure row animation, and the drag insertion line.
+    /// Lives at the bottom of the scroll region.
+    fn render_today_list(
+        &self,
+        regular: &[&crate::state::Tab],
+        active_tab_id: Option<uuid::Uuid>,
+        other_active_tabs: &[uuid::Uuid],
+        drag_insert_slot: Option<usize>,
+        interactive: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme.borrow().clone();
+        {
                 // Today list. While a List drag hovers it, a
                 // thin line marks the insertion slot.
                 // Split members render ADJACENT (registry
@@ -1615,7 +1933,10 @@ impl SidebarView {
                                         .flex()
                                         .items_center()
                                         .h(px(row_h))
-                                        .px(px(10.0))
+                                        // Same inset token as the live rows
+                                        // (sidebar_row px) so the ghost never
+                                        // shifts during its collapse.
+                                        .px(theme.space.md)
                                         .text_size(theme.text.sidebar_row)
                                         .text_color(theme.text_secondary)
                                         .child(self.render_favicon_slot(tab, true))
@@ -1697,17 +2018,21 @@ impl SidebarView {
                 if drag_insert_slot == Some(regular.len()) {
                     rows.push(self.render_insert_line().into_any_element());
                 }
+                // Content-sized inside the scroll region (flex_none: scroll
+                // children must never compress to fit the viewport). Drops in
+                // the empty run beneath the last row still append — drag.rs
+                // treats everything below the zone's top, clipped by the
+                // scroll viewport, as the Today target.
                 div()
                     .relative()
+                    .flex_none()
                     .flex()
                     .flex_col()
-                    .flex_1()
                     .pt(theme.space.md)
                     .gap(px(1.0))
-                    .overflow_hidden()
                     .when(interactive, |el| el.child(self.drop_zone_probe(3)))
                     .children(rows)
-            })
+        }
     }
 }
 
@@ -1751,6 +2076,20 @@ impl Render for SidebarView {
             (state.active_space_id, state.effective_sidebar_width())
         };
         let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
+
+        // A space switch resets the scroll region to the top — matching the
+        // from-the-top preview a swipe's neighbor column showed — and settles
+        // the hairline fades instantly (the next paint probe re-derives their
+        // targets for the new content).
+        if self.scroll_space != active_space_id {
+            self.scroll_space = active_space_id;
+            self.scroll_handle.set_offset(gpui::Point::default());
+            self.hairline_targets.set((false, false));
+            let settled = std::time::Instant::now()
+                - std::time::Duration::from_millis(HAIRLINE_FADE_MS as u64 + 30);
+            self.hairline_top = (false, settled);
+            self.hairline_bottom = (false, settled);
+        }
 
         // Swipe-sheet snapshot: anchor + display progress, under a scoped
         // borrow. The machine (begin/move/release/settle/commit) lives on

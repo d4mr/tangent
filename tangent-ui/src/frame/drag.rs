@@ -21,10 +21,23 @@ pub(super) struct DragUi {
     /// each paint by a sidebar `canvas` probe so drops can be hit-tested
     /// manually.
     pub(super) favorites_zone_bounds: Option<Bounds<gpui::Pixels>>,
-    /// Window-space bounds of the space-header + saved-tabs drop zone.
+    /// Window-space bounds of the saved-tabs rows drop zone (the rows only —
+    /// the space header above them is FIXED while the rows scroll, so it
+    /// records separately as `saved_header_bounds`; "over saved" is the
+    /// union).
     pub(super) saved_zone_bounds: Option<Bounds<gpui::Pixels>>,
+    /// Window-space bounds of the fixed space-header row ("drop under the
+    /// space name saves it" — the header half of the saved drop target).
+    pub(super) saved_header_bounds: Option<Bounds<gpui::Pixels>>,
     /// Window-space bounds of the ephemeral (Today) tab list.
     pub(super) today_zone_bounds: Option<Bounds<gpui::Pixels>>,
+    /// Window-space bounds of the sidebar's scroll viewport (the region
+    /// between the fixed space header and the spaces rail). The saved-rows
+    /// and Today zones live in SCROLL CONTENT space — their recorded bounds
+    /// can extend beyond the visible clip — so zone hit-tests intersect with
+    /// this viewport: a drop over the rail (or past the clip) must not land
+    /// in a zone that is merely laid out there.
+    pub(super) scroll_viewport_bounds: Option<Bounds<gpui::Pixels>>,
     /// While a drag (any source) hovers the Today list: the insertion slot
     /// under the cursor (index into the regular-tab list; `len` = after the
     /// last row). Drives the insertion-line indicator and positioned drops.
@@ -115,16 +128,36 @@ impl BrowserFrame {
                 }
             }
             if drag.active {
-                // Zone under the cursor (haptic on transitions only).
+                // Zone under the cursor (haptic on transitions only). The
+                // favorites grid and the space header are fixed chrome; the
+                // saved rows and Today list are scroll content, so their hit
+                // is clipped by the scroll viewport (see the field docs).
+                let in_viewport = |bounds: &Bounds<gpui::Pixels>| {
+                    bounds.contains(&position)
+                        && ui
+                            .scroll_viewport_bounds
+                            .is_none_or(|viewport| viewport.contains(&position))
+                };
                 let over_favorites = ui
                     .favorites_zone_bounds
                     .is_some_and(|bounds| bounds.contains(&position));
-                let over_saved = ui
-                    .saved_zone_bounds
+                let over_saved_header = ui
+                    .saved_header_bounds
                     .is_some_and(|bounds| bounds.contains(&position));
-                let over_today = ui
-                    .today_zone_bounds
-                    .is_some_and(|bounds| bounds.contains(&position));
+                let over_saved_rows = ui.saved_zone_bounds.is_some_and(|bounds| in_viewport(&bounds));
+                let over_saved = over_saved_header || over_saved_rows;
+                // Today: the zone is content-sized now that it scrolls, so
+                // everything BELOW its top (still clipped by the viewport)
+                // counts — a drop in the empty run beneath the last row
+                // appends, exactly as when the list was a flex-fill region.
+                let over_today = ui.today_zone_bounds.is_some_and(|bounds| {
+                    position.y >= bounds.top()
+                        && position.x >= bounds.left()
+                        && position.x <= bounds.right()
+                        && ui
+                            .scroll_viewport_bounds
+                            .is_none_or(|viewport| viewport.contains(&position))
+                });
                 let zone = if over_favorites {
                     1
                 } else if over_saved {
@@ -167,12 +200,18 @@ impl BrowserFrame {
                 // hovers the saved area (line + slot haptics, mirroring the
                 // list-side feel).
                 let saved_slot = if drag.source == crate::state::DragSource::List && over_saved {
-                    ui.saved_zone_bounds.map(|zone_bounds| {
-                        let row_h: f32 = f32::from(self.theme.metrics.sidebar_row_height);
-                        // Rows start below the space-header row.
-                        let y: f32 = (position.y - zone_bounds.top()).into();
-                        (((y - row_h) / row_h + 0.5).floor().max(0.0) as usize).min(saved_count)
-                    })
+                    if over_saved_rows {
+                        ui.saved_zone_bounds.map(|zone_bounds| {
+                            let row_h: f32 = f32::from(self.theme.metrics.sidebar_row_height);
+                            // The zone is the rows themselves (the header is
+                            // fixed chrome above the scroll region).
+                            let y: f32 = (position.y - zone_bounds.top()).into();
+                            ((y / row_h + 0.5).floor().max(0.0) as usize).min(saved_count)
+                        })
+                    } else {
+                        // Hovering the header: insert at the top of the list.
+                        Some(0)
+                    }
                 } else {
                     None
                 };
@@ -213,9 +252,15 @@ impl BrowserFrame {
                 let over_favorites = ui
                     .favorites_zone_bounds
                     .is_some_and(|bounds| bounds.contains(&position));
+                // Same union + viewport clip as update_tab_drag: the header
+                // is fixed chrome, the rows are (clipped) scroll content.
                 let over_saved = ui
-                    .saved_zone_bounds
-                    .is_some_and(|bounds| bounds.contains(&position));
+                    .saved_header_bounds
+                    .is_some_and(|bounds| bounds.contains(&position))
+                    || (ui.saved_zone_bounds.is_some_and(|bounds| bounds.contains(&position))
+                        && ui
+                            .scroll_viewport_bounds
+                            .is_none_or(|viewport| viewport.contains(&position)));
                 (drag, slot, saved_slot, over_favorites, over_saved)
             };
             // Union-index map for reorders, read from the host-pushed

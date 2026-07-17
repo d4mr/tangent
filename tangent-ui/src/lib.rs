@@ -21,7 +21,9 @@ pub mod frame;
 pub mod generated;
 pub mod host_event;
 pub mod icons;
+pub mod oklch;
 pub mod space_icon;
+pub mod squircle;
 pub mod state;
 pub mod theme;
 

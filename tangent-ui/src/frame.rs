@@ -1012,8 +1012,11 @@ impl Render for BrowserFrame {
         // Window height in logical px: every frame region slices the
         // window-space theme gradient against it (see frame_fill_children /
         // Theme::frame_fill_band), so regions painted as separate elements
-        // resolve identical colors at shared boundaries.
-        let viewport_height = window.viewport_size().height;
+        // resolve identical colors at shared boundaries. Width feeds the
+        // island-shadow band geometry below.
+        let viewport_size = window.viewport_size();
+        let viewport_height = viewport_size.height;
+        let viewport_width = viewport_size.width;
         // Library exit-slide drain FIRST, before any other state borrow this
         // frame: at t>=1 the library is gone and this very frame paints the
         // plain sidebar at the snapped-back width. This stays ROOT-side even
@@ -1530,6 +1533,75 @@ impl Render for BrowserFrame {
                         viewport_height,
                     )),
             )
+            .child({
+                let island_left = sidebar_width;
+                let island_top = edge + bar_height;
+                let island_width =
+                    px(f32::from(viewport_width - island_left - edge).max(0.0));
+                let island_height =
+                    px(f32::from(viewport_height - island_top - edge).max(0.0));
+                let island_bottom = island_top + island_height;
+                let shadows = theme.island_shadow();
+                // The shadow carrier: the island's rounded rect, offset into
+                // the current band's local space, wearing only shadows.
+                let carrier = |dx: gpui::Pixels, dy: gpui::Pixels, shadows: Vec<gpui::BoxShadow>| {
+                    div()
+                        .absolute()
+                        .left(dx)
+                        .top(dy)
+                        .w(island_width)
+                        .h(island_height)
+                        .rounded(radius)
+                        .shadow(shadows)
+                };
+                div()
+                    .absolute()
+                    .inset_0()
+                    // Above the island (top bar region).
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .right_0()
+                            .h(island_top)
+                            .overflow_hidden()
+                            .child(carrier(island_left, island_top, shadows.clone())),
+                    )
+                    // Below the island (bottom strip).
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top(island_bottom)
+                            .bottom_0()
+                            .overflow_hidden()
+                            .child(carrier(island_left, island_top - island_bottom, shadows.clone())),
+                    )
+                    // Left of the island (sidebar column).
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(island_top)
+                            .w(island_left)
+                            .h(island_height)
+                            .overflow_hidden()
+                            .child(carrier(island_left, px(0.0), shadows.clone())),
+                    )
+                    // Right of the island (right edge strip).
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top(island_top)
+                            .w(edge)
+                            .h(island_height)
+                            .overflow_hidden()
+                            .child(carrier(-island_width, px(0.0), shadows)),
+                    )
+            })
             // Sidebar control lives beside the traffic lights, not inside the
             // active space header. It tracks the shrinking edge during the
             // collapse so the whole chrome moves as one object.

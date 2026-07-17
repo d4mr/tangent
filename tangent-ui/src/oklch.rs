@@ -1,0 +1,613 @@
+//! OKLCH color math for the opinionated theme system.
+//!
+//! This module is the numeric heart of the space-theme color system: exact
+//! Oklab <-> sRGB conversions (Björn Ottosson's published constants), an sRGB
+//! gamut probe, and the *aesthetic* constraint curve `C_max(L, H)` that makes
+//! every reachable color livable: darks near the gamut ceiling, mids forced
+//! dusty, lights creamy.
+//!
+//! The user-facing manifold has exactly three continuous controls:
+//! hue `H` (degrees), depth `r` (puck radius -> lightness via [`puck_lightness`])
+//! and saturation `s` (fraction of the allowed chroma budget). Everything the
+//! chrome paints — the 3-stop frame gradient, the accent, the light-appearance
+//! re-projection — derives deterministically from one constrained seed
+//! ([`constrain`]) through the functions here. Stored seeds (hex strings from
+//! the host registry) re-enter the manifold via [`project_stored`].
+
+use crate::theme::Appearance;
+use gpui::Hsla;
+
+/// A color in OKLCH (Oklab in cylindrical form). `l` in 0..=1, `c >= 0`,
+/// `h_deg` in degrees (callers keep it in 0..360 but any value works — the
+/// trig wraps).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Oklch {
+    pub l: f32,
+    pub c: f32,
+    pub h_deg: f32,
+}
+
+// --- sRGB transfer -----------------------------------------------------------
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+// --- Oklab <-> linear sRGB (Ottosson's published matrices) -------------------
+
+fn oklab_to_linear_srgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
+    let l_ = l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
+    let m_ = l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
+    let s_ = l - 0.089_484_177_5 * a - 1.291_485_548_0 * b;
+    let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    (
+        4.076_741_662_1 * l3 - 3.307_711_591_3 * m3 + 0.230_969_929_2 * s3,
+        -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3,
+        -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701_0 * s3,
+    )
+}
+
+fn linear_srgb_to_oklab(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let l = 0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b;
+    let m = 0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b;
+    let s = 0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b;
+    let (l_, m_, s_) = (l.cbrt(), m.cbrt(), s.cbrt());
+    (
+        0.210_454_255_3 * l_ + 0.793_617_785_0 * m_ - 0.004_072_046_8 * s_,
+        1.977_998_495_1 * l_ - 2.428_592_205_0 * m_ + 0.450_593_709_9 * s_,
+        0.025_904_037_1 * l_ + 0.782_771_766_2 * m_ - 0.808_675_766_0 * s_,
+    )
+}
+
+impl Oklch {
+    /// Non-linear sRGB components in 0..=1, channel-clamped (callers stay in
+    /// gamut by construction; the clamp only absorbs float dust).
+    pub fn to_srgb(self) -> (f32, f32, f32) {
+        let h = self.h_deg.to_radians();
+        let (a, b) = (self.c * h.cos(), self.c * h.sin());
+        let (lr, lg, lb) = oklab_to_linear_srgb(self.l, a, b);
+        (
+            linear_to_srgb(lr.clamp(0.0, 1.0)),
+            linear_to_srgb(lg.clamp(0.0, 1.0)),
+            linear_to_srgb(lb.clamp(0.0, 1.0)),
+        )
+    }
+
+    /// From non-linear sRGB components in 0..=1.
+    pub fn from_srgb(r: f32, g: f32, b: f32) -> Self {
+        let (l, a, bb) = linear_srgb_to_oklab(
+            srgb_to_linear(r.clamp(0.0, 1.0)),
+            srgb_to_linear(g.clamp(0.0, 1.0)),
+            srgb_to_linear(b.clamp(0.0, 1.0)),
+        );
+        let c = a.hypot(bb);
+        let h_deg = bb.atan2(a).to_degrees().rem_euclid(360.0);
+        Oklch { l, c, h_deg }
+    }
+
+    /// To the chrome's HSL representation (opaque) via sRGB.
+    pub fn to_hsla(self) -> Hsla {
+        let (r, g, b) = self.to_srgb();
+        let (h, s, l) = crate::theme::rgb_to_hsl(r, g, b);
+        Hsla { h, s, l, a: 1.0 }
+    }
+
+    /// From the chrome's HSL representation (alpha ignored) via sRGB.
+    pub fn from_hsla(color: Hsla) -> Self {
+        let (r, g, b) = crate::theme::hsl_to_rgb(color.h, color.s, color.l);
+        Self::from_srgb(r, g, b)
+    }
+
+    /// `"#rrggbb"` (the persisted seed format).
+    pub fn to_hex(self) -> String {
+        let (r, g, b) = self.to_srgb();
+        let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!("#{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
+    }
+}
+
+// --- Gamut probe -------------------------------------------------------------
+
+/// `(l, c, h)` is inside sRGB iff every linear channel lands in
+/// `[-1e-4, 1.0001]` (the epsilon absorbs f32 matrix noise).
+fn in_gamut(l: f32, c: f32, h_deg: f32) -> bool {
+    let h = h_deg.to_radians();
+    let (a, b) = (c * h.cos(), c * h.sin());
+    let (r, g, bl) = oklab_to_linear_srgb(l, a, b);
+    const EPS: f32 = 1e-4;
+    (-EPS..=1.0 + EPS).contains(&r)
+        && (-EPS..=1.0 + EPS).contains(&g)
+        && (-EPS..=1.0 + EPS).contains(&bl)
+}
+
+/// Maximum sRGB-gamut chroma at `(L, H)`: binary search, 24 iterations,
+/// hi = 0.4 (no sRGB hue exceeds C 0.4). ~24 Oklab->RGB conversions; called
+/// on picker interaction / theme resolve only, no caching needed.
+pub fn gamut_max_chroma(l: f32, h_deg: f32) -> f32 {
+    let (mut lo, mut hi) = (0.0_f32, 0.4_f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5;
+        if in_gamut(l, mid, h_deg) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+// --- The constraint curve C_max(L, H) ---------------------------------------
+
+/// Base chroma budget `B(L)`: piecewise-linear anchors, blue/violet reference
+/// (`k = 1`). Peak in the rich-dark band (L 0.28–0.38), hard taper through the
+/// neon-prone mids, gentle in the light band, backed off near black.
+const B_ANCHORS: [(f32, f32); 9] = [
+    (0.13, 0.045),
+    (0.20, 0.080),
+    (0.28, 0.105),
+    (0.38, 0.105),
+    (0.50, 0.080),
+    (0.62, 0.062),
+    (0.75, 0.055),
+    (0.85, 0.050),
+    (0.93, 0.035),
+];
+
+/// Hue correction `k(H)`: piecewise-linear on the hue circle (wrap-around).
+/// Yellows/lime carry the harshest penalty; blues and violets get the full
+/// budget.
+const K_ANCHORS: [(f32, f32); 11] = [
+    (25.0, 0.80),
+    (55.0, 0.75),
+    (85.0, 0.60),
+    (110.0, 0.55),
+    (145.0, 0.65),
+    (175.0, 0.80),
+    (230.0, 0.95),
+    (265.0, 1.00),
+    (300.0, 1.00),
+    (330.0, 0.90),
+    (355.0, 0.85),
+];
+
+/// The base budget `B(L)`. L outside [0.13, 0.93] clamps to the end anchors.
+pub fn base_budget(l: f32) -> f32 {
+    let first = B_ANCHORS[0];
+    let last = B_ANCHORS[B_ANCHORS.len() - 1];
+    if l <= first.0 {
+        return first.1;
+    }
+    if l >= last.0 {
+        return last.1;
+    }
+    for pair in B_ANCHORS.windows(2) {
+        let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
+        if l <= x1 {
+            return y0 + (y1 - y0) * (l - x0) / (x1 - x0);
+        }
+    }
+    last.1
+}
+
+/// The hue correction `k(H)`, wrap-around linear between anchors.
+pub fn hue_budget(h_deg: f32) -> f32 {
+    let mut h = h_deg.rem_euclid(360.0);
+    let first = K_ANCHORS[0];
+    // Wrap segment 355 deg -> 25 deg crosses 0.
+    if h < first.0 {
+        h += 360.0;
+    }
+    let wrap = (first.0 + 360.0, first.1);
+    let mut prev = K_ANCHORS[0];
+    for &anchor in K_ANCHORS.iter().skip(1).chain(std::iter::once(&wrap)) {
+        if h <= anchor.0 {
+            let (x0, y0) = prev;
+            let (x1, y1) = anchor;
+            return y0 + (y1 - y0) * (h - x0) / (x1 - x0);
+        }
+        prev = anchor;
+    }
+    1.0
+}
+
+/// The aesthetic ceiling: `min(k(H)·B(L), 0.96·gamut_max_chroma(L, H))`.
+/// The gamut clamp only binds at dark teals / light blues and reds; everywhere
+/// else the design budget is the constraint (neon is unreachable by design).
+pub fn c_max(l: f32, h_deg: f32) -> f32 {
+    (hue_budget(h_deg) * base_budget(l)).min(0.96 * gamut_max_chroma(l, h_deg))
+}
+
+/// The control manifold -> a concrete, always-in-gamut color:
+/// `OKLCH(L, s·C_max(L, H), H)` with L clamped into the curve's domain.
+pub fn constrain(l: f32, s: f32, h_deg: f32) -> Oklch {
+    let l = l.clamp(0.13, 0.93);
+    let h_deg = h_deg.rem_euclid(360.0);
+    Oklch {
+        l,
+        c: s.clamp(0.0, 1.0) * c_max(l, h_deg),
+        h_deg,
+    }
+}
+
+// --- The puck's depth curve --------------------------------------------------
+
+/// Lightness reachable from the puck (center r=0 airy, edge r=1 deep).
+pub const PUCK_L_MAX: f32 = 0.93;
+pub const PUCK_L_MIN: f32 = 0.17;
+
+fn smoothstep(r: f32) -> f32 {
+    let r = r.clamp(0.0, 1.0);
+    r * r * (3.0 - 2.0 * r)
+}
+
+/// `L(r) = 0.93 − 0.76·smoothstep(r)`: more angular travel in the two good
+/// bands, a rush through the awkward mids.
+pub fn puck_lightness(r: f32) -> f32 {
+    PUCK_L_MAX - (PUCK_L_MAX - PUCK_L_MIN) * smoothstep(r)
+}
+
+/// Inverse of [`puck_lightness`] — places the puck for a stored seed. Solves
+/// the smoothstep cubic by 20 bisection steps (monotone on 0..=1).
+pub fn puck_radius(l: f32) -> f32 {
+    let target = ((PUCK_L_MAX - l.clamp(PUCK_L_MIN, PUCK_L_MAX)) / (PUCK_L_MAX - PUCK_L_MIN))
+        .clamp(0.0, 1.0);
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for _ in 0..20 {
+        let mid = (lo + hi) * 0.5;
+        if smoothstep(mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    (lo + hi) * 0.5
+}
+
+// --- Gradient derivation (one seed in, whole theme out) ----------------------
+
+/// Fixed vertical offsets of the derived 3-stop frame gradient. The mid stop
+/// sits below center — the sidebar's optical center — so the seed dominates
+/// where the eye rests.
+pub const STOP_OFFSETS: [f32; 3] = [0.0, 0.55, 1.0];
+
+/// Derive the `[top, mid, bottom]` gradient stops from a constrained seed and
+/// the dial value `s`. Light falls from the top; the hue sweep widens with the
+/// dial (`Δh = 4° + 10°·s`). Every stop re-clamps to 0.96·gamut so the derived
+/// ends stay as safe as the seed.
+pub fn derive_stops(seed: Oklch, s: f32) -> [Oklch; 3] {
+    let dh = 4.0 + 10.0 * s.clamp(0.0, 1.0);
+    let stop = |l: f32, chroma_factor: f32, h: f32| {
+        let h = h.rem_euclid(360.0);
+        Oklch {
+            l,
+            c: (chroma_factor * seed.c).min(0.96 * gamut_max_chroma(l, h)),
+            h_deg: h,
+        }
+    };
+    [
+        stop((seed.l + 0.045).min(0.93), 0.90, seed.h_deg - 0.6 * dh),
+        stop(seed.l, 1.0, seed.h_deg),
+        stop((seed.l - 0.05).max(0.13), 1.08, seed.h_deg + dh),
+    ]
+}
+
+// --- Appearance bands & re-projection ----------------------------------------
+
+/// The dark seed band.
+pub const DARK_BAND: (f32, f32) = (0.17, 0.45);
+/// The light seed band.
+pub const LIGHT_BAND: (f32, f32) = (0.72, 0.93);
+
+/// Re-project a seed across the appearance bands preserving relative depth:
+/// a seed in the *opposite* band moves (same H, same s, C re-derived through
+/// the curve at the new L); a seed already band-matched — or in the mid band,
+/// where appearance only switches the ink — passes through unchanged.
+pub fn seed_for_appearance(seed: Oklch, s: f32, appearance: Appearance) -> Oklch {
+    let (dark_lo, dark_hi) = DARK_BAND;
+    let (light_lo, light_hi) = LIGHT_BAND;
+    let new_l = if appearance.is_dark() {
+        if (light_lo..=light_hi).contains(&seed.l) {
+            let u = ((light_hi - seed.l) / (light_hi - light_lo)).clamp(0.0, 1.0);
+            dark_lo + u * (dark_hi - dark_lo)
+        } else {
+            return seed;
+        }
+    } else if (dark_lo..=dark_hi).contains(&seed.l) {
+        let u = ((seed.l - dark_lo) / (dark_hi - dark_lo)).clamp(0.0, 1.0);
+        light_hi - u * (light_hi - light_lo)
+    } else {
+        return seed;
+    };
+    constrain(new_l, s, seed.h_deg)
+}
+
+// --- Stored-seed migration (the projection onto the manifold) ----------------
+
+/// Project an arbitrary stored color onto the manifold: lightness clamps into
+/// the legal puck band, hue is preserved exactly, chroma projects radially
+/// (constant L, H) onto `[0, C_max]` — the perceptually gentlest correction.
+/// Returns the constrained seed and the recovered dial value `s`.
+pub fn project_stored(raw: Oklch) -> (Oklch, f32) {
+    let l = raw.l.clamp(PUCK_L_MIN, PUCK_L_MAX);
+    let ceiling = c_max(l, raw.h_deg);
+    let s = if ceiling < 1e-4 {
+        0.0
+    } else {
+        (raw.c / ceiling).clamp(0.0, 1.0)
+    };
+    (
+        Oklch {
+            l,
+            c: s * ceiling,
+            h_deg: raw.h_deg,
+        },
+        s,
+    )
+}
+
+// --- Accent ------------------------------------------------------------------
+
+/// The space's identity color for focus rings / active dot / Save button: the
+/// seed's hue lifted to a legible lightness, chroma boosted 1.6× with a 0.10
+/// floor and a 0.9·gamut ceiling.
+pub fn accent(seed: Oklch, dark: bool) -> Oklch {
+    let l = if dark { 0.72 } else { 0.46 };
+    let c = (1.6 * seed.c)
+        .max(0.10)
+        .min(0.9 * gamut_max_chroma(l, seed.h_deg));
+    Oklch {
+        l,
+        c,
+        h_deg: seed.h_deg,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn from_hex(hex: &str) -> Oklch {
+        let hex = hex.trim_start_matches('#');
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).unwrap() as f32 / 255.0;
+        Oklch::from_srgb(byte(0), byte(2), byte(4))
+    }
+
+    /// Per-channel byte distance between two `#rrggbb` strings.
+    fn hex_distance(a: &str, b: &str) -> u8 {
+        let bytes = |s: &str| -> [i16; 3] {
+            let s = s.trim_start_matches('#');
+            [0, 2, 4].map(|i| i16::from_str_radix(&s[i..i + 2], 16).unwrap())
+        };
+        let (a, b) = (bytes(a), bytes(b));
+        (0..3).map(|i| (a[i] - b[i]).unsigned_abs() as u8).max().unwrap()
+    }
+
+    #[track_caller]
+    fn assert_hex(color: Oklch, expected: &str) {
+        let got = color.to_hex();
+        assert!(
+            hex_distance(&got, expected) <= 1,
+            "{got} != {expected} (L={} C={} H={})",
+            color.l,
+            color.c,
+            color.h_deg
+        );
+    }
+
+    /// Reference OKLCH measurements decode to their known values.
+    #[test]
+    fn reference_measurements_decode() {
+        let arc = from_hex("#131022");
+        assert!((arc.l - 0.187).abs() < 0.005, "L {}", arc.l);
+        assert!((arc.c - 0.036).abs() < 0.003, "C {}", arc.c);
+        assert!((arc.h_deg - 290.0).abs() < 2.0, "H {}", arc.h_deg);
+
+        let old_default = from_hex("#211d2a");
+        assert!((old_default.l - 0.241).abs() < 0.005);
+        assert!((old_default.c - 0.025).abs() < 0.003);
+        assert!((old_default.h_deg - 298.6).abs() < 2.0);
+    }
+
+    /// sRGB -> OKLCH -> sRGB round trip is byte-stable.
+    #[test]
+    fn srgb_round_trip() {
+        for hex in ["#000000", "#ffffff", "#1a1535", "#e3ddd2", "#ff0000", "#00ff88"] {
+            assert_hex(from_hex(hex), hex);
+        }
+    }
+
+    /// Known samples of the constraint curve, exact to ±1/255.
+    #[test]
+    fn constraint_curve_hits_the_reference_samples() {
+        let samples: [(f32, f32, f32, &str); 12] = [
+            (0.24, 0.85, 285.0, "#1d1742"),
+            (0.30, 0.85, 195.0, "#0f3434"),
+            (0.28, 0.85, 150.0, "#0e3118"),
+            (0.26, 0.85, 20.0, "#3f1416"),
+            (0.55, 0.85, 265.0, "#607196"),
+            (0.60, 0.85, 145.0, "#738673"),
+            (0.58, 0.85, 330.0, "#8c6f89"),
+            (0.90, 0.85, 85.0, "#e4ddcf"),
+            (0.85, 0.85, 295.0, "#cfc9e7"),
+            (0.86, 0.85, 10.0, "#e6c8cc"),
+            (0.28, 0.25, 265.0, "#232936"),
+            (0.90, 0.30, 85.0, "#e0ded9"),
+        ];
+        for (l, s, h, expected) in samples {
+            assert_hex(constrain(l, s, h), expected);
+        }
+    }
+
+    /// §4: the default seed and its derived gradient.
+    #[test]
+    fn default_seed_and_gradient_match_spec() {
+        let seed = constrain(0.22, 0.70, 288.0);
+        assert_hex(seed, "#1a1535");
+        assert!((seed.c - 0.0604).abs() < 0.001);
+        let [top, mid, bottom] = derive_stops(seed, 0.70);
+        assert_hex(top, "#21213f");
+        assert_hex(mid, "#1a1535");
+        assert_hex(bottom, "#140627");
+    }
+
+    /// §5 worked examples for the preset seeds.
+    #[test]
+    fn gradient_derivation_matches_spec_presets() {
+        let cases: [(f32, f32, f32, [&str; 3]); 3] = [
+            (0.27, 0.90, 235.0, ["#153643", "#082a3b", "#031c32"]), // Deep Sea
+            (0.28, 0.85, 152.0, ["#223b22", "#0c3119", "#012417"]), // Pine
+            (0.26, 0.85, 15.0, ["#492129", "#3f1319", "#330504"]),  // Merlot
+        ];
+        for (l, s, h, expected) in cases {
+            let stops = derive_stops(constrain(l, s, h), s);
+            for (stop, hex) in stops.iter().zip(expected) {
+                assert_hex(*stop, hex);
+            }
+        }
+    }
+
+    /// §5.1: Midnight toggled Light re-projects to periwinkle paper.
+    #[test]
+    fn light_reprojection_matches_the_reference() {
+        let seed = constrain(0.22, 0.70, 288.0);
+        let light = seed_for_appearance(seed, 0.70, Appearance::Light);
+        assert!((light.l - 0.8925).abs() < 0.001, "L {}", light.l);
+        assert_hex(light, "#dad9ef");
+        let [top, mid, bottom] = derive_stops(light, 0.70);
+        assert_hex(top, "#e4e6fa");
+        assert_hex(mid, "#dad9ef");
+        assert_hex(bottom, "#cec7de");
+
+        // The projection is a band bijection: toggling back restores depth.
+        let back = seed_for_appearance(light, 0.70, Appearance::Dark);
+        assert!((back.l - 0.22).abs() < 1e-3);
+
+        // Mid-band seeds stay put; appearance only switches the ink.
+        let mid_seed = constrain(0.55, 0.80, 265.0);
+        assert_eq!(seed_for_appearance(mid_seed, 0.80, Appearance::Light), mid_seed);
+        assert_eq!(seed_for_appearance(mid_seed, 0.80, Appearance::Dark), mid_seed);
+    }
+
+    /// §5.2 accent examples.
+    #[test]
+    fn accent_matches_the_reference_examples() {
+        let cases: [(f32, f32, f32, &str); 4] = [
+            (0.22, 0.70, 288.0, "#a19be0"), // Midnight
+            (0.28, 0.85, 152.0, "#73b785"), // Pine
+            (0.26, 0.85, 15.0, "#e1878e"),  // Merlot
+            (0.55, 0.80, 265.0, "#86a4e4"), // Slate
+        ];
+        for (l, s, h, expected) in cases {
+            assert_hex(accent(constrain(l, s, h), true), expected);
+        }
+    }
+
+    /// The old default projects to a quiet indigo near Graphite.
+    #[test]
+    fn old_default_projects_gently() {
+        let (seed, s) = project_stored(from_hex("#211d2a"));
+        assert!((s - 0.27).abs() < 0.02, "s {s}");
+        assert!((seed.h_deg - 298.6).abs() < 2.0);
+        // Chroma is preserved (it was already under the ceiling).
+        assert_hex(seed, "#211d2a");
+    }
+
+    /// An oversaturated stored pick lands on the ceiling, hue intact.
+    #[test]
+    fn hot_legacy_seed_clamps_chroma_only() {
+        let neon = from_hex("#00ff00");
+        let (seed, s) = project_stored(neon);
+        assert!((s - 1.0).abs() < 1e-6);
+        assert!((seed.h_deg - neon.h_deg).abs() < 1e-3);
+        // Green's L (~0.87) is inside the band, so only chroma moves, down to
+        // the ceiling.
+        assert!((seed.l - neon.l).abs() < 1e-6);
+        assert!(seed.c < neon.c);
+        assert!(seed.c <= c_max(seed.l, seed.h_deg) + 1e-5);
+    }
+
+    /// Round-trip stability: constrain -> hex -> parse -> project is a fixed
+    /// point within 1/255 per channel, over the whole manifold.
+    #[test]
+    fn round_trip_is_stable() {
+        // Deterministic LCG so failures reproduce.
+        let mut lcg = 0x1234_5678_u32;
+        let mut rand = move || {
+            lcg = lcg.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (lcg >> 8) as f32 / 16_777_216.0
+        };
+        for _ in 0..100 {
+            let l = PUCK_L_MIN + rand() * (PUCK_L_MAX - PUCK_L_MIN);
+            let s = rand();
+            let h = rand() * 360.0;
+            let seed = constrain(l, s, h);
+            let hex = seed.to_hex();
+            let (projected, _s) = project_stored(from_hex(&hex));
+            assert!(
+                hex_distance(&hex, &projected.to_hex()) <= 1,
+                "unstable at L={l} s={s} H={h}: {hex} -> {}",
+                projected.to_hex()
+            );
+        }
+    }
+
+    /// §2: the L(r) sample mapping and its inverse.
+    #[test]
+    fn puck_curve_matches_spec_table() {
+        let table: [(f32, f32); 7] = [
+            (0.0, 0.930),
+            (0.2, 0.851),
+            (0.4, 0.662),
+            (0.5, 0.550),
+            (0.6, 0.438),
+            (0.8, 0.249),
+            (1.0, 0.170),
+        ];
+        for (r, l) in table {
+            assert!(
+                (puck_lightness(r) - l).abs() < 0.001,
+                "L({r}) = {} != {l}",
+                puck_lightness(r)
+            );
+            assert!((puck_radius(l) - r).abs() < 0.002, "r({l}) != {r}");
+        }
+    }
+
+    /// Spot checks: the min() picks the gamut clamp where the budget touches
+    /// it, the design budget elsewhere.
+    #[test]
+    fn budget_vs_gamut_headroom() {
+        // Mid band: budget 3-5x below gamut (neon impossible).
+        assert!(gamut_max_chroma(0.60, 300.0) > 3.0 * c_max(0.60, 300.0));
+        // Dark teal: gamut clamp binds.
+        let teal = c_max(0.30, 190.0);
+        assert!((teal - 0.96 * gamut_max_chroma(0.30, 190.0)).abs() < 1e-4);
+        // Dark blue: budget binds and takes about half the gamut.
+        let blue = c_max(0.30, 265.0);
+        assert!((blue - hue_budget(265.0) * base_budget(0.30)).abs() < 1e-4);
+        assert!(blue < 0.6 * gamut_max_chroma(0.30, 265.0));
+    }
+
+    /// k(H) wraps across 0 degrees (355 -> 25 segment).
+    #[test]
+    fn hue_budget_wraps() {
+        assert!((hue_budget(25.0) - 0.80).abs() < 1e-5);
+        assert!((hue_budget(355.0) - 0.85).abs() < 1e-5);
+        let at_zero = hue_budget(0.0);
+        // Linear between (355, 0.85) and (385, 0.80): 0.85 - 0.05 * 5/30.
+        assert!((at_zero - (0.85 - 0.05 * 5.0 / 30.0)).abs() < 1e-4);
+        assert!((hue_budget(10.0) - hue_budget(370.0)).abs() < 1e-6);
+    }
+}

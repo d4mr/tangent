@@ -108,6 +108,7 @@
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/notes/notes_registry.h"
 #include "tangent/browser/reading_list/reading_list_bridge.h"
+#include "tangent/browser/session/tangent_tab_restore_scope.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -1096,6 +1097,20 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
     return false;
   }
   switch (command_id) {
+    case IDC_RESTORE_TAB: {
+      // Space-scoped reopen. TabRestoreService recency is per-profile and
+      // spans every space host, so the stock global pick would reopen another
+      // space's tab into this space. Restore the committed space's own most
+      // recent closed tab, and never fall through to the global pick — an
+      // empty scoped list means the command does nothing here.
+      TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
+      const std::string space_id = workspace->CommittedSpaceId(viewport_id_);
+      Browser* host = workspace->CommittedSpaceBrowser(viewport_id_);
+      if (host && !space_id.empty()) {
+        RestoreMostRecentClosedTabForSpace(host->profile(), space_id, host);
+      }
+      return true;
+    }
     case IDC_NEW_TAB:
       WindowOpenPaletteGpuiMac(gpui_handle_, /*mode=*/1);
       return true;

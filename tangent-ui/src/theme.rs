@@ -1,6 +1,12 @@
 //! Tangent's design-token system.
 //!
 //!
+//! Derivation:
+//!   stored seed -> manifold projection (`SpaceTheme::manifold_seed`) ->
+//!   fixed 3-stop frame gradient (`oklch::derive_stops`, offsets
+//!   [0, 0.55, 1]) -> contrast-aware text ramp, white-or-black interaction
+//!   overlays picked by appearance, borders, shadows, and an OKLCH-derived
+//!   accent.
 //!
 //! GPUI constraints that shaped this API (see patches/design.md for
 //! file:line evidence):
@@ -12,6 +18,7 @@
 //!   tiled by `components::grain_overlay` with its layer opacity driven by
 //!   [`Theme::grain`].
 
+use crate::oklch::{self, Oklch};
 use gpui::{
     hsla, linear_color_stop, linear_gradient, point, px, Background, BoxShadow, Hsla, Pixels,
 };
@@ -32,16 +39,17 @@ impl Appearance {
 
 /// The user-facing knobs of a space's look — everything else derives.
 ///
-/// `seed_colors` holds 1–4 colors (extra entries are ignored, an empty vec
-/// falls back to the default violet). `grain` is 0..=1 and controls the
-/// opacity of the noise overlay (0 = clean, 1 = heavy film grain).
+/// `seed_colors[0]` is the single constrained manifold seed (legacy themes
+/// may carry extra entries; they are ignored and dropped on the next edit —
+/// an empty vec falls back to the Midnight default). `grain` is the texture
+/// knob's detent value in 0..=1. Wire format unchanged: seed hex strings +
+/// grain + appearance through `SetSpaceTheme`.
 ///
-/// `stop_offsets` positions each seed along the gradient (0 = top/left, 1 =
-/// bottom/right), parallel to `seed_colors`. It is **GPUI-local**: the FFI
-/// surface is colors-only (see `space_theme_from_ffi`), so the host never
-/// sends offsets and `stop_offsets` is preserved across host re-pushes in
-/// `tangent_gpui_set_spaces`. An empty vec (the FFI default) means "evenly
-/// spaced"; use [`SpaceTheme::offsets`] to read the resolved positions.
+/// `stop_offsets` is a legacy, inert field: gradient stops are now DERIVED
+/// (fixed offsets `oklch::STOP_OFFSETS`), nothing reads user offsets anymore.
+/// The field stays so `tangent_gpui_set_spaces`' offset-preserving plumbing
+/// (outside this refactor's file boundary) keeps compiling; it carries no
+/// meaning.
 #[derive(Clone, Debug)]
 pub struct SpaceTheme {
     pub seed_colors: Vec<Hsla>,
@@ -57,191 +65,73 @@ impl Default for SpaceTheme {
 }
 
 impl SpaceTheme {
-    /// Today's look: single deep-violet seed, no grain.
+    /// The default space look: **Midnight** — velvet indigo, seed `#1a1535`,
+    /// no grain, dark ink.
     pub fn default_dark() -> Self {
-        Self {
-            seed_colors: vec![hsla(255.0 / 360.0, 0.18, 0.14, 1.0)],
-            stop_offsets: Vec::new(),
-            grain: 0.0,
-            appearance: Appearance::Dark,
-        }
+        PRESETS[0].space_theme()
     }
 
-    pub fn preset_teal() -> Self {
-        Self {
-            seed_colors: vec![
-                hsla(190.0 / 360.0, 0.55, 0.40, 1.0),
-                hsla(170.0 / 360.0, 0.45, 0.30, 1.0),
-            ],
-            stop_offsets: Vec::new(),
-            grain: 0.25,
-            appearance: Appearance::Dark,
+    /// Recover the manifold position from the stored seed: the constrained
+    /// seed plus the
+    /// recovered saturation dial value `s`.
+    ///
+    /// This is the single entry point through which EVERY stored seed —
+    /// including legacy HSL-band picks and the old `#211d2a` default (which
+    /// exact-match upgrades to Midnight) — lands back on the manifold. The
+    /// registry bytes are untouched until the user next edits; only the
+    /// in-memory interpretation is projected.
+    pub fn manifold_seed(&self) -> (Oklch, f32) {
+        let default = &PRESETS[0];
+        let raw = match self.seed_colors.first() {
+            Some(seed) => *seed,
+            None => {
+                return (
+                    oklch::seed_for_appearance(default.seed(), default.s, self.appearance),
+                    default.s,
+                )
+            }
+        };
+        // The pre-manifold default was a muddy grey (C 0.025 — starved even
+        // under the old system); users who never themed get the new default
+        // rather than a faithful projection of the mud. Two spellings: the
+        // host-stored hex `#211d2a`, and `#201d2a` — what the in-memory
+        // legacy constant `hsla(255/360, 0.18, 0.14)` re-hexes to under f32
+        // rounding (the red channel sits exactly on a rounding boundary).
+        if matches!(hsla_to_rgb_hex(raw).as_str(), "#211d2a" | "#201d2a") {
+            return (
+                oklch::seed_for_appearance(default.seed(), default.s, self.appearance),
+                default.s,
+            );
         }
+        let (seed, s) = oklch::project_stored(Oklch::from_hsla(raw));
+        (oklch::seed_for_appearance(seed, s, self.appearance), s)
     }
 
-    pub fn preset_pink() -> Self {
-        Self {
-            seed_colors: vec![
-                hsla(340.0 / 360.0, 0.70, 0.82, 1.0),
-                hsla(15.0 / 360.0, 0.75, 0.80, 1.0),
-            ],
-            stop_offsets: Vec::new(),
-            grain: 0.30,
-            appearance: Appearance::Light,
-        }
-    }
-
-    pub fn preset_purple() -> Self {
-        Self {
-            seed_colors: vec![
-                hsla(262.0 / 360.0, 0.50, 0.30, 1.0),
-                hsla(285.0 / 360.0, 0.45, 0.26, 1.0),
-                hsla(230.0 / 360.0, 0.40, 0.22, 1.0),
-            ],
-            stop_offsets: Vec::new(),
-            grain: 0.20,
-            appearance: Appearance::Dark,
-        }
-    }
-
-    pub fn preset_orange() -> Self {
-        Self {
-            seed_colors: vec![
-                hsla(28.0 / 360.0, 0.80, 0.42, 1.0),
-                hsla(8.0 / 360.0, 0.65, 0.30, 1.0),
-            ],
-            stop_offsets: Vec::new(),
-            grain: 0.35,
-            appearance: Appearance::Dark,
-        }
-    }
-
-    /// Deep ocean blue into ultraviolet — saturated without turning neon.
-    pub fn preset_cobalt() -> Self {
-        Self {
-            seed_colors: vec![
-                hsla(208.0 / 360.0, 0.68, 0.43, 1.0),
-                hsla(252.0 / 360.0, 0.58, 0.31, 1.0),
-            ],
-            stop_offsets: Vec::new(),
-            grain: 0.16,
-            appearance: Appearance::Dark,
-        }
-    }
-
-    /// Moss and blue-green glass; the quieter natural dark preset.
-    pub fn preset_forest() -> Self {
-        Self {
-            seed_colors: vec![
-                hsla(148.0 / 360.0, 0.45, 0.34, 1.0),
-                hsla(188.0 / 360.0, 0.48, 0.27, 1.0),
-            ],
-            stop_offsets: Vec::new(),
-            grain: 0.24,
-            appearance: Appearance::Dark,
-        }
-    }
-
-    /// Warm paper with a rose cast — a low-chroma light workspace.
-    pub fn preset_sand() -> Self {
-        Self {
-            seed_colors: vec![
-                hsla(42.0 / 360.0, 0.48, 0.86, 1.0),
-                hsla(350.0 / 360.0, 0.38, 0.83, 1.0),
-            ],
-            stop_offsets: Vec::new(),
-            grain: 0.12,
-            appearance: Appearance::Light,
-        }
-    }
-
-    /// Airy periwinkle into lilac, tuned for readable dark ink.
-    pub fn preset_lilac() -> Self {
-        Self {
-            seed_colors: vec![
-                hsla(246.0 / 360.0, 0.50, 0.84, 1.0),
-                hsla(302.0 / 360.0, 0.42, 0.81, 1.0),
-            ],
-            stop_offsets: Vec::new(),
-            grain: 0.10,
-            appearance: Appearance::Light,
-        }
-    }
-
-    /// Near-neutral graphite with a subtle indigo falloff.
-    pub fn preset_graphite() -> Self {
-        Self {
-            seed_colors: vec![
-                hsla(218.0 / 360.0, 0.16, 0.20, 1.0),
-                hsla(268.0 / 360.0, 0.12, 0.13, 1.0),
-            ],
-            stop_offsets: Vec::new(),
-            grain: 0.08,
-            appearance: Appearance::Dark,
-        }
-    }
-
-    /// The ordered preset ring the interim alt-click affordance cycles
-    /// through (until the real theme picker lands). Index 0 is the default.
+    /// A short ring of presets as space themes, in order. Index 0 is the
+    /// default (Midnight).
     pub fn preset_ring() -> Vec<SpaceTheme> {
-        vec![
-            Self::default_dark(),
-            Self::preset_teal(),
-            Self::preset_pink(),
-            Self::preset_purple(),
-            Self::preset_orange(),
+        [
+            "Midnight", "Deep Sea", "Pine", "Merlot", "Slate", "Linen",
         ]
+        .iter()
+        .filter_map(|name| PRESETS.iter().find(|preset| preset.name == *name))
+        .map(ThemePreset::space_theme)
+        .collect()
     }
 
-    /// A single-seed space at a given hue (fixed saturation/lightness in the
-    /// picker's working band). Used for the extra one-tap color swatches the
-    /// theme picker offers alongside the curated multi-seed presets.
-    pub fn single_seed(hue_degrees: f32, appearance: Appearance) -> SpaceTheme {
-        SpaceTheme {
-            seed_colors: vec![hsla(hue_degrees / 360.0, 0.55, 0.5, 1.0)],
-            stop_offsets: Vec::new(),
-            grain: 0.0,
-            appearance,
-        }
-    }
-
-    /// Resolved stop positions parallel to `seed_colors`, each in 0..=1. Falls
-    /// back to an even distribution when `stop_offsets` is unset (the FFI path)
-    /// or its length no longer matches the seed count. Never empty (a single
-    /// implicit stop resolves to `[0.0]`).
-    pub fn offsets(&self) -> Vec<f32> {
-        if !self.stop_offsets.is_empty() && self.stop_offsets.len() == self.seed_colors.len() {
-            return self
-                .stop_offsets
-                .iter()
-                .map(|o| o.clamp(0.0, 1.0))
-                .collect();
-        }
-        even_offsets(self.seed_colors.len().max(1))
-    }
-
-    /// The two-row swatch gallery shown in the picker. Every option is a
-    /// deliberately tuned workspace rather than a raw hue chip: both ink mode
-    /// and texture travel with the gradient when selected.
-    pub fn picker_swatches() -> Vec<SpaceTheme> {
-        vec![
-            Self::default_dark(),
-            Self::preset_graphite(),
-            Self::preset_purple(),
-            Self::preset_cobalt(),
-            Self::preset_teal(),
-            Self::preset_forest(),
-            Self::preset_orange(),
-            Self::preset_pink(),
-            Self::preset_sand(),
-            Self::preset_lilac(),
-        ]
+    /// The **Linen** light preset: warm paper, light ink.
+    pub fn preset_sand() -> Self {
+        PRESETS
+            .iter()
+            .find(|preset| preset.name == "Linen")
+            .expect("Linen preset exists")
+            .space_theme()
     }
 
     /// The next preset after `self` in [`preset_ring`], matched by approximate
-    /// seed equality. A theme that matches no preset (e.g. a future custom
-    /// theme) advances to the first non-default preset so alt-click always
-    /// visibly changes something.
+    /// seed equality. A theme that matches no preset (a custom manifold pick)
+    /// advances to the first non-default preset so alt-click always visibly
+    /// changes something.
     pub fn next_preset(&self) -> SpaceTheme {
         let ring = Self::preset_ring();
         let current = ring.iter().position(|p| p.approx_eq(self));
@@ -251,32 +141,86 @@ impl SpaceTheme {
         }
     }
 
-    /// Cheap fuzzy equality for preset-ring matching (seed count + per-channel
-    /// epsilon on colors, grain, and appearance). Also used by the theme
-    /// picker to highlight the swatch matching the active space.
+    /// Cheap fuzzy equality for preset matching (primary seed + grain +
+    /// appearance — the whole theme derives from those three). Also used by
+    /// the theme picker to highlight the preset chip matching the active
+    /// space.
     pub fn approx_eq(&self, other: &SpaceTheme) -> bool {
-        if self.appearance != other.appearance
-            || (self.grain - other.grain).abs() > 0.02
-            || self.seed_colors.len() != other.seed_colors.len()
-        {
+        if self.appearance != other.appearance || (self.grain - other.grain).abs() > 0.02 {
             return false;
         }
-        let colors_match = self
-            .seed_colors
-            .iter()
-            .zip(other.seed_colors.iter())
-            .all(|(a, b)| {
+        match (self.seed_colors.first(), other.seed_colors.first()) {
+            (Some(a), Some(b)) => {
                 (a.h - b.h).abs() < 0.01 && (a.s - b.s).abs() < 0.02 && (a.l - b.l).abs() < 0.02
-            });
-        // A theme whose stops were repositioned no longer matches the evenly
-        // spaced preset, so the swatch highlight correctly clears.
-        let offsets_match = self
-            .offsets()
-            .iter()
-            .zip(other.offsets().iter())
-            .all(|(a, b)| (a - b).abs() < 0.01);
-        colors_match && offsets_match
+            }
+            (None, None) => true,
+            _ => false,
+        }
     }
+}
+
+/// A curated manifold point. The stored form is still
+/// `(seed hex, grain, appearance)` — `l`/`s`/`h_deg` are the manifold
+/// coordinates the seed hex derives from, kept so the picker can restore the
+/// exact dial positions without a lossy hex round trip.
+#[derive(Clone, Copy, Debug)]
+pub struct ThemePreset {
+    pub name: &'static str,
+    /// Seed lightness (the puck's depth position maps here).
+    pub l: f32,
+    /// Saturation dial value 0..=1.
+    pub s: f32,
+    /// OKLCH hue, degrees.
+    pub h_deg: f32,
+    /// Texture knob detent value (one of 0, 0.25, 0.5, 0.75, 1).
+    pub grain: f32,
+    pub appearance: Appearance,
+}
+
+impl ThemePreset {
+    /// The constrained seed color.
+    pub fn seed(&self) -> Oklch {
+        oklch::constrain(self.l, self.s, self.h_deg)
+    }
+
+    /// The full stored theme this preset applies.
+    pub fn space_theme(&self) -> SpaceTheme {
+        SpaceTheme {
+            seed_colors: vec![self.seed().to_hsla()],
+            stop_offsets: Vec::new(),
+            grain: self.grain,
+            appearance: self.appearance,
+        }
+    }
+}
+
+/// The 12 presets, all on the manifold, shown as a 6×2 grid of gradient chips.
+/// Index 0 is the default. The two neutrals (Graphite, Fog) are cool-tinted,
+/// never grey-brown — that is what keeps them out of mud.
+pub const PRESETS: [ThemePreset; 12] = [
+    ThemePreset { name: "Midnight", l: 0.22, s: 0.70, h_deg: 288.0, grain: 0.00, appearance: Appearance::Dark },
+    ThemePreset { name: "Deep Sea", l: 0.27, s: 0.90, h_deg: 235.0, grain: 0.25, appearance: Appearance::Dark },
+    ThemePreset { name: "Pine", l: 0.28, s: 0.85, h_deg: 152.0, grain: 0.50, appearance: Appearance::Dark },
+    ThemePreset { name: "Merlot", l: 0.26, s: 0.85, h_deg: 15.0, grain: 0.25, appearance: Appearance::Dark },
+    ThemePreset { name: "Slate", l: 0.55, s: 0.80, h_deg: 265.0, grain: 0.25, appearance: Appearance::Dark },
+    ThemePreset { name: "Mauve", l: 0.58, s: 0.80, h_deg: 335.0, grain: 0.25, appearance: Appearance::Dark },
+    ThemePreset { name: "Sage", l: 0.62, s: 0.80, h_deg: 145.0, grain: 0.50, appearance: Appearance::Light },
+    ThemePreset { name: "Clay", l: 0.62, s: 0.85, h_deg: 45.0, grain: 0.50, appearance: Appearance::Light },
+    ThemePreset { name: "Linen", l: 0.90, s: 0.70, h_deg: 85.0, grain: 0.25, appearance: Appearance::Light },
+    ThemePreset { name: "Shell", l: 0.87, s: 0.80, h_deg: 15.0, grain: 0.25, appearance: Appearance::Light },
+    ThemePreset { name: "Graphite", l: 0.27, s: 0.28, h_deg: 265.0, grain: 0.25, appearance: Appearance::Dark },
+    ThemePreset { name: "Fog", l: 0.89, s: 0.25, h_deg: 250.0, grain: 0.00, appearance: Appearance::Light },
+];
+
+/// Preset hues in degrees, deduplicated — the puck's hue snap set.
+pub fn preset_snap_hues() -> Vec<f32> {
+    let mut hues: Vec<f32> = Vec::new();
+    for preset in &PRESETS {
+        if !hues.iter().any(|h| (h - preset.h_deg).abs() < 0.5) {
+            hues.push(preset.h_deg);
+        }
+    }
+    hues
 }
 
 /// Even 0..=1 distribution for `n` stops: `[0.0]` for one, endpoints inclusive
@@ -424,7 +368,10 @@ pub struct Theme {
     pub viewport_top_bg: Hsla,
     /// Bottom/right edge strips (== the bottom of the gradient).
     pub edge_bg: Hsla,
-    /// Noise-overlay strength 0..=1 (drives `components::grain_overlay`).
+    /// RESOLVED noise-overlay strength for `components::grain_overlay` (which
+    /// multiplies it by its 0.30 legacy max): already through the perceptual
+    /// ramp — `(0.13/0.30)·g^1.4` — NOT the stored detent `g` (that lives in
+    /// [`SpaceTheme::grain`]). See [`GRAIN_LAYER_MAX`].
     pub grain: f32,
 
     // --- Panels & inputs ----------------------------------------------------
@@ -487,35 +434,28 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// Today's ad-hoc `mod theme` look, token-ized (dark violet, no grain).
+    /// The default look: Midnight (velvet indigo, no grain, dark ink).
     pub fn default_dark() -> Self {
         Self::resolve(&SpaceTheme::default_dark())
     }
 
-    /// Derive the full token set from a space's seed colors.
+    /// Derive the full token set from a space's stored theme: manifold
+    /// projection, fixed 3-stop gradient, OKLCH accent, perceptual grain ramp.
     pub fn resolve(input: &SpaceTheme) -> Self {
         let dark = input.appearance.is_dark();
 
-        let mut seeds: Vec<Hsla> = input.seed_colors.iter().copied().take(4).collect();
-        if seeds.is_empty() {
-            seeds.push(hsla(255.0 / 360.0, 0.18, 0.14, 1.0));
-        }
-        // Pair each seed with its stop offset, then sort by offset so the
-        // gradient runs monotonically top->bottom even when the user has
-        // dragged a stop past a neighbour (offsets cross; colors re-order).
-        let mut offsets: Vec<f32> = input.offsets();
-        offsets.truncate(seeds.len());
-        if offsets.len() != seeds.len() {
-            offsets = even_offsets(seeds.len());
-        }
-        let mut pairs: Vec<(Hsla, f32)> = seeds.iter().copied().zip(offsets).collect();
-        pairs.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let frame_stops: Vec<Hsla> = pairs
-            .iter()
-            .map(|(seed, _)| derive_frame_surface(*seed, input.appearance))
-            .collect();
-        let frame_offsets: Vec<f32> = pairs.iter().map(|(_, offset)| *offset).collect();
-        let frame_base = blend_all(&frame_stops);
+        // 1) Stored seed -> constrained manifold seed (+ recovered dial `s`),
+        //    already re-projected across the appearance bands — then the
+        //    whole 3-stop frame gradient derives from it. The constraint
+        //    curve replaced the old HSL "frame band" clamp: every reachable
+        //    seed is already a livable surface.
+        let (seed, s) = input.manifold_seed();
+        let stops = oklch::derive_stops(seed, s);
+        let frame_stops: Vec<Hsla> = stops.iter().map(|stop| stop.to_hsla()).collect();
+        let frame_offsets = oklch::STOP_OFFSETS.to_vec();
+        // The mid stop IS the representative color (it dominates the
+        // sidebar's optical center) — no blending.
+        let frame_base = frame_stops[1];
 
         // 2) Interaction overlays: white on dark surfaces, black on light —
         //    translucent so they sit on either solid or gradient.
@@ -544,25 +484,16 @@ impl Theme {
         };
 
         // 4) Panels: the palette keeps the frame's hue but flattens toward a
-        //    calm near-neutral (matches today's hsla(255°, .14, .13) exactly
-        //    for the default seed).
+        //    calm near-neutral.
         let palette_bg = if dark {
             hsla(frame_base.h, frame_base.s * 0.78, 0.13, 1.0)
         } else {
             hsla(frame_base.h, frame_base.s * 0.35, 0.97, 1.0)
         };
 
-        // 5) Accent: the most saturated seed, normalized into a legible band.
-        let accent_seed = seeds
-            .iter()
-            .copied()
-            .max_by(|a, b| a.s.total_cmp(&b.s))
-            .unwrap_or(frame_base);
-        let accent = if dark {
-            hsla(accent_seed.h, accent_seed.s.max(0.55), 0.64, 1.0)
-        } else {
-            hsla(accent_seed.h, accent_seed.s.max(0.55), 0.42, 1.0)
-        };
+        // 5) Accent: the seed's hue lifted into a legible band with a floored
+        //    chroma boost (oklch::accent).
+        let accent = oklch::accent(seed, dark).to_hsla();
         // Soft accent: floor saturation, lift lightness — for ghost slots and
         // low-emphasis identity marks (review #3 P1-4).
         let accent_soft = hsla(
@@ -591,7 +522,7 @@ impl Theme {
             frame_stops,
             frame_offsets,
             frame_base,
-            grain: input.grain.clamp(0.0, 1.0),
+            grain: resolved_grain(input.grain),
             palette_bg,
             input_bg: ink.alpha(input_a),
             url_pill_bg: ink.alpha(input_a),
@@ -885,10 +816,15 @@ impl Theme {
         )
     }
 
-    /// Elevation for the content island (web-content hole) — a soft ambient
-    /// drop into the frame so the page reads as a card.
     pub fn island_shadow(&self) -> Vec<BoxShadow> {
         vec![
+            BoxShadow {
+                color: self.shadow_color.alpha(self.shadow_color.a * 0.35),
+                offset: point(px(0.0), px(10.0)),
+                blur_radius: px(40.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
             BoxShadow {
                 color: self.shadow_color,
                 offset: point(px(0.0), px(4.0)),
@@ -920,51 +856,24 @@ impl Theme {
 
 // --- Derivation helpers ------------------------------------------------------
 
-/// Pull an arbitrary seed color into the frame-surface band for the given
-/// appearance: hue is kept, saturation is tamed, lightness is pinned deep
-/// (dark) or airy (light). This is what makes any picker color "work".
-fn derive_frame_surface(seed: Hsla, appearance: Appearance) -> Hsla {
-    // Clamp (not compress) so seeds already inside the band pass through
-    // untouched — `default_dark()` must reproduce today's frame exactly.
-    if appearance.is_dark() {
-        Hsla {
-            h: seed.h,
-            s: seed.s.clamp(0.0, 0.55),
-            l: seed.l.clamp(0.12, 0.22),
-            a: 1.0,
-        }
-    } else {
-        Hsla {
-            h: seed.h,
-            s: seed.s.clamp(0.0, 0.65),
-            l: seed.l.clamp(0.78, 0.92),
-            a: 1.0,
-        }
-    }
-}
+/// Max effective grain: layer opacity 0.13 × the texture's ~0.85 per-pixel
+/// alpha peak ≈ 0.11 — soft film grain, "paper, never static".
+pub const GRAIN_LAYER_MAX: f32 = 0.13;
 
-/// Component-wise average in HSL (hue averaged circularly).
-fn blend_all(colors: &[Hsla]) -> Hsla {
-    debug_assert!(!colors.is_empty());
-    if colors.len() == 1 {
-        return colors[0];
-    }
-    let n = colors.len() as f32;
-    // Circular mean of hues so e.g. 350° and 10° blend to 0°, not 180°.
-    let (sin_sum, cos_sum) = colors.iter().fold((0.0f32, 0.0f32), |(s, c), color| {
-        let angle = color.h * std::f32::consts::TAU;
-        (s + angle.sin(), c + angle.cos())
-    });
-    let mut h = sin_sum.atan2(cos_sum) / std::f32::consts::TAU;
-    if h < 0.0 {
-        h += 1.0;
-    }
-    Hsla {
-        h,
-        s: colors.iter().map(|c| c.s).sum::<f32>() / n,
-        l: colors.iter().map(|c| c.l).sum::<f32>() / n,
-        a: 1.0,
-    }
+/// Mirrors `components::GRAIN_MAX_OPACITY` (the multiplier `grain_overlay`
+/// applies to [`Theme::grain`]). components.rs is owned by another workstream
+/// right now, so [`resolved_grain`] pre-divides by this instead of changing
+/// that constant; when that module reopens, fold [`GRAIN_LAYER_MAX`] into it
+/// and make [`Theme::grain`] the layer opacity directly.
+const COMPONENTS_GRAIN_SCALE: f32 = 0.30;
+
+/// The perceptual grain ramp: layer opacity = `0.13 · g^1.4`,
+/// expressed in `grain_overlay`'s `grain × 0.30` units. The exponent spreads
+/// the visible change across all detents instead of cramming it into the
+/// first quarter; the ceiling drop (0.30 → 0.13) turns the old "way too
+/// strong" grain into paper.
+fn resolved_grain(g: f32) -> f32 {
+    (GRAIN_LAYER_MAX / COMPONENTS_GRAIN_SCALE) * g.clamp(0.0, 1.0).powf(1.4)
 }
 
 /// WCAG-ish relative luminance of an HSL color (0 = black, 1 = white).
@@ -1114,8 +1023,9 @@ pub fn hsla_to_rgb_hex(color: Hsla) -> String {
     format!("#{:02x}{:02x}{:02x}", to_byte(r), to_byte(g), to_byte(b))
 }
 
-/// RGB (0..=1) -> HSL (0..=1). Inverse of [`hsl_to_rgb`].
-fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+/// RGB (0..=1) -> HSL (0..=1). Inverse of [`hsl_to_rgb`]. `pub(crate)` for
+/// the OKLCH module's `Oklch <-> Hsla` conversions.
+pub(crate) fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     let max = r.max(g).max(b);
     let min = r.min(g).min(b);
     let l = (max + min) / 2.0;
@@ -1139,7 +1049,7 @@ fn rgb_to_hsl(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     (h, s, l)
 }
 
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
+pub(crate) fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (f32, f32, f32) {
     if s == 0.0 {
         return (l, l, l);
     }
@@ -1196,55 +1106,193 @@ impl HslaExt for Hsla {
 mod tests {
     use super::*;
 
-    /// `Theme::default_dark()` must keep today's exact frame.rs `mod theme`
-    /// values so integration is a pure refactor.
+    #[track_caller]
+    fn assert_hexish(color: Hsla, expected: &str) {
+        let got = hsla_to_rgb_hex(color);
+        let bytes = |s: &str| -> [i16; 3] {
+            let s = s.trim_start_matches('#');
+            [0, 2, 4].map(|i| i16::from_str_radix(&s[i..i + 2], 16).unwrap())
+        };
+        let (a, b) = (bytes(&got), bytes(expected));
+        assert!(
+            (0..3).all(|i| (a[i] - b[i]).abs() <= 1),
+            "{got} != {expected}"
+        );
+    }
+
+    /// §4: the default theme is Midnight — seed `#1a1535`, derived stops
+    /// `#21213f → #1a1535 → #140627`, accent `#a19be0`, fixed offsets.
     #[test]
-    fn default_dark_matches_legacy_palette() {
+    fn default_dark_is_midnight() {
         let theme = Theme::default_dark();
-        assert_eq!(theme.frame_base, hsla(255.0 / 360.0, 0.18, 0.14, 1.0));
+        assert_hexish(theme.frame_base, "#1a1535");
+        assert_eq!(theme.frame_stops.len(), 3);
+        assert_hexish(theme.frame_stops[0], "#21213f");
+        assert_hexish(theme.frame_stops[2], "#140627");
+        assert_eq!(theme.frame_offsets, vec![0.0, 0.55, 1.0]);
+        assert_hexish(theme.accent, "#a19be0");
+        assert_eq!(theme.grain, 0.0);
+        // Ink/overlay recipe is unchanged by the color-system rewrite.
         assert_eq!(theme.surface_hover, hsla(0.0, 0.0, 1.0, 0.06));
         assert_eq!(theme.surface_active, hsla(0.0, 0.0, 1.0, 0.14));
         assert_eq!(theme.input_bg, hsla(0.0, 0.0, 1.0, 0.08));
         assert_eq!(theme.border, hsla(0.0, 0.0, 1.0, 0.10));
         assert_eq!(theme.text_primary, hsla(0.0, 0.0, 0.95, 1.0));
-        assert_eq!(theme.text_secondary, hsla(0.0, 0.0, 0.78, 1.0));
-        assert_eq!(theme.text_muted, hsla(0.0, 0.0, 0.55, 1.0));
         assert_eq!(theme.overlay, hsla(0.0, 0.0, 0.0, 0.45));
-        // palette_bg: h preserved, s = .18 * .78 ≈ .14, l = .13
-        assert!((theme.palette_bg.s - 0.14).abs() < 0.005);
-        assert!((theme.palette_bg.l - 0.13).abs() < 0.001);
-        assert!(!theme.has_gradient());
-    }
-
-    #[test]
-    fn multi_seed_produces_segments() {
-        let theme = Theme::resolve(&SpaceTheme::preset_purple());
         assert!(theme.has_gradient());
-        assert_eq!(theme.frame_stops.len(), 3);
-        assert_eq!(theme.sidebar_segments().len(), 2);
     }
 
+    /// Every preset seed keeps its hex (±1/255).
     #[test]
-    fn seeds_are_tamed_into_the_frame_band() {
-        // A neon seed must not produce a neon sidebar.
+    fn presets_keep_their_hexes() {
+        let expected: [(&str, &str); 12] = [
+            ("Midnight", "#1a1535"),
+            ("Deep Sea", "#082a3b"),
+            ("Pine", "#0c3119"),
+            ("Merlot", "#3f1319"),
+            ("Slate", "#617194"),
+            ("Mauve", "#8d7086"),
+            ("Sage", "#7b8c7a"),
+            ("Clay", "#9c7f72"),
+            ("Linen", "#e3ddd2"),
+            ("Shell", "#e8cdce"),
+            ("Graphite", "#202635"),
+            ("Fog", "#d6dbe1"),
+        ];
+        assert_eq!(PRESETS.len(), expected.len());
+        for (preset, (name, hex)) in PRESETS.iter().zip(expected) {
+            assert_eq!(preset.name, name);
+            assert_hexish(preset.seed().to_hsla(), hex);
+            // Grain is always a knob detent.
+            assert!([0.0, 0.25, 0.5, 0.75, 1.0]
+                .iter()
+                .any(|d| (preset.grain - d).abs() < 1e-6));
+        }
+        assert!(PRESETS.iter().any(|p| p.appearance == Appearance::Light));
+        assert!(PRESETS.iter().any(|p| p.appearance == Appearance::Dark));
+    }
+
+    /// Preset themes are fixed points of the store->load projection: seed ->
+    /// hex -> parse -> manifold -> hex is byte-stable.
+    #[test]
+    fn preset_round_trip_is_stable() {
+        for preset in &PRESETS {
+            let theme = preset.space_theme();
+            let hex = hsla_to_rgb_hex(theme.seed_colors[0]);
+            // Simulate the host round trip: parse the hex back to a seed.
+            let n = u32::from_str_radix(hex.trim_start_matches('#'), 16).unwrap();
+            let parsed = hsla_from_rgba_u32((n << 8) | 0xFF).unwrap();
+            let reloaded = SpaceTheme {
+                seed_colors: vec![parsed],
+                ..theme.clone()
+            };
+            let (seed, s) = reloaded.manifold_seed();
+            assert_hexish(seed.to_hsla(), &hex);
+            // The seed hex is byte-stable (above); the recovered dial value
+            // wobbles with hex quantization of low-chroma seeds (±1/255 per
+            // channel moves C by ~0.002, i.e. s by up to ~0.06 where the
+            // budget is small).
+            assert!((s - preset.s).abs() < 0.06, "{}: s {} != {}", preset.name, s, preset.s);
+        }
+    }
+
+    /// §10: the old muddy default upgrades wholesale to Midnight.
+    #[test]
+    fn legacy_default_upgrades_to_midnight() {
+        let legacy = SpaceTheme {
+            seed_colors: vec![hsla(255.0 / 360.0, 0.18, 0.14, 1.0)],
+            stop_offsets: Vec::new(),
+            grain: 0.0,
+            appearance: Appearance::Dark,
+        };
+        // The in-memory constant re-hexes as #201d2a under f32 rounding; the
+        // host-stored bytes are #211d2a. Both must upgrade.
+        assert_eq!(hsla_to_rgb_hex(legacy.seed_colors[0]), "#201d2a");
+        let theme = Theme::resolve(&legacy);
+        assert_hexish(theme.frame_base, "#1a1535");
+
+        // The stored-bytes spelling (what the host actually pushes).
+        let stored = hsla_from_rgba_u32(0x211d2aff).unwrap();
+        assert_eq!(hsla_to_rgb_hex(stored), "#211d2a");
+        let theme = Theme::resolve(&SpaceTheme {
+            seed_colors: vec![stored],
+            ..legacy
+        });
+        assert_hexish(theme.frame_base, "#1a1535");
+    }
+
+    /// §10: any legacy seed projects onto the manifold — chroma lands under
+    /// the budget, hue preserved. A neon seed must not produce a neon frame.
+    #[test]
+    fn legacy_seeds_project_onto_the_manifold() {
         let neon = SpaceTheme {
             seed_colors: vec![hsla(0.33, 1.0, 0.5, 1.0)],
             stop_offsets: Vec::new(),
             grain: 0.0,
             appearance: Appearance::Dark,
         };
-        let theme = Theme::resolve(&neon);
-        assert!(theme.frame_base.s <= 0.55);
-        assert!(theme.frame_base.l <= 0.22);
+        let (seed, s) = neon.manifold_seed();
+        assert!(seed.c <= oklch::c_max(seed.l, seed.h_deg) + 1e-5);
+        assert!((s - 1.0).abs() < 1e-5, "hot seed pegs the dial");
+        let raw = Oklch::from_hsla(neon.seed_colors[0]);
+        assert!((seed.h_deg - raw.h_deg).abs() < 1e-3, "hue preserved");
+    }
+
+    /// A dark seed under Light appearance re-projects across the bands
+    /// (Midnight -> periwinkle paper), and light appearance flips the ink.
+    #[test]
+    fn light_appearance_reprojects_and_flips_ink() {
+        let mut midnight = SpaceTheme::default_dark();
+        midnight.appearance = Appearance::Light;
+        let theme = Theme::resolve(&midnight);
+        assert_hexish(theme.frame_base, "#dad9ef");
+        assert_hexish(theme.frame_stops[0], "#e4e6fa");
+        assert_hexish(theme.frame_stops[2], "#cec7de");
+        assert!(relative_luminance(theme.frame_base) > 0.5);
+        // Overlays become black-based; text ink darkens.
+        assert_eq!(theme.surface_hover.l, 0.0);
+        assert!(theme.text_primary.l < 0.5);
+
+        // A native light preset resolves light without any re-projection.
+        let linen = Theme::resolve(&SpaceTheme::preset_sand());
+        assert!(relative_luminance(linen.frame_base) > 0.5);
+    }
+
+    /// §8: the grain ramp — resolved layer opacity is 0.13·g^1.4 (expressed
+    /// in components' grain×0.30 units), max effective ~0.11.
+    #[test]
+    fn grain_ramp_is_perceptual() {
+        let layer = |g: f32| {
+            let mut theme = SpaceTheme::default_dark();
+            theme.grain = g;
+            Theme::resolve(&theme).grain * 0.30
+        };
+        assert_eq!(layer(0.0), 0.0);
+        assert!((layer(0.25) - 0.019).abs() < 0.001);
+        assert!((layer(0.50) - 0.049).abs() < 0.001);
+        assert!((layer(0.75) - 0.087).abs() < 0.001);
+        assert!((layer(1.00) - 0.130).abs() < 0.001);
+        // Effective (× the texture's 0.85 alpha peak) stays ≤ 0.11.
+        assert!(layer(1.0) * 0.85 <= 0.111);
     }
 
     #[test]
-    fn light_appearance_flips_ink() {
-        let theme = Theme::resolve(&SpaceTheme::preset_pink());
-        assert!(relative_luminance(theme.frame_base) > 0.5);
-        // Overlays become black-based.
-        assert_eq!(theme.surface_hover.l, 0.0);
-        assert!(theme.text_primary.l < 0.5);
+    fn preset_ring_cycles_the_spec_order() {
+        let ring = SpaceTheme::preset_ring();
+        assert_eq!(ring.len(), 6);
+        assert!(ring[0].approx_eq(&SpaceTheme::default_dark()));
+        // Ring advances and wraps.
+        let next = SpaceTheme::default_dark().next_preset();
+        assert!(next.approx_eq(&ring[1]));
+        assert!(ring[5].next_preset().approx_eq(&ring[0]));
+        // A custom theme advances to the first non-default preset.
+        let custom = SpaceTheme {
+            seed_colors: vec![oklch::constrain(0.3, 0.5, 200.0).to_hsla()],
+            stop_offsets: Vec::new(),
+            grain: 0.0,
+            appearance: Appearance::Dark,
+        };
+        assert!(custom.next_preset().approx_eq(&ring[1]));
     }
 
     /// Replicates the renderer's per-pixel gradient resolve for a slice
@@ -1274,12 +1322,12 @@ mod tests {
     /// window-space gradient resolve IDENTICAL colors at their shared
     /// boundary y — checked for the 8px edge strips against a full-height
     /// column, for a boundary inside a segment, and for a boundary exactly
-    /// on an interior stop.
+    /// on the interior stop (now always at 0.55).
     #[test]
     fn adjacent_region_slices_agree_at_shared_boundaries() {
-        let theme = Theme::resolve(&SpaceTheme::preset_purple()); // 3 stops
+        let theme = Theme::default_dark(); // every theme is 3 stops now
         let offsets = theme.window_offsets();
-        assert_eq!(offsets, vec![0.0, 0.5, 1.0]);
+        assert_eq!(offsets, vec![0.0, 0.55, 1.0]);
         let h = 900.0_f32;
         let edge = 8.0 / h;
 
@@ -1313,21 +1361,24 @@ mod tests {
         assert_close(eval_slice(&above, 1.0), eval_slice(&below, 0.0));
         assert_close(eval_slice(&above, 1.0), theme.frame_color_at(0.3));
 
-        // A boundary exactly ON the interior stop (0.5): both sides resolve
+        // A boundary exactly ON the interior stop (0.55): both sides resolve
         // the stop color itself.
         let stack = theme.frame_fill_stack(px(0.3 * h), px(0.7 * h), px(h));
         assert_eq!(stack.len(), 2, "band crossing one stop splits in two");
-        let above = theme.slice_stops(0.3, 0.5, &offsets);
-        let below = theme.slice_stops(0.5, 0.7, &offsets);
+        let above = theme.slice_stops(0.3, 0.55, &offsets);
+        let below = theme.slice_stops(0.55, 0.7, &offsets);
         assert_close(eval_slice(&above, 1.0), theme.frame_stops[1]);
         assert_close(eval_slice(&below, 0.0), theme.frame_stops[1]);
     }
 
-    /// A solid theme slices to itself — bit-exact with the old per-region
-    /// solid fills, so uniform-color spaces render identically.
+    /// The 1-stop machinery still slices to a solid (no producer emits solid
+    /// themes anymore, but the window-slicing contract keeps covering it).
     #[test]
     fn solid_theme_slices_are_the_solid() {
-        let theme = Theme::default_dark();
+        let mut theme = Theme::default_dark();
+        theme.frame_stops = vec![theme.frame_base];
+        theme.frame_offsets = vec![0.0];
+        assert!(!theme.has_gradient());
         assert_eq!(
             theme
                 .frame_fill_band(px(0.0), px(8.0), px(900.0))
@@ -1342,44 +1393,17 @@ mod tests {
     }
 
     /// Full-band slice weights partition the band (they drive flex grow
-    /// factors), and dragged offsets normalize so the first stop pins to
-    /// the window top and the last to the bottom — matching the flex-weight
-    /// layout `sidebar_segments` produces for the full-height backdrop.
+    /// factors) around the fixed 0.55 interior stop.
     #[test]
-    fn window_gradient_normalizes_offsets_and_weights() {
-        let theme = Theme::resolve(&SpaceTheme {
-            seed_colors: vec![
-                hsla(190.0 / 360.0, 0.55, 0.40, 1.0),
-                hsla(170.0 / 360.0, 0.45, 0.30, 1.0),
-            ],
-            stop_offsets: vec![0.2, 1.0],
-            grain: 0.0,
-            appearance: Appearance::Dark,
-        });
-        assert_eq!(theme.window_offsets(), vec![0.0, 1.0]);
+    fn window_gradient_weights_partition() {
+        let theme = Theme::default_dark();
         assert_close(theme.frame_color_at(0.0), theme.frame_stops[0]);
-        assert_close(theme.frame_color_at(1.0), theme.frame_stops[1]);
-
-        let purple = Theme::resolve(&SpaceTheme::preset_purple());
-        let stack = purple.frame_fill_stack(px(0.0), px(900.0), px(900.0));
+        assert_close(theme.frame_color_at(1.0), theme.frame_stops[2]);
+        let stack = theme.frame_fill_stack(px(0.0), px(900.0), px(900.0));
         let total: f32 = stack.iter().map(|(_, weight)| weight).sum();
         assert!((total - 1.0).abs() < 1e-5);
         assert_eq!(stack.len(), 2);
-        assert!((stack[0].1 - 0.5).abs() < 1e-5);
-    }
-
-    #[test]
-    fn picker_gallery_is_curated_and_bounded() {
-        let swatches = SpaceTheme::picker_swatches();
-        assert_eq!(swatches.len(), 10);
-        assert!(swatches.iter().all(|theme| {
-            (1..=3).contains(&theme.seed_colors.len()) && (0.0..=1.0).contains(&theme.grain)
-        }));
-        assert!(swatches
-            .iter()
-            .any(|theme| theme.appearance == Appearance::Light));
-        assert!(swatches
-            .iter()
-            .any(|theme| theme.appearance == Appearance::Dark));
+        assert!((stack[0].1 - 0.55).abs() < 1e-5);
+        assert_eq!(theme.sidebar_segments().len(), 2);
     }
 }

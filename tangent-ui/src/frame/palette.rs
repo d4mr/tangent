@@ -408,6 +408,12 @@ impl PaletteView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
+        // Landing at rest renders the bare seat — stale host suggestions from
+        // a just-cleared query must not stretch the panel over the favorites
+        // grid (see `resting_landing_seat`; `arming_counts` matches).
+        if self.resting_landing_seat(&self.input) {
+            return None;
+        }
         let suggestions = self.state.borrow().palette_suggestions.clone();
         let new_tab_mode = self.mode == PaletteMode::NewTab;
         if suggestions.is_empty() {
@@ -593,10 +599,27 @@ impl PaletteView {
         commands
     }
 
+    /// On the empty-state Landing the palette is held open as the page's
+    /// launcher seat (the host opens it on entering the empty state and ⎋
+    /// will not close it). At REST — no typed intent — the seat must be just
+    /// the input row + footer: the full command list used to render under an
+    /// empty query, growing the translucent panel down over the favorites
+    /// tile grid (which only recedes once input is non-empty), so the tiles
+    /// peered through the glass. Resting inline = no command rows; they
+    /// appear the moment intent is typed, exactly when the landing strata
+    /// recede.
+    fn resting_landing_seat(&self, input: &str) -> bool {
+        self.state.borrow().empty_state && input.trim().is_empty()
+    }
+
     /// Command labels matching the query — the EXACT filter
     /// `render_palette_commands` renders, shared so the ↑↓ arming index and
-    /// the rendered rows can never disagree.
+    /// the rendered rows can never disagree (including the resting-seat
+    /// suppression on the Landing page).
     fn filtered_command_labels(&self, input: &str) -> Vec<String> {
+        if self.resting_landing_seat(input) {
+            return Vec::new();
+        }
         let q = input.trim().to_lowercase();
         self.palette_command_defs()
             .iter()
@@ -608,11 +631,18 @@ impl PaletteView {
     }
 
     /// Per-section armable row counts in visual order:
-    /// (open-tab matches, host autocomplete, commands).
+    /// (open-tab matches, host autocomplete, commands). Mirrors the render
+    /// filters exactly — including the Landing resting-seat suppression — so
+    /// ↑↓ can never arm a row that is not on screen.
     fn arming_counts(&self) -> (usize, usize, usize) {
+        let autocomplete = if self.resting_landing_seat(&self.input) {
+            0
+        } else {
+            self.state.borrow().palette_suggestions.len()
+        };
         (
             self.palette_tab_suggestions(&self.input).len(),
-            self.state.borrow().palette_suggestions.len(),
+            autocomplete,
             self.filtered_command_labels(&self.input).len(),
         )
     }
@@ -623,6 +653,13 @@ impl PaletteView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
+        // Landing at rest: the seat carries no command rows (see
+        // `resting_landing_seat` — this is what kept favorites tiles from
+        // peering through the fixed palette). `filtered_command_labels`
+        // returns empty for the same condition, so arming stays consistent.
+        if self.resting_landing_seat(input) {
+            return None;
+        }
         let commands = self.palette_command_defs();
         let strong = self.strong_command_match(input);
         let q = input.trim().to_lowercase();
@@ -818,16 +855,16 @@ impl PaletteView {
                 .w(px(560.0))
                 .relative()
                 .top(rise)
+                // The panel is the SHARED menu glass exactly as menu_surface
+                // built it: dual-kawase 40px backdrop blur + saturation +
+                // the luminance clamp (the contrast-tested recipe). The old
+                // flat `palette_bg` tint + 20px blur overrides predated that
+                // recipe and let content behind the panel peer through.
+                //
                 // The panel is application state, not animation state. A
                 // cold embedded timer may deliver its next tick late; keep
                 // the palette visible on its first valid frame and reserve
                 // the bloom clock for decorative rise/scrim motion.
-                .bg(theme.palette_bg.alpha(if theme.appearance.is_dark() {
-                    0.68
-                } else {
-                    0.76
-                }))
-                .backdrop_blur(px(20.0))
                 .rounded(theme.radius.lg)
                 .overflow_hidden()
                 // Clicks inside the palette must not reach the overlay's

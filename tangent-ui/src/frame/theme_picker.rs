@@ -1,4 +1,5 @@
-//! Space theme picker: gradient stops, harmony, grain, appearance.
+//! Space theme picker: the OKLCH manifold field, the wavy saturation dial,
+//! the rotating texture knob, presets, appearance.
 //!
 //! The picker is its own child entity ([`ThemePickerView`], E1 of the entity
 //! split): it owns the open/drag/selection state that used to live in
@@ -7,9 +8,19 @@
 //! parent frame holds `Entity<ThemePickerView>`, delegates toggles, and
 //! re-renders on [`ThemePickerEvent::Edited`] so live edits retint the chrome
 //! on the same frame.
+//!
+//! The controls surface exactly the theme spec's manifold: the circular
+//! field picks hue (angle) and depth (radius -> lightness through the puck
+//! curve), the dial picks saturation as a fraction of the aesthetic chroma
+//! budget, and the knob picks one of five grain detents. Every color the
+//! picker can produce is constrained through `oklch::constrain` — there is no
+//! raw color input anywhere.
 
 use super::*;
 use crate::host_event::{HapticPattern, HostEvent};
+use crate::oklch::{self, Oklch};
+use crate::theme::{preset_snap_hues, ThemePreset, PRESETS};
+use std::time::Instant;
 
 /// Events the picker emits to its parent frame (`cx.subscribe` in
 /// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
@@ -23,51 +34,119 @@ pub(super) enum ThemePickerEvent {
 
 impl gpui::EventEmitter<ThemePickerEvent> for ThemePickerView {}
 
+// --- Geometry / motion constants --------------------------------------------
+
+/// Diameter of the circular manifold field.
+const FIELD_SIZE: f32 = 260.0;
+/// Diameter of the primary puck.
+const FIELD_PUCK: f32 = 44.0;
+/// Inset of the puck's travel radius from the field edge (keeps the large
+/// puck from clipping against the circular boundary).
+const FIELD_INSET: f32 = 24.0;
+/// Hue snap half-band around preset hues, degrees.
+const HUE_SNAP_DEG: f32 = 7.0;
+
+/// Saturation dial track size and thumb diameter.
+const DIAL_W: f32 = 224.0;
+const DIAL_H: f32 = 28.0;
+const DIAL_THUMB: f32 = 16.0;
+/// Wave amplitude at s = 1 (`A(s) = 6px·s`).
+const WAVE_AMP: f32 = 6.0;
+/// Wavelength endpoints (`λ(s) = 30px − 10px·s`): denser AND taller right.
+const WAVE_LAMBDA_MAX: f32 = 30.0;
+const WAVE_LAMBDA_MIN: f32 = 20.0;
+/// Swim rate while dragging, in cycles per second (φ advances 2π·0.45/s).
+const WAVE_SWIM_HZ: f32 = 0.45;
+/// Settle-to-rest duration after release, seconds (ease-out-quint).
+const WAVE_SETTLE_SECS: f32 = 0.4;
+
+/// Texture knob diameter and sweep (−135° at 7 o'clock to +135° at 5).
+const KNOB_SIZE: f32 = 44.0;
+const KNOB_SWEEP: f32 = 270.0;
+const KNOB_START: f32 = -135.0;
+/// The five detent values `g` snaps to (the persisted `theme_grain`).
+const KNOB_DETENTS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+/// Magnetic capture half-band around a detent, degrees.
+const KNOB_CAPTURE_DEG: f32 = 9.0;
+/// Vertical drag-to-rotate rate: 1° per 1.2 px.
+const KNOB_DEG_PER_PX: f32 = 1.0 / 1.2;
+/// Pointer distance from the knob center at which a grab counts as "on the
+/// ring" and drives the angle directly instead of vertical-drag-to-rotate.
+const KNOB_RING_GRAB: f32 = 13.0;
+
+/// Live preview strip height.
+const PREVIEW_H: f32 = 44.0;
+
 /// Window-space bounds of the picker's drag surfaces, captured each paint by
 /// [`ThemePickerView::picker_bounds_probe`]. Behind an `Rc<RefCell<..>>`
 /// because paint closures cannot write entity fields — same pattern the old
 /// `WindowState::picker_*_bounds` fields used, now scoped to this view.
 #[derive(Default)]
 struct PickerBounds {
-    /// The hue/saturation color field.
+    /// The circular manifold field.
     field: Option<Bounds<gpui::Pixels>>,
-    /// The grain track.
-    grain: Option<Bounds<gpui::Pixels>>,
-    /// The gradient stop bar.
-    stop_bar: Option<Bounds<gpui::Pixels>>,
+    /// The saturation dial track.
+    dial: Option<Bounds<gpui::Pixels>>,
+    /// The texture knob.
+    knob: Option<Bounds<gpui::Pixels>>,
 }
 
-pub(super) struct ThemePickerView {
-    /// Shared per-window state — read for `active_space_id`. Never the root
-    /// entity handle: the root may update this view, never the reverse.
-    state: Rc<RefCell<WindowState>>,
-    /// The frame's resolved chrome tokens, written at the top of the root
-    /// render. Cloned out under a scoped borrow at the top of this view's
-    /// render helpers.
-    theme: Rc<RefCell<Theme>>,
-    /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
-    bridge: HostBridge,
-    /// Whether the popover is open. Closed renders as `gpui::Empty`.
-    open: bool,
-    /// Which picker control is being dragged, if any. `Some` renders the
-    /// view's full-window capture layer so the drag can travel over the
-    /// web-content hole.
-    drag: Option<PickerDrag>,
-    /// Paint-probe-written control bounds (see [`PickerBounds`]).
-    bounds: Rc<RefCell<PickerBounds>>,
-    /// The preset hue the puck is currently snapped to, if any — used to fire
-    /// the alignment haptic only on ENTERING a snap, not every move within it.
-    snapped_hue: Option<f32>,
-    /// Which gradient stop the picker edits: the color field and remove
-    /// control act on `seed_colors[selected_stop]`.
-    selected_stop: usize,
-    link_stops: bool,
-    /// Previous normalized pointer x during a stop drag, so link-mode moves
-    /// apply an incremental delta rather than an absolute position.
-    stop_drag_prev: Option<f32>,
-    /// The offset a dragged stop is currently snapped to (edge/neighbour), so
-    /// the alignment haptic fires only on ENTERING a snap.
-    stop_snap: Option<f32>,
+/// The picker's working manifold position for the active space, kept locally
+/// while the popover is open. The stored seed is a lossy projection of these
+/// (hex quantization; chroma collapses at s = 0 and would erase the hue), so
+/// edits update this first and derive the seed from it — never the reverse —
+/// until the space changes or the popover reopens.
+#[derive(Clone, Copy)]
+struct Working {
+    space_id: uuid::Uuid,
+    /// Seed lightness.
+    l: f32,
+    /// Saturation dial value 0..=1.
+    s: f32,
+    /// OKLCH hue, degrees.
+    h_deg: f32,
+    /// Texture value 0..=1 — continuous during a knob drag, always one of
+    /// [`KNOB_DETENTS`] at rest.
+    g: f32,
+}
+
+impl Working {
+    /// The constrained seed color at this position.
+    fn seed(&self) -> Oklch {
+        oklch::constrain(self.l, self.s, self.h_deg)
+    }
+}
+
+/// Shortest circular distance from hue `a` to hue `b`, degrees in [-180, 180).
+fn hue_delta(a: f32, b: f32) -> f32 {
+    (a - b + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// The nearest knob detent to a continuous grain value.
+fn nearest_detent(g: f32) -> f32 {
+    *KNOB_DETENTS
+        .iter()
+        .min_by(|a, b| (g - **a).abs().total_cmp(&(g - **b).abs()))
+        .expect("non-empty detents")
+}
+
+/// Screen-space unit direction for a knob angle (0° = 12 o'clock, clockwise
+/// positive; −135° = 7 o'clock, +135° = 5 o'clock).
+fn knob_dir(angle_deg: f32) -> (f32, f32) {
+    let a = angle_deg.to_radians();
+    (a.sin(), -a.cos())
+}
+
+/// The knob's displayed angle for value `g`: free-moving, but within ±9° of a
+/// detent it lerps 70% toward it (the magnetic capture).
+fn knob_display_angle(g: f32) -> f32 {
+    let raw = KNOB_START + KNOB_SWEEP * g.clamp(0.0, 1.0);
+    let nearest = KNOB_START + KNOB_SWEEP * nearest_detent(g);
+    if (raw - nearest).abs() <= KNOB_CAPTURE_DEG {
+        raw + 0.7 * (nearest - raw)
+    } else {
+        raw
+    }
 }
 
 /// The active space's theme (a clone), or `None` when no space is active.
@@ -97,18 +176,53 @@ impl BrowserFrame {
         active_space_theme_in(&self.state)
     }
 
-    /// The active space's brightened seed color, for accents (split grouping,
-    /// etc.). `None` when no space is active or it has no seed color.
+    /// The active space's identity accent (split grouping etc.) — the same
+    /// OKLCH accent derivation the resolved theme uses, so ad-hoc accents
+    /// match `theme.accent` for the active space.
     pub(super) fn active_space_accent(&self) -> Option<gpui::Hsla> {
         let theme = self.active_space_theme()?;
-        let seed = theme.seed_colors.first().copied()?;
-        Some(gpui::hsla(
-            seed.h,
-            seed.s.max(0.45),
-            (seed.l + 0.18).min(0.7),
-            1.0,
-        ))
+        let (seed, _s) = theme.manifold_seed();
+        Some(oklch::accent(seed, theme.appearance.is_dark()).to_hsla())
     }
+}
+
+pub(super) struct ThemePickerView {
+    /// Shared per-window state — read for `active_space_id`. Never the root
+    /// entity handle: the root may update this view, never the reverse.
+    state: Rc<RefCell<WindowState>>,
+    /// The frame's resolved chrome tokens, written at the top of the root
+    /// render. Cloned out under a scoped borrow at the top of this view's
+    /// render helpers.
+    theme: Rc<RefCell<Theme>>,
+    /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
+    bridge: HostBridge,
+    /// Whether the popover is open. Closed renders as `gpui::Empty`.
+    open: bool,
+    /// Which picker control is being dragged, if any. `Some` renders the
+    /// view's full-window capture layer so the drag can travel over the
+    /// web-content hole.
+    drag: Option<PickerDrag>,
+    /// Paint-probe-written control bounds (see [`PickerBounds`]).
+    bounds: Rc<RefCell<PickerBounds>>,
+    /// The picker's local manifold position (see [`Working`]). Re-synced from
+    /// the stored seed on open and when the active space changes.
+    working: Option<Working>,
+    /// The preset hue the puck is currently snapped to, if any — used to fire
+    /// the alignment haptic only on ENTERING a snap, not every move within it.
+    snapped_hue: Option<f32>,
+    /// True once the user has clicked the appearance control since the picker
+    /// opened — suppresses the §2 auto-suggestion after puck drags.
+    appearance_overridden: bool,
+    /// When the saturation dial drag started (drives the wave's swim phase).
+    wave_drag_started: Option<Instant>,
+    /// Release settle: (release time, phase at release). The wave eases to
+    /// the nearest whole cycle over 400 ms instead of freezing mid-wave.
+    wave_settle: Option<(Instant, f32)>,
+    /// Previous pointer y during a vertical knob drag (incremental deltas).
+    knob_prev_y: Option<f32>,
+    /// The detent index whose ±9° capture band the knob currently sits in —
+    /// the alignment haptic fires on ENTERING a band only.
+    knob_capture: Option<usize>,
 }
 
 impl ThemePickerView {
@@ -124,11 +238,13 @@ impl ThemePickerView {
             open: false,
             drag: None,
             bounds: Rc::new(RefCell::new(PickerBounds::default())),
+            working: None,
             snapped_hue: None,
-            selected_stop: 0,
-            link_stops: false,
-            stop_drag_prev: None,
-            stop_snap: None,
+            appearance_overridden: false,
+            wave_drag_started: None,
+            wave_settle: None,
+            knob_prev_y: None,
+            knob_capture: None,
         }
     }
 
@@ -136,12 +252,10 @@ impl ThemePickerView {
     pub(super) fn toggle(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
         if self.open {
-            self.selected_stop = 0;
+            self.appearance_overridden = false;
+            self.sync_working();
         } else {
-            self.drag = None;
-            self.snapped_hue = None;
-            self.stop_drag_prev = None;
-            self.stop_snap = None;
+            self.reset_transients();
         }
         cx.notify();
     }
@@ -151,11 +265,36 @@ impl ThemePickerView {
             return;
         }
         self.open = false;
+        self.reset_transients();
+        cx.notify();
+    }
+
+    fn reset_transients(&mut self) {
         self.drag = None;
         self.snapped_hue = None;
-        self.stop_drag_prev = None;
-        self.stop_snap = None;
-        cx.notify();
+        self.wave_drag_started = None;
+        self.wave_settle = None;
+        self.knob_prev_y = None;
+        self.knob_capture = None;
+    }
+
+    /// Recover the working manifold position from the active space's stored
+    /// theme. `None` when no space is active.
+    fn sync_working(&mut self) {
+        let active = self.state.borrow().active_space_id;
+        self.working = match (active, self.active_space_theme()) {
+            (Some(space_id), Some(theme)) => {
+                let (seed, s) = theme.manifold_seed();
+                Some(Working {
+                    space_id,
+                    l: seed.l,
+                    s,
+                    h_deg: seed.h_deg,
+                    g: nearest_detent(theme.grain),
+                })
+            }
+            _ => None,
+        };
     }
 
     /// Mutate the active space's theme in place; returns the space id and the
@@ -192,8 +331,33 @@ impl ThemePickerView {
         });
     }
 
+    /// Write the working position through to the active space's theme as the
+    /// single constrained seed (dropping any legacy extra stops). Does NOT
+    /// emit to the host — live drags persist on release, discrete edits call
+    /// [`Self::emit_active_space_theme`] themselves.
+    fn write_working_seed(&mut self) {
+        let Some(working) = self.working else {
+            return;
+        };
+        let seed = working.seed().to_hsla();
+        self.edit_active_space_theme(|theme| {
+            theme.seed_colors = vec![seed];
+            theme.stop_offsets = Vec::new();
+        });
+    }
+
     /// Appearance segmented control — updates and persists immediately.
+    /// Marks the appearance as user-chosen (suppressing the puck-drag
+    /// auto-suggestion) and re-projects the working seed across the
+    /// appearance bands so the stored seed stays band-matched.
     fn set_picker_appearance(&mut self, appearance: Appearance, cx: &mut Context<Self>) {
+        self.appearance_overridden = true;
+        if let Some(working) = self.working.as_mut() {
+            let reprojected =
+                oklch::seed_for_appearance(working.seed(), working.s, appearance);
+            working.l = reprojected.l;
+        }
+        self.write_working_seed();
         if let Some((id, theme)) = self.edit_active_space_theme(|t| t.appearance = appearance) {
             self.emit_active_space_theme(id, &theme);
         }
@@ -201,24 +365,23 @@ impl ThemePickerView {
         cx.notify();
     }
 
-    /// Apply a whole preset swatch (colors + grain + appearance). Resets the
-    /// selected stop since the seed set (and its count) changes wholesale.
-    fn apply_preset(&mut self, preset: SpaceTheme, cx: &mut Context<Self>) {
-        if let Some((id, theme)) = self.edit_active_space_theme(|t| *t = preset) {
-            self.selected_stop = 0;
+    /// Apply a whole preset (seed + saturation + grain detent + appearance).
+    fn apply_preset(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
+        if let Some((id, theme)) = self.edit_active_space_theme(|t| *t = preset.space_theme()) {
+            self.working = Some(Working {
+                space_id: id,
+                l: preset.l.clamp(oklch::PUCK_L_MIN, oklch::PUCK_L_MAX),
+                s: preset.s,
+                h_deg: preset.h_deg,
+                g: preset.grain,
+            });
             self.emit_active_space_theme(id, &theme);
         }
         cx.emit(ThemePickerEvent::Edited);
         cx.notify();
     }
 
-    /// Preset hues the puck snaps to (the swatches' primary seed hues).
-    fn snap_hues() -> Vec<f32> {
-        SpaceTheme::picker_swatches()
-            .iter()
-            .filter_map(|swatch| swatch.seed_colors.first().map(|seed| seed.h))
-            .collect()
-    }
+    // --- The manifold field --------------------------------------------------
 
     fn begin_color_field_drag(
         &mut self,
@@ -229,42 +392,33 @@ impl ThemePickerView {
         self.update_color_field(position, cx);
     }
 
-    fn begin_grain_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
-        self.drag = Some(PickerDrag::Grain);
-        self.update_grain(position, cx);
-    }
-
-    /// Map a window-space pointer position onto the hue/saturation field and
-    /// live-retint the active space's primary seed. Snaps to preset hues and
-    /// fires the alignment haptic on entering a snap.
+    /// Map a window-space pointer position onto the manifold field: angle ->
+    /// hue, radius -> depth. Snaps hue
+    /// to preset hues (±7°) with the alignment haptic on entering a snap.
     fn update_color_field(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         let Some(bounds) = self.bounds.borrow().field else {
             return;
         };
-        let origin_x: f32 = bounds.origin.x.into();
-        let origin_y: f32 = bounds.origin.y.into();
+        let Some(mut working) = self.working else {
+            return;
+        };
         let width: f32 = bounds.size.width.into();
         let height: f32 = bounds.size.height.into();
         if width <= 0.0 || height <= 0.0 {
             return;
         }
-        let px_x: f32 = position.x.into();
-        let px_y: f32 = position.y.into();
-        let center_x = origin_x + width * 0.5;
-        let center_y = origin_y + height * 0.5;
-        let dx = px_x - center_x;
-        let dy = px_y - center_y;
-        // Leave room for the large orb at the edge. Without this inset its
-        // outer half gets clipped by the circular field at full luminosity.
-        let travel_radius = (width.min(height) * 0.5 - 24.0).max(1.0);
-        let radius = (dx.hypot(dy) / travel_radius).clamp(0.0, 1.0);
-        let mut hue = (dy.atan2(dx) / std::f32::consts::TAU).rem_euclid(1.0);
-        let saturation = 0.72 + radius * 0.26;
+        let center_x = f32::from(bounds.origin.x) + width * 0.5;
+        let center_y = f32::from(bounds.origin.y) + height * 0.5;
+        let dx = f32::from(position.x) - center_x;
+        let dy = f32::from(position.y) - center_y;
+        let travel_radius = (width.min(height) * 0.5 - FIELD_INSET).max(1.0);
+        let rho = (dx.hypot(dy) / travel_radius).clamp(0.0, 1.0);
+        let mut hue = dy.atan2(dx).to_degrees().rem_euclid(360.0);
 
-        // Snap the hue to the nearest preset hue within a small band.
-        let snapped_to = Self::snap_hues()
+        // Snap the hue to the nearest preset hue within the ±7° band.
+        let snapped_to = preset_snap_hues()
             .into_iter()
-            .find(|snap| (hue - snap).abs() < 0.02);
+            .find(|snap| hue_delta(hue, *snap).abs() < HUE_SNAP_DEG);
         if let Some(snap) = snapped_to {
             hue = snap;
         }
@@ -281,346 +435,177 @@ impl ThemePickerView {
             });
         }
 
-        let lightness = 0.16 + radius * 0.70;
-        let spread = ((48.0 - 24.0 * radius.powi(3)) / 360.0).clamp(0.0, 1.0);
-        self.edit_active_space_theme(|theme| {
-            let count = theme.seed_colors.len().clamp(1, 3);
-            theme.seed_colors = match count {
-                1 => vec![gpui::hsla(hue, saturation, lightness, 1.0)],
-                2 => vec![
-                    gpui::hsla((hue + spread).rem_euclid(1.0), saturation, lightness, 1.0),
-                    gpui::hsla(hue, saturation, lightness, 1.0),
-                ],
-                _ => vec![
-                    gpui::hsla((hue + spread).rem_euclid(1.0), saturation, lightness, 1.0),
-                    gpui::hsla(hue, saturation, lightness, 1.0),
-                    gpui::hsla((hue - spread).rem_euclid(1.0), saturation, lightness, 1.0),
-                ],
-            };
-            theme.stop_offsets = (0..count)
-                .map(|index| {
-                    if count == 1 {
-                        0.5
-                    } else {
-                        index as f32 / (count - 1) as f32
-                    }
-                })
-                .collect();
-        });
+        working.l = oklch::puck_lightness(rho);
+        working.h_deg = hue;
+        self.working = Some(working);
+        self.write_working_seed();
         cx.emit(ThemePickerEvent::Edited);
         cx.notify();
     }
 
-    /// Reference-style −/+ behavior: change the number of harmonic orbs while
-    /// keeping the large primary orb fixed.  A newly revealed companion is
-    /// immediately offset in hue, so it never appears hidden beneath the
-    /// primary until the next drag.
-    fn change_harmony_count(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let current = match self.active_space_theme() {
-            Some(theme) => theme,
-            None => return,
-        };
-        let old_count = current.seed_colors.len().clamp(1, 3);
-        let new_count = (old_count as isize + delta).clamp(1, 3) as usize;
-        if old_count == new_count {
-            return;
-        }
-        let primary_index = if old_count == 1 { 0 } else { 1 };
-        let primary = current
-            .seed_colors
-            .get(primary_index)
-            .copied()
-            .unwrap_or_else(|| gpui::hsla(0.70, 0.72, 0.58, 1.0));
-        let radius = ((primary.l - 0.16) / 0.70).clamp(0.0, 1.0);
-        let spread = ((48.0 - 24.0 * radius.powi(3)) / 360.0).clamp(0.0, 1.0);
-        let companion = |direction: f32| {
-            gpui::hsla(
-                (primary.h + spread * direction).rem_euclid(1.0),
-                primary.s,
-                primary.l,
-                1.0,
-            )
-        };
-        let colors = match new_count {
-            1 => vec![primary],
-            2 => vec![companion(1.0), primary],
-            _ => vec![companion(1.0), primary, companion(-1.0)],
-        };
-        if let Some((id, theme)) = self.edit_active_space_theme(move |theme| {
-            theme.seed_colors = colors;
-            theme.stop_offsets = crate::theme::even_offsets(new_count);
-        }) {
-            self.selected_stop = if new_count == 1 { 0 } else { 1 };
-            self.bridge.emit(HostEvent::Haptic {
-                pattern: HapticPattern::Generic,
-            });
-            self.emit_active_space_theme(id, &theme);
-        }
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
-    }
+    // --- The saturation dial -------------------------------------------------
 
-    // --- Gradient stop bar -------------------------------------------------
-
-    /// Select which stop the color field / remove control acts on.
-    fn select_stop(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.selected_stop = index;
-        cx.notify();
-    }
-
-    /// Toggle the move-together link (drag one stop -> shift all preserving
-    /// spacing). A generic haptic marks the mode flip.
-    fn toggle_link_stops(&mut self, cx: &mut Context<Self>) {
-        self.link_stops = !self.link_stops;
-        self.bridge.emit(HostEvent::Haptic {
-            pattern: HapticPattern::Generic,
-        });
-        cx.notify();
-    }
-
-    /// Add a stop at `offset` carrying the selected stop's color (up to the
-    /// 3-seed harmonic cap). At the cap, selects the nearest existing stop instead. The
-    /// new stop becomes selected; the change persists immediately.
-    fn add_stop_at(&mut self, offset: f32, cx: &mut Context<Self>) {
-        let offset = offset.clamp(0.0, 1.0);
-        let theme = match self.active_space_theme() {
-            Some(theme) => theme,
-            None => return,
-        };
-        let offsets = theme.offsets();
-        if theme.seed_colors.len() >= 3 {
-            // At the cap: select the nearest stop rather than adding.
-            let nearest = offsets
-                .iter()
-                .enumerate()
-                .min_by(|(_, a), (_, b)| (*a - offset).abs().total_cmp(&(*b - offset).abs()))
-                .map(|(ix, _)| ix)
-                .unwrap_or(0);
-            self.select_stop(nearest, cx);
-            return;
-        }
-        let selected = self
-            .selected_stop
-            .min(theme.seed_colors.len().saturating_sub(1));
-        let color = theme
-            .seed_colors
-            .get(selected)
-            .copied()
-            .unwrap_or_else(|| gpui::hsla(0.0, 0.0, 0.5, 1.0));
-        let mut seeds = theme.seed_colors.clone();
-        let mut new_offsets = offsets;
-        seeds.push(color);
-        new_offsets.push(offset);
-        let new_index = seeds.len() - 1;
-        if let Some((id, theme)) = self.edit_active_space_theme(move |t| {
-            t.seed_colors = seeds;
-            t.stop_offsets = new_offsets;
-        }) {
-            self.selected_stop = new_index;
-            self.bridge.emit(HostEvent::Haptic {
-                pattern: HapticPattern::Alignment,
-            });
-            self.emit_active_space_theme(id, &theme);
-        }
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
-    }
-
-    /// The `+` control: add a stop in the widest gap (its midpoint), so the new
-    /// marker lands somewhere useful rather than on top of an existing one.
-    fn add_stop_in_widest_gap(&mut self, cx: &mut Context<Self>) {
-        let offset = match self.active_space_theme() {
-            Some(theme) => {
-                let mut offsets = theme.offsets();
-                offsets.sort_by(f32::total_cmp);
-                // Consider the endpoints so a gap against 0 or 1 counts too.
-                let mut bounds = vec![0.0];
-                bounds.extend(offsets.iter().copied());
-                bounds.push(1.0);
-                bounds
-                    .windows(2)
-                    .max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0])))
-                    .map(|w| (w[0] + w[1]) / 2.0)
-                    .unwrap_or(0.5)
-            }
-            None => return,
-        };
-        self.add_stop_at(offset, cx);
-    }
-
-    /// Remove the selected stop (never below one). Selection clamps to the new
-    /// range; the change persists immediately.
-    fn remove_selected_stop(&mut self, cx: &mut Context<Self>) {
-        let theme = match self.active_space_theme() {
-            Some(theme) => theme,
-            None => return,
-        };
-        if theme.seed_colors.len() <= 1 {
-            return;
-        }
-        let index = self.selected_stop.min(theme.seed_colors.len() - 1);
-        let mut seeds = theme.seed_colors.clone();
-        let mut offsets = theme.offsets();
-        seeds.remove(index);
-        offsets.remove(index);
-        let new_selected = index.min(seeds.len() - 1);
-        if let Some((id, theme)) = self.edit_active_space_theme(move |t| {
-            t.seed_colors = seeds;
-            t.stop_offsets = offsets;
-        }) {
-            self.selected_stop = new_selected;
-            self.emit_active_space_theme(id, &theme);
-        }
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
-    }
-
-    fn begin_stop_drag(
+    fn begin_saturation_drag(
         &mut self,
-        index: usize,
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        self.drag = Some(PickerDrag::Stop(index));
-        self.selected_stop = index;
-        self.stop_drag_prev = None;
-        self.stop_snap = None;
-        self.update_stop_drag(position, cx);
+        self.drag = Some(PickerDrag::Saturation);
+        self.wave_settle = None;
+        self.wave_drag_started = Some(Instant::now());
+        self.update_saturation(position, cx);
     }
 
-    /// Map the pointer x onto the stop bar and reposition. In link mode every
-    /// stop shifts by the same (edge-clamped) delta; otherwise the dragged stop
-    /// moves and snaps to the edges or a neighbour, firing the alignment haptic
-    /// on entering a snap.
-    fn update_stop_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
-        let (index, link) = match self.drag {
-            Some(PickerDrag::Stop(index)) => (index, self.link_stops),
-            _ => return,
-        };
-        let Some(bounds) = self.bounds.borrow().stop_bar else {
+    /// Map the pointer x onto the dial track and live re-derive the seed's
+    /// chroma through the constraint curve at the current (L, H).
+    fn update_saturation(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let Some(bounds) = self.bounds.borrow().dial else {
             return;
         };
-        let mut origin_x: f32 = bounds.origin.x.into();
-        let mut width: f32 = bounds.size.width.into();
-        // Marker centres travel between the inset gradient endpoints, not the
-        // outer edges of the control's hit target.
-        origin_x += 6.5;
-        width -= 13.0;
-        if width <= 0.0 {
-            return;
-        }
-        let px_x: f32 = position.x.into();
-        let norm = ((px_x - origin_x) / width).clamp(0.0, 1.0);
-
-        let theme = match self.active_space_theme() {
-            Some(theme) => theme,
-            None => return,
-        };
-        let mut offsets = theme.offsets();
-        if index >= offsets.len() {
-            return;
-        }
-
-        if link {
-            // Shift all stops by the incremental delta, clamped so none leave
-            // the [0,1] band (spacing preserved). Fire alignment when clamping
-            // pins the group against an edge.
-            let prev = self.stop_drag_prev.unwrap_or(norm);
-            let delta = norm - prev;
-            let min_off = offsets.iter().copied().fold(f32::INFINITY, f32::min);
-            let max_off = offsets.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let clamped = delta.clamp(-min_off, 1.0 - max_off);
-            for off in offsets.iter_mut() {
-                *off = (*off + clamped).clamp(0.0, 1.0);
-            }
-            self.stop_drag_prev = Some(norm);
-            if delta.abs() > 1e-4 && (clamped - delta).abs() > 1e-4 {
-                self.bridge.emit(HostEvent::Haptic {
-                    pattern: HapticPattern::Alignment,
-                });
-            }
-        } else {
-            // Snap to the edges or any other stop within a small band.
-            let mut target = norm;
-            let candidates: Vec<f32> = std::iter::once(0.0)
-                .chain(std::iter::once(1.0))
-                .chain(
-                    offsets
-                        .iter()
-                        .enumerate()
-                        .filter(|(ix, _)| *ix != index)
-                        .map(|(_, off)| *off),
-                )
-                .collect();
-            let snapped = candidates
-                .iter()
-                .copied()
-                .filter(|snap| (target - snap).abs() < 0.03)
-                .min_by(|a, b| (target - a).abs().total_cmp(&(target - b).abs()));
-            if let Some(snap) = snapped {
-                target = snap;
-            }
-            let previous = self.stop_snap;
-            let entered = match (previous, snapped) {
-                (None, Some(_)) => true,
-                (Some(prev), Some(snap)) => (prev - snap).abs() > 1e-4,
-                _ => false,
-            };
-            self.stop_snap = snapped;
-            if entered {
-                self.bridge.emit(HostEvent::Haptic {
-                    pattern: HapticPattern::Alignment,
-                });
-            }
-            offsets[index] = target;
-        }
-
-        self.edit_active_space_theme(move |t| t.stop_offsets = offsets);
-        cx.emit(ThemePickerEvent::Edited);
-        cx.notify();
-    }
-
-    /// Map a window-space pointer x onto the grain track and live-retint. Fires
-    /// the level-change haptic when a detent boundary is crossed.
-    fn update_grain(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
-        let Some(bounds) = self.bounds.borrow().grain else {
+        let Some(mut working) = self.working else {
             return;
         };
         let origin_x: f32 = bounds.origin.x.into();
         let width: f32 = bounds.size.width.into();
-        if width <= 0.0 {
+        if width <= DIAL_THUMB {
             return;
         }
         let px_x: f32 = position.x.into();
-        let grain = ((px_x - origin_x) / width).clamp(0.0, 1.0);
-
-        // Read the pre-edit grain so we can detect a detent crossing, then write.
-        let previous = match self.active_space_theme() {
-            Some(theme) => theme.grain,
-            None => return,
-        };
-        self.edit_active_space_theme(|theme| theme.grain = grain);
-        const DETENTS: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
-        let crossed = DETENTS.iter().any(|&detent| {
-            (previous < detent && grain >= detent) || (previous > detent && grain <= detent)
-        });
-        if crossed {
-            self.bridge.emit(HostEvent::Haptic {
-                pattern: HapticPattern::LevelChange,
-            });
-        }
+        working.s =
+            ((px_x - origin_x - DIAL_THUMB * 0.5) / (width - DIAL_THUMB)).clamp(0.0, 1.0);
+        self.working = Some(working);
+        self.write_working_seed();
         cx.emit(ThemePickerEvent::Edited);
         cx.notify();
     }
 
-    /// Release a picker drag: clear drag state and persist the final theme.
-    fn end_picker_drag(&mut self, cx: &mut Context<Self>) {
-        let was_dragging = self.drag.take().is_some();
-        self.snapped_hue = None;
-        self.stop_drag_prev = None;
-        self.stop_snap = None;
-        if !was_dragging {
+    /// The wave's current phase and whether it is animating (swimming during
+    /// a drag, or settling to the nearest whole cycle after release).
+    fn wave_phase(&self) -> (f32, bool) {
+        const TAU: f32 = std::f32::consts::TAU;
+        if let Some(started) = self.wave_drag_started {
+            return (started.elapsed().as_secs_f32() * TAU * WAVE_SWIM_HZ, true);
+        }
+        if let Some((released, phase0)) = self.wave_settle {
+            let t = released.elapsed().as_secs_f32() / WAVE_SETTLE_SECS;
+            if t < 1.0 {
+                let eased = 1.0 - (1.0 - t).powi(5); // ease-out-quint
+                let target = (phase0 / TAU).round() * TAU;
+                return (phase0 + (target - phase0) * eased, true);
+            }
+        }
+        (0.0, false)
+    }
+
+    // --- The texture knob ----------------------------------------------------
+
+    fn begin_knob_drag(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let angular = match self.bounds.borrow().knob {
+            Some(bounds) => {
+                let cx_ = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                let cy = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                let dx = f32::from(position.x) - cx_;
+                let dy = f32::from(position.y) - cy;
+                dx.hypot(dy) >= KNOB_RING_GRAB
+            }
+            None => false,
+        };
+        self.drag = Some(PickerDrag::Knob { angular });
+        self.knob_prev_y = Some(position.y.into());
+        self.update_knob(position, cx);
+    }
+
+    /// Drive the knob: pointer angle when the grab started on the ring,
+    /// vertical drag-to-rotate (drag up = clockwise, 1° per 1.2 px)
+    /// otherwise. Free-moving during the drag; the alignment haptic fires on
+    /// entering a detent's ±9° capture band; release hard-snaps.
+    fn update_knob(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let Some(PickerDrag::Knob { angular }) = self.drag else {
             return;
+        };
+        let Some(bounds) = self.bounds.borrow().knob else {
+            return;
+        };
+        let Some(mut working) = self.working else {
+            return;
+        };
+        let py: f32 = position.y.into();
+        let mut g = working.g;
+        if angular {
+            let center_x = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let center_y = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let dx = f32::from(position.x) - center_x;
+            let dy = py - center_y;
+            // 0° at 12 o'clock, clockwise positive; the sweep's dead zone at
+            // the bottom clamps to the nearer end.
+            let angle = dx.atan2(-dy).to_degrees().clamp(KNOB_START, -KNOB_START);
+            g = (angle - KNOB_START) / KNOB_SWEEP;
+        } else {
+            let prev = self.knob_prev_y.unwrap_or(py);
+            g = (g + (prev - py) * KNOB_DEG_PER_PX / KNOB_SWEEP).clamp(0.0, 1.0);
+            self.knob_prev_y = Some(py);
+        }
+
+        // Alignment haptic on ENTERING a detent's magnetic band.
+        let raw_angle = KNOB_START + KNOB_SWEEP * g;
+        let capture = KNOB_DETENTS.iter().position(|detent| {
+            (raw_angle - (KNOB_START + KNOB_SWEEP * detent)).abs() <= KNOB_CAPTURE_DEG
+        });
+        if capture.is_some() && capture != self.knob_capture {
+            self.bridge.emit(HostEvent::Haptic {
+                pattern: HapticPattern::Alignment,
+            });
+        }
+        self.knob_capture = capture;
+
+        working.g = g;
+        self.working = Some(working);
+        self.edit_active_space_theme(|theme| theme.grain = g);
+        cx.emit(ThemePickerEvent::Edited);
+        cx.notify();
+    }
+
+    // --- Drag lifecycle ------------------------------------------------------
+
+    /// Release a picker drag: settle per-control state (wave settle, knob
+    /// detent snap, appearance auto-suggestion) and persist the final theme.
+    fn end_picker_drag(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        self.snapped_hue = None;
+        self.knob_prev_y = None;
+        match drag {
+            PickerDrag::ColorField => {
+                // §2 auto-suggestion: a drag ending in the light half
+                // suggests Light ink — applied only while the user hasn't
+                // explicitly chosen an appearance since opening the picker.
+                if !self.appearance_overridden {
+                    if let Some(working) = self.working {
+                        let suggested = if working.l >= 0.62 {
+                            Appearance::Light
+                        } else {
+                            Appearance::Dark
+                        };
+                        self.edit_active_space_theme(|theme| theme.appearance = suggested);
+                    }
+                }
+            }
+            PickerDrag::Saturation => {
+                let (phase, _) = self.wave_phase();
+                self.wave_drag_started = None;
+                self.wave_settle = Some((Instant::now(), phase));
+            }
+            PickerDrag::Knob { .. } => {
+                // g is ALWAYS a detent value after release.
+                if let Some(working) = self.working.as_mut() {
+                    working.g = nearest_detent(working.g);
+                }
+                self.knob_capture = None;
+                if let Some(working) = self.working {
+                    self.edit_active_space_theme(|theme| theme.grain = working.g);
+                }
+            }
         }
         if let Some(theme) = self.active_space_theme() {
             // Bind BEFORE the if-let: an `if let ... = self.state.borrow()...`
@@ -649,10 +634,8 @@ impl ThemePickerView {
                 if let Ok(mut probes) = cell.try_borrow_mut() {
                     match target {
                         PickerDrag::ColorField => probes.field = Some(bounds),
-                        PickerDrag::Grain => probes.grain = Some(bounds),
-                        // The index is irrelevant to the probe — any `Stop`
-                        // records the single stop-bar rect.
-                        PickerDrag::Stop(_) => probes.stop_bar = Some(bounds),
+                        PickerDrag::Saturation => probes.dial = Some(bounds),
+                        PickerDrag::Knob { .. } => probes.knob = Some(bounds),
                     }
                 }
             },
@@ -676,8 +659,8 @@ impl ThemePickerView {
             .on_mouse_move(cx.listener(
                 |this, event: &gpui::MouseMoveEvent, _, cx| match this.drag {
                     Some(PickerDrag::ColorField) => this.update_color_field(event.position, cx),
-                    Some(PickerDrag::Grain) => this.update_grain(event.position, cx),
-                    Some(PickerDrag::Stop(_)) => this.update_stop_drag(event.position, cx),
+                    Some(PickerDrag::Saturation) => this.update_saturation(event.position, cx),
+                    Some(PickerDrag::Knob { .. }) => this.update_knob(event.position, cx),
                     None => {}
                 },
             ))
@@ -691,9 +674,12 @@ impl ThemePickerView {
             )
     }
 
+    /// The popover, top to bottom: header, appearance, the manifold
+    /// field, the saturation dial, the live preview strip, presets, texture.
     fn render_picker(
         &self,
         space_theme: &SpaceTheme,
+        working: Working,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
@@ -744,10 +730,11 @@ impl ThemePickerView {
                             ),
                     )
                     .child(self.render_picker_appearance(space_theme, theme, cx))
-                    .child(self.render_picker_color_field(space_theme, theme, cx))
-                    .child(self.render_picker_stop_bar(space_theme, theme, cx))
-                    .child(self.render_picker_swatches(space_theme, theme, cx))
-                    .child(self.render_picker_grain(space_theme, theme, cx))
+                    .child(self.render_picker_field(working, theme, cx))
+                    .child(self.render_picker_dial(working, theme, cx))
+                    .child(self.render_picker_preview(space_theme, theme))
+                    .child(self.render_picker_presets(space_theme, theme, cx))
+                    .child(self.render_picker_texture(working, theme, cx))
                     .with_animation(
                         "theme-picker-enter",
                         Animation::new(Duration::from_millis(170))
@@ -755,255 +742,6 @@ impl ThemePickerView {
                         |panel, delta| panel.opacity(delta).bottom(px(42.0 + 6.0 * delta)),
                     ),
             )
-    }
-
-    /// The headline gradient stop bar: a live preview of the multi-stop
-    /// gradient with a draggable marker per seed color, plus a control row
-    /// (move-together link, remove, add). This is the picker's core mechanic —
-    /// it edits a MULTI-STOP gradient, not a single color.
-    fn render_picker_stop_bar(
-        &self,
-        space_theme: &SpaceTheme,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let bar_width = 260.0_f32;
-        let bar_height = 24.0_f32;
-        let handle = 13.0_f32;
-
-        let seeds: Vec<gpui::Hsla> = if space_theme.seed_colors.is_empty() {
-            vec![gpui::hsla(0.0, 0.0, 0.5, 1.0)]
-        } else {
-            space_theme.seed_colors.clone()
-        };
-        let offsets = space_theme.offsets();
-        let stop_count = seeds.len();
-        let selected = self.selected_stop.min(stop_count.saturating_sub(1));
-        let link = self.link_stops;
-
-        // Background: sorted stops rendered as horizontal weighted segments
-        // (GPUI's Background holds only two stops), with solid pads before the
-        // first / after the last stop so a shifted group reads correctly.
-        let mut sorted: Vec<(gpui::Hsla, f32)> =
-            seeds.iter().copied().zip(offsets.iter().copied()).collect();
-        sorted.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let mut segments: Vec<(gpui::Background, f32)> = Vec::new();
-        if let (Some(&first), Some(&last)) = (sorted.first(), sorted.last()) {
-            if first.1 > 0.0 {
-                segments.push((first.0.into(), first.1));
-            }
-            for pair in sorted.windows(2) {
-                let width = (pair[1].1 - pair[0].1).max(0.0);
-                if width > 0.0 {
-                    segments.push((
-                        gpui::linear_gradient(
-                            90.0,
-                            gpui::linear_color_stop(pair[0].0, 0.0),
-                            gpui::linear_color_stop(pair[1].0, 1.0),
-                        ),
-                        width,
-                    ));
-                }
-            }
-            if last.1 < 1.0 {
-                segments.push((last.0.into(), 1.0 - last.1));
-            }
-            if segments.is_empty() {
-                segments.push((first.0.into(), 1.0));
-            }
-        } else {
-            // A theme with zero stops violates SpaceTheme's invariant; render
-            // a neutral bar rather than panicking mid-draw if one ever slips
-            // through (a draw panic kills the whole window).
-            segments.push((theme.surface_hover.into(), 1.0));
-        }
-        let bar_bg = div()
-            .absolute()
-            .left(px(handle * 0.5))
-            .right(px(handle * 0.5))
-            .top_0()
-            .bottom_0()
-            .flex()
-            .flex_row()
-            .rounded(theme.radius.md)
-            .overflow_hidden()
-            .children(segments.into_iter().map(|(bg, weight)| {
-                div()
-                    .h_full()
-                    .flex_grow(weight)
-                    .flex_shrink(1.0)
-                    .flex_basis(px(0.0))
-                    .bg(bg)
-            }));
-
-        // A draggable marker per seed color, positioned at its offset. The
-        // selected marker gets a bright ring; others a subtle one.
-        let markers = seeds.iter().enumerate().map(|(index, seed)| {
-            let is_selected = index == selected;
-            let left = offsets[index].clamp(0.0, 1.0) * (bar_width - handle);
-            let mut marker = div()
-                .id(ElementId::Name(format!("picker-stop-{index}").into()))
-                .absolute()
-                .left(px(left))
-                .top(px((bar_height - handle) / 2.0))
-                .size(px(handle))
-                .rounded_full()
-                .bg(gpui::hsla(seed.h, seed.s, 0.5, 1.0))
-                .border_2()
-                .cursor_pointer()
-                .shadow(theme.island_shadow())
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                        cx.stop_propagation();
-                        this.begin_stop_drag(index, event.position, cx);
-                    }),
-                );
-            if is_selected {
-                marker = marker.border_color(gpui::hsla(0.0, 0.0, 1.0, 1.0));
-            } else {
-                marker = marker.border_color(gpui::hsla(0.0, 0.0, 1.0, 0.55));
-            }
-            marker
-        });
-
-        let bar = div()
-            .id("picker-stop-bar")
-            .relative()
-            .w(px(bar_width))
-            .h(px(bar_height))
-            .cursor_pointer()
-            .child(bar_bg)
-            .child(self.picker_bounds_probe(PickerDrag::Stop(0)))
-            // Click on empty bar area adds a stop at that offset (up to 3).
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    let offset = match this.bounds.borrow().stop_bar {
-                        Some(bounds) => {
-                            let origin_x: f32 = f32::from(bounds.origin.x) + handle * 0.5;
-                            let width: f32 = f32::from(bounds.size.width) - handle;
-                            if width > 0.0 {
-                                let px_x: f32 = event.position.x.into();
-                                ((px_x - origin_x) / width).clamp(0.0, 1.0)
-                            } else {
-                                0.5
-                            }
-                        }
-                        None => 0.5,
-                    };
-                    this.add_stop_at(offset, cx);
-                }),
-            )
-            .children(markers);
-
-        // Control row: move-together link toggle | stop count | remove / add.
-        let can_remove = stop_count > 1;
-        let can_add = stop_count < 3;
-        let mut link_pill = div()
-            .id("picker-stop-link")
-            .flex()
-            .items_center()
-            .gap(theme.space.xs)
-            .h(px(20.0))
-            .px(theme.space.sm)
-            .rounded(theme.radius.sm)
-            .cursor_pointer()
-            .text_size(theme.text.section_header)
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_link_stops(cx);
-                }),
-            )
-            .child(crate::icons::icon(
-                crate::icons::LINK,
-                px(12.0),
-                if link {
-                    theme.text_primary
-                } else {
-                    theme.text_muted
-                },
-            ))
-            .child("Move together");
-        if link {
-            link_pill = link_pill
-                .bg(theme.surface_active)
-                .text_color(theme.text_primary);
-        } else {
-            link_pill = link_pill
-                .text_color(theme.text_secondary)
-                .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary));
-        }
-
-        let mut remove =
-            components::icon_button("picker-stop-remove", crate::icons::X, theme, can_remove);
-        if can_remove {
-            remove = remove.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.remove_selected_stop(cx);
-                }),
-            );
-        }
-        let mut add =
-            components::icon_button("picker-stop-add", crate::icons::PLUS, theme, can_add);
-        if can_add {
-            add = add.on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.add_stop_in_widest_gap(cx);
-                }),
-            );
-        }
-
-        let controls = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(link_pill)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.xs)
-                    .child(remove)
-                    .child(add),
-            );
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(theme.space.sm)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.text_secondary)
-                            .child("Gradient"),
-                    )
-                    .child(
-                        div()
-                            .text_size(theme.text.section_header)
-                            .text_color(theme.text_muted)
-                            .child(format!(
-                                "{stop_count} stop{}",
-                                if stop_count == 1 { "" } else { "s" }
-                            )),
-                    ),
-            )
-            .child(bar)
-            .child(controls)
     }
 
     fn render_picker_appearance(
@@ -1074,23 +812,18 @@ impl ThemePickerView {
         segment
     }
 
-    /// Harmonic color field from the supplied picker: angle chooses hue,
-    /// radius controls luminosity and spread, and the primary 44px orb is the
-    /// only thing that visually dominates.  The faint radial dot field gives
-    /// enough spatial feedback without leaving a loud rainbow disc behind.
-    fn render_picker_color_field(
+    /// The manifold field: the dotted canvas is a literal map of the reachable
+    /// colors — each dot at (angle θ, radius ρ) is tinted with the constrained
+    /// color `OKLCH(L(ρ), s·C_max, θ)`, so moving the saturation dial visibly
+    /// re-tints the whole field, and the field always shows exactly and only
+    /// what is reachable. One 44px puck showing the exact current color.
+    fn render_picker_field(
         &self,
-        space_theme: &SpaceTheme,
+        working: Working,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let field_size = 260.0_f32;
-        let seeds = if space_theme.seed_colors.is_empty() {
-            vec![gpui::hsla(0.0, 0.85, 0.55, 1.0)]
-        } else {
-            space_theme.seed_colors.iter().copied().take(3).collect()
-        };
-        let dot_color = theme.text_muted;
+        let s = working.s;
         let dots = gpui::canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -1098,6 +831,7 @@ impl ThemePickerView {
                 let centre =
                     gpui::point(bounds.origin.x + side * 0.5, bounds.origin.y + side * 0.5);
                 let radius: f32 = (side * 0.5).into();
+                let travel_radius = (radius - FIELD_INSET).max(1.0);
                 let step = 10.0_f32;
                 let dots_each_side = (radius / step).ceil() as i32;
                 for row in -dots_each_side..=dots_each_side {
@@ -1109,11 +843,16 @@ impl ThemePickerView {
                             continue;
                         }
                         let fade = (1.0 - distance / radius).powf(0.55);
+                        let rho = (distance / travel_radius).clamp(0.0, 1.0);
+                        let theta = dy.atan2(dx).to_degrees().rem_euclid(360.0);
+                        let tint = oklch::constrain(oklch::puck_lightness(rho), s, theta)
+                            .to_hsla()
+                            .alpha(0.10 + 0.25 * fade);
                         let origin = gpui::point(centre.x + px(dx - 0.8), centre.y + px(dy - 0.8));
                         window.paint_quad(gpui::quad(
                             gpui::Bounds::new(origin, gpui::size(px(1.6), px(1.6))),
                             px(0.8),
-                            dot_color.alpha(0.05 + fade * 0.12),
+                            tint,
                             0.0,
                             gpui::transparent_black(),
                             gpui::BorderStyle::default(),
@@ -1124,92 +863,34 @@ impl ThemePickerView {
         )
         .size_full();
 
-        let primary_index = if seeds.len() == 1 { 0 } else { 1 };
-        let mut handle_order: Vec<usize> = (0..seeds.len()).collect();
-        handle_order.sort_by_key(|index| *index == primary_index);
-        let handles = handle_order.into_iter().map(|index| {
-            let seed = seeds[index];
-            let primary = index == primary_index;
-            let radial = ((seed.l - 0.16) / 0.70).clamp(0.0, 1.0);
-            let angle = seed.h * std::f32::consts::TAU;
-            let travel_radius = field_size * 0.5 - 24.0;
-            let x = field_size * 0.5 + angle.cos() * radial * travel_radius;
-            let y = field_size * 0.5 + angle.sin() * radial * travel_radius;
-            let handle_size = if primary { 44.0 } else { 28.0 };
-            div()
-                .id(ElementId::Name(format!("picker-harmony-{index}").into()))
-                .absolute()
-                .left(px(x - handle_size * 0.5))
-                .top(px(y - handle_size * 0.5))
-                .size(px(handle_size))
-                .rounded_full()
-                .bg(seed)
-                .border_2()
-                .border_color(gpui::white().alpha(if primary { 0.94 } else { 0.76 }))
-                .shadow(theme.island_shadow())
-                .when(primary, |orb| {
-                    orb.cursor_crosshair()
-                        .hover(|style| style.border_color(gpui::white()))
-                })
-        });
-
-        let count = space_theme.seed_colors.len().clamp(1, 3);
-        let can_add = count < 3;
-        let can_remove = count > 1;
-        let controls = div()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(theme.space.xs)
-            .p(px(3.0))
+        // The puck: exact current color, white ring, crosshair.
+        let radial = oklch::puck_radius(working.l);
+        let angle = working.h_deg.to_radians();
+        let travel_radius = FIELD_SIZE * 0.5 - FIELD_INSET;
+        let x = FIELD_SIZE * 0.5 + angle.cos() * radial * travel_radius;
+        let y = FIELD_SIZE * 0.5 + angle.sin() * radial * travel_radius;
+        let puck = div()
+            .id("picker-puck")
+            .absolute()
+            .left(px(x - FIELD_PUCK * 0.5))
+            .top(px(y - FIELD_PUCK * 0.5))
+            .size(px(FIELD_PUCK))
             .rounded_full()
-            .bg(theme.input_bg)
-            .child(
-                components::icon_button(
-                    "picker-harmony-remove",
-                    crate::icons::MINUS,
-                    theme,
-                    can_remove,
-                )
-                .when(can_remove, |button| {
-                    button.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.change_harmony_count(-1, cx)),
-                    )
-                }),
-            )
-            .child(
-                div()
-                    .w(px(70.0))
-                    .text_align(gpui::TextAlign::Center)
-                    .text_size(theme.text.section_header)
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(theme.text_secondary)
-                    .child(format!(
-                        "{count} color{}",
-                        if count == 1 { "" } else { "s" }
-                    )),
-            )
-            .child(
-                components::icon_button("picker-harmony-add", crate::icons::PLUS, theme, can_add)
-                    .when(can_add, |button| {
-                        button.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| this.change_harmony_count(1, cx)),
-                        )
-                    }),
-            );
+            .bg(working.seed().to_hsla())
+            .border_2()
+            .border_color(gpui::white().alpha(0.94))
+            .shadow(theme.island_shadow())
+            .cursor_crosshair()
+            .hover(|style| style.border_color(gpui::white()));
 
         div()
             .flex()
-            .flex_col()
-            .items_center()
-            .gap(theme.space.sm)
+            .justify_center()
             .child(
                 div()
                     .id("picker-color-field")
                     .relative()
-                    .size(px(field_size))
+                    .size(px(FIELD_SIZE))
                     .rounded_full()
                     .overflow_hidden()
                     .cursor_crosshair()
@@ -1218,7 +899,7 @@ impl ThemePickerView {
                     .border_color(theme.border)
                     .child(dots)
                     .child(self.picker_bounds_probe(PickerDrag::ColorField))
-                    .children(handles)
+                    .child(puck)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
@@ -1227,80 +908,100 @@ impl ThemePickerView {
                         }),
                     ),
             )
-            .child(controls)
     }
 
-    fn render_picker_swatches(
+    /// The saturation dial: a sine track whose amplitude encodes
+    /// the value — dead flat at 0, a lively wave at 1 — swimming while
+    /// dragged, settling to rest on release. The thumb rides the path.
+    fn render_picker_dial(
         &self,
-        space_theme: &SpaceTheme,
+        working: Working,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let swatches = SpaceTheme::picker_swatches();
-        div()
-            .flex()
-            .flex_col()
-            .gap(theme.space.sm)
-            .child(
-                div()
-                    .text_size(theme.text.section_header)
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.text_secondary)
-                    .child("Presets"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0))
-                    .children(swatches.into_iter().enumerate().map(|(index, swatch)| {
-                        let active = space_theme.approx_eq(&swatch);
-                        let swatch_bg: gpui::Background = match swatch.seed_colors.as_slice() {
-                            [] => gpui::hsla(0.0, 0.0, 0.5, 1.0).into(),
-                            [only] => (*only).into(),
-                            [first, .., last] => gpui::linear_gradient(
-                                180.0,
-                                gpui::linear_color_stop(*first, 0.0),
-                                gpui::linear_color_stop(*last, 1.0),
-                            ),
-                        };
-                        let mut chip = div()
-                            .id(ElementId::Name(format!("picker-swatch-{index}").into()))
-                            .w(px(45.0))
-                            .h(px(27.0))
-                            .rounded(px(8.0))
-                            .cursor_pointer()
-                            .bg(swatch_bg)
-                            .border_2();
-                        if active {
-                            chip = chip
-                                .border_color(theme.text_primary)
-                                .shadow(theme.island_shadow());
+        let s = working.s;
+        let (phase, animating) = self.wave_phase();
+        let accent = theme.accent;
+        let rest = theme.border_strong;
+        let thumb_fill = theme.text_primary;
+        let wave = gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                if animating {
+                    window.request_animation_frame();
+                }
+                let origin_x: f32 = bounds.origin.x.into();
+                let width: f32 = bounds.size.width.into();
+                let mid_y: f32 =
+                    f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                let amplitude = WAVE_AMP * s;
+                let lambda = WAVE_LAMBDA_MAX - (WAVE_LAMBDA_MAX - WAVE_LAMBDA_MIN) * s;
+                let wave_y = |x: f32| {
+                    mid_y + amplitude * (std::f32::consts::TAU * x / lambda + phase).sin()
+                };
+                let thumb_x = DIAL_THUMB * 0.5 + s * (width - DIAL_THUMB);
+
+                // Two stroked polylines split at the thumb: accent to its
+                // left, quiet line to its right. Sampled every 2 px.
+                let mut left = gpui::PathBuilder::stroke(px(2.0));
+                let mut right = gpui::PathBuilder::stroke(px(2.0));
+                let (mut left_started, mut right_started) = (false, false);
+                let mut x = 0.0_f32;
+                loop {
+                    let x_clamped = x.min(width);
+                    let pt = gpui::point(px(origin_x + x_clamped), px(wave_y(x_clamped)));
+                    if x_clamped <= thumb_x {
+                        if left_started {
+                            left.line_to(pt);
                         } else {
-                            chip = chip
-                                .border_color(theme.border)
-                                .hover(|style| style.border_color(theme.text_secondary));
+                            left.move_to(pt);
+                            left_started = true;
                         }
-                        chip.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                this.apply_preset(swatch.clone(), cx);
-                            }),
-                        )
-                    })),
-            )
-    }
+                    }
+                    if x_clamped >= thumb_x {
+                        if right_started {
+                            right.line_to(pt);
+                        } else {
+                            right.move_to(pt);
+                            right_started = true;
+                        }
+                    }
+                    if x >= width {
+                        break;
+                    }
+                    x += 2.0;
+                }
+                if left_started {
+                    if let Ok(path) = left.build() {
+                        window.paint_path(path, accent);
+                    }
+                }
+                if right_started {
+                    if let Ok(path) = right.build() {
+                        window.paint_path(path, rest);
+                    }
+                }
 
-    fn render_picker_grain(
-        &self,
-        space_theme: &SpaceTheme,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let grain = space_theme.grain.clamp(0.0, 1.0);
-        let track_width = 260.0_f32;
-        let thumb = 14.0_f32;
+                // The thumb rides the path.
+                let ty = wave_y(thumb_x);
+                window.paint_quad(gpui::quad(
+                    gpui::Bounds::new(
+                        gpui::point(
+                            px(origin_x + thumb_x - DIAL_THUMB * 0.5),
+                            px(ty - DIAL_THUMB * 0.5),
+                        ),
+                        gpui::size(px(DIAL_THUMB), px(DIAL_THUMB)),
+                    ),
+                    px(DIAL_THUMB * 0.5),
+                    thumb_fill,
+                    1.0,
+                    rest,
+                    gpui::BorderStyle::default(),
+                ));
+            },
+        )
+        .size_full();
+
         div()
             .flex()
             .flex_col()
@@ -1315,66 +1016,295 @@ impl ThemePickerView {
                             .text_size(theme.text.section_header)
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.text_secondary)
-                            .child("Texture"),
+                            .child("Saturation"),
                     )
                     .child(
                         div()
                             .text_size(theme.text.section_header)
                             .text_color(theme.text_secondary)
-                            .child(format!("{}%", (grain * 100.0).round() as i32)),
+                            .child(format!("{}%", (s * 100.0).round() as i32)),
+                    ),
+            )
+            .child(
+                div().flex().justify_center().child(
+                    div()
+                        .id("picker-saturation-dial")
+                        .relative()
+                        .w(px(DIAL_W))
+                        .h(px(DIAL_H))
+                        .cursor_pointer()
+                        .child(self.picker_bounds_probe(PickerDrag::Saturation))
+                        .child(wave)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.begin_saturation_drag(event.position, cx);
+                            }),
+                        ),
+                ),
+            )
+    }
+
+    /// The live preview strip (replaces the old gradient stop bar): the
+    /// DERIVED 3-stop gradient + grain at the current settings, with a
+    /// miniature sidebar skeleton so ink contrast is visible, not just paint.
+    /// Non-interactive.
+    fn render_picker_preview(&self, space_theme: &SpaceTheme, theme: &Theme) -> impl IntoElement {
+        let preview = Theme::resolve(space_theme);
+        let pill = |width: f32| {
+            div()
+                .h(px(6.0))
+                .w(px(width))
+                .rounded_full()
+                .bg(preview.text_muted.alpha(0.55))
+        };
+        let mut strip = div()
+            .w_full()
+            .h(px(PREVIEW_H))
+            .relative()
+            .rounded(theme.radius.lg)
+            .overflow_hidden()
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div().absolute().inset_0().flex().flex_col().children(
+                    preview
+                        .sidebar_segments()
+                        .into_iter()
+                        .map(|(segment, weight)| {
+                            div()
+                                .w_full()
+                                .flex_grow(weight)
+                                .flex_shrink(1.0)
+                                .flex_basis(px(0.0))
+                                .bg(segment)
+                        }),
+                ),
+            );
+        if preview.grain > 0.0 {
+            strip = strip.child(components::grain_overlay(&preview));
+        }
+        strip.child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(5.0))
+                .pl(px(10.0))
+                .child(pill(92.0))
+                .child(pill(64.0))
+                .child(pill(78.0)),
+        )
+    }
+
+    /// The 12 presets as a 6×2 grid of derived-gradient chips.
+    fn render_picker_presets(
+        &self,
+        space_theme: &SpaceTheme,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let active_name = PRESETS
+            .iter()
+            .find(|preset| space_theme.approx_eq(&preset.space_theme()))
+            .map(|preset| preset.name)
+            .unwrap_or("Custom");
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.space.sm)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(theme.text.section_header)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_secondary)
+                            .child("Presets"),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_muted)
+                            .child(active_name),
                     ),
             )
             .child(
                 div()
-                    .id("picker-grain-track")
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .children(PRESETS.iter().map(|preset| {
+                        let preset = *preset;
+                        let active = space_theme.approx_eq(&preset.space_theme());
+                        // Chip = the DERIVED top→bottom stop sweep, so chips
+                        // preview the actual frame, not just the seed.
+                        let stops = oklch::derive_stops(preset.seed(), preset.s);
+                        let chip_bg = gpui::linear_gradient(
+                            180.0,
+                            gpui::linear_color_stop(stops[0].to_hsla(), 0.0),
+                            gpui::linear_color_stop(stops[2].to_hsla(), 1.0),
+                        );
+                        let mut chip = div()
+                            .id(ElementId::Name(
+                                format!("picker-preset-{}", preset.name).into(),
+                            ))
+                            .w(px(36.0))
+                            .h(px(24.0))
+                            .rounded(px(7.0))
+                            .cursor_pointer()
+                            .bg(chip_bg)
+                            .border_2();
+                        if active {
+                            chip = chip
+                                .border_color(theme.text_primary)
+                                .shadow(theme.island_shadow());
+                        } else {
+                            chip = chip
+                                .border_color(theme.border)
+                                .hover(|style| style.border_color(theme.text_secondary));
+                        }
+                        chip.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                this.apply_preset(preset, cx);
+                            }),
+                        )
+                    })),
+            )
+    }
+
+    /// The texture knob: 270° sweep, five magnetic detents, tick
+    /// dots lit up to the current value. Knob left, label + percentage right.
+    fn render_picker_texture(
+        &self,
+        working: Working,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let g = working.g;
+        let display_angle = knob_display_angle(g);
+        let accent = theme.accent;
+        let rest = theme.border_strong;
+        let tick_dim = theme.border;
+        let pointer_color = theme.text_primary;
+        let knob_canvas = gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let center = gpui::point(
+                    f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5,
+                    f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5,
+                );
+                let ring_r = KNOB_SIZE * 0.5 - 5.0;
+                let arc = |from_deg: f32, to_deg: f32, width: f32| {
+                    let mut path = gpui::PathBuilder::stroke(px(width));
+                    let steps = (((to_deg - from_deg).abs() / 3.0).ceil() as usize).max(1);
+                    for i in 0..=steps {
+                        let a = from_deg + (to_deg - from_deg) * (i as f32 / steps as f32);
+                        let (dx, dy) = knob_dir(a);
+                        let pt =
+                            gpui::point(px(center.x + dx * ring_r), px(center.y + dy * ring_r));
+                        if i == 0 {
+                            path.move_to(pt);
+                        } else {
+                            path.line_to(pt);
+                        }
+                    }
+                    path.build().ok()
+                };
+                // Outer ring (the full sweep), then the filled arc up to the
+                // current (magnetically displayed) angle.
+                if let Some(path) = arc(KNOB_START, -KNOB_START, 2.0) {
+                    window.paint_path(path, rest);
+                }
+                if display_angle > KNOB_START + 0.5 {
+                    if let Some(path) = arc(KNOB_START, display_angle, 2.0) {
+                        window.paint_path(path, accent);
+                    }
+                }
+                // Pointer: a 2×10 px line from the hub toward the rim.
+                let (dx, dy) = knob_dir(display_angle);
+                let mut pointer = gpui::PathBuilder::stroke(px(2.0));
+                pointer.move_to(gpui::point(
+                    px(center.x + dx * (ring_r - 13.0)),
+                    px(center.y + dy * (ring_r - 13.0)),
+                ));
+                pointer.line_to(gpui::point(
+                    px(center.x + dx * (ring_r - 3.0)),
+                    px(center.y + dy * (ring_r - 3.0)),
+                ));
+                if let Ok(path) = pointer.build() {
+                    window.paint_path(path, pointer_color);
+                }
+                // Detent tick dots just outside the ring, lit when g has
+                // reached them.
+                for detent in KNOB_DETENTS {
+                    let (dx, dy) = knob_dir(KNOB_START + KNOB_SWEEP * detent);
+                    let tick_r = ring_r + 4.0;
+                    let lit = g >= detent - 1e-3;
+                    window.paint_quad(gpui::quad(
+                        gpui::Bounds::new(
+                            gpui::point(
+                                px(center.x + dx * tick_r - 1.25),
+                                px(center.y + dy * tick_r - 1.25),
+                            ),
+                            gpui::size(px(2.5), px(2.5)),
+                        ),
+                        px(1.25),
+                        if lit { accent } else { tick_dim },
+                        0.0,
+                        gpui::transparent_black(),
+                        gpui::BorderStyle::default(),
+                    ));
+                }
+            },
+        )
+        .size_full();
+
+        div()
+            .flex()
+            .items_center()
+            .gap(theme.space.lg)
+            .child(
+                div()
+                    .id("picker-texture-knob")
                     .relative()
-                    .w(px(track_width))
-                    .h(px(20.0))
+                    .size(px(KNOB_SIZE))
                     .cursor_pointer()
+                    .child(self.picker_bounds_probe(PickerDrag::Knob { angular: false }))
+                    .child(knob_canvas)
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.begin_grain_drag(event.position, cx);
+                            this.begin_knob_drag(event.position, cx);
                         }),
-                    )
-                    .child(self.picker_bounds_probe(PickerDrag::Grain))
-                    // Base track line.
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
                     .child(
                         div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(px(8.0))
-                            .h(px(4.0))
-                            .rounded_full()
-                            .bg(theme.input_bg),
+                            .text_size(theme.text.section_header)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_secondary)
+                            .child("Texture"),
                     )
-                    // Filled portion up to the current value.
                     .child(
                         div()
-                            .absolute()
-                            .left_0()
-                            .top(px(8.0))
-                            .h(px(4.0))
-                            .w(px((track_width * grain).max(0.0)))
-                            .rounded_full()
-                            .bg(theme.accent),
-                    )
-                    // Draggable thumb.
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(
-                                (track_width * grain - thumb / 2.0).clamp(0.0, track_width - thumb)
-                            ))
-                            .top(px((20.0 - thumb) / 2.0))
-                            .size(px(thumb))
-                            .rounded_full()
-                            .bg(theme.text_primary)
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .shadow(theme.island_shadow()),
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_muted)
+                            .child(format!("{}%", (g * 100.0).round() as i32)),
                     ),
             )
     }
@@ -1385,13 +1315,21 @@ impl Render for ThemePickerView {
         if !self.open {
             return gpui::Empty.into_any_element();
         }
-        let Some(space_theme) = self.active_space_theme() else {
+        // Re-sync the working position when the active space changed under
+        // the open popover (space switch). External same-space theme pushes
+        // do NOT resync: the local working values are higher fidelity than
+        // their hex projection.
+        let active = self.state.borrow().active_space_id;
+        if self.working.map(|w| w.space_id) != active {
+            self.sync_working();
+        }
+        let (Some(space_theme), Some(working)) = (self.active_space_theme(), self.working) else {
             return gpui::Empty.into_any_element();
         };
         // Scoped borrow, cloned out: no RefCell borrow may live across the
         // listeners/animations built below.
         let theme = self.theme.borrow().clone();
-        let mut layer = self.render_picker(&space_theme, &theme, cx);
+        let mut layer = self.render_picker(&space_theme, working, &theme, cx);
         if self.drag.is_some() {
             layer = layer.child(self.render_drag_capture(cx));
         }

@@ -49,12 +49,25 @@ impl BrowserFrame {
             .child(
                 div()
                     .id("ghost-bring-back")
+                    .group("ghost-bring-back")
                     .mt(px(6.0))
                     .px(px(14.0))
                     .py(px(6.0))
                     .rounded(theme.radius.md)
-                    .bg(theme.surface_active)
-                    .hover(|s| s.bg(theme.input_bg))
+                    // Squircle plates (visibility-swapped on hover) instead
+                    // of quad fills — crate::squircle.
+                    .child(crate::squircle::rest_plate(
+                        "ghost-bring-back",
+                        theme.radius.md,
+                        Some(theme.surface_active),
+                        None,
+                    ))
+                    .child(crate::squircle::hover_plate(
+                        "ghost-bring-back",
+                        theme.radius.md,
+                        Some(theme.input_bg),
+                        None,
+                    ))
                     .cursor_pointer()
                     .text_color(theme.text_primary)
                     .on_mouse_down(
@@ -256,16 +269,26 @@ impl BrowserFrame {
                         .child(
                             div()
                                 .size(px(64.0))
+                                .group("landing-tile")
                                 .rounded(theme.radius.lg)
-                                .bg(theme.tile_bg)
-                                .border_1()
-                                .border_color(theme.border)
+                                // Squircle plate + inside stroke replace the
+                                // quad bg/border; hover swaps the whole plate
+                                // (fill AND stroke) via group visibility.
+                                .child(crate::squircle::rest_plate(
+                                    "landing-tile",
+                                    theme.radius.lg,
+                                    Some(theme.tile_bg),
+                                    Some((px(1.0), theme.border)),
+                                ))
+                                .child(crate::squircle::hover_plate(
+                                    "landing-tile",
+                                    theme.radius.lg,
+                                    Some(theme.surface_hover),
+                                    Some((px(1.0), theme.border_strong)),
+                                ))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .hover(|s| {
-                                    s.bg(theme.surface_hover).border_color(theme.border_strong)
-                                })
                                 .child(glyph),
                         )
                         .child(
