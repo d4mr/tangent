@@ -77,6 +77,11 @@ impl BrowserFrame {
     pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
         self.palette
             .update(cx, |palette, cx| palette.open(mode, window, cx));
+        // The palette floats over the transparent content hole: ask the host
+        // to stream live content frames so its glass has blur input
+        // (`BrowserFrame::sync_content_glass`). On the empty-state landing
+        // the host skips capture and the blur samples the frost instead.
+        self.sync_content_glass(cx);
         // The root paints the New Tab button's active state and the landing
         // launcher — a child notify alone doesn't dirty it.
         cx.notify();
@@ -95,13 +100,18 @@ impl BrowserFrame {
     /// close) cancels the loop. Degrades to a solid caret if the executor
     /// never pumps the timer in this embedded host.
     ///
-    /// Root-owned: the callers are the rename/note/library editors (their
-    /// carets read `BrowserFrame::blink_on`). The loop guard reads the
-    /// `WindowState::palette_mode` write-through mirror ([`PaletteView`] keeps
-    /// it in sync) because the `live` closure has no `cx` to reach the view.
+    /// Root-owned: the caller is the root render's boost-editor arming point
+    /// (the editor caret reads `BrowserFrame::blink_on`). The loop guard reads
+    /// the `WindowState::palette_mode` write-through mirror ([`PaletteView`]
+    /// keeps it in sync) plus `boost_editor` because the `live` closure has no
+    /// `cx` to reach the view.
     pub(super) fn start_caret_blink(&mut self, cx: &mut Context<Self>) {
         self.blink_clock.start_every(530, cx, |frame| {
-            if frame.state.borrow().palette_mode == PaletteMode::Closed {
+            let live = {
+                let s = frame.state.borrow();
+                s.palette_mode != PaletteMode::Closed || s.boost_editor.is_some()
+            };
+            if !live {
                 frame.blink_on = true;
                 return false;
             }
@@ -203,7 +213,7 @@ impl PaletteView {
             let mut state = self.state.borrow_mut();
             // Write-through mirror: `WindowState::palette_mode` stays in sync
             // for the one foreign reader left, the loop guard in
-            // `BrowserFrame::start_caret_blink` (rename/note/library carets).
+            // `BrowserFrame::start_caret_blink` (rename/library carets).
             state.palette_mode = mode;
             state.palette_suggestions.clear();
         }
@@ -548,11 +558,6 @@ impl PaletteView {
                 crate::icons::BOOKMARK_PLUS,
             ),
             (
-                "New Note",
-                "new note quick capture write jot",
-                crate::icons::STICKY_NOTE,
-            ),
-            (
                 "History",
                 "history visited recent browsing back",
                 crate::icons::HISTORY,
@@ -560,7 +565,7 @@ impl PaletteView {
             (
                 "Downloads",
                 "downloads files library saved disk",
-                crate::icons::DOWNLOAD,
+                crate::icons::SQUARE_LIBRARY,
             ),
             (
                 "Picture in Picture",
@@ -756,8 +761,6 @@ impl PaletteView {
             "Boost This Site" => self.bridge.emit(HostEvent::BoostEditorRequested),
             // Host adds the active tab's URL+title to the profile's ReadingList.
             "Add to Reading List" => self.bridge.emit(HostEvent::ReadingListAdd),
-            // Host inserts an empty note in the active space + calls open_note.
-            "New Note" => self.bridge.emit(HostEvent::NoteCreate),
             "Sign in to Google" => self.bridge.emit(HostEvent::AccountSignin),
             "Account Settings" => self.bridge.emit(HostEvent::AccountSettings),
             "Picture in Picture" => self.bridge.emit(HostEvent::PipToggle),
@@ -959,14 +962,57 @@ impl PaletteView {
                             PaletteMode::NewTab => "New Tab",
                             PaletteMode::Closed => "",
                         })
-                        .child(if suggestions.is_empty() {
-                            if inline_over_island {
-                                "↵ Go"
-                            } else {
-                                "↵ Go  ⎋ Close"
+                        .child({
+                            // Key hints as Lucide glyphs (icons.rs), not
+                            // unicode text: 11px icons on the section-header
+                            // hint size, icon→label gaps from the spacing
+                            // scale. Escape has no lucide glyph — it stays a
+                            // small "esc" word on the same hint size.
+                            let hint_icon = |name: &'static str| {
+                                crate::icons::icon(name, px(11.0), theme.text_muted)
+                            };
+                            let mut hints =
+                                div().flex().items_center().gap(theme.space.lg);
+                            if !suggestions.is_empty() {
+                                hints = hints.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(theme.space.sm)
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(theme.space.xs)
+                                                .child(hint_icon(crate::icons::ARROW_UP))
+                                                .child(hint_icon(crate::icons::ARROW_DOWN)),
+                                        )
+                                        .child("Select"),
+                                );
                             }
-                        } else {
-                            "↑↓ Select  ↵ Go  ⎋ Close"
+                            hints = hints.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(theme.space.sm)
+                                    .child(hint_icon(crate::icons::CORNER_DOWN_LEFT))
+                                    .child("Go"),
+                            );
+                            if !(suggestions.is_empty() && inline_over_island) {
+                                hints = hints.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(theme.space.sm)
+                                        .child(
+                                            div()
+                                                .text_size(theme.text.section_header)
+                                                .child("esc"),
+                                        )
+                                        .child("Close"),
+                                );
+                            }
+                            hints
                         }),
                 ),
         );

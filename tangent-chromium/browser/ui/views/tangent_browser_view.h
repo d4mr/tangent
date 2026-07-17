@@ -132,12 +132,6 @@ class TangentBrowserView : public BrowserView,
   // ReadingListBridge on model load and on every entry change.
   void SyncReadingListToGpui();
 
-  // Push the displayed space's Notes (per-space quick capture, persisted in
-  // User Data/TangentNotes.json) to GPUI, newest-created first. Piggybacks on
-  // SyncSpacesToGpui so it refreshes at init and on every space switch /
-  // transplant; also called directly after a note mutation.
-  void SyncNotesToGpui();
-
   // Push the DISPLAYED SPACE profile's extension toolbar actions
   // (id/title/icon/badge/has_popup) to GPUI, keyed to the effective active
   // tab (the transplanted foreign tab when a cross-profile space is shown).
@@ -316,7 +310,7 @@ class TangentBrowserView : public BrowserView,
   void UpdateGpuiMouseIntercept();
 
   // Routes keyboard input to GPUI while one of its text/panel surfaces is
-  // open (palette, inline rename, boost editor, notes, history / downloads
+  // open (palette, inline rename, boost editor, history / downloads
   // library): key events only reach the views tree (and OnKeyEvent's GPUI
   // forwarding) while a views view is focused, and the island mouse intercept
   // keeps the surface's controls clickable. ReleaseKeyboardFromGpui is the
@@ -413,11 +407,6 @@ class TangentBrowserView : public BrowserView,
   // opens (downloads_opened) and after any boost mutation (boost_saved /
   // boost_deleted) so the panel reconciles. MAC-guarded internally.
   void PushBoostsToGpui();
-  void HandleNoteCreate();
-  void HandleNoteSave(const std::string& id,
-                      const std::string& title,
-                      const std::string& body);
-  void HandleNoteDelete(const std::string& id);
   // Backs saved_tab_activated: focus the live materialization of `saved_guid`
   // if present, else open the saved row's own URL (the row is the sole URL
   // authority; the wire event carries only the durable id) and claim the new
@@ -494,11 +483,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventExtensionsManage(const base::DictValue& event);
   void OnEventSiteSettingsRequested(const base::DictValue& event);
   void OnEventExtensionContextRequested(const base::DictValue& event);
-  void OnEventNoteCreate(const base::DictValue& event);
-  void OnEventNoteOpen(const base::DictValue& event);
-  void OnEventNoteFocusRequested(const base::DictValue& event);
-  void OnEventNoteSave(const base::DictValue& event);
-  void OnEventNoteDelete(const base::DictValue& event);
   void OnEventAccountSignin(const base::DictValue& event);
   void OnEventAccountSettings(const base::DictValue& event);
   void OnEventHistoryOpened(const base::DictValue& event);

@@ -226,17 +226,6 @@ struct GpuiReadingListEntryInfo {
   int64_t added_time_unix_sec = 0;  // seconds since the Unix epoch
 };
 
-struct GpuiNoteInfo {
-  std::string id;  // uuid string
-  std::string title;
-  std::string body;
-  int64_t updated_time_unix_sec = 0;  // seconds since the Unix epoch
-  // Owning space UUID string (same convention as `id`). The push carries the
-  // whole displayed profile's notes, space-tagged; GPUI filters renders to
-  // the active space. Appended LAST (append-only ABI).
-  std::string space_id;
-};
-
 // One extension toolbar action to surface in the GPUI URL strip (puzzle-piece
 // row). `icon_png` is the action's rasterized icon (empty -> GPUI draws a
 // fallback glyph). `badge`/`has_popup` reflect the window's active-tab state.
@@ -315,12 +304,6 @@ void SetArchivedTabsGpuiMac(uintptr_t handle,
 void SetReadingListGpuiMac(
     uintptr_t handle,
     const std::vector<GpuiReadingListEntryInfo>& entries);
-// Push the displayed space's Notes to GPUI, newest-created first. Mirrors
-// SetReadingListGpuiMac.
-void SetNotesGpuiMac(uintptr_t handle, const std::vector<GpuiNoteInfo>& notes);
-// Ask GPUI to open the notes panel focused on note `id` (used right after a
-// note_create so the fresh note is immediately editable).
-void OpenNoteGpuiMac(uintptr_t handle, const std::string& id);
 // Push this window's Google account state (signed-in identity + a coarse sync
 // state) to GPUI. `avatar_png` is the profile photo (empty -> GPUI draws a
 // monogram); `sync_state`: 0=off 1=on 2=paused 3=error. Mirrors the scalar

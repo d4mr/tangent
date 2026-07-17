@@ -197,7 +197,6 @@ pub enum IconPickerTab {
 pub enum LibrarySection {
     Media,
     Downloads,
-    Easels,
     Spaces,
     Boosts,
 }
@@ -252,34 +251,6 @@ pub struct Account {
     pub email: String,
     pub avatar_png: Option<Arc<Vec<u8>>>,
     pub sync_state: SyncState,
-}
-
-#[derive(Clone, Debug)]
-pub struct Note {
-    pub id: Uuid,
-    pub title: String,
-    pub body: String,
-    pub updated_time_unix_sec: i64,
-    /// The space this note belongs to; renders filter by it.
-    pub space_id: Uuid,
-}
-
-/// The open note capture panel's live state.
-#[derive(Clone, Debug)]
-pub struct NoteEditor {
-    pub id: Uuid,
-    /// Title '\n' body — one flat buffer; first line is the title.
-    pub buffer: String,
-    /// Last buffer sent via note_save — the dirty/pristine reconciliation point.
-    pub flushed: String,
-    /// When the panel opened; drives the 140ms open bloom.
-    pub opened_at: std::time::Instant,
-    /// Anchor for the 600ms autosave debounce (None = flushed/idle).
-    pub last_edit: Option<std::time::Instant>,
-    /// Set on flush; drives the 160ms identity-bar save pulse + "Saved" caption.
-    pub save_pulse: Option<std::time::Instant>,
-    /// Set on close; drives the 100ms exit before the state clears.
-    pub closing: Option<std::time::Instant>,
 }
 
 /// What kind of omnibox match a [`PaletteSuggestion`] is (drives the row's
@@ -418,12 +389,6 @@ pub struct WindowState {
     /// The profile's Reading List entries (newest-first), pushed by the host's
     /// ReadingListBridge. Rendered as a collapsible sidebar section.
     pub reading_list: Vec<ReadingListEntry>,
-    /// The displayed profile's Notes (all its spaces, space-tagged,
-    /// newest-created-first within each space); renders filter to the
-    /// active space.
-    pub notes: Vec<Note>,
-    /// The open note capture panel, if any.
-    pub note_editor: Option<NoteEditor>,
     /// The window profile's Google account (None = not yet pushed / loading).
     pub account: Option<Account>,
     /// The last-pushed History result set (newest-first) + the open browse panel.
@@ -557,8 +522,6 @@ impl WindowState {
             zoom_percent: 100,
             local_hour: 255,
             reading_list: Vec::new(),
-            notes: Vec::new(),
-            note_editor: None,
             account: None,
             history: Vec::new(),
             history_midnight_unix_sec: 0,
@@ -612,25 +575,29 @@ impl WindowState {
         self.tabs.iter().filter(move |tab| tab.space_id == id)
     }
 
-    /// Width the CONTENT reserves for the sidebar. Cmd+S collapse = 0.
-    /// Auto-hide = a thin 8px peek edge (so the left-edge hot-zone stays in
-    /// the frame region and receives hover), expanding to the full sidebar
-    /// while peeked (content reflows right — the sidebar is fully interactive
-    /// then, no mouse-intercept plumbing needed).
+    /// Width the CONTENT reserves for the sidebar. Cmd+S collapse = the 8px
+    /// frame edge, so the collapsed island's left inset mirrors the right
+    /// edge_padding.
+    /// Auto-hide = the same thin 8px peek edge (so the left-edge hot-zone
+    /// stays in the frame region and receives hover), expanding to the full
+    /// sidebar while peeked (content reflows right — the sidebar is fully
+    /// interactive then, no mouse-intercept plumbing needed).
     pub fn effective_sidebar_width(&self) -> Pixels {
         if let Some(width) = self.sidebar_transition_width {
             return width;
         }
+        // The Library replaces the sidebar at EXACTLY the sidebar's width
+        // (the user's persisted drag width): switching sidebar↔library must
+        // never reflow the content island. A collapsed or auto-hidden
+        // sidebar still surfaces the library at that same width — the
+        // library is a keyboard-grabbing panel, not a peek edge.
         if self.library.is_some() {
-            let base = if self.sidebar_collapsed {
-                px(0.0)
-            } else {
-                self.sidebar_width
-            };
-            return px(f32::from(base).max(300.0));
+            return self.sidebar_width;
         }
         if self.sidebar_collapsed {
-            px(0.0)
+            // Matches `report_content_bounds`' edge_padding (8.0) — keep in
+            // sync with FrameMetrics::edge_padding in theme.rs.
+            px(8.0)
         } else if self.sidebar_autohide {
             if self.sidebar_peek {
                 self.sidebar_width

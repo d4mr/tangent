@@ -19,7 +19,9 @@ impl BrowserFrame {
         }
         self.close_transient_ui(cx);
         self.site_menu_open = true;
-        self.emit(HostEvent::SiteMenuGlass { visible: true });
+        // Through the root's reconciler (not a direct emit): if the palette
+        // already holds the capture open, this must not restart the stream.
+        self.sync_content_glass(cx);
         self.emit(HostEvent::TransientUiOpened);
         cx.notify();
     }

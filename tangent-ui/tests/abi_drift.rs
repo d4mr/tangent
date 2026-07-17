@@ -173,7 +173,7 @@ macro_rules! assert_layout {
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
         ArchivedTabInfo, BoostRowInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo,
-        NoteInfo, PaletteSuggestionInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, TabInfo,
+        PaletteSuggestionInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, TabInfo,
     };
 
     // header: TangentTabInfo
@@ -215,12 +215,6 @@ fn repr_c_struct_layouts_are_frozen() {
     assert_layout!(ReadingListEntryInfo {
         size: 32, align: 8,
         offsets: { url: 0, title: 8, is_read: 16, added_time_unix_sec: 24 }
-    });
-
-    // header: TangentNoteInfo
-    assert_layout!(NoteInfo {
-        size: 40, align: 8,
-        offsets: { id: 0, title: 8, body: 16, updated_time_unix_sec: 24, space_id: 32 }
     });
 
     // header: TangentHistoryEntryInfo

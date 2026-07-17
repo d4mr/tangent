@@ -257,18 +257,6 @@ struct FFIReadingListEntry {
   bool is_read;
   int64_t added_time_unix_sec;
 };
-// Matches tangent-ui's FFINote. Natural alignment (three pointers, an i64,
-// then a trailing pointer) — NOT packed; Rust's #[repr(C)] is not packed
-// either. Field-for-field: id@0, title@8, body@16, updated_time@24,
-// space_id@32; size 40, align 8.
-struct FFINote {
-  const char* id;
-  const char* title;
-  const char* body;
-  int64_t updated_time_unix_sec;
-  // Owning space UUID string; appended LAST (append-only ABI).
-  const char* space_id;
-};
 // Matches tangent-ui's PaletteSuggestionInfo. Natural alignment (two pointers
 // then a uint8_t) — NOT packed; Rust's #[repr(C)] is not packed either.
 struct FFIPaletteSuggestion {
@@ -353,10 +341,6 @@ using WindowSetArchivedTabsFn = void (*)(void* window,
 using WindowSetReadingListFn = void (*)(void* window,
                                         const FFIReadingListEntry* entries,
                                         size_t count);
-using WindowSetNotesFn = void (*)(void* window,
-                                  const FFINote* notes,
-                                  size_t count);
-using WindowOpenNoteFn = void (*)(void* window, const char* id);
 // Fixed scalars + strings + one optional PNG blob (NOT an array). Natural
 // alignment; Rust's extern "C" fn mirrors the argument list field-for-field.
 using WindowSetAccountFn = void (*)(void* window,
@@ -473,8 +457,6 @@ struct TangentGpuiApi {
   WindowSetSavedTabsFn window_set_saved_tabs = nullptr;
   WindowSetArchivedTabsFn window_set_archived_tabs = nullptr;
   WindowSetReadingListFn window_set_reading_list = nullptr;
-  WindowSetNotesFn window_set_notes = nullptr;
-  WindowOpenNoteFn window_open_note = nullptr;
   WindowSetAccountFn window_set_account = nullptr;
   WindowSetActiveSpaceFn window_set_active_space = nullptr;
   WindowSetSidebarWidthFn window_set_sidebar_width = nullptr;
@@ -667,8 +649,6 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_archived_tabs, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_reading_list, /*is_required=*/false),
-      TANGENT_GPUI_SYMBOL(window_set_notes, /*is_required=*/false),
-      TANGENT_GPUI_SYMBOL(window_open_note, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_account, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_active_space, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_sidebar_width, /*is_required=*/false),
@@ -760,7 +740,6 @@ bool LoadGpuiBridgeDylib() {
         {sizeof(FFISavedTabInfo), alignof(FFISavedTabInfo)},
         {sizeof(FFIArchivedTabInfo), alignof(FFIArchivedTabInfo)},
         {sizeof(FFIReadingListEntry), alignof(FFIReadingListEntry)},
-        {sizeof(FFINote), alignof(FFINote)},
         {sizeof(FFIPaletteSuggestion), alignof(FFIPaletteSuggestion)},
         {sizeof(FFIExtensionActionInfo), alignof(FFIExtensionActionInfo)},
         {sizeof(FFIHistoryEntry), alignof(FFIHistoryEntry)},
@@ -980,6 +959,86 @@ std::vector<uint8_t> DownloadRowIconPng(const std::string& path_utf8) {
   return bytes;
 }
 
+// GPUI window handle -> observer tokens re-pinning the traffic lights after
+// AppKit re-derives their frames (resize / key / fullscreen-exit passes).
+NSMutableDictionary<NSValue*, NSArray*>* g_traffic_light_observers = nil;
+
+// The traffic lights sit on the GPUI chrome's control axis: the top bar's
+// sidebar-collapse button is a 26px box at y = 5 — y-center 18 — and the
+// frame's edge rhythm is 8px (tangent-ui FrameMetrics::edge_padding). The
+// collapse button (frame.rs "sidebar-toggle") sits just right of the zoom
+// button at x = 76; keep the three constants in sync.
+constexpr CGFloat kTrafficLightsLeftInset = 8.0;
+constexpr CGFloat kTrafficLightsCenterY = 18.0;
+
+// Translates the button cluster so its leading (close) button starts at the
+// 8px frame inset and every button centers on y = 18 from the window's top,
+// preserving AppKit's own button sizes and inter-button spacing. Idempotent —
+// safe to re-apply on every notification.
+void PositionTrafficLights(NSWindow* window) {
+  NSButton* close_button = [window standardWindowButton:NSWindowCloseButton];
+  NSButton* miniaturize_button =
+      [window standardWindowButton:NSWindowMiniaturizeButton];
+  NSButton* zoom_button = [window standardWindowButton:NSWindowZoomButton];
+  if (!close_button || !miniaturize_button || !zoom_button) {
+    return;
+  }
+  NSView* container = close_button.superview;
+  if (!container || miniaturize_button.superview != container ||
+      zoom_button.superview != container) {
+    return;
+  }
+  // Close is the leading button (LTR); translate the cluster as one unit.
+  const CGFloat delta_x = kTrafficLightsLeftInset - NSMinX(close_button.frame);
+  for (NSButton* button in @[ close_button, miniaturize_button, zoom_button ]) {
+    NSRect frame = button.frame;
+    frame.origin.x += delta_x;
+    // The container (titlebar view) is anchored to the window's top edge, so
+    // a y-center measured from the top converts through its own height when
+    // its coordinates are unflipped.
+    frame.origin.y = container.isFlipped
+                         ? kTrafficLightsCenterY - NSHeight(frame) / 2
+                         : NSHeight(container.bounds) - kTrafficLightsCenterY -
+                               NSHeight(frame) / 2;
+    [button setFrameOrigin:frame.origin];
+  }
+}
+
+void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
+  PositionTrafficLights(ns_window);
+  if (!g_traffic_light_observers) {
+    g_traffic_light_observers = [NSMutableDictionary dictionary];
+  }
+  NSMutableArray* tokens = [NSMutableArray array];
+  for (NSNotificationName name in @[
+         NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification,
+         NSWindowDidExitFullScreenNotification
+       ]) {
+    [tokens addObject:[NSNotificationCenter.defaultCenter
+                          addObserverForName:name
+                                      object:ns_window
+                                       queue:nil
+                                  usingBlock:^(NSNotification* notification) {
+                                    // The window comes from the notification
+                                    // itself — the block captures nothing, so
+                                    // no retain cycle regardless of ARC mode.
+                                    NSWindow* window = notification.object;
+                                    if (window) {
+                                      PositionTrafficLights(window);
+                                    }
+                                  }]];
+  }
+  g_traffic_light_observers[[NSValue valueWithPointer:handle]] = tokens;
+}
+
+void RemoveTrafficLightPositioner(void* handle) {
+  NSValue* key = [NSValue valueWithPointer:handle];
+  for (id token in g_traffic_light_observers[key]) {
+    [NSNotificationCenter.defaultCenter removeObserver:token];
+  }
+  [g_traffic_light_observers removeObjectForKey:key];
+}
+
 }  // namespace
 
 uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
@@ -1088,6 +1147,11 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   [ns_window setTitleVisibility:NSWindowTitleHidden];
   [ns_window setTitlebarAppearsTransparent:YES];
 
+  // Pin the traffic lights onto the GPUI top bar's control axis (aligned
+  // with the sidebar-collapse button) and keep them pinned across AppKit
+  // re-layout passes.
+  InstallTrafficLightPositioner(handle, ns_window);
+
   return reinterpret_cast<uintptr_t>(handle);
 }
 
@@ -1096,6 +1160,7 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
     return;
   }
   NSValue* key = [NSValue valueWithPointer:reinterpret_cast<void*>(handle)];
+  RemoveTrafficLightPositioner(reinterpret_cast<void*>(handle));
   TangentGpuiHostView* host_view = g_host_views[key];
   if (host_view) {
     host_view.tangentHandle = nullptr;
@@ -1170,6 +1235,11 @@ void SetTrafficLightsHiddenGpuiMac(uintptr_t handle, bool hidden) {
   [[window standardWindowButton:NSWindowCloseButton] setHidden:hidden];
   [[window standardWindowButton:NSWindowMiniaturizeButton] setHidden:hidden];
   [[window standardWindowButton:NSWindowZoomButton] setHidden:hidden];
+  if (!hidden) {
+    // Re-pin on reveal: AppKit may have re-derived the frames while hidden
+    // (fullscreen round-trips land here).
+    PositionTrafficLights(window);
+  }
 }
 
 void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
@@ -1485,47 +1555,6 @@ void SetReadingListGpuiMac(
   g_api.window_set_reading_list(
       reinterpret_cast<void*>(handle),
       ffi_entries.empty() ? nullptr : ffi_entries.data(), ffi_entries.size());
-}
-
-void SetNotesGpuiMac(uintptr_t handle, const std::vector<GpuiNoteInfo>& notes) {
-  if (!handle || !g_api.window_set_notes) {
-    return;
-  }
-  // Keep the string backing alive across the FFI call (Rust copies during it).
-  std::vector<std::string> ids;
-  std::vector<std::string> titles;
-  std::vector<std::string> bodies;
-  std::vector<std::string> space_ids;
-  ids.reserve(notes.size());
-  titles.reserve(notes.size());
-  bodies.reserve(notes.size());
-  space_ids.reserve(notes.size());
-  for (const auto& note : notes) {
-    ids.push_back(note.id);
-    titles.push_back(note.title);
-    bodies.push_back(note.body);
-    space_ids.push_back(note.space_id);
-  }
-  std::vector<FFINote> ffi_notes;
-  ffi_notes.reserve(notes.size());
-  for (size_t i = 0; i < notes.size(); i++) {
-    FFINote ffi_note;
-    ffi_note.id = ids[i].c_str();
-    ffi_note.title = titles[i].c_str();
-    ffi_note.body = bodies[i].c_str();
-    ffi_note.updated_time_unix_sec = notes[i].updated_time_unix_sec;
-    ffi_note.space_id = space_ids[i].c_str();
-    ffi_notes.push_back(ffi_note);
-  }
-  g_api.window_set_notes(reinterpret_cast<void*>(handle),
-                         ffi_notes.empty() ? nullptr : ffi_notes.data(),
-                         ffi_notes.size());
-}
-
-void OpenNoteGpuiMac(uintptr_t handle, const std::string& id) {
-  if (handle && g_api.window_open_note) {
-    g_api.window_open_note(reinterpret_cast<void*>(handle), id.c_str());
-  }
 }
 
 void SetAccountGpuiMac(uintptr_t handle,

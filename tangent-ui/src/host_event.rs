@@ -112,21 +112,6 @@ pub enum HostEvent {
     NavForward,
     NavReload,
 
-    // --- Notes ---
-    NoteCreate,
-    NoteDelete {
-        id: String,
-    },
-    NoteFocusRequested,
-    NoteOpen {
-        id: String,
-    },
-    NoteSave {
-        id: String,
-        title: String,
-        body: String,
-    },
-
     // --- Palette ---
     PaletteClosed,
     PaletteOpened,

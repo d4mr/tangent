@@ -447,7 +447,13 @@ pub fn create_window(
                                 // The root paints the landing frost (input
                                 // length) and the New Tab button's active
                                 // state — a child notify alone doesn't dirty it.
-                                palette::PaletteEvent::Closed | palette::PaletteEvent::Changed => {
+                                palette::PaletteEvent::Changed => cx.notify(),
+                                // A closing palette also releases its claim on
+                                // the host's live content capture (the glass
+                                // blur input) — reconciled, not blanket-
+                                // stopped, in case the site menu still needs it.
+                                palette::PaletteEvent::Closed => {
+                                    this.sync_content_glass(cx);
                                     cx.notify()
                                 }
                             },
@@ -559,10 +565,6 @@ pub fn create_window(
                                 SidebarEvent::OpenLibrary(section) => {
                                     this.open_library(*section, cx)
                                 }
-                                // The note capture panel is root-owned
-                                // (editors.rs).
-                                SidebarEvent::OpenNote(id) => this.open_note_local(*id, cx),
-                                SidebarEvent::DeleteNote(id) => this.delete_note(*id, cx),
                                 // Root-owned menus close BEFORE the host event
                                 // is queued — same relative order as when the
                                 // row lived on the root.
@@ -634,8 +636,8 @@ pub fn create_window(
                             prev_empty_state: false,
                             ghost_morph: None,
                             prev_as_tile: false,
-                            note_clock: AnimClock::new(),
                             site_menu_open: false,
+                            content_glass_on: false,
                             extension_pending_id: None,
                             space_menu_pos: None,
                         }
@@ -818,7 +820,7 @@ pub struct BrowserFrame {
     /// Child-entity event subscriptions (`cx.subscribe`), kept alive for the
     /// view's lifetime. Empty until the entity split populates it.
     _subscriptions: Vec<gpui::Subscription>,
-    /// Current on/off phase of the rename/note/library-search carets.
+    /// Current on/off phase of the rename/library-search carets.
     /// Toggled by `blink_clock`; starts (and rests) `true` so a caret is
     /// solid whenever the blink timer isn't running or hasn't ticked yet.
     /// (The palette's caret is the gpui-component input's own.)
@@ -879,6 +881,13 @@ pub struct BrowserFrame {
     /// The ghost's tile-ness last frame, to detect the favorites-zone flip.
     prev_as_tile: bool,
     site_menu_open: bool,
+    /// Whether the chrome last asked the host to stream live content frames
+    /// for a glass overlay (`HostEvent::SiteMenuGlass`). The site menu and
+    /// the command palette both float over the transparent content hole, so
+    /// their backdrop blur only has real page pixels to sample while the
+    /// host's capture is running; [`BrowserFrame::sync_content_glass`] dedups
+    /// against this so overlapping consumers can't stop each other's capture.
+    content_glass_on: bool,
     /// Extension whose native popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
     extension_pending_id: Option<String>,
@@ -888,9 +897,6 @@ pub struct BrowserFrame {
     /// the GPUI `render_space_menu` path is parked until an in-chrome menu
     /// replaces it.
     space_menu_pos: Option<gpui::Point<gpui::Pixels>>,
-    /// 16ms notify loop while the note capture panel is open (bloom + autosave
-    /// debounce + save pulse + close exit). The one panel clock Notes gets.
-    note_clock: AnimClock,
 }
 
 impl BrowserFrame {
@@ -923,9 +929,30 @@ impl BrowserFrame {
             // the top bar's site-menu held mirror needs a `false` write.
             self.top_bar
                 .update(cx, |bar, cx| bar.set_site_menu_held(false, cx));
-            self.emit(HostEvent::SiteMenuGlass { visible: false });
+            // Reconcile (not blanket-stop) the content capture: the command
+            // palette may still be up and needing its blur input.
+            self.sync_content_glass(cx);
             self.emit(HostEvent::TransientUiClosed);
             cx.notify();
+        }
+    }
+
+    /// Reconcile the host's live content-frame capture with the set of open
+    /// glass overlays. The site menu and the command palette both float over
+    /// the transparent content hole, where GPUI's backdrop blur has nothing
+    /// of its own to sample — the page lives in a native layer BEHIND the
+    /// GPUI surface. While either is open the host streams the active tab's
+    /// composited frames (`SiteMenuGlass` → TangentContentFrameCapturer →
+    /// IOSurface → `WindowState::content_frame`), which `render` paints into
+    /// the hole underneath the overlay so dual-kawase blur gets real page
+    /// pixels. Deduped against `content_glass_on` so one surface closing can
+    /// never stop the capture out from under the other, and so capture cost
+    /// exists only while some glass is actually visible.
+    pub(super) fn sync_content_glass(&mut self, cx: &Context<Self>) {
+        let visible = self.site_menu_open || self.palette.read(cx).is_open();
+        if visible != self.content_glass_on {
+            self.content_glass_on = visible;
+            self.emit(HostEvent::SiteMenuGlass { visible });
         }
     }
 
@@ -967,11 +994,6 @@ impl BrowserFrame {
                 .update(cx, |sidebar, cx| sidebar.handle_downloads_key(event, cx));
             return;
         }
-        // Note capture panel owns keys while open (unless the palette is up).
-        if self.state.borrow().note_editor.is_some() && !self.palette.read(cx).is_open() {
-            self.handle_note_key(event, cx);
-            return;
-        }
         // Command palette owns keys while open (⎋ / ↑↓ arming; text editing
         // is the gpui-component input's, reached via dispatch_keystroke).
         if self.palette.read(cx).is_open() {
@@ -1006,6 +1028,59 @@ pub(crate) fn frame_fill_children(
                 .bg(fill)
         })
 }
+
+/// The content-cutout shadow's clip-band geometry: four window-space rects
+/// tiling the frame region around the island EXACTLY, in the order above /
+/// below / left of / right of the island. Pure math, factored out of `render`
+/// so the invariants are unit-tested (`island_shadow_band_tests`):
+///
+/// - no gap — a gap is a side with missing falloff (the "no shadow on the
+///   left" QA bug was the renderer dropping band carriers, but a band-math
+///   gap would present identically);
+/// - no overlap — an overlapped region would paint the falloff twice and
+///   read as a darker seam;
+/// - never inside the island rect — its interior is the transparent content
+///   hole, and shadow painted there tints the page.
+///
+/// The above/below bands span the full frame width so each corner's falloff
+/// belongs to exactly one band; the left/right bands hand over to them
+/// precisely at the island's top/bottom edges.
+pub(crate) fn island_shadow_bands(
+    viewport: gpui::Size<gpui::Pixels>,
+    island: gpui::Bounds<gpui::Pixels>,
+) -> [gpui::Bounds<gpui::Pixels>; 4] {
+    let clamp = |v: gpui::Pixels| px(f32::from(v).max(0.0));
+    let zero = px(0.0);
+    [
+        // Above the island (top bar region), full width.
+        gpui::Bounds::new(
+            gpui::point(zero, zero),
+            gpui::size(viewport.width, clamp(island.top())),
+        ),
+        // Below the island (bottom strip), full width.
+        gpui::Bounds::new(
+            gpui::point(zero, island.bottom()),
+            gpui::size(viewport.width, clamp(viewport.height - island.bottom())),
+        ),
+        // Left of the island (sidebar column).
+        gpui::Bounds::new(
+            gpui::point(zero, island.top()),
+            gpui::size(clamp(island.left()), island.size.height),
+        ),
+        // Right of the island (right edge strip).
+        gpui::Bounds::new(
+            gpui::point(island.right(), island.top()),
+            gpui::size(clamp(viewport.width - island.right()), island.size.height),
+        ),
+    ]
+}
+
+/// Discrete space-switch slide: one duration paces BOTH consumers of
+/// `WindowState::space_slide` — the root's color travel below and the sidebar
+/// sheet's positional two-column slide (frame/sidebar.rs), so motion and color
+/// arrive together. Short, on a cubic ease-out; the root render drains the
+/// state at t>=1.
+pub(super) const SPACE_SLIDE_MS: f32 = 200.0;
 
 impl Render for BrowserFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1073,17 +1148,17 @@ impl Render for BrowserFrame {
             )
         };
 
-        // Space-switch slide clock + drain. The POSITIONAL slide
-        // renders
-        // inside the sidebar view; the root keeps the shared clock — it also
-        // paces the §3.2 color travel below — and drains `space_slide` at
-        // t>=1 so both consumers see it end on the same frame.
-        const SLIDE_MS: f32 = 160.0;
+        // Space-switch slide clock + drain. The POSITIONAL slide (the swipe
+        // gesture's sheet, and — r3 — the same two-column slide replayed for
+        // discrete switches like rail clicks) renders inside the sidebar
+        // view; the root keeps the shared clock — it also paces the §3.2
+        // color travel below — and drains `space_slide` at t>=1 so all
+        // consumers see it end on the same frame.
         let slide_live: bool = {
             let mut state = self.state.borrow_mut();
             match state.space_slide {
                 Some((_dir, started)) => {
-                    let t = (started.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
+                    let t = (started.elapsed().as_secs_f32() * 1000.0 / SPACE_SLIDE_MS).min(1.0);
                     if t >= 1.0 {
                         state.space_slide = None;
                         false
@@ -1101,7 +1176,11 @@ impl Render for BrowserFrame {
             self.slide_clock.stop();
         }
 
-        let sidebar_collapsed = sidebar_width == px(0.0);
+        // Collapsed is the FLAG, not a zero width: a collapsed sidebar now
+        // reserves the 8px frame edge (symmetric island insets — see
+        // `WindowState::effective_sidebar_width`), so width alone no longer
+        // identifies the state.
+        let sidebar_collapsed = collapsed_flag;
         let tab_drag = self.drag_ui.borrow().tab_drag.clone();
         // Favorites-zone hover for the live drag: the root still renders the
         // drag GHOST (drag.rs), whose row→tile morph flips on this flag. The
@@ -1160,7 +1239,7 @@ impl Render for BrowserFrame {
                             from
                         }
                     };
-                    let t = (started.elapsed().as_secs_f32() * 1000.0 / SLIDE_MS).min(1.0);
+                    let t = (started.elapsed().as_secs_f32() * 1000.0 / SPACE_SLIDE_MS).min(1.0);
                     let eased = eased_out_cubic(t);
                     Theme::lerp(&from, &target_theme, eased)
                 }
@@ -1231,7 +1310,25 @@ impl Render for BrowserFrame {
                     .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
                         this.handle_space_swipe_scroll(event, cx);
                     }))
-                    .child(self.sidebar.clone()),
+                    // Slide, never squish: the outer div above
+                    // is only the animated CLIP — the content lays out in
+                    // this inner wrapper at the sidebar's FULL persisted
+                    // width, anchored to the clip's right edge. Collapsing
+                    // narrows the clip while the content translates out to
+                    // the left, so rows/grid/header stay pixel-identical and
+                    // are progressively revealed/hidden instead of reflowing
+                    // to impossible widths mid-animation. (The view's own
+                    // layout reads `sidebar_width`, not the effective width,
+                    // for the same reason — frame/sidebar.rs.)
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .h_full()
+                            .w(real_sidebar_width)
+                            .child(self.sidebar.clone()),
+                    ),
             )
         };
 
@@ -1415,6 +1512,30 @@ impl Render for BrowserFrame {
                         .into_any_element()
                 }
             })
+            // Collapsed left frame edge: with symmetric island insets the
+            // collapsed state reserves the same 8px on the left as the right
+            // frame edge, so that band needs the frame gradient painted
+            // (there is no sidebar to cover it). Painted BEFORE the sidebar:
+            // during the collapse/expand transition the (wider) sliding
+            // sidebar covers it, and it only shows once the sidebar hides.
+            .when(collapsed_flag, |root| {
+                root.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(edge)
+                        .flex()
+                        .flex_col()
+                        .children(frame_fill_children(
+                            &theme,
+                            px(0.0),
+                            viewport_height,
+                            viewport_height,
+                        )),
+                )
+            })
             .children(sidebar)
             // Auto-hide peek hot-zone: a thin strip down the left edge that,
             // while the sidebar is hidden, reveals it on hover. Painted AFTER
@@ -1534,84 +1655,62 @@ impl Render for BrowserFrame {
                     )),
             )
             .child({
-                let island_left = sidebar_width;
-                let island_top = edge + bar_height;
-                let island_width =
-                    px(f32::from(viewport_width - island_left - edge).max(0.0));
-                let island_height =
-                    px(f32::from(viewport_height - island_top - edge).max(0.0));
-                let island_bottom = island_top + island_height;
+                let island = Bounds::new(
+                    gpui::point(sidebar_width, edge + bar_height),
+                    gpui::size(
+                        px(f32::from(viewport_width - sidebar_width - edge).max(0.0)),
+                        px(f32::from(viewport_height - (edge + bar_height) - edge).max(0.0)),
+                    ),
+                );
+                let bands = island_shadow_bands(viewport_size, island);
                 let shadows = theme.island_shadow();
-                // The shadow carrier: the island's rounded rect, offset into
-                // the current band's local space, wearing only shadows.
-                let carrier = |dx: gpui::Pixels, dy: gpui::Pixels, shadows: Vec<gpui::BoxShadow>| {
-                    div()
-                        .absolute()
-                        .left(dx)
-                        .top(dy)
-                        .w(island_width)
-                        .h(island_height)
-                        .rounded(radius)
-                        .shadow(shadows)
-                };
-                div()
-                    .absolute()
-                    .inset_0()
-                    // Above the island (top bar region).
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top_0()
-                            .right_0()
-                            .h(island_top)
-                            .overflow_hidden()
-                            .child(carrier(island_left, island_top, shadows.clone())),
-                    )
-                    // Below the island (bottom strip).
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(island_bottom)
-                            .bottom_0()
-                            .overflow_hidden()
-                            .child(carrier(island_left, island_top - island_bottom, shadows.clone())),
-                    )
-                    // Left of the island (sidebar column).
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(island_top)
-                            .w(island_left)
-                            .h(island_height)
-                            .overflow_hidden()
-                            .child(carrier(island_left, px(0.0), shadows.clone())),
-                    )
-                    // Right of the island (right edge strip).
-                    .child(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .top(island_top)
-                            .w(edge)
-                            .h(island_height)
-                            .overflow_hidden()
-                            .child(carrier(-island_width, px(0.0), shadows)),
-                    )
+                div().absolute().inset_0().children(
+                    bands
+                        .into_iter()
+                        .filter(|band| !band.is_empty())
+                        .map(|band| {
+                            // The carrier in band-local space: identical
+                            // island geometry in every band, so the four
+                            // clipped falloff fields meet seamlessly.
+                            let local = island.origin - band.origin;
+                            div()
+                                .absolute()
+                                .left(band.origin.x)
+                                .top(band.origin.y)
+                                .w(band.size.width)
+                                .h(band.size.height)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(local.x)
+                                        .top(local.y)
+                                        .w(island.size.width)
+                                        .h(island.size.height)
+                                        .rounded(radius)
+                                        .shadow(shadows.clone()),
+                                )
+                        }),
+                )
             })
             // Sidebar control lives beside the traffic lights, not inside the
-            // active space header. It tracks the shrinking edge during the
-            // collapse so the whole chrome moves as one object.
+            // active space header. The lights and this button form ONE fixed
+            // cluster on a shared horizontal axis: the host pins the lights
+            // at left inset 8 / y-center 18 (PositionTrafficLights in
+            // tangent_browser_view_mac.mm — the 8px matches the frame's
+            // edge_padding rhythm, the 18 is this box's center: 26px at
+            // top 5). The button sits just right of the zoom button
+            // (cluster right edge ≤ 70 across macOS versions) with the
+            // lights' own inter-button gap. It no longer travels with the
+            // collapsing edge — the lights stay visible while collapsed
+            // (collapsed bounds now report x=8, so the host's x==0
+            // fullscreen check no longer hides them), so the button holds
+            // its slot in both states.
             .child({
-                let width = f32::from(sidebar_width);
-                let left = 8.0 + 70.0 * (width / 200.0).clamp(0.0, 1.0);
                 div()
                     .id("sidebar-toggle")
                     .absolute()
-                    .left(px(left))
+                    .left(px(76.0))
                     .top(px(5.0))
                     .size(px(26.0))
                     .flex()
@@ -1758,36 +1857,14 @@ impl Render for BrowserFrame {
             // Its own 16ms clock drives the open bloom + the Saved flash.
             self.boost_clock
                 .ensure_running(cx, |frame| frame.state.borrow().boost_editor.is_some());
+            // Caret blink: the editor is host-opened straight into
+            // WindowState (open_boost_editor FFI), so render is the arming
+            // point; the loop's own guard rests it once the editor closes.
+            if !self.blink_clock.is_running() {
+                self.start_caret_blink(cx);
+            }
         } else {
             self.boost_clock.stop();
-        }
-
-        // Note capture panel (per-space quick capture) — same top-right anchor
-        // as the boost panel (the two are mutually exclusive).
-        let note = self.state.borrow().note_editor.clone();
-        if let Some(editor) = note {
-            // Autosave: flush when the debounce elapses, before rendering.
-            let due = editor
-                .last_edit
-                .map(|t| t.elapsed().as_millis() >= 600)
-                .unwrap_or(false);
-            if due {
-                self.flush_note();
-            }
-            // Close exit completes → clear the state.
-            if let Some(started) = editor.closing {
-                if started.elapsed().as_millis() >= 100 {
-                    self.state.borrow_mut().note_editor = None;
-                }
-            }
-            let editor = self.state.borrow().note_editor.clone();
-            if let Some(editor) = editor {
-                root = root.child(self.render_note_editor(&editor, cx));
-            }
-            self.note_clock
-                .ensure_running(cx, |frame| frame.state.borrow().note_editor.is_some());
-        } else {
-            self.note_clock.stop();
         }
 
         // History browse panel (palette's bigger sibling): a child entity
@@ -1851,6 +1928,146 @@ fn format_url(url: &str) -> String {
             host.strip_prefix("www.").unwrap_or(host).to_string()
         })
         .unwrap_or_else(|| url.to_string())
+}
+
+#[cfg(test)]
+mod island_shadow_band_tests {
+    use super::island_shadow_bands;
+    use crate::theme::Theme;
+    use gpui::{px, Bounds, Pixels};
+
+    const W: f32 = 1440.0;
+    const H: f32 = 900.0;
+
+    /// Representative window geometry: 240px sidebar, 8px edge padding,
+    /// 36px top bar (the `Metrics` defaults).
+    fn island() -> Bounds<Pixels> {
+        Bounds::new(
+            gpui::point(px(240.0), px(44.0)),
+            gpui::size(px(W - 240.0 - 8.0), px(H - 44.0 - 8.0)),
+        )
+    }
+
+    fn bands_for(island: Bounds<Pixels>) -> [Bounds<Pixels>; 4] {
+        island_shadow_bands(gpui::size(px(W), px(H)), island)
+    }
+
+    /// Half-open containment so tiling is assertable exactly: a point on a
+    /// shared edge belongs to exactly one rect.
+    fn contains(bounds: &Bounds<Pixels>, x: f32, y: f32) -> bool {
+        let (bx, by) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+        let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        x >= bx && x < bx + bw && y >= by && y < by + bh
+    }
+
+    /// The falloff reach implied by the theme's island shadow: the renderer
+    /// draws the gaussian tail out to 3x the blur radius from the casting
+    /// rect (`vs_shadow`'s margin), shifted by the layer's offset.
+    fn falloff_reach() -> f32 {
+        Theme::default_dark()
+            .island_shadow()
+            .iter()
+            .map(|shadow| 3.0 * f32::from(shadow.blur_radius) + f32::from(shadow.offset.y).abs())
+            .fold(0.0, f32::max)
+    }
+
+    /// Union == frame minus island, and pairwise non-overlapping: every frame
+    /// point is covered by exactly one band iff it lies outside the island.
+    /// No gap (a missing-falloff side), no overlap (a double-painted seam),
+    /// and nothing over the transparent content hole.
+    #[test]
+    fn bands_tile_frame_minus_island_exactly() {
+        let island = island();
+        let bands = bands_for(island);
+        // Off-grid sample stride so points never land exactly on edges;
+        // fine enough to catch any misalignment wider than 2px, with the
+        // exact edge seams pinned by `band_edges_are_flush_and_uncut`.
+        let mut x = 0.25_f32;
+        while x < W {
+            let mut y = 0.25_f32;
+            while y < H {
+                let in_island = contains(&island, x, y);
+                let covering = bands.iter().filter(|band| contains(band, x, y)).count();
+                assert_eq!(
+                    covering,
+                    usize::from(!in_island),
+                    "({x}, {y}): covered by {covering} bands, in_island {in_island}"
+                );
+                y += 1.75;
+            }
+            x += 1.75;
+        }
+    }
+
+    /// Each band's clip fully contains its side's shadow falloff: flush
+    /// against the island edge (zero gap — the field starts exactly at the
+    /// outline) and extending to the frame boundary, so no clip edge lands
+    /// inside the falloff reach. Where a frame margin is narrower than the
+    /// reach (the 8px bottom/right strips vs a 120px tail) the only cut is
+    /// the window edge itself.
+    #[test]
+    fn band_edges_are_flush_and_uncut() {
+        let island = island();
+        let [above, below, left, right] = bands_for(island);
+        let reach = falloff_reach();
+        assert!(reach > 0.0);
+
+        // Perpendicular extent: island edge on one side, frame edge on the
+        // other (or at least the full reach, were the margin ever wider).
+        let spans = [
+            (f32::from(above.origin.y), 0.0),
+            (f32::from(above.bottom()), f32::from(island.top())),
+            (f32::from(below.origin.y), f32::from(island.bottom())),
+            (f32::from(below.bottom()), H),
+            (f32::from(left.origin.x), 0.0),
+            (f32::from(left.right()), f32::from(island.left())),
+            (f32::from(right.origin.x), f32::from(island.right())),
+            (f32::from(right.right()), W),
+        ];
+        for (actual, expected) in spans {
+            assert!(
+                (actual - expected).abs() < 1e-3,
+                "band edge {actual} != {expected}"
+            );
+        }
+
+        // Along the island edge, the full-width above/below bands own the
+        // corner falloff; the left/right bands hand over to them exactly at
+        // the island's top/bottom edges — so together each side's clip
+        // contains the whole reach that fits inside the frame.
+        assert_eq!(f32::from(above.size.width), W);
+        assert_eq!(f32::from(below.size.width), W);
+        assert!((f32::from(left.size.height) - f32::from(island.size.height)).abs() < 1e-3);
+        assert!((f32::from(right.size.height) - f32::from(island.size.height)).abs() < 1e-3);
+
+        // This window's left margin (the sidebar) is wider than the reach:
+        // the falloff must die out inside the band, never at a clip edge.
+        assert!(f32::from(left.size.width) >= reach);
+    }
+
+    /// Degenerate geometry (collapsed sidebar: the island starts at x = 0)
+    /// keeps the tiling exact — the left band is empty, not negative, and
+    /// nothing overlaps.
+    #[test]
+    fn collapsed_sidebar_yields_empty_left_band() {
+        let island = Bounds::new(
+            gpui::point(px(0.0), px(44.0)),
+            gpui::size(px(W - 8.0), px(H - 44.0 - 8.0)),
+        );
+        let bands = bands_for(island);
+        assert!(bands[2].is_empty());
+        let mut x = 0.25_f32;
+        while x < W {
+            let mut y = 0.25_f32;
+            while y < H {
+                let in_island = contains(&island, x, y);
+                let covering = bands.iter().filter(|band| contains(band, x, y)).count();
+                assert_eq!(covering, usize::from(!in_island), "({x}, {y})");
+                y += 3.75;
+            }
+            x += 3.75;
+        }
+    }
 }
 
 #[cfg(test)]

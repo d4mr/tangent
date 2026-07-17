@@ -317,21 +317,6 @@ pub struct ReadingListEntryInfo {
     pub added_time_unix_sec: i64,
 }
 
-/// A Note from the host. Matches the C++ `FFINote`: three char* (id uuid string,
-/// title, body) then an int64 — natural alignment, NOT packed.
-#[repr(C)]
-pub struct NoteInfo {
-    pub id: *const c_char,
-    pub title: *const c_char,
-    pub body: *const c_char,
-    pub updated_time_unix_sec: i64,
-    /// The owning space's UUID as a string (same convention as `id`). The
-    /// host pushes the whole displayed profile's notes, space-tagged, so the
-    /// space swipe can render neighbor columns; renders filter to the active
-    /// space. Appended last (append-only ABI).
-    pub space_id: *const c_char,
-}
-
 /// A History entry from the host. Matches the C++ `FFIHistoryEntry`: three
 /// char* (url, title, host) then an int64 — natural alignment, NOT packed.
 #[repr(C)]
@@ -394,9 +379,12 @@ pub struct PaletteSuggestionInfo {
     pub kind: u8,
 }
 
-/// Build a [`SpaceTheme`] from the FFI seed colors / grain / appearance. Unset
-/// (`0`) seed words are dropped; an empty result yields the default violet via
-/// [`SpaceTheme::default_dark`]'s resolve path.
+/// Build a [`SpaceTheme`] from the FFI seed colors / grain / appearance. ALL
+/// set seed words are kept, in order (a stored multi-seed theme must
+/// round-trip intact — the read-side manifold projection is per-seed); unset
+/// (`0`) words are dropped; an empty result yields the Midnight default via
+/// [`SpaceTheme::default_dark`]'s resolve path. Gradient stop offsets do not
+/// exist on the wire: they are always implicit (even spacing).
 fn space_theme_from_ffi(seed_colors: &[u32; 4], grain: f32, appearance: u8) -> SpaceTheme {
     let seeds: Vec<_> = seed_colors
         .iter()
@@ -416,9 +404,6 @@ fn space_theme_from_ffi(seed_colors: &[u32; 4], grain: f32, appearance: u8) -> S
     }
     SpaceTheme {
         seed_colors: seeds,
-        // The FFI is colors-only; stop offsets are GPUI-local and re-applied
-        // from the prior in-memory space in `tangent_gpui_set_spaces`.
-        stop_offsets: Vec::new(),
         grain,
         appearance,
     }
@@ -495,7 +480,10 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
                 &[]
             };
 
-            let mut spaces: Vec<Space> = spaces_slice
+            // The FFI carries seed colors only — gradient stop offsets are
+            // always implicit (even spacing), so a host re-push is complete
+            // in itself; nothing GPUI-local survives it.
+            let spaces: Vec<Space> = spaces_slice
                 .iter()
                 .map(|space| Space {
                     id: bytes_to_uuid(space.id),
@@ -506,24 +494,6 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
                     theme: space_theme_from_ffi(&space.seed_colors, space.grain, space.appearance),
                 })
                 .collect();
-
-            // Stop offsets are GPUI-local (the FFI carries colors only). When the host
-            // re-pushes the space list — e.g. right after we emit `space_theme_changed`
-            // on a picker edit — re-apply the offsets the user arranged in-session,
-            // matching by space id AND seed count so a stop add/remove correctly resets
-            // to even spacing.
-            BROWSER.with(|browser| {
-                let browser = browser.borrow();
-                for space in spaces.iter_mut() {
-                    if let Some(prev) = browser.spaces.iter().find(|old| old.id == space.id) {
-                        if !prev.theme.stop_offsets.is_empty()
-                            && prev.theme.stop_offsets.len() == space.theme.seed_colors.len()
-                        {
-                            space.theme.stop_offsets = prev.theme.stop_offsets.clone();
-                        }
-                    }
-                }
-            });
 
             BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
             frame::notify_all_windows();
@@ -579,26 +549,6 @@ ffi_window_list_setter! {
         },
         assign |state, list| {
             state.reading_list = list;
-            true
-        }
-}
-
-ffi_window_list_setter! {
-    /// Replace ONE window's Notes: the whole displayed profile's notes,
-    /// space-tagged, newest-created-first within each space — renders filter
-    /// to the active space (the space swipe renders neighbor columns from
-    /// the same push). Bodies ride the push so a row-click opens with zero
-    /// round-trip.
-    fn tangent_gpui_window_set_notes(notes: *const NoteInfo, count: usize)
-        => convert |n| crate::state::Note {
-            id: uuid::Uuid::parse_str(&c_str_to_string(n.id)).unwrap_or_default(),
-            title: c_str_to_string(n.title),
-            body: c_str_to_string(n.body),
-            updated_time_unix_sec: n.updated_time_unix_sec,
-            space_id: uuid::Uuid::parse_str(&c_str_to_string(n.space_id)).unwrap_or_default(),
-        },
-        assign |state, list| {
-            state.notes = list;
             true
         }
 }
@@ -689,39 +639,6 @@ ffi_window_setter! {
             email: c_str_to_string(email),
             avatar_png: copy_png(avatar_png, avatar_len),
             sync_state: crate::state::SyncState::from_u8(sync_state),
-        });
-        true
-    }
-}
-
-ffi_window_setter! {
-    /// Open the note capture panel for `id` (the create round-trip / deep-link
-    /// path). GPUI seeds the editor from the already-pushed note, so the host must
-    /// push state (set_notes) BEFORE calling this.
-    fn tangent_gpui_window_open_note(id: *const c_char) => |state| {
-        let Ok(id) = uuid::Uuid::parse_str(&c_str_to_string(id)) else {
-            return;
-        };
-        let seed = state
-            .notes
-            .iter()
-            .find(|n| n.id == id)
-            .map(|n| {
-                if n.body.is_empty() {
-                    n.title.clone()
-                } else {
-                    format!("{}\n{}", n.title, n.body)
-                }
-            })
-            .unwrap_or_default();
-        state.note_editor = Some(crate::state::NoteEditor {
-            id,
-            flushed: seed.clone(),
-            buffer: seed,
-            opened_at: std::time::Instant::now(),
-            last_edit: None,
-            save_pulse: None,
-            closing: None,
         });
         true
     }
@@ -1524,13 +1441,12 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
             const fn pair<T>() -> (usize, usize) {
                 (size_of::<T>(), align_of::<T>())
             }
-            let layout: [(usize, usize); 11] = [
+            let layout: [(usize, usize); 10] = [
                 pair::<TabInfo>(),
                 pair::<SpaceInfo>(),
                 pair::<SavedTabInfo>(),
                 pair::<ArchivedTabInfo>(),
                 pair::<ReadingListEntryInfo>(),
-                pair::<NoteInfo>(),
                 pair::<PaletteSuggestionInfo>(),
                 pair::<ExtensionActionInfo>(),
                 pair::<HistoryEntryInfo>(),

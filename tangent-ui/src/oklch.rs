@@ -6,13 +6,14 @@
 //! every reachable color livable: darks near the gamut ceiling, mids forced
 //! dusty, lights creamy.
 //!
-//! The user-facing manifold has exactly three continuous controls:
-//! hue `H` (degrees), depth `r` (puck radius -> lightness via [`puck_lightness`])
-//! and saturation `s` (fraction of the allowed chroma budget). Everything the
-//! chrome paints — the 3-stop frame gradient, the accent, the light-appearance
-//! re-projection — derives deterministically from one constrained seed
-//! ([`constrain`]) through the functions here. Stored seeds (hex strings from
-//! the host registry) re-enter the manifold via [`project_stored`].
+//! Each SEED has exactly three continuous controls: hue `H` (degrees), depth
+//! `r` (puck radius -> lightness via [`puck_lightness`]) and saturation `s`
+//! (fraction of the allowed chroma budget). A theme carries a LIST of 1..=4
+//! such seeds: one seed paints a flat frame, N seeds paint a gradient through
+//! the seeds in listed order at implicit even offsets. The aesthetic guarantee
+//! is PER-SEED: every seed individually passes [`constrain`]. Stored seeds (hex
+//! strings from the host registry) re-enter the manifold via
+//! [`project_stored`], each one independently.
 
 use crate::theme::Appearance;
 use gpui::Hsla;
@@ -275,34 +276,6 @@ pub fn puck_radius(l: f32) -> f32 {
     (lo + hi) * 0.5
 }
 
-// --- Gradient derivation (one seed in, whole theme out) ----------------------
-
-/// Fixed vertical offsets of the derived 3-stop frame gradient. The mid stop
-/// sits below center — the sidebar's optical center — so the seed dominates
-/// where the eye rests.
-pub const STOP_OFFSETS: [f32; 3] = [0.0, 0.55, 1.0];
-
-/// Derive the `[top, mid, bottom]` gradient stops from a constrained seed and
-/// the dial value `s`. Light falls from the top; the hue sweep widens with the
-/// dial (`Δh = 4° + 10°·s`). Every stop re-clamps to 0.96·gamut so the derived
-/// ends stay as safe as the seed.
-pub fn derive_stops(seed: Oklch, s: f32) -> [Oklch; 3] {
-    let dh = 4.0 + 10.0 * s.clamp(0.0, 1.0);
-    let stop = |l: f32, chroma_factor: f32, h: f32| {
-        let h = h.rem_euclid(360.0);
-        Oklch {
-            l,
-            c: (chroma_factor * seed.c).min(0.96 * gamut_max_chroma(l, h)),
-            h_deg: h,
-        }
-    };
-    [
-        stop((seed.l + 0.045).min(0.93), 0.90, seed.h_deg - 0.6 * dh),
-        stop(seed.l, 1.0, seed.h_deg),
-        stop((seed.l - 0.05).max(0.13), 1.08, seed.h_deg + dh),
-    ]
-}
-
 // --- Appearance bands & re-projection ----------------------------------------
 
 /// The dark seed band.
@@ -450,32 +423,12 @@ mod tests {
         }
     }
 
-    /// §4: the default seed and its derived gradient.
+    /// The default seed (the whole flat frame under the one-seed model).
     #[test]
-    fn default_seed_and_gradient_match_spec() {
+    fn default_seed_matches_spec() {
         let seed = constrain(0.22, 0.70, 288.0);
         assert_hex(seed, "#1a1535");
         assert!((seed.c - 0.0604).abs() < 0.001);
-        let [top, mid, bottom] = derive_stops(seed, 0.70);
-        assert_hex(top, "#21213f");
-        assert_hex(mid, "#1a1535");
-        assert_hex(bottom, "#140627");
-    }
-
-    /// §5 worked examples for the preset seeds.
-    #[test]
-    fn gradient_derivation_matches_spec_presets() {
-        let cases: [(f32, f32, f32, [&str; 3]); 3] = [
-            (0.27, 0.90, 235.0, ["#153643", "#082a3b", "#031c32"]), // Deep Sea
-            (0.28, 0.85, 152.0, ["#223b22", "#0c3119", "#012417"]), // Pine
-            (0.26, 0.85, 15.0, ["#492129", "#3f1319", "#330504"]),  // Merlot
-        ];
-        for (l, s, h, expected) in cases {
-            let stops = derive_stops(constrain(l, s, h), s);
-            for (stop, hex) in stops.iter().zip(expected) {
-                assert_hex(*stop, hex);
-            }
-        }
     }
 
     /// §5.1: Midnight toggled Light re-projects to periwinkle paper.
@@ -485,10 +438,6 @@ mod tests {
         let light = seed_for_appearance(seed, 0.70, Appearance::Light);
         assert!((light.l - 0.8925).abs() < 0.001, "L {}", light.l);
         assert_hex(light, "#dad9ef");
-        let [top, mid, bottom] = derive_stops(light, 0.70);
-        assert_hex(top, "#e4e6fa");
-        assert_hex(mid, "#dad9ef");
-        assert_hex(bottom, "#cec7de");
 
         // The projection is a band bijection: toggling back restores depth.
         let back = seed_for_appearance(light, 0.70, Appearance::Dark);

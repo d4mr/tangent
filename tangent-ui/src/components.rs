@@ -577,7 +577,7 @@ impl RenderOnce for FaviconSlot {
 
 /// A footer keycap hint chip (review #3 P2-14): the shortcut label on a quiet
 /// rounded surface. Text size and color inherit from the surrounding footer.
-/// Used by the boost and note editor footers.
+/// Used by the boost editor footer.
 #[derive(IntoElement)]
 pub struct Keycap {
     label: SharedString,

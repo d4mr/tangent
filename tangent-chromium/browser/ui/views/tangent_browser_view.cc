@@ -106,7 +106,6 @@
 #include "tangent/browser/boosts/boost_registry.h"
 #include "tangent/browser/boosts/boost_tab_helper.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
-#include "tangent/browser/notes/notes_registry.h"
 #include "tangent/browser/reading_list/reading_list_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
 #include "tangent/browser/spaces/space_registry.h"
@@ -1212,9 +1211,10 @@ void TangentBrowserView::SetGpuiContentBounds(const gfx::Rect& bounds,
   // left edge, spanning the island's height) so the GPUI host view claims
   // presses on BOTH sides of the edge — island-side presses otherwise fall
   // through to the web view and the drag can never start. Cleared while the
-  // sidebar is collapsed/fullscreen (island at x=0).
+  // sidebar is collapsed or auto-hidden (both reserve exactly the 8px frame
+  // edge — no island-side handle to reach) and in fullscreen (x=0).
   gfx::Rect resize_zone;
-  if (bounds.x() > 0) {
+  if (bounds.x() > 8) {
     resize_zone = gfx::Rect(bounds.x() - 6, bounds.y(), 12, bounds.height());
   }
   SetSidebarResizeZoneGpuiMac(gpui_handle_, resize_zone);
@@ -1543,12 +1543,6 @@ void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
       {events::kBoostSaved, &TangentBrowserView::HandleBoostSaved},
       {events::kBoostToggled, &TangentBrowserView::HandleBoostToggled},
       {events::kBoostDeleted, &TangentBrowserView::HandleBoostDeleted},
-      {events::kNoteCreate, &TangentBrowserView::OnEventNoteCreate},
-      {events::kNoteOpen, &TangentBrowserView::OnEventNoteOpen},
-      {events::kNoteFocusRequested,
-       &TangentBrowserView::OnEventNoteFocusRequested},
-      {events::kNoteSave, &TangentBrowserView::OnEventNoteSave},
-      {events::kNoteDelete, &TangentBrowserView::OnEventNoteDelete},
       {events::kAccountSignin, &TangentBrowserView::OnEventAccountSignin},
       {events::kAccountSettings, &TangentBrowserView::OnEventAccountSettings},
       {events::kHistoryOpened, &TangentBrowserView::OnEventHistoryOpened},
@@ -2099,41 +2093,6 @@ void TangentBrowserView::HandleBoostDeleted(const base::DictValue& event) {
   PushBoostsToGpui();
 }
 
-void TangentBrowserView::OnEventNoteCreate(const base::DictValue&) {
-  // Fresh empty note in the active space; SyncNotesToGpui + open the new note.
-  HandleNoteCreate();
-}
-
-void TangentBrowserView::OnEventNoteOpen(const base::DictValue&) {
-  // Notification only.
-}
-
-void TangentBrowserView::OnEventNoteFocusRequested(const base::DictValue&) {
-  // GPUI opened a note panel locally (row click) and needs keys + island
-  // mouse routed to it — the boost/create key-grab, without opening a panel.
-#if BUILDFLAG(IS_MAC)
-  if (gpui_handle_) {
-    GrabKeyboardForGpui();
-  }
-#endif
-}
-
-void TangentBrowserView::OnEventNoteSave(const base::DictValue& event) {
-  const std::string* id = event.FindString("id");
-  const std::string* title = event.FindString("title");
-  const std::string* body = event.FindString("body");
-  if (id) {
-    HandleNoteSave(*id, title ? *title : std::string(),
-                   body ? *body : std::string());
-  }
-}
-
-void TangentBrowserView::OnEventNoteDelete(const base::DictValue& event) {
-  if (const std::string* id = event.FindString("id")) {
-    HandleNoteDelete(*id);
-  }
-}
-
 void TangentBrowserView::OnEventAccountSignin(const base::DictValue&) {
   // Signed-out chip click, or the "sync paused — sign in again" row: open a
   // real Chrome sign-in / re-auth surface for this window's profile. The
@@ -2152,8 +2111,8 @@ void TangentBrowserView::OnEventAccountSettings(const base::DictValue&) {
 }
 
 void TangentBrowserView::OnEventHistoryOpened(const base::DictValue&) {
-  // History browse panel opened: grab keys + island mouse (mirror
-  // note_focus_requested), then run the initial empty-query fetch.
+  // History browse panel opened: grab keys + island mouse, then run the
+  // initial empty-query fetch.
 #if BUILDFLAG(IS_MAC)
   if (gpui_handle_) {
     GrabKeyboardForGpui();
@@ -2167,7 +2126,7 @@ void TangentBrowserView::OnEventHistoryOpened(const base::DictValue&) {
 void TangentBrowserView::OnEventHistoryClosed(const base::DictValue&) {
   // Panel closed: cancel any in-flight HistoryService query (the
   // StopPaletteAutocomplete precedent) and release keys. Focus returns to the
-  // active web contents, never a note.
+  // active web contents.
   if (history_controller_) {
     history_controller_->CancelPendingQuery();
   }
@@ -2197,7 +2156,7 @@ void TangentBrowserView::OnEventHistoryDelete(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventDownloadsOpened(const base::DictValue&) {
   // Downloads library panel opened: grab keys + island mouse (mirror
-  // history_opened / note_focus_requested), then push the full list.
+  // history_opened), then push the full list.
 #if BUILDFLAG(IS_MAC)
   if (gpui_handle_) {
     GrabKeyboardForGpui();
@@ -3053,9 +3012,6 @@ void TangentBrowserView::SyncSpacesToGpui() {
   if (displayed_space) {
     SetActiveSpaceGpuiMac(gpui_handle_, displayed_space->id.data());
   }
-  // Notes are per-displayed-space; refresh them on every space push (init +
-  // every space switch / transplant) so switching spaces swaps the note list.
-  SyncNotesToGpui();
 #endif
 }
 
@@ -3983,62 +3939,6 @@ void TangentBrowserView::PushBoostsToGpui() {
   }
   SetBoostsListGpuiMac(gpui_handle_, rows);
 #endif
-}
-
-void TangentBrowserView::SyncNotesToGpui() {
-#if BUILDFLAG(IS_MAC)
-  if (!gpui_handle_) {
-    return;
-  }
-  SpaceRegistry* space_registry = SpaceRegistry::GetInstance();
-  const std::map<std::string, Profile*> space_profiles = LoadedSpaceProfiles();
-  std::vector<GpuiNoteInfo> infos;
-  for (const Space& space : space_registry->spaces()) {
-    if (!FindLoadedSpaceProfile(space_profiles, space.profile_key)) {
-      continue;
-    }
-    for (const Note& note : NotesRegistry::GetInstance()->NotesForSpace(
-             SpaceRegistry::IdToString(space.id))) {
-      GpuiNoteInfo info;
-      info.id = note.id;
-      info.title = note.title;
-      info.body = note.body;
-      info.updated_time_unix_sec = note.updated_time;
-      info.space_id = note.space_id;
-      infos.push_back(std::move(info));
-    }
-  }
-  SetNotesGpuiMac(gpui_handle_, infos);
-#endif
-}
-
-void TangentBrowserView::HandleNoteCreate() {
-  std::string space_id = ActiveSpaceIdString();
-  if (space_id.empty()) {
-    return;
-  }
-  std::string new_id = NotesRegistry::GetInstance()->CreateNote(space_id);
-  SyncNotesToGpui();
-#if BUILDFLAG(IS_MAC)
-  // Open the freshly created note so the panel lands on it, ready to type.
-  OpenNoteGpuiMac(gpui_handle_, new_id);
-  // Route keys + intercept island mouse to GPUI so the note field is typable
-  // and the panel's controls are clickable (mirrors the boost editor; GPUI
-  // emits rename_ended on close to release).
-  GrabKeyboardForGpui();
-#endif
-}
-
-void TangentBrowserView::HandleNoteSave(const std::string& id,
-                                        const std::string& title,
-                                        const std::string& body) {
-  NotesRegistry::GetInstance()->UpdateNote(id, title, body);
-  SyncNotesToGpui();
-}
-
-void TangentBrowserView::HandleNoteDelete(const std::string& id) {
-  NotesRegistry::GetInstance()->DeleteNote(id);
-  SyncNotesToGpui();
 }
 
 void TangentBrowserView::ShowSpaceContextMenu(const std::string& space_id) {

@@ -4,8 +4,9 @@
 //!
 //! The Downloads panel's search state lives on the view
 //! (`SidebarView::downloads_panel`); the library open/close state stays in
-//! [`WindowState`] because `effective_sidebar_width` (state.rs) widens the
-//! content reflow while it's open.
+//! [`WindowState`] because `effective_sidebar_width` (state.rs) reads it —
+//! the library renders at EXACTLY the sidebar's width (zero island reflow),
+//! but a collapsed/auto-hidden sidebar still expands to that width for it.
 
 use super::*;
 use crate::host_event::HostEvent;
@@ -20,8 +21,9 @@ impl BrowserFrame {
             .update(cx, |panel, cx| panel.force_close(cx));
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.open_library(section, cx));
-        // The sidebar's effective width jumps to the library width — the
-        // root's positioned wrapper must repaint now, not on the next push.
+        // A collapsed/auto-hidden sidebar expands to the user width for the
+        // library — the root's positioned wrapper must repaint now, not on
+        // the next push. (Sidebar↔library at rest is width-identical.)
         cx.notify();
     }
 }
@@ -72,7 +74,7 @@ impl SidebarView {
                         .relative()
                         .top(px(-icon_lift))
                         .child(crate::icons::icon(
-                            crate::icons::DOWNLOAD,
+                            crate::icons::SQUARE_LIBRARY,
                             px(16.0),
                             theme.text_secondary,
                         )),
@@ -377,7 +379,6 @@ impl SidebarView {
         {
             let mut s = self.state.borrow_mut();
             s.boost_editor = None;
-            s.note_editor = None;
             s.library = Some(crate::state::LibraryState {
                 section,
                 opened_at: std::time::Instant::now(),
@@ -394,7 +395,9 @@ impl SidebarView {
             filter_open: false,
         });
         self.blink_on = true;
-        // Sidebar widens for the library — reflow the island now.
+        // At rest the library is width-identical to the sidebar; this reflow
+        // only moves the island when a collapsed/auto-hidden sidebar expands
+        // to the user width for the library.
         self.state.borrow().report_content_bounds();
         self.bridge.emit(HostEvent::DownloadsOpened);
         cx.notify();
@@ -516,8 +519,8 @@ impl SidebarView {
 
     /// The Library: opened from the
     /// bottom-left chip, it replaces the sidebar — the tab strip slides right
-    /// to reveal it. Left icon nav (Media / Downloads / Easels / Spaces /
-    /// Boosts, labels under icons), content per section, and a ← back button
+    /// to reveal it. Left icon nav (Media / Downloads / Spaces / Boosts,
+    /// labels under icons), content per section, and a ← back button
     /// bottom-left that slides the strip home.
     pub(super) fn render_library(
         &self,
@@ -531,6 +534,10 @@ impl SidebarView {
         let panel = self.downloads_panel.clone();
 
         // ---- left icon nav ------------------------------------------------
+        // Icon-over-caption rhythm mirrors `components::menu_action_tile`
+        // (the house shape for this pattern): 15px glyph over a
+        // `section_header` caption with a `space.xs` gap, on a
+        // `MENU_TILE_H` plate.
         let nav_item = |label: &'static str,
                         glyph: &'static str,
                         target: S,
@@ -544,9 +551,9 @@ impl SidebarView {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(4.0))
+                .gap(theme.space.xs)
                 .w(px(56.0))
-                .h(px(52.0))
+                .h(px(components::MENU_TILE_H))
                 .rounded(theme.radius.md)
                 .cursor_pointer()
                 .when(selected, |el| el.bg(theme.surface_active))
@@ -559,7 +566,7 @@ impl SidebarView {
                 )
                 .child(crate::icons::icon(
                     glyph,
-                    px(17.0),
+                    px(15.0),
                     if selected {
                         theme.accent
                     } else {
@@ -568,7 +575,7 @@ impl SidebarView {
                 ))
                 .child(
                     div()
-                        .text_size(px(9.0))
+                        .text_size(theme.text.section_header)
                         .text_color(if selected {
                             theme.text_primary
                         } else {
@@ -581,9 +588,9 @@ impl SidebarView {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(2.0))
-            .pt(px(8.0))
-            .px(px(4.0))
+            .gap(theme.space.xs)
+            .pt(theme.space.md)
+            .px(theme.space.sm)
             .child(nav_item(
                 "Media",
                 crate::icons::EXTERNAL,
@@ -596,14 +603,6 @@ impl SidebarView {
                 "Downloads",
                 crate::icons::DOWNLOAD,
                 S::Downloads,
-                section,
-                theme,
-                cx,
-            ))
-            .child(nav_item(
-                "Easels",
-                crate::icons::PALETTE,
-                S::Easels,
                 section,
                 theme,
                 cx,
@@ -631,16 +630,6 @@ impl SidebarView {
             S::Spaces => self.render_library_spaces(cx),
             S::Boosts => self.render_library_boosts(cx),
             S::Media => self.render_library_media(cx),
-            S::Easels => div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(theme.space.md)
-                .text_size(theme.text.sidebar_row)
-                .text_color(theme.text_muted)
-                .child("Easels are on the roadmap")
-                .into_any_element(),
         };
 
         // ---- frame --------------------------------------------------------
@@ -655,9 +644,11 @@ impl SidebarView {
                 div().flex_1().flex().overflow_hidden().child(nav).child(
                     div()
                         .flex_1()
+                        .min_w(px(0.0))
                         .flex()
                         .flex_col()
                         .overflow_hidden()
+                        .pl(theme.space.sm)
                         .pr(theme.space.md)
                         .child(content),
                 ),
@@ -718,15 +709,20 @@ impl SidebarView {
                 .gap(theme.space.sm)
                 .h(px(44.0))
                 .child(
+                    // min_w(0) + overflow_hidden: the pill yields to the
+                    // Filter chip at narrow widths and its text truncates
+                    // instead of painting past the rounded edge.
                     div()
                         .flex_1()
+                        .min_w(px(0.0))
                         .flex()
                         .items_center()
                         .gap(theme.space.sm)
-                        .h(px(30.0))
-                        .px(px(10.0))
+                        .h(theme.metrics.sidebar_row_height)
+                        .px(theme.space.md)
                         .rounded(theme.radius.full)
                         .bg(theme.input_bg)
+                        .overflow_hidden()
                         .child(crate::icons::icon(
                             crate::icons::SEARCH,
                             px(13.0),
@@ -734,27 +730,42 @@ impl SidebarView {
                         ))
                         .child(if input.is_empty() {
                             div()
+                                .min_w(px(0.0))
                                 .flex()
                                 .items_center()
                                 .text_size(theme.text.sidebar_row)
                                 .text_color(theme.text_muted)
-                                .child(div().w(px(2.0)).h(px(13.0)).rounded(px(1.0)).bg(
-                                    if caret_on {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_primary.alpha(0.0)
-                                    },
-                                ))
-                                .child("Search Downloads…")
+                                .child(
+                                    div().flex_none().w(px(2.0)).h(px(13.0)).rounded(px(1.0)).bg(
+                                        if caret_on {
+                                            theme.text_primary
+                                        } else {
+                                            theme.text_primary.alpha(0.0)
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child("Search Downloads…"),
+                                )
                         } else {
                             div()
+                                .min_w(px(0.0))
                                 .flex()
                                 .items_center()
                                 .text_size(theme.text.sidebar_row)
                                 .text_color(theme.text_primary)
-                                .child(input.clone())
                                 .child(
                                     div()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(input.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
                                         .w(px(2.0))
                                         .h(px(13.0))
                                         .ml(px(1.0))
@@ -777,13 +788,15 @@ impl SidebarView {
                     let mut chip = div()
                         .id("lib-filter")
                         .relative()
+                        .flex_none()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
-                        .h(px(30.0))
-                        .px(px(10.0))
+                        .gap(theme.space.sm)
+                        .h(theme.metrics.sidebar_row_height)
+                        .px(theme.space.md)
                         .rounded(theme.radius.full)
                         .cursor_pointer()
+                        .whitespace_nowrap()
                         .text_size(theme.text.sidebar_row)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -825,9 +838,10 @@ impl SidebarView {
                                         .id(ElementId::Name(format!("lib-filter-{k}").into()))
                                         .flex()
                                         .items_center()
-                                        .h(px(26.0))
-                                        .px(px(8.0))
+                                        .h(px(components::MENU_ROW_HEIGHT))
+                                        .px(theme.space.md)
                                         .rounded(theme.radius.sm)
+                                        .text_size(px(components::MENU_ROW_TEXT))
                                         .cursor_pointer()
                                         .text_color(if selected {
                                             theme.text_primary
@@ -1020,20 +1034,14 @@ impl SidebarView {
             .overflow_hidden()
             .child(search_row)
             .when(empty, |c| {
-                c.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(theme.text.sidebar_row)
-                        .text_color(theme.text_muted)
-                        .child(if input.is_empty() {
-                            "Files you download will appear here"
-                        } else {
-                            "No matching downloads"
-                        }),
-                )
+                c.child(library_empty_state(
+                    theme,
+                    if input.is_empty() {
+                        "Files you download will appear here"
+                    } else {
+                        "No matching downloads"
+                    },
+                ))
             })
             .children(rows)
             .into_any_element()
@@ -1059,16 +1067,7 @@ impl SidebarView {
             .cloned()
             .collect();
         if media.is_empty() {
-            return div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(theme.space.md)
-                .text_size(theme.text.sidebar_row)
-                .text_color(theme.text_muted)
-                .child("Images and video you download will appear here")
-                .into_any_element();
+            return library_empty_state(theme, "Images and video you download will appear here");
         }
         div()
             .flex_1()
@@ -1119,16 +1118,7 @@ impl SidebarView {
         let theme = &theme;
         let boosts = self.state.borrow().boosts_list.clone();
         if boosts.is_empty() {
-            return div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(theme.space.md)
-                .text_size(theme.text.sidebar_row)
-                .text_color(theme.text_muted)
-                .child("Sites you Boost will appear here")
-                .into_any_element();
+            return library_empty_state(theme, "Sites you Boost will appear here");
         }
         div()
             .flex_1()
@@ -1302,6 +1292,28 @@ impl SidebarView {
             }))
             .into_any_element()
     }
+}
+
+/// A library section's centered empty state: muted ink at the house menu
+/// text size ([`components::MENU_ROW_TEXT`], 13px), center-aligned and
+/// wrapping INSIDE the panel width — never clipped at its edge.
+fn library_empty_state(theme: &Theme, message: &'static str) -> gpui::AnyElement {
+    div()
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .px(theme.space.lg)
+        .child(
+            div()
+                .w_full()
+                .text_center()
+                .text_size(px(components::MENU_ROW_TEXT))
+                .text_color(theme.text_muted)
+                .child(message),
+        )
+        .into_any_element()
 }
 
 /// Filter-chip labels for the Library's kind buckets.

@@ -251,7 +251,10 @@ impl Render for TopBar {
                 active_tab.map(|tab| tab.is_loading).unwrap_or(false),
                 active_tab.map(|tab| tab.is_reader).unwrap_or(false),
                 s.empty_state,
-                s.effective_sidebar_width() == px(0.0),
+                // The collapse FLAG, not a zero width: collapsed now reserves
+                // the 8px frame edge (symmetric island insets), so width no
+                // longer identifies the state.
+                s.sidebar_collapsed,
             )
         };
         // No tab, no address: the empty state's URL bar shows the quiet
@@ -308,9 +311,11 @@ impl Render for TopBar {
             .items_center()
             .gap(theme.space.sm)
             .px(theme.space.md)
-            // Collapsed: keep the nav cluster clear of the traffic lights,
-            // which the bar now spans across.
-            .when(sidebar_collapsed, |bar| bar.pl(px(80.0)))
+            // Collapsed: keep the nav cluster clear of the traffic lights AND
+            // the sidebar-collapse button, which the bar now spans across
+            // (lights end ≤ x=70, the collapse button's box at 76..102 —
+            // frame.rs "sidebar-toggle"; the strip itself starts at x=8).
+            .when(sidebar_collapsed, |bar| bar.pl(px(100.0)))
             // Nav cluster, built here (not `components::nav_buttons_ink`)
             // because the reload button carries the press-spin transform:
             // same icon_button_ink primitives, same order/gap.

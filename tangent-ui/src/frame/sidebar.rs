@@ -4,13 +4,13 @@
 //! [`BrowserFrame`] because it moves the window-level layout.
 //!
 //! The sidebar is its own child entity (E5a of the entity split): it owns the
-//! row arrival/departure animation state, the saved/reading-list/notes
+//! row arrival/departure animation state, the saved/reading-list
 //! collapse flags, the Downloads panel search state, the downloads hover
 //! sheet, the account popover latch, and its own caret-blink clock. Everything
-//! it displays (tabs, saved tabs, spaces, reading list, notes, downloads) is
+//! it displays (tabs, saved tabs, spaces, reading list, downloads) is
 //! host-pushed [`WindowState`]/`BROWSER` data read through the shared state
 //! Rc. Host-bound clicks go straight out via the bridge; cross-region actions
-//! (palette, library-displaces-history, note editors, the root drag machine)
+//! (palette, library-displaces-history, the root drag machine)
 //! are reached through [`SidebarEvent`]s the parent routes.
 //!
 //! T4: the strip renders as a horizontal SHEET of per-space columns
@@ -33,12 +33,6 @@ pub(super) enum SidebarEvent {
     /// root because opening the library must FIRST displace the history
     /// panel (a sibling entity) — see `BrowserFrame::open_library`.
     OpenLibrary(crate::state::LibrarySection),
-    /// A note row was clicked: open the capture panel (root-owned,
-    /// editors.rs).
-    OpenNote(uuid::Uuid),
-    /// A note row's ✕ was clicked: delete it (root-owned, editors.rs — it
-    /// also closes the capture panel if that note is open).
-    DeleteNote(uuid::Uuid),
     /// A tab row was right-clicked. Routed through the root so
     /// `close_transient_ui` runs BEFORE the host event is queued — same
     /// relative order (TransientUiClosed then TabContextRequested) as when
@@ -92,6 +86,9 @@ struct FavoriteItem {
     is_active: bool,
 }
 
+/// The sidebar: favorites grid, space header + saved rows, reading list, the
+/// Today tab list, the spaces rail with the downloads control, the library
+/// beneath, and the downloads hover sheet.
 pub(super) struct SidebarView {
     /// Shared per-window state — read for tabs/saved/spaces/downloads and the
     /// host-seeded rename buffers; written for the Library open/close state
@@ -125,7 +122,7 @@ pub(super) struct SidebarView {
     pub(super) last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
     /// Current on/off phase of the rename/library-search carets this view
     /// renders. Starts (and rests) `true` so a caret is solid whenever the
-    /// blink timer isn't running. (The note/boost editor carets read the
+    /// blink timer isn't running. (The boost editor caret reads the
     /// ROOT's `blink_on` — that split is deliberate, see editors.rs.)
     pub(super) blink_on: bool,
     /// Drives this view's caret blink (530ms half-period), alive while a
@@ -156,9 +153,6 @@ pub(super) struct SidebarView {
     pub(super) rl_collapsed: bool,
     /// Reading List overflow expanded past the 6-row cap (per-session).
     pub(super) rl_show_all: bool,
-    /// Notes section collapsed / overflow-expanded (per-session).
-    pub(super) nt_collapsed: bool,
-    pub(super) nt_show_all: bool,
     /// The open Downloads library panel's search state. Nothing host-side
     /// writes it and only this view reads it.
     pub(super) downloads_panel: Option<crate::state::DownloadsPanel>,
@@ -193,7 +187,7 @@ pub(super) struct SidebarView {
     pub(super) swipe_ui: swipe::SwipeUi,
     /// Scroll state of the ACTIVE column's mid region — everything between
     /// the fixed space-header row and the fixed spaces rail (saved rows,
-    /// reading list, notes, divider, New Tab, the Today list) scrolls as ONE
+    /// reading list, divider, New Tab, the Today list) scrolls as ONE
     /// region tracked here. Neighbor columns render the same region
     /// `overflow_hidden` (display-only, from the top); the handle stays with
     /// whichever column is Active.
@@ -216,6 +210,13 @@ pub(super) struct SidebarView {
     hairline_bottom: (bool, std::time::Instant),
     /// Frame pump alive while either hairline fade is mid-flight.
     hairline_clock: AnimClock,
+    /// The OUTGOING space of a live discrete space-switch slide (rail click /
+    /// keyboard switch — any non-swipe switch the host confirmed by arming
+    /// `WindowState::space_slide`). Captured from `scroll_space` (the last
+    /// rendered space) the frame the active id changes; cleared when the root
+    /// drains the slide. Presentation only — the sheet replays the swipe's
+    /// two-column slide between this space's column and the new active one.
+    slide_from: Option<uuid::Uuid>,
 }
 
 /// Hairline scroll-indicator fade duration.
@@ -229,7 +230,9 @@ impl BrowserFrame {
             let collapsing = !state.sidebar_collapsed;
             state.sidebar_collapsed = collapsing;
             let to = if collapsing {
-                0.0
+                // Collapsed reserves the 8px frame edge (symmetric island
+                // insets) — the collapsed value of effective_sidebar_width.
+                8.0
             } else {
                 f32::from(state.sidebar_width)
             };
@@ -330,8 +333,6 @@ impl SidebarView {
             saved_clock: AnimClock::new(),
             rl_collapsed: false,
             rl_show_all: false,
-            nt_collapsed: false,
-            nt_show_all: false,
             downloads_panel: None,
             dl_hover_clock: AnimClock::new(),
             dl_zone_hover: false,
@@ -348,6 +349,7 @@ impl SidebarView {
             hairline_top: (false, std::time::Instant::now()),
             hairline_bottom: (false, std::time::Instant::now()),
             hairline_clock: AnimClock::new(),
+            slide_from: None,
         }
     }
 
@@ -375,7 +377,7 @@ impl SidebarView {
     /// (Re)spawn this view's caret-blink loop: toggles roughly twice a second
     /// while a rename editor or the Downloads panel is open, then rests
     /// solid. View-scoped twin of `BrowserFrame::start_caret_blink` (which
-    /// stays root-owned for the note/boost editor carets).
+    /// stays root-owned for the boost editor caret).
     fn ensure_caret_blink(&mut self, cx: &mut Context<Self>) {
         if self.blink_clock.is_running() {
             return;
@@ -1452,7 +1454,7 @@ impl SidebarView {
 
 impl SidebarView {
     /// One space's full sidebar column — favorites grid, space header +
-    /// saved rows, reading list, notes, the divider, New Tab, and the Today
+    /// saved rows, reading list, the divider, New Tab, and the Today
     /// list: everything that visually belongs to ONE space, the unit the
     /// swipe sheet slides. `space` is `None` only before the host has pushed
     /// any spaces (the column skeleton still renders, empty). The role
@@ -1486,7 +1488,11 @@ impl SidebarView {
                 state.active_tab_id,
                 tabs,
                 state.saved_tabs.clone(),
-                state.effective_sidebar_width(),
+                // The PERSISTED width, never the effective/transition width:
+                // the column lays out at full width inside the root's
+                // animated clip (frame.rs) so a collapse slides it out
+                // instead of reflowing it.
+                state.sidebar_width,
             )
         };
         // Root-mirrored palette mode (the New Tab button's active state)
@@ -1727,7 +1733,7 @@ impl SidebarView {
                 )
             })
             // THE SCROLL REGION: everything between the fixed space header
-            // and the fixed spaces rail — saved rows, reading list, notes,
+            // and the fixed spaces rail — saved rows, reading list,
             // divider, New Tab, Today list — scrolls as ONE surface. The
             // outer wrapper is the viewport (relative, for the hairline
             // indicators and the paint probes); the inner stateful column
@@ -1807,7 +1813,6 @@ impl SidebarView {
                         col.child(zone)
                     })
                     .child(self.render_reading_list_section(cx))
-                    .child(self.render_notes_section(space_id, cx))
                     .child(
                         div()
                             .flex_none()
@@ -2068,20 +2073,41 @@ impl Render for SidebarView {
 
         // The active space is PER-WINDOW (windows can host different
         // profiles); only the space list is global. Everything column-scoped
-        // — tabs, saved, notes, drag-zone flags, favorite tints — is read
+        // — tabs, saved, drag-zone flags, favorite tints — is read
         // inside [`Self::render_space_column`], once per column the sheet
         // shows this frame.
         let (active_space_id, sidebar_width) = {
             let state = self.state.borrow();
-            (state.active_space_id, state.effective_sidebar_width())
+            // Persisted width, not effective: the view fills the root's
+            // fixed full-width wrapper inside the animated collapse clip
+            // (slide, never squish — frame.rs), so column layout must not
+            // track the transition width.
+            (state.active_space_id, state.sidebar_width)
         };
         let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
+
+        // Discrete space-switch slide: the host's active-space push armed
+        // `WindowState::space_slide` with the rail-order direction (lib.rs);
+        // the root's shared clock paces it and drains it at t>=1
+        // (frame.rs, SPACE_SLIDE_MS). This view replays the swipe sheet's
+        // two-column slide from it — pure presentation, the switch itself
+        // already committed through the normal SpaceSelected/service path
+        // before the push arrived.
+        let space_slide = self.state.borrow().space_slide;
 
         // A space switch resets the scroll region to the top — matching the
         // from-the-top preview a swipe's neighbor column showed — and settles
         // the hairline fades instantly (the next paint probe re-derives their
         // targets for the new content).
         if self.scroll_space != active_space_id {
+            // The space we were showing is the slide's outgoing column —
+            // but only when a slide is actually armed (a swipe commit
+            // suppresses the arm and must not replay).
+            self.slide_from = if space_slide.is_some() {
+                self.scroll_space
+            } else {
+                None
+            };
             self.scroll_space = active_space_id;
             self.scroll_handle.set_offset(gpui::Point::default());
             self.hairline_targets.set((false, false));
@@ -2102,16 +2128,39 @@ impl Render for SidebarView {
             .map(|swipe| (swipe.anchor, swipe.display_progress()));
         let swipe_live = sheet_swipe.is_some();
 
+        // Resolve the discrete slide's columns for this frame: (outgoing
+        // space, direction, eased progress). None once drained, when the
+        // outgoing space vanished from the registry, or while a swipe sheet
+        // is live (the gesture owns the sheet; the swipe-commit push never
+        // arms `space_slide` anyway).
+        if space_slide.is_none() {
+            self.slide_from = None;
+        }
+        let discrete_slide: Option<(crate::state::Space, f32, f32)> = if swipe_live {
+            None
+        } else {
+            space_slide.and_then(|(dir, started)| {
+                let from_id = self.slide_from?;
+                if dir == 0.0 || Some(from_id) == active_space_id {
+                    return None;
+                }
+                let from_space = spaces.iter().find(|space| space.id == from_id).cloned()?;
+                let t = (started.elapsed().as_secs_f32() * 1000.0 / super::SPACE_SLIDE_MS).min(1.0);
+                (t < 1.0).then(|| (from_space, dir, eased_out_cubic(t)))
+            })
+        };
+
         // §3.1 tab arrival: diff this frame's tab ids against last frame's to
         // find fresh arrivals, and stamp each with a birth Instant so its row
         // grows in. The first render only *seeds* the id set (no cascade on
         // launch); a burst of >8 arrivals (session restore) also seeds silently.
-        if swipe_live {
-            // T4 §5: while the swipe sheet is live the diff pass is
-            // suppressed — the sheet moves whole columns, and a committed
-            // switch must not replay arrival cascades over rows already on
-            // screen. Dropping the seeded flag makes the first post-swipe
-            // render re-seed `known_tab_ids` from the current tabs silently.
+        if swipe_live || discrete_slide.is_some() {
+            // T4 §5: while the swipe sheet (or the discrete slide replaying
+            // it) is live the diff pass is suppressed — the sheet moves whole
+            // columns, and a committed switch must not replay arrival
+            // cascades over rows already on screen. Dropping the seeded flag
+            // makes the first post-slide render re-seed `known_tab_ids` from
+            // the current tabs silently.
             self.row_born.clear();
             self.row_dying.clear();
             self.tabs_seeded = false;
@@ -2248,7 +2297,9 @@ impl Render for SidebarView {
             .child({
                 let lib_shift: f32 = {
                     let s = self.state.borrow();
-                    let w = f32::from(s.effective_sidebar_width());
+                    // Full persisted width (the library always opens at it —
+                    // effective == sidebar_width whenever the library exists).
+                    let w = f32::from(s.sidebar_width);
                     match s.library.as_ref() {
                         Some(lib) => match lib.closing {
                             // t>=1 never renders: the root's top-of-
@@ -2345,19 +2396,71 @@ impl Render for SidebarView {
                             .iter()
                             .find(|space| Some(space.id) == active_space_id)
                             .cloned();
-                        sheet = sheet.child(
-                            column_slot(
-                                active_space_id.unwrap_or_else(uuid::Uuid::nil),
-                                sidebar_width,
-                                0.0,
-                            )
-                            .child(self.render_space_column(
-                                active_space.as_ref(),
-                                ColumnRole::Active,
-                                window,
-                                cx,
-                            )),
-                        );
+                        match discrete_slide {
+                            // Discrete switch mid-slide: the SAME two-column
+                            // sheet a swipe renders, on the shared eased
+                            // clock — outgoing column exits opposite the
+                            // travel direction, the new active column rides
+                            // in from the target's side (dir = rail order,
+                            // +1 when the target sits right of the outgoing
+                            // space — matching the swipe's offset math).
+                            Some((from_space, dir, eased)) => {
+                                let outgoing: gpui::AnyElement = self
+                                    .render_space_column(
+                                        Some(&from_space),
+                                        ColumnRole::Neighbor,
+                                        window,
+                                        cx,
+                                    )
+                                    .into_any_element();
+                                sheet = sheet.child(
+                                    column_slot(from_space.id, sidebar_width, -dir * eased * w)
+                                        .child(outgoing)
+                                        // Same event shield as the swipe's
+                                        // display column: the outgoing rows
+                                        // are inert for the slide's 200ms.
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .inset_0()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                }),
+                                        ),
+                                );
+                                sheet = sheet.child(
+                                    column_slot(
+                                        active_space_id.unwrap_or_else(uuid::Uuid::nil),
+                                        sidebar_width,
+                                        dir * (1.0 - eased) * w,
+                                    )
+                                    .child(self.render_space_column(
+                                        active_space.as_ref(),
+                                        ColumnRole::Active,
+                                        window,
+                                        cx,
+                                    )),
+                                );
+                            }
+                            None => {
+                                sheet = sheet.child(
+                                    column_slot(
+                                        active_space_id.unwrap_or_else(uuid::Uuid::nil),
+                                        sidebar_width,
+                                        0.0,
+                                    )
+                                    .child(self.render_space_column(
+                                        active_space.as_ref(),
+                                        ColumnRole::Active,
+                                        window,
+                                        cx,
+                                    )),
+                                );
+                            }
+                        }
                     }
                 }
 

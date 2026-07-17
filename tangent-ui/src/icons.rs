@@ -56,8 +56,6 @@ pub const PLUS: &str = "plus";
 pub const X: &str = "x";
 /// `✓` — mark reading-list entry read/unread.
 pub const CHECK: &str = "check";
-/// `🗒` — Notes section rows, capture-panel kicker, palette command.
-pub const STICKY_NOTE: &str = "sticky-note";
 /// `🕘` — History browse panel: palette command, panel identity, empty state.
 pub const HISTORY: &str = "history";
 /// `👤` — signed-out account chip + sign-in palette command.
@@ -100,6 +98,9 @@ pub const VOLUME_X: &str = "volume-x";
 /// ⬇ — active download indicator (pill above the spaces rail).
 pub const DOWNLOAD: &str = "download";
 
+/// 📚 — the Library entry chip on the spaces rail (square-library).
+pub const SQUARE_LIBRARY: &str = "square-library";
+
 /// − — unload a loaded saved tab (closes its contents, row stays).
 pub const MINUS: &str = "minus";
 
@@ -128,6 +129,13 @@ pub const POPOVER_CARET: &str = "popover-caret";
 /// Outline trash can — destructive/clear controls use chrome line weight,
 /// never the filled space-identity treatment.
 pub const TRASH: &str = "trash-2";
+
+/// ↵ — the Return key in the palette footer's key hints.
+pub const CORNER_DOWN_LEFT: &str = "corner-down-left";
+/// ↑ — palette footer "select" key hint (paired with [`ARROW_DOWN`]).
+pub const ARROW_UP: &str = "arrow-up";
+/// ↓ — palette footer "select" key hint (paired with [`ARROW_UP`]).
+pub const ARROW_DOWN: &str = "arrow-down";
 
 // =============================================================================
 // SVG markup
@@ -184,10 +192,6 @@ fn markup(name: &str) -> Option<&'static str> {
         ),
         X => lucide!(r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#),
         CHECK => lucide!(r#"<path d="M20 6 9 17l-5-5"/>"#),
-        // lucide: sticky-note
-        STICKY_NOTE => lucide!(
-            r#"<path d="M21 9a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 15 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2z"/><path d="M15 3v5a1 1 0 0 0 1 1h5"/>"#
-        ),
         USER_ROUND => lucide!(r#"<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>"#),
         HISTORY => lucide!(
             r#"<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>"#
@@ -225,6 +229,9 @@ fn markup(name: &str) -> Option<&'static str> {
         DOWNLOAD => lucide!(
             r#"<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>"#
         ),
+        SQUARE_LIBRARY => lucide!(
+            r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 7v10"/><path d="M11 7v10"/><path d="m15 7 2 10"/>"#
+        ),
         PANEL_LEFT => {
             lucide!(r#"<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>"#)
         }
@@ -259,6 +266,12 @@ fn markup(name: &str) -> Option<&'static str> {
         SPARKLES => lucide!(
             r#"<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/>"#
         ),
+        // lucide: corner-down-left
+        CORNER_DOWN_LEFT => {
+            lucide!(r#"<path d="M20 4v7a4 4 0 0 1-4 4H4"/><path d="m9 10-5 5 5 5"/>"#)
+        }
+        ARROW_UP => lucide!(r#"<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>"#),
+        ARROW_DOWN => lucide!(r#"<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>"#),
         // lucide: ellipsis (published as `more-horizontal` in older lucide releases)
         MORE_HORIZONTAL => lucide!(
             r#"<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>"#
@@ -351,6 +364,7 @@ mod tests {
             VOLUME_2,
             VOLUME_X,
             DOWNLOAD,
+            SQUARE_LIBRARY,
         ] {
             let svg = markup(name).unwrap_or_else(|| panic!("missing markup for {name}"));
             assert!(svg.starts_with("<svg"), "{name} is not an svg document");

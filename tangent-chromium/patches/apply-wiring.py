@@ -775,8 +775,6 @@ EDITS = [
         '      "//tangent/browser/boosts/boost_registry.h",\n'
         '      "//tangent/browser/boosts/boost_tab_helper.cc",\n'
         '      "//tangent/browser/boosts/boost_tab_helper.h",\n'
-        '      "//tangent/browser/notes/notes_registry.cc",\n'
-        '      "//tangent/browser/notes/notes_registry.h",\n'
         '      "//tangent/browser/reading_list/reading_list_bridge.cc",\n'
         '      "//tangent/browser/reading_list/reading_list_bridge.h",\n'
         '      "//tangent/browser/tangent_features.h",\n',

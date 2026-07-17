@@ -140,21 +140,6 @@ typedef struct {
     int64_t added_time_unix_sec;/* when the entry was added (unix seconds) */
 } TangentReadingListEntryInfo;
 
-/* A Note (Rust: NoteInfo). Bodies ride the push so a row-click opens with
- * zero round-trip. Layout (64-bit): size 40, align 8. */
-typedef struct {
-    const char* id;             /* note UUID as a string, null-terminated */
-    const char* title;          /* null-terminated UTF-8 */
-    const char* body;           /* null-terminated UTF-8 */
-    int64_t updated_time_unix_sec; /* last update (unix seconds) */
-    const char* space_id;       /* owning space UUID as a string (same
-                                 * convention as id). The host pushes the
-                                 * whole displayed profile's notes,
-                                 * space-tagged; GPUI filters renders to the
-                                 * active space. Appended LAST (append-only
-                                 * ABI). */
-} TangentNoteInfo;
-
 /* A History entry (Rust: HistoryEntryInfo). Layout: size 32, align 8. */
 typedef struct {
     const char* url;            /* null-terminated UTF-8 */
@@ -236,7 +221,7 @@ const char* tangent_gpui_version(void);
 /* ABI fingerprint: FNV-1a over an explicit schema revision followed by
  * (sizeof, alignof) of every row struct in this header, in declaration order
  * (TabInfo, SpaceInfo, SavedTabInfo,
- * ArchivedTabInfo, ReadingListEntry, Note, PaletteSuggestion,
+ * ArchivedTabInfo, ReadingListEntry, PaletteSuggestion,
  * ExtensionAction, HistoryEntry, DownloadRow, BoostRow). The host computes
  * the same fold over its POD mirrors at dlopen and refuses to bridge on
  * mismatch — a stale dylib/host pair logs loudly instead of segfaulting on
@@ -364,12 +349,6 @@ void tangent_gpui_window_set_reading_list(
     void* window,
     const TangentReadingListEntryInfo* entries,
     size_t count);
-
-/* Replace ONE window's Notes (host-pushed newest-created-first for the
- * active space). */
-void tangent_gpui_window_set_notes(void* window,
-                                   const TangentNoteInfo* notes,
-                                   size_t count);
 
 /* Replace ONE window's History result set (host-pushed newest-first for the
  * current query). midnight_unix_sec = start of today in local time (unix
@@ -510,12 +489,6 @@ void tangent_gpui_window_begin_space_icon_picker(void* window,
  * to the tab menu's Rename). The chrome seeds the buffer with the tab's
  * current title and routes keys until it emits tab_renamed / rename_ended. */
 void tangent_gpui_window_begin_tab_rename(void* window, const char* tab_id);
-
-/* Open the note capture panel for id (a note UUID string; the create
- * round-trip / deep-link path). GPUI seeds the editor from the
- * already-pushed note, so the host must push state (window_set_notes)
- * BEFORE calling this. */
-void tangent_gpui_window_open_note(void* window, const char* id);
 
 /* Open the boost editor, seeded with the active origin's current CSS +
  * enabled state (host-driven from the "Boost this site" trigger). */
