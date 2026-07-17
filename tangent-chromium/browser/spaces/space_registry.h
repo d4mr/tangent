@@ -84,9 +84,6 @@ class SpaceRegistry : public ProfileManagerObserver {
   // Space management mutators (context menu). Each persists immediately.
   void RenameSpace(const std::string& id_string, const std::string& name);
   void SetSpaceIcon(const std::string& id_string, const std::string& icon);
-  // Consumes a pre-metadata-envelope group link read from an old
-  // TangentSpaces.json. It is migration input only and is never saved again.
-  std::string TakeLegacySavedGroupGuid(const std::string& id_string);
   // Replaces a space's persisted theme (interim alt-click affordance / future
   // picker). `colors` are "#rrggbb" seed strings.
   void SetSpaceTheme(const std::string& id_string,
@@ -152,7 +149,6 @@ class SpaceRegistry : public ProfileManagerObserver {
 
   std::vector<Space> spaces_;
   std::array<uint8_t, 16> active_space_id_{};
-  std::map<std::string, std::string> legacy_saved_group_guids_;
 
   // profile_key (user-data-dir basename) -> keep-alive pinning that profile
   // while at least one space references it. See the class comment.

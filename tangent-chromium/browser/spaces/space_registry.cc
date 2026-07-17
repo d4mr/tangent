@@ -183,7 +183,6 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
       continue;
     }
     space.profile_key = target_key;
-    legacy_saved_group_guids_.erase(IdToString(space.id));
     SpaceTabRegistry::ForSpace(IdToString(space.id))->ResetPartition();
     rebound_any = true;
     VLOG(1) << "Tangent spaces: profile '" << deleted_key << "' deleted; space "
@@ -286,17 +285,6 @@ void SpaceRegistry::SetSpaceIcon(const std::string& id_string,
       return;
     }
   }
-}
-
-std::string SpaceRegistry::TakeLegacySavedGroupGuid(
-    const std::string& id_string) {
-  auto it = legacy_saved_group_guids_.find(id_string);
-  if (it == legacy_saved_group_guids_.end()) {
-    return std::string();
-  }
-  std::string result = std::move(it->second);
-  legacy_saved_group_guids_.erase(it);
-  return result;
 }
 
 void SpaceRegistry::SetSpaceTheme(const std::string& id_string,
@@ -418,7 +406,6 @@ void SpaceRegistry::Load() {
     const std::string* name = dict.FindString("name");
     const std::string* icon = dict.FindString("icon");
     const std::string* profile_key = dict.FindString("profile");
-    const std::string* saved_group_guid = dict.FindString("saved_group_guid");
     if (!id_string || !name || !profile_key) {
       continue;
     }
@@ -431,10 +418,6 @@ void SpaceRegistry::Load() {
     space.name = *name;
     space.icon = icon ? *icon : std::string();
     space.profile_key = *profile_key;
-    if (saved_group_guid &&
-        base::Uuid::ParseLowercase(*saved_group_guid).is_valid()) {
-      legacy_saved_group_guids_.emplace(*id_string, *saved_group_guid);
-    }
     if (const base::DictValue* theme = dict.FindDict("theme")) {
       if (const base::ListValue* colors = theme->FindList("colors")) {
         for (const base::Value& color : *colors) {

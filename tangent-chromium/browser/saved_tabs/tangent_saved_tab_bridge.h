@@ -107,11 +107,10 @@ class TangentSavedTabBridge final
 
   GroupLookup LookupGroupForSpace(const base::Uuid& space_id) const;
   tab_groups::SavedTabGroupModel* model() const;
-  void MigrateLegacyMetadata();
+  void NormalizeAllGroups();
   void NormalizeGroup(const tab_groups::SavedTabGroup& group);
   void NotifyChanged();
 
-  raw_ptr<Profile> profile_;
   raw_ptr<tab_groups::TabGroupSyncService> service_ = nullptr;
   State state_ = State::kLoading;
   base::ObserverList<Observer> observers_;

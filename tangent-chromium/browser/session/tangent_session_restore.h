@@ -25,18 +25,6 @@ namespace tangent {
 // docs/tab-model.md §"Persistence and restore". Restore's replacement is
 // Chromium SessionService restoring tagged hidden space hosts. Do not extend.
 
-// Read-only migration hint from an older Tangent workspace generation. It is
-// consumed by the SavedTabGroup bridge after the DataTypeStore becomes Ready;
-// it is never installed as runtime state.
-struct SavedTabMigrationRecord {
-  std::string profile_key;
-  base::Uuid space_id;
-  base::Uuid group_id;
-  base::Uuid saved_id;
-  base::Uuid tab_id;
-  std::optional<bool> unloaded_favorite;
-};
-
 // Authoritative session cutover and restore coordinator. The predicate is
 // false for legacy/shadow snapshots, so Chromium remains the recovery path
 // until a complete shadow round-trip has been verified. Once authoritative,
@@ -57,9 +45,6 @@ public:
   bool RestoreProfileIntoSpaceHosts(Profile *profile,
                                     SpaceHostResolver resolve_host);
 
-  std::vector<SavedTabMigrationRecord>
-  SavedTabMigrationRecords(const std::string &profile_key);
-
 private:
   friend class base::NoDestructor<TangentSessionRestoreCoordinator>;
 
@@ -70,7 +55,6 @@ private:
 
   bool loaded_ = false;
   bool cutover_active_ = false;
-  std::optional<proto::WorkspaceSnapshot> migration_snapshot_;
   std::optional<proto::WorkspaceSnapshot> snapshot_;
   std::set<std::string> restored_profiles_;
 

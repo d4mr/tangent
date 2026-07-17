@@ -143,9 +143,6 @@ void TangentSessionRestoreCoordinator::EnsureLoaded() {
   TangentSessionStore *store = TangentSessionStore::GetInstance();
   cutover_active_ = store->HasAuthoritativeCutover();
   std::optional<proto::WorkspaceSnapshot> latest = store->LoadLatest();
-  if (latest) {
-    migration_snapshot_ = *latest;
-  }
   if (latest && latest->migration_state() == "authoritative") {
     snapshot_ = std::move(latest);
     // Migration compatibility: authoritative generations written before the
@@ -153,49 +150,6 @@ void TangentSessionRestoreCoordinator::EnsureLoaded() {
     // successful read.
     cutover_active_ = store->MarkAuthoritativeCutover();
   }
-}
-
-std::vector<SavedTabMigrationRecord>
-TangentSessionRestoreCoordinator::SavedTabMigrationRecords(
-    const std::string &profile_key) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  EnsureLoaded();
-  std::vector<SavedTabMigrationRecord> records;
-  if (!migration_snapshot_) {
-    return records;
-  }
-  std::map<std::string, base::Uuid> group_by_space;
-  for (const proto::SpaceSnapshot &space : migration_snapshot_->spaces()) {
-    if (space.profile_key() != profile_key) {
-      continue;
-    }
-    const base::Uuid space_id = base::Uuid::ParseLowercase(space.space_uuid());
-    const base::Uuid group_id =
-        base::Uuid::ParseLowercase(space.saved_group_guid());
-    if (space_id.is_valid() && group_id.is_valid()) {
-      group_by_space.emplace(space.space_uuid(), group_id);
-    }
-  }
-  for (const proto::TabSnapshot &tab : migration_snapshot_->tabs()) {
-    if (tab.profile_key() != profile_key || tab.saved_guid().empty()) {
-      continue;
-    }
-    auto group = group_by_space.find(tab.space_uuid());
-    const base::Uuid space_id = base::Uuid::ParseLowercase(tab.space_uuid());
-    const base::Uuid saved_id = base::Uuid::ParseLowercase(tab.saved_guid());
-    const base::Uuid tab_id = base::Uuid::ParseLowercase(tab.tab_uuid());
-    if (group == group_by_space.end() || !space_id.is_valid() ||
-        !saved_id.is_valid() || !tab_id.is_valid()) {
-      continue;
-    }
-    const std::optional<bool> favorite =
-        tab.lifecycle() == proto::TAB_LIFECYCLE_SAVED_UNLOADED
-            ? std::optional<bool>(tab.pinned())
-            : std::nullopt;
-    records.push_back(SavedTabMigrationRecord{
-        profile_key, space_id, group->second, saved_id, tab_id, favorite});
-  }
-  return records;
 }
 
 bool TangentSessionRestoreCoordinator::OwnsRegularSession(Profile *profile) {

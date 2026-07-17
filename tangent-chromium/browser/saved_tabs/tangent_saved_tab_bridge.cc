@@ -12,8 +12,6 @@
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "components/saved_tab_groups/internal/saved_tab_group_model.h"
 #include "components/saved_tab_groups/internal/tab_group_sync_service_impl.h"
-#include "tangent/browser/session/tangent_session_restore.h"
-#include "tangent/browser/spaces/space_registry.h"
 #include "base/strings/utf_string_conversions.h"
 #include "url/gurl.h"
 
@@ -42,8 +40,7 @@ TangentSavedTabBridge* TangentSavedTabBridge::GetForProfile(Profile* profile) {
 }
 
 TangentSavedTabBridge::TangentSavedTabBridge(Profile* profile)
-    : profile_(profile),
-      service_(tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile)) {
+    : service_(tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile)) {
   if (!service_) {
     state_ = State::kDestroyed;
     return;
@@ -259,7 +256,7 @@ void TangentSavedTabBridge::CancelUnload(const base::Uuid& tab_id) {
 
 void TangentSavedTabBridge::OnInitialized() {
   state_ = State::kReady;
-  MigrateLegacyMetadata();
+  NormalizeAllGroups();
   NotifyChanged();
 }
 
@@ -309,75 +306,14 @@ tab_groups::SavedTabGroupModel* TangentSavedTabBridge::model() const {
   return static_cast<tab_groups::TabGroupSyncServiceImpl*>(service_)->GetModel();
 }
 
-void TangentSavedTabBridge::MigrateLegacyMetadata() {
-  if (!ready() || !model()) {
+void TangentSavedTabBridge::NormalizeAllGroups() {
+  if (!ready() || !service_) {
     return;
   }
-  const std::string profile_key = profile_->GetBaseName().AsUTF8Unsafe();
-  const std::vector<SavedTabMigrationRecord> migration_records =
-      TangentSessionRestoreCoordinator::GetInstance()
-          ->SavedTabMigrationRecords(profile_key);
-  for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
-    if (space.profile_key != profile_key) {
-      continue;
-    }
-    const base::Uuid space_id = base::Uuid::ParseLowercase(
-        SpaceRegistry::IdToString(space.id));
-    GroupLookup lookup = LookupGroupForSpace(space_id);
-    if (lookup.state == LookupState::kConflict) {
-      continue;
-    }
-    std::optional<tab_groups::SavedTabGroup> group = std::move(lookup.group);
-    if (!group) {
-      base::Uuid legacy_id;
-      auto record = std::ranges::find_if(
-          migration_records, [&](const SavedTabMigrationRecord& candidate) {
-            return candidate.space_id == space_id;
-          });
-      if (record != migration_records.end()) {
-        legacy_id = record->group_id;
-      } else {
-        legacy_id = base::Uuid::ParseLowercase(
-            SpaceRegistry::GetInstance()->TakeLegacySavedGroupGuid(
-                SpaceRegistry::IdToString(space.id)));
-      }
-      group = legacy_id.is_valid() ? service_->GetGroup(legacy_id)
-                                   : std::nullopt;
-      if (group && !group->is_shared_tab_group() &&
-          model()->BindTangentSpaceId(group->saved_guid(), space_id)) {
-        group = service_->GetGroup(group->saved_guid());
-      } else {
-        group.reset();
-      }
-    }
-    if (!group || group->is_shared_tab_group()) {
-      continue;
-    }
-    for (const tab_groups::SavedTabGroupTab& row : group->saved_tabs()) {
-      auto record = std::ranges::find_if(
-          migration_records, [&](const SavedTabMigrationRecord& candidate) {
-            return candidate.space_id == space_id &&
-                   candidate.group_id == group->saved_guid() &&
-                   candidate.saved_id == row.saved_tab_guid();
-          });
-      const base::Uuid tab_id =
-          row.tangent_tab_id().value_or(
-              record != migration_records.end()
-                  ? record->tab_id
-                  : base::Uuid::GenerateRandomV4());
-      if (!model()->BindTangentTabId(group->saved_guid(),
-                                     row.saved_tab_guid(), tab_id)) {
-        continue;
-      }
-      if (!row.tangent_unloaded_favorite().has_value() &&
-          record != migration_records.end() &&
-          record->unloaded_favorite.has_value()) {
-        model()->SetTangentUnloadedFavorite(
-            group->saved_guid(), row.saved_tab_guid(),
-            record->unloaded_favorite);
-      }
-    }
-  }
+  // No migration: rows only ever need local identity minted, which covers
+  // rows created by a remote sync peer (local-only metadata does not sync).
+  // A space without a bound group simply has no Saved rows yet; its group is
+  // created by the first AddRow.
   for (const tab_groups::SavedTabGroup* group : service_->ReadAllGroups()) {
     if (group && group->tangent_space_id().has_value()) {
       NormalizeGroup(*group);
