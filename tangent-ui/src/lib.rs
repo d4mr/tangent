@@ -291,6 +291,10 @@ pub struct SavedTabInfo {
     pub is_loaded: bool,
     /// The materialization is the window's current active tab.
     pub is_active: bool,
+    /// The persistent tab belongs in Favorites rather than the Saved section.
+    pub is_favorite: bool,
+    /// Position in the space registry's pinned prefix.
+    pub favorite_index: u32,
 }
 
 #[repr(C)]
@@ -537,6 +541,8 @@ ffi_window_list_setter! {
             space_id: bytes_to_uuid(tab.space_id),
             is_loaded: tab.is_loaded,
             is_active: tab.is_active,
+            is_favorite: tab.is_favorite,
+            favorite_index: tab.favorite_index,
         },
         assign |state, list| {
             state.saved_tabs = list;
@@ -996,6 +1002,13 @@ pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bo
             let Some(handle) = window_from(handle) else {
                 return false;
             };
+            // A host frame can arrive through a nested native run loop while
+            // GPUI foreground work owns the AppCell. Skip that tick instead of
+            // re-entering (which would panic and poison this window). This also
+            // consumes any losslessly-latched host-state repaint once free.
+            if !frame::prepare_window_frame(&handle) {
+                return true;
+            }
             handle.window.fire_frame()
         },
     )
@@ -1218,22 +1231,24 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
 // =============================================================================
 
 ffi_window_setter! {
-    /// Set which global tab this window is viewing; updates the URL bar too.
+    /// Set which global tab this window is viewing; null clears selection when
+    /// the committed space host is empty.
     fn tangent_gpui_window_set_active_tab(tab_id: *const u8) => |state| {
         if tab_id.is_null() {
-            return;
-        }
-        let id_bytes = unsafe { std::slice::from_raw_parts(tab_id, 16) };
-        let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-        let tab_id = bytes_to_uuid(id);
-        state.active_tab_id = Some(tab_id);
-        if let Some(url) = state
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| tab.url.clone())
-        {
-            state.url_text = url;
+            state.active_tab_id = None;
+        } else {
+            let id_bytes = unsafe { std::slice::from_raw_parts(tab_id, 16) };
+            let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+            let tab_id = bytes_to_uuid(id);
+            state.active_tab_id = Some(tab_id);
+            if let Some(url) = state
+                .tabs
+                .iter()
+                .find(|tab| tab.id == tab_id)
+                .map(|tab| tab.url.clone())
+            {
+                state.url_text = url;
+            }
         }
         true
     }
@@ -1489,9 +1504,11 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
     })
 }
 
-/// ABI fingerprint: FNV-1a over the (size, align) of every FFI row struct,
-/// in a FIXED order the host mirrors with its own `sizeof`/`alignof` at load
-/// time. A version string does not move when a struct grows; this does — a
+/// ABI fingerprint: FNV-1a over an explicit schema revision followed by the
+/// (size, align) of every FFI row struct, in a FIXED order the host mirrors at
+/// load time. The revision catches fields appended inside existing tail
+/// padding, where size/alignment alone cannot detect the semantic change. A
+/// version string does not move when a struct grows; this does — a
 /// mismatched dylib/host pair refuses to bridge with a loud log line instead
 /// of reading past row boundaries and segfaulting on the first push.
 /// Append new structs at the END; never reorder.
@@ -1519,6 +1536,9 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 pair::<BoostRowInfo>(),
             ];
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+            const ABI_SCHEMA_REVISION: u64 = 1;
+            hash ^= ABI_SCHEMA_REVISION;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
             for (size, align) in layout {
                 for value in [size as u64, align as u64] {
                     hash ^= value;

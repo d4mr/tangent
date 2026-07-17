@@ -118,6 +118,9 @@ typedef struct {
                                  * this saved tab */
     bool is_active;             /* the materialization is the window's current
                                  * active tab */
+    bool is_favorite;           /* persistent Favorite stratum; remains true
+                                 * while the WebContents is unloaded */
+    uint32_t favorite_index;    /* position in the registry's pinned prefix */
 } TangentSavedTabInfo;
 
 
@@ -230,13 +233,15 @@ void tangent_gpui_set_spaces(const TangentSpaceInfo* spaces, size_t count);
 /* Bridge version string (static, never freed). */
 const char* tangent_gpui_version(void);
 
-/* ABI fingerprint: FNV-1a over (sizeof, alignof) of every row struct in this
- * header, in declaration order (TabInfo, SpaceInfo, SavedTabInfo,
+/* ABI fingerprint: FNV-1a over an explicit schema revision followed by
+ * (sizeof, alignof) of every row struct in this header, in declaration order
+ * (TabInfo, SpaceInfo, SavedTabInfo,
  * ArchivedTabInfo, ReadingListEntry, Note, PaletteSuggestion,
  * ExtensionAction, HistoryEntry, DownloadRow, BoostRow). The host computes
  * the same fold over its POD mirrors at dlopen and refuses to bridge on
  * mismatch — a stale dylib/host pair logs loudly instead of segfaulting on
- * the first list push. Append new structs at the END; never reorder. */
+ * the first list push. Increment the revision for fields added inside tail
+ * padding; append new structs at the END and never reorder. */
 uint64_t tangent_gpui_abi_fingerprint(void);
 
 /* ===== Window lifecycle ===== */

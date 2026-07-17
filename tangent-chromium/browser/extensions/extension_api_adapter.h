@@ -47,6 +47,7 @@ class TangentExtensionApi {
                       content::WebContents* selected_tab,
                       bool focused);
   static void Unmount(const std::string& viewport_id, Profile* profile);
+  static void UnmountViewport(const std::string& viewport_id);
   static void Remove(content::WebContents* contents, bool window_closing);
 
   // Logical lookup chokepoints used by ExtensionTabUtil/windows_util. On a
@@ -73,6 +74,7 @@ class TangentExtensionApi {
   static extensions::WindowController* ResolveCurrentWindow(
       Profile* profile,
       bool include_incognito);
+  static bool HasCurrentWindow(Profile* profile, bool include_incognito);
 
   static int LogicalTabId(content::WebContents* contents);
   static int LogicalWindowId(content::WebContents* contents);

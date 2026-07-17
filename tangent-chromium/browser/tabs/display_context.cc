@@ -6,12 +6,17 @@
 #include <algorithm>
 
 #include "base/check.h"
+#include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/web_contents.h"
+#include "tangent/browser/spaces/space_registry.h"
+#include "tangent/browser/tabs/tangent_presenter_manager.h"
+#include "tangent/browser/tangent_headless_registry.h"
 
 namespace tangent {
 
@@ -38,8 +43,6 @@ std::string DisplayContextRegistry::RegisterViewport(
   Entry entry;
   entry.viewport_id = base::Uuid::GenerateRandomV4().AsLowercaseString();
   entry.viewport = viewport_browser->GetWeakPtr();
-  entry.owner = viewport_browser->GetWeakPtr();
-  entry.profile_key = viewport_browser->profile()->GetBaseName().AsUTF8Unsafe();
   entries_.push_back(std::move(entry));
   return entries_.back().viewport_id;
 }
@@ -51,51 +54,49 @@ void DisplayContextRegistry::UnregisterViewport(Browser* viewport_browser) {
 }
 
 void DisplayContextRegistry::UpdateViewport(Browser* viewport_browser,
-                                            const std::string& space_id,
-                                            const std::string& profile_key,
-                                            Profile* profile,
-                                            content::WebContents* contents,
-                                            Browser* owner_browser,
-                                            bool focused) {
+                                            const std::string& space_id) {
   CHECK(viewport_browser);
   const std::string viewport_id = RegisterViewport(viewport_browser);
   auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
     return entry.viewport_id == viewport_id;
   });
   CHECK(it != entries_.end());
-  it->space_id = space_id;
-  it->profile_key = profile_key;
-  it->contents =
-      contents ? contents->GetWeakPtr() : base::WeakPtr<content::WebContents>();
-  it->owner = owner_browser ? owner_browser->GetWeakPtr()
-                            : base::WeakPtr<BrowserWindowInterface>();
-  it->focused = focused;
-
-  // `profile` is intentionally not stored: Profile destruction can be
-  // asynchronous. Resolve() derives it from live contents/owner each time.
-  if (profile) {
-    DCHECK_EQ(profile->GetBaseName().AsUTF8Unsafe(), profile_key);
-  }
+  it->published_space_id = space_id;
 }
 
 DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   DisplayContext result;
   result.viewport_id = entry.viewport_id;
-  result.space_id = entry.space_id;
-  result.profile_key = entry.profile_key;
-  result.focused = entry.focused;
+  result.space_id = entry.published_space_id;
   BrowserWindowInterface* viewport = entry.viewport.get();
-  BrowserWindowInterface* owner = entry.owner.get();
   result.viewport_browser =
       viewport ? viewport->GetBrowserForMigrationOnly() : nullptr;
-  result.owner_browser = owner ? owner->GetBrowserForMigrationOnly() : nullptr;
-  result.contents = entry.contents.get();
-  if (result.contents) {
-    result.profile =
-        Profile::FromBrowserContext(result.contents->GetBrowserContext());
-  } else if (result.owner_browser) {
-    result.profile = result.owner_browser->profile();
+  result.focused = viewport && viewport->IsActive();
+  if (!result.viewport_browser || result.space_id.empty()) {
+    return result;
   }
+
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(result.space_id);
+  if (!space) {
+    result.space_id.clear();
+    return result;
+  }
+  result.profile_key = space->profile_key;
+  TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
+  result.owner_browser =
+      hosts->GetCommittedSpaceBrowser(result.viewport_id);
+  if (!hosts->IsCommittedPresentation(result.viewport_id, result.space_id,
+                                      result.owner_browser) ||
+      !result.owner_browser ||
+      result.owner_browser->profile()->GetBaseName().AsUTF8Unsafe() !=
+          result.profile_key) {
+    result.owner_browser = nullptr;
+    return result;
+  }
+  result.profile = result.owner_browser->profile();
+  result.contents =
+      result.owner_browser->tab_strip_model()->GetActiveWebContents();
   return result;
 }
 
@@ -114,11 +115,72 @@ DisplayContext DisplayContextRegistry::ForViewport(Browser* viewport_browser) {
   return it == entries_.end() ? DisplayContext() : Resolve(*it);
 }
 
+bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
+  if (context.viewport_id.empty() || context.space_id.empty() ||
+      !context.viewport_browser || !context.owner_browser || !context.profile ||
+      context.owner_browser->IsDeleteScheduled() ||
+      context.owner_browser->IsAttemptingToCloseBrowser() ||
+      context.owner_browser->profile() != context.profile ||
+      context.profile->GetBaseName().AsUTF8Unsafe() != context.profile_key ||
+      GetInternalBrowserRole(context.owner_browser->session_id().id()) !=
+          InternalBrowserRole::kSpace) {
+    return false;
+  }
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(context.space_id);
+  const InternalBrowserInfo* info =
+      GetInternalBrowserInfo(context.owner_browser->session_id().id());
+  if (!space || space->profile_key != context.profile_key || !info ||
+      info->space_id != context.space_id) {
+    return false;
+  }
+  if (!TangentPresenterManager::GetInstance()->IsCommittedPresentation(
+          context.viewport_id, context.space_id, context.owner_browser)) {
+    return false;
+  }
+  const DisplayContext current = ForViewport(context.viewport_browser);
+  if (current.viewport_id != context.viewport_id ||
+      current.space_id != context.space_id ||
+      current.owner_browser != context.owner_browser ||
+      current.contents != context.contents) {
+    return false;
+  }
+
+  TabStripModel* model = context.owner_browser->tab_strip_model();
+  if (!context.contents) {
+    return model->empty();
+  }
+  if (context.contents->IsBeingDestroyed() ||
+      model->GetActiveWebContents() != context.contents ||
+      model->GetIndexOfWebContents(context.contents) == TabStripModel::kNoTab) {
+    return false;
+  }
+  return true;
+}
+
+DisplayContext DisplayContextRegistry::CommittedForViewport(
+    Browser* viewport_browser,
+    const std::string& expected_space_id) {
+  DisplayContext context = ForViewport(viewport_browser);
+  if (context.space_id == expected_space_id && IsCommitted(context)) {
+    return context;
+  }
+  DisplayContext empty;
+  empty.viewport_id = context.viewport_id;
+  empty.viewport_browser = viewport_browser;
+  empty.space_id = expected_space_id;
+  if (const std::optional<Space> space =
+          SpaceRegistry::GetInstance()->FindSpace(expected_space_id)) {
+    empty.profile_key = space->profile_key;
+  }
+  return empty;
+}
+
 DisplayContext DisplayContextRegistry::ForContents(
     content::WebContents* contents) {
   PruneStaleEntries();
   auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
-    return entry.contents.get() == contents;
+    return Resolve(entry).contents == contents;
   });
   return it == entries_.end() ? DisplayContext() : Resolve(*it);
 }
@@ -126,11 +188,12 @@ DisplayContext DisplayContextRegistry::ForContents(
 DisplayContext DisplayContextRegistry::ForOwner(Browser* owner_browser) {
   PruneStaleEntries();
   auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
-    return entry.owner.get() == owner_browser && entry.focused;
+    const DisplayContext context = Resolve(entry);
+    return context.owner_browser == owner_browser && context.focused;
   });
   if (it == entries_.end()) {
     it = std::ranges::find_if(entries_, [&](const Entry& entry) {
-      return entry.owner.get() == owner_browser;
+      return Resolve(entry).owner_browser == owner_browser;
     });
   }
   return it == entries_.end() ? DisplayContext() : Resolve(*it);

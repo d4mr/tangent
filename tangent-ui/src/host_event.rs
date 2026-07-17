@@ -152,15 +152,15 @@ pub enum HostEvent {
     },
 
     // --- Saved tabs ---
-    /// Two shapes share this event: materialize-by-saved-id (`saved_id` +
-    /// `url`) and activate-already-live (`tab_id`).
+    /// Focus the current materialization or create one from the persistent
+    /// saved-tab identity. The host never infers this from a runtime tab id.
     SavedTabActivated {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        saved_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        url: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        tab_id: Option<String>,
+        saved_id: String,
+        url: String,
+    },
+    SavedTabFavoriteChanged {
+        saved_id: String,
+        favorite: bool,
     },
     SavedTabRemoved {
         saved_id: String,
@@ -302,13 +302,12 @@ mod tests {
         );
         assert_eq!(
             HostEvent::SavedTabActivated {
-                saved_id: None,
-                url: None,
-                tab_id: Some("t1".into())
+                saved_id: "s1".into(),
+                url: "https://example.com".into(),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"saved_tab_activated","tab_id":"t1"}"#
+            r#"{"type":"saved_tab_activated","saved_id":"s1","url":"https://example.com"}"#
         );
         assert_eq!(
             HostEvent::SpaceThemeChanged {

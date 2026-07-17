@@ -49,19 +49,21 @@ class DisplayContextRegistry {
   std::string RegisterViewport(Browser* viewport_browser);
   void UnregisterViewport(Browser* viewport_browser);
 
-  // Atomically replaces the viewport's displayed context. `profile` may be
-  // null while a foreign profile loads; profile_key remains authoritative.
-  // `owner_browser` may also be null in that gap. A null owner is meaningful:
-  // tab/page commands must not fall through to the viewport shell's profile.
-  void UpdateViewport(Browser* viewport_browser,
-                      const std::string& space_id,
-                      const std::string& profile_key,
-                      Profile* profile,
-                      content::WebContents* contents,
-                      Browser* owner_browser,
-                      bool focused);
+  // Publishes only that the native attachment for `space_id` has committed.
+  // Passing an empty id clears publication during a selection gap. Owner,
+  // profile, active contents, and focus are never copied here: Resolve derives
+  // them from WorkspaceState, the permanent host TabStripModel, and the live
+  // viewport on every query.
+  void UpdateViewport(Browser* viewport_browser, const std::string& space_id);
 
   DisplayContext ForViewport(Browser* viewport_browser);
+  // Returns the viewport context only when logical space, presenter metadata,
+  // profile, active WebContents, and registry membership all agree. On
+  // disagreement it preserves viewport/space identity but clears the owner,
+  // profile, and contents so every consumer fails closed in the same way.
+  DisplayContext CommittedForViewport(Browser* viewport_browser,
+                                      const std::string& expected_space_id);
+  bool IsCommitted(const DisplayContext& context);
   DisplayContext ForContents(content::WebContents* contents);
   // When a legacy/shared owner is presented by multiple viewports, resolves
   // the focused viewport first. This preserves the originating user context
@@ -75,12 +77,8 @@ class DisplayContextRegistry {
 
   struct Entry {
     std::string viewport_id;
-    std::string space_id;
-    std::string profile_key;
+    std::string published_space_id;
     base::WeakPtr<BrowserWindowInterface> viewport;
-    base::WeakPtr<BrowserWindowInterface> owner;
-    base::WeakPtr<content::WebContents> contents;
-    bool focused = false;
   };
 
   DisplayContextRegistry();

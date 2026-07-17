@@ -707,6 +707,18 @@ ExtensionTopology::WindowForViewportAndProfile(ViewportId viewport_id,
              : WindowById(it->second);
 }
 
+std::vector<LogicalWindowSnapshot> ExtensionTopology::WindowsForViewport(
+    ViewportId viewport_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  std::vector<LogicalWindowSnapshot> result;
+  for (const auto& [id, window] : state_->windows) {
+    if (window.viewport_id == viewport_id) {
+      result.push_back(SnapshotWindow(window));
+    }
+  }
+  return result;
+}
+
 std::vector<LogicalWindowSnapshot> ExtensionTopology::WindowsForProfile(
     Profile* profile) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);

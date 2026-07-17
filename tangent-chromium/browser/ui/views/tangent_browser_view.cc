@@ -21,6 +21,7 @@
 #include "base/memory/ref_counted_memory.h"
 #include "base/no_destructor.h"
 #include "base/numerics/byte_conversions.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/observer_list.h"
 #include "base/path_service.h"
 #include "base/strings/string_number_conversions.h"
@@ -48,6 +49,7 @@
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
@@ -78,6 +80,8 @@
 #include "components/saved_tab_groups/public/saved_tab_group.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/serialized_navigation_entry.h"
+#include "components/sessions/core/serialized_user_agent_override.h"
 #include "components/split_tabs/split_tab_id.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tab_groups/tab_group_color.h"
@@ -125,6 +129,7 @@
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
 #include "tangent/browser/ui/views/tangent_history_controller.h"
 #include "tangent/browser/ui/views/tangent_palette_autocomplete_controller.h"
+#include "tangent/browser/workspace/workspace_projection.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
@@ -172,45 +177,23 @@ base::Uuid ParseTabUuid(std::string value) {
   return base::Uuid::ParseCaseInsensitive(value);
 }
 
-// Tabs are identified over FFI by real stable UUIDs attached to WebContents.
-// SessionIDs remain a runtime lookup accelerator only.
-std::array<uint8_t, 16> TabUuidFromSessionId(int32_t session_id) {
-  content::WebContents* contents = TangentTabId::FindBySessionId(session_id);
-  return contents ? TangentTabId::ToBytes(TangentTabId::GetOrCreate(contents))
-                  : std::array<uint8_t, 16>{};
-}
-
-std::string TabUuidStringFromSessionId(int32_t session_id) {
-  content::WebContents* contents = TangentTabId::FindBySessionId(session_id);
-  return contents ? TangentTabId::GetOrCreate(contents).AsLowercaseString()
-                  : std::string();
-}
-
-// Resolves a stable UUID to its current ephemeral SessionID. Every caller uses
-// the result within the same UI task; durable state never stores this value.
-int32_t SessionIdFromTabUuidString(const std::string& uuid_string) {
-  const base::Uuid uuid = ParseTabUuid(uuid_string);
-  if (!uuid.is_valid()) {
-    return -1;
+content::WebContents* FindTabByUuidInModel(TabStripModel* model,
+                                           const base::Uuid& uuid) {
+  if (!model || !uuid.is_valid()) {
+    return nullptr;
   }
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->IsDeleteScheduled()) {
-      continue;
-    }
-    TabStripModel* model = window->GetTabStripModel();
-    for (int index = 0; index < model->count(); ++index) {
-      content::WebContents* contents = model->GetWebContentsAt(index);
-      const base::Uuid* candidate = TangentTabId::Get(contents);
-      if (candidate && *candidate == uuid) {
-        return sessions::SessionTabHelper::IdForTab(contents).id();
-      }
+  for (int index = 0; index < model->count(); ++index) {
+    content::WebContents* contents = model->GetWebContentsAt(index);
+    const base::Uuid* candidate = TangentTabId::Get(contents);
+    if (candidate && *candidate == uuid) {
+      return contents;
     }
   }
-  return -1;
+  return nullptr;
 }
 
-std::map<int32_t, std::u16string>& TabCustomTitles() {
-  static base::NoDestructor<std::map<int32_t, std::u16string>> titles;
+std::map<base::Uuid, std::u16string>& TabCustomTitles() {
+  static base::NoDestructor<std::map<base::Uuid, std::u16string>> titles;
   return *titles;
 }
 
@@ -250,58 +233,42 @@ uint32_t PackRgbaHex(const std::string& hex_color) {
          (static_cast<uint32_t>(rgb[2]) << 8) | 0xFFu;
 }
 
-// A live tab located in a specific window's TabStripModel (short-lived).
-struct LiveTabLoc {
-  raw_ptr<TabStripModel> model = nullptr;
-  int index = -1;
-  raw_ptr<Browser> browser = nullptr;
-};
-
-// Locate the live tab with `session_id` in any TYPE_NORMAL window of `profile`.
-// Returns an empty location when no live WebContents matches — e.g. an
-// unloaded saved-tab placeholder whose materialization was closed.
-LiveTabLoc FindLiveTab(Profile* profile, int32_t session_id) {
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->IsDeleteScheduled() || window->GetProfile() != profile) {
-      continue;
-    }
-    TabStripModel* model = window->GetTabStripModel();
-    for (int i = 0; i < model->count(); i++) {
-      content::WebContents* contents = model->GetWebContentsAt(i);
-      if (contents && !contents->IsBeingDestroyed() &&
-          sessions::SessionTabHelper::IdForTab(contents).id() == session_id) {
-        return {model, i, window->GetBrowserForMigrationOnly()};
-      }
-    }
+DisplayContext CommittedDisplayContext(Browser* viewport,
+                                       const std::string& viewport_id,
+                                       const std::string& space_id) {
+  DisplayContext context =
+      DisplayContextRegistry::GetInstance()->CommittedForViewport(viewport,
+                                                                  space_id);
+  if (context.viewport_id != viewport_id) {
+    context.owner_browser = nullptr;
+    context.profile = nullptr;
+    context.contents = nullptr;
   }
-  return {};
+  return context;
 }
 
-Browser* FindMountedPresenter(const std::string& viewport_id,
-                              Profile* profile,
-                              const std::string& space_id) {
-  if (viewport_id.empty() || !profile || space_id.empty()) {
-    return nullptr;
+std::string_view PresenterStatusName(PresenterTransactionStatus status) {
+  switch (status) {
+    case PresenterTransactionStatus::kMounted:
+      return "mounted";
+    case PresenterTransactionStatus::kUnmounted:
+      return "unmounted";
+    case PresenterTransactionStatus::kCancelled:
+      return "cancelled";
+    case PresenterTransactionStatus::kInvalidRequest:
+      return "invalid_request";
+    case PresenterTransactionStatus::kProfileDestroyed:
+      return "profile_destroyed";
+    case PresenterTransactionStatus::kBrowserCreationFailed:
+      return "browser_creation_failed";
+    case PresenterTransactionStatus::kResolutionFailed:
+      return "resolution_failed";
+    case PresenterTransactionStatus::kSpacePresentedElsewhere:
+      return "space_presented_elsewhere";
+    case PresenterTransactionStatus::kInvariantViolation:
+      return "invariant_violation";
   }
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (!window || window->IsDeleteScheduled() ||
-        window->GetProfile() != profile) {
-      continue;
-    }
-    const InternalBrowserInfo* info =
-        GetInternalBrowserInfo(window->GetSessionID().id());
-    if (!info || info->role != InternalBrowserRole::kPresenter ||
-        info->viewport_id != viewport_id ||
-        info->mounted_space_id != space_id) {
-      continue;
-    }
-    Browser* presenter = window->GetBrowserForMigrationOnly();
-    if (presenter && !presenter->IsAttemptingToCloseBrowser()) {
-      return presenter;
-    }
-  }
-  return nullptr;
+  return "unknown";
 }
 
 void ResolvePresenterSpaceTabs(
@@ -309,18 +276,25 @@ void ResolvePresenterSpaceTabs(
     const std::string& space_id,
     TangentPresenterManager::ResolveResultCallback callback) {
   if (!profile || space_id.empty()) {
+    LOG(ERROR) << "Presenter resolver rejected invalid identity: profile="
+               << static_cast<bool>(profile) << " space=" << space_id;
     std::move(callback).Run(false, {});
     return;
   }
 
-  SpaceTabRegistry::ReconcileProfile(profile.get());
+  SpaceTabRegistry::ImportLegacyProfile(profile.get());
   const std::vector<ResolvedTab> resolved =
-      SpaceTabRegistry::ForSpace(space_id)->ResolveAll(profile.get());
+      SpaceTabRegistry::ForSpace(space_id)->ResolveLiveContents(profile.get());
   std::vector<PresenterSpaceTab> tabs;
   tabs.reserve(resolved.size());
   bool selected = false;
   for (const ResolvedTab& tab : resolved) {
     if (!tab.window || !tab.contents || tab.window->IsDeleteScheduled()) {
+      LOG(ERROR) << "Presenter resolver found invalid live tab for space "
+                 << space_id << ": window=" << static_cast<bool>(tab.window)
+                 << " contents=" << static_cast<bool>(tab.contents)
+                 << " deleting="
+                 << (tab.window && tab.window->IsDeleteScheduled());
       std::move(callback).Run(false, {});
       return;
     }
@@ -336,7 +310,8 @@ void ResolvePresenterSpaceTabs(
 
 void OnPresenterInternalBrowserCreated(Browser* browser,
                                        InternalBrowserRole role,
-                                       const std::string& viewport_id) {
+                                       const std::string& viewport_id,
+                                       const std::string& space_id) {
   CHECK(browser);
   CHECK_NE(role, InternalBrowserRole::kNone);
   DCHECK_EQ(GetInternalBrowserRole(browser->session_id().id()), role);
@@ -344,6 +319,7 @@ void OnPresenterInternalBrowserCreated(Browser* browser,
       GetInternalBrowserInfo(browser->session_id().id());
   DCHECK(info);
   DCHECK_EQ(info->viewport_id, viewport_id);
+  DCHECK_EQ(info->space_id, space_id);
 
   // AddedToWidget already suppresses GPUI and every presentable-window
   // feature from creation-time role identity. The compatibility parking path
@@ -354,11 +330,21 @@ void OnPresenterInternalBrowserCreated(Browser* browser,
             BrowserView::GetBrowserViewForBrowser(browser))) {
       view->MarkHeadlessHomeBrowser();
     }
-    // Profiles restore lazily into their parking owner before the mount
-    // resolver snapshots logical space membership. This is essential for a
-    // foreign profile whose first use in this process is a space switch.
-    RestoreTangentProfileInto(browser);
   }
+}
+
+Browser* ResolveRestoreSpaceHost(const std::string& space_id,
+                                 Profile* profile) {
+  return TangentPresenterManager::GetInstance()->GetOrCreateSpaceBrowser(
+      space_id, profile);
+}
+
+bool RestoreProfileDirectlyIntoSpaceHosts(Profile* profile) {
+  if (!profile || !OwnsRegularSession(profile)) {
+    return true;
+  }
+  return RestoreTangentProfileIntoSpaceHosts(
+      profile, base::BindRepeating(&ResolveRestoreSpaceHost));
 }
 
 base::OnceClosure PauseSavedGroupObservation(Profile* profile) {
@@ -390,8 +376,59 @@ void InstallPresenterIntegration() {
       base::BindRepeating(&PauseSavedGroupObservation));
 }
 
+std::vector<TangentBrowserView*> RestoredViewportViews(Profile* profile) {
+  std::vector<TangentBrowserView*> viewport_views;
+  if (!profile) {
+    return viewport_views;
+  }
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    if (!window || window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        window->IsDeleteScheduled() || window->GetProfile() != profile ||
+        GetInternalBrowserRole(window->GetSessionID().id()) !=
+            InternalBrowserRole::kNone) {
+      continue;
+    }
+    Browser* browser = window->GetBrowserForMigrationOnly();
+    BrowserView* browser_view =
+        browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
+    auto* tangent_view =
+        browser_view ? views::AsViewClass<TangentBrowserView>(browser_view)
+                     : nullptr;
+    if (tangent_view && tangent_view->has_gpui_bridge()) {
+      viewport_views.push_back(tangent_view);
+    }
+  }
+  return viewport_views;
+}
+
+TangentBrowserView* PreferredRestoredViewport(
+    const std::vector<TangentBrowserView*>& views) {
+  return views.empty()
+             ? nullptr
+             : *std::ranges::max_element(
+                   views, [](TangentBrowserView* lhs, TangentBrowserView* rhs) {
+                     const int lhs_tabs =
+                         lhs->browser()->tab_strip_model()->count();
+                     const int rhs_tabs =
+                         rhs->browser()->tab_strip_model()->count();
+                     if (lhs_tabs != rhs_tabs) {
+                       return lhs_tabs < rhs_tabs;
+                     }
+                     const bool lhs_active =
+                         lhs->GetWidget() && lhs->GetWidget()->IsActive();
+                     const bool rhs_active =
+                         rhs->GetWidget() && rhs->GetWidget()->IsActive();
+                     if (lhs_active != rhs_active) {
+                       return !lhs_active;
+                     }
+                     return lhs->browser()->session_id().id() <
+                            rhs->browser()->session_id().id();
+                   });
+}
+
 // Resolves every DISTINCT space-backing profile_key to its Profile — one
-// ProfileManager lookup per key per sync (docs/cross-profile-spaces.md rule 9:
+// ProfileManager lookup per key per sync (docs/tab-model.md, "Profile binding
+// and lifetime" — never retain a raw Profile* across tasks; re-resolve per use:
 // the sync fan-outs serialize every space whose profile is LOADED, so the
 // swipe's cross-profile neighbor columns render real rows mid-drag). Lookup
 // only, never loads (rules 2/3: profiles are resolved fresh at use time, and
@@ -513,6 +550,7 @@ TangentBrowserView::~TangentBrowserView() {
     transplant_controller_->Detach();
   }
   if (!viewport_id_.empty()) {
+    TangentExtensionApi::UnmountViewport(viewport_id_);
     const DisplayContext context =
         DisplayContextRegistry::GetInstance()->ForViewport(browser());
     base::WeakPtr<Profile> profile = context.profile
@@ -635,16 +673,110 @@ void TangentBrowserView::AddedToWidget() {
   transplant_controller_ = std::make_unique<TransplantController>(this);
 
   InitGpuiBridge();
-  // Authoritative restore targets the profile's parking owner. The visible
-  // Browser is a viewport shell and must never transiently own the entire
-  // restored profile before the selected logical space is mounted.
-  Browser* parking =
-      TangentPresenterManager::GetInstance()->GetOrCreateParkingBrowser(
-          browser()->profile());
-  if (parking) {
-    RestoreTangentProfileInto(parking);
+
+  // BrowserView::AddedToWidget runs before BrowserWindowFeatures finishes
+  // InitPostWindowConstruction and before StartupBrowserCreator completes its
+  // synchronous restore. Creating internal Browsers or rebinding extension
+  // accelerators here re-enters a half-built BrowserActions tree; resolving a
+  // space here also observes the pre-restore empty TabStrip. Finish on the next
+  // UI task, after both Chromium phases have committed.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&TangentBrowserView::FinishStartupInitialization,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void TangentBrowserView::FinishStartupInitialization() {
+  if (startup_initialization_finished_ || headless_home_browser_ ||
+      !gpui_handle_ || viewport_id_.empty() || !transplant_controller_) {
+    return;
   }
-  MountDisplayedSpace(browser()->profile(), ActiveSpaceIdString());
+
+  std::vector<TangentBrowserView*> restored_views =
+      RestoredViewportViews(browser()->profile());
+  TangentBrowserView* preferred = PreferredRestoredViewport(restored_views);
+  if (preferred && preferred != this) {
+    // Never expose a shell that cannot win the one-visible-viewport startup
+    // reduction. Do not rely on the preferred view to discover this loser:
+    // Chromium can restore another window after the winner's posted startup
+    // task has already enumerated the process. Hide immediately, preserve any
+    // late-restored tabs in parking, then close this native window ourselves.
+    // Hide alone is insufficient: a later stock restore Show() can order the
+    // NSWindow front without rerunning Tangent initialization, producing the
+    // half-painted purple-marker shell.
+    if (GetWidget()) {
+      GetWidget()->Hide();
+    }
+    SpaceTabRegistry::ImportLegacyProfile(browser()->profile());
+    if (!TangentPresenterManager::GetInstance()->ParkViewportTabs(browser())) {
+      LOG(ERROR) << "Failed to park late restored viewport Browser "
+                 << browser()->session_id().id();
+      return;
+    }
+    startup_initialization_finished_ = true;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(
+                       [](base::WeakPtr<TangentBrowserView> view) {
+                         if (!view || view->headless_home_browser_ ||
+                             view->browser()->IsDeleteScheduled()) {
+                           return;
+                         }
+                         view->browser()->window()->Close();
+                       },
+                       weak_factory_.GetWeakPtr()));
+    return;
+  }
+
+  // Authoritative snapshots reconstruct each tab directly in its permanent
+  // space host. Parking remains only for a legacy Chromium restore that
+  // already populated the physical shell before this task.
+  if (!RestoreProfileDirectlyIntoSpaceHosts(browser()->profile())) {
+    LOG(ERROR) << "Failed to restore authoritative workspace into space hosts";
+    return;
+  }
+
+  // Reconcile while Chromium's restored Browser ownership is still intact:
+  // this is the only moment the legacy restore's physical window context may
+  // contribute placement. Then reduce every restored shell into the single
+  // parking owner. MountSpace will move only the selected logical partition
+  // from parking into this viewport's presenter.
+  SpaceTabRegistry::ImportLegacyProfile(browser()->profile());
+  std::vector<Browser*> surplus_browsers;
+  for (TangentBrowserView* restored_view : restored_views) {
+    Browser* restored_browser = restored_view->browser();
+    if (!TangentPresenterManager::GetInstance()->ParkViewportTabs(
+            restored_browser)) {
+      LOG(ERROR) << "Failed to park restored viewport tabs for Browser "
+                 << restored_browser->session_id().id();
+      return;
+    }
+    if (restored_view != this) {
+      surplus_browsers.push_back(restored_browser);
+    }
+  }
+  for (Browser* surplus : surplus_browsers) {
+    if (surplus && !surplus->IsDeleteScheduled()) {
+      surplus->window()->Close();
+    }
+  }
+
+  startup_initialization_finished_ = true;
+
+  // Profile-bound BrowserWindowFeatures are now initialized, so the first
+  // rebind is safe. The mount completion performs another idempotent rebind
+  // after the displayed profile commits.
+  RebindExtensionActionsToDisplayedProfile();
+
+  SyncSpacesToGpui();
+  SyncTabsToGpui();
+  SyncSavedTabsToGpui();
+  UpdateSpaceEmptyState();
+
+  // Startup follows the same prepare/commit path as a user selection. This
+  // resolves the logical space's actual profile before mounting and prevents
+  // a restored physical shell from publishing a foreign space identity over
+  // its own profile's contents.
+  HandleSpaceSelected(ActiveSpaceIdString());
   InvalidateLayout();
 }
 
@@ -876,7 +1008,9 @@ void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
 #if BUILDFLAG(IS_MAC)
   if (gpui_handle_) {
     WindowSetActiveGpuiMac(gpui_handle_, active);
-    SyncTabsToGpui();
+    if (startup_initialization_finished_) {
+      SyncTabsToGpui();
+    }
   }
 #endif
 }
@@ -897,13 +1031,39 @@ void TangentBrowserView::OnTabStripModelChanged(
     const TabStripModelChange& change,
     const TabStripSelectionChange& selection) {
   BrowserView::OnTabStripModelChanged(tab_strip_model, change, selection);
+  if (change.type() == TabStripModelChange::kRemoved) {
+    if (const TabStripModelChange::Remove* remove = change.GetRemove()) {
+      for (const TabStripModelChange::RemovedTab& removed : remove->contents) {
+        const base::Uuid* tab_id =
+            removed.contents ? TangentTabId::Get(removed.contents) : nullptr;
+        Profile* profile =
+            removed.contents
+                ? Profile::FromBrowserContext(
+                      removed.contents->GetBrowserContext())
+                : nullptr;
+        TangentSavedTabBridge* bridge =
+            TangentSavedTabBridge::GetForProfile(profile);
+        if (bridge && tab_id) {
+          // This is the unload transaction's commit point. A beforeunload
+          // cancellation never reaches a model removal and therefore cannot
+          // publish unloaded metadata.
+          bridge->CommitUnload(*tab_id);
+        }
+      }
+    }
+  }
+  if (!headless_home_browser_ && !startup_initialization_finished_) {
+    // Stock restore inserts tabs while the viewport is still a physical shell.
+    // Persisting or presenting those intermediate inserts is precisely the
+    // topology corruption the startup reducer eliminates.
+    return;
+  }
 #if BUILDFLAG(IS_MAC)
-  // A routed stock Chromium command executes against the hidden Browser that
-  // OWNS the displayed foreign tab. If that command changes the model's active
-  // tab (restore/duplicate/move/select/open-as-tab, including future command
-  // ids), make every visible host of that home follow the new active contents.
-  // This observer is the other half of generic command routing: no shortcut
-  // needs its own transplant fix.
+  // A routed Chromium command executes against the permanent hidden Browser
+  // that owns the displayed space. Once its selection settles, reconcile each
+  // viewport committed to that exact host from the host model itself. This is
+  // the other half of generic command routing: individual shortcuts do not
+  // carry their own attachment/empty-state/selection choreography.
   if (headless_home_browser_ && selection.active_tab_changed()) {
     // Defer out of TabStripModel's mutation. Move-to-window removes then
     // inserts, so synchronously detaching here can observe a WebContents with
@@ -917,16 +1077,9 @@ void TangentBrowserView::OnTabStripModelChanged(
                 return;
               }
               Browser* home = home_view->browser();
-              content::WebContents* next =
-                  home->tab_strip_model()->GetActiveWebContents();
-              for (BrowserWindowInterface* window :
-                   GetAllBrowserWindowInterfaces()) {
-                if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-                    window->IsDeleteScheduled()) {
-                  continue;
-                }
-                Browser* candidate_browser =
-                    window->GetBrowserForMigrationOnly();
+              for (const DisplayContext& viewport :
+                   DisplayContextRegistry::GetInstance()->All()) {
+                Browser* candidate_browser = viewport.viewport_browser;
                 BrowserView* candidate_browser_view =
                     candidate_browser ? BrowserView::GetBrowserViewForBrowser(
                                             candidate_browser)
@@ -937,34 +1090,17 @@ void TangentBrowserView::OnTabStripModelChanged(
                                       : nullptr;
                 if (!candidate || candidate == home_view.get() ||
                     !candidate->gpui_handle_ ||
-                    !candidate->transplant_controller_) {
+                    !candidate->transplant_controller_ ||
+                    !candidate->pending_space_id_.empty()) {
                   continue;
                 }
-                const DisplayContext display =
-                    DisplayContextRegistry::GetInstance()->ForViewport(
-                        candidate_browser);
-                const bool already_attached =
-                    candidate->transplant_controller_->home_browser() == home;
-                if (!already_attached && display.owner_browser.get() != home) {
+                if (!TangentPresenterManager::GetInstance()
+                         ->IsCommittedPresentation(
+                             candidate->viewport_id_,
+                             candidate->ActiveSpaceIdString(), home)) {
                   continue;
                 }
-                std::optional<Space> displayed_space =
-                    SpaceRegistry::GetInstance()->FindSpace(
-                        candidate->ActiveSpaceIdString());
-                if (!displayed_space) {
-                  continue;
-                }
-                if (next && !next->IsBeingDestroyed() &&
-                    !SpaceTabRegistry::IsInfrastructure(next)) {
-                  candidate->transplant_controller_->Attach(
-                      next, home, displayed_space->id);
-                } else if (candidate->transplant_controller_
-                               ->has_transplant()) {
-                  candidate->transplant_controller_->Detach();
-                  candidate->OnTransplantLost();
-                }
-                candidate->RebindExtensionActionsToDisplayedProfile();
-                candidate->SyncTabsToGpui();
+                candidate->ReconcileCommittedPresentationFromHost();
               }
             },
             weak_factory_.GetWeakPtr()));
@@ -994,12 +1130,17 @@ void TangentBrowserView::OnTabStripModelChanged(
           ->EnterPictureInPicture();
     }
   }
+  // Drop custom-title overrides for tabs that are genuinely closing. A tab
+  // detaching for an explicit transfer reports kInsertedIntoOtherTabStrip (not
+  // WillDeleteTab), so its stable-UUID rename survives the move.
   if (change.type() == TabStripModelChange::kRemoved) {
     if (const TabStripModelChange::Remove* remove = change.GetRemove()) {
       for (const TabStripModelChange::RemovedTab& removed : remove->contents) {
-        if (removed.session_id.has_value() &&
+        if (removed.contents &&
             TabRemoveReasonUtils::WillDeleteTab(removed.remove_reason)) {
-          TabCustomTitles().erase(removed.session_id->id());
+          if (const base::Uuid* tab_id = TangentTabId::Get(removed.contents)) {
+            TabCustomTitles().erase(*tab_id);
+          }
         }
       }
     }
@@ -1025,39 +1166,33 @@ void TangentBrowserView::OnTabStripModelChanged(
   // a synchronous serialize. One task later the model is consistent; multiple
   // changes in a burst coalesce harmlessly.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE,
-      base::BindOnce(
-          [](base::WeakPtr<TangentBrowserView> view) {
-            if (!view) {
-              return;
-            }
-            // Inherited chrome://newtab tabs (session restore)
-            // can never finish loading on a regular profile —
-            // land them on about:blank before anything keys off
-            // them.
-            view->SanitizeInheritedNewTabs();
-            // Headless homes: the blank infrastructure
-            // placeholder is only scaffolding for the NSView —
-            // retire it once a real tab exists.
-            view->CloseHomePlaceholderIfRedundant();
-            SpaceTabRegistry::ReconcileProfile(view->browser()->profile());
-            // Post-Reconcile the space partition reflects the
-            // close/insert; this pass is authoritative (the
-            // synchronous pre-Reconcile call in the observer may
-            // have seen the closing tab as still live).
-            view->UpdateSpaceEmptyState();
-            SyncTabsToAllWindows();
-            // Saved rows carry their own materialized-tab active
-            // flag. Refresh it on selection changes too; otherwise
-            // the last active saved row remains highlighted after a
-            // Today tab becomes active.
-            SyncSavedTabsToAllWindows();
-            // Extension action badge/title/popup state is per active
-            // tab; re-push this window's actions on any strip change
-            // (which includes active-tab selection).
-            view->SyncExtensionActionsToGpui();
-          },
-          weak_factory_.GetWeakPtr()));
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<TangentBrowserView> view) {
+                       if (!view) {
+                         return;
+                       }
+                       // Inherited chrome://newtab tabs (session restore)
+                       // can never finish loading on a regular profile —
+                       // land them on about:blank before anything keys off
+                       // them.
+                       view->SanitizeInheritedNewTabs();
+                       // Headless homes: the blank infrastructure
+                       // placeholder is only scaffolding for the NSView —
+                       // retire it once a real tab exists.
+                       view->CloseHomePlaceholderIfRedundant();
+                       view->UpdateSpaceEmptyState();
+                       SyncTabsToAllWindows();
+                       // Saved rows carry their own materialized-tab active
+                       // flag. Refresh it on selection changes too; otherwise
+                       // the last active saved row remains highlighted after a
+                       // Today tab becomes active.
+                       SyncSavedTabsToAllWindows();
+                       // Extension action badge/title/popup state is per active
+                       // tab; re-push this window's actions on any strip change
+                       // (which includes active-tab selection).
+                       view->SyncExtensionActionsToGpui();
+                     },
+                     weak_factory_.GetWeakPtr()));
 }
 
 bool TangentBrowserView::HandleBrowserCommand(int command_id) {
@@ -1125,15 +1260,13 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
         return true;
       }
       if (content::WebContents* active = EffectiveActiveWebContents()) {
-        HandleTabClosed(TabUuidStringFromSessionId(
-            sessions::SessionTabHelper::IdForTab(active).id()));
+        HandleTabClosed(TangentTabId::GetOrCreate(active).AsLowercaseString());
       }
       return true;
     case IDC_BOOKMARK_THIS_TAB:
       if (content::WebContents* active = EffectiveActiveWebContents()) {
         HandleTabSaveRequested(
-            TabUuidStringFromSessionId(
-                sessions::SessionTabHelper::IdForTab(active).id()),
+            TangentTabId::GetOrCreate(active).AsLowercaseString(),
             /*index=*/std::nullopt);
       }
       return true;
@@ -1209,11 +1342,11 @@ views::View* TangentBrowserView::transplant_content_host() {
 }
 
 content::WebContents* TangentBrowserView::EffectiveActiveWebContents() {
-  if (transplant_controller_ && transplant_controller_->has_transplant()) {
-    return transplant_controller_->transplanted_contents();
+  if (!pending_space_id_.empty()) {
+    return nullptr;
   }
   const DisplayContext context =
-      DisplayContextRegistry::GetInstance()->ForViewport(browser());
+      CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
   if (!context.viewport_id.empty()) {
     return context.contents;
   }
@@ -1221,8 +1354,11 @@ content::WebContents* TangentBrowserView::EffectiveActiveWebContents() {
 }
 
 Browser* TangentBrowserView::EffectiveCommandBrowser() {
+  if (!pending_space_id_.empty()) {
+    return nullptr;
+  }
   const DisplayContext context =
-      DisplayContextRegistry::GetInstance()->ForViewport(browser());
+      CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
   if (context.owner_browser && !context.owner_browser->IsDeleteScheduled() &&
       !context.owner_browser->IsAttemptingToCloseBrowser()) {
     return context.owner_browser;
@@ -1259,47 +1395,67 @@ void TangentBrowserView::RefreshDisplayContext() {
   }
 
   const std::string space_id = ActiveSpaceIdString();
-  std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(space_id);
-  const std::string profile_key =
-      space ? space->profile_key
-            : browser()->profile()->GetBaseName().AsUTF8Unsafe();
-  Profile* profile = DisplayedProfile();
-  if (profile && profile->GetBaseName().AsUTF8Unsafe() != profile_key) {
-    profile = nullptr;  // Foreign profile is not loaded yet.
-  }
-
-  content::WebContents* contents = nullptr;
-  Browser* owner = FindMountedPresenter(viewport_id_, profile, space_id);
-  if (!owner && profile == browser()->profile()) {
-    owner = browser();
-  }
-  if (!empty_state_ && !ghost_active_) {
-    if (transplant_controller_ && transplant_controller_->has_transplant()) {
-      contents = transplant_controller_->transplanted_contents();
-      owner = transplant_controller_->home_browser();
-    } else if (owner && owner != browser()) {
-      contents = owner->tab_strip_model()->GetActiveWebContents();
-    } else if (profile == browser()->profile()) {
-      content::WebContents* candidate =
-          browser()->tab_strip_model()->GetActiveWebContents();
-      if (candidate) {
-        const int32_t candidate_id =
-            sessions::SessionTabHelper::IdForTab(candidate).id();
-        const std::vector<ResolvedTab> tabs =
-            SpaceTabRegistry::ForSpace(space_id)->ResolveAll(profile);
-        if (std::ranges::any_of(tabs, [&](const ResolvedTab& tab) {
-              return tab.session_id == candidate_id;
-            })) {
-          contents = candidate;
-        }
-      }
+  Browser* owner = pending_space_id_.empty()
+                       ? TangentPresenterManager::GetInstance()
+                             ->GetCommittedSpaceBrowser(viewport_id_)
+                       : nullptr;
+  bool attachment_agrees = false;
+  if (owner &&
+      TangentPresenterManager::GetInstance()->IsCommittedPresentation(
+          viewport_id_, space_id, owner)) {
+    TabStripModel* model = owner->tab_strip_model();
+    if (model->empty()) {
+      attachment_agrees = !transplant_controller_->has_transplant();
+    } else if (!ghost_active_ && transplant_controller_->has_transplant() &&
+               transplant_controller_->home_browser() == owner &&
+               transplant_controller_->transplanted_contents() ==
+                   model->GetActiveWebContents()) {
+      attachment_agrees = true;
     }
   }
-
   DisplayContextRegistry::GetInstance()->UpdateViewport(
-      browser(), space_id, profile_key, profile, contents, owner,
-      GetWidget() && GetWidget()->IsActive());
+      browser(), attachment_agrees ? space_id : std::string());
+}
+
+void TangentBrowserView::ReconcileCommittedPresentationFromHost() {
+#if BUILDFLAG(IS_MAC)
+  if (!gpui_handle_ || !transplant_controller_ ||
+      !pending_space_id_.empty()) {
+    return;
+  }
+
+  TangentPresenterManager* manager = TangentPresenterManager::GetInstance();
+  Browser* host = manager->GetCommittedSpaceBrowser(viewport_id_);
+  const std::string space_id = ActiveSpaceIdString();
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  if (!host || !space ||
+      !manager->IsCommittedPresentation(viewport_id_, space_id, host)) {
+    RefreshDisplayContext();
+    return;
+  }
+
+  content::WebContents* active =
+      host->tab_strip_model()->GetActiveWebContents();
+  if (active && !active->IsBeingDestroyed() &&
+      !SpaceTabRegistry::IsInfrastructure(active)) {
+    if (!transplant_controller_->has_transplant() ||
+        transplant_controller_->home_browser() != host ||
+        transplant_controller_->transplanted_contents() != active) {
+      transplant_controller_->Attach(active, host, space->id);
+    }
+  } else if (transplant_controller_->has_transplant()) {
+    // An intentional host-derived detach is not a lost-transplant recovery
+    // event. The empty-state reduction below is the complete next state.
+    transplant_controller_->Detach();
+  }
+
+  RefreshDisplayContext();
+  UpdateSpaceEmptyState();
+  RebindExtensionActionsToDisplayedProfile();
+  SyncTabsToGpui();
+  SyncSavedTabsToGpui();
+#endif
 }
 
 void TangentBrowserView::OnTransplantLost() {
@@ -1313,46 +1469,18 @@ void TangentBrowserView::OnTransplantLost() {
             if (!self) {
               return;
             }
+            const std::string space_id = self->ActiveSpaceIdString();
             std::optional<Space> space =
-                SpaceRegistry::GetInstance()->FindSpace(
-                    self->ActiveSpaceIdString());
+                SpaceRegistry::GetInstance()->FindSpace(space_id);
             Profile* space_profile = self->ActiveSpaceProfile();
-            // Still displaying a cross-profile space: re-transplant the
-            // space profile's surviving active tab when a LIVE (not
-            // closing) browser of that profile still has one. Never creates
-            // a Browser or shows a window — a dead home simply means the
-            // space settles into its empty state.
-            if (space && space_profile != self->browser()->profile() &&
-                self->transplant_controller_ &&
-                !self->transplant_controller_->has_transplant()) {
-              for (BrowserWindowInterface* window :
-                   GetAllBrowserWindowInterfaces()) {
-                if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-                    window->IsDeleteScheduled() ||
-                    window->GetProfile() != space_profile) {
-                  continue;
-                }
-                Browser* home = window->GetBrowserForMigrationOnly();
-                if (!home || home->IsAttemptingToCloseBrowser()) {
-                  continue;
-                }
-                // Transplant sources are exclusively tagged headless homes
-                // (rule 8): never steal a visible foreign window's active
-                // tab. The infrastructure placeholder is scaffolding, not
-                // content — settle into the empty state instead of showing
-                // a blank transplant.
-                auto* home_view = views::AsViewClass<TangentBrowserView>(
-                    BrowserView::GetBrowserViewForBrowser(home));
-                if (!home_view || !home_view->is_headless_home_browser()) {
-                  continue;
-                }
-                content::WebContents* next =
-                    window->GetTabStripModel()->GetActiveWebContents();
-                if (next && !SpaceTabRegistry::IsInfrastructure(next)) {
-                  self->transplant_controller_->Attach(next, home, space->id);
-                  break;
-                }
-              }
+            // Recovery is a normal presenter remount of this viewport's
+            // committed logical space. Never scan arbitrary headless Browsers:
+            // that set includes parking and other viewport presenters, and
+            // attaching their active tab steals a different space's native
+            // view without an ownership transaction.
+            if (space && space_profile && self->pending_space_id_.empty()) {
+              self->MountDisplayedSpace(space_profile, space_id);
+              return;
             }
             self->UpdateSpaceEmptyState();
             self->SyncSpacesToGpui();
@@ -1361,7 +1489,7 @@ void TangentBrowserView::OnTransplantLost() {
           weak_factory_.GetWeakPtr()));
 }
 
-// ---- Headless home browsers (docs/cross-profile-spaces.md rule 5) ---------
+// ---- Headless home browsers (tab-model.md: hosts are non-presentable) -----
 // The hidden per-profile home Browser must never be ordered into the window
 // server or become key: under a tiling WM (AeroSpace) every listed window is
 // managed, so an "off-screen" window is tiled straight back on-screen and
@@ -1401,7 +1529,7 @@ void TangentBrowserView::MarkHeadlessHomeBrowser() {
   account_controller_.reset();
   reading_list_bridge_.reset();
   favicon_controller_.reset();
-  saved_tab_service_observation_.Reset();
+  saved_tab_bridge_observation_.Reset();
   toolbar_actions_model_observation_.Reset();
   zoom_controller_observation_.Reset();
 }
@@ -1546,6 +1674,8 @@ void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
        &TangentBrowserView::OnEventSavedTabActivated},
       {events::kSavedTabUnloaded, &TangentBrowserView::OnEventSavedTabUnloaded},
       {events::kSavedTabRemoved, &TangentBrowserView::OnEventSavedTabRemoved},
+      {events::kSavedTabFavoriteChanged,
+       &TangentBrowserView::OnEventSavedTabFavoriteChanged},
       {events::kReadingListAdd, &TangentBrowserView::OnEventReadingListAdd},
       {events::kReadingListOpen, &TangentBrowserView::OnEventReadingListOpen},
       {events::kReadingListRemove,
@@ -1755,6 +1885,15 @@ void TangentBrowserView::OnEventSavedTabRemoved(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventSavedTabFavoriteChanged(
+    const base::DictValue& event) {
+  const std::string* saved_id = event.FindString("saved_id");
+  const std::optional<bool> favorite = event.FindBool("favorite");
+  if (saved_id && favorite.has_value()) {
+    HandleSavedTabFavoriteChanged(*saved_id, *favorite);
+  }
+}
+
 void TangentBrowserView::OnEventReadingListAdd(const base::DictValue&) {
   // Save the window's active tab (its own profile) to the reading list.
   HandleReadingListAdd();
@@ -1820,7 +1959,10 @@ void TangentBrowserView::OnEventTabRenameRequested(
   // and {"type":"rename_ended"} on commit/cancel/blur (rename_ended is shared
   // with space rename).
   if (const std::string* tab_id = event.FindString("tab_id")) {
-    if (SessionIdFromTabUuidString(*tab_id) != -1) {
+    Browser* host = TangentPresenterManager::GetInstance()
+                        ->GetCommittedSpaceBrowser(viewport_id_);
+    if (host && FindTabByUuidInModel(host->tab_strip_model(),
+                                    ParseTabUuid(*tab_id))) {
       BeginTabRenameGpuiMac(gpui_handle_, *tab_id);
       GrabKeyboardForGpui();
     }
@@ -1828,18 +1970,19 @@ void TangentBrowserView::OnEventTabRenameRequested(
 }
 
 void TangentBrowserView::OnEventTabRenamed(const base::DictValue& event) {
-  // Commit: store the override keyed by session id (or erase it when the name
-  // is empty, so clearing the field restores the real page title), then fan
-  // the change out to every window showing this shared tab.
+  // Commit against the exact committed host and stable tab UUID (or erase it
+  // when empty so the live page title is shown again).
   const std::string* tab_id = event.FindString("tab_id");
   const std::string* name = event.FindString("name");
   if (tab_id && name) {
-    int32_t session_id = SessionIdFromTabUuidString(*tab_id);
-    if (session_id != -1) {
+    const base::Uuid uuid = ParseTabUuid(*tab_id);
+    Browser* host = TangentPresenterManager::GetInstance()
+                        ->GetCommittedSpaceBrowser(viewport_id_);
+    if (host && FindTabByUuidInModel(host->tab_strip_model(), uuid)) {
       if (name->empty()) {
-        TabCustomTitles().erase(session_id);
+        TabCustomTitles().erase(uuid);
       } else {
-        TabCustomTitles()[session_id] = base::UTF8ToUTF16(*name);
+        TabCustomTitles()[uuid] = base::UTF8ToUTF16(*name);
       }
       SyncTabsToAllWindows();
     }
@@ -1904,74 +2047,47 @@ void TangentBrowserView::OnEventNavigate(const base::DictValue& event) {
   }
 }
 
-// The nav-action family (back/forward/reload/stop/zoom-reset) acts on the
-// EFFECTIVE active tab: while a cross-profile transplant is displayed, the
-// chrome::*(browser()) helpers would resolve browser()'s OWN active tab — a
-// home-profile tab the user is not looking at — leaving the GPUI reload/nav
-// buttons dead on foreign spaces (the sync side already read the effective
-// contents; the ACTIONS did not). Same-profile spaces keep the stock helpers
-// (they carry extras like DevTools reload interception).
+// The nav-action family acts directly on the committed display contents.
+// Every logical space is presenter-backed, including spaces sharing the
+// viewport shell's profile; a missing transplant is a disabled/pending state,
+// never permission to run a chrome::* helper against browser().
 
 void TangentBrowserView::OnEventNavBack(const base::DictValue&) {
-  if (transplant_controller_ && transplant_controller_->has_transplant()) {
-    content::WebContents* contents = EffectiveActiveWebContents();
-    if (contents && contents->GetController().CanGoBack()) {
-      contents->GetController().GoBack();
-      SyncTabsToGpui();
-    }
-    return;
-  }
-  if (chrome::CanGoBack(browser())) {
-    chrome::GoBack(browser(), WindowOpenDisposition::CURRENT_TAB);
+  content::WebContents* contents = EffectiveActiveWebContents();
+  if (contents && contents->GetController().CanGoBack()) {
+    contents->GetController().GoBack();
+    SyncTabsToGpui();
   }
 }
 
 void TangentBrowserView::OnEventNavForward(const base::DictValue&) {
-  if (transplant_controller_ && transplant_controller_->has_transplant()) {
-    content::WebContents* contents = EffectiveActiveWebContents();
-    if (contents && contents->GetController().CanGoForward()) {
-      contents->GetController().GoForward();
-      SyncTabsToGpui();
-    }
-    return;
-  }
-  if (chrome::CanGoForward(browser())) {
-    chrome::GoForward(browser(), WindowOpenDisposition::CURRENT_TAB);
+  content::WebContents* contents = EffectiveActiveWebContents();
+  if (contents && contents->GetController().CanGoForward()) {
+    contents->GetController().GoForward();
+    SyncTabsToGpui();
   }
 }
 
 void TangentBrowserView::OnEventNavReload(const base::DictValue&) {
   content::WebContents* active = EffectiveActiveWebContents();
-  if (transplant_controller_ && transplant_controller_->has_transplant()) {
-    if (!active) {
-      return;
-    }
-    if (active->IsLoading()) {
-      active->Stop();
-    } else {
-      active->GetController().Reload(content::ReloadType::NORMAL,
-                                     /*check_for_repost=*/true);
-    }
-    SyncTabsToGpui();
+  if (!active) {
     return;
   }
-  if (active && active->IsLoading()) {
-    chrome::Stop(browser());
+  if (active->IsLoading()) {
+    active->Stop();
   } else {
-    chrome::Reload(browser(), WindowOpenDisposition::CURRENT_TAB);
+    active->GetController().Reload(content::ReloadType::NORMAL,
+                                   /*check_for_repost=*/true);
   }
+  SyncTabsToGpui();
 }
 
 void TangentBrowserView::OnEventZoomReset(const base::DictValue&) {
   // Click on the GPUI per-site zoom indicator resets the active tab to 100%
   // (Cmd+0 equivalent). Chromium persists the reset per-host via HostZoomMap.
-  if (transplant_controller_ && transplant_controller_->has_transplant()) {
-    if (content::WebContents* contents = EffectiveActiveWebContents()) {
-      zoom::PageZoom::Zoom(contents, content::PAGE_ZOOM_RESET);
-    }
-    return;
+  if (content::WebContents* contents = EffectiveActiveWebContents()) {
+    zoom::PageZoom::Zoom(contents, content::PAGE_ZOOM_RESET);
   }
-  chrome::Zoom(browser(), content::PAGE_ZOOM_RESET);
 }
 
 void TangentBrowserView::OnEventReaderToggle(const base::DictValue&) {
@@ -2063,11 +2179,19 @@ void TangentBrowserView::OnEventSplitClose(const base::DictValue&) {
 void TangentBrowserView::OnEventGeneralCommand(const base::DictValue& event) {
   if (const std::string* command = event.FindString("command")) {
     if (*command == "copy_url") {
-      chrome::ExecuteCommand(browser(), IDC_COPY_URL);
+      if (content::WebContents* contents = EffectiveActiveWebContents()) {
+        ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+        writer.WriteText(
+            base::UTF8ToUTF16(TangentDisplayUrl(contents->GetVisibleURL())));
+      }
     } else if (*command == "find") {
-      chrome::ExecuteCommand(browser(), IDC_FIND);
+      if (Browser* owner = EffectiveCommandBrowser()) {
+        chrome::ExecuteCommand(owner, IDC_FIND);
+      }
     } else if (*command == "print") {
-      chrome::ExecuteCommand(browser(), IDC_PRINT);
+      if (Browser* owner = EffectiveCommandBrowser()) {
+        chrome::ExecuteCommand(owner, IDC_PRINT);
+      }
     }
   }
 }
@@ -2332,280 +2456,68 @@ void TangentBrowserView::OnEventPipToggle(const base::DictValue&) {
 }
 
 void TangentBrowserView::SelectVisibleTabAtIndex(int visible_index) {
-  // Resolve through the registry's order, which IS what GPUI renders: it does
-  // `tabs.iter().partition(|t| t.is_pinned)` to fill the favorites grid before
-  // the regular list. Partition the registry entries the same way so Cmd+N hits
-  // the Nth tab the user actually sees, not the Nth entry of any raw model.
-  // Reconcile first so newly opened/closed tabs are accounted for.
-  SpaceTabRegistry* registry =
-      SpaceTabRegistry::ForSpace(ActiveSpaceIdString());
-  SpaceTabRegistry::ReconcileProfile(ActiveSpaceProfile());
-  std::vector<int32_t> pinned;
-  std::vector<int32_t> regular;
-  for (const SpaceTabEntry& entry : registry->entries()) {
-    // Saved-tab placeholders render as loaded saved rows, not in the Today
-    // list — exclude them from the Cmd+1..9 order. (No entry carries a
-    // saved_guid this lane, but keep the partition honest.)
-    if (entry.saved_guid.is_valid()) {
-      continue;
-    }
-    if (entry.pinned) {
-      pinned.push_back(entry.session_id);
-    } else {
-      regular.push_back(entry.session_id);
-    }
-  }
-  size_t total = pinned.size() + regular.size();
-  if (total == 0) {
+  const DisplayContext display =
+      CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
+  if (!display.owner_browser) {
     return;
   }
-  size_t index =
-      visible_index < 0 ? total - 1 : static_cast<size_t>(visible_index);
-  if (index >= total) {
+  TabStripModel* model = display.owner_browser->tab_strip_model();
+  if (model->empty()) {
     return;
   }
-  int32_t session_id =
-      index < pinned.size() ? pinned[index] : regular[index - pinned.size()];
-  HandleTabSelected(TabUuidStringFromSessionId(session_id));
+  const int index = visible_index < 0 ? model->count() - 1 : visible_index;
+  if (!model->ContainsIndex(index)) {
+    return;
+  }
+  content::WebContents* contents = model->GetWebContentsAt(index);
+  if (contents) {
+    HandleTabSelected(
+        TangentTabId::GetOrCreate(contents).AsLowercaseString());
+  }
 }
 
 void TangentBrowserView::HandleTabSelected(const std::string& tab_id) {
-  int32_t session_id = SessionIdFromTabUuidString(tab_id);
-  if (session_id < 0 || browser()->IsDeleteScheduled() ||
+  if (!pending_space_id_.empty()) {
+    return;
+  }
+  const base::Uuid tab_uuid = ParseTabUuid(tab_id);
+  if (!tab_uuid.is_valid() || browser()->IsDeleteScheduled() ||
       browser()->IsAttemptingToCloseBrowser()) {
     return;
   }
 
-  // Once this viewport is presenter-backed, selection is a logical-space
-  // operation for every profile (including the viewport Browser's own
-  // profile). Activate the requested live tab at its current owner so the
-  // ordered resolver carries that preference, then remount atomically. This
-  // handles tabs in parking, this presenter, or another visible donor without
-  // a case-by-case MoveTabsToExistingWindow path.
+  // Selection mutates exactly one authority: the committed space host's
+  // TabStripModel. No remount, move, or reconciliation is involved.
   const DisplayContext display =
-      DisplayContextRegistry::GetInstance()->ForViewport(browser());
+      CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
   if (display.owner_browser &&
       GetInternalBrowserRole(display.owner_browser->session_id().id()) ==
-          InternalBrowserRole::kPresenter) {
-    Profile* profile = ActiveSpaceProfile();
-    LiveTabLoc live = FindLiveTab(profile, session_id);
-    if (!live.model || !live.browser || live.index < 0) {
+          InternalBrowserRole::kSpace) {
+    TabStripModel* model = display.owner_browser->tab_strip_model();
+    content::WebContents* selected =
+        FindTabByUuidInModel(model, tab_uuid);
+    const int index = model->GetIndexOfWebContents(selected);
+    if (index == TabStripModel::kNoTab) {
       return;
     }
-    live.model->ActivateTabAt(live.index);
-    MountDisplayedSpace(profile, ActiveSpaceIdString(), session_id);
+    model->ActivateTabAt(index);
+    if (transplant_controller_ && selected) {
+      std::optional<Space> space =
+          SpaceRegistry::GetInstance()->FindSpace(ActiveSpaceIdString());
+      if (space) {
+        transplant_controller_->Attach(selected, display.owner_browser,
+                                       space->id);
+      }
+    }
+    UpdateSpaceEmptyState();
+    SyncTabsToGpui();
+    SyncSavedTabsToGpui();
+    RebindExtensionActionsToDisplayedProfile();
     return;
   }
 
-  // Foreign space shown (cross-profile transplant): normally the selected tab
-  // lives in the foreign profile's hidden home browser, so activate it in that
-  // model and transplant its native view here. If a previous explicit handoff
-  // moved it into a visible native-profile window, move it back to the hidden
-  // home first. Tab ORDER remains owned by the registry either way.
-  Profile* space_profile = ActiveSpaceProfile();
-  if (space_profile != browser()->profile()) {
-    std::array<uint8_t, 16> space_bytes{};
-    if (std::optional<Space> space =
-            SpaceRegistry::GetInstance()->FindSpace(ActiveSpaceIdString())) {
-      space_bytes = space->id;
-    }
-    LiveTabLoc live = FindLiveTab(space_profile, session_id);
-    if (!live.model || !live.browser) {
-      return;
-    }
-    auto* owner = views::AsViewClass<TangentBrowserView>(
-        BrowserView::GetBrowserViewForBrowser(live.browser));
-    if (!owner || live.browser->IsAttemptingToCloseBrowser()) {
-      return;
-    }
-    content::WebContents* contents = live.model->GetWebContentsAt(live.index);
-    if (!contents) {
-      return;
-    }
-    if (owner->is_headless_home_browser()) {
-      // A second external-profile window may currently host this same native
-      // view. Release that presentation before attaching it here; this is the
-      // back-half of a "move here" round trip.
-      DetachOtherTransplantForHandoff(contents);
-      live.model->ActivateTabAt(live.index);
-      if (transplant_controller_) {
-        transplant_controller_->Attach(contents, live.browser, space_bytes);
-      }
-      SyncSpacesToGpui();
-      SyncTabsToGpui();
-      return;
-    }
-
-    // Explicit "move here" is different from a passive space switch: the tab
-    // is visible in a native window of its profile, so first move its TabModel
-    // into that profile's tagged headless home, then transplant it here. This
-    // makes the action reversible; the old rule simply refused the return
-    // trip when the tab no longer lived in the headless home.
-    std::optional<Space> selected_space =
-        SpaceRegistry::GetInstance()->FindSpace(ActiveSpaceIdString());
-    if (!selected_space || !transplant_controller_) {
-      return;
-    }
-    const std::string expected_space_id = ActiveSpaceIdString();
-    transplant_controller_->EnsureHiddenBrowser(
-        selected_space->profile_key,
-        base::BindOnce(
-            [](base::WeakPtr<TangentBrowserView> self,
-               std::string expected_space_id, int32_t session_id,
-               std::array<uint8_t, 16> space_bytes, Browser* home) {
-              if (!self || expected_space_id != self->ActiveSpaceIdString() ||
-                  !self->transplant_controller_ || !home ||
-                  home->IsDeleteScheduled() ||
-                  home->IsAttemptingToCloseBrowser()) {
-                return;
-              }
-              auto* home_view = views::AsViewClass<TangentBrowserView>(
-                  BrowserView::GetBrowserViewForBrowser(home));
-              if (!home_view || !home_view->is_headless_home_browser()) {
-                return;
-              }
-              // Popups/window.open from the returned transplant must continue
-              // to reconcile into the external space the user brought it back
-              // to, not whichever space this reusable home last represented.
-              home_view->AdoptDisplayedSpace(expected_space_id);
-              LiveTabLoc current = FindLiveTab(home->profile(), session_id);
-              if (!current.model || !current.browser || current.index < 0 ||
-                  current.browser->IsDeleteScheduled() ||
-                  current.browser->IsAttemptingToCloseBrowser()) {
-                return;
-              }
-              content::WebContents* contents =
-                  current.model->GetWebContentsAt(current.index);
-              if (!contents || contents->IsBeingDestroyed()) {
-                return;
-              }
-
-              self->DetachOtherTransplantForHandoff(contents);
-              if (current.browser != home) {
-                auto* donor = views::AsViewClass<TangentBrowserView>(
-                    BrowserView::GetBrowserViewForBrowser(current.browser));
-                if (!donor) {
-                  return;
-                }
-                if (current.index == current.model->active_index()) {
-                  donor->EnterGhostMode(
-                      TabUuidStringFromSessionId(session_id),
-                      base::UTF16ToUTF8(contents->GetTitle()));
-                }
-                base::AutoReset<bool> handoff_guard(
-                    &donor->tab_handoff_in_progress_, true);
-                chrome::MoveTabsToExistingWindow(current.browser, home,
-                                                 {current.index});
-              }
-
-              TabStripModel* home_model = home->tab_strip_model();
-              const int home_index =
-                  home_model->GetIndexOfWebContents(contents);
-              if (home_index == TabStripModel::kNoTab) {
-                return;
-              }
-              home_model->ActivateTabAt(home_index);
-              self->transplant_controller_->Attach(contents, home, space_bytes);
-              self->UpdateSpaceEmptyState();
-              self->SyncSpacesToGpui();
-              self->SyncTabsToGpui();
-              self->RebindExtensionActionsToDisplayedProfile();
-            },
-            weak_factory_.GetWeakPtr(), expected_space_id, session_id,
-            space_bytes));
-    return;
-  }
-
-  TabStripModel* own_model = browser()->tab_strip_model();
-  for (int i = 0; i < own_model->count(); i++) {
-    content::WebContents* contents = own_model->GetWebContentsAt(i);
-    if (contents &&
-        sessions::SessionTabHelper::IdForTab(contents).id() == session_id) {
-      DetachOtherTransplantForHandoff(contents);
-      own_model->ActivateTabAt(i);
-      return;
-    }
-  }
-
-  for (BrowserWindowInterface* other : GetAllBrowserWindowInterfaces()) {
-    if (other->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        other->IsDeleteScheduled() ||
-        other->GetProfile() != browser()->profile() ||
-        other->GetBrowserForMigrationOnly() == browser()) {
-      continue;
-    }
-    Browser* donor_browser = other->GetBrowserForMigrationOnly();
-    if (!donor_browser || donor_browser->IsAttemptingToCloseBrowser()) {
-      continue;
-    }
-    TabStripModel* other_model = other->GetTabStripModel();
-    for (int i = 0; i < other_model->count(); i++) {
-      content::WebContents* contents = other_model->GetWebContentsAt(i);
-      if (!contents ||
-          sessions::SessionTabHelper::IdForTab(contents).id() != session_id) {
-        continue;
-      }
-      // Taking the donor's ACTIVE tab: the donor stays open as a ghost viewport
-      // ("open in another window" + bring-back) rather than auto-activating a
-      // random neighbor. Last-tab is a subset of active-tab, so the empty-donor
-      // ghost is preserved. The tab keeps its session id across Detach/Append,
-      // so its registry slot never moves — order is owned by the registry, not
-      // by which window hosts the tab.
-      if (i == other_model->active_index()) {
-        BrowserView* donor_view =
-            BrowserView::GetBrowserViewForBrowser(donor_browser);
-        if (auto* donor = views::AsViewClass<TangentBrowserView>(donor_view)) {
-          donor->EnterGhostMode(tab_id,
-                                base::UTF16ToUTF8(contents->GetTitle()));
-        }
-      }
-      // If the donor is a headless profile home, this WebContents can still be
-      // presented by another visible window. NativeViewHost ownership must be
-      // released before its TabModel changes Browser ownership.
-      DetachOtherTransplantForHandoff(contents);
-      auto* donor = views::AsViewClass<TangentBrowserView>(
-          BrowserView::GetBrowserViewForBrowser(donor_browser));
-      if (!donor) {
-        return;
-      }
-      // Use Chromium's complete existing-window transfer (split/group/pinned
-      // metadata included), with a structural keep-open spanning the exact
-      // detach/insert interval. This prevents the donor from becoming
-      // pending-delete during observer fan-out and then being reused on a
-      // rapid return move.
-      base::AutoReset<bool> handoff_guard(&donor->tab_handoff_in_progress_,
-                                          true);
-      chrome::MoveTabsToExistingWindow(donor_browser, browser(), {i});
-      return;
-    }
-  }
-}
-
-void TangentBrowserView::DetachOtherTransplantForHandoff(
-    content::WebContents* contents) {
-  if (!contents) {
-    return;
-  }
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->IsDeleteScheduled()) {
-      continue;
-    }
-    Browser* candidate_browser = window->GetBrowserForMigrationOnly();
-    if (!candidate_browser || candidate_browser->IsAttemptingToCloseBrowser()) {
-      continue;
-    }
-    auto* candidate = views::AsViewClass<TangentBrowserView>(
-        BrowserView::GetBrowserViewForBrowser(candidate_browser));
-    if (!candidate || candidate == this || !candidate->transplant_controller_ ||
-        candidate->transplant_controller_->transplanted_contents() !=
-            contents) {
-      continue;
-    }
-    candidate->transplant_controller_->Detach();
-    candidate->OnTransplantLost();
-    return;
-  }
+  LOG(ERROR) << "Tab selection has no committed permanent space host for "
+             << ActiveSpaceIdString();
 }
 
 void TangentBrowserView::HandleNavigate(const std::string& target,
@@ -2614,14 +2526,18 @@ void TangentBrowserView::HandleNavigate(const std::string& target,
   // the default engine.
   GURL url = TangentNavigationUrl(input);
   if (!url.is_valid()) {
-    if (AutocompleteClassifier* classifier =
-            AutocompleteClassifierFactory::GetForProfile(
-                ActiveSpaceProfile())) {
-      AutocompleteMatch match;
-      classifier->Classify(base::UTF8ToUTF16(input), /*prefer_keyword=*/false,
-                           /*allow_exact_keyword_match=*/false,
-                           metrics::OmniboxEventProto::OTHER, &match, nullptr);
-      url = match.destination_url;
+    Profile* profile = DisplayedProfile();
+    if (profile) {
+      AutocompleteClassifier* classifier =
+          AutocompleteClassifierFactory::GetForProfile(profile);
+      if (classifier) {
+        AutocompleteMatch match;
+        classifier->Classify(base::UTF8ToUTF16(input), /*prefer_keyword=*/false,
+                             /*allow_exact_keyword_match=*/false,
+                             metrics::OmniboxEventProto::OTHER, &match,
+                             nullptr);
+        url = match.destination_url;
+      }
     }
   }
   if (!url.is_valid()) {
@@ -2634,99 +2550,140 @@ void TangentBrowserView::HandleNavigate(const std::string& target,
 }
 
 void TangentBrowserView::OpenGpuiUrl(const std::string& target,
-                                     const GURL& url) {
+                                     const GURL& url,
+                                     const base::Uuid& saved_guid) {
+  if (!pending_space_id_.empty()) {
+    return;
+  }
+  const std::string space_id = ActiveSpaceIdString();
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  if (!space) {
+    return;
+  }
+
   const bool has_transplant =
       transplant_controller_ && transplant_controller_->has_transplant();
+  const DisplayContext display =
+      CommittedDisplayContext(browser(), viewport_id_, space_id);
+  Browser* owner = display.owner_browser;
+  if (has_transplant && owner != transplant_controller_->home_browser()) {
+    owner = nullptr;
+  }
+  if (owner &&
+      (owner->IsDeleteScheduled() || owner->IsAttemptingToCloseBrowser() ||
+       owner->profile()->GetBaseName().AsUTF8Unsafe() != space->profile_key)) {
+    owner = nullptr;
+  }
 
-  // A FOREIGN space is displayed with NO live transplant (its Landing — the
-  // empty state — or the gap before an attach): the navigate must land in
-  // the SPACE's profile, not this window's. Opening in the host profile here
-  // was the "palette searches from space N land in space 1" bug — the tab
-  // materialized in the host strip and Reconcile filed it into a host-
-  // profile space. Route through the space profile's headless home instead:
-  // ensure/create is async-tolerant (may load the profile from disk), and
-  // the callback carries the rule-11 stale-guard — a navigate for a space
-  // this window no longer displays must no-op. Any `target` takes this path:
-  // with no transplant there is no foreign "current tab" to load into, so a
-  // new tab in the foreign home is the only correct materialization.
-  std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(ActiveSpaceIdString());
-  if (!has_transplant && space &&
-      space->profile_key !=
-          browser()->profile()->GetBaseName().AsUTF8Unsafe() &&
-      transplant_controller_) {
-    std::array<uint8_t, 16> space_bytes = space->id;
-    transplant_controller_->EnsureHiddenBrowser(
-        space->profile_key,
-        base::BindOnce(
-            [](base::WeakPtr<TangentBrowserView> self,
-               std::array<uint8_t, 16> space_bytes, GURL url, Browser* home) {
-              if (!self || !self->transplant_controller_ || !home) {
-                return;
-              }
-              const std::string space_id =
-                  SpaceRegistry::IdToString(space_bytes);
-              // Stale-switch guard (rule 11): the user may have switched
-              // away while the profile loaded.
-              if (space_id != self->ActiveSpaceIdString()) {
-                return;
-              }
-              // The home adopts the displayed space FIRST so the reconcile
-              // files the new tab into the space shown here — the exact
-              // attribution the wrong-profile bug broke.
-              if (auto* home_view = views::AsViewClass<TangentBrowserView>(
-                      BrowserView::GetBrowserViewForBrowser(home))) {
-                home_view->AdoptDisplayedSpace(space_id);
-              }
-              chrome::AddTabAt(home, url, /*index=*/-1, /*foreground=*/true);
-              SpaceTabRegistry::ReconcileProfile(home->profile());
-              if (content::WebContents* contents =
-                      home->tab_strip_model()->GetActiveWebContents()) {
-                self->MountDisplayedSpace(
-                    home->profile(), space_id,
-                    sessions::SessionTabHelper::IdForTab(contents).id());
-              }
-              self->UpdateSpaceEmptyState();
-              self->SyncSpacesToGpui();
-              self->SyncTabsToGpui();
-              self->RebindExtensionActionsToDisplayedProfile();
-            },
-            weak_factory_.GetWeakPtr(), space_bytes, url));
+  if (!saved_guid.is_valid() && target != "new_tab" && owner &&
+      owner->tab_strip_model()->GetActiveWebContents()) {
+    if (has_transplant) {
+      transplant_controller_->LoadInCurrent(url);
+    } else {
+      owner->OpenGURL(url, WindowOpenDisposition::CURRENT_TAB);
+    }
     return;
   }
 
-  if (target == "new_tab") {
-    if (has_transplant) {
-      // A foreign space is shown: open the new tab in its home (foreign-
-      // profile) Browser and re-transplant it, so the URL lands in the correct
-      // profile rather than this window's.
-      transplant_controller_->OpenInNewTab(url);
-      SyncTabsToGpui();
+  // New tabs require the committed permanent space host. Missing ownership is
+  // an invariant failure; never guess a shell or parking Browser.
+  if (owner) {
+    MaterializeGpuiUrlInSpace(owner, space_id, url, saved_guid);
+    return;
+  }
+  LOG(ERROR) << "Cannot materialize URL: committed space has no host "
+             << space_id;
+}
+
+void TangentBrowserView::MaterializeGpuiUrlInSpace(
+    Browser* owner,
+    const std::string& space_id,
+    const GURL& url,
+    const base::Uuid& saved_guid) {
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  if (!owner || !space || !url.is_valid() || owner->IsDeleteScheduled() ||
+      owner->IsAttemptingToCloseBrowser() ||
+      owner->profile()->GetBaseName().AsUTF8Unsafe() != space->profile_key) {
+    LOG(ERROR) << "Rejected new-tab materialization with mismatched space "
+               << space_id;
+    return;
+  }
+
+  // Snapshot the durable binding before AddTabAt. It owns identity while the
+  // tab is unloaded; rematerialization must restore that UUID, not allocate a
+  // new identity and rewrite a live-tab registry.
+  bool persistent_favorite = false;
+  base::Uuid tab_uuid;
+  if (saved_guid.is_valid()) {
+    TangentSavedTabBridge* bridge =
+        TangentSavedTabBridge::GetForProfile(owner->profile());
+    const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+    std::optional<TangentSavedTabBridge::Row> row =
+        bridge ? bridge->RowForSavedId(space_uuid, saved_guid) : std::nullopt;
+    if (!row || !row->tab.tangent_tab_id().has_value()) {
+      LOG(ERROR) << "Cannot materialize Saved row without durable identity";
       return;
     }
-    const DisplayContext display =
-        DisplayContextRegistry::GetInstance()->ForViewport(browser());
-    Browser* owner =
-        display.owner_browser ? display.owner_browser.get() : browser();
+    tab_uuid = *row->tab.tangent_tab_id();
+    persistent_favorite =
+        row->tab.tangent_unloaded_favorite().value_or(false);
+  }
+
+  content::WebContents* contents = nullptr;
+  if (saved_guid.is_valid()) {
+    sessions::SerializedNavigationEntry navigation;
+    navigation.set_index(0);
+    navigation.set_virtual_url(url);
+    navigation.set_transition_type(ui::PAGE_TRANSITION_AUTO_BOOKMARK);
+    navigation.set_is_restored(true);
+    std::vector<sessions::SerializedNavigationEntry> navigations;
+    navigations.push_back(std::move(navigation));
+    std::map<std::string, std::string> extra_data;
+    extra_data.emplace(std::string(TangentTabId::kExtraDataKey),
+                       tab_uuid.AsLowercaseString());
+    contents = chrome::AddRestoredTab(
+        owner, navigations, owner->tab_strip_model()->count(),
+        /*selected_navigation=*/0, /*extension_app_id=*/std::string(),
+        /*group=*/std::nullopt, /*select=*/true,
+        /*pin=*/persistent_favorite, base::TimeTicks(), base::Time(),
+        /*session_storage_namespace=*/nullptr,
+        sessions::SerializedUserAgentOverride(), extra_data,
+        /*from_session_restore=*/false,
+        /*is_active_browser=*/std::nullopt);
+  } else {
     chrome::AddTabAt(owner, url, /*index=*/-1, /*foreground=*/true);
+    contents = owner->tab_strip_model()->GetActiveWebContents();
+  }
+  if (!contents || Profile::FromBrowserContext(contents->GetBrowserContext()) !=
+                       owner->profile()) {
+    LOG(ERROR) << "New tab has no profile-consistent WebContents for space "
+               << space_id;
     return;
   }
 
-  if (has_transplant) {
-    // Current-tab navigation targets the transplanted foreign contents.
-    transplant_controller_->LoadInCurrent(url);
-    SyncTabsToGpui();
-    return;
-  }
-  const DisplayContext display =
-      DisplayContextRegistry::GetInstance()->ForViewport(browser());
-  Browser* owner =
-      display.owner_browser ? display.owner_browser.get() : browser();
-  if (owner->tab_strip_model()->GetActiveWebContents()) {
-    owner->OpenGURL(url, WindowOpenDisposition::CURRENT_TAB);
+  if (saved_guid.is_valid()) {
+    const base::Uuid* restored_id = TangentTabId::Get(contents);
+    if (!restored_id || *restored_id != tab_uuid) {
+      owner->tab_strip_model()->CloseWebContentsAt(
+          owner->tab_strip_model()->GetIndexOfWebContents(contents),
+          TabCloseTypes::CLOSE_NONE);
+      LOG(ERROR) << "Failed to restore Saved tab stable identity";
+      return;
+    }
+    TangentSavedTabBridge::GetForProfile(owner->profile())
+        ->SetUnloadedFavorite(base::Uuid::ParseLowercase(space_id), saved_guid,
+                              std::nullopt);
   } else {
-    chrome::AddTabAt(owner, url, /*index=*/-1, /*foreground=*/true);
+    TangentTabId::GetOrCreate(contents);
   }
+  if (transplant_controller_) {
+    transplant_controller_->Attach(contents, owner, space->id);
+  }
+  UpdateSpaceEmptyState();
+  SyncTabsToAllWindows();
+  SyncSavedTabsToAllWindows();
 }
 
 void TangentBrowserView::EnterGhostMode(const std::string& tab_uuid,
@@ -2810,138 +2767,97 @@ void TangentBrowserView::OnTabPinnedStateChanged(tabs::TabInterface* tab,
 }
 
 void TangentBrowserView::HandleTabClosed(const std::string& tab_id) {
-  int32_t session_id = SessionIdFromTabUuidString(tab_id);
-  if (session_id < 0) {
+  if (!pending_space_id_.empty()) {
     return;
   }
-  // Close through the OWNING model: the foreign profile's hidden home browser
-  // when a cross-profile space is shown, else this window's own profile.
-  Profile* space_profile = ActiveSpaceProfile();
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->GetProfile() != space_profile) {
-      continue;
-    }
-    TabStripModel* model = window->GetTabStripModel();
-    for (int i = 0; i < model->count(); i++) {
-      content::WebContents* contents = model->GetWebContentsAt(i);
-      if (!contents ||
-          sessions::SessionTabHelper::IdForTab(contents).id() != session_id) {
-        continue;
-      }
-      // Closing the currently transplanted tab: detach its NSView back to its
-      // home window BEFORE destroying it, so the transplant host never dangles.
-      // Then re-transplant the home's newly-activated tab (or leave detached
-      // when the space empties).
-      Browser* home = window->GetBrowserForMigrationOnly();
-      bool closing_transplant =
-          transplant_controller_ &&
-          transplant_controller_->transplanted_contents() == contents;
-      std::array<uint8_t, 16> space_bytes{};
-      if (closing_transplant) {
-        space_bytes = transplant_controller_->space_id();
-        transplant_controller_->Detach();
-      }
-      model->CloseWebContentsAt(i,
-                                TabCloseTypes::CLOSE_USER_GESTURE |
-                                    TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
-      if (closing_transplant) {
-        if (content::WebContents* next = model->GetActiveWebContents();
-            next && transplant_controller_) {
-          transplant_controller_->Attach(next, home, space_bytes);
-        }
-        SyncSpacesToGpui();
-        SyncTabsToGpui();
-      }
-      return;
-    }
+  const base::Uuid tab_uuid = ParseTabUuid(tab_id);
+  Browser* home = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  if (!tab_uuid.is_valid() || !home ||
+      !TangentPresenterManager::GetInstance()->IsCommittedPresentation(
+          viewport_id_, ActiveSpaceIdString(), home)) {
+    return;
   }
+  TabStripModel* model = home->tab_strip_model();
+  content::WebContents* contents = FindTabByUuidInModel(model, tab_uuid);
+  const int index = model->GetIndexOfWebContents(contents);
+  if (!contents || index == TabStripModel::kNoTab) {
+    return;
+  }
+  // Detach before destruction. The host's deferred TabStripModel observer is
+  // responsible for the single authoritative reconciliation onto the next
+  // active tab or Landing; close commands do not duplicate that state machine.
+  model->CloseWebContentsAt(index,
+                            TabCloseTypes::CLOSE_USER_GESTURE |
+                                TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
 }
 
 void TangentBrowserView::HandleTabArchived(const std::string& tab_id) {
-  int32_t session_id = SessionIdFromTabUuidString(tab_id);
-  if (session_id < 0) {
+  if (!pending_space_id_.empty()) {
     return;
   }
-  Profile* space_profile = ActiveSpaceProfile();
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->GetProfile() != space_profile) {
-      continue;
-    }
-    TabStripModel* model = window->GetTabStripModel();
-    for (int i = 0; i < model->count(); i++) {
-      content::WebContents* contents = model->GetWebContentsAt(i);
-      if (!contents ||
-          sessions::SessionTabHelper::IdForTab(contents).id() != session_id) {
-        continue;
-      }
-      ArchivedTab archived;
-      archived.url = contents->GetVisibleURL().spec();
-      archived.title = base::UTF16ToUTF8(contents->GetTitle());
-      if (archived.title.empty() || archived.title == "about:blank") {
-        std::string host(contents->GetVisibleURL().host());
-        archived.title = host.empty() ? "Untitled" : host;
-      }
-      if (content::NavigationEntry* entry =
-              contents->GetController().GetVisibleEntry()) {
-        const content::FaviconStatus& favicon = entry->GetFavicon();
-        if (favicon.valid && !favicon.image.IsEmpty()) {
-          scoped_refptr<base::RefCountedMemory> png =
-              favicon.image.As1xPNGBytes();
-          if (png && png->size() > 0) {
-            archived.favicon_png =
-                std::vector<uint8_t>(png->begin(), png->end());
-          }
-        }
-      }
-      SpaceTabRegistry::ForSpace(ActiveSpaceIdString())
-          ->Archive(std::move(archived));
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  TabStripModel* model = host ? host->tab_strip_model() : nullptr;
+  content::WebContents* contents =
+      FindTabByUuidInModel(model, ParseTabUuid(tab_id));
+  const int index = model ? model->GetIndexOfWebContents(contents)
+                          : TabStripModel::kNoTab;
+  if (!contents || index == TabStripModel::kNoTab) {
+    return;
+  }
 
-      // Close through the owning model, transplant-aware (mirrors
-      // HandleTabClosed).
-      Browser* home = window->GetBrowserForMigrationOnly();
-      bool closing_transplant =
-          transplant_controller_ &&
-          transplant_controller_->transplanted_contents() == contents;
-      std::array<uint8_t, 16> space_bytes{};
-      if (closing_transplant) {
-        space_bytes = transplant_controller_->space_id();
-        transplant_controller_->Detach();
+  // Snapshot a reopenable record before the host mutation. The durable
+  // archive is metadata; live ownership and selection remain solely in the
+  // committed host model.
+  ArchivedTab archived;
+  archived.url = contents->GetVisibleURL().spec();
+  archived.title = base::UTF16ToUTF8(contents->GetTitle());
+  if (archived.title.empty() || archived.title == "about:blank") {
+    const std::string url_host(contents->GetVisibleURL().host());
+    archived.title = url_host.empty() ? "Untitled" : url_host;
+  }
+  if (content::NavigationEntry* entry =
+          contents->GetController().GetVisibleEntry()) {
+    const content::FaviconStatus& favicon = entry->GetFavicon();
+    if (favicon.valid && !favicon.image.IsEmpty()) {
+      scoped_refptr<base::RefCountedMemory> png =
+          favicon.image.As1xPNGBytes();
+      if (png && png->size() > 0) {
+        archived.favicon_png =
+            std::vector<uint8_t>(png->begin(), png->end());
       }
-      model->CloseWebContentsAt(i,
-                                TabCloseTypes::CLOSE_USER_GESTURE |
-                                    TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
-      if (closing_transplant) {
-        if (content::WebContents* next = model->GetActiveWebContents();
-            next && transplant_controller_) {
-          transplant_controller_->Attach(next, home, space_bytes);
-        }
-        SyncSpacesToGpui();
-      }
-      SyncTabsToAllWindows();
-      SyncArchivedTabsToGpui();
-      return;
     }
   }
+  SpaceTabRegistry::ForSpace(ActiveSpaceIdString())
+      ->Archive(std::move(archived));
+
+  if (transplant_controller_ &&
+      transplant_controller_->transplanted_contents() == contents) {
+    transplant_controller_->Detach();
+  }
+  model->CloseWebContentsAt(index,
+                            TabCloseTypes::CLOSE_USER_GESTURE |
+                                TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  // The host observer owns selection/Landing reconciliation after close.
+  SyncArchivedTabsToGpui();
 }
 
 void TangentBrowserView::HandleReopenArchived(size_t index) {
+  if (!pending_space_id_.empty() || !DisplayedProfile()) {
+    return;
+  }
   SpaceTabRegistry* registry =
       SpaceTabRegistry::ForSpace(ActiveSpaceIdString());
   if (index >= registry->archived().size()) {
     return;
   }
   GURL url(registry->archived()[index].url);
-  registry->RemoveArchived(index);
-  if (url.is_valid()) {
-    // Reopen into the active space's window (same-profile: browser() is that
-    // profile; cross-profile reopen is a Phase-2 edge case). ReconcileProfile
-    // adopts the new tab into the active space (no saved_guid => plain Today).
-    chrome::AddTabAt(browser(), url, /*index=*/-1, /*foreground=*/true);
-    SpaceTabRegistry::ReconcileProfile(ActiveSpaceProfile());
+  if (!url.is_valid()) {
+    return;
   }
-  SyncTabsToAllWindows();
+  registry->RemoveArchived(index);
+  OpenGpuiUrl("new_tab", url);
   SyncArchivedTabsToGpui();
 }
 
@@ -2965,209 +2881,112 @@ void TangentBrowserView::SyncArchivedTabsToGpui() {
 }
 
 void TangentBrowserView::HandleTabPinToggled(const std::string& tab_id) {
-  int32_t session_id = SessionIdFromTabUuidString(tab_id);
-  if (session_id < 0) {
+  if (!pending_space_id_.empty()) {
     return;
   }
-  // Toggle Chrome's pin state on whichever window of the ACTIVE SPACE's profile
-  // owns the tab (the foreign hidden home browser when a cross-profile space is
-  // shown). SetTabPinned moves the tab into the pinned run at the strip front;
-  // the resulting OnTabPinnedStateChanged (and, when it moves,
-  // OnTabStripModelChanged) re-syncs GPUI, which flips the tab between the
-  // regular list and the favicon grid.
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->GetProfile() != ActiveSpaceProfile()) {
-      continue;
-    }
-    TabStripModel* model = window->GetTabStripModel();
-    for (int i = 0; i < model->count(); i++) {
-      content::WebContents* contents = model->GetWebContentsAt(i);
-      if (contents &&
-          sessions::SessionTabHelper::IdForTab(contents).id() == session_id) {
-        bool now_pinned = !model->IsTabPinned(i);
-        model->SetTabPinned(i, now_pinned);
-        // Mirror into the registry immediately. Reconcile also refreshes pin
-        // flags, but keeping the source of truth in step avoids a transient
-        // where the pushed partition disagrees with the model.
-        SpaceTabRegistry::ForSpace(ActiveSpaceIdString())
-            ->SetPinned(session_id, now_pinned);
-        return;
-      }
-    }
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  TabStripModel* model = host ? host->tab_strip_model() : nullptr;
+  content::WebContents* contents =
+      FindTabByUuidInModel(model, ParseTabUuid(tab_id));
+  const int index = model ? model->GetIndexOfWebContents(contents)
+                          : TabStripModel::kNoTab;
+  if (!contents || index == TabStripModel::kNoTab) {
+    return;
   }
+  model->SetTabPinned(index, !model->IsTabPinned(index));
 }
 
 void TangentBrowserView::HandleTabMuteToggled(const std::string& tab_id) {
-  int32_t session_id = SessionIdFromTabUuidString(tab_id);
-  if (session_id < 0) {
+  if (!pending_space_id_.empty()) {
     return;
   }
-  // Same shared-pool walk as HandleTabPinToggled: mute/unmute whichever window
-  // of the ACTIVE SPACE's profile owns the tab (the foreign hidden home browser
-  // when a cross-profile space is shown), then re-sync so the icon flips
-  // immediately (SetAudioMuted also fires INVALIDATE_TYPE_AUDIO, but syncing
-  // here avoids waiting on the async ScheduleUIUpdate coalescer).
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->GetProfile() != ActiveSpaceProfile()) {
-      continue;
-    }
-    TabStripModel* model = window->GetTabStripModel();
-    for (int i = 0; i < model->count(); i++) {
-      content::WebContents* contents = model->GetWebContentsAt(i);
-      if (contents &&
-          sessions::SessionTabHelper::IdForTab(contents).id() == session_id) {
-        contents->SetAudioMuted(!contents->IsAudioMuted());
-        SyncTabsToAllWindows();
-        return;
-      }
-    }
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  content::WebContents* contents =
+      host ? FindTabByUuidInModel(host->tab_strip_model(),
+                                  ParseTabUuid(tab_id))
+           : nullptr;
+  if (!contents) {
+    return;
   }
+  contents->SetAudioMuted(!contents->IsAudioMuted());
+  SyncTabsToAllWindows();
 }
 
 void TangentBrowserView::HandleTabReordered(const std::string& tab_id,
                                             int to_index) {
-  int32_t session_id = SessionIdFromTabUuidString(tab_id);
-  if (session_id < 0 || to_index < 0) {
+  if (!pending_space_id_.empty()) {
     return;
   }
-  // ORDER lives ONLY in the registry now. `to_index` is the tab's final index
-  // in the flat list pushed to GPUI (== registry order; GPUI re-partitions
-  // pinned-first for display but emits union/flat indices). Reposition the
-  // entry and re-push; NO TabStripModel move happens, so cross-window ownership
-  // and per-model order stay irrelevant to what the user sees.
-  SpaceTabRegistry::ForSpace(ActiveSpaceIdString())
-      ->MoveToIndex(session_id, static_cast<size_t>(to_index));
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  TabStripModel* model = host ? host->tab_strip_model() : nullptr;
+  content::WebContents* contents =
+      FindTabByUuidInModel(model, ParseTabUuid(tab_id));
+  const int from_index = model ? model->GetIndexOfWebContents(contents)
+                               : TabStripModel::kNoTab;
+  if (to_index < 0 || !model || from_index == TabStripModel::kNoTab ||
+      to_index >= model->count()) {
+    return;
+  }
+  model->MoveWebContentsAt(from_index, to_index,
+                           /*select_after_move=*/false);
   SyncTabsToAllWindows();
 }
 
 void TangentBrowserView::HandleSplitCreate(const std::string& other_tab_id) {
-  int32_t other_session = SessionIdFromTabUuidString(other_tab_id);
-  if (other_session < 0) {
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  if (!host || host->profile() != ActiveSpaceProfile()) {
     return;
   }
-  Browser* owner = EffectiveCommandBrowser();
-  if (!owner || owner->profile() != ActiveSpaceProfile()) {
+  TabStripModel* model = host->tab_strip_model();
+  content::WebContents* other =
+      FindTabByUuidInModel(model, ParseTabUuid(other_tab_id));
+  const int other_index = model->GetIndexOfWebContents(other);
+  const int active_index = model->active_index();
+  if (!other || other_index == TabStripModel::kNoTab || active_index < 0 ||
+      active_index == other_index) {
     return;
   }
-  TabStripModel* own_model = owner->tab_strip_model();
-  content::WebContents* active = own_model->GetActiveWebContents();
-  if (!active) {
+  // Both panes must already belong to this one authoritative host. A lookup in
+  // another Browser followed by a detach/append would reintroduce distributed
+  // membership and is therefore an invariant failure, not a move-here path.
+  if (model->GetSplitForTab(active_index).has_value() ||
+      model->GetSplitForTab(other_index).has_value()) {
     return;
   }
-  int32_t active_session = sessions::SessionTabHelper::IdForTab(active).id();
-  if (active_session == other_session) {
-    return;  // Cannot split a tab with itself.
-  }
-  // The anchor (active tab) must not already be in a split (AddToNewSplit
-  // CHECKs it).
-  if (own_model->GetSplitForTab(own_model->active_index()).has_value()) {
-    return;
-  }
-
-  int other_index = -1;
-  for (int i = 0; i < own_model->count(); i++) {
-    content::WebContents* c = own_model->GetWebContentsAt(i);
-    if (c && sessions::SessionTabHelper::IdForTab(c).id() == other_session) {
-      other_index = i;
-      break;
-    }
-  }
-  if (other_index < 0) {
-    bool moved = false;
-    for (BrowserWindowInterface* other : GetAllBrowserWindowInterfaces()) {
-      if (other->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-          other->GetProfile() != owner->profile() ||
-          other->GetBrowserForMigrationOnly() == owner) {
-        continue;
-      }
-      TabStripModel* other_model = other->GetTabStripModel();
-      for (int i = 0; i < other_model->count(); i++) {
-        content::WebContents* c = other_model->GetWebContentsAt(i);
-        if (!c ||
-            sessions::SessionTabHelper::IdForTab(c).id() != other_session) {
-          continue;
-        }
-        if (i == other_model->active_index()) {
-          BrowserView* donor_view = BrowserView::GetBrowserViewForBrowser(
-              other->GetBrowserForMigrationOnly());
-          if (auto* donor =
-                  views::AsViewClass<TangentBrowserView>(donor_view)) {
-            donor->EnterGhostMode(other_tab_id,
-                                  base::UTF16ToUTF8(c->GetTitle()));
-          }
-        }
-        std::unique_ptr<tabs::TabModel> detached =
-            other_model->DetachTabAtForInsertion(i);
-        own_model->AppendTab(std::move(detached), /*foreground=*/false);
-        moved = true;
-        break;
-      }
-      if (moved) {
-        break;
-      }
-    }
-    // Re-locate after the move (now at the end of our model).
-    for (int i = 0; i < own_model->count(); i++) {
-      content::WebContents* c = own_model->GetWebContentsAt(i);
-      if (c && sessions::SessionTabHelper::IdForTab(c).id() == other_session) {
-        other_index = i;
-        break;
-      }
-    }
-  }
-  if (other_index < 0) {
-    return;  // `other` not found in any same-profile window.
-  }
-  int active_index = own_model->active_index();
-  if (active_index < 0 || active_index == other_index ||
-      own_model->GetSplitForTab(other_index).has_value()) {
-    return;
-  }
-
   // Native split: AddToNewSplit creates a SplitTabId from the active tab +
   // {other_index}, reorders them contiguous, and drives MultiContentsView via
   // the stock OnSplitTabChanged -> ShowSplitView path (already at the island).
-  own_model->AddToNewSplit({other_index},
-                           split_tabs::SplitTabVisualData(
-                               split_tabs::SplitTabLayout::kSideBySide, 0.5),
-                           split_tabs::SplitTabCreatedSource::kTabContextMenu);
-
-  // Record the display / session grouping (no-op if the OnSplitTabChanged
-  // observer already added it during AddToNewSplit). Primary = anchor (active).
-  SpaceTabRegistry::ForSpace(ActiveSpaceIdString())
-      ->AddSplit(active_session, other_session);
+  model->AddToNewSplit({other_index},
+                       split_tabs::SplitTabVisualData(
+                           split_tabs::SplitTabLayout::kSideBySide, 0.5),
+                       split_tabs::SplitTabCreatedSource::kTabContextMenu);
   SyncTabsToAllWindows();
 }
 
 void TangentBrowserView::HandleSplitClose() {
-  Browser* owner = EffectiveCommandBrowser();
-  if (!owner || owner->profile() != ActiveSpaceProfile()) {
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  if (!host || host->profile() != ActiveSpaceProfile()) {
     return;
   }
-  TabStripModel* own_model = owner->tab_strip_model();
-  int active_index = own_model->active_index();
+  TabStripModel* model = host->tab_strip_model();
+  const int active_index = model->active_index();
   if (active_index < 0) {
     return;
   }
   std::optional<split_tabs::SplitTabId> split =
-      own_model->GetSplitForTab(active_index);
+      model->GetSplitForTab(active_index);
   if (!split.has_value()) {
     return;
   }
-  int32_t active_session = -1;
-  if (content::WebContents* active = own_model->GetActiveWebContents()) {
-    active_session = sessions::SessionTabHelper::IdForTab(active).id();
-  }
   // Explicit unsplit: RemoveSplit dissolves the SplitTabId and KEEPS both tabs
   // (preserving group/pin). Fires OnSplitTabChanged(kRemoved), which also
-  // prunes the registry SpaceSplit for its members.
-  own_model->RemoveSplit(*split);
-  if (active_session >= 0) {
-    SpaceTabRegistry::ForSpace(ActiveSpaceIdString())
-        ->RemoveSplit(active_session);
-  }
+  // updates the temporary persistence projection for its members.
+  model->RemoveSplit(*split);
   SyncTabsToAllWindows();
 }
 
@@ -3192,64 +3011,31 @@ void TangentBrowserView::OnSplitTabChanged(const SplitTabChange& change) {
   // CloseSplitView) so MultiContentsView lays the two panes out at the island.
   BrowserView::OnSplitTabChanged(change);
 
-  SpaceTabRegistry* registry =
-      SpaceTabRegistry::ForSpace(ActiveSpaceIdString());
-  if (change.type == SplitTabChange::Type::kRemoved) {
-    if (const SplitTabChange::RemovedChange* removed =
-            change.GetRemovedChange()) {
-      for (const auto& tab_pair : removed->tabs()) {
-        if (content::WebContents* c = tab_pair.first->GetContents()) {
-          registry->RemoveSplit(sessions::SessionTabHelper::IdForTab(c).id());
-        }
-      }
-    }
-  } else if (change.model->ContainsSplit(change.split_id)) {
-    // Added / visuals / contents: mirror the live ratio + active pane into the
-    // registry SpaceSplit (GetSplitData CHECKs the split exists, hence the
-    // ContainsSplit guard above).
-    if (split_tabs::SplitTabData* data =
-            change.model->GetSplitData(change.split_id)) {
-      std::vector<tabs::TabInterface*> tabs = data->ListTabs();
-      if (tabs.size() == 2 && tabs[0]->GetContents() &&
-          tabs[1]->GetContents()) {
-        int32_t s0 =
-            sessions::SessionTabHelper::IdForTab(tabs[0]->GetContents()).id();
-        int32_t s1 =
-            sessions::SessionTabHelper::IdForTab(tabs[1]->GetContents()).id();
-        registry->SetSplitRatio(s0, data->visual_data()->split_ratio());
-        int32_t active_session = -1;
-        if (content::WebContents* active =
-                change.model->GetActiveWebContents()) {
-          active_session = sessions::SessionTabHelper::IdForTab(active).id();
-        }
-        registry->SetSplitActive(s0, active_session == s1 ? 1 : 0);
-      }
-    }
-  }
-
   SuppressNativeSplitChrome();
 
-  // Refresh registry order + re-push the sidebar grouping. Deferred one task
+  // Re-push the host-derived sidebar grouping. Deferred one task
   // like OnTabStripModelChanged: this observer can fire mid tab-strip mutation
   // (AddToNewSplit reorders), where the synchronous serialize is unsafe.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE,
-      base::BindOnce(
-          [](base::WeakPtr<TangentBrowserView> view) {
-            if (!view) {
-              return;
-            }
-            SpaceTabRegistry::ReconcileProfile(view->browser()->profile());
-            SyncTabsToAllWindows();
-            // Extension action badge/title/popup state is per active
-            // tab; re-push this window's actions on any strip change
-            // (which includes active-tab selection).
-            view->SyncExtensionActionsToGpui();
-          },
-          weak_factory_.GetWeakPtr()));
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<TangentBrowserView> view) {
+                       if (!view) {
+                         return;
+                       }
+                       SyncTabsToAllWindows();
+                       // Extension action badge/title/popup state is per active
+                       // tab; re-push this window's actions on any strip change
+                       // (which includes active-tab selection).
+                       view->SyncExtensionActionsToGpui();
+                     },
+                     weak_factory_.GetWeakPtr()));
 }
 
 void TangentBrowserView::HandleCreateSpace() {
+  Profile* profile = DisplayedProfile();
+  if (!pending_space_id_.empty() || !profile) {
+    return;
+  }
   // Space != profile (user model): '+' creates a new space in the CURRENT
   // profile — profiles are only the isolation layer, and a fresh one is a
   // separate, deliberate action (space menu). The new space starts empty
@@ -3257,12 +3043,10 @@ void TangentBrowserView::HandleCreateSpace() {
   // space immediately — no profile creation, no window choreography.
   size_t space_number = SpaceRegistry::GetInstance()->spaces().size() + 1;
   std::string space_name = "Space " + base::NumberToString(space_number);
-  SpaceRegistry::GetInstance()->AddSpace(
+  const Space& new_space = SpaceRegistry::GetInstance()->AddSpace(
       space_name, "\xF0\x9F\x8C\x90",  // 🌐
-      browser()->profile()->GetBaseName().AsUTF8Unsafe(),
-      /*set_active=*/true);
-  std::string new_space_id = SpaceRegistry::IdToString(
-      SpaceRegistry::GetInstance()->active_space_id());
+      profile->GetBaseName().AsUTF8Unsafe(), /*set_active=*/false);
+  const std::string new_space_id = SpaceRegistry::IdToString(new_space.id);
   // Route through the normal switch path so a freshly-created (always empty)
   // space shows its Landing surface — same as switching to one via the rail —
   // instead of leaving the previous space's page painting in the island.
@@ -3287,11 +3071,20 @@ void TangentBrowserView::SyncSpacesToAllWindows() {
 }
 
 std::string TangentBrowserView::ActiveSpaceIdString() {
+  if (!viewport_id_.empty()) {
+    std::string committed =
+        TangentPresenterManager::GetInstance()->GetCommittedSpaceId(
+            viewport_id_);
+    if (!committed.empty()) {
+      return committed;
+    }
+  }
   if (!active_space_id_.empty()) {
     return active_space_id_;
   }
-  // Derive the default: the registry-active space when it belongs to this
-  // window's profile, else the profile's first space. Cached once derived.
+  // Before the first mount there is no committed presentation yet. Choose one
+  // startup candidate from durable catalog metadata; after MountSpace commits,
+  // WorkspaceState above is the only runtime authority.
   SpaceRegistry* registry = SpaceRegistry::GetInstance();
   std::string profile_key = browser()->profile()->GetBaseName().AsUTF8Unsafe();
   std::optional<Space> active = registry->FindSpace(
@@ -3312,36 +3105,49 @@ std::string TangentBrowserView::ActiveSpaceIdString() {
 Profile* TangentBrowserView::ActiveSpaceProfile() {
   std::optional<Space> space =
       SpaceRegistry::GetInstance()->FindSpace(ActiveSpaceIdString());
-  if (space) {
-    std::string own_key = browser()->profile()->GetBaseName().AsUTF8Unsafe();
-    if (space->profile_key != own_key) {
-      ProfileManager* manager = g_browser_process->profile_manager();
-      base::FilePath user_data_dir;
-      if (manager &&
-          base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
-        if (Profile* loaded = manager->GetProfileByPath(
-                user_data_dir.Append(space->profile_key))) {
-          return loaded;
-        }
-      }
+  if (!space) {
+    return nullptr;
+  }
+  std::string own_key = browser()->profile()->GetBaseName().AsUTF8Unsafe();
+  if (space->profile_key == own_key) {
+    return browser()->profile();
+  }
+  ProfileManager* manager = g_browser_process->profile_manager();
+  base::FilePath user_data_dir;
+  if (manager &&
+      base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
+    if (Profile* loaded = manager->GetProfileByPath(
+            user_data_dir.Append(space->profile_key))) {
+      return loaded;
     }
   }
-  return browser()->profile();
-}
-
-void TangentBrowserView::AdoptDisplayedSpace(const std::string& space_id) {
-  // Caching this on the (hidden) home browser makes ReconcileProfile's
-  // WindowSpaceResolver return the DISPLAYED foreign space for this window, so
-  // newly discovered tabs (window.open/popups on the transplanted contents) are
-  // assigned to that space's partition instead of the profile's first space.
-  active_space_id_ = space_id;
+  // An unloaded foreign profile is an explicit null-owner state. Returning
+  // the viewport shell profile here poisons reconciliation, autocomplete,
+  // saved tabs, and extension commands with the wrong isolation context.
+  return nullptr;
 }
 
 void TangentBrowserView::MountDisplayedSpace(Profile* profile,
                                              const std::string& space_id,
-                                             int32_t preferred_session_id) {
+                                             bool commit_selection) {
+  if (!commit_selection && !pending_space_id_.empty()) {
+    VLOG(1) << "Deferring non-selection mount while space selection is pending";
+    return;
+  }
   if (!profile || space_id.empty() || viewport_id_.empty() ||
       headless_home_browser_ || !transplant_controller_) {
+    return;
+  }
+
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  if (!space || profile->GetBaseName().AsUTF8Unsafe() != space->profile_key) {
+    PresenterTransactionResult rejected;
+    rejected.status = PresenterTransactionStatus::kInvalidRequest;
+    rejected.viewport_id = viewport_id_;
+    rejected.space_id = space_id;
+    OnPresenterMountCompleted(space_id, commit_selection,
+                              std::move(rejected));
     return;
   }
 
@@ -3349,18 +3155,87 @@ void TangentBrowserView::MountDisplayedSpace(Profile* profile,
   // transaction moves that owning TabModel into parking. Holding an attached
   // view across detach/insert is the old single-WebContents ownership race.
   transplant_controller_->Detach();
+  // Detach creates a real presentation gap even when the logical partition is
+  // non-empty. Put the GPUI Landing over that gap until the new presenter and
+  // native attachment commit; never expose the transparent viewport shell.
+  UpdateSpaceEmptyState();
+  RefreshDisplayContext();
   TangentPresenterManager::GetInstance()->MountSpace(
       viewport_id_, profile, space_id,
       base::BindOnce(&TangentBrowserView::OnPresenterMountCompleted,
-                     weak_factory_.GetWeakPtr(), preferred_session_id));
+                     weak_factory_.GetWeakPtr(), space_id, commit_selection));
 }
 
 void TangentBrowserView::OnPresenterMountCompleted(
-    int32_t preferred_session_id,
+    const std::string& expected_space_id,
+    bool commit_selection,
     PresenterTransactionResult result) {
+  const bool request_is_current =
+      commit_selection ? pending_space_id_ == expected_space_id
+                       : ActiveSpaceIdString() == expected_space_id;
+  if (!request_is_current) {
+    VLOG(1) << "Ignoring stale presenter result for space "
+            << expected_space_id;
+    return;
+  }
+
+  auto reject_mount = [&](std::string_view reason) {
+    LOG(ERROR) << "Presenter mount rejected for space " << expected_space_id
+               << ": " << reason
+               << " (status=" << PresenterStatusName(result.status) << ")";
+    if (!commit_selection || pending_space_id_ != expected_space_id) {
+      return;
+    }
+    pending_space_id_.clear();
+
+    // Re-publish the last committed state so GPUI cancels any swipe preview
+    // and all command/profile consumers converge on the same identity.
+    UpdateSpaceEmptyState();
+    SyncSpacesToGpui();
+    SyncTabsToGpui();
+    RebindExtensionActionsToDisplayedProfile();
+
+    // MountSpace detaches the old native host before preparing the new owner.
+    // A rejected cross-space transaction therefore remounts the still-
+    // committed space; the same-space startup case is left ownerless rather
+    // than retry-looping. If its existing presenter is still intact, reattach
+    // it directly; otherwise a later click/activation may retry safely.
+    const std::string committed_space_id = ActiveSpaceIdString();
+    if (committed_space_id.empty()) {
+      return;
+    }
+    const std::optional<Space> committed_space =
+        SpaceRegistry::GetInstance()->FindSpace(committed_space_id);
+    Profile* committed_profile = ActiveSpaceProfile();
+    if (!committed_space || !committed_profile ||
+        committed_profile->GetBaseName().AsUTF8Unsafe() !=
+            committed_space->profile_key) {
+      return;
+    }
+    if (committed_space_id == expected_space_id) {
+      Browser* committed_presenter =
+          TangentPresenterManager::GetInstance()->GetCommittedSpaceBrowser(
+              viewport_id_);
+      content::WebContents* committed_contents =
+          committed_presenter
+              ? committed_presenter->tab_strip_model()->GetActiveWebContents()
+              : nullptr;
+      if (committed_presenter && committed_contents) {
+        transplant_controller_->Attach(committed_contents, committed_presenter,
+                                       committed_space->id);
+        UpdateSpaceEmptyState();
+        SyncSpacesToGpui();
+        SyncTabsToGpui();
+      }
+      return;
+    }
+    MountDisplayedSpace(committed_profile, committed_space_id);
+  };
+
   if (result.status != PresenterTransactionStatus::kMounted ||
       result.viewport_id != viewport_id_ ||
-      result.space_id != ActiveSpaceIdString() || !transplant_controller_) {
+      result.space_id != expected_space_id || !transplant_controller_) {
+    reject_mount("transaction did not commit");
     return;
   }
 
@@ -3371,39 +3246,56 @@ void TangentBrowserView::OnPresenterMountCompleted(
   if (!presenter || presenter->IsDeleteScheduled() ||
       presenter->IsAttemptingToCloseBrowser() ||
       GetInternalBrowserRole(presenter->session_id().id()) !=
-          InternalBrowserRole::kPresenter) {
+          InternalBrowserRole::kSpace) {
+    LOG(ERROR) << "Presenter liveness disagreement: weak="
+               << static_cast<bool>(presenter_window)
+               << " browser=" << static_cast<bool>(presenter)
+               << " delete_scheduled="
+               << (presenter && presenter->IsDeleteScheduled())
+               << " attempting_close="
+               << (presenter && presenter->IsAttemptingToCloseBrowser())
+               << " role="
+               << (presenter ? static_cast<int>(GetInternalBrowserRole(
+                                   presenter->session_id().id()))
+                             : -1);
+    reject_mount("presenter is not live");
     return;
   }
   const InternalBrowserInfo* presenter_info =
       GetInternalBrowserInfo(presenter->session_id().id());
-  if (!presenter_info || presenter_info->viewport_id != viewport_id_ ||
-      presenter_info->mounted_space_id != result.space_id) {
+  if (!presenter_info || presenter_info->role != InternalBrowserRole::kSpace ||
+      presenter_info->space_id != result.space_id) {
+    reject_mount("presenter metadata disagrees with transaction");
+    return;
+  }
+
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(result.space_id);
+  if (!space || presenter->profile()->GetBaseName().AsUTF8Unsafe() !=
+                    space->profile_key) {
+    reject_mount("presenter profile disagrees with logical space");
     return;
   }
 
   TabStripModel* model = presenter->tab_strip_model();
   content::WebContents* selected = result.selected_contents.get();
-  if (preferred_session_id >= 0) {
-    for (int index = 0; index < model->count(); ++index) {
-      content::WebContents* candidate = model->GetWebContentsAt(index);
-      if (candidate && sessions::SessionTabHelper::IdForTab(candidate).id() ==
-                           preferred_session_id) {
-        model->ActivateTabAt(index);
-        selected = candidate;
-        break;
-      }
-    }
-  }
   if (!selected) {
     selected = model->GetActiveWebContents();
   }
+  if (selected &&
+      (model->GetIndexOfWebContents(selected) == TabStripModel::kNoTab ||
+       Profile::FromBrowserContext(selected->GetBrowserContext()) !=
+           presenter->profile())) {
+    reject_mount("selected contents disagrees with presenter ownership");
+    return;
+  }
+
+  if (commit_selection) {
+    SpaceRegistry::GetInstance()->SetActiveSpace(result.space_id);
+    pending_space_id_.clear();
+  }
 
   if (selected) {
-    const std::optional<Space> space =
-        SpaceRegistry::GetInstance()->FindSpace(result.space_id);
-    if (!space) {
-      return;
-    }
     transplant_controller_->Attach(selected, presenter, space->id);
   }
 
@@ -3437,28 +3329,17 @@ void TangentBrowserView::HandleSpaceSelected(const std::string& space_id) {
   if (!space) {
     return;
   }
-  // Remember the departing space's active tab so switching back restores it.
-  // A stale/foreign recording is harmless: restore validates the id against
-  // the target space's resolved tabs before using it.
-  const std::string previous_space_id = ActiveSpaceIdString();
-  if (!previous_space_id.empty() && previous_space_id != space_id) {
-    if (content::WebContents* active = EffectiveActiveWebContents()) {
-      space_last_active_tab_[previous_space_id] =
-          sessions::SessionTabHelper::IdForTab(active).id();
-    }
+  if (pending_space_id_ == space_id) {
+    return;
   }
-  registry->SetActiveSpace(space_id);
-  // Space != profile: this window now SHOWS this space (its tab partition,
-  // theme, saved rows), whatever profile backs it.
-  active_space_id_ = space_id;
+  pending_space_id_ = space_id;
+  RefreshDisplayContext();
 
   std::string current_profile_key =
       browser()->profile()->GetBaseName().AsUTF8Unsafe();
   if (space->profile_key == current_profile_key) {
-    const auto remembered = space_last_active_tab_.find(space_id);
-    MountDisplayedSpace(
-        browser()->profile(), space_id,
-        remembered == space_last_active_tab_.end() ? -1 : remembered->second);
+    MountDisplayedSpace(browser()->profile(), space_id,
+                        /*commit_selection=*/true);
     return;
   }
 
@@ -3468,138 +3349,89 @@ void TangentBrowserView::HandleSpaceSelected(const std::string& space_id) {
   // `(viewport, profile)` presenter, and only then attaches the selected
   // presenter's native view.
   if (transplant_controller_) {
-    transplant_controller_->Detach();
     transplant_controller_->EnsureHiddenBrowser(
         space->profile_key,
         base::BindOnce(
             [](base::WeakPtr<TangentBrowserView> self,
                std::string expected_space_id, Browser* parking) {
-              if (!self || !parking ||
-                  expected_space_id != self->ActiveSpaceIdString()) {
+              if (!self || expected_space_id != self->pending_space_id_) {
                 return;
               }
-              const auto remembered =
-                  self->space_last_active_tab_.find(expected_space_id);
-              self->MountDisplayedSpace(
-                  parking->profile(), expected_space_id,
-                  remembered == self->space_last_active_tab_.end()
-                      ? -1
-                      : remembered->second);
+              if (!parking) {
+                PresenterTransactionResult rejected;
+                rejected.status =
+                    PresenterTransactionStatus::kBrowserCreationFailed;
+                rejected.viewport_id = self->viewport_id_;
+                rejected.space_id = expected_space_id;
+                self->OnPresenterMountCompleted(
+                    expected_space_id, /*commit_selection=*/true,
+                    std::move(rejected));
+                return;
+              }
+              if (!RestoreProfileDirectlyIntoSpaceHosts(parking->profile())) {
+                PresenterTransactionResult rejected;
+                rejected.status = PresenterTransactionStatus::kResolutionFailed;
+                rejected.viewport_id = self->viewport_id_;
+                rejected.space_id = expected_space_id;
+                self->OnPresenterMountCompleted(
+                    expected_space_id, /*commit_selection=*/true,
+                    std::move(rejected));
+                return;
+              }
+              self->MountDisplayedSpace(parking->profile(), expected_space_id,
+                                        /*commit_selection=*/true);
             },
             weak_factory_.GetWeakPtr(), space_id));
+    return;
   }
-  UpdateSpaceEmptyState();
+
+  pending_space_id_.clear();
   SyncSpacesToGpui();
-  SyncTabsToGpui();
-  RebindExtensionActionsToDisplayedProfile();
 }
 
 void TangentBrowserView::UpdateSpaceEmptyState() {
 #if BUILDFLAG(IS_MAC)
+  // The visible island is presenter-only. The viewport Browser is a physical
+  // shell and its model must never be painted as a same-profile fallback: that
+  // is how a page from another logical space appeared under the selected
+  // identity, and how a newly opened tab produced a transparent cutout while
+  // its presenter transaction was still pending.
   if (!gpui_handle_ || !kTangentNewTabPageDisabled || ghost_active_) {
     return;
   }
 
-  std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(ActiveSpaceIdString());
-  const bool foreign =
-      space &&
-      space->profile_key != browser()->profile()->GetBaseName().AsUTF8Unsafe();
+  const std::string space_id = ActiveSpaceIdString();
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  Profile* profile = DisplayedProfile();
+  Browser* presenter =
+      TangentPresenterManager::GetInstance()->GetCommittedSpaceBrowser(
+          viewport_id_);
+  if (presenter && presenter->profile() != profile) {
+    presenter = nullptr;
+  }
+  const bool space_has_live_contents =
+      space && presenter && !presenter->tab_strip_model()->empty();
   const bool has_transplant =
       transplant_controller_ && transplant_controller_->has_transplant();
+  const bool presenter_ready =
+      space_has_live_contents && presenter && has_transplant &&
+      transplant_controller_->home_browser() == presenter &&
+      presenter->tab_strip_model()->GetIndexOfWebContents(
+          transplant_controller_->transplanted_contents()) !=
+          TabStripModel::kNoTab;
 
-  if (foreign || has_transplant) {
-    // Transplant-aware branch (docs/cross-profile-spaces.md rules 3 + 10):
-    // the displayed space belongs to a FOREIGN profile (or a transplant is
-    // still attached mid-switch). Its emptiness is decided by the foreign
-    // space's own partition resolved against the foreign profile — resolved
-    // FRESH through ProfileManager (rule 2: no Profile* held across tasks).
-    // An unloaded profile renders identity + empty content (rule 3), so it
-    // counts as empty here; the EnsureHiddenBrowser callback re-runs this
-    // method once the profile has loaded and tabs can actually resolve.
-    Profile* space_profile = nullptr;
-    if (space) {
-      ProfileManager* pm = g_browser_process->profile_manager();
-      base::FilePath user_data_dir;
-      if (pm && base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
-        space_profile =
-            pm->GetProfileByPath(user_data_dir.Append(space->profile_key));
-      }
-    }
-    bool foreign_space_has_tabs = false;
-    if (space && space_profile) {
-      SpaceTabRegistry::ReconcileProfile(space_profile);
-      foreign_space_has_tabs =
-          !SpaceTabRegistry::ForSpace(SpaceRegistry::IdToString(space->id))
-               ->ResolveAll(space_profile)
-               .empty();
-    }
-    if (!foreign_space_has_tabs) {
-      const bool entering = !empty_state_;
-      empty_state_ = true;
-      // ISLAND DECISION (empty foreign space): a live transplant owns the
-      // island — its NativeViewHost paints the foreign NSView OVER this
-      // window's ContentsWebView, so the Landing could never show through
-      // it. Detach it first (Detach re-binds the NSView into the hidden
-      // home's own ContentsWebView, keeping the ViewsHostable bookkeeping
-      // consistent — see TransplantController::Detach), and only THEN apply
-      // the same transparent-island entry the same-profile path uses: with
-      // no transplant attached, the island belongs to this window's own
-      // ContentsWebView again, and detaching whatever the shared model
-      // considers active keeps a cross-space page from painting under the
-      // frost.
-      if (has_transplant) {
-        transplant_controller_->Detach();
-      }
-      if (ContentsWebView* contents_web = contents_web_view()) {
-        contents_web->SetBackgroundVisible(false);
-        contents_web->SetWebContents(nullptr);
-      }
-      {
-        base::Time::Exploded exploded;
-        base::Time::Now().LocalExplode(&exploded);
-        SetLocalHourGpuiMac(gpui_handle_, static_cast<uint8_t>(exploded.hour));
-      }
-      WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/true);
-      if (entering) {
-        WindowOpenPaletteGpuiMac(gpui_handle_, /*mode=*/1);  // NewTab
-      }
-    } else {
-      WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
-      if (empty_state_) {
-        empty_state_ = false;
-        WindowClosePaletteGpuiMac(gpui_handle_);
-      }
-      // ISLAND DECISION (non-empty foreign space): NEVER touch
-      // contents_web_view() here. The transplant owns the island — attached
-      // already, or arriving in the EnsureHiddenBrowser callback one task
-      // later — and re-attaching this window's own model-active tab would
-      // paint the HOST profile's page in the foreign space's island whenever
-      // the transplant is momentarily absent. The own-island re-attach
-      // happens on the next same-profile pass below, gated on the island
-      // actually being detached rather than on the empty_state_ transition
-      // (a foreign empty state may have detached the island while
-      // empty_state_ was already cleared here).
-    }
-    return;
-  }
-
-  const bool space_has_tabs = !SpaceTabRegistry::ForSpace(ActiveSpaceIdString())
-                                   ->ResolveAll(ActiveSpaceProfile())
-                                   .empty();
-  if (!space_has_tabs) {
+  if (!space_has_live_contents) {
     const bool entering = !empty_state_;
     empty_state_ = true;
+    if (has_transplant) {
+      transplant_controller_->Detach();
+    }
     if (ContentsWebView* contents_web = contents_web_view()) {
       contents_web->SetBackgroundVisible(false);
-      // Drop whatever the model considers active (possibly a cross-space
-      // auto-activation after a close) so the stale page stops painting.
-      // Idempotent: re-detaching a detached view is a no-op.
       contents_web->SetWebContents(nullptr);
     }
     {
-      // Time-aware greeting: push the local hour so GPUI shows
-      // morning/afternoon/evening/late-night.
       base::Time::Exploded exploded;
       base::Time::Now().LocalExplode(&exploded);
       SetLocalHourGpuiMac(gpui_handle_, static_cast<uint8_t>(exploded.hour));
@@ -3607,44 +3439,32 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
     WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/true);
     if (entering) {
       WindowOpenPaletteGpuiMac(gpui_handle_, /*mode=*/1);  // NewTab
-      // The empty push must also reset the URL/nav/color mirrors (the model
-      // may still hold a cross-space active tab); both callers sync after
-      // this method, and SyncTabsToGpui's empty_state_ guard does the reset.
     }
-  } else {
-    WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
-    if (ContentsWebView* contents_web = contents_web_view()) {
-      // Opacity is a presentation invariant, independent of attachment.
-      // Chromium can attach a newly-created WebContents before this state
-      // reconciliation runs. If background restoration is conditional on an
-      // empty attachment, the content island remains transparent until the
-      // renderer submits its first frame and the desktop shows through as a
-      // rectangular cutout. Always restore the opaque backing first.
-      contents_web->SetBackgroundVisible(true);
-
-      // Re-attach the shared model's active tab whenever the island is
-      // actually detached (symmetric with the detach above; BrowserView won't
-      // re-attach when the active index never moved). Gating only the
-      // attachment covers BOTH detach sources: this space's own empty entry,
-      // AND a FOREIGN space's empty entry (the transplant-aware branch above
-      // detaches the island but deliberately never re-attaches — the
-      // transplant owned the island there, so the re-attach must happen on
-      // this same-profile pass).
-      if (!contents_web->web_contents()) {
-        contents_web->SetWebContents(
-            browser()->tab_strip_model()->GetActiveWebContents());
-      }
-    }
-    // The empty-state palette is non-dismissable (it IS the page); once the
-    // SPACE has a real tab again, retire it so the page is immediately
-    // usable. Gated on the transition so ordinary palette use is never
-    // force-closed — and space-aware, so a background insert into ANOTHER
-    // space can't kick this space out of its legitimate empty state.
-    if (empty_state_) {
-      empty_state_ = false;
-      WindowClosePaletteGpuiMac(gpui_handle_);
-    }
+    return;
   }
+
+  // A non-empty space can briefly have no attached native view while its
+  // presenter is being mounted or while a newly selected WebContents produces
+  // its first compositor frame. That is presentation latency, not logical
+  // emptiness. Keep Chromium's opaque content-color layer behind the native
+  // host so the transparent Tangent window can never expose the desktop
+  // through the island during that handoff.
+  if (ContentsWebView* contents_web = contents_web_view()) {
+    contents_web->SetBackgroundVisible(true);
+    contents_web->SetWebContents(nullptr);
+  }
+  WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
+  if (empty_state_) {
+    empty_state_ = false;
+    WindowClosePaletteGpuiMac(gpui_handle_);
+  }
+  if (!presenter_ready) {
+    return;
+  }
+
+  // The NativeViewHost owns the island whenever a logical tab is visible.
+  // Its WebContents remains detached even for same-profile spaces; only the
+  // opaque background layer stays present as a first-frame safety net.
 #endif
 }
 
@@ -3776,30 +3596,16 @@ void TangentBrowserView::SyncSpacesToGpui() {
   // same-profile startup fallback when this window has not selected one yet).
   std::optional<Space> displayed_space =
       registry->FindSpace(ActiveSpaceIdString());
-  if (transplant_controller_ && transplant_controller_->has_transplant()) {
-    // A foreign-profile tab is transplanted into this window: theme the sidebar
-    // to that foreign space.
-    SetActiveSpaceGpuiMac(gpui_handle_,
-                          transplant_controller_->space_id().data());
-  } else if (displayed_space) {
+  if (displayed_space) {
     // The window-local displayed space, WHATEVER profile backs it: a foreign
     // space can be displayed with no live transplant — an EMPTY foreign
     // space showing its Landing, or the gap before EnsureHiddenBrowser's
     // attach — and its identity (name/icon/theme) must still own the chrome
-    // (docs/cross-profile-spaces.md rule 3). Same-profile windows land here
+    // (docs/tab-model.md, "Profile binding and lifetime": while a profile
+    // loads, the viewport renders the space's identity only — no window is
+    // created, shown, or focused). Same-profile windows land here
     // too; ActiveSpaceIdString is the window-local source of truth.
     SetActiveSpaceGpuiMac(gpui_handle_, displayed_space->id.data());
-  } else {
-    // The cached space was deleted (or none was ever derived): fall back to
-    // this window's profile's first space.
-    std::string profile_key =
-        browser()->profile()->GetBaseName().AsUTF8Unsafe();
-    for (const Space& space : registry->spaces()) {
-      if (space.profile_key == profile_key) {
-        SetActiveSpaceGpuiMac(gpui_handle_, space.id.data());
-        break;
-      }
-    }
   }
   // Notes are per-displayed-space; refresh them on every space push (init +
   // every space switch / transplant) so switching spaces swaps the note list.
@@ -3849,44 +3655,34 @@ void TangentBrowserView::SyncTabsToGpui() {
 
   RefreshDisplayContext();
   const DisplayContext display =
-      DisplayContextRegistry::GetInstance()->ForViewport(browser());
+      CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
   if (display.owner_browser &&
       GetInternalBrowserRole(display.owner_browser->session_id().id()) ==
-          InternalBrowserRole::kPresenter) {
+          InternalBrowserRole::kSpace) {
     const InternalBrowserInfo* presenter_info =
         GetInternalBrowserInfo(display.owner_browser->session_id().id());
-    if (presenter_info && presenter_info->viewport_id == viewport_id_ &&
-        presenter_info->mounted_space_id == ActiveSpaceIdString()) {
+    if (presenter_info && presenter_info->space_id == ActiveSpaceIdString()) {
       std::vector<content::WebContents*> ordered_contents;
-      const std::vector<ResolvedTab> resolved =
-          SpaceTabRegistry::ForSpace(ActiveSpaceIdString())
-              ->ResolveAll(display.owner_browser->profile());
-      ordered_contents.reserve(resolved.size());
-      for (const ResolvedTab& tab : resolved) {
-        if (!tab.window || !tab.contents ||
-            tab.window->GetBrowserForMigrationOnly() != display.owner_browser) {
-          ordered_contents.clear();
-          break;
-        }
-        ordered_contents.push_back(tab.contents);
+      TabStripModel* model = display.owner_browser->tab_strip_model();
+      ordered_contents.reserve(model->count());
+      for (int index = 0; index < model->count(); ++index) {
+        ordered_contents.push_back(model->GetWebContentsAt(index));
       }
-      if (ordered_contents.size() == resolved.size()) {
-        TangentExtensionApi::Present(
-            viewport_id_, display.owner_browser->profile(),
-            ActiveSpaceIdString(), ordered_contents,
-            display.owner_browser->tab_strip_model()->GetActiveWebContents(),
-            GetWidget() && GetWidget()->IsActive());
-      }
+      TangentExtensionApi::Present(
+          viewport_id_, display.owner_browser->profile(), ActiveSpaceIdString(),
+          ordered_contents, model->GetActiveWebContents(),
+          GetWidget() && GetWidget()->IsActive());
     }
   }
 
+  // Live order, selection, and pinned state come directly from each permanent
+  // space host's TabStripModel. There is no reconciliation pass and no second
+  // live tab vector. Unloaded spaces contribute identity only until their host
+  // is prepared.
   const std::map<std::string, Profile*> space_profiles = LoadedSpaceProfiles();
-  for (const auto& entry : space_profiles) {
-    if (entry.second) {
-      SpaceTabRegistry::ReconcileProfile(entry.second);
-    }
-  }
   std::vector<GpuiTabInfo> tabs;
+  std::map<split_tabs::SplitTabId, uint32_t> split_group_ids;
+  uint32_t next_split_group_id = 1;
   std::array<uint8_t, 16> active_tab_uuid{};
   bool have_active = false;
   const bool dark_favicon_background = SpaceRegistry::GetInstance()
@@ -3903,22 +3699,78 @@ void TangentBrowserView::SyncTabsToGpui() {
     if (!space_profile) {
       continue;
     }
-    SpaceTabRegistry* registry =
-        SpaceTabRegistry::ForSpace(SpaceRegistry::IdToString(space.id));
-    for (const ResolvedTab& resolved : registry->ResolveAll(space_profile)) {
-      content::WebContents* contents = resolved.contents;
+    const std::string space_id = SpaceRegistry::IdToString(space.id);
+    Browser* space_host =
+        TangentPresenterManager::GetInstance()->GetSpaceBrowser(space_id,
+                                                                space_profile);
+    if (!space_host) {
+      continue;
+    }
+    TabStripModel* space_model = space_host->tab_strip_model();
+    std::vector<std::string> live_tab_ids;
+    live_tab_ids.reserve(space_model->count());
+    for (int index = 0; index < space_model->count(); ++index) {
+      content::WebContents* contents = space_model->GetWebContentsAt(index);
+      if (!contents || contents->IsBeingDestroyed()) {
+        continue;
+      }
+      live_tab_ids.push_back(
+          TangentTabId::GetOrCreate(contents).AsLowercaseString());
+    }
+    std::set<std::string> saved_materialization_ids;
+    TangentSavedTabBridge* saved_bridge =
+        TangentSavedTabBridge::GetForProfile(space_profile);
+    std::optional<tab_groups::SavedTabGroup> saved_group =
+        saved_bridge ? saved_bridge->GroupForSpace(
+                           base::Uuid::ParseLowercase(space_id))
+                     : std::nullopt;
+    if (saved_group) {
+      for (const tab_groups::SavedTabGroupTab& row :
+           saved_group->saved_tabs()) {
+        if (!row.tangent_tab_id().has_value()) {
+          continue;
+        }
+        saved_materialization_ids.insert(
+            row.tangent_tab_id()->AsLowercaseString());
+      }
+    }
+    std::optional<std::string> host_active_id;
+    if (content::WebContents* active = space_model->GetActiveWebContents()) {
+      host_active_id = TangentTabId::GetOrCreate(active).AsLowercaseString();
+    }
+    std::optional<workspace::TodayProjection> today_projection =
+        workspace::ProjectTodayTabs(live_tab_ids, saved_materialization_ids,
+                                    host_active_id);
+    CHECK(today_projection) << "invalid space-host tab identity projection";
+    const std::set<std::string> today_ids(
+        today_projection->ordered_tab_ids.begin(),
+        today_projection->ordered_tab_ids.end());
+    for (int model_index = 0; model_index < space_model->count();
+         ++model_index) {
+      content::WebContents* contents =
+          space_model->GetWebContentsAt(model_index);
       if (!contents || contents->IsBeingDestroyed()) {
         continue;
       }
       BoostTabHelper::CreateForWebContents(contents);
+
+      // A saved tab may be materially live in the authoritative host while
+      // rendering exclusively in the Saved section. Saved GUID membership is
+      // durable lifecycle metadata, not a second live tab order. Filter only
+      // this GPUI Today projection; extensions and the host still see the live
+      // tab normally.
+      const base::Uuid tab_uuid = TangentTabId::GetOrCreate(contents);
+      if (!today_ids.contains(tab_uuid.AsLowercaseString())) {
+        continue;
+      }
       GpuiTabInfo tab;
-      tab.id = TabUuidFromSessionId(resolved.session_id);
+      tab.id = TangentTabId::ToBytes(tab_uuid);
       // The owning space: GPUI filters its renders to the active space and
       // feeds the swipe's neighbor columns from the other tags.
       tab.space_id = space.id;
-      const std::map<int32_t, std::u16string>& custom_titles =
+      const std::map<base::Uuid, std::u16string>& custom_titles =
           TabCustomTitles();
-      auto custom_it = custom_titles.find(resolved.session_id);
+      auto custom_it = custom_titles.find(tab_uuid);
       if (custom_it != custom_titles.end() && !custom_it->second.empty()) {
         tab.title = base::UTF16ToUTF8(custom_it->second);
       } else {
@@ -3932,13 +3784,18 @@ void TangentBrowserView::SyncTabsToGpui() {
       if (tab.url == "about:blank") {
         tab.url.clear();
       }
-      // Pinned state comes from the registry entry (kept current by
-      // Reconcile), so the display order and the pinned partition never
-      // disagree.
-      tab.is_pinned = resolved.pinned;
-      // Split grouping: same non-zero id on both panes of a split (0 = not
-      // split).
-      tab.split_group = registry->SplitGroupForSession(resolved.session_id);
+      tab.is_pinned = space_model->IsTabPinned(model_index);
+      // Split grouping is projected directly from Chromium's TabInterface.
+      // FFI needs only a per-snapshot non-zero grouping key, not a durable id.
+      if (std::optional<split_tabs::SplitTabId> split =
+              space_model->GetTabAtIndex(model_index)->GetSplit()) {
+        auto [group, inserted] =
+            split_group_ids.try_emplace(*split, next_split_group_id);
+        tab.split_group = group->second;
+        if (inserted) {
+          ++next_split_group_id;
+        }
+      }
       // Reader mode: reflect whether this tab's visible URL is a distiller
       // view, so the GPUI reader toggle can light up for the active tab.
       tab.is_reader =
@@ -3975,7 +3832,7 @@ void TangentBrowserView::SyncTabsToGpui() {
       // ACTIVE is per-window: the row backing what this window displays (its
       // own active tab, or the transplanted foreign contents). A tab lives
       // in exactly one model, so pointer equality is exact.
-      if (resolved.contents == effective_active) {
+      if (contents == effective_active) {
         active_tab_uuid = tab.id;
         have_active = true;
       }
@@ -3993,12 +3850,17 @@ void TangentBrowserView::SyncTabsToGpui() {
     // anyway: GPUI has no Today row with that id, so the stale highlight
     // clears and the saved row alone reads active (user bug: saved click
     // left the LAST Today row lit).
-    active_tab_uuid = TabUuidFromSessionId(
-        sessions::SessionTabHelper::IdForTab(effective_active).id());
+    active_tab_uuid =
+        TangentTabId::ToBytes(TangentTabId::GetOrCreate(effective_active));
     have_active = true;
   }
   if (have_active) {
     WindowSetActiveTabGpuiMac(gpui_handle_, active_tab_uuid.data());
+  } else {
+    // Selection is a nullable projection of the committed host, not sticky UI
+    // state. Clearing here prevents a closed saved materialization from
+    // leaving a phantom active row while Landing is shown.
+    WindowSetActiveTabGpuiMac(gpui_handle_, nullptr);
   }
   if (empty_state_) {
     // Empty-state space: the shared strip's active tab belongs to ANOTHER
@@ -4215,14 +4077,13 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   browser()->GetFeatures().RebindExtensionKeybindingRegistry(
       profile, TabListInterface::From(browser()));
 
-  tab_groups::TabGroupSyncService* saved_tab_service =
-      profile ? tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile)
-              : nullptr;
-  if (!saved_tab_service ||
-      !saved_tab_service_observation_.IsObservingSource(saved_tab_service)) {
-    saved_tab_service_observation_.Reset();
-    if (saved_tab_service) {
-      saved_tab_service_observation_.Observe(saved_tab_service);
+  TangentSavedTabBridge* saved_tab_bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  if (!saved_tab_bridge ||
+      !saved_tab_bridge_observation_.IsObservingSource(saved_tab_bridge)) {
+    saved_tab_bridge_observation_.Reset();
+    if (saved_tab_bridge) {
+      saved_tab_bridge_observation_.Observe(saved_tab_bridge);
     }
   }
 
@@ -4287,43 +4148,57 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
   if (!gpui_handle_) {
     return;
   }
-  // Refresh registry materialization mappings against live tabs before reading
-  // is_loaded/is_active below (prunes dead non-saved entries, keeps saved
-  // placeholders) — once per loaded space-backing profile.
   // Saved tabs live in each space's SavedTabGroup, in that space's OWN
   // profile's TabGroupSyncService. Serialize every space whose profile is
   // loaded (rule 9: the swipe's cross-profile neighbor columns render from
   // already-pushed rows); the sidebar filters to the active space. Unloaded
   // profiles are skipped — identity-only fallback.
   const std::map<std::string, Profile*> space_profiles = LoadedSpaceProfiles();
-  for (const auto& entry : space_profiles) {
-    if (entry.second) {
-      SpaceTabRegistry::ReconcileProfile(entry.second);
-    }
-  }
-  content::WebContents* effective_active = EffectiveActiveWebContents();
   std::vector<GpuiSavedTabInfo> saved;
   for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
-    if (space.saved_group_guid.empty()) {
-      continue;
-    }
     Profile* space_profile =
         FindLoadedSpaceProfile(space_profiles, space.profile_key);
     if (!space_profile) {
       continue;
     }
-    tab_groups::TabGroupSyncService* service =
-        tab_groups::TabGroupSyncServiceFactory::GetForProfile(space_profile);
-    if (!service) {
+    TangentSavedTabBridge* bridge =
+        TangentSavedTabBridge::GetForProfile(space_profile);
+    const base::Uuid space_uuid = base::Uuid::ParseLowercase(
+        SpaceRegistry::IdToString(space.id));
+    if (!bridge || !bridge->ready() || !space_uuid.is_valid()) {
       continue;
     }
     std::optional<tab_groups::SavedTabGroup> group =
-        service->GetGroup(base::Uuid::ParseLowercase(space.saved_group_guid));
+        bridge->GroupForSpace(space_uuid);
     if (!group) {
       continue;
     }
-    SpaceTabRegistry* space_registry =
-        SpaceTabRegistry::ForSpace(SpaceRegistry::IdToString(space.id));
+    Browser* space_host = TangentPresenterManager::GetInstance()
+                              ->GetSpaceBrowser(
+                                  SpaceRegistry::IdToString(space.id),
+                                  space_profile);
+    TabStripModel* space_model =
+        space_host ? space_host->tab_strip_model() : nullptr;
+    std::vector<std::string> live_order;
+    std::optional<std::string> active_live_tab_id;
+    content::WebContents* host_active =
+        space_model ? space_model->GetActiveWebContents() : nullptr;
+    for (int index = 0; space_model && index < space_model->count(); ++index) {
+      content::WebContents* contents = space_model->GetWebContentsAt(index);
+      if (!contents || contents->IsBeingDestroyed()) {
+        continue;
+      }
+      const std::string tab_id =
+          TangentTabId::GetOrCreate(contents).AsLowercaseString();
+      live_order.push_back(tab_id);
+      if (contents == host_active) {
+        active_live_tab_id = tab_id;
+      }
+    }
+    const size_t saved_start = saved.size();
+    std::vector<workspace::SavedMaterializationInput> bindings;
+    bindings.reserve(group->saved_tabs().size());
+    uint32_t favorite_count = 0;
     for (const tab_groups::SavedTabGroupTab& tab : group->saved_tabs()) {
       GpuiSavedTabInfo info;
       base::Uuid tab_guid = tab.saved_tab_guid();
@@ -4345,36 +4220,41 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
         info.favicon_png = FaviconPngForAppearance(*tab.favicon(),
                                                    space.theme_appearance == 0);
       }
-      // Load/active lifecycle: "loaded" when this space's registry has a live
-      // materialization of the saved guid; "active" when that materialization
-      // is what THIS window displays (its own active tab, or the transplanted
-      // foreign contents).
-      int32_t session_id = space_registry->SessionIdForSavedGuid(tab_guid);
-      if (session_id < 0) {
-        // Re-adopt across restarts: registry stamps are session-scoped, so
-        // a restored live tab with this saved URL is an orphan duplicate in
-        // Today. Claim the first unstamped URL match as the materialization
-        // (it leaves Today on the next tab sync).
-        for (const ResolvedTab& live_tab :
-             space_registry->ResolveAll(space_profile)) {
-          if (live_tab.contents &&
-              live_tab.contents->GetVisibleURL() == tab.url()) {
-            space_registry->SetSavedGuid(live_tab.session_id, tab_guid);
-            session_id = live_tab.session_id;
-            break;
-          }
+      // Projection is a pure read of the durable identity binding plus the
+      // exact host model. URL matching is ambiguous and must never repair
+      // state from a Sync function.
+      std::optional<std::string> materialized_tab_id;
+      if (tab.tangent_tab_id().has_value()) {
+        content::WebContents* materialization = FindTabByUuidInModel(
+            space_model, *tab.tangent_tab_id());
+        if (materialization) {
+          materialized_tab_id =
+              TangentTabId::GetOrCreate(materialization).AsLowercaseString();
+          const int materialized_index =
+              space_model->GetIndexOfWebContents(materialization);
+          info.is_favorite =
+              materialized_index != TabStripModel::kNoTab &&
+              space_model->IsTabPinned(materialized_index);
+        } else {
+          info.is_favorite =
+              tab.tangent_unloaded_favorite().value_or(false);
         }
       }
-      if (session_id >= 0) {
-        LiveTabLoc loc = FindLiveTab(space_profile, session_id);
-        if (loc.model) {
-          info.is_loaded = true;
-          info.is_active =
-              loc.index == loc.model->active_index() &&
-              loc.model->GetWebContentsAt(loc.index) == effective_active;
-        }
+      if (info.is_favorite) {
+        info.favorite_index = favorite_count++;
       }
+      bindings.push_back({tab_guid.AsLowercaseString(), materialized_tab_id});
       saved.push_back(std::move(info));
+    }
+    std::optional<std::vector<workspace::SavedMaterializationProjection>>
+        projection = workspace::ProjectSavedMaterializations(
+            live_order, bindings, active_live_tab_id);
+    CHECK(projection) << "invalid saved materialization projection for space "
+                      << SpaceRegistry::IdToString(space.id);
+    CHECK_EQ(projection->size(), bindings.size());
+    for (size_t index = 0; index < projection->size(); ++index) {
+      saved[saved_start + index].is_loaded = (*projection)[index].is_loaded;
+      saved[saved_start + index].is_active = (*projection)[index].is_active;
     }
   }
   SetSavedTabsGpuiMac(gpui_handle_, saved);
@@ -4390,44 +4270,37 @@ void TangentBrowserView::MaterializeOrActivateSavedTab(
     const std::string& saved_guid,
     const std::string& url_string) {
   base::Uuid guid = base::Uuid::ParseLowercase(saved_guid);
-  SpaceTabRegistry* registry =
-      SpaceTabRegistry::ForSpace(ActiveSpaceIdString());
-  SpaceTabRegistry::ReconcileProfile(ActiveSpaceProfile());
-  int32_t session_id = registry->SessionIdForSavedGuid(guid);
-  if (session_id >= 0) {
-    if (FindLiveTab(ActiveSpaceProfile(), session_id).model) {
-      HandleTabSelected(TabUuidStringFromSessionId(session_id));
-      return;
-    }
-    // Stale placeholder (an unloaded saved row whose WebContents was closed):
-    // drop the dead mapping so the fresh tab below becomes the sole
-    // materialization.
-    registry->Remove(session_id);
+  if (!guid.is_valid()) {
+    return;
+  }
+  Profile* profile = DisplayedProfile();
+  if (!profile) {
+    return;
+  }
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  std::optional<TangentSavedTabBridge::Row> row =
+      bridge ? bridge->RowForSavedId(space_id, guid) : std::nullopt;
+  if (!row || !row->tab.tangent_tab_id().has_value()) {
+    return;
+  }
+  const base::Uuid tab_id = *row->tab.tangent_tab_id();
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  if (host && FindTabByUuidInModel(host->tab_strip_model(), tab_id)) {
+    HandleTabSelected(tab_id.AsLowercaseString());
+    return;
   }
   GURL url(url_string);
   if (!url.is_valid()) {
     return;
   }
-  const DisplayContext display =
-      DisplayContextRegistry::GetInstance()->ForViewport(browser());
-  Browser* owner =
-      display.owner_browser ? display.owner_browser.get() : browser();
-  chrome::AddTabAt(owner, url, /*index=*/-1, /*foreground=*/true);
-  content::WebContents* opened =
-      owner->tab_strip_model()->GetActiveWebContents();
-  if (!opened) {
-    return;
-  }
-  int32_t new_session_id = sessions::SessionTabHelper::IdForTab(opened).id();
-  // Reconcile so the new tab is a registry entry in this window's active space,
-  // then stamp the guid onto it: it leaves Today (ResolveAll skips saved_guid
-  // entries) and renders as a LOADED saved row.
-  SpaceTabRegistry::ReconcileProfile(ActiveSpaceProfile());
-  if (guid.is_valid()) {
-    registry->SetSavedGuid(new_session_id, guid);
-  }
-  SyncTabsToAllWindows();
-  SyncSavedTabsToAllWindows();
+  // Materialization writes the saved GUID into the explicit space entry before
+  // mounting, so it can never flash in Today or be attributed by a shell
+  // Browser's active space.
+  OpenGpuiUrl("new_tab", url, guid);
 }
 
 void TangentBrowserView::HandleSavedTabUnloaded(const std::string& saved_id) {
@@ -4435,19 +4308,82 @@ void TangentBrowserView::HandleSavedTabUnloaded(const std::string& saved_id) {
   if (!guid.is_valid()) {
     return;
   }
-  SpaceTabRegistry* registry =
-      SpaceTabRegistry::ForSpace(ActiveSpaceIdString());
-  SpaceTabRegistry::ReconcileProfile(ActiveSpaceProfile());
-  int32_t session_id = registry->SessionIdForSavedGuid(guid);
-  if (session_id < 0) {
+  Profile* profile = DisplayedProfile();
+  if (!profile) {
     return;
   }
-  // Close through the shared transplant-aware path. Do NOT remove the
-  // registry entry: ReconcileProfile keeps entries with a valid saved_guid
-  // even when no live tab backs them, so the saved row survives as UNLOADED.
-  // Directly closing the foreign home model here used to destroy a displayed
-  // transplanted WebContents before its NSView was detached.
-  HandleTabClosed(TabUuidStringFromSessionId(session_id));
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  std::optional<TangentSavedTabBridge::Row> row =
+      bridge ? bridge->RowForSavedId(space_id, guid) : std::nullopt;
+  if (!row || !row->tab.tangent_tab_id().has_value()) {
+    return;
+  }
+  const base::Uuid tab_id = *row->tab.tangent_tab_id();
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  content::WebContents* contents =
+      host ? FindTabByUuidInModel(host->tab_strip_model(), tab_id) : nullptr;
+  if (!host || !contents) {
+    return;
+  }
+  const int index = host->tab_strip_model()->GetIndexOfWebContents(contents);
+  if (index == TabStripModel::kNoTab) {
+    return;
+  }
+  if (!bridge->BeginUnload(space_id, guid, tab_id,
+                           host->tab_strip_model()->IsTabPinned(index))) {
+    return;
+  }
+  // Metadata commits only from the actual TabStripModel removal. A canceled
+  // beforeunload leaves the row and host projection untouched.
+  HandleTabClosed(tab_id.AsLowercaseString());
+}
+
+void TangentBrowserView::HandleSavedTabFavoriteChanged(
+    const std::string& saved_id,
+    bool favorite) {
+  const base::Uuid guid = base::Uuid::ParseLowercase(saved_id);
+  Profile* profile = DisplayedProfile();
+  if (!guid.is_valid() || !profile) {
+    return;
+  }
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  std::optional<TangentSavedTabBridge::Row> row =
+      bridge ? bridge->RowForSavedId(space_id, guid) : std::nullopt;
+  if (!row || !row->tab.tangent_tab_id().has_value()) {
+    return;
+  }
+
+  // Snapshot identity before SetTabPinned: Chromium observers can reconcile
+  // synchronously and mutate the registry vector.
+  const base::Uuid tab_id = *row->tab.tangent_tab_id();
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  if (host) {
+    TabStripModel* model = host->tab_strip_model();
+    content::WebContents* contents = FindTabByUuidInModel(model, tab_id);
+    const int index = model->GetIndexOfWebContents(contents);
+    if (contents && index != TabStripModel::kNoTab &&
+        model->IsTabPinned(index) != favorite) {
+      model->SetTabPinned(index, favorite);
+    }
+    if (contents && index != TabStripModel::kNoTab) {
+      bridge->CancelUnload(tab_id);
+      bridge->SetUnloadedFavorite(space_id, guid, std::nullopt);
+      SyncTabsToAllWindows();
+      SyncSavedTabsToAllWindows();
+      return;
+    }
+  }
+  // Unloaded persistent tabs have no physical model, so this is the one
+  // durable favorite fact until rematerialization applies it to the host.
+  bridge->SetUnloadedFavorite(space_id, guid, favorite);
   SyncTabsToAllWindows();
   SyncSavedTabsToAllWindows();
 }
@@ -4462,34 +4398,28 @@ bool TangentBrowserView::MaybeUnloadPersistentTabOnClose() {
   if (!active) {
     return false;
   }
-  const int32_t session_id = sessions::SessionTabHelper::IdForTab(active).id();
-  if (session_id < 0) {
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  TabStripModel* model = host ? host->tab_strip_model() : nullptr;
+  const int active_index = model ? model->GetIndexOfWebContents(active)
+                                 : TabStripModel::kNoTab;
+  if (active_index == TabStripModel::kNoTab) {
     return false;
   }
-  // Refresh pinned flags + saved-guid mappings before reading them (a pin
-  // toggle or save that raced the last reconcile must not close a favorite).
-  SpaceTabRegistry::ReconcileProfile(ActiveSpaceProfile());
-  SpaceTabRegistry* registry =
-      SpaceTabRegistry::ForSpace(ActiveSpaceIdString());
-  bool pinned = false;
-  base::Uuid saved_guid;
-  for (const SpaceTabEntry& entry : registry->entries()) {
-    if (entry.session_id == session_id) {
-      pinned = entry.pinned;
-      saved_guid = entry.saved_guid;
-      break;
-    }
-  }
-  if (!pinned) {
-    LiveTabLoc loc = FindLiveTab(ActiveSpaceProfile(), session_id);
-    pinned = loc.model && loc.model->IsTabPinned(loc.index);
-  }
-  if (saved_guid.is_valid()) {
+  const base::Uuid tab_uuid = TangentTabId::GetOrCreate(active);
+  Profile* profile = DisplayedProfile();
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  std::optional<TangentSavedTabBridge::Row> saved =
+      bridge ? bridge->RowForTabId(space_id, tab_uuid) : std::nullopt;
+  if (saved) {
     // Saved materialization: close the contents, keep the row (unloaded).
-    HandleSavedTabUnloaded(saved_guid.AsLowercaseString());
+    HandleSavedTabUnloaded(saved->tab.saved_tab_guid().AsLowercaseString());
     return true;
   }
-  if (!pinned) {
+  if (!model->IsTabPinned(active_index)) {
     return false;
   }
   // Pinned favorite without a saved row yet. Persistence lives in the space's
@@ -4498,13 +4428,11 @@ bool TangentBrowserView::MaybeUnloadPersistentTabOnClose() {
   // the standard path. The favorite survives its WebContents as an unloaded
   // saved row (the favorites grid renders live pinned tabs only; an unloaded
   // pinned TILE is a GPUI-side follow-up).
-  HandleTabSaveRequested(TabUuidStringFromSessionId(session_id),
-                         /*index=*/std::nullopt);
-  for (const SpaceTabEntry& entry : registry->entries()) {
-    if (entry.session_id == session_id && entry.saved_guid.is_valid()) {
-      HandleSavedTabUnloaded(entry.saved_guid.AsLowercaseString());
-      return true;
-    }
+  HandleTabSaveRequested(tab_uuid.AsLowercaseString(), /*index=*/std::nullopt);
+  saved = bridge ? bridge->RowForTabId(space_id, tab_uuid) : std::nullopt;
+  if (saved) {
+    HandleSavedTabUnloaded(saved->tab.saved_tab_guid().AsLowercaseString());
+    return true;
   }
   // The save could not record the tab (no saved group / sync service, or a
   // foreign-profile transplant HandleTabSaveRequested cannot reach). Keeping
@@ -4581,9 +4509,7 @@ void TangentBrowserView::HandleReadingListOpen(const std::string& url_string) {
   if (!url.is_valid()) {
     return;
   }
-  if (Browser* owner = EffectiveCommandBrowser()) {
-    chrome::AddTabAt(owner, url, /*index=*/-1, /*foreground=*/true);
-  }
+  OpenGpuiUrl("new_tab", url);
 }
 
 void TangentBrowserView::HandleReadingListRemove(
@@ -4808,18 +4734,16 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
       GrabKeyboardForGpui();
       return;
     case kTabMenuCopyLink: {
-      const int32_t session_id =
-          SessionIdFromTabUuidString(menu_target_tab_id_);
-      if (session_id >= 0) {
-        LiveTabLoc loc = FindLiveTab(ActiveSpaceProfile(), session_id);
-        if (loc.model && loc.index >= 0) {
-          if (content::WebContents* contents =
-                  loc.model->GetWebContentsAt(loc.index)) {
-            ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
-            writer.WriteText(base::UTF8ToUTF16(
-                TangentDisplayUrl(contents->GetVisibleURL())));
-          }
-        }
+      Browser* host = TangentPresenterManager::GetInstance()
+                          ->GetCommittedSpaceBrowser(viewport_id_);
+      content::WebContents* contents =
+          host ? FindTabByUuidInModel(host->tab_strip_model(),
+                                      ParseTabUuid(menu_target_tab_id_))
+               : nullptr;
+      if (contents) {
+        ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+        writer.WriteText(base::UTF8ToUTF16(
+            TangentDisplayUrl(contents->GetVisibleURL())));
       }
       return;
     }
@@ -4869,119 +4793,76 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
   }
 }
 
-void TangentBrowserView::EnsureSavedGroupForSpace(Profile* profile,
-                                                  const std::string& space_id) {
-  SpaceRegistry* registry = SpaceRegistry::GetInstance();
-  std::optional<Space> space = registry->FindSpace(space_id);
-  if (!profile || !space || !space->saved_group_guid.empty()) {
-    return;
-  }
-  // Only create the group in its own profile.
-  if (space->profile_key != profile->GetBaseName().AsUTF8Unsafe()) {
-    return;
-  }
-  tab_groups::TabGroupSyncService* service =
-      tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
-  if (!service) {
-    return;
-  }
-  tab_groups::SavedTabGroup group(base::UTF8ToUTF16(space->name),
-                                  tab_groups::TabGroupColorId::kGrey,
-                                  /*urls=*/{}, /*position=*/std::nullopt);
-  base::Uuid guid = group.saved_guid();
-  service->AddGroup(std::move(group));
-  registry->SetSpaceSavedGroup(space_id, guid.AsLowercaseString());
-}
-
 void TangentBrowserView::HandleTabSaveRequested(const std::string& tab_id,
                                                 std::optional<int> index) {
-  int32_t session_id = SessionIdFromTabUuidString(tab_id);
-  if (session_id < 0) {
+  if (!pending_space_id_.empty()) {
     return;
   }
   SpaceRegistry* registry = SpaceRegistry::GetInstance();
   const std::string active_space = ActiveSpaceIdString();
   Profile* profile = DisplayedProfile();
   std::optional<Space> space = registry->FindSpace(active_space);
-  if (!space || !profile) {
+  Browser* host = TangentPresenterManager::GetInstance()
+                      ->GetCommittedSpaceBrowser(viewport_id_);
+  content::WebContents* contents =
+      host ? FindTabByUuidInModel(host->tab_strip_model(),
+                                  ParseTabUuid(tab_id))
+           : nullptr;
+  if (!space || !profile || !host || host->profile() != profile || !contents) {
     return;
   }
-  if (space->saved_group_guid.empty()) {
-    EnsureSavedGroupForSpace(profile, active_space);
-    space = registry->FindSpace(active_space);
-    if (!space || space->saved_group_guid.empty()) {
-      return;
-    }
-  }
-  tab_groups::TabGroupSyncService* service =
-      tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile);
-  if (!service) {
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(active_space);
+  if (!bridge || !bridge->ready() || !space_uuid.is_valid()) {
     return;
   }
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->GetProfile() != profile) {
-      continue;
-    }
-    TabStripModel* model = window->GetTabStripModel();
-    for (int i = 0; i < model->count(); i++) {
-      content::WebContents* contents = model->GetWebContentsAt(i);
-      if (!contents ||
-          sessions::SessionTabHelper::IdForTab(contents).id() != session_id) {
-        continue;
-      }
-      base::Uuid group_guid =
-          base::Uuid::ParseLowercase(space->saved_group_guid);
-      // Records the tab in the space's SavedTabGroup WITHOUT opening a second
-      // real tab. Same title fallback as SyncTabsToGpui: saved rows must never
-      // read "about:blank"/"New Tab".
-      std::u16string title = contents->GetTitle();
-      if (title.empty() || title == u"about:blank" || title == u"New Tab") {
-        std::string host(contents->GetVisibleURL().host());
-        title = base::UTF8ToUTF16(host.empty() ? "Untitled" : host);
-      }
-      GURL url = contents->GetVisibleURL();
-      base::Uuid saved_tab_guid;
-      std::optional<tab_groups::SavedTabGroup> group =
-          service->GetGroup(group_guid);
-      int group_count =
-          group ? static_cast<int>(group->saved_tabs().size()) : 0;
-      if (index && *index >= 0 && *index < group_count) {
-        // Positional insert: the public API only appends by URL, so build the
-        // tab (with a pre-generated guid we keep) and add it through the model.
-        saved_tab_guid = base::Uuid::GenerateRandomV4();
-        tab_groups::SavedTabGroupModel* group_model =
-            static_cast<tab_groups::TabGroupSyncServiceImpl*>(service)
-                ->GetModel();
-        tab_groups::SavedTabGroupTab new_tab(
-            url, title, group_guid, /*position=*/static_cast<size_t>(*index),
-            /*saved_tab_guid=*/saved_tab_guid);
-        group_model->AddTabToGroupLocally(group_guid, std::move(new_tab));
-      } else {
-        service->AddUrl(group_guid, title, url);
-        // AddUrl appends and generates the guid internally; discover it as the
-        // last saved tab whose URL matches (the one we just added).
-        if (std::optional<tab_groups::SavedTabGroup> after =
-                service->GetGroup(group_guid)) {
-          for (const tab_groups::SavedTabGroupTab& t : after->saved_tabs()) {
-            if (t.url() == url) {
-              saved_tab_guid = t.saved_tab_guid();
-            }
-          }
+  std::u16string title = contents->GetTitle();
+  if (title.empty() || title == u"about:blank" || title == u"New Tab") {
+    const std::string url_host(contents->GetVisibleURL().host());
+    title = base::UTF8ToUTF16(url_host.empty() ? "Untitled" : url_host);
+  }
+  const GURL url = contents->GetVisibleURL();
+  std::optional<tab_groups::SavedTabGroup> group =
+      bridge->GroupForSpace(space_uuid);
+  size_t group_index = group ? group->saved_tabs().size() : 0;
+  if (group && index && *index >= 0) {
+    // Translate the GPUI Saved-only index through favorites in the same
+    // durable collection. This does not participate in live host ordering.
+    size_t visible_index = 0;
+    size_t candidate_index = 0;
+    for (const tab_groups::SavedTabGroupTab& saved_tab :
+         group->saved_tabs()) {
+      bool is_favorite = saved_tab.tangent_unloaded_favorite().value_or(false);
+      if (saved_tab.tangent_tab_id().has_value()) {
+        content::WebContents* materialization =
+            FindTabByUuidInModel(host->tab_strip_model(),
+                                 *saved_tab.tangent_tab_id());
+        const int materialized_index = host->tab_strip_model()
+                                           ->GetIndexOfWebContents(
+                                               materialization);
+        if (materialized_index != TabStripModel::kNoTab) {
+          is_favorite =
+              host->tab_strip_model()->IsTabPinned(materialized_index);
         }
       }
-      // Stamp the guid onto the LIVE tab's registry entry so the saved tab is
-      // immediately its own materialization and leaves Today (loaded saved
-      // row).
-      if (saved_tab_guid.is_valid()) {
-        SpaceTabRegistry::ForSpace(active_space)
-            ->SetSavedGuid(session_id, saved_tab_guid);
+      if (!is_favorite) {
+        if (visible_index == static_cast<size_t>(*index)) {
+          group_index = candidate_index;
+          break;
+        }
+        ++visible_index;
       }
-      SyncTabsToAllWindows();       // the saved tab leaves the Today list
-      SyncSavedTabsToAllWindows();  // and appears as a loaded saved row
-      return;
+      ++candidate_index;
     }
   }
+  if (!bridge->AddRow(space_uuid, space->name, url, title, group_index,
+                      TangentTabId::GetOrCreate(contents))) {
+    LOG(ERROR) << "Saved row add rejected by authoritative bridge";
+    return;
+  }
+  SyncTabsToAllWindows();
+  SyncSavedTabsToAllWindows();
 }
 
 void TangentBrowserView::HandleSiteSettingsRequested() {
@@ -5068,34 +4949,15 @@ void TangentBrowserView::HandleExtensionActionClicked(
   // be the extension's profile: for a transplanted space that is the hidden
   // home Browser, never this window — a popup document rendered in the
   // wrong profile would see the wrong cookies/storage).
-  Browser* action_browser = browser();
-  content::WebContents* web_contents = nullptr;
-  if (transplant_controller_ && transplant_controller_->has_transplant() &&
-      transplant_controller_->home_browser() &&
-      Profile::FromBrowserContext(
-          transplant_controller_->transplanted_contents()
-              ->GetBrowserContext()) == profile) {
-    web_contents = transplant_controller_->transplanted_contents();
-    action_browser = transplant_controller_->home_browser();
-  } else {
-    const DisplayContext display =
-        DisplayContextRegistry::GetInstance()->ForViewport(browser());
-    if (display.profile == profile && display.owner_browser) {
-      action_browser = display.owner_browser;
-      web_contents = display.contents;
-    }
-    if (!web_contents) {
-      // An empty mounted space has a logical extension window but no active
-      // tab to grant. Never fall back to the viewport shell's unrelated tab.
-      VLOG(1) << "Tangent: extension action click ignored — displayed space "
-                 "has no active tab";
-#if BUILDFLAG(IS_MAC)
-      finish_without_popup();
-#endif
-      return;
-    }
-  }
-  if (!web_contents) {
+  const DisplayContext display =
+      CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
+  Browser* action_browser = display.owner_browser;
+  content::WebContents* web_contents = display.contents;
+  if (display.profile != profile || !action_browser || !web_contents) {
+    // An empty or uncommitted space has no tab to grant. Never fall back to
+    // the viewport shell or a stale transplant.
+    VLOG(1) << "Tangent: extension action click ignored — displayed space "
+               "has no committed active tab";
 #if BUILDFLAG(IS_MAC)
     finish_without_popup();
 #endif
@@ -5230,56 +5092,17 @@ void TangentBrowserView::HandleSavedTabRemoved(const std::string& saved_id) {
   if (!tab_guid.is_valid()) {
     return;
   }
-  // Saved rows belong to the currently displayed space, which may have been
-  // transplanted from a different profile into this window.
   Profile* space_profile = ActiveSpaceProfile();
-  tab_groups::TabGroupSyncService* service =
-      tab_groups::TabGroupSyncServiceFactory::GetForProfile(space_profile);
-  if (!service) {
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(space_profile);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
     return;
   }
-  // The public TabGroupSyncService only removes tabs by LocalTabGroupID, and
-  // Tangent's saved groups are never open locally ("listed, not loaded").
-  // The desktop factory always builds TabGroupSyncServiceImpl, whose model
-  // removes by sync guid.
-  tab_groups::SavedTabGroupModel* model =
-      static_cast<tab_groups::TabGroupSyncServiceImpl*>(service)->GetModel();
-  std::string profile_key = space_profile->GetBaseName().AsUTF8Unsafe();
-  SpaceRegistry* registry = SpaceRegistry::GetInstance();
-  for (const Space& space : registry->spaces()) {
-    if (space.profile_key != profile_key || space.saved_group_guid.empty()) {
-      continue;
-    }
-    base::Uuid group_guid = base::Uuid::ParseLowercase(space.saved_group_guid);
-    std::optional<tab_groups::SavedTabGroup> group =
-        service->GetGroup(group_guid);
-    if (!group || !group->ContainsTab(tab_guid)) {
-      continue;
-    }
-    SpaceTabRegistry* tab_registry =
-        SpaceTabRegistry::ForSpace(SpaceRegistry::IdToString(space.id));
-    const int32_t session_id = tab_registry->SessionIdForSavedGuid(tab_guid);
-    if (session_id >= 0) {
-      // A loaded saved tab is still a real WebContents. Dragging it back out
-      // of Saved must clear the materialization stamp so ResolveAll includes
-      // it in Today. An unloaded placeholder has no WebContents to preserve,
-      // so remove that registry-only entry altogether.
-      if (FindLiveTab(space_profile, session_id).model) {
-        tab_registry->SetSavedGuid(session_id, base::Uuid());
-      } else {
-        tab_registry->Remove(session_id);
-      }
-    }
-    model->RemoveTabFromGroupLocally(group_guid, tab_guid);
-    // Removing the last tab deletes the whole group; drop the dangling guid
-    // so the next save recreates a fresh group via EnsureSavedGroupForSpace.
-    if (!service->GetGroup(group_guid)) {
-      registry->SetSpaceSavedGroup(SpaceRegistry::IdToString(space.id),
-                                   std::string());
-    }
+  if (bridge->RemoveRow(space_id, tab_guid)) {
     SyncTabsToAllWindows();
     SyncSavedTabsToAllWindows();
-    return;
   }
 }
 
@@ -5377,22 +5200,70 @@ void TangentBrowserView::PollTestInput() {
         const std::string space_id = SpaceRegistry::IdToString(space.id);
         space_dict.Set("id", space_id);
         space_dict.Set("profile_key", space.profile_key);
-        base::ListValue tab_list;
-        // Resolve against the SPACE's own profile (loaded profiles only —
-        // unloaded resolves to an empty list, which is itself signal).
         Profile* space_profile =
             profile_manager ? profile_manager->GetProfileByPath(
                                   user_data_dir.Append(space.profile_key))
                             : nullptr;
-        if (space_profile) {
-          for (const ResolvedTab& resolved :
-               SpaceTabRegistry::ForSpace(space_id)->ResolveAll(
-                   space_profile)) {
-            tab_list.Append(TabUuidStringFromSessionId(resolved.session_id));
+        Browser* space_host =
+            space_profile ? TangentPresenterManager::GetInstance()
+                                ->GetSpaceBrowser(space_id, space_profile)
+                          : nullptr;
+        TabStripModel* space_model =
+            space_host ? space_host->tab_strip_model() : nullptr;
+        base::ListValue tab_list;
+        for (int index = 0; space_model && index < space_model->count();
+             ++index) {
+          content::WebContents* contents =
+              space_model->GetWebContentsAt(index);
+          if (contents && !contents->IsBeingDestroyed()) {
+            tab_list.Append(
+                TangentTabId::GetOrCreate(contents).AsLowercaseString());
           }
         }
         space_dict.Set("profile_loaded", space_profile != nullptr);
         space_dict.Set("tabs", std::move(tab_list));
+        base::ListValue entry_list;
+        for (const SpaceTabEntry& entry :
+             SpaceTabRegistry::ForSpace(space_id)->entries()) {
+          base::DictValue entry_dict;
+          entry_dict.Set("tab_id", entry.tab_id.AsLowercaseString());
+          entry_dict.Set("session_id", entry.session_id);
+          entry_dict.Set("pinned", entry.pinned);
+          entry_dict.Set("live", FindTabByUuidInModel(space_model,
+                                                       entry.tab_id) != nullptr);
+          entry_list.Append(std::move(entry_dict));
+        }
+        space_dict.Set("entries", std::move(entry_list));
+        base::ListValue saved_list;
+        TangentSavedTabBridge* saved_bridge =
+            TangentSavedTabBridge::GetForProfile(space_profile);
+        std::optional<tab_groups::SavedTabGroup> saved_group;
+        if (saved_bridge) {
+          saved_group = saved_bridge->GroupForSpace(
+              base::Uuid::ParseLowercase(space_id));
+        }
+        if (saved_group) {
+          for (const tab_groups::SavedTabGroupTab& saved_tab :
+               saved_group->saved_tabs()) {
+            base::DictValue saved_dict;
+            const base::Uuid guid = saved_tab.saved_tab_guid();
+            saved_dict.Set("saved_id", guid.AsLowercaseString());
+            saved_dict.Set("title", base::UTF16ToUTF8(saved_tab.title()));
+            saved_dict.Set("url", saved_tab.url().spec());
+            content::WebContents* materialization =
+                saved_tab.tangent_tab_id().has_value()
+                    ? FindTabByUuidInModel(space_model,
+                                           *saved_tab.tangent_tab_id())
+                    : nullptr;
+            saved_dict.Set("loaded", materialization != nullptr);
+            saved_dict.Set("active",
+                           materialization && space_model &&
+                               materialization ==
+                                   space_model->GetActiveWebContents());
+            saved_list.Append(std::move(saved_dict));
+          }
+        }
+        space_dict.Set("saved_tabs", std::move(saved_list));
         spaces_list.Append(std::move(space_dict));
       }
       root.Set("spaces", std::move(spaces_list));
@@ -5555,15 +5426,13 @@ void TangentBrowserView::PollTestInput() {
 }
 #endif
 
-void TangentBrowserView::OnInitialized() {
-  // The saved-tab store finished loading; the group for the active space may
-  // not have existed at InitGpuiBridge time, and the initial push was empty.
-  EnsureSavedGroupForSpace(ActiveSpaceProfile(), ActiveSpaceIdString());
+void TangentBrowserView::OnTangentSavedTabsChanged() {
   SyncSavedTabsToGpui();
 }
 
-void TangentBrowserView::OnWillBeDestroyed() {
-  saved_tab_service_observation_.Reset();
+void TangentBrowserView::OnTangentSavedTabsDestroyed() {
+  saved_tab_bridge_observation_.Reset();
+  SyncSavedTabsToGpui();
 }
 
 void TangentBrowserView::HandlePipToggle() {
@@ -5618,8 +5487,8 @@ void TangentBrowserView::InitGpuiBridge() {
             // browser commands) belong to the logical space mounted in that
             // presenter. Never infer their inactive-space ownership from a
             // raw TabStripModel or the process-global active space.
-            if (internal->role == InternalBrowserRole::kPresenter) {
-              return internal->mounted_space_id;
+            if (internal->role == InternalBrowserRole::kSpace) {
+              return internal->space_id;
             }
           }
           BrowserView* view = BrowserView::GetBrowserViewForBrowser(
@@ -5631,9 +5500,10 @@ void TangentBrowserView::InitGpuiBridge() {
           return std::string();
         });
     // The registry can mutate spaces OUTSIDE any GPUI event (today: the
-    // profile-deletion rebind, cross-profile-spaces.md rule 4). Fan the
-    // change out to every window — posted by the registry, so the world is
-    // re-resolved after the deletion notification unwinds (rule 13).
+    // profile-deletion rebind — docs/tab-model.md, "Profile binding and
+    // lifetime"). Fan the change out to every window — posted by the
+    // registry, so the world is re-resolved after the deletion notification
+    // unwinds.
     SpaceRegistry::SetChangedExternallyCallback([]() {
       for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
         if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
@@ -5653,39 +5523,22 @@ void TangentBrowserView::InitGpuiBridge() {
       SyncTabsToAllWindows();
       SyncSavedTabsToAllWindows();
     });
-    // Back the active space (if it belongs to this window's profile) with a
-    // SavedTabGroup so "saved tabs" persist + sync.
-    EnsureSavedGroupForSpace(ActiveSpaceProfile(), ActiveSpaceIdString());
     // Hi-res favicons (controller shape, like the feature controllers below,
     // but created before the first pushes so the initial tab/saved syncs
     // already schedule their per-host lookups; landed icons re-push).
     favicon_controller_ = std::make_unique<TangentFaviconController>(this);
-    SyncTabsToGpui();
     SyncSpacesToGpui();
-    SyncSavedTabsToGpui();
-    // Startup-empty window (e.g. session restore of an empty window) never
-    // hits the OnTabStripModelChanged transition, so make the island
-    // transparent here too when it boots with zero tabs.
-    if (kTangentNewTabPageDisabled && browser()->tab_strip_model()->empty() &&
-        !ghost_active_) {
-      empty_state_ = true;
-      if (ContentsWebView* contents_web = contents_web_view()) {
-        contents_web->SetBackgroundVisible(false);
-      }
-      {
-        base::Time::Exploded exploded;
-        base::Time::Now().LocalExplode(&exploded);
-        SetLocalHourGpuiMac(gpui_handle_, static_cast<uint8_t>(exploded.hour));
-      }
-      WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/true);
-      WindowOpenPaletteGpuiMac(gpui_handle_, /*mode=*/1);
-    }
+    // Tab/saved serialization and the presenter-only empty-state reduction
+    // begin in FinishStartupInitialization. Running them here would reconcile
+    // Chromium's transient restore ownership and persist the wrong workspace.
     // Saved groups may still be loading from the sync DataTypeStore;
     // OnInitialized re-pushes them (AddObserver replays it immediately when
     // the service already finished loading).
     // Saved-tab and reading-list observations are installed together with all
-    // other profile-bound services by RebindExtensionActionsToDisplayedProfile
-    // below. The viewport Browser's profile is not necessarily displayed.
+    // other profile-bound services by FinishStartupInitialization. That work
+    // must not run from AddedToWidget: BrowserWindowFeatures (including the
+    // extension accelerator registry) is still under construction here. The
+    // viewport Browser's profile is not necessarily displayed.
     // Per-feature controllers (the ReadingListBridge shape: owned here, each
     // holding a raw_ptr back-reference). The account controller observes the
     // profile's IdentityManager + SyncService and pushes the chip once at
@@ -5697,13 +5550,6 @@ void TangentBrowserView::InitGpuiBridge() {
     history_controller_ = std::make_unique<TangentHistoryController>(this);
     palette_controller_ =
         std::make_unique<TangentPaletteAutocompleteController>(this);
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-    // Extension toolbar actions: observe the DISPLAYED space profile's
-    // ToolbarActionsModel (== this window's profile at init; re-bound on
-    // space switch) so the GPUI strip tracks installs/unloads and badge/icon
-    // updates, then push the current set.
-    RebindExtensionActionsToDisplayedProfile();
-#endif
     VLOG(1) << "TangentBrowserView: GPUI bridge initialized";
   } else {
     LOG(ERROR) << "TangentBrowserView: GPUI bridge init failed; running with "

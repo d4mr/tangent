@@ -8,11 +8,7 @@
 
 #include "base/check.h"
 #include "base/strings/string_number_conversions.h"
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "components/sessions/content/session_tab_helper.h"
 #include "content/public/browser/web_contents.h"
 
 namespace tangent {
@@ -56,40 +52,16 @@ const base::Uuid* TangentTabId::Get(content::WebContents* contents) {
 }
 
 // static
-content::WebContents* TangentTabId::FindByUuid(Profile* profile,
-                                               const base::Uuid& uuid) {
-  if (!profile || !uuid.is_valid()) {
+content::WebContents* TangentTabId::FindInModel(TabStripModel* model,
+                                                const base::Uuid& uuid) {
+  if (!model || !uuid.is_valid()) {
     return nullptr;
   }
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->IsDeleteScheduled() || window->GetProfile() != profile) {
-      continue;
-    }
-    TabStripModel* model = window->GetTabStripModel();
-    for (int index = 0; index < model->count(); ++index) {
-      content::WebContents* contents = model->GetWebContentsAt(index);
-      const base::Uuid* candidate = Get(contents);
-      if (candidate && *candidate == uuid) {
-        return contents;
-      }
-    }
-  }
-  return nullptr;
-}
-
-// static
-content::WebContents* TangentTabId::FindBySessionId(int32_t session_id) {
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->IsDeleteScheduled()) {
-      continue;
-    }
-    TabStripModel* model = window->GetTabStripModel();
-    for (int index = 0; index < model->count(); ++index) {
-      content::WebContents* contents = model->GetWebContentsAt(index);
-      if (contents &&
-          sessions::SessionTabHelper::IdForTab(contents).id() == session_id) {
-        return contents;
-      }
+  for (int index = 0; index < model->count(); ++index) {
+    content::WebContents* contents = model->GetWebContentsAt(index);
+    const base::Uuid* candidate = Get(contents);
+    if (candidate && *candidate == uuid) {
+      return contents;
     }
   }
   return nullptr;

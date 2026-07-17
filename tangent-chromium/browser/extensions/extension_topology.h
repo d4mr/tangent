@@ -136,10 +136,18 @@ struct ExtensionTopologyEvent {
 };
 
 // Process-wide, UI-sequence logical window/tab model presented to extension
-// APIs. Physical Browser ownership is intentionally absent from this class:
-// presenter/parking moves update no topology and therefore produce no
-// extension event. Integration code mutates this model only when the user's
-// logical world changes.
+// APIs. LEGACY SHAPE — being reduced to a read-only projection/ID index
+//. Today this class still owns independently mutable copies of
+// membership, order, and selection; under the target architecture those
+// facts derive from the committed viewport's space-host TabStripModel, and
+// only the extension-integer-ID index remains stored here. Do not add new
+// mutable facts or mutation paths; new API work resolves IDs and commands
+// the authoritative host model.
+//
+// Physical Browser ownership is intentionally absent from this class:
+// native attach/detach and host-internal moves update no topology and
+// therefore produce no extension event. Integration code mutates this model
+// only when the user's logical world changes.
 class ExtensionTopology : public ProfileObserver {
  public:
   using MutationResult = base::expected<void, ExtensionTopologyError>;
@@ -204,6 +212,8 @@ class ExtensionTopology : public ProfileObserver {
   std::optional<LogicalWindowSnapshot> WindowForViewportAndProfile(
       ViewportId viewport_id,
       Profile* profile) const;
+  std::vector<LogicalWindowSnapshot> WindowsForViewport(
+      ViewportId viewport_id) const;
   std::vector<LogicalWindowSnapshot> WindowsForProfile(Profile* profile) const;
   std::optional<LogicalTabSnapshot> TabByUuid(TangentTabUuid tab_id) const;
   std::optional<LogicalTabSnapshot> TabByExtensionId(

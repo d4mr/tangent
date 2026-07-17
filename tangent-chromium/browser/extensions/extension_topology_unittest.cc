@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/test/test_file_util.h"
 #include "base/uuid.h"
 #include "chrome/test/base/testing_profile.h"
 #include "content/public/browser/web_contents.h"
@@ -108,8 +109,13 @@ class ExtensionTopologyTest : public testing::Test {
 
   content::BrowserTaskEnvironment task_environment_;
   content::RenderViewHostTestEnabler test_render_host_factories_;
-  TestingProfile profile_;
-  TestingProfile other_profile_;
+  // Never let a browser-free unit test inherit Chromium's machine-level user
+  // data directory. In restricted builders that path is intentionally
+  // read-only, and default TestingProfile construction then crashes before a
+  // topology assertion can run.
+  TestingProfile profile_{base::CreateUniqueTempDirectoryScopedToTest()};
+  TestingProfile other_profile_{
+      base::CreateUniqueTempDirectoryScopedToTest()};
   raw_ptr<ExtensionTopology> topology_ = nullptr;
   int32_t next_extension_tab_id_ = 1000;
   std::vector<std::unique_ptr<content::WebContents>> web_contents_;
@@ -452,7 +458,8 @@ TEST_F(ExtensionTopologyTest, DestroyedWebContentsIsRemovedAtomically) {
 }
 
 TEST_F(ExtensionTopologyTest, ProfileDestructionRetiresLogicalWindows) {
-  auto profile = std::make_unique<TestingProfile>();
+  auto profile = std::make_unique<TestingProfile>(
+      base::CreateUniqueTempDirectoryScopedToTest());
   const LogicalWindowId window = RegisterWindow(NewViewportId(), profile.get());
   ASSERT_TRUE(topology_->WindowById(window));
 

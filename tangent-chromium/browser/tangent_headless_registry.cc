@@ -6,6 +6,7 @@
 #include <map>
 #include <utility>
 
+#include "base/check.h"
 #include "base/no_destructor.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "components/sessions/core/session_id.h"
@@ -23,13 +24,15 @@ std::map<int32_t, InternalBrowserInfo>& InternalBrowsers() {
 
 void RegisterInternalBrowser(int32_t window_session_id,
                              InternalBrowserRole role,
-                             std::string viewport_id) {
+                             std::string viewport_id,
+                             std::string space_id) {
   if (role == InternalBrowserRole::kNone) {
     return;
   }
+  CHECK_EQ(role == InternalBrowserRole::kSpace, !space_id.empty());
   InternalBrowsers().insert_or_assign(
       window_session_id,
-      InternalBrowserInfo{role, std::move(viewport_id), std::string()});
+      InternalBrowserInfo{role, std::move(viewport_id), std::move(space_id)});
 }
 
 void UnregisterInternalBrowser(int32_t window_session_id) {
@@ -51,17 +54,9 @@ bool IsInternalBrowserWindowId(int32_t window_session_id) {
          InternalBrowserRole::kNone;
 }
 
-void SetInternalBrowserMountedSpace(int32_t window_session_id,
-                                    std::string space_id) {
-  auto it = InternalBrowsers().find(window_session_id);
-  if (it != InternalBrowsers().end()) {
-    it->second.mounted_space_id = std::move(space_id);
-  }
-}
-
 void RegisterHeadlessHomeWindow(int32_t window_session_id) {
   RegisterInternalBrowser(window_session_id, InternalBrowserRole::kParking,
-                          std::string());
+                          std::string(), std::string());
 }
 
 void UnregisterHeadlessHomeWindow(int32_t window_session_id) {

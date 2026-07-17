@@ -6,6 +6,9 @@
 #include "base/logging.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tangent_features.h"
@@ -22,26 +25,26 @@ namespace {
 // displayed WebContents to its owning Browser.
 bool IsVisibleWindowCommand(int command_id) {
   switch (command_id) {
-    case IDC_CLOSE_WINDOW:
-    case IDC_FULLSCREEN:
-    case IDC_NAME_WINDOW:
-    case IDC_MINIMIZE_WINDOW:
-    case IDC_MAXIMIZE_WINDOW:
+  case IDC_CLOSE_WINDOW:
+  case IDC_FULLSCREEN:
+  case IDC_NAME_WINDOW:
+  case IDC_MINIMIZE_WINDOW:
+  case IDC_MAXIMIZE_WINDOW:
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
-    case IDC_RESTORE_WINDOW:
+  case IDC_RESTORE_WINDOW:
 #endif
-    case IDC_TOGGLE_FULLSCREEN_TOOLBAR:
-    case IDC_EXIT:
-      return true;
-    default:
-      return false;
+  case IDC_TOGGLE_FULLSCREEN_TOOLBAR:
+  case IDC_EXIT:
+    return true;
+  default:
+    return false;
   }
 }
 
-}  // namespace
+} // namespace
 
-bool MaybeHandleBrowserCommand(Browser* browser, int command_id) {
-  VLOG(0) << "Tangent: MaybeHandleBrowserCommand id=" << command_id;
+bool MaybeHandleBrowserCommand(Browser *browser, int command_id) {
+  VLOG(1) << "Tangent: MaybeHandleBrowserCommand id=" << command_id;
   if (!browser) {
     return false;
   }
@@ -50,13 +53,13 @@ bool MaybeHandleBrowserCommand(Browser* browser, int command_id) {
   if (context.viewport_id.empty()) {
     context = DisplayContextRegistry::GetInstance()->ForOwner(browser);
   }
-  Browser* viewport_browser =
+  Browser *viewport_browser =
       context.viewport_browser ? context.viewport_browser.get() : browser;
-  BrowserView* view = BrowserView::GetBrowserViewForBrowser(viewport_browser);
+  BrowserView *view = BrowserView::GetBrowserViewForBrowser(viewport_browser);
   if (!view) {
     return false;
   }
-  TangentBrowserView* tangent_view =
+  TangentBrowserView *tangent_view =
       views::AsViewClass<TangentBrowserView>(view);
   if (!tangent_view) {
     return false;
@@ -64,7 +67,7 @@ bool MaybeHandleBrowserCommand(Browser* browser, int command_id) {
   return tangent_view->HandleBrowserCommand(command_id);
 }
 
-Browser* BrowserForUnhandledCommand(Browser* browser, int command_id) {
+Browser *BrowserForUnhandledCommand(Browser *browser, int command_id) {
   if (!browser) {
     return browser;
   }
@@ -73,6 +76,12 @@ Browser* BrowserForUnhandledCommand(Browser* browser, int command_id) {
   if (context.viewport_id.empty()) {
     context = DisplayContextRegistry::GetInstance()->ForOwner(browser);
   }
+  if (context.viewport_id.empty() && IsInternalBrowser(browser)) {
+    // Parking/presenter Browsers are never autonomous command targets. A
+    // missing viewport context means the command is stale or ownerless, not
+    // that it may execute against the internal Browser itself.
+    return nullptr;
+  }
   if (IsVisibleWindowCommand(command_id)) {
     return context.viewport_browser ? context.viewport_browser.get() : browser;
   }
@@ -80,23 +89,50 @@ Browser* BrowserForUnhandledCommand(Browser* browser, int command_id) {
   // topology rule, not a shortcut allowlist, so commands introduced upstream
   // inherit correct cross-profile routing automatically.
   if (!context.viewport_id.empty()) {
-    return context.owner_browser ? context.owner_browser.get() : nullptr;
+    if (!DisplayContextRegistry::GetInstance()->IsCommitted(context)) {
+      return nullptr;
+    }
+    return context.owner_browser;
   }
   return browser;
 }
 
-bool ShouldKeepEmptyWindowOpen(Browser* browser) {
+bool ShouldExecuteWithoutSelectedTab(int command_id) {
+  return command_id == IDC_RESTORE_TAB || IsVisibleWindowCommand(command_id);
+}
+
+bool ShouldUseCloseTabAccelerator(BrowserWindowInterface *browser) {
+  if (!browser || browser->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+      browser->IsDeleteScheduled()) {
+    return false;
+  }
+  Browser *physical = browser->GetBrowserForMigrationOnly();
+  BrowserView *view =
+      physical ? BrowserView::GetBrowserViewForBrowser(physical) : nullptr;
+  TangentBrowserView *tangent_view =
+      view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
+  return tangent_view && tangent_view->has_gpui_bridge();
+}
+
+bool ShouldKeepEmptyWindowOpen(Browser *browser) {
+  if (browser_shutdown::IsTryingToQuit()) {
+    // Permanent space hosts are long-lived only while the application is
+    // running. Once Chromium has committed to an orderly process shutdown,
+    // keeping an emptied host alive prevents BrowserList from reaching zero
+    // and strands the process after the visible viewport has disappeared.
+    return false;
+  }
   if (IsInternalBrowser(browser)) {
     // Parking and presenter Browsers are ownership containers. Their strips
     // are allowed to be empty without destroying the container or surfacing a
     // profile picker on the next activation.
     return true;
   }
-  BrowserView* view = BrowserView::GetBrowserViewForBrowser(browser);
+  BrowserView *view = BrowserView::GetBrowserViewForBrowser(browser);
   if (!view) {
     return false;
   }
-  TangentBrowserView* tangent_view =
+  TangentBrowserView *tangent_view =
       views::AsViewClass<TangentBrowserView>(view);
   if (!tangent_view) {
     return false;
@@ -122,4 +158,4 @@ bool ShouldKeepEmptyWindowOpen(Browser* browser) {
           tangent_view->has_gpui_bridge());
 }
 
-}  // namespace tangent
+} // namespace tangent

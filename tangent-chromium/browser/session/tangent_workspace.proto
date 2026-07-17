@@ -12,6 +12,22 @@ message NavigationSnapshot {
   int32 original_index = 2;
 }
 
+// Lifecycle is an explicit product fact. Navigation payload presence is
+// recovery data, not a state discriminator: an unloaded Saved row may retain
+// enough navigation data to recover from a damaged SavedTabGroup store, and a
+// live initial tab may have no committed navigation yet.
+enum TabLifecycle {
+  TAB_LIFECYCLE_UNSPECIFIED = 0;  // Legacy schema only.
+  TAB_LIFECYCLE_LIVE = 1;
+  TAB_LIFECYCLE_SAVED_UNLOADED = 2;
+  TAB_LIFECYCLE_CLOSED = 3;
+}
+
+enum SplitLayout {
+  SPLIT_LAYOUT_SIDE_BY_SIDE = 0;
+  SPLIT_LAYOUT_STACKED = 1;
+}
+
 message TabSnapshot {
   string tab_uuid = 1;
   string profile_key = 2;
@@ -28,6 +44,12 @@ message TabSnapshot {
   string fallback_url = 13;
   string fallback_title = 14;
   bytes favicon_png = 15;
+  TabLifecycle lifecycle = 16;
+  string user_agent_override = 17;
+  optional bytes user_agent_metadata_override = 18;
+  // Snapshot-local key into SpaceSnapshot.tab_groups. Chromium generates a
+  // fresh native TabGroupId during restore; this is not a runtime identity.
+  string group_restore_id = 19;
 }
 
 message SplitSnapshot {
@@ -35,6 +57,17 @@ message SplitSnapshot {
   string secondary_tab_uuid = 2;
   double ratio = 3;
   uint32 active_pane = 4;
+  SplitLayout layout = 5;
+}
+
+message TabGroupSnapshot {
+  // Snapshot-local relationship key, normally the captured native token.
+  string restore_id = 1;
+  string title = 2;
+  uint32 color = 3;
+  bool collapsed = 4;
+  // Optional Chromium SavedTabGroup mapping for a natively saved group.
+  string saved_guid = 5;
 }
 
 message ArchiveSnapshot {
@@ -59,6 +92,11 @@ message SpaceSnapshot {
   repeated string ordered_tab_uuids = 7;
   repeated SplitSnapshot splits = 8;
   repeated ArchiveSnapshot archive = 9;
+  // Ordered recovery rows from SavedTabGroup. These are deliberately not part
+  // of the host-owned live order above.
+  repeated string saved_recovery_tab_uuids = 10;
+  repeated TabGroupSnapshot tab_groups = 11;
+  string active_tab_uuid = 12;
 }
 
 message SpaceTabSelection {

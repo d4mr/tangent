@@ -24,19 +24,14 @@ namespace tangent {
 
 // One tab in a space's ordered list. `session_id` is the SessionTabHelper id —
 // stable across cross-window moves, so an entry's slot survives ownership
-// changes (Detach/Append). `pinned` mirrors the TabStripModel pin state
-// (refreshed by Reconcile). A valid `saved_guid` marks an entry as the
-// materialization of a saved tab; such entries render as loaded saved rows and
-// are excluded from the Today serialization + the Cmd+1..9 partition. Stamped
-// by HandleTabSaveRequested / MaterializeOrActivateSavedTab; also what routes
-// Cmd+W on a persistent tab to the unload path instead of a close.
+// changes (Detach/Append). This compatibility record exists only for live tabs;
+// unloaded Saved rows live exclusively in SavedTabGroup local metadata.
 struct SpaceTabEntry {
   // Durable identity. `session_id` is only the current process binding and may
   // be zero while this record is restored headlessly at startup.
   base::Uuid tab_id;
   int32_t session_id = 0;
   bool pinned = false;
-  base::Uuid saved_guid;
 };
 
 // A fifth tab lifecycle state: ARCHIVED. A value snapshot of a closed-but-
@@ -74,16 +69,24 @@ struct ResolvedTab {
   raw_ptr<content::WebContents> contents = nullptr;
 };
 
-// The single source of truth for the ORDER of ONE SPACE's tabs. Keyed per
-// space (user model: a profile is only the isolation layer; one profile can
-// back many spaces, and those spaces PARTITION the profile's tabs).
-// TabStripModel order is irrelevant to display; only this registry decides
-// what the GPUI sidebar shows and in what order.
+// LEGACY live-order mirror — scheduled for deletion (docs/tab-model.md;
+// convergence step 5: delete SpaceTabRegistry live state).
 //
-// Invariants:
-//   - ORDER lives only here. Ownership moves NEVER touch order.
-//   - New tabs are assigned to their hosting window's ACTIVE space
-//     (ReconcileProfile discovers them). Reorder drops call MoveToIndex.
+// Under the target architecture the space host's TabStripModel is the ONLY
+// authority for live tab membership, order, selection, and pinning; a
+// parallel registry that mirrors it and repairs itself by scanning physical
+// models is a forbidden pattern. This class still holds that mirror today.
+// Do not add features, callers, or new facts here — route tab operations to
+// the committed space host's model. What survives deletion is durable
+// identity (UUIDs) and saved/unloaded records, whose authorities are
+// TangentTabId and the SavedTabGroup local-metadata envelope.
+//
+// Current (legacy) invariants, kept only until deletion:
+//   - Pinned entries form a stable prefix, matching TabStripModel's required
+//     pinned partition.
+//   - New tabs are assigned to their hosting window's ACTIVE space at
+//     startup import only (ImportLegacyProfile). Reorder drops call
+//     MoveToIndex.
 class SpaceTabRegistry {
  public:
   // Lazily creates + owns one registry per space id (process-lifetime).
@@ -98,7 +101,10 @@ class SpaceTabRegistry {
   // sweep: prune dead ids (keeping saved-tab placeholders), refresh pinned
   // flags, and assign newly discovered live tabs to their hosting window's
   // active space. Called from SyncTabsToGpui and the tab-strip observers.
-  static void ReconcileProfile(Profile* profile);
+  // Bounded startup migration only. Imports the pre-space-host layout before
+  // permanent space Browsers adopt it. Never call from normal mutations,
+  // commands, presentation, projection, or persistence.
+  static void ImportLegacyProfile(Profile* profile);
 
   // Infrastructure tab marker. A hidden home browser is created with one
   // blank placeholder tab that exists only so the widget/NSView realizes;
@@ -125,7 +131,6 @@ class SpaceTabRegistry {
   // prune/append).
   void MoveToIndex(int32_t session_id, size_t index);  // reorder drop
   void SetPinned(int32_t session_id, bool pinned);
-  void SetSavedGuid(int32_t session_id, const base::Uuid& guid);
   // Removes an entry. ALSO dissolves any split that entry was part of (mirror
   // of how a removed tab is pruned).
   void Remove(int32_t session_id);
@@ -150,7 +155,8 @@ class SpaceTabRegistry {
                            size_t index);
 
   // Drops the whole live partition (entries + splits) of this space. Used by
-  // the profile-deletion rebind (docs/cross-profile-spaces.md rule 4): the
+  // the profile-deletion rebind (docs/tab-model.md, "Profile binding and
+  // lifetime"): the
   // session ids belonged to the deleted profile's tabs and are meaningless
   // under the space's new profile. Archived snapshots are value records
   // (url/title/favicon) and survive — reopening one simply loads the URL in
@@ -189,16 +195,16 @@ class SpaceTabRegistry {
   void Archive(ArchivedTab tab);
   void RemoveArchived(size_t index);
 
-  // Returns the session id of the entry that currently MATERIALIZES
-  // `saved_guid` (the live tab a saved row is loaded into), or -1 when no entry
-  // maps to it. Callers check liveness separately: an unloaded saved row keeps
-  // its placeholder entry with a dead session id.
-  int32_t SessionIdForSavedGuid(const base::Uuid& saved_guid) const;
+  // Ordered resolution of every live logical entry, including materialized
+  // Saved/Favorite tabs. Presenter ownership and extension topology must use
+  // this complete view: persistent presentation is still real WebContents
+  // ownership even though those rows do not belong in Today.
+  std::vector<ResolvedTab> ResolveLiveContents(Profile* profile) const;
 
-  // Ordered resolution of every non-saved entry to its live host, shared by the
-  // Today serialization and Cmd+1..9. Entries that do not map to a live tab are
-  // skipped (defensive; Reconcile normally prunes them first).
-  std::vector<ResolvedTab> ResolveAll(Profile* profile) const;
+  // True when any logical entry, including a loaded Saved/Favorite, currently
+  // has a live WebContents. Empty-state presentation must ask this question;
+  // ResolveAll intentionally answers the narrower "which Today rows?" query.
+  bool HasLiveContents(Profile* profile) const;
 
  private:
   const SpaceTabEntry* FindBySessionId(int32_t session_id) const;

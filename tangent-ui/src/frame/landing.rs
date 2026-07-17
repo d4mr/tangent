@@ -104,7 +104,6 @@ impl BrowserFrame {
             .unwrap_or(1000.0);
         let ease = eased_out_cubic;
         let group_t = ease((elapsed_ms / 160.0).min(1.0));
-        let frost_op = ease((elapsed_ms / 160.0).min(1.0));
 
         // Favorites: pinned tabs, else the space's saved tabs. Unify into
         // (event, url, title, favicon, loading) so the tile is source-agnostic.
@@ -114,7 +113,7 @@ impl BrowserFrame {
             favicon: Option<std::sync::Arc<Vec<u8>>>,
             loading: bool,
         }
-        let pinned: Vec<Fav> = tabs
+        let mut favorites: Vec<Fav> = tabs
             .iter()
             .filter(|t| t.is_pinned)
             .map(|t| Fav {
@@ -126,22 +125,40 @@ impl BrowserFrame {
                 loading: t.is_loading,
             })
             .collect();
-        let favs: Vec<Fav> = if !pinned.is_empty() {
-            pinned
-        } else {
+        let mut persistent_favorites: Vec<&crate::state::SavedTab> =
+            saved.iter().filter(|saved| saved.is_favorite).collect();
+        persistent_favorites.sort_by_key(|saved| saved.favorite_index);
+        for saved in persistent_favorites {
+            let index = (saved.favorite_index as usize).min(favorites.len());
+            favorites.insert(
+                index,
+                Fav {
+                    event: HostEvent::SavedTabActivated {
+                        saved_id: saved.id.to_string(),
+                        url: saved.url.clone(),
+                    },
+                    url: saved.url.clone(),
+                    favicon: saved.favicon_png.clone(),
+                    loading: false,
+                },
+            );
+        }
+        let favs: Vec<Fav> = if favorites.is_empty() {
             saved
                 .iter()
+                .filter(|saved| !saved.is_favorite)
                 .map(|s| Fav {
                     event: HostEvent::SavedTabActivated {
-                        saved_id: None,
-                        url: None,
-                        tab_id: Some(s.id.to_string()),
+                        saved_id: s.id.to_string(),
+                        url: s.url.clone(),
                     },
                     url: s.url.clone(),
                     favicon: s.favicon_png.clone(),
                     loading: false,
                 })
                 .collect()
+        } else {
+            favorites
         };
         let favs: Vec<Fav> = favs.into_iter().take(8).collect();
 
@@ -154,7 +171,9 @@ impl BrowserFrame {
             .rounded_bl(radius)
             .rounded_br(radius)
             .overflow_hidden()
-            .opacity(frost_op)
+            // Visibility is state, never animation. The embedded host can
+            // delay a cold-start timer tick; keeping the surface opaque makes
+            // a missed decorative frame harmless instead of a blank page.
             // Flat tinted glass, nothing else. The old 160° sheen
             // (surface_hover white → seed — a CROSS-COLOR fade whose sRGB
             // midpoints run through muddy gray) and the 210px top veil both
@@ -172,7 +191,6 @@ impl BrowserFrame {
                 .flex()
                 .flex_col()
                 .items_center()
-                .opacity(group_t)
                 .mt(px(10.0 * (1.0 - group_t)))
                 .when(!space_name.is_empty(), |g| {
                     g.child(
@@ -251,7 +269,6 @@ impl BrowserFrame {
                         .flex()
                         .flex_col()
                         .items_center()
-                        .opacity(tile_t)
                         .mt(px(6.0 * (1.0 - tile_t)))
                         .cursor_pointer()
                         .child(
@@ -293,7 +310,6 @@ impl BrowserFrame {
 
         // Recently-archived reopen chips (the forgiveness row), bottom-pinned.
         if !archived.is_empty() && launcher_op > 0.0 {
-            let chip_t = ease(((elapsed_ms - 120.0) / 140.0).clamp(0.0, 1.0));
             let mut chips = div().flex().justify_center().gap(theme.space.md);
             for (ix, a) in archived.iter().take(3).enumerate() {
                 let title = a.title.clone();
@@ -342,7 +358,6 @@ impl BrowserFrame {
                     .flex_col()
                     .items_center()
                     .gap(theme.space.sm)
-                    .opacity(chip_t)
                     .child(
                         div()
                             .text_size(theme.text.section_header)

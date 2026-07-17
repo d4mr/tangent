@@ -948,7 +948,10 @@ impl PaletteView {
                 .w(px(560.0))
                 .relative()
                 .top(rise)
-                .opacity(bloom_e)
+                // The panel is application state, not animation state. A
+                // cold embedded timer may deliver its next tick late; keep
+                // the palette visible on its first valid frame and reserve
+                // the bloom clock for decorative rise/scrim motion.
                 .bg(theme.palette_bg.alpha(if theme.appearance.is_dark() {
                     0.68
                 } else {

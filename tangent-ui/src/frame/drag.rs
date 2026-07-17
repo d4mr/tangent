@@ -91,7 +91,9 @@ impl BrowserFrame {
                 state
                     .saved_tabs
                     .iter()
-                    .filter(|saved| Some(saved.space_id) == state.active_space_id)
+                    .filter(|saved| {
+                        Some(saved.space_id) == state.active_space_id && !saved.is_favorite
+                    })
                     .count(),
             )
         };
@@ -245,11 +247,10 @@ impl BrowserFrame {
                 // mouse-down; a saved tab ACTIVATES on click-up (so a
                 // drag-out doesn't also open it) — the host focuses its live
                 // materialization or loads one.
-                if drag.source == DragSource::Saved {
+                if matches!(drag.source, DragSource::Saved | DragSource::SavedFavorite) {
                     events.push(HostEvent::SavedTabActivated {
-                        saved_id: Some(drag.tab_id.to_string()),
-                        url: Some(drag.url.clone()),
-                        tab_id: None,
+                        saved_id: drag.tab_id.to_string(),
+                        url: drag.url.clone(),
                     });
                 }
             } else {
@@ -297,6 +298,12 @@ impl BrowserFrame {
                     DragSource::Saved if !over_saved => Some(HostEvent::SavedTabRemoved {
                         saved_id: drag.tab_id.to_string(),
                     }),
+                    DragSource::SavedFavorite if !over_favorites => {
+                        Some(HostEvent::SavedTabFavoriteChanged {
+                            saved_id: drag.tab_id.to_string(),
+                            favorite: false,
+                        })
+                    }
                     _ => None,
                 };
                 if let Some(event) = drop_event {

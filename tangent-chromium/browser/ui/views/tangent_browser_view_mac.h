@@ -199,6 +199,8 @@ struct GpuiSavedTabInfo {
   // tab; active = that materialization is the window's current active tab.
   bool is_loaded = false;
   bool is_active = false;
+  bool is_favorite = false;
+  uint32_t favorite_index = 0;
 };
 
 struct GpuiArchivedTabInfo {
@@ -225,7 +227,7 @@ struct GpuiReadingListEntryInfo {
 };
 
 struct GpuiNoteInfo {
-  std::string id;     // uuid string
+  std::string id;  // uuid string
   std::string title;
   std::string body;
   int64_t updated_time_unix_sec = 0;  // seconds since the Unix epoch
@@ -249,7 +251,7 @@ struct GpuiExtensionActionInfo {
   std::string id;     // extension/action id (== extension id)
   std::string title;  // action title (tooltip) or extension name fallback
   std::vector<uint8_t> icon_png;  // empty when none
-  std::string badge;  // display badge text ("" when none)
+  std::string badge;              // display badge text ("" when none)
   bool has_popup = false;
 };
 
@@ -276,16 +278,17 @@ struct GpuiDownloadRowInfo {
   std::string path;
   int64_t time_unix_sec = 0;  // download start, seconds since the Unix epoch
   uint32_t id = 0;
-  // File-type icon as 32x32 PNG bytes. The .cc producer leaves this empty; it is
-  // resolved host-side (NSWorkspace) in SetDownloadsListGpuiMac's marshalling.
+  // File-type icon as 32x32 PNG bytes. The .cc producer leaves this empty; it
+  // is resolved host-side (NSWorkspace) in SetDownloadsListGpuiMac's
+  // marshalling.
   std::vector<uint8_t> icon_png;
 };
 
-// One row in the Boosts library panel: a per-origin site customization. `origin`
-// is the serialized origin ("https://figma.com"); `enabled` is its live toggle
-// state; `css_preview` is the first line of the boost's CSS (<=80 chars) shown as
-// the row subtitle. C++-owned strings, marshalled to FFIBoostRow in
-// SetBoostsListGpuiMac.
+// One row in the Boosts library panel: a per-origin site customization.
+// `origin` is the serialized origin ("https://figma.com"); `enabled` is its
+// live toggle state; `css_preview` is the first line of the boost's CSS (<=80
+// chars) shown as the row subtitle. C++-owned strings, marshalled to
+// FFIBoostRow in SetBoostsListGpuiMac.
 struct GpuiBoostRowInfo {
   std::string origin;
   bool enabled = true;
@@ -314,8 +317,7 @@ void SetReadingListGpuiMac(
     const std::vector<GpuiReadingListEntryInfo>& entries);
 // Push the displayed space's Notes to GPUI, newest-created first. Mirrors
 // SetReadingListGpuiMac.
-void SetNotesGpuiMac(uintptr_t handle,
-                     const std::vector<GpuiNoteInfo>& notes);
+void SetNotesGpuiMac(uintptr_t handle, const std::vector<GpuiNoteInfo>& notes);
 // Ask GPUI to open the notes panel focused on note `id` (used right after a
 // note_create so the fresh note is immediately editable).
 void OpenNoteGpuiMac(uintptr_t handle, const std::string& id);
@@ -332,7 +334,9 @@ void SetAccountGpuiMac(uintptr_t handle,
                        uint8_t sync_state);
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
 void SetSidebarWidthGpuiMac(uintptr_t handle, double width);
-void SetNavStateGpuiMac(uintptr_t handle, bool can_go_back, bool can_go_forward);
+void SetNavStateGpuiMac(uintptr_t handle,
+                        bool can_go_back,
+                        bool can_go_forward);
 // Per-site zoom indicator: the active tab's current zoom percent (100 = no
 // indicator). GPUI shows a small pill when percent != 100.
 void SetZoomGpuiMac(uintptr_t handle, int percent);
@@ -373,8 +377,7 @@ void OpenBoostEditorGpuiMac(uintptr_t handle,
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
 void WindowClosePaletteGpuiMac(uintptr_t handle);
 void WindowCloseTransientUiGpuiMac(uintptr_t handle);
-void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
-                                const std::string& space_id);
+void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
 // Push the omnibox autocomplete rows for the open palette (empty clears them).
 void SetPaletteSuggestionsGpuiMac(
     uintptr_t handle,
@@ -391,14 +394,14 @@ void SetHistoryGpuiMac(uintptr_t handle,
 // Push the Downloads library panel's row set (newest-first, already filtered by
 // the panel's search text and capped). Mirrors SetHistoryGpuiMac but carries no
 // trailing time scalars — the panel buckets relative to now from each row's
-// time_unix_sec. Note the plural symbol `..._set_downloads` (this panel push) vs
-// the singular `..._set_download` (WindowSetDownloadGpuiMac, the pill).
+// time_unix_sec. Note the plural symbol `..._set_downloads` (this panel push)
+// vs the singular `..._set_download` (WindowSetDownloadGpuiMac, the pill).
 void SetDownloadsListGpuiMac(uintptr_t handle,
                              const std::vector<GpuiDownloadRowInfo>& rows);
-// Push the Boosts library panel's full row set (every registered origin). Mirrors
-// SetDownloadsListGpuiMac; symbol `tangent_gpui_window_set_boosts`. Pushed on
-// library open (downloads_opened) and after each boost mutation so the panel
-// reconciles.
+// Push the Boosts library panel's full row set (every registered origin).
+// Mirrors SetDownloadsListGpuiMac; symbol `tangent_gpui_window_set_boosts`.
+// Pushed on library open (downloads_opened) and after each boost mutation so
+// the panel reconciles.
 void SetBoostsListGpuiMac(uintptr_t handle,
                           const std::vector<GpuiBoostRowInfo>& rows);
 

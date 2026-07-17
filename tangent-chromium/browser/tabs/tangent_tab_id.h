@@ -13,7 +13,7 @@
 #include "base/uuid.h"
 #include "content/public/browser/web_contents_user_data.h"
 
-class Profile;
+class TabStripModel;
 
 namespace content {
 class WebContents;
@@ -40,9 +40,11 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId> {
   static bool Restore(content::WebContents* contents, const base::Uuid& uuid);
 
   static const base::Uuid* Get(content::WebContents* contents);
-  static content::WebContents* FindByUuid(Profile* profile,
-                                          const base::Uuid& uuid);
-  static content::WebContents* FindBySessionId(int32_t session_id);
+  // Resolves identity only inside an already-chosen authoritative model.
+  // Callers must resolve the space host first; this API deliberately cannot
+  // scan BrowserList or infer ownership from a profile.
+  static content::WebContents* FindInModel(TabStripModel* model,
+                                           const base::Uuid& uuid);
 
   // Compatibility bridge for the one-time Chromium-session migration. The
   // UUID is written into tab extra_data and restored before strip insertion,

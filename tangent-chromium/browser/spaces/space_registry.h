@@ -37,10 +37,6 @@ struct Space {
   std::string icon;
   // Profile directory basename (e.g. "Default", "Profile 1").
   std::string profile_key;
-  // Lowercase UUID of the backing components/saved_tab_groups SavedTabGroup
-  // (the space's persistent, synced "saved tabs" membership). Empty until the
-  // group is created for the space.
-  std::string saved_group_guid;
   // Per-space theme (persisted). `theme_colors` holds up to 4 "#rrggbb" seed
   // strings (empty = default dark), `theme_grain` is 0..1, `theme_appearance`
   // is 0 (dark) or 1 (light).
@@ -88,8 +84,9 @@ class SpaceRegistry : public ProfileManagerObserver {
   // Space management mutators (context menu). Each persists immediately.
   void RenameSpace(const std::string& id_string, const std::string& name);
   void SetSpaceIcon(const std::string& id_string, const std::string& icon);
-  void SetSpaceSavedGroup(const std::string& id_string,
-                          const std::string& saved_group_guid);
+  // Consumes a pre-metadata-envelope group link read from an old
+  // TangentSpaces.json. It is migration input only and is never saved again.
+  std::string TakeLegacySavedGroupGuid(const std::string& id_string);
   // Replaces a space's persisted theme (interim alt-click affordance / future
   // picker). `colors` are "#rrggbb" seed strings.
   void SetSpaceTheme(const std::string& id_string,
@@ -119,7 +116,8 @@ class SpaceRegistry : public ProfileManagerObserver {
 
   // ProfileManagerObserver — keeps profile_keep_alives_ in sync with which
   // referenced profiles are actually loaded, and implements the
-  // profile-deletion rebind (docs/cross-profile-spaces.md rule 4): spaces
+  // profile-deletion rebind (docs/tab-model.md, "Profile binding and
+  // lifetime"): spaces
   // bound to a permanently-deleted profile re-bind to the default profile
   // with their tab partitions reset.
   void OnProfileAdded(Profile* profile) override;
@@ -154,6 +152,7 @@ class SpaceRegistry : public ProfileManagerObserver {
 
   std::vector<Space> spaces_;
   std::array<uint8_t, 16> active_space_id_{};
+  std::map<std::string, std::string> legacy_saved_group_guids_;
 
   // profile_key (user-data-dir basename) -> keep-alive pinning that profile
   // while at least one space references it. See the class comment.

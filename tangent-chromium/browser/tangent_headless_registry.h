@@ -18,17 +18,18 @@ namespace tangent {
 enum class InternalBrowserRole : int32_t {
   kNone = 0,
   kParking = 1,
-  kPresenter = 2,
+  // Value 2 is reserved for the removed per-viewport presenter role. Never
+  // reuse it: role values cross the narrow Browser::CreateParams boundary.
+  kSpace = 3,
 };
 
 struct InternalBrowserInfo {
   InternalBrowserRole role = InternalBrowserRole::kNone;
-  // Empty for process-global parking Browsers. Presenters are scoped to one
-  // stable Tangent viewport UUID.
+  // Empty for permanent space hosts. Retained only for the bounded legacy
+  // parking/import path.
   std::string viewport_id;
-  // Empty while a presenter is unmounted; otherwise the space whose content
-  // it currently presents.
-  std::string mounted_space_id;
+  // Immutable creation-time identity for kSpace. Empty for legacy roles.
+  std::string space_id;
 };
 
 // Registration happens in Browser's constructor before BrowserWindowFeatures
@@ -37,17 +38,16 @@ struct InternalBrowserInfo {
 // All functions are UI-thread only; SessionIDs are never reused in-process.
 void RegisterInternalBrowser(int32_t window_session_id,
                              InternalBrowserRole role,
-                             std::string viewport_id);
+                             std::string viewport_id,
+                             std::string space_id = {});
 void UnregisterInternalBrowser(int32_t window_session_id);
 const InternalBrowserInfo* GetInternalBrowserInfo(int32_t window_session_id);
 InternalBrowserRole GetInternalBrowserRole(int32_t window_session_id);
 bool IsInternalBrowserWindowId(int32_t window_session_id);
-void SetInternalBrowserMountedSpace(int32_t window_session_id,
-                                    std::string space_id);
 
 // Compatibility names for the shipping transplant code while it migrates
 // from the old undifferentiated "headless home" concept. A parking Browser is
-// the old home; presenters are also internal but are intentionally not homes.
+// the old import staging owner; permanent space hosts are not homes.
 void RegisterHeadlessHomeWindow(int32_t window_session_id);
 void UnregisterHeadlessHomeWindow(int32_t window_session_id);
 bool IsHeadlessHomeWindowId(int32_t window_session_id);

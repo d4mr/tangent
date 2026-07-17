@@ -13,8 +13,7 @@ Usage:
   python3 scripts/fuzz-tangent.py --seed 1234 --minutes 10
 
 Every failure prints the seed and the last batches — a seed replays the run.
-Pass criteria and the behavioral contract live in
-docs/cross-profile-spaces.md ("Testing").
+The invariants are those of docs/tab-model.md, "Executable model and tests".
 """
 
 import argparse

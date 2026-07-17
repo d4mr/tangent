@@ -153,7 +153,8 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
   const std::string deleted_key = profile->GetBaseName().AsUTF8Unsafe();
   profile_keep_alives_.erase(deleted_key);
 
-  // Profile-deletion rebind (docs/cross-profile-spaces.md rule 4): spaces
+  // Profile-deletion rebind (docs/tab-model.md, "Profile binding and
+  // lifetime"): spaces
   // still bound to the deleted key re-bind to the default profile and their
   // tab partitions reset (the session ids belonged to the dead profile's
   // tabs). Without this, stale profile_key values linger forever: switches
@@ -182,10 +183,7 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
       continue;
     }
     space.profile_key = target_key;
-    // The saved group lived in the deleted profile's TabGroupSyncService;
-    // drop the dangling guid so the next save creates a fresh group in the
-    // new profile.
-    space.saved_group_guid.clear();
+    legacy_saved_group_guids_.erase(IdToString(space.id));
     SpaceTabRegistry::ForSpace(IdToString(space.id))->ResetPartition();
     rebound_any = true;
     VLOG(1) << "Tangent spaces: profile '" << deleted_key << "' deleted; space "
@@ -290,19 +288,15 @@ void SpaceRegistry::SetSpaceIcon(const std::string& id_string,
   }
 }
 
-void SpaceRegistry::SetSpaceSavedGroup(const std::string& id_string,
-                                       const std::string& saved_group_guid) {
-  auto id = UuidFromString(id_string);
-  if (!id) {
-    return;
+std::string SpaceRegistry::TakeLegacySavedGroupGuid(
+    const std::string& id_string) {
+  auto it = legacy_saved_group_guids_.find(id_string);
+  if (it == legacy_saved_group_guids_.end()) {
+    return std::string();
   }
-  for (Space& space : spaces_) {
-    if (space.id == *id) {
-      space.saved_group_guid = saved_group_guid;
-      Save();
-      return;
-    }
-  }
+  std::string result = std::move(it->second);
+  legacy_saved_group_guids_.erase(it);
+  return result;
 }
 
 void SpaceRegistry::SetSpaceTheme(const std::string& id_string,
@@ -437,8 +431,10 @@ void SpaceRegistry::Load() {
     space.name = *name;
     space.icon = icon ? *icon : std::string();
     space.profile_key = *profile_key;
-    space.saved_group_guid =
-        saved_group_guid ? *saved_group_guid : std::string();
+    if (saved_group_guid &&
+        base::Uuid::ParseLowercase(*saved_group_guid).is_valid()) {
+      legacy_saved_group_guids_.emplace(*id_string, *saved_group_guid);
+    }
     if (const base::DictValue* theme = dict.FindDict("theme")) {
       if (const base::ListValue* colors = theme->FindList("colors")) {
         for (const base::Value& color : *colors) {
@@ -467,7 +463,6 @@ void SpaceRegistry::Save() {
     entry.Set("name", space.name);
     entry.Set("icon", space.icon);
     entry.Set("profile", space.profile_key);
-    entry.Set("saved_group_guid", space.saved_group_guid);
     base::ListValue theme_colors;
     for (const std::string& color : space.theme_colors) {
       theme_colors.Append(color);

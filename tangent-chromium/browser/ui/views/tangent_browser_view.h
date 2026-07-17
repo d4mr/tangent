@@ -14,11 +14,12 @@
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
+#include "base/uuid.h"
 #include "base/values.h"
 #include "build/build_config.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "components/saved_tab_groups/public/tab_group_sync_service.h"
+#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "components/zoom/zoom_observer.h"
 #include "ui/gfx/geometry/rect.h"
@@ -63,7 +64,7 @@ class TangentContentFrameCapturer;
 // Extends BrowserView with GPUI browser chrome.
 class TangentBrowserView : public BrowserView,
                            public ui::SimpleMenuModel::Delegate,
-                           public tab_groups::TabGroupSyncService::Observer,
+                           public TangentSavedTabBridge::Observer,
                            public zoom::ZoomObserver,
                            public ToolbarActionsModel::Observer {
   METADATA_HEADER(TangentBrowserView, BrowserView)
@@ -193,9 +194,12 @@ class TangentBrowserView : public BrowserView,
   // the current tab), routing through the transplanted foreign-profile
   // browser when a cross-profile space is shown. Shared by the navigate flow
   // and the palette controller's suggestion-chosen path.
-  void OpenGpuiUrl(const std::string& target, const GURL& url);
+  void OpenGpuiUrl(const std::string& target,
+                   const GURL& url,
+                   const base::Uuid& saved_guid = base::Uuid());
 
-  // Headless home browser (docs/cross-profile-spaces.md rule 5). The hidden
+  // Headless home browser (docs/tab-model.md: internal hosts are
+  // non-presentable). The hidden
   // per-profile home Browser created by
   // TransplantController::ResolveOrCreateHiddenBrowser must NEVER reach the
   // window server: tiling WMs (AeroSpace) manage every listed window, so any
@@ -286,6 +290,11 @@ class TangentBrowserView : public BrowserView,
 
  private:
   void InitGpuiBridge();
+  // Runs after Chromium has finished constructing the Browser window and its
+  // synchronous session-restore pass. AddedToWidget is too early for Browser
+  // creation, presenter resolution, or BrowserWindowFeatures rebinding: those
+  // operations can re-enter a half-built BrowserActions/page-action tree.
+  void FinishStartupInitialization();
   void InstallCustomLayoutManager();
   void RefreshDisplayContext();
 
@@ -318,23 +327,16 @@ class TangentBrowserView : public BrowserView,
   // complete ordered tab collection all remain on the presenter.
   void MountDisplayedSpace(Profile* profile,
                            const std::string& space_id,
-                           int32_t preferred_session_id = -1);
-  void OnPresenterMountCompleted(int32_t preferred_session_id,
+                           bool commit_selection = false);
+  void OnPresenterMountCompleted(const std::string& expected_space_id,
+                                 bool commit_selection,
                                  PresenterTransactionResult result);
-
-  // Makes this (hidden, foreign-profile home) browser's registry-assignment
-  // space follow the space a visible window is currently displaying via
-  // transplant, so window.open/popups on transplanted tabs land in that space's
-  // partition rather than the profile's first (or a stale cached) space.
-  void AdoptDisplayedSpace(const std::string& space_id);
 
   // GPUI event handlers.
   void HandleTabSelected(const std::string& tab_id);
-  // A TabModel can still own a WebContents whose native view is hosted by a
-  // different visible Tangent window (cross-profile transplant). Detach that
-  // presentation before moving/attaching the tab elsewhere, then let the old
-  // host settle onto its next tab or empty state asynchronously.
-  void DetachOtherTransplantForHandoff(content::WebContents* contents);
+  // Selects the tab at `visible_index` in GPUI's display order (pinned
+  // favorites grid first, then the regular list, from the committed space
+  // host); -1 selects the last. Backs Cmd+1..9.
   void SelectVisibleTabAtIndex(int visible_index);
   void HandleTabClosed(const std::string& tab_id);
   // Archive: snapshot {url,title,favicon} into the space registry's archive
@@ -365,6 +367,12 @@ class TangentBrowserView : public BrowserView,
   // Landing empty state accordingly. Called from HandleSpaceSelected and
   // (post-Reconcile, deferred) from OnTabStripModelChanged.
   void UpdateSpaceEmptyState();
+  // Reconciles the physical viewport from the committed permanent space host.
+  // This is the only normal tab-strip transition path allowed to attach or
+  // detach the native WebContents view. Selection, Landing, URL/nav state,
+  // Today, and Saved are all projected after the attachment matches the
+  // host's current active tab.
+  void ReconcileCommittedPresentationFromHost();
   // No-NTP invariant for INHERITED tabs: a restored session can carry a tab
   // whose REAL (committed) URL is chrome://newtab — restored entries bypass
   // BrowserURLHandler rewrites, and on a regular profile that URL has no
@@ -381,6 +389,13 @@ class TangentBrowserView : public BrowserView,
   void CloseHomePlaceholderIfRedundant();
   void HandleCreateSpace();
   void HandleNavigate(const std::string& target, const std::string& input);
+  // Creates a new WebContents in an explicit logical space and records that
+  // attribution before remounting. New-tab ownership must never be inferred
+  // from the physical viewport shell or a process-global active space.
+  void MaterializeGpuiUrlInSpace(Browser* owner,
+                                 const std::string& space_id,
+                                 const GURL& url,
+                                 const base::Uuid& saved_guid = base::Uuid());
   // `index` (optional) positions the new saved tab within the space's group.
   void HandleTabSaveRequested(const std::string& tab_id,
                               std::optional<int> index);
@@ -388,6 +403,8 @@ class TangentBrowserView : public BrowserView,
   void HandleSavedTabActivated(const std::string& saved_id,
                                const std::string& url);
   void HandleSavedTabUnloaded(const std::string& saved_id);
+  void HandleSavedTabFavoriteChanged(const std::string& saved_id,
+                                     bool favorite);
   void HandleReadingListAdd();
   void HandleReadingListOpen(const std::string& url);
   void HandleReadingListRemove(const std::string& url);
@@ -450,6 +467,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventSavedTabActivated(const base::DictValue& event);
   void OnEventSavedTabUnloaded(const base::DictValue& event);
   void OnEventSavedTabRemoved(const base::DictValue& event);
+  void OnEventSavedTabFavoriteChanged(const base::DictValue& event);
   void OnEventReadingListAdd(const base::DictValue& event);
   void OnEventReadingListOpen(const base::DictValue& event);
   void OnEventReadingListRemove(const base::DictValue& event);
@@ -524,12 +542,10 @@ class TangentBrowserView : public BrowserView,
   bool IsCommandIdEnabled(int command_id) const override;
   void ExecuteCommand(int command_id, int event_flags) override;
 
-  // tab_groups::TabGroupSyncService::Observer: saved groups load async from
-  // the sync DataTypeStore — the InitGpuiBridge push races it and renders an
-  // empty saved section on launch. AddObserver replays OnInitialized when
-  // the service already loaded, so both orders are covered.
-  void OnInitialized() override;
-  void OnWillBeDestroyed() override;
+  // TangentSavedTabBridge::Observer. The profile bridge is the sole observer
+  // of Chromium's SavedTabGroup service; views receive invalidations only.
+  void OnTangentSavedTabsChanged() override;
+  void OnTangentSavedTabsDestroyed() override;
 
   // ToolbarActionsModel::Observer: extension toolbar actions changed (added,
   // removed, badge/icon updated, or the pinned set changed) — re-push the GPUI
@@ -548,10 +564,6 @@ class TangentBrowserView : public BrowserView,
       const zoom::ZoomController::ZoomChangedEventData& data) override;
   void OnZoomControllerDestroyed(
       zoom::ZoomController* zoom_controller) override;
-
-  // Saved tabs (Task 2): ensures the active space's profile has a backing
-  // SavedTabGroup, creating one if needed and recording its guid.
-  void EnsureSavedGroupForSpace(Profile* profile, const std::string& space_id);
 
   // Refresh the spaces rail of every window (the registry is global).
   static void SyncSpacesToAllWindows();
@@ -633,18 +645,21 @@ class TangentBrowserView : public BrowserView,
   // the frame tick; drives GPUI's chrome-hide).
   bool last_fullscreen_ = false;
 
-  // The space this window is showing (uuid string; lazily derived on first
-  // use). Space != profile: many spaces can share one profile, partitioning
-  // its tabs; this decides which partition this window renders.
+  // Startup candidate used only until WorkspaceState commits this viewport's
+  // first presentation. ActiveSpaceIdString reads the committed workspace map
+  // first, so this never becomes a second runtime authority.
   std::string active_space_id_;
 
-  // Per-space last-active tab (space uuid string -> session id), recorded on
-  // switch-away so returning to a space restores the tab it was showing. The
-  // shared per-profile TabStripModel has ONE active index for all spaces, so
-  // without this a same-profile space switch would keep painting the previous
-  // space's tab. Ids are validated against the space's resolved tabs at
-  // restore time; dead ids simply never match.
-  std::map<std::string, int32_t> space_last_active_tab_;
+  // A selection being prepared by the presenter manager. The committed
+  // WorkspaceState entry, catalog state, and GPUI projection do not move until
+  // the corresponding ownership transaction succeeds.
+  std::string pending_space_id_;
+
+  // False while Chromium is constructing/restoring the physical viewport.
+  // Tangent observers must not reconcile or persist that transient topology;
+  // FinishStartupInitialization flips this only after restored shells have
+  // been consolidated into the presenter/parking ownership model.
+  bool startup_initialization_finished_ = false;
 
   // True from a press forwarded to GPUI until its release: while set, EVERY
   // mouse event is forwarded regardless of location, so GPUI sees the full
@@ -671,11 +686,11 @@ class TangentBrowserView : public BrowserView,
   // foreign-profile contents.
   bool last_loading_ = false;
 
-  // Saved-tab groups: removed on window teardown; OnWillBeDestroyed covers the
-  // reverse (service-first) order.
-  base::ScopedObservation<tab_groups::TabGroupSyncService,
-                          tab_groups::TabGroupSyncService::Observer>
-      saved_tab_service_observation_{this};
+  // A viewport observes the displayed profile's single saved-state bridge.
+  // The bridge, not each window, owns the service lifecycle and normalization.
+  base::ScopedObservation<TangentSavedTabBridge,
+                          TangentSavedTabBridge::Observer>
+      saved_tab_bridge_observation_{this};
 
   // The per-profile extension toolbar model this window observes for action
   // add/remove/badge/pin changes; OnToolbarActionsModelShutdown covers the

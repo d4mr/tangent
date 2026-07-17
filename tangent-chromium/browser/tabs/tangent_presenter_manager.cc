@@ -10,7 +10,6 @@
 #include <numeric>
 #include <optional>
 #include <set>
-#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -20,6 +19,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
+#include "base/logging.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -75,12 +75,6 @@ bool InsertDetachedTabs(TabStripModel* target, DetachedTabs detached) {
 
 }  // namespace
 
-bool TangentPresenterManager::PresenterKey::operator<(
-    const PresenterKey& other) const {
-  return std::tie(viewport_id, profile_key) <
-         std::tie(other.viewport_id, other.profile_key);
-}
-
 TangentPresenterManager::TangentPresenterManager()
     : browser_factory_(base::BindRepeating(
           &TangentPresenterManager::CreateInternalBrowser)) {}
@@ -97,7 +91,8 @@ TangentPresenterManager* TangentPresenterManager::GetInstance() {
 Browser* TangentPresenterManager::CreateInternalBrowser(
     Profile* profile,
     InternalBrowserRole role,
-    const std::string& viewport_id) {
+    const std::string& viewport_id,
+    const std::string& space_id) {
   CHECK(profile);
   CHECK_NE(role, InternalBrowserRole::kNone);
   if (Browser::GetCreationStatusForProfile(profile) !=
@@ -110,6 +105,7 @@ Browser* TangentPresenterManager::CreateInternalBrowser(
   params.should_trigger_session_restore = false;
   params.tangent_internal_browser_role = static_cast<int32_t>(role);
   params.tangent_viewport_id = viewport_id;
+  params.tangent_space_id = space_id;
   return Browser::Create(params);
 }
 
@@ -117,6 +113,14 @@ Browser* TangentPresenterManager::CreateInternalBrowser(
 std::string TangentPresenterManager::ProfileKey(Profile* profile) {
   CHECK(profile);
   return profile->GetPath().AsUTF8Unsafe();
+}
+
+// static
+workspace::ProfileKey TangentPresenterManager::WorkspaceProfileKey(
+    Profile* profile) {
+  CHECK(profile);
+  return workspace::ProfileKey(
+      profile->GetBaseName().AsUTF8Unsafe());
 }
 
 void TangentPresenterManager::SetOrderedSpaceTabsResolver(
@@ -146,17 +150,59 @@ void TangentPresenterManager::SetBrowserFactoryForTesting(
   browser_factory_ = std::move(factory);
 }
 
-uint64_t TangentPresenterManager::NextGeneration(
-    const std::string& viewport_id) {
-  uint64_t& generation = viewport_generations_[viewport_id];
-  CHECK_NE(generation, std::numeric_limits<uint64_t>::max());
-  return ++generation;
-}
-
 bool TangentPresenterManager::IsCurrent(const std::string& viewport_id,
                                         uint64_t generation) const {
-  auto it = viewport_generations_.find(viewport_id);
-  return it != viewport_generations_.end() && it->second == generation;
+  const workspace::ViewportRecord* viewport = workspace_state_.FindViewport(
+      workspace::ViewportId(viewport_id));
+  return viewport && viewport->pending &&
+         viewport->pending->token.generation == generation;
+}
+
+bool TangentPresenterManager::EnsureWorkspaceIdentity(
+    const std::string& viewport_id,
+    const std::string& space_id,
+    Profile* profile) {
+  CHECK(profile);
+  const workspace::ViewportId typed_viewport(viewport_id);
+  const workspace::SpaceId typed_space(space_id);
+  const workspace::ProfileKey profile_key = WorkspaceProfileKey(profile);
+
+  const workspace::SpaceRecord* existing_space =
+      workspace_state_.FindSpace(typed_space);
+  if (!existing_space) {
+    if (workspace_state_.AddSpace(typed_space, profile_key) !=
+        workspace::Status::kOk) {
+      return false;
+    }
+  } else if (existing_space->profile_key != profile_key) {
+    return false;
+  }
+
+  if (!workspace_state_.FindViewport(typed_viewport)) {
+    if (workspace_state_.RegisterViewport(typed_viewport) !=
+        workspace::Status::kOk) {
+      return false;
+    }
+  }
+  CheckWorkspaceInvariants();
+  return true;
+}
+
+workspace::SelectionToken TangentPresenterManager::SelectionTokenFor(
+    const MountRequest& request) const {
+  return workspace::SelectionToken{workspace::ViewportId(request.viewport_id),
+                                   workspace::SpaceId(request.space_id),
+                                   request.generation};
+}
+
+workspace::HostHandle TangentPresenterManager::NextHostHandle() {
+  CHECK_NE(next_host_handle_, std::numeric_limits<uint64_t>::max());
+  return workspace::HostHandle(++next_host_handle_);
+}
+
+void TangentPresenterManager::CheckWorkspaceInvariants() const {
+  std::string error;
+  CHECK(workspace_state_.CheckInvariants(&error)) << error;
 }
 
 uint64_t TangentPresenterManager::MountSpace(const std::string& viewport_id,
@@ -172,11 +218,30 @@ uint64_t TangentPresenterManager::MountSpace(const std::string& viewport_id,
     return 0;
   }
 
+  if (!EnsureWorkspaceIdentity(viewport_id, space_id, profile)) {
+    RunCallback(std::move(callback),
+                ResultFor(PresenterTransactionStatus::kInvalidRequest,
+                          viewport_id, space_id, 0));
+    return 0;
+  }
+  workspace::BeginSelectionResult begin = workspace_state_.BeginSelection(
+      workspace::ViewportId(viewport_id), workspace::SpaceId(space_id));
+  if (begin.status != workspace::Status::kOk || !begin.token) {
+    RunCallback(
+        std::move(callback),
+        ResultFor(begin.status == workspace::Status::kClaimedByOtherViewport
+                      ? PresenterTransactionStatus::kSpacePresentedElsewhere
+                      : PresenterTransactionStatus::kInvalidRequest,
+                  viewport_id, space_id, 0));
+    return 0;
+  }
+  CheckWorkspaceInvariants();
+
   MountRequest request{viewport_id,
                        space_id,
                        ProfileKey(profile),
                        profile->GetWeakPtr(),
-                       NextGeneration(viewport_id),
+                       begin.token->generation,
                        std::move(callback)};
   const uint64_t generation = request.generation;
   if (transaction_in_progress_) {
@@ -202,9 +267,13 @@ uint64_t TangentPresenterManager::UnmountViewport(
     return 0;
   }
 
-  UnmountRequest request{viewport_id, NextGeneration(viewport_id),
-                         std::move(callback)};
-  const uint64_t generation = request.generation;
+  uint64_t generation = 0;
+  if (const workspace::ViewportRecord* viewport =
+          workspace_state_.FindViewport(workspace::ViewportId(viewport_id));
+      viewport && viewport->pending) {
+    generation = viewport->pending->token.generation;
+  }
+  UnmountRequest request{viewport_id, generation, std::move(callback)};
   if (transaction_in_progress_) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
@@ -233,13 +302,24 @@ void TangentPresenterManager::StartMount(MountRequest request) {
                   request.viewport_id, request.space_id, request.generation));
     return;
   }
+  if (workspace_state_.AdvanceSelection(
+          SelectionTokenFor(request),
+          workspace::SelectionStage::kEnsuringHost) !=
+      workspace::Status::kOk) {
+    RunCallback(
+        std::move(request.callback),
+        ResultFor(PresenterTransactionStatus::kCancelled, request.viewport_id,
+                  request.space_id, request.generation));
+    return;
+  }
+  CheckWorkspaceInvariants();
   bool browsers_ready = false;
   {
     // Browser creation publishes lifecycle events synchronously. Defer a
     // reentrant request instead of recursively creating infrastructure.
     base::AutoReset<bool> transaction(&transaction_in_progress_, true);
     browsers_ready = GetOrCreateParkingBrowser(profile) &&
-                     GetOrCreatePresenterBrowser(request.viewport_id, profile);
+                     GetOrCreateSpaceBrowser(request.space_id, profile);
   }
   if (!IsCurrent(request.viewport_id, request.generation)) {
     RunCallback(
@@ -255,7 +335,15 @@ void TangentPresenterManager::StartMount(MountRequest request) {
                   request.viewport_id, request.space_id, request.generation));
     return;
   }
+  const PresenterEntry* space_entry = FindSpaceEntry(request.space_id, profile);
+  CHECK(space_entry);
+  if (space_entry->adopted_legacy_tabs) {
+    OnSpaceTabsResolved(std::move(request), true, {});
+    return;
+  }
   if (!resolver_) {
+    LOG(ERROR) << "Presenter mount has no ordered-space resolver for viewport "
+               << request.viewport_id << " space " << request.space_id;
     RunCallback(
         std::move(request.callback),
         ResultFor(PresenterTransactionStatus::kResolutionFailed,
@@ -263,9 +351,18 @@ void TangentPresenterManager::StartMount(MountRequest request) {
     return;
   }
 
-  resolver_.Run(request.profile, request.space_id,
-                base::BindOnce(&TangentPresenterManager::OnSpaceTabsResolved,
-                               weak_factory_.GetWeakPtr(), std::move(request)));
+  // Snapshot every argument before moving `request` into the completion.
+  // Function-argument evaluation order must never decide transaction
+  // identity: the previous single expression could move `request` first and
+  // then read its emptied `space_id`, making every click/swipe resolve "" and
+  // roll back despite the enclosing transaction retaining the correct id.
+  base::WeakPtr<Profile> resolver_profile = request.profile;
+  const std::string resolver_space_id = request.space_id;
+  ResolveResultCallback completion =
+      base::BindOnce(&TangentPresenterManager::OnSpaceTabsResolved,
+                     weak_factory_.GetWeakPtr(), std::move(request));
+  resolver_.Run(std::move(resolver_profile), resolver_space_id,
+                std::move(completion));
 }
 
 void TangentPresenterManager::OnSpaceTabsResolved(
@@ -281,6 +378,8 @@ void TangentPresenterManager::OnSpaceTabsResolved(
     return;
   }
   if (!success) {
+    LOG(ERROR) << "Presenter ordered-space resolution failed for viewport "
+               << request.viewport_id << " space " << request.space_id;
     RunCallback(
         std::move(request.callback),
         ResultFor(PresenterTransactionStatus::kResolutionFailed,
@@ -306,13 +405,6 @@ void TangentPresenterManager::OnSpaceTabsResolved(
 
 void TangentPresenterManager::StartUnmount(UnmountRequest request) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!IsCurrent(request.viewport_id, request.generation)) {
-    RunCallback(
-        std::move(request.callback),
-        ResultFor(PresenterTransactionStatus::kCancelled, request.viewport_id,
-                  std::string(), request.generation));
-    return;
-  }
   if (transaction_in_progress_) {
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
@@ -384,7 +476,7 @@ Browser* TangentPresenterManager::GetOrCreateParkingBrowser(Profile* profile) {
   }
 
   Browser* browser = browser_factory_.Run(
-      profile, InternalBrowserRole::kParking, std::string());
+      profile, InternalBrowserRole::kParking, std::string(), std::string());
   if (!browser || browser->profile() != profile ||
       GetInternalBrowserRole(browser->session_id().id()) !=
           InternalBrowserRole::kParking) {
@@ -394,20 +486,19 @@ Browser* TangentPresenterManager::GetOrCreateParkingBrowser(Profile* profile) {
       BrowserEntry{profile->GetWeakPtr(), browser->GetWeakPtr()};
   if (browser_created_callback_) {
     browser_created_callback_.Run(browser, InternalBrowserRole::kParking,
-                                  std::string());
+                                  std::string(), std::string());
   }
   return browser;
 }
 
-Browser* TangentPresenterManager::GetOrCreatePresenterBrowser(
-    const std::string& viewport_id,
+Browser* TangentPresenterManager::GetOrCreateSpaceBrowser(
+    const std::string& space_id,
     Profile* profile) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (viewport_id.empty() || !profile || !GetOrCreateParkingBrowser(profile)) {
+  if (space_id.empty() || !profile || !GetOrCreateParkingBrowser(profile)) {
     return nullptr;
   }
-  PresenterKey key{viewport_id, ProfileKey(profile)};
-  auto existing = presenters_.find(key);
+  auto existing = presenters_.find(space_id);
   if (existing != presenters_.end() &&
       existing->second.profile.get() == profile) {
     if (Browser* browser = ResolveBrowser(existing->second.browser)) {
@@ -415,33 +506,66 @@ Browser* TangentPresenterManager::GetOrCreatePresenterBrowser(
     }
   }
 
-  Browser* browser = browser_factory_.Run(
-      profile, InternalBrowserRole::kPresenter, viewport_id);
+  Browser* browser = browser_factory_.Run(profile, InternalBrowserRole::kSpace,
+                                          std::string(), space_id);
   if (!browser || browser->profile() != profile ||
       GetInternalBrowserRole(browser->session_id().id()) !=
-          InternalBrowserRole::kPresenter) {
+          InternalBrowserRole::kSpace) {
     return nullptr;
   }
   PresenterEntry entry;
   entry.profile = profile->GetWeakPtr();
   entry.browser = browser->GetWeakPtr();
-  entry.key = key;
-  presenters_.insert_or_assign(key, std::move(entry));
+  entry.space_id = space_id;
+  entry.host_handle = NextHostHandle();
+  const workspace::SpaceId typed_space(space_id);
+  const workspace::ProfileKey profile_key = WorkspaceProfileKey(profile);
+  const workspace::SpaceRecord* state_space =
+      workspace_state_.FindSpace(typed_space);
+  if (!state_space) {
+    if (workspace_state_.AddSpace(typed_space, profile_key) !=
+        workspace::Status::kOk) {
+      return nullptr;
+    }
+  } else if (state_space->profile_key != profile_key) {
+    return nullptr;
+  }
+  if (workspace_state_.BindHost(typed_space, profile_key,
+                                entry.host_handle) !=
+      workspace::Status::kOk) {
+    return nullptr;
+  }
+  presenters_.insert_or_assign(space_id, std::move(entry));
+  CheckWorkspaceInvariants();
   if (browser_created_callback_) {
-    browser_created_callback_.Run(browser, InternalBrowserRole::kPresenter,
-                                  viewport_id);
+    browser_created_callback_.Run(browser, InternalBrowserRole::kSpace,
+                                  std::string(), space_id);
   }
   return browser;
 }
 
+bool TangentPresenterManager::ParkViewportTabs(Browser* viewport_browser) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  PruneStaleEntries();
+  if (!viewport_browser ||
+      GetInternalBrowserRole(viewport_browser->session_id().id()) !=
+          InternalBrowserRole::kNone) {
+    return false;
+  }
+  Browser* parking = GetOrCreateParkingBrowser(viewport_browser->profile());
+  return parking && MoveAllTabs(viewport_browser, parking);
+}
+
 const TangentPresenterManager::PresenterEntry*
-TangentPresenterManager::FindPresenterEntry(const std::string& viewport_id,
-                                            Profile* profile) const {
-  if (!profile) {
+TangentPresenterManager::FindSpaceEntry(const std::string& space_id,
+                                        Profile* profile) const {
+  if (!profile || space_id.empty()) {
     return nullptr;
   }
-  auto it = presenters_.find(PresenterKey{viewport_id, ProfileKey(profile)});
-  return it == presenters_.end() ? nullptr : &it->second;
+  auto it = presenters_.find(space_id);
+  return it == presenters_.end() || it->second.profile.get() != profile
+             ? nullptr
+             : &it->second;
 }
 
 bool TangentPresenterManager::MoveTabsAtIndices(Browser* source,
@@ -515,39 +639,19 @@ bool TangentPresenterManager::MoveAllTabs(Browser* source, Browser* target) {
   return MoveTabsAtIndices(source, target, std::move(indices));
 }
 
-bool TangentPresenterManager::UnmountPresenter(PresenterEntry& presenter) {
-  Browser* source = ResolveBrowser(presenter.browser);
-  Profile* profile = presenter.profile.get();
-  if (!source || !profile) {
-    presenter.mounted_space_id.clear();
-    return true;
-  }
-  Browser* parking = GetOrCreateParkingBrowser(profile);
-  if (!parking || !MoveAllTabs(source, parking)) {
-    return false;
-  }
-  presenter.mounted_space_id.clear();
-  SetInternalBrowserMountedSpace(source->session_id().id(), std::string());
-  return true;
-}
-
-void TangentPresenterManager::ClearEmptyPresenterMetadata() {
-  for (auto& [key, presenter] : presenters_) {
-    Browser* browser = ResolveBrowser(presenter.browser);
-    if (browser && browser->tab_strip_model()->empty()) {
-      presenter.mounted_space_id.clear();
-      SetInternalBrowserMountedSpace(browser->session_id().id(), std::string());
-    }
-  }
-}
-
 void TangentPresenterManager::PruneStaleEntries() {
   std::erase_if(parking_browsers_, [this](const auto& entry) {
     return !entry.second.profile || !ResolveBrowser(entry.second.browser);
   });
   std::erase_if(presenters_, [this](const auto& entry) {
-    return !entry.second.profile || !ResolveBrowser(entry.second.browser);
+    if (entry.second.profile && ResolveBrowser(entry.second.browser)) {
+      return false;
+    }
+    workspace_state_.UnbindHost(workspace::SpaceId(entry.first),
+                                entry.second.host_handle);
+    return true;
   });
+  CheckWorkspaceInvariants();
 }
 
 PresenterTransactionResult TangentPresenterManager::CommitMount(
@@ -562,10 +666,9 @@ PresenterTransactionResult TangentPresenterManager::CommitMount(
     return ResultFor(PresenterTransactionStatus::kProfileDestroyed,
                      request.viewport_id, request.space_id, request.generation);
   }
-  Browser* target = GetOrCreatePresenterBrowser(request.viewport_id, profile);
+  Browser* target = GetOrCreateSpaceBrowser(request.space_id, profile);
   Browser* parking = GetOrCreateParkingBrowser(profile);
-  auto presenter_it =
-      presenters_.find(PresenterKey{request.viewport_id, request.profile_key});
+  auto presenter_it = presenters_.find(request.space_id);
   if (!target || !parking || presenter_it == presenters_.end()) {
     return ResultFor(PresenterTransactionStatus::kBrowserCreationFailed,
                      request.viewport_id, request.space_id, request.generation);
@@ -573,179 +676,165 @@ PresenterTransactionResult TangentPresenterManager::CommitMount(
   PresenterEntry& target_entry = presenter_it->second;
   TabStripModel* target_model = target->tab_strip_model();
 
+  // One-time migration only: adopt the legacy logical partition into the
+  // permanent space host. Once this bit is set, the host TabStripModel is the
+  // authority and normal mounts never invoke the resolver or move tabs.
   std::vector<content::WebContents*> ordered_contents;
-  ordered_contents.reserve(resolved_tabs.size());
-  std::set<content::WebContents*> desired_contents;
-  std::map<Browser*, std::set<content::WebContents*>> desired_by_owner;
   content::WebContents* selected_contents = nullptr;
-  bool saw_non_pinned = false;
-  for (const PresenterSpaceTab& tab : resolved_tabs) {
-    Browser* owner = ResolveBrowser(tab.owner);
-    content::WebContents* contents = tab.contents.get();
-    if (!owner || !contents || owner->profile() != profile ||
-        Profile::FromBrowserContext(contents->GetBrowserContext()) != profile ||
-        !desired_contents.insert(contents).second) {
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, request.space_id,
-                       request.generation);
-    }
-    TabStripModel* owner_model = owner->tab_strip_model();
-    const int index = owner_model->GetIndexOfWebContents(contents);
-    if (index == TabStripModel::kNoTab) {
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, request.space_id,
-                       request.generation);
-    }
-    const bool pinned = owner_model->IsTabPinned(index);
-    if (pinned && saw_non_pinned) {
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, request.space_id,
-                       request.generation);
-    }
-    saw_non_pinned |= !pinned;
-    if (tab.selected) {
-      if (selected_contents) {
+  if (!target_entry.adopted_legacy_tabs) {
+    ordered_contents.reserve(resolved_tabs.size());
+    std::set<content::WebContents*> desired_contents;
+    std::map<Browser*, std::set<content::WebContents*>> desired_by_owner;
+    bool saw_non_pinned = false;
+    for (const PresenterSpaceTab& tab : resolved_tabs) {
+      Browser* owner = ResolveBrowser(tab.owner);
+      content::WebContents* contents = tab.contents.get();
+      if (!owner || !contents || owner->profile() != profile ||
+          Profile::FromBrowserContext(contents->GetBrowserContext()) !=
+              profile ||
+          !desired_contents.insert(contents).second) {
         return ResultFor(PresenterTransactionStatus::kInvariantViolation,
                          request.viewport_id, request.space_id,
                          request.generation);
       }
-      selected_contents = contents;
-    }
-    ordered_contents.push_back(contents);
-    desired_by_owner[owner].insert(contents);
-  }
-  if (!selected_contents && !ordered_contents.empty()) {
-    selected_contents = ordered_contents.front();
-  }
-
-  // A split or group is an ownership unit. Refuse a resolver result that cuts
-  // through one; DetachTabsAndCollectionsForInsertion can then preserve the
-  // complete collection and all of its TabModel feature state.
-  for (const auto& [owner, selected] : desired_by_owner) {
-    TabStripModel* model = owner->tab_strip_model();
-    for (content::WebContents* contents : selected) {
-      const int index = model->GetIndexOfWebContents(contents);
-      tabs::TabInterface* tab = model->GetTabAtIndex(index);
-      for (int candidate_index = 0; candidate_index < model->count();
-           ++candidate_index) {
-        tabs::TabInterface* candidate = model->GetTabAtIndex(candidate_index);
-        const bool same_group = tab->GetGroup().has_value() &&
-                                candidate->GetGroup() == tab->GetGroup();
-        const bool same_split = tab->GetSplit().has_value() &&
-                                candidate->GetSplit() == tab->GetSplit();
-        if ((same_group || same_split) &&
-            !selected.contains(candidate->GetContents())) {
+      TabStripModel* owner_model = owner->tab_strip_model();
+      const int index = owner_model->GetIndexOfWebContents(contents);
+      if (index == TabStripModel::kNoTab) {
+        return ResultFor(PresenterTransactionStatus::kInvariantViolation,
+                         request.viewport_id, request.space_id,
+                         request.generation);
+      }
+      const bool pinned = owner_model->IsTabPinned(index);
+      if (pinned && saw_non_pinned) {
+        return ResultFor(PresenterTransactionStatus::kInvariantViolation,
+                         request.viewport_id, request.space_id,
+                         request.generation);
+      }
+      saw_non_pinned |= !pinned;
+      if (tab.selected) {
+        if (selected_contents) {
           return ResultFor(PresenterTransactionStatus::kInvariantViolation,
                            request.viewport_id, request.space_id,
                            request.generation);
         }
+        selected_contents = contents;
+      }
+      ordered_contents.push_back(contents);
+      desired_by_owner[owner].insert(contents);
+    }
+    if (!selected_contents && !ordered_contents.empty()) {
+      selected_contents = ordered_contents.front();
+    }
+
+    // A split or group is an ownership unit. Refuse a legacy partition that
+    // cuts through one so Chromium's complete collection remains intact.
+    for (const auto& [owner, selected] : desired_by_owner) {
+      TabStripModel* model = owner->tab_strip_model();
+      for (content::WebContents* contents : selected) {
+        const int index = model->GetIndexOfWebContents(contents);
+        tabs::TabInterface* tab = model->GetTabAtIndex(index);
+        for (int candidate_index = 0; candidate_index < model->count();
+             ++candidate_index) {
+          tabs::TabInterface* candidate = model->GetTabAtIndex(candidate_index);
+          const bool same_group = tab->GetGroup().has_value() &&
+                                  candidate->GetGroup() == tab->GetGroup();
+          const bool same_split = tab->GetSplit().has_value() &&
+                                  candidate->GetSplit() == tab->GetSplit();
+          if ((same_group || same_split) &&
+              !selected.contains(candidate->GetContents())) {
+            return ResultFor(PresenterTransactionStatus::kInvariantViolation,
+                             request.viewport_id, request.space_id,
+                             request.generation);
+          }
+        }
       }
     }
-  }
 
-  if (!target_entry.mounted_space_id.empty() &&
-      target_entry.mounted_space_id != request.space_id) {
-    if (desired_by_owner.contains(target) || !UnmountPresenter(target_entry)) {
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, request.space_id,
-                       request.generation);
-    }
-  } else {
-    std::vector<int> extra_indices;
+    // A newly-created permanent host must not already contain unrelated
+    // contents. If a future creation path inserts infrastructure, that path
+    // must identify and remove it explicitly before adoption.
     for (int index = 0; index < target_model->count(); ++index) {
       if (!desired_contents.contains(target_model->GetWebContentsAt(index))) {
-        extra_indices.push_back(index);
+        return ResultFor(PresenterTransactionStatus::kInvariantViolation,
+                         request.viewport_id, request.space_id,
+                         request.generation);
       }
     }
-    if (!MoveTabsAtIndices(target, parking, std::move(extra_indices))) {
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, request.space_id,
-                       request.generation);
-    }
-  }
 
-  std::map<Browser*, std::vector<int>> indices_by_source;
-  for (const PresenterSpaceTab& tab : resolved_tabs) {
-    Browser* owner = ResolveBrowser(tab.owner);
-    content::WebContents* contents = tab.contents.get();
-    if (!owner || !contents) {
-      MoveAllTabs(target, parking);
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, request.space_id,
-                       request.generation);
+    std::map<Browser*, std::vector<int>> indices_by_source;
+    for (const PresenterSpaceTab& tab : resolved_tabs) {
+      Browser* owner = ResolveBrowser(tab.owner);
+      content::WebContents* contents = tab.contents.get();
+      if (!owner || !contents) {
+        MoveAllTabs(target, parking);
+        return ResultFor(PresenterTransactionStatus::kInvariantViolation,
+                         request.viewport_id, request.space_id,
+                         request.generation);
+      }
+      if (owner == target) {
+        continue;
+      }
+      const int index =
+          owner->tab_strip_model()->GetIndexOfWebContents(contents);
+      if (index == TabStripModel::kNoTab) {
+        MoveAllTabs(target, parking);
+        return ResultFor(PresenterTransactionStatus::kInvariantViolation,
+                         request.viewport_id, request.space_id,
+                         request.generation);
+      }
+      indices_by_source[owner].push_back(index);
     }
-    if (owner == target) {
-      continue;
+    for (auto& [source, indices] : indices_by_source) {
+      if (!MoveTabsAtIndices(source, target, std::move(indices))) {
+        MoveAllTabs(target, parking);
+        return ResultFor(PresenterTransactionStatus::kInvariantViolation,
+                         request.viewport_id, request.space_id,
+                         request.generation);
+      }
     }
-    const int index = owner->tab_strip_model()->GetIndexOfWebContents(contents);
-    if (index == TabStripModel::kNoTab) {
-      MoveAllTabs(target, parking);
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, request.space_id,
-                       request.generation);
-    }
-    indices_by_source[owner].push_back(index);
-  }
-  for (auto& [source, indices] : indices_by_source) {
-    if (!MoveTabsAtIndices(source, target, std::move(indices))) {
-      MoveAllTabs(target, parking);
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, request.space_id,
-                       request.generation);
-    }
-  }
 
-  for (size_t desired_index = 0; desired_index < ordered_contents.size();
-       ++desired_index) {
-    const int current_index =
-        target_model->GetIndexOfWebContents(ordered_contents[desired_index]);
-    if (current_index == TabStripModel::kNoTab ||
-        target_model->MoveWebContentsAt(
-            current_index, static_cast<int>(desired_index),
-            /*select_after_move=*/false) != static_cast<int>(desired_index)) {
+    for (size_t desired_index = 0; desired_index < ordered_contents.size();
+         ++desired_index) {
+      const int current_index =
+          target_model->GetIndexOfWebContents(ordered_contents[desired_index]);
+      if (current_index == TabStripModel::kNoTab ||
+          target_model->MoveWebContentsAt(
+              current_index, static_cast<int>(desired_index),
+              /*select_after_move=*/false) != static_cast<int>(desired_index)) {
+        MoveAllTabs(target, parking);
+        return ResultFor(PresenterTransactionStatus::kInvariantViolation,
+                         request.viewport_id, request.space_id,
+                         request.generation);
+      }
+    }
+    if (target_model->count() != static_cast<int>(ordered_contents.size())) {
       MoveAllTabs(target, parking);
       return ResultFor(PresenterTransactionStatus::kInvariantViolation,
                        request.viewport_id, request.space_id,
                        request.generation);
     }
-  }
-  if (target_model->count() != static_cast<int>(ordered_contents.size())) {
-    MoveAllTabs(target, parking);
-    return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                     request.viewport_id, request.space_id, request.generation);
-  }
-  for (size_t index = 0; index < ordered_contents.size(); ++index) {
-    if (target_model->GetWebContentsAt(static_cast<int>(index)) !=
-        ordered_contents[index]) {
-      MoveAllTabs(target, parking);
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, request.space_id,
-                       request.generation);
+    for (size_t index = 0; index < ordered_contents.size(); ++index) {
+      if (target_model->GetWebContentsAt(static_cast<int>(index)) !=
+          ordered_contents[index]) {
+        MoveAllTabs(target, parking);
+        return ResultFor(PresenterTransactionStatus::kInvariantViolation,
+                         request.viewport_id, request.space_id,
+                         request.generation);
+      }
+    }
+    target_entry.adopted_legacy_tabs = true;
+  } else {
+    selected_contents = target_model->GetActiveWebContents();
+    if (!selected_contents && !target_model->empty()) {
+      selected_contents = target_model->GetWebContentsAt(0);
     }
   }
-
-  // One physical viewport presents one profile at a time. Retain the other
-  // per-profile presenters for reuse, but park every tab they own.
-  for (auto& [key, presenter] : presenters_) {
-    if (key.viewport_id == request.viewport_id && &presenter != &target_entry &&
-        !UnmountPresenter(presenter)) {
-      MoveAllTabs(target, parking);
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, request.space_id,
-                       request.generation);
-    }
-  }
-  ClearEmptyPresenterMetadata();
 
   if (!IsCurrent(request.viewport_id, request.generation)) {
-    MoveAllTabs(target, parking);
-    ClearEmptyPresenterMetadata();
     return ResultFor(PresenterTransactionStatus::kCancelled,
                      request.viewport_id, request.space_id, request.generation);
   }
 
-  target_entry.mounted_space_id = request.space_id;
-  SetInternalBrowserMountedSpace(target->session_id().id(), request.space_id);
   if (selected_contents) {
     const int selected_index =
         target_model->GetIndexOfWebContents(selected_contents);
@@ -753,6 +842,17 @@ PresenterTransactionResult TangentPresenterManager::CommitMount(
       target_model->ActivateTabAt(selected_index);
     }
   }
+
+  const workspace::SelectionToken token = SelectionTokenFor(request);
+  if (workspace_state_.AdvanceSelection(
+          token, workspace::SelectionStage::kReadyToAttach) !=
+          workspace::Status::kOk ||
+      workspace_state_.CommitSelection(token) != workspace::Status::kOk) {
+    return ResultFor(PresenterTransactionStatus::kCancelled,
+                     request.viewport_id, request.space_id,
+                     request.generation);
+  }
+  CheckWorkspaceInvariants();
 
   PresenterTransactionResult result =
       ResultFor(PresenterTransactionStatus::kMounted, request.viewport_id,
@@ -766,21 +866,20 @@ PresenterTransactionResult TangentPresenterManager::CommitMount(
 
 PresenterTransactionResult TangentPresenterManager::CommitUnmount(
     const UnmountRequest& request) {
-  if (!IsCurrent(request.viewport_id, request.generation)) {
-    return ResultFor(PresenterTransactionStatus::kCancelled,
+  const workspace::ViewportId viewport_id(request.viewport_id);
+  if (const workspace::ViewportRecord* viewport =
+          workspace_state_.FindViewport(viewport_id);
+      viewport && viewport->pending) {
+    workspace_state_.FailSelection(viewport->pending->token);
+  }
+  const workspace::Status status = workspace_state_.UnregisterViewport(
+      viewport_id);
+  if (status != workspace::Status::kOk &&
+      status != workspace::Status::kNotFound) {
+    return ResultFor(PresenterTransactionStatus::kInvariantViolation,
                      request.viewport_id, std::string(), request.generation);
   }
-  for (auto& [key, presenter] : presenters_) {
-    if (key.viewport_id == request.viewport_id &&
-        !UnmountPresenter(presenter)) {
-      return ResultFor(PresenterTransactionStatus::kInvariantViolation,
-                       request.viewport_id, std::string(), request.generation);
-    }
-  }
-  if (!IsCurrent(request.viewport_id, request.generation)) {
-    return ResultFor(PresenterTransactionStatus::kCancelled,
-                     request.viewport_id, std::string(), request.generation);
-  }
+  CheckWorkspaceInvariants();
   return ResultFor(PresenterTransactionStatus::kUnmounted, request.viewport_id,
                    std::string(), request.generation);
 }
@@ -800,6 +899,14 @@ PresenterTransactionResult TangentPresenterManager::ResultFor(
 
 void TangentPresenterManager::RunCallback(TransactionCallback callback,
                                           PresenterTransactionResult result) {
+  if (result.status != PresenterTransactionStatus::kMounted &&
+      result.generation != 0 && !result.viewport_id.empty() &&
+      !result.space_id.empty()) {
+    workspace_state_.FailSelection(workspace::SelectionToken{
+        workspace::ViewportId(result.viewport_id),
+        workspace::SpaceId(result.space_id), result.generation});
+    CheckWorkspaceInvariants();
+  }
   if (callback) {
     std::move(callback).Run(std::move(result));
   }
@@ -816,11 +923,11 @@ Browser* TangentPresenterManager::GetParkingBrowserForTesting(
                                        : ResolveBrowser(it->second.browser);
 }
 
-Browser* TangentPresenterManager::GetPresenterBrowserForTesting(
-    const std::string& viewport_id,
+Browser* TangentPresenterManager::GetSpaceBrowser(
+    const std::string& space_id,
     Profile* profile) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  const PresenterEntry* entry = FindPresenterEntry(viewport_id, profile);
+  const PresenterEntry* entry = FindSpaceEntry(space_id, profile);
   return entry ? ResolveBrowser(entry->browser) : nullptr;
 }
 
@@ -828,15 +935,59 @@ std::string TangentPresenterManager::MountedSpaceForTesting(
     const std::string& viewport_id,
     Profile* profile) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  const PresenterEntry* entry = FindPresenterEntry(viewport_id, profile);
-  return entry ? entry->mounted_space_id : std::string();
+  if (!profile) {
+    return std::string();
+  }
+  const workspace::SpaceRecord* space = workspace_state_.CommittedSpace(
+      workspace::ViewportId(viewport_id));
+  if (!space || space->profile_key != WorkspaceProfileKey(profile)) {
+    return std::string();
+  }
+  return space->id.value();
 }
 
 uint64_t TangentPresenterManager::GenerationForTesting(
     const std::string& viewport_id) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  auto it = viewport_generations_.find(viewport_id);
-  return it == viewport_generations_.end() ? 0 : it->second;
+  const workspace::ViewportRecord* viewport = workspace_state_.FindViewport(
+      workspace::ViewportId(viewport_id));
+  return viewport && viewport->pending
+             ? viewport->pending->token.generation
+             : 0;
+}
+
+Browser* TangentPresenterManager::GetCommittedSpaceBrowser(
+    const std::string& viewport_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const workspace::SpaceRecord* space = workspace_state_.CommittedSpace(
+      workspace::ViewportId(viewport_id));
+  if (!space) {
+    return nullptr;
+  }
+  auto it = presenters_.find(space->id.value());
+  if (it == presenters_.end() || !space->host ||
+      it->second.host_handle != *space->host) {
+    return nullptr;
+  }
+  return ResolveBrowser(it->second.browser);
+}
+
+std::string TangentPresenterManager::GetCommittedSpaceId(
+    const std::string& viewport_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const workspace::SpaceRecord* space = workspace_state_.CommittedSpace(
+      workspace::ViewportId(viewport_id));
+  return space ? space->id.value() : std::string();
+}
+
+bool TangentPresenterManager::IsCommittedPresentation(
+    const std::string& viewport_id,
+    const std::string& space_id,
+    Browser* space_browser) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return !viewport_id.empty() && !space_id.empty() && space_browser &&
+         GetCommittedSpaceId(viewport_id) == space_id &&
+         GetCommittedSpaceBrowser(viewport_id) == space_browser;
 }
 
 }  // namespace tangent

@@ -107,6 +107,20 @@ void NotifyWorkspaceMutation() {
   TangentWorkspaceModel::GetInstance()->NotifyMutation(
       WorkspaceMutationUrgency::kCoalesced);
 }
+
+// Chromium's TabStripModel has a hard pinned-prefix invariant: every pinned
+// tab precedes every unpinned tab. The logical registry is the ordering source
+// of truth, so it must carry the same partition or a later presenter mount
+// cannot reproduce the registry order without violating TabStripModel.
+//
+// Keep this repair centralized and stable. Besides normal pin/unpin, it heals
+// older snapshots and observer races where Chromium moved a newly pinned tab
+// to its physical prefix before the registry learned about the pin.
+void NormalizePinnedPrefix(std::vector<SpaceTabEntry>& entries) {
+  std::stable_partition(
+      entries.begin(), entries.end(),
+      [](const SpaceTabEntry& entry) { return entry.pinned; });
+}
 }  // namespace
 
 // static
@@ -141,7 +155,10 @@ bool SpaceTabRegistry::IsInfrastructure(content::WebContents* contents) {
 }
 
 // static
-void SpaceTabRegistry::ReconcileProfile(Profile* profile) {
+void SpaceTabRegistry::ImportLegacyProfile(Profile* profile) {
+  if (!profile) {
+    return;
+  }
   TangentWorkspaceModel* workspace = TangentWorkspaceModel::GetInstance();
   workspace->MaybeImportShadowPlacement(profile);
   const bool shadow_import_pending = workspace->HasPendingShadowImport(profile);
@@ -168,9 +185,6 @@ void SpaceTabRegistry::ReconcileProfile(Profile* profile) {
     }
     SpaceTabRegistry* registry = ForSpace(SpaceRegistry::IdToString(space.id));
     std::erase_if(registry->entries_, [&](SpaceTabEntry& entry) {
-      if (entry.saved_guid.is_valid()) {
-        return false;
-      }
       if (entry.tab_id.is_valid()) {
         auto binding = session_by_tab_id.find(entry.tab_id);
         if (binding != session_by_tab_id.end()) {
@@ -204,6 +218,7 @@ void SpaceTabRegistry::ReconcileProfile(Profile* profile) {
       }
       auto it = session_by_tab_id.find(entry.tab_id);
       if (it == session_by_tab_id.end()) {
+        entry.session_id = 0;
         continue;
       }
       auto live_it = live.find(it->second);
@@ -212,7 +227,7 @@ void SpaceTabRegistry::ReconcileProfile(Profile* profile) {
       entry.pinned = live_it->second.pinned;
     }
     std::erase_if(registry->entries_, [](const SpaceTabEntry& entry) {
-      return !entry.saved_guid.is_valid() && entry.session_id == 0;
+      return entry.session_id == 0;
     });
   }
 
@@ -243,15 +258,11 @@ void SpaceTabRegistry::ReconcileProfile(Profile* profile) {
       }
     }
     if (space_id.empty()) {
-      // Fallback: the profile's first space.
-      for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
-        if (space.profile_key == profile_key) {
-          space_id = SpaceRegistry::IdToString(space.id);
-          break;
-        }
-      }
-    }
-    if (space_id.empty()) {
+      // Unknown physical ownership is quarantined. Assigning it to the
+      // profile's first space is not recovery: parking/presenter gaps then
+      // leak extension-created, duplicated, or window.open tabs into Space 1.
+      // Creation paths must provide presenter metadata or call RestoreEntry
+      // with an explicit logical destination.
       continue;
     }
     SpaceTabEntry entry;
@@ -260,6 +271,15 @@ void SpaceTabRegistry::ReconcileProfile(Profile* profile) {
     entry.pinned = tab.pinned;
     ForSpace(space_id)->entries_.push_back(std::move(entry));
     known.insert(tab.tab_id);
+  }
+  // Refresh and discovery above can both change the pin partition. Normalize
+  // only after every newly discovered tab has been assigned so one reconcile
+  // always leaves every same-profile space mountable.
+  for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
+    if (space.profile_key == profile_key) {
+      NormalizePinnedPrefix(
+          ForSpace(SpaceRegistry::IdToString(space.id))->entries_);
+    }
   }
   if (!shadow_import_pending) {
     NotifyWorkspaceMutation();
@@ -277,6 +297,7 @@ void SpaceTabRegistry::MoveToIndex(int32_t session_id, size_t index) {
   entries_.erase(it);
   index = std::min(index, entries_.size());
   entries_.insert(entries_.begin() + index, std::move(moved));
+  NormalizePinnedPrefix(entries_);
   NotifyWorkspaceMutation();
 }
 
@@ -284,17 +305,7 @@ void SpaceTabRegistry::SetPinned(int32_t session_id, bool pinned) {
   for (SpaceTabEntry& entry : entries_) {
     if (entry.session_id == session_id) {
       entry.pinned = pinned;
-      NotifyWorkspaceMutation();
-      return;
-    }
-  }
-}
-
-void SpaceTabRegistry::SetSavedGuid(int32_t session_id,
-                                    const base::Uuid& guid) {
-  for (SpaceTabEntry& entry : entries_) {
-    if (entry.session_id == session_id) {
-      entry.saved_guid = guid;
+      NormalizePinnedPrefix(entries_);
       NotifyWorkspaceMutation();
       return;
     }
@@ -364,6 +375,7 @@ void SpaceTabRegistry::RestoreEntry(const std::string& profile_key,
   }
   index = std::min(index, target->entries_.size());
   target->entries_.insert(target->entries_.begin() + index, std::move(entry));
+  NormalizePinnedPrefix(target->entries_);
   NotifyWorkspaceMutation();
 }
 
@@ -378,6 +390,7 @@ void SpaceTabRegistry::ReplacePartitionForRestore(
     std::vector<SpaceSplit> splits,
     std::vector<ArchivedTab> archived) {
   entries_ = std::move(entries);
+  NormalizePinnedPrefix(entries_);
   splits_ = std::move(splits);
   archived_ = std::move(archived);
   NotifyWorkspaceMutation();
@@ -515,32 +528,16 @@ const SpaceTabEntry* SpaceTabRegistry::FindBySessionId(
   return it == entries_.end() ? nullptr : &*it;
 }
 
-int32_t SpaceTabRegistry::SessionIdForSavedGuid(
-    const base::Uuid& saved_guid) const {
-  if (!saved_guid.is_valid()) {
-    return -1;
-  }
-  for (const SpaceTabEntry& entry : entries_) {
-    if (entry.saved_guid == saved_guid) {
-      return entry.session_id;
-    }
-  }
-  return -1;
-}
-
-std::vector<ResolvedTab> SpaceTabRegistry::ResolveAll(Profile* profile) const {
+std::vector<ResolvedTab> SpaceTabRegistry::ResolveLiveContents(
+    Profile* profile) const {
   // Only the id -> LiveTab map is needed here (not the discovery order).
   auto swept = SweepLiveTabs(profile);
   const std::map<int32_t, LiveTab>& live = swept.second;
   std::vector<ResolvedTab> resolved;
   resolved.reserve(entries_.size());
   for (const SpaceTabEntry& entry : entries_) {
-    // Saved-tab placeholders render as saved rows, not live Today tabs.
-    if (entry.saved_guid.is_valid()) {
-      continue;
-    }
     auto it = live.find(entry.session_id);
-    if (it == live.end()) {
+    if (it == live.end() || it->second.tab_id != entry.tab_id) {
       continue;  // Not live (defensive; Reconcile normally prunes first).
     }
     resolved.push_back(ResolvedTab{entry.tab_id, entry.session_id, entry.pinned,
@@ -548,6 +545,10 @@ std::vector<ResolvedTab> SpaceTabRegistry::ResolveAll(Profile* profile) const {
                                    it->second.contents});
   }
   return resolved;
+}
+
+bool SpaceTabRegistry::HasLiveContents(Profile* profile) const {
+  return !ResolveLiveContents(profile).empty();
 }
 
 }  // namespace tangent

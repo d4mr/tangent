@@ -116,6 +116,36 @@ pub struct WindowEntry {
     pub window: Rc<EmbeddedWindowInner>,
     pub gpui_window: WindowHandle<BrowserFrame>,
     pub state: Rc<RefCell<WindowState>>,
+    pending_repaint: PendingRepaint,
+}
+
+/// A coalescing, lossless repaint settle budget shared by every clone of a
+/// window entry. Host state setters can run while GPUI foreground work already
+/// owns the app's `RefCell`; recording intent here avoids re-entering that
+/// borrow. A short tail also guarantees that render-time animations reach
+/// their stable frame when the embedded executor misses its first cold-start
+/// timer wakeup.
+#[derive(Clone, Default)]
+struct PendingRepaint(Rc<std::cell::Cell<u8>>);
+
+impl PendingRepaint {
+    // The host ticks at 120 Hz. 64 accepted frames cover 533 ms, longer than
+    // the chrome's longest startup/transition animation (400 ms).
+    const SETTLE_FRAMES: u8 = 64;
+
+    fn request(&self) {
+        self.0.set(self.0.get().max(Self::SETTLE_FRAMES));
+    }
+
+    fn is_pending(&self) -> bool {
+        self.0.get() != 0
+    }
+
+    fn finish_attempt(&self, accepted: bool) {
+        if accepted {
+            self.0.set(self.0.get().saturating_sub(1));
+        }
+    }
 }
 
 /// Registry of live windows behind generational handles. The opaque value the
@@ -235,12 +265,12 @@ pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 /// Redraw one window on its next frame tick.
 pub fn notify_window(entry: &WindowEntry) {
-    let handle = entry.gpui_window;
-    run_or_defer(move || {
-        with_app(|cx| {
-            handle.update(cx, |_, _, cx| cx.notify()).ok();
-        });
-    });
+    // Do not call ApplicationHandle::update here. Host setters can be reached
+    // from a nested native run loop while GPUI's foreground executor already
+    // holds the AppCell borrow. The old immediate update panicked, the FFI
+    // firewall swallowed it, and the dirty state was then never painted.
+    // The 120 Hz host frame tick consumes this latch once the app is free.
+    entry.pending_repaint.request();
 }
 
 /// Toggle a window's sidebar through its BrowserFrame so keyboard/host toggles
@@ -258,15 +288,39 @@ pub fn toggle_sidebar(entry: &WindowEntry) {
 
 /// Redraw every window (global state changed).
 pub fn notify_all_windows() {
-    run_or_defer(|| {
-        let entries: Vec<WindowEntry> =
-            WINDOWS.with(|windows| windows.borrow().entries().cloned().collect());
-        with_app(|cx| {
-            for entry in &entries {
-                entry.gpui_window.update(cx, |_, _, cx| cx.notify()).ok();
-            }
-        });
+    WINDOWS.with(|windows| {
+        for entry in windows.borrow().entries() {
+            entry.pending_repaint.request();
+        }
     });
+}
+
+/// Prepare one host-driven frame without ever re-entering GPUI's AppCell.
+///
+/// Returns `false` only when GPUI foreground work currently owns the app. The
+/// host should treat that as a skipped tick (the window is still alive) and
+/// retry normally. A pending repaint is cleared only after `cx.notify()` was
+/// accepted, so contention cannot lose the dirty edge.
+pub fn prepare_window_frame(entry: &WindowEntry) -> bool {
+    let gpui_window = entry.gpui_window;
+    let pending_repaint = entry.pending_repaint.clone();
+    let should_notify = pending_repaint.is_pending();
+
+    // Cover the successful app update with the same dispatch guard as every
+    // other host->GPUI entry. The AppCell borrow made by try_update is released
+    // before this guard drops and drains any re-entrant host work.
+    let _guard = DispatchGuard::enter();
+    GPUI_APP.with(|slot| {
+        let slot = slot.borrow();
+        let Some((app, _)) = slot.as_ref() else {
+            return false;
+        };
+        app.try_update(|cx| {
+            let accepted = !should_notify || gpui_window.update(cx, |_, _, cx| cx.notify()).is_ok();
+            pending_repaint.finish_attempt(accepted);
+        })
+        .is_ok()
+    })
 }
 
 pub fn create_window(
@@ -599,6 +653,7 @@ pub fn create_window(
             window,
             gpui_window,
             state,
+            pending_repaint: PendingRepaint::default(),
         })
     })?;
 
@@ -1581,6 +1636,14 @@ impl Render for BrowserFrame {
             if arriving {
                 self.landing_clock
                     .ensure_running(cx, |frame| frame.landing_clock.progress(400.0) < 1.0);
+                // The embedded host owns frame delivery. During cold startup
+                // GPUI's timer task may not receive its first poll until a
+                // dirty frame already exists; if the arrival begins at zero
+                // opacity, relying only on that task can strand Landing on a
+                // transparent first frame. Keep the entity dirty directly
+                // while the bounded arrival is live. The host tick advances
+                // it and this stops after 400 ms.
+                cx.notify();
             } else {
                 self.landing_clock.stop();
             }
@@ -1717,4 +1780,30 @@ fn format_url(url: &str) -> String {
             host.strip_prefix("www.").unwrap_or(host).to_string()
         })
         .unwrap_or_else(|| url.to_string())
+}
+
+#[cfg(test)]
+mod repaint_tests {
+    use super::PendingRepaint;
+
+    #[test]
+    fn repaint_request_is_shared_coalesced_and_retained_until_settled() {
+        let producer = PendingRepaint::default();
+        let frame_tick = producer.clone();
+
+        producer.request();
+        producer.request();
+        assert!(frame_tick.is_pending());
+
+        // A busy AppCell leaves the budget untouched. Accepted frames consume
+        // it, while another request coalesces back to one bounded settle tail.
+        frame_tick.finish_attempt(false);
+        assert!(frame_tick.is_pending());
+        frame_tick.finish_attempt(true);
+        assert!(frame_tick.is_pending());
+        for _ in 1..PendingRepaint::SETTLE_FRAMES {
+            frame_tick.finish_attempt(true);
+        }
+        assert!(!producer.is_pending());
+    }
 }

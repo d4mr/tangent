@@ -10,12 +10,12 @@ class Profile;
 
 namespace tangent {
 
-// Tangent window policy (docs/cross-profile-spaces.md, rule 5c): startup
-// opens EXACTLY ONE visible window — the primary profile's. Chromium's
-// StartupBrowserCreator restores a visible window PER entry in
-// `last_opened_profiles` (Local State `profile.last_active_profiles`), so a
-// leftover entry — a profile experiment, or a space-backing foreign profile
-// counted "active" at exit — spawns extra visible windows on every launch
+// Tangent window policy (docs/tab-model.md: internal hosts are never visible
+// startup windows): startup opens EXACTLY ONE visible window — the primary
+// profile's. Chromium's StartupBrowserCreator restores a visible window PER
+// entry in `last_opened_profiles` (Local State `profile.last_active_profiles`),
+// so a leftover entry (such as a space-backing foreign profile counted "active"
+// at exit) would open extra visible windows on every launch.
 //
 // Returns the subset of `last_opened_profiles` allowed to restore a visible
 // window: `primary_profile` alone (Chromium's own primary selection —

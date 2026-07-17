@@ -26,7 +26,6 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
-#include "tangent/browser/session/tangent_session_restore.h"
 #include "tangent/browser/spaces/space_tab_registry.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -200,20 +199,16 @@ Browser* TransplantController::ResolveOrCreateHiddenBrowser(Profile* profile) {
           BrowserView::GetBrowserViewForBrowser(browser))) {
     view->MarkHeadlessHomeBrowser();
   }
-  const bool restored_authoritative_session =
-      RestoreTangentProfileInto(browser);
   // The blank placeholder tab exists ONLY so the widget (and the active tab's
   // WebContents NSView) realizes. Load about:blank explicitly — an empty GURL
   // resolves to chrome://newtab, which Tangent has no NTP for — and mark the
   // contents as infrastructure so the space partition sweep never files it
   // into a space (it used to show up as a ghost row in the displayed foreign
   // space). TangentBrowserView closes it once the home owns a real tab.
-  if (!restored_authoritative_session || browser->tab_strip_model()->empty()) {
-    chrome::AddTabAt(browser, GURL(url::kAboutBlankURL), /*index=*/-1,
-                     /*foreground=*/true);
-    SpaceTabRegistry::MarkInfrastructure(
-        browser->tab_strip_model()->GetActiveWebContents());
-  }
+  chrome::AddTabAt(browser, GURL(url::kAboutBlankURL), /*index=*/-1,
+                   /*foreground=*/true);
+  SpaceTabRegistry::MarkInfrastructure(
+      browser->tab_strip_model()->GetActiveWebContents());
   return browser;
 }
 

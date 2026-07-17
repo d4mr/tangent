@@ -17,6 +17,7 @@
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/extensions/api/tabs.h"
 #include "chrome/common/extensions/api/windows.h"
 #include "components/sessions/content/session_tab_helper.h"
@@ -28,7 +29,6 @@
 #include "extensions/browser/event_router.h"
 #include "extensions/common/constants.h"
 #include "tangent/browser/extensions/extension_topology.h"
-#include "tangent/browser/spaces/space_tab_registry.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -319,15 +319,22 @@ std::optional<LogicalWindowSnapshot> CurrentWindowSnapshot(
         return left.focused && !right.focused;
       });
   for (const DisplayContext& context : contexts) {
-    if (!ProfileMatches(profile, context.profile, include_incognito)) {
+    const bool profile_matches =
+        context.profile
+            ? ProfileMatches(profile, context.profile, include_incognito)
+            : profile &&
+                  context.profile_key == profile->GetBaseName().AsUTF8Unsafe();
+    if (!profile_matches) {
       continue;
     }
     std::optional<ViewportId> viewport = ParseViewportId(context.viewport_id);
     if (!viewport) {
       continue;
     }
+    Profile* logical_profile =
+        context.profile ? context.profile.get() : profile;
     if (auto window =
-            topology->WindowForViewportAndProfile(*viewport, context.profile)) {
+            topology->WindowForViewportAndProfile(*viewport, logical_profile)) {
       return window;
     }
   }
@@ -343,20 +350,13 @@ WindowController* ControllerForWindow(const LogicalWindowSnapshot& window) {
       continue;
     }
     Browser* owner = context.owner_browser;
-    if (owner && !owner->IsAttemptingToCloseBrowser()) {
+    if (owner && DisplayContextRegistry::GetInstance()->IsCommitted(context)) {
       return BrowserExtensionWindowController::From(owner);
     }
   }
-
-  // An unmounted logical window has no displayed owner. Any one of its tabs
-  // still provides a correct profile-scoped physical mutation executor.
-  for (const LogicalTabSnapshot& tab :
-       ExtensionTopology::GetInstance()->TabsForWindow(window.id)) {
-    if (WindowController* controller =
-            ControllerForContents(tab.contents.get(), nullptr)) {
-      return controller;
-    }
-  }
+  // Ownerless logical windows fail closed. Picking an arbitrary physical tab
+  // owner conflates geometry/window operations with logical tab mutation and
+  // can create or update tabs in another space's presenter.
   return nullptr;
 }
 
@@ -529,6 +529,20 @@ void TangentExtensionApi::Unmount(const std::string& viewport_id,
 }
 
 // static
+void TangentExtensionApi::UnmountViewport(const std::string& viewport_id) {
+  std::optional<ViewportId> viewport = ParseViewportId(viewport_id);
+  if (!viewport) {
+    return;
+  }
+  ExtensionTopology* topology = ExtensionTopology::GetInstance();
+  for (const LogicalWindowSnapshot& window :
+       topology->WindowsForViewport(*viewport)) {
+    std::ignore = topology->SetWindowPresentation(window.id, /*mounted=*/false,
+                                                  /*focused=*/false);
+  }
+}
+
+// static
 void TangentExtensionApi::Remove(content::WebContents* contents,
                                  bool window_closing) {
   if (!contents) {
@@ -609,13 +623,34 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
     return true;
   }
 
-  size_t target_space_index = 0;
-  for (size_t i = 0; i < target_index; ++i) {
-    if (window_tabs[i].space_id == tab->space_id &&
-        window_tabs[i].tangent_tab_id != tab->tangent_tab_id) {
-      ++target_space_index;
-    }
+  tabs::TabInterface* physical_tab =
+      tabs::TabInterface::MaybeGetFromContents(tab->contents.get());
+  BrowserWindowInterface* owner =
+      physical_tab ? physical_tab->GetBrowserWindowInterface() : nullptr;
+  Browser* owner_browser =
+      owner ? owner->GetBrowserForMigrationOnly() : nullptr;
+  if (!owner_browser || owner->IsDeleteScheduled()) {
+    return false;
   }
+  const InternalBrowserInfo* owner_info =
+      GetInternalBrowserInfo(owner->GetSessionID().id());
+  if (!owner_info || owner_info->role != InternalBrowserRole::kSpace ||
+      owner_info->space_id != tab->space_id.value().AsLowercaseString()) {
+    return false;
+  }
+  TabStripModel* model = owner_browser->tab_strip_model();
+  const int from_index = model->GetIndexOfWebContents(tab->contents.get());
+  if (from_index == TabStripModel::kNoTab ||
+      target_index >= static_cast<size_t>(model->count()) ||
+      model->MoveWebContentsAt(from_index, static_cast<int>(target_index),
+                               /*select_after_move=*/false) !=
+          static_cast<int>(target_index)) {
+    return false;
+  }
+
+  // Update the read-only extension projection after Chromium's authoritative
+  // model move succeeds. Observer-driven Present() will converge this too;
+  // the transaction makes the API response immediately coherent.
   auto transaction = topology->BeginTransaction();
   if (!topology
            ->MoveTab(tab->tangent_tab_id, tab->window_id, target_index,
@@ -623,10 +658,6 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
            .has_value()) {
     return false;
   }
-  const int32_t session_id =
-      sessions::SessionTabHelper::IdForTab(tab->contents.get()).id();
-  SpaceTabRegistry::ForSpace(tab->space_id.value().AsLowercaseString())
-      ->MoveToIndex(session_id, target_space_index);
   return transaction.Commit().has_value();
 }
 
@@ -652,6 +683,12 @@ WindowController* TangentExtensionApi::ResolveCurrentWindow(
 }
 
 // static
+bool TangentExtensionApi::HasCurrentWindow(Profile* profile,
+                                           bool include_incognito) {
+  return CurrentWindowSnapshot(profile, include_incognito).has_value();
+}
+
+// static
 int TangentExtensionApi::LogicalTabId(content::WebContents* contents) {
   auto tab = ExtensionTopology::GetInstance()->TabForContents(contents);
   return tab ? tab->extension_tab_id.value() : -1;
@@ -672,8 +709,10 @@ int TangentExtensionApi::LogicalWindowId(WindowController* controller) {
   if (browser) {
     const InternalBrowserInfo* info =
         GetInternalBrowserInfo(browser->GetSessionID().id());
-    if (info && info->role == InternalBrowserRole::kPresenter) {
-      std::optional<ViewportId> viewport = ParseViewportId(info->viewport_id);
+    if (info && info->role == InternalBrowserRole::kSpace) {
+      DisplayContext context = DisplayContextRegistry::GetInstance()->ForOwner(
+          browser->GetBrowserForMigrationOnly());
+      std::optional<ViewportId> viewport = ParseViewportId(context.viewport_id);
       if (viewport) {
         if (auto window =
                 ExtensionTopology::GetInstance()->WindowForViewportAndProfile(

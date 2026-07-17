@@ -76,6 +76,22 @@ pub(super) enum ColumnRole {
     Neighbor,
 }
 
+#[derive(Clone, Copy)]
+enum FavoriteIdentity {
+    Live(uuid::Uuid),
+    Saved(uuid::Uuid),
+}
+
+#[derive(Clone)]
+struct FavoriteItem {
+    identity: FavoriteIdentity,
+    title: String,
+    url: String,
+    favicon_png: Option<std::sync::Arc<Vec<u8>>>,
+    is_loading: bool,
+    is_active: bool,
+}
+
 pub(super) struct SidebarView {
     /// Shared per-window state — read for tabs/saved/spaces/downloads and the
     /// host-seeded rename buffers; written for the Library open/close state
@@ -1139,15 +1155,14 @@ impl SidebarView {
         )
     }
 
-    pub(super) fn render_pinned_tab(
+    fn render_favorite_tab(
         &self,
-        tab: &crate::state::Tab,
-        active_tab_id: Option<uuid::Uuid>,
+        favorite: &FavoriteItem,
         tint: Option<gpui::Hsla>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = self.theme.borrow().clone();
-        let is_active = Some(tab.id) == active_tab_id;
+        let is_active = favorite.is_active;
         // The grid sits at the very top of the sidebar, so the surface under
         // the tiles is the space gradient's FIRST stop (frame_base averages
         // the whole sweep and can land on the wrong side of mid-luminance
@@ -1158,11 +1173,20 @@ impl SidebarView {
             .copied()
             .unwrap_or(theme.frame_base);
         let style = components::favorite_tile_style(&theme, backdrop, tint);
-        let tab_id_string = tab.id.to_string();
-        let tab_id_for_menu = tab_id_string.clone();
-        let tab_for_drag = tab.clone();
+        let identity = favorite.identity;
+        let live_tab_id = match identity {
+            FavoriteIdentity::Live(id) => Some(id.to_string()),
+            FavoriteIdentity::Saved(_) => None,
+        };
+        let favorite_for_drag = favorite.clone();
         let tile = div()
-            .id(ElementId::Name(format!("pinned-{}", tab.id).into()))
+            .id(ElementId::Name(
+                match identity {
+                    FavoriteIdentity::Live(id) => format!("pinned-{id}"),
+                    FavoriteIdentity::Saved(id) => format!("saved-favorite-{id}"),
+                }
+                .into(),
+            ))
             .flex()
             .items_center()
             .justify_center()
@@ -1186,32 +1210,65 @@ impl SidebarView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.bridge.emit(HostEvent::TabSelected {
-                        tab_id: tab_id_string.clone(),
-                    });
+                    if let FavoriteIdentity::Live(tab_id) = identity {
+                        this.bridge.emit(HostEvent::TabSelected {
+                            tab_id: tab_id.to_string(),
+                        });
+                    }
                     cx.emit(SidebarEvent::BeginTabDrag {
-                        tab_id: tab_for_drag.id,
-                        title: tab_for_drag.title.clone(),
-                        url: tab_for_drag.url.clone(),
-                        favicon_png: tab_for_drag.favicon_png.clone(),
-                        source: crate::state::DragSource::Favorites,
+                        tab_id: match favorite_for_drag.identity {
+                            FavoriteIdentity::Live(id) | FavoriteIdentity::Saved(id) => id,
+                        },
+                        title: favorite_for_drag.title.clone(),
+                        url: favorite_for_drag.url.clone(),
+                        favicon_png: favorite_for_drag.favicon_png.clone(),
+                        source: match favorite_for_drag.identity {
+                            FavoriteIdentity::Live(_) => crate::state::DragSource::Favorites,
+                            FavoriteIdentity::Saved(_) => crate::state::DragSource::SavedFavorite,
+                        },
                         position: event.position,
                     });
                     cx.notify();
                 }),
             )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.bridge.emit(HostEvent::TabContextRequested {
-                        tab_id: tab_id_for_menu.clone(),
-                        favorite: true,
-                    });
-                }),
-            )
+            .when_some(live_tab_id, |tile, tab_id| {
+                tile.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.bridge.emit(HostEvent::TabContextRequested {
+                            tab_id: tab_id.clone(),
+                            favorite: true,
+                        });
+                    }),
+                )
+            })
             // Tile: centered, no row gutter.
-            .child(self.render_favicon_slot(tab, false));
+            .child({
+                let image = if favorite.is_loading {
+                    None
+                } else {
+                    favorite
+                        .favicon_png
+                        .as_ref()
+                        .map(|png| self.cached_image(png))
+                };
+                components::FaviconSlot::new(
+                    &theme,
+                    ElementId::Name(
+                        match identity {
+                            FavoriteIdentity::Live(id) => format!("favicon-loader-{id}"),
+                            FavoriteIdentity::Saved(id) => {
+                                format!("saved-favorite-loader-{id}")
+                            }
+                        }
+                        .into(),
+                    ),
+                )
+                .image(image)
+                .loading(favorite.is_loading)
+                .gutter(false)
+            });
         // Ring wrapper: every tile (active or not) wears the same gap +
         // stroke geometry so the ring lighting up never reflows the grid;
         // inactive tiles just stroke transparent. `flex_1` is what stretches
@@ -1315,10 +1372,15 @@ impl SidebarView {
                 .collect()
         });
 
-        let active_saved: Vec<crate::state::SavedTab> = saved_tabs
+        // Persistent tabs have two presentation strata. `is_favorite` rows
+        // stay in the Favorite grid even with no WebContents; the remainder
+        // belong to the Saved section.
+        let space_saved: Vec<crate::state::SavedTab> = saved_tabs
             .into_iter()
             .filter(|saved| Some(saved.space_id) == space_id)
             .collect();
+        let (mut saved_favorites, active_saved): (Vec<_>, Vec<_>) =
+            space_saved.into_iter().partition(|saved| saved.is_favorite);
         let saved_visibility = {
             let t = self.saved_clock.progress(170.0);
             if t < 1.0 {
@@ -1336,6 +1398,34 @@ impl SidebarView {
         };
 
         let (pinned, regular): (Vec<_>, Vec<_>) = tabs.iter().partition(|tab| tab.is_pinned);
+        let mut favorites: Vec<FavoriteItem> = pinned
+            .into_iter()
+            .map(|tab| FavoriteItem {
+                identity: FavoriteIdentity::Live(tab.id),
+                title: tab.title.clone(),
+                url: tab.url.clone(),
+                favicon_png: tab.favicon_png.clone(),
+                is_loading: tab.is_loading,
+                is_active: Some(tab.id) == active_tab_id,
+            })
+            .collect();
+        // The live-tab push omits persistent entries, so merge unloaded (and
+        // loaded persistent) Favorites back into their registry positions.
+        saved_favorites.sort_by_key(|saved| saved.favorite_index);
+        for saved in saved_favorites {
+            let index = (saved.favorite_index as usize).min(favorites.len());
+            favorites.insert(
+                index,
+                FavoriteItem {
+                    identity: FavoriteIdentity::Saved(saved.id),
+                    title: saved.title,
+                    url: saved.url,
+                    favicon_png: saved.favicon_png,
+                    is_loading: false,
+                    is_active: saved.is_active,
+                },
+            );
+        }
         // Favorite-tile tint pass: resolve each pinned favicon's dominant
         // color once, cached by decoded-image content id (the cache is
         // shared across columns — identical favicons resolve once).
@@ -1344,10 +1434,10 @@ impl SidebarView {
         // frame — use_asset notifies this view when the decode lands, and
         // the next render picks the color up.
         let tile_tints: Vec<Option<gpui::Hsla>> = {
-            let mut tints = Vec::with_capacity(pinned.len());
-            for tab in &pinned {
+            let mut tints = Vec::with_capacity(favorites.len());
+            for favorite in &favorites {
                 let mut tint = None;
-                if let Some(png) = tab.favicon_png.as_ref() {
+                if let Some(png) = favorite.favicon_png.as_ref() {
                     let image = self.favicon_cache.get_or_insert(png);
                     let image_id = image.id();
                     if let Some(cached) = self.tile_tints.get(&image_id) {
@@ -1364,8 +1454,9 @@ impl SidebarView {
             }
             tints
         };
-        let favorites_card = pinned.is_empty() && (!favorites_hint_dismissed || dragging_regular);
-        let show_favorites = !pinned.is_empty() || favorites_card;
+        let favorites_card =
+            favorites.is_empty() && (!favorites_hint_dismissed || dragging_regular);
+        let show_favorites = !favorites.is_empty() || favorites_card;
 
         div()
             .size_full()
@@ -1380,14 +1471,15 @@ impl SidebarView {
                     .mb(theme.space.md)
                     .rounded(theme.radius.md)
                     .when(interactive, |zone| zone.child(self.drop_zone_probe(1)));
-                if pinned.is_empty() {
+                if favorites.is_empty() {
                     zone = zone.child(self.render_favorites_card(hovered, cx));
                 } else {
                     let gap = f32::from(theme.space.sm);
                     let available =
                         f32::from(sidebar_width) - 2.0 * f32::from(theme.space.md) - 2.0 * gap;
-                    let row_sizes = components::favorites_grid_rows(pinned.len(), available, gap);
-                    let mut tiles = pinned.iter().zip(tile_tints.iter());
+                    let row_sizes =
+                        components::favorites_grid_rows(favorites.len(), available, gap);
+                    let mut tiles = favorites.iter().zip(tile_tints.iter());
                     let mut grid = div()
                         .flex()
                         .flex_col()
@@ -1396,8 +1488,8 @@ impl SidebarView {
                         .rounded(theme.radius.md)
                         .children(row_sizes.into_iter().map(|row_len| {
                             div().flex().gap(theme.space.sm).children(
-                                tiles.by_ref().take(row_len).map(|(tab, tint)| {
-                                    self.render_pinned_tab(tab, active_tab_id, *tint, cx)
+                                tiles.by_ref().take(row_len).map(|(favorite, tint)| {
+                                    self.render_favorite_tab(favorite, *tint, cx)
                                 }),
                             )
                         }));

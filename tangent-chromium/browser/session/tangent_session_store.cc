@@ -26,10 +26,11 @@ namespace tangent {
 
 namespace {
 
-constexpr uint32_t kEnvelopeMagic = 0x54414e47;  // "TANG"
+constexpr uint32_t kEnvelopeMagic = 0x54414e47; // "TANG"
 constexpr uint32_t kEnvelopeVersion = 1;
-constexpr uint32_t kCurrentSchemaVersion = 1;
-constexpr uint32_t kMinimumReaderVersion = 1;
+constexpr uint32_t kCurrentSchemaVersion = 3;
+constexpr uint32_t kMinimumReaderVersion = 3;
+constexpr char kCutoverMarkerContents[] = "tangent-workspace-session-v1\n";
 // A corrupt length prefix must not make startup allocate without bound. This
 // comfortably accommodates hundreds of tabs at Chromium's per-navigation
 // persistence limit while keeping malformed input finite.
@@ -55,7 +56,7 @@ std::string DigestString(std::string_view payload) {
   return std::string(base::as_string_view(digest));
 }
 
-}  // namespace
+} // namespace
 
 TangentSessionStore::TangentSessionStore()
     : TangentSessionStore(UserDataDirectory(), CreateIoTaskRunner()) {}
@@ -70,7 +71,7 @@ TangentSessionStore::TangentSessionStore(
 TangentSessionStore::~TangentSessionStore() = default;
 
 // static
-TangentSessionStore* TangentSessionStore::GetInstance() {
+TangentSessionStore *TangentSessionStore::GetInstance() {
   static base::NoDestructor<TangentSessionStore> store;
   return store.get();
 }
@@ -83,8 +84,8 @@ std::unique_ptr<TangentSessionStore> TangentSessionStore::CreateForTesting(
       std::move(storage_dir), std::move(io_task_runner)));
 }
 
-base::FilePath TangentSessionStore::StoragePathForGeneration(
-    size_t generation) const {
+base::FilePath
+TangentSessionStore::StoragePathForGeneration(size_t generation) const {
   DCHECK_LT(generation, 2u);
   if (storage_dir_.empty()) {
     return base::FilePath();
@@ -93,8 +94,30 @@ base::FilePath TangentSessionStore::StoragePathForGeneration(
                                                   : "TangentSession.1.pb");
 }
 
-std::optional<proto::WorkspaceSnapshot> TangentSessionStore::ReadGeneration(
-    size_t generation) const {
+base::FilePath TangentSessionStore::CutoverMarkerPath() const {
+  return storage_dir_.empty()
+             ? base::FilePath()
+             : storage_dir_.AppendASCII("TangentSession.cutover");
+}
+
+bool TangentSessionStore::HasAuthoritativeCutover() const {
+  std::string contents;
+  const base::FilePath path = CutoverMarkerPath();
+  return !path.empty() && base::ReadFileToString(path, &contents) &&
+         contents == kCutoverMarkerContents;
+}
+
+bool TangentSessionStore::MarkAuthoritativeCutover() const {
+  if (HasAuthoritativeCutover()) {
+    return true;
+  }
+  const base::FilePath path = CutoverMarkerPath();
+  return !path.empty() && base::ImportantFileWriter::WriteFileAtomically(
+                              path, kCutoverMarkerContents);
+}
+
+std::optional<proto::WorkspaceSnapshot>
+TangentSessionStore::ReadGeneration(size_t generation) const {
   const base::FilePath path = StoragePathForGeneration(generation);
   std::string serialized;
   if (path.empty() || !base::ReadFileToStringWithMaxSize(
@@ -146,7 +169,7 @@ std::optional<proto::WorkspaceSnapshot> TangentSessionStore::LoadLatest() {
 }
 
 // static
-bool TangentSessionStore::WriteEnvelope(const base::FilePath& path,
+bool TangentSessionStore::WriteEnvelope(const base::FilePath &path,
                                         std::string serialized_envelope) {
   return !path.empty() && base::ImportantFileWriter::WriteFileAtomically(
                               path, serialized_envelope);
@@ -231,4 +254,4 @@ void TangentSessionStore::Write(proto::WorkspaceSnapshot snapshot,
       std::move(reply));
 }
 
-}  // namespace tangent
+} // namespace tangent

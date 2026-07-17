@@ -84,6 +84,12 @@ pub struct SavedTab {
     pub is_loaded: bool,
     /// The materialization is the window's current active tab.
     pub is_active: bool,
+    /// Persistent presentation stratum. Favorites remain here while unloaded;
+    /// non-favorites render in the Saved section.
+    pub is_favorite: bool,
+    /// Position in the space registry's pinned prefix. Used to merge loaded
+    /// and unloaded Favorite tiles without changing their visual order.
+    pub favorite_index: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -368,11 +374,15 @@ pub enum DragSource {
     /// Saved-tabs list: a plain click opens; dragging out of the saved area
     /// removes the saved tab.
     Saved,
+    /// A persistent Favorite tile: a plain click opens; dragging out of the
+    /// Favorites grid demotes it to the Saved section without deleting it.
+    SavedFavorite,
 }
 
 #[derive(Clone, Debug)]
 pub struct TabDrag {
-    /// Tab uuid for List/Favorites; the SavedTabGroupTab guid for Saved.
+    /// Tab uuid for List/Favorites; the SavedTabGroupTab guid for Saved or
+    /// SavedFavorite.
     pub tab_id: Uuid,
     pub title: String,
     pub url: String,

@@ -57,6 +57,7 @@ inline constexpr std::string_view kReadingListOpen = "reading_list_open";
 inline constexpr std::string_view kReadingListRemove = "reading_list_remove";
 inline constexpr std::string_view kRenameEnded = "rename_ended";
 inline constexpr std::string_view kSavedTabActivated = "saved_tab_activated";
+inline constexpr std::string_view kSavedTabFavoriteChanged = "saved_tab_favorite_changed";
 inline constexpr std::string_view kSavedTabRemoved = "saved_tab_removed";
 inline constexpr std::string_view kSavedTabUnloaded = "saved_tab_unloaded";
 inline constexpr std::string_view kSidebarResizeEnded = "sidebar_resize_ended";

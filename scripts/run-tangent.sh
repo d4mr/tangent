@@ -68,6 +68,7 @@ fi
 # script passes it when TANGENT_TEST_INPUT=1 is set. Opt-in (anything with write access to /tmp can inject input while the
 # harness is live, so it never defaults on).
 TANGENT_TEST_INPUT="${TANGENT_TEST_INPUT-}"
+TANGENT_VLOG="${TANGENT_VLOG-}"
 
 # Dedicated dev profile: never touch the user's real Chromium profile
 # (stock profile also carries a process-singleton lock that collides).
@@ -90,6 +91,12 @@ LAUNCH_ARGS=(
 )
 if [ -n "$TANGENT_TEST_INPUT" ]; then
     LAUNCH_ARGS+=(--tangent-test-input)
+fi
+if [ -n "$TANGENT_VLOG" ]; then
+    # Opt-in startup/state traces for diagnosing the workspace cutover without
+    # making routine development logs noisy. Chromium's --v flag enables the
+    # existing VLOG(1) assertions at the C++/GPUI presentation boundary.
+    LAUNCH_ARGS+=(--v=1)
 fi
 # Dev dylib override consumed by LoadGpuiBridgeDylib (portable; no hardcoded
 # path).
