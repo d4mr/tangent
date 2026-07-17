@@ -16,6 +16,15 @@ class Browser;
 
 namespace tangent {
 
+// Restore-time adoption of a Chromium-restored hidden kSpace host
+// (docs/tab-model.md, "Persistence and restore"). Validates the host's
+// creation-time {SpaceId, profile} identity against the SpaceRegistry
+// catalog and registers it with TangentPresenterManager; a deleted, rebound,
+// duplicate, or malformed record is discarded deterministically (the host
+// Browser is closed via a posted task, VLOG'd). Called from the session-restore
+// hand-over seam (MaybeAdoptRestoredSpaceHost).
+void AdoptRestoredSpaceHost(const std::string& space_id, Browser* browser);
+
 // The single production workspace authority. Owns the
 // WorkspaceCoordinator plus the four production adapters:
 //

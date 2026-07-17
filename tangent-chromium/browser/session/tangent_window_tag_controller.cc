@@ -1,0 +1,102 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/session/tangent_window_tag_controller.h"
+
+#include "base/logging.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
+
+namespace tangent {
+
+bool IsSpaceSessionWindow(
+    const std::map<std::string, std::string>& extra_data) {
+  auto it = extra_data.find(kSessionWindowRoleKey);
+  return it != extra_data.end() && it->second == kSessionWindowRoleSpaceValue;
+}
+
+std::string SpaceUuidForSessionWindow(
+    const std::map<std::string, std::string>& extra_data) {
+  auto it = extra_data.find(kSessionWindowSpaceUuidKey);
+  return it != extra_data.end() ? it->second : std::string();
+}
+
+void MaybeAdoptRestoredSpaceHost(
+    const std::map<std::string, std::string>& extra_data,
+    Browser* browser) {
+  if (!browser || !IsSpaceSessionWindow(extra_data)) {
+    return;
+  }
+  AdoptRestoredSpaceHost(SpaceUuidForSessionWindow(extra_data), browser);
+}
+
+TangentWindowTagController::TangentWindowTagController(
+    BrowserWindowInterface* browser,
+    SessionService* session_service)
+    : session_service_(session_service),
+      session_id_(browser->GetSessionID()) {
+  const InternalBrowserInfo* info = GetInternalBrowserInfo(session_id_.id());
+  if (!info || info->role != InternalBrowserRole::kSpace ||
+      info->space_id.empty() || !session_service_) {
+    session_service_ = nullptr;
+    return;
+  }
+  space_id_ = info->space_id;
+  session_service_->AddObserver(this);
+
+  // AddWindowExtraData is silently dropped until the SessionService tracks
+  // the window (SetWindowType inserts it on WindowOpened, driven by the
+  // browser joining the collection). Mirror the vertical-tab-strip pattern:
+  // write immediately when the browser is already known, defer to
+  // OnBrowserCreated otherwise.
+  bool is_browser_ready = false;
+  GlobalBrowserCollection::GetInstance()->ForEach(
+      [&is_browser_ready, this](BrowserWindowInterface* candidate) {
+        if (candidate->GetSessionID() == session_id_) {
+          is_browser_ready = true;
+        }
+        return !is_browser_ready;
+      });
+  if (is_browser_ready) {
+    WriteTags();
+  } else {
+    browser_collection_observation_.Observe(
+        GlobalBrowserCollection::GetInstance());
+  }
+}
+
+TangentWindowTagController::~TangentWindowTagController() {
+  if (session_service_) {
+    session_service_->RemoveObserver(this);
+  }
+}
+
+void TangentWindowTagController::OnDestroying(SessionServiceBase* service) {
+  if (service == session_service_) {
+    session_service_->RemoveObserver(this);
+    session_service_ = nullptr;
+  }
+}
+
+void TangentWindowTagController::OnBrowserCreated(
+    BrowserWindowInterface* browser) {
+  if (browser->GetSessionID() == session_id_) {
+    browser_collection_observation_.Reset();
+    WriteTags();
+  }
+}
+
+void TangentWindowTagController::WriteTags() {
+  if (!session_service_) {
+    return;
+  }
+  session_service_->AddWindowExtraData(session_id_, kSessionWindowRoleKey,
+                                       kSessionWindowRoleSpaceValue);
+  session_service_->AddWindowExtraData(session_id_, kSessionWindowSpaceUuidKey,
+                                       space_id_);
+}
+
+}  // namespace tangent

@@ -60,6 +60,14 @@ class TangentPresenterManager {
   Browser* GetSpaceBrowser(const std::string& space_id,
                            Profile* profile) const;
 
+  // Registers a kSpace host restored by Chromium session restore (creation-
+  // time role identity already verified through CreateParams/the headless
+  // registry). Fails (false) when the space already has a live host — the
+  // caller owns discarding the duplicate. Catalog validation is the workspace
+  // service's job (AdoptRestoredSpaceHost); this is only the physical
+  // registration.
+  bool AdoptRestoredHost(const std::string& space_id, Browser* browser);
+
   // The space's host handle. Handles are allocated once per space id and are
   // stable across host re-creation, so WorkspaceState's host binding stays
   // consistent if a host Browser is ever replaced. Returns HostHandle(0)

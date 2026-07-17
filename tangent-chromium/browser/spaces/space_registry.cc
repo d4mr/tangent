@@ -24,7 +24,6 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
-#include "tangent/browser/session/tangent_workspace_model.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
@@ -324,8 +323,6 @@ std::string SpaceRegistry::RemoveSpace(const std::string& id_string) {
   bool was_active = (active_space_id_ == *id);
   for (auto it = spaces_.begin(); it != spaces_.end(); ++it) {
     if (it->id == *id) {
-      TangentWorkspaceModel::GetInstance()->RemoveClosedEntriesForSpace(
-          id_string);
       spaces_.erase(it);
       break;
     }
@@ -476,10 +473,6 @@ void SpaceRegistry::Save() {
   if (json && !base::ImportantFileWriter::WriteFileAtomically(path, *json)) {
     LOG(ERROR) << "Failed to persist Tangent spaces to " << path;
   }
-  // TangentSpaces.json remains a migration-era compatibility file. The
-  // account-global protobuf snapshot is the crash-safe coherent record.
-  TangentWorkspaceModel::GetInstance()->NotifyMutation(
-      WorkspaceMutationUrgency::kCoalesced);
 }
 
 }  // namespace tangent

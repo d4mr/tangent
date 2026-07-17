@@ -4,8 +4,7 @@
 # The bridge itself (tangent_saved_tab_bridge.{h,cc}) is compiled into
 # //chrome/browser/ui's sources list (see tangent/patches/apply-wiring.py),
 # matching every other Tangent browser source. This target carries only the
-# focused unit suite; it joins the unit_tests binary through
-# //tangent/browser/session:unit_tests (registered in chrome/test/BUILD.gn).
+# focused unit suite, registered directly in chrome/test/BUILD.gn.
 
 source_set("unit_tests") {
   testonly = true

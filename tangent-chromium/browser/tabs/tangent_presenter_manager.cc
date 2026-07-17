@@ -42,7 +42,10 @@ Browser* TangentPresenterManager::CreateInternalBrowser(
   }
   Browser::CreateParams params(Browser::TYPE_NORMAL, profile,
                                /*user_gesture=*/false);
-  params.omit_from_session_restore = true;
+  // Permanent kSpace hosts are persisted and restored by Chromium's regular
+  // SessionService. Every other internal role stays out of the
+  // session record.
+  params.omit_from_session_restore = role != InternalBrowserRole::kSpace;
   params.should_trigger_session_restore = false;
   params.tangent_internal_browser_role = static_cast<int32_t>(role);
   params.tangent_viewport_id = viewport_id;
@@ -123,6 +126,32 @@ Browser* TangentPresenterManager::GetOrCreateSpaceBrowser(
   entry.handle = StableHandleForSpace(space_id);
   hosts_.insert_or_assign(space_id, std::move(entry));
   return browser;
+}
+
+bool TangentPresenterManager::AdoptRestoredHost(const std::string& space_id,
+                                                Browser* browser) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  PruneStaleEntries();
+  if (space_id.empty() || !browser || !browser->window() ||
+      browser->IsAttemptingToCloseBrowser() ||
+      browser->IsDeleteScheduled()) {
+    return false;
+  }
+  if (GetInternalBrowserRole(browser->session_id().id()) !=
+      InternalBrowserRole::kSpace) {
+    return false;
+  }
+  if (hosts_.contains(space_id)) {
+    // A live host is already bound (duplicate restored record, or restore
+    // raced a lazily created host). The caller discards the candidate.
+    return false;
+  }
+  HostEntry entry;
+  entry.profile = browser->profile()->GetWeakPtr();
+  entry.browser = browser->GetWeakPtr();
+  entry.handle = StableHandleForSpace(space_id);
+  hosts_.insert_or_assign(space_id, std::move(entry));
+  return true;
 }
 
 Browser* TangentPresenterManager::GetSpaceBrowser(const std::string& space_id,

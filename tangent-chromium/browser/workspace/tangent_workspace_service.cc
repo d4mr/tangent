@@ -4,6 +4,7 @@
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -11,18 +12,25 @@
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/startup/startup_tab.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_paths.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
-#include "tangent/browser/session/tangent_session_restore.h"
 #include "tangent/browser/spaces/space_registry.h"
+#include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_infrastructure_tab.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -68,23 +76,6 @@ TangentBrowserView* ResolveViewportView(const std::string& viewport_id) {
   return view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
 }
 
-Browser* ResolveRestoreSpaceHost(const std::string& space_id,
-                                 Profile* profile) {
-  return TangentPresenterManager::GetInstance()->GetOrCreateSpaceBrowser(
-      space_id, profile);
-}
-
-// Custom-restore trigger for a lazily loaded profile (legacy restore stack;
-// dies with the phase-5 SessionService cutover). The coordinator is internally
-// once-per-profile, so repeated PrepareSpace calls are cheap no-ops.
-bool EnsureProfileRestoredIntoHosts(Profile* profile) {
-  if (!profile || !OwnsRegularSession(profile)) {
-    return true;
-  }
-  return RestoreTangentProfileIntoSpaceHosts(
-      profile, base::BindRepeating(&ResolveRestoreSpaceHost));
-}
-
 // ProfileLoader over ProfileManager. The already-loaded fast path completes
 // synchronously (R7: a same-profile selection must not gain a task hop).
 class ProductionProfileLoader : public workspace::ProfileLoader {
@@ -118,6 +109,13 @@ class ProductionProfileLoader : public workspace::ProfileLoader {
 
 // SpaceHostBackend over the permanent-host registry. Host binding is the
 // coordinator's job (R8) — this only materializes/retires physical hosts.
+//
+// Per-profile lazy restore: before a profile's first host materialization,
+// its persisted regular session is replayed once through stock Chromium
+// SessionRestore. Tagged kSpace windows come back hidden and are adopted/
+// validated through AdoptRestoredSpaceHost (wired at the session_restore.cc
+// hand-over seam); a profile restored at startup (or with nothing persisted)
+// is a no-op.
 class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
  public:
   void PrepareSpace(const SpaceId& space_id,
@@ -130,9 +128,76 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
       std::move(callback).Run(HostPreparationResult{false, std::nullopt});
       return;
     }
-    if (!EnsureProfileRestoredIntoHosts(profile)) {
-      LOG(ERROR) << "Workspace restore into space hosts failed for profile "
-                 << profile_key.value();
+    if (!restored_profile_keys_.contains(profile_key.value())) {
+      restored_profile_keys_.insert(profile_key.value());
+      if (!profile->restored_last_session() &&
+          !SessionRestore::IsRestoring(profile)) {
+        // The synchronous restore pumps a nested run loop; PrepareSpace can
+        // be reached from a GPUI dispatch, so the trigger must unwind first
+        // (docs/idioms.md "Never open a nested run loop inside a GPUI
+        // dispatch"). The coordinator FIFO holds later commands until the
+        // callback runs.
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(&ProductionSpaceHostBackend::RestoreThenPrepare,
+                           weak_factory_.GetWeakPtr(), space_id, profile_key,
+                           std::move(callback)));
+        return;
+      }
+    }
+    FinishPrepare(space_id, profile_key, std::move(callback));
+  }
+
+  void RetireHost(HostHandle host) override {
+    TangentPresenterManager::GetInstance()->RetireHost(host);
+  }
+
+ private:
+  void RestoreThenPrepare(const SpaceId& space_id,
+                          const ProfileKey& profile_key,
+                          Callback callback) {
+    Profile* profile = LoadedProfileForKey(profile_key.value());
+    if (!profile) {
+      std::move(callback).Run(HostPreparationResult{false, std::nullopt});
+      return;
+    }
+    if (!profile->restored_last_session() &&
+        !SessionRestore::IsRestoring(profile)) {
+      SessionRestore::RestoreSession(
+          profile, /*browser=*/nullptr,
+          SessionRestore::SYNCHRONOUS | SessionRestore::RESTORE_BROWSER,
+          StartupTabs());
+      CloseStaleVisibleWindows(profile);
+    }
+    FinishPrepare(space_id, profile_key, std::move(callback));
+  }
+
+  // A lazily restored profile owns only hidden space hosts: Tangent has
+  // exactly one visible viewport shell (the primary profile's). A non-space
+  // window in a secondary profile's session is stale shell state persisted
+  // while that profile was primary — disposable by design. Close it instead of letting a second visible window appear mid-run.
+  void CloseStaleVisibleWindows(Profile* profile) {
+    for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+      if (!window || window->GetProfile() != profile ||
+          window->IsDeleteScheduled() || IsInternalBrowser(window)) {
+        continue;
+      }
+      Browser* browser = window->GetBrowserForMigrationOnly();
+      if (!browser || !browser->window()) {
+        continue;
+      }
+      VLOG(1) << "Closing stale restored visible window of lazily restored "
+                 "profile "
+              << profile->GetBaseName().AsUTF8Unsafe();
+      browser->window()->Close();
+    }
+  }
+
+  void FinishPrepare(const SpaceId& space_id,
+                     const ProfileKey& profile_key,
+                     Callback callback) {
+    Profile* profile = LoadedProfileForKey(profile_key.value());
+    if (!profile) {
       std::move(callback).Run(HostPreparationResult{false, std::nullopt});
       return;
     }
@@ -147,9 +212,11 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
         true, PreparedHost{space_id, profile_key, handle}});
   }
 
-  void RetireHost(HostHandle host) override {
-    TangentPresenterManager::GetInstance()->RetireHost(host);
-  }
+  // Profiles whose persisted session has been (or needs no) replay this
+  // process lifetime. Keyed by profile directory basename.
+  std::set<std::string> restored_profile_keys_;
+
+  base::WeakPtrFactory<ProductionSpaceHostBackend> weak_factory_{this};
 };
 
 // PresentationBackend over the viewport's TransplantController. The native
@@ -258,6 +325,50 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
 };
 
 }  // namespace
+
+void AdoptRestoredSpaceHost(const std::string& space_id, Browser* browser) {
+  if (!browser) {
+    return;
+  }
+  Profile* profile = browser->profile();
+  const InternalBrowserInfo* info =
+      GetInternalBrowserInfo(browser->session_id().id());
+  bool valid = !space_id.empty() && profile && !profile->IsOffTheRecord() &&
+               info && info->role == InternalBrowserRole::kSpace &&
+               info->space_id == space_id;
+  if (valid) {
+    // Catalog check: the restored host's {SpaceId, profile} must match the
+    // account-global catalog binding. A deleted, rebound, duplicate, or
+    // malformed record fails here.
+    const std::optional<Space> space =
+        SpaceRegistry::GetInstance()->FindSpace(space_id);
+    valid = space.has_value() &&
+            space->profile_key == profile->GetBaseName().AsUTF8Unsafe();
+  }
+  if (valid && TangentPresenterManager::GetInstance()->AdoptRestoredHost(
+                   space_id, browser)) {
+    VLOG(1) << "Adopted restored space host for space " << space_id;
+    return;
+  }
+  VLOG(1) << "Discarding restored space host (catalog mismatch, duplicate, or "
+             "malformed record) for space "
+          << space_id;
+  // Deterministic discard, off the restore machinery's stack.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<BrowserWindowInterface> window) {
+            BrowserWindowInterface* live = window.get();
+            if (!live || live->IsDeleteScheduled()) {
+              return;
+            }
+            Browser* browser = live->GetBrowserForMigrationOnly();
+            if (browser && browser->window()) {
+              browser->window()->Close();
+            }
+          },
+          browser->GetWeakPtr()));
+}
 
 // static
 TangentWorkspaceService* TangentWorkspaceService::GetInstance() {

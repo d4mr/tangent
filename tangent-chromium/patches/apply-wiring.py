@@ -135,13 +135,6 @@ EDITS = [
     ),
     (
         "chrome/browser/ui/browser_command_controller.cc",
-        '#include "tangent/browser/ui/tangent_commands.h"\n',
-        '#include "tangent/browser/session/tangent_closed_tab_journal.h"\n'
-        '#include "tangent/browser/ui/tangent_commands.h"\n',
-        "tangent/browser/session/tangent_closed_tab_journal.h",
-    ),
-    (
-        "chrome/browser/ui/browser_command_controller.cc",
         "bool BrowserCommandController::SupportsCommand(int id) const {\n"
         "  return command_updater_.SupportsCommand(id);\n"
         "}\n\n"
@@ -202,7 +195,7 @@ EDITS = [
         "  }\n"
         "\n"
         "  // Doesn't go through the command_updater_ to avoid dealing with having a\n",
-        "BrowserForUnhandledCommand",
+        "tangent::MaybeHandleBrowserCommand(browser_, id)",
     ),
     (
         "chrome/browser/ui/browser_command_controller.cc",
@@ -215,19 +208,6 @@ EDITS = [
         "    return true;\n"
         "  }\n",
         "ShouldExecuteWithoutSelectedTab(id)",
-    ),
-    (
-        "chrome/browser/ui/browser_command_controller.cc",
-        "  command_updater_.UpdateCommandEnabled(\n"
-        "      IDC_RESTORE_TAB,\n"
-        "      tab_restore_service && (!tab_restore_service->IsLoaded() ||\n"
-        "                              !tab_restore_service->entries().empty()));\n",
-        "  command_updater_.UpdateCommandEnabled(\n"
-        "      IDC_RESTORE_TAB,\n"
-        "      (tab_restore_service && (!tab_restore_service->IsLoaded() ||\n"
-        "                               !tab_restore_service->entries().empty())) ||\n"
-        "          tangent::HasRestorableClosedTab(browser_));\n",
-        "HasRestorableClosedTab(browser_)",
     ),
     (
         "chrome/browser/ui/browser.cc",
@@ -263,24 +243,11 @@ EDITS = [
         "tangent/browser/tangent_headless_registry.h",
     ),
     (
-        "chrome/browser/ui/browser.cc",
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
-        '#include "tangent/browser/tangent_headless_registry.h"\n'
-        '#include "tangent/browser/session/tangent_workspace_model.h"\n',
-        "tangent/browser/session/tangent_workspace_model.h",
-    ),
-    (
         "chrome/browser/ui/browser.h",
         "    std::string tangent_viewport_id;\n",
         "    std::string tangent_viewport_id;\n"
         "    std::string tangent_space_id;\n",
         "std::string tangent_space_id;",
-    ),
-    (
-        "chrome/browser/ui/browser.cc",
-        "        params.tangent_viewport_id);\n",
-        "        params.tangent_viewport_id, params.tangent_space_id);\n",
-        "params.tangent_space_id);",
     ),
     (
         "chrome/browser/ui/browser.cc",
@@ -297,26 +264,13 @@ EDITS = [
         "\n",
         "publish infrastructure identity before features Init",
     ),
+    # Applied after the edit above (which creates its anchor): kSpace hosts
+    # carry their immutable SpaceId through the same registration.
     (
         "chrome/browser/ui/browser.cc",
-        "  if (!HandleBeforeClose()) {\n"
-        "    return;\n"
-        "  }\n"
-        "\n"
-        "  // Don't use GetForProfileIfExisting here, we want to force creation of the\n",
-        "  if (!HandleBeforeClose()) {\n"
-        "    return;\n"
-        "  }\n"
-        "\n"
-        "  // Tangent's final generation must be captured after beforeunload has\n"
-        "  // accepted the close but before any space-host TabStripModel is torn\n"
-        "  // down. FlushForShutdown is idempotent across all closing Browsers.\n"
-        "  if (browser_shutdown::IsTryingToQuit()) {\n"
-        "    tangent::TangentWorkspaceModel::GetInstance()->FlushForShutdown();\n"
-        "  }\n"
-        "\n"
-        "  // Don't use GetForProfileIfExisting here, we want to force creation of the\n",
-        "Tangent's final generation must be captured",
+        "        params.tangent_viewport_id);\n",
+        "        params.tangent_viewport_id, params.tangent_space_id);\n",
+        "params.tangent_space_id);",
     ),
     (
         "chrome/browser/ui/browser.cc",
@@ -375,10 +329,12 @@ EDITS = [
         "  // Set is_attempting_to_close_browser_ here, so that extensions, etc, do not\n",
         "deliberately empty ownership container is not closing",
     ),
-    # Persist the stable Tangent UUID through Chromium's legacy session only
-    # during the shadow migration. Restoration stamps the identity before the
-    # WebContents is inserted, so reconciliation never assigns a restored tab
-    # to space 1 based on a fresh runtime SessionID.
+    # Persist the stable Tangent identity through Chromium's regular session:
+    # TabId as tab extra data (write below + rebuild re-emit), space-host role
+    # + SpaceId as window extra data (TangentWindowTagController writes live;
+    # the rebuild re-emit below survives command-log compaction). Restoration
+    # stamps identity before the WebContents/Browser is observable, so
+    # reconciliation is validation, never assignment.
     (
         "chrome/browser/sessions/session_service_base.cc",
         '#include "components/sessions/core/session_types.h"\n',
@@ -390,26 +346,47 @@ EDITS = [
     (
         "chrome/browser/sessions/session_service_base.cc",
         '#include "tangent/browser/tabs/tangent_tab_id.h"\n',
+        '#include "tangent/browser/session/tangent_window_tag_controller.h"\n'
         '#include "tangent/browser/tabs/tangent_tab_id.h"\n'
-        '#include "tangent/browser/session/tangent_session_restore.h"\n',
-        "tangent/browser/session/tangent_session_restore.h",
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        "tangent/browser/session/tangent_window_tag_controller.h",
     ),
+    # Window extra data is an incremental command; a command-log rebuild
+    # (compaction) reconstructs the log solely from BuildCommandsForBrowser
+    # and would silently drop the space-host tags — the restored host would
+    # come back as a visible untagged window. Re-emit them on every rebuild.
+    # Regular sessions only: AppSessionService shares this base class but
+    # never tracks space hosts.
     (
         "chrome/browser/sessions/session_service_base.cc",
-        "  if (browser->GetProfile() != profile()) {\n"
-        "    return false;\n"
-        "  }\n",
-        "  if (browser->GetProfile() != profile()) {\n"
-        "    return false;\n"
-        "  }\n"
+        "  command_storage_manager()->AppendRebuildCommand(\n"
+        "      sessions::CreateSetWindowTypeCommand(\n"
+        "          browser->session_id(), WindowTypeForBrowserType(browser->type())));\n",
+        "  command_storage_manager()->AppendRebuildCommand(\n"
+        "      sessions::CreateSetWindowTypeCommand(\n"
+        "          browser->session_id(), WindowTypeForBrowserType(browser->type())));\n"
         "\n"
-        "  // Once Tangent's checksummed session generation is authoritative,\n"
-        "  // Chromium must not persist a competing physical-window model.\n"
-        "  if (session_service_type_ == SessionServiceType::kSessionRestore &&\n"
-        "      tangent::OwnsRegularSession(profile())) {\n"
-        "    return false;\n"
+        "  // Tangent: space-host identity must survive command-log compaction\n"
+        "  // (an untagged restored host would become a visible window).\n"
+        "  if (session_service_type_ == SessionServiceType::kSessionRestore) {\n"
+        "    if (const tangent::InternalBrowserInfo* tangent_info =\n"
+        "            tangent::GetInternalBrowserInfo(browser->session_id().id());\n"
+        "        tangent_info &&\n"
+        "        tangent_info->role == tangent::InternalBrowserRole::kSpace &&\n"
+        "        !tangent_info->space_id.empty()) {\n"
+        "      command_storage_manager()->AppendRebuildCommand(\n"
+        "          sessions::CreateAddWindowExtraDataCommand(\n"
+        "              browser->session_id(),\n"
+        "              tangent::kSessionWindowRoleKey,\n"
+        "              tangent::kSessionWindowRoleSpaceValue));\n"
+        "      command_storage_manager()->AppendRebuildCommand(\n"
+        "          sessions::CreateAddWindowExtraDataCommand(\n"
+        "              browser->session_id(),\n"
+        "              tangent::kSessionWindowSpaceUuidKey,\n"
+        "              tangent_info->space_id));\n"
+        "    }\n"
         "  }\n",
-        "Chromium must not persist a competing physical-window model",
+        "space-host identity must survive command-log compaction",
     ),
     (
         "chrome/browser/sessions/session_service_base.h",
@@ -433,45 +410,6 @@ EDITS = [
         "                                       SessionServiceType type)\n"
         "    : profile_(profile), session_service_type_(type) {\n",
         "session_service_type_(type)",
-    ),
-    (
-        "chrome/browser/sessions/session_service.cc",
-        '#include "chrome/browser/sessions/session_service.h"\n',
-        '#include "chrome/browser/sessions/session_service.h"\n'
-        "\n"
-        '#include "tangent/browser/session/tangent_session_restore.h"\n',
-        "tangent/browser/session/tangent_session_restore.h",
-    ),
-    (
-        "chrome/browser/sessions/session_service.cc",
-        "bool SessionService::ShouldRestore(Browser* browser) {\n",
-        "bool SessionService::ShouldRestore(Browser* browser) {\n"
-        "  if (tangent::OwnsRegularSession(profile())) {\n"
-        "    return false;\n"
-        "  }\n"
-        "\n",
-        "OwnsRegularSession(profile())",
-    ),
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        '#include "content/public/browser/web_contents.h"\n',
-        '#include "content/public/browser/web_contents.h"\n'
-        '#include "tangent/browser/session/tangent_session_restore.h"\n',
-        "tangent/browser/session/tangent_session_restore.h",
-    ),
-    (
-        "chrome/browser/sessions/session_restore.cc",
-        "void SessionRestore::RestoreSessionAfterCrash(Browser* browser) {\n"
-        "  auto* profile = browser->profile();\n",
-        "void SessionRestore::RestoreSessionAfterCrash(Browser* browser) {\n"
-        "  auto* profile = browser->profile();\n"
-        "  if (tangent::OwnsRegularSession(profile)) {\n"
-        "    // Tangent's newest valid workspace generation is the only regular\n"
-        "    // recovery source after cutover. Never revive Chromium's stale physical\n"
-        "    // window topology through this alternate crash entry point.\n"
-        "    return;\n"
-        "  }\n",
-        "alternate crash entry point",
     ),
     (
         "chrome/browser/sessions/session_service_base.cc",
@@ -524,44 +462,6 @@ EDITS = [
         "                                              extra_data);\n"
         "  glic::RestoreGlicStateFromExtraData(web_contents.get(), extra_data);\n",
         "Tangent identity must exist before this WebContents",
-    ),
-    (
-        "chrome/browser/ui/tabs/tab_strip_model.cc",
-        '#include "ui/gfx/range/range.h"\n',
-        '#include "ui/gfx/range/range.h"\n'
-        '#include "tangent/browser/session/tangent_closed_tab_journal.h"\n',
-        "tangent/browser/session/tangent_closed_tab_journal.h",
-    ),
-    (
-        "chrome/browser/ui/tabs/tab_strip_model.cc",
-        "  std::optional<SessionID> id;\n"
-        "  if (create_historical_tab) {\n"
-        "    id = delegate_->CreateHistoricalTab(tab->GetContents());\n",
-        "  std::optional<SessionID> id;\n"
-        "  if (create_historical_tab) {\n"
-        "    tangent::RecordHistoricalTabClosing(this, tab->GetContents(),\n"
-        "                                        index_at_time_of_removal);\n"
-        "    id = delegate_->CreateHistoricalTab(tab->GetContents());\n",
-        "RecordHistoricalTabClosing(this",
-    ),
-    (
-        "chrome/browser/ui/browser_tab_restorer.cc",
-        '#include "components/sessions/core/tab_restore_service_observer.h"\n',
-        '#include "components/sessions/core/tab_restore_service_observer.h"\n'
-        '#include "tangent/browser/session/tangent_closed_tab_journal.h"\n',
-        "tangent/browser/session/tangent_closed_tab_journal.h",
-    ),
-    (
-        "chrome/browser/ui/browser_tab_restorer.cc",
-        "void RestoreTab(BrowserWindowInterface* browser) {\n"
-        "  base::RecordAction(base::UserMetricsAction(\"RestoreTab\"));\n",
-        "void RestoreTab(BrowserWindowInterface* browser) {\n"
-        "  base::RecordAction(base::UserMetricsAction(\"RestoreTab\"));\n"
-        "\n"
-        "  if (tangent::MaybeRestoreMostRecentClosedTab(browser)) {\n"
-        "    return;\n"
-        "  }\n",
-        "MaybeRestoreMostRecentClosedTab(browser)",
     ),
     # Tangent: profiles are backing stores for spaces, never a user-facing
     # launch choice. If every visible browser window somehow disappears while
@@ -943,10 +843,8 @@ EDITS = [
         '      "//tangent/browser/tabs/tangent_presenter_manager.h",\n',
         "tangent/browser/tabs/tangent_presenter_manager.cc",
     ),
-    # Logical topology and shadow workspace persistence are compiled into the
-    # UI layer that owns their mutation/presentation call sites. The durable
-    # store itself remains a small source_set so protobuf generation is not
-    # duplicated inside //chrome/browser/ui.
+    # The extension logical-topology projection is compiled into the UI layer
+    # that owns its presentation call sites.
     (
         "chrome/browser/ui/BUILD.gn",
         '      "//tangent/browser/tabs/tangent_tab_id.h",\n',
@@ -954,28 +852,18 @@ EDITS = [
         '      "//tangent/browser/extensions/extension_api_adapter.cc",\n'
         '      "//tangent/browser/extensions/extension_api_adapter.h",\n'
         '      "//tangent/browser/extensions/extension_topology.cc",\n'
-        '      "//tangent/browser/extensions/extension_topology.h",\n'
-        '      "//tangent/browser/session/tangent_session_restore.cc",\n'
-        '      "//tangent/browser/session/tangent_session_restore.h",\n'
-        '      "//tangent/browser/session/tangent_workspace_model.cc",\n'
-        '      "//tangent/browser/session/tangent_workspace_model.h",\n',
+        '      "//tangent/browser/extensions/extension_topology.h",\n',
         "tangent/browser/extensions/extension_api_adapter.cc",
     ),
+    # SessionService cutover: the window-tag controller is the write side of
+    # the space-host session identity.
     (
         "chrome/browser/ui/BUILD.gn",
-        '      "//tangent/browser/session/tangent_workspace_model.h",\n',
-        '      "//tangent/browser/session/tangent_workspace_model.h",\n'
-        '      "//tangent/browser/session/tangent_session_restore.cc",\n'
-        '      "//tangent/browser/session/tangent_session_restore.h",\n',
-        "tangent/browser/session/tangent_session_restore.cc",
-    ),
-    (
-        "chrome/browser/ui/BUILD.gn",
-        '      "//tangent/browser/session/tangent_workspace_model.h",\n',
-        '      "//tangent/browser/session/tangent_workspace_model.h",\n'
-        '      "//tangent/browser/session/tangent_closed_tab_journal.cc",\n'
-        '      "//tangent/browser/session/tangent_closed_tab_journal.h",\n',
-        "tangent/browser/session/tangent_closed_tab_journal.cc",
+        '      "//tangent/browser/spaces/space_registry.cc",\n',
+        '      "//tangent/browser/session/tangent_window_tag_controller.cc",\n'
+        '      "//tangent/browser/session/tangent_window_tag_controller.h",\n'
+        '      "//tangent/browser/spaces/space_registry.cc",\n',
+        "tangent/browser/session/tangent_window_tag_controller.cc",
     ),
     (
         "chrome/browser/ui/BUILD.gn",
@@ -983,13 +871,6 @@ EDITS = [
         '    ":url_identity",\n'
         '    "//tangent/browser/workspace:workspace_core",\n',
         "tangent/browser/workspace:workspace_core",
-    ),
-    (
-        "chrome/browser/ui/BUILD.gn",
-        '    "//base",\n',
-        '    "//base",\n'
-        '    "//tangent/browser/session:session_store",\n',
-        "tangent/browser/session:session_store",
     ),
     # Tangent: tagged pool identity (headless home window-id registry). A tiny
     # dependency-free id set the anchored extension-API gates below can query
@@ -1449,6 +1330,57 @@ EDITS = [
         "  browser_->GetFeatures().OnExtensionKeybindingRegistryHostActivationChanged(\n"
         "      active);\n",
         "OnExtensionKeybindingRegistryHostActivationChanged(\n      active)",
+    ),
+    # Tangent SessionService cutover, write side: BrowserWindowFeatures owns
+    # one TangentWindowTagController per kSpace host (the vertical-tab-strip
+    # state-controller ownership pattern). It stamps the host's role + SpaceId
+    # into the session window's extra data once the SessionService tracks the
+    # window; session_restore.cc reads the tags back.
+    (
+        "chrome/browser/ui/browser_window/public/browser_window_features.h",
+        "namespace views {\nclass FocusManager;\n}  // namespace views\n",
+        "namespace views {\nclass FocusManager;\n}  // namespace views\n\n"
+        "namespace tangent {\nclass TangentWindowTagController;\n"
+        "}  // namespace tangent\n",
+        "class TangentWindowTagController;",
+    ),
+    (
+        "chrome/browser/ui/browser_window/public/browser_window_features.h",
+        "  std::unique_ptr<ExtensionKeybindingRegistryViews>\n"
+        "      extension_keybinding_registry_;\n"
+        "  raw_ptr<views::FocusManager> extension_keybinding_focus_manager_ = nullptr;\n",
+        "  std::unique_ptr<ExtensionKeybindingRegistryViews>\n"
+        "      extension_keybinding_registry_;\n"
+        "  raw_ptr<views::FocusManager> extension_keybinding_focus_manager_ = nullptr;\n"
+        "\n"
+        "  // Tangent: session window tagging for kSpace hosts (null otherwise).\n"
+        "  std::unique_ptr<tangent::TangentWindowTagController>\n"
+        "      tangent_window_tag_controller_;\n",
+        "tangent_window_tag_controller_;",
+    ),
+    (
+        "chrome/browser/ui/browser_window/internal/browser_window_features.cc",
+        '#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"\n',
+        '#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"\n'
+        '#include "tangent/browser/session/tangent_window_tag_controller.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        "tangent/browser/session/tangent_window_tag_controller.h",
+    ),
+    (
+        "chrome/browser/ui/browser_window/internal/browser_window_features.cc",
+        "    if (projects_panel::IsProjectsPanelVisibleForProfile(profile)) {\n",
+        "    // Tangent: space hosts stamp their session-window identity (write\n"
+        "    // side of the SessionService cutover; session_restore.cc reads it\n"
+        "    // back into CreateParams).\n"
+        "    if (tangent::GetInternalBrowserRole(browser->GetSessionID().id()) ==\n"
+        "        tangent::InternalBrowserRole::kSpace) {\n"
+        "      tangent_window_tag_controller_ =\n"
+        "          std::make_unique<tangent::TangentWindowTagController>(\n"
+        "              browser, SessionServiceFactory::GetForProfile(profile));\n"
+        "    }\n"
+        "\n"
+        "    if (projects_panel::IsProjectsPanelVisibleForProfile(profile)) {\n",
+        "tangent_window_tag_controller_ =",
     ),
     # Tangent extension-model Stage 1: all extension-visible identity and
     # lookup flows through ExtensionTopology. Physical presenter/parking
@@ -2043,106 +1975,55 @@ EDITS = [
         '#include "tangent/browser/ui/tangent_startup.h"\n',
         "tangent_startup.h",
     ),
-    (
-        "chrome/browser/ui/startup/startup_browser_creator_impl.cc",
-        '#include "tangent/browser/ui/tangent_startup.h"\n',
-        '#include "tangent/browser/ui/tangent_startup.h"\n'
-        '#include "tangent/browser/session/tangent_session_restore.h"\n',
-        "tangent/browser/session/tangent_session_restore.h",
-    ),
-    (
-        "chrome/browser/ui/startup/startup_browser_creator_impl.cc",
-        "    bool is_post_crash_launch) {\n"
-        "  // Restore is performed synchronously on startup, and is never performed when\n",
-        "    bool is_post_crash_launch) {\n"
-        "  // Tangent authoritative snapshots bypass Chromium's asynchronous restore.\n"
-        "  if (tangent::OwnsRegularSession(profile_)) {\n"
-        "    return false;\n"
-        "  }\n"
-        "\n"
-        "  // Restore is performed synchronously on startup, and is never performed when\n",
-        "authoritative snapshots bypass Chromium's asynchronous restore",
-    ),
-    (
-        "chrome/browser/ui/startup/startup_browser_creator_impl.cc",
-        "    bool is_post_crash_launch) {\n"
-        "  Browser* browser = nullptr;\n",
-        "    bool is_post_crash_launch) {\n"
-        "  Browser* browser = nullptr;\n"
-        "  if (behavior == BrowserOpenBehavior::SYNCHRONOUS_RESTORE &&\n"
-        "      tangent::OwnsRegularSession(profile_) &&\n"
-        "      ShouldRestoreApps(StartupBrowserCreator::WasRestarted(), profile_)) {\n"
-        "    // Tangent replaces only regular browser topology. Chromium's independent\n"
-        "    // app-session store remains authoritative for PWA/app windows.\n"
-        "    SessionRestore::RestoreSession(\n"
-        "        profile_, nullptr,\n"
-        "        SessionRestore::RESTORE_APPS | SessionRestore::SYNCHRONOUS,\n"
-        "        StartupTabs());\n"
-        "  }\n",
-        "independent app-session store remains authoritative",
-    ),
-    (
-        "chrome/browser/ui/startup/startup_browser_creator_impl.cc",
-        "Browser* StartupBrowserCreatorImpl::RestoreOrCreateBrowser(\n"
-        "    const StartupTabs& tabs,\n"
-        "    BrowserOpenBehavior behavior,\n"
-        "    SessionRestore::BehaviorBitmask restore_options,\n"
-        "    chrome::startup::IsProcessStartup process_startup,\n"
-        "    bool is_post_crash_launch) {\n"
-        "  Browser* browser = nullptr;\n"
-        "  if (behavior == BrowserOpenBehavior::SYNCHRONOUS_RESTORE) {\n",
-        "Browser* StartupBrowserCreatorImpl::RestoreOrCreateBrowser(\n"
-        "    const StartupTabs& tabs,\n"
-        "    BrowserOpenBehavior behavior,\n"
-        "    SessionRestore::BehaviorBitmask restore_options,\n"
-        "    chrome::startup::IsProcessStartup process_startup,\n"
-        "    bool is_post_crash_launch) {\n"
-        "  Browser* browser = nullptr;\n"
-        "  if (behavior == BrowserOpenBehavior::SYNCHRONOUS_RESTORE &&\n"
-        "      !tangent::OwnsRegularSession(profile_)) {\n",
-        "SYNCHRONOUS_RESTORE &&",
-    ),
-    (
-        "chrome/browser/ui/startup/startup_browser_creator_impl.cc",
-        "  if (!is_post_crash_launch) {\n"
-        "    profile_->GetDefaultStoragePartition()->DeleteStaleSessionData();\n"
-        "  }\n",
-        "  if (!is_post_crash_launch &&\n"
-        "      (!tangent::OwnsRegularSession(profile_) ||\n"
-        "       tangent::HasRestoredTangentProfile(profile_))) {\n"
-        "    profile_->GetDefaultStoragePartition()->DeleteStaleSessionData();\n"
-        "  }\n",
-        "HasRestoredTangentProfile(profile_)",
-    ),
+    # Tangent has no infobar/bubble chrome. Post-crash recovery therefore
+    # cannot be OFFERED — it is performed: the persisted session is the only
+    # recovery source, so restore it directly where stock Chromium would have
+    # shown the session-crashed bubble. Stock crash recovery machinery
+    # (SessionRestore::RestoreSessionAfterCrash) owns the actual restore.
     (
         "chrome/browser/ui/startup/infobar_utils.cc",
         '#include "chrome/browser/ui/startup/infobar_utils.h"\n',
         '#include "chrome/browser/ui/startup/infobar_utils.h"\n'
         "\n"
-        '#include "tangent/browser/session/tangent_session_restore.h"\n',
-        "tangent/browser/session/tangent_session_restore.h",
+        '#include "chrome/browser/sessions/session_restore.h"\n'
+        '#include "tangent/browser/ui/tangent_startup.h"\n',
+        "tangent/browser/ui/tangent_startup.h",
     ),
     (
         "chrome/browser/ui/startup/infobar_utils.cc",
-        "  const bool should_display_bubble =\n"
-        "      !is_web_app && HasPendingUncleanExit(browser->GetProfile());\n",
-        "  const bool should_display_bubble =\n"
-        "      !is_web_app &&\n"
-        "      !tangent::OwnsRegularSession(browser->GetProfile()) &&\n"
-        "      HasPendingUncleanExit(browser->GetProfile());\n",
-        "!tangent::OwnsRegularSession(browser->GetProfile())",
+        "  if (should_display_bubble) {\n"
+        "    SessionCrashedBubble::ShowIfNotOffTheRecordProfile(\n"
+        "        browser,\n"
+        "        /*skip_tab_checking=*/false);\n"
+        "  }\n",
+        "  if (should_display_bubble) {\n"
+        "    if (tangent::ShouldStartWithZeroTabs(browser->GetProfile())) {\n"
+        "      // Tangent: no bubble UI exists to offer recovery, and the\n"
+        "      // persisted session is the only recovery source — restore it\n"
+        "      // directly. The one-visible-viewport startup reduction closes\n"
+        "      // the extra fresh shell once the restored one materializes.\n"
+        "      SessionRestore::RestoreSessionAfterCrash(\n"
+        "          browser->GetBrowserForMigrationOnly());\n"
+        "    } else {\n"
+        "      SessionCrashedBubble::ShowIfNotOffTheRecordProfile(\n"
+        "          browser,\n"
+        "          /*skip_tab_checking=*/false);\n"
+        "    }\n"
+        "  }\n",
+        "no bubble UI exists to offer recovery",
     ),
     (
         "chrome/browser/ui/startup/startup_browser_creator_impl.cc",
         "  if (whats_new_enabled && (launch_result == LaunchResult::kWithGivenUrls ||\n",
-        "  // Tangent's authoritative snapshot already contains pinned and startup\n"
-        "  // tabs. Only explicit launch URLs are additive on a restored workspace.\n"
-        "  if (tangent::OwnsRegularSession(profile_)) {\n"
+        "  // Tangent: the restored session already contains every persisted tab;\n"
+        "  // promo/onboarding surfaces (What's New, privacy notices) have no\n"
+        "  // Tangent chrome. Only explicit launch URLs are additive.\n"
+        "  if (tangent::ShouldStartWithZeroTabs(profile_)) {\n"
         "    return {std::move(tabs), launch_result};\n"
         "  }\n"
         "\n"
         "  if (whats_new_enabled && (launch_result == LaunchResult::kWithGivenUrls ||\n",
-        "authoritative snapshot already contains pinned",
+        "promo/onboarding surfaces (What's New, privacy notices)",
     ),
     (
         "chrome/browser/ui/startup/startup_browser_creator_impl.cc",
@@ -2273,6 +2154,180 @@ EDITS = [
         "        }\n",
         "restore that produced nothing",
     ),
+    # SessionService cutover, read side: tagged kSpace session windows restore as hidden internal
+    # Browsers — creation-time role/SpaceId in CreateParams before
+    # Browser::Create, no visibility promotion, no merge into an existing
+    # visible browser, never shown/activated, and handed to the workspace
+    # service for catalog validation + adoption after their tabs exist.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        '#include "tangent/browser/ui/tangent_startup.h"\n',
+        '#include "tangent/browser/session/tangent_window_tag_controller.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n'
+        '#include "tangent/browser/ui/tangent_startup.h"\n',
+        "tangent/browser/session/tangent_window_tag_controller.h",
+    ),
+    # a. A hidden host must never count as (or be promoted to) the visible
+    #    startup window.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "    bool has_visible_browser = false;\n"
+        "    for (const auto& window : *windows) {\n"
+        "      if (window->show_state != ui::mojom::WindowShowState::kMinimized ||\n"
+        "          window->window_id == active_window_id) {\n"
+        "        has_visible_browser = true;\n"
+        "      }\n"
+        "    }\n",
+        "    bool has_visible_browser = false;\n"
+        "    for (const auto& window : *windows) {\n"
+        "      // Tangent: hidden space hosts never participate in visible-window\n"
+        "      // bookkeeping.\n"
+        "      if (tangent::IsSpaceSessionWindow(window->extra_data)) {\n"
+        "        continue;\n"
+        "      }\n"
+        "      if (window->show_state != ui::mojom::WindowShowState::kMinimized ||\n"
+        "          window->window_id == active_window_id) {\n"
+        "        has_visible_browser = true;\n"
+        "      }\n"
+        "    }\n",
+        "hidden space hosts never participate in visible-window",
+    ),
+    # b. Never merge a space host's tabs into the pre-existing visible browser.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      if (is_first_window && is_normal_window &&\n"
+        "          ShouldRestoreToExistingBrowser()) {\n"
+        "        // The first set of tabs is added to the existing browser.\n"
+        "        browser = browser_;\n",
+        "      if (is_first_window && is_normal_window &&\n"
+        "          !tangent::IsSpaceSessionWindow(window->extra_data) &&\n"
+        "          ShouldRestoreToExistingBrowser()) {\n"
+        "        // The first set of tabs is added to the existing browser.\n"
+        "        browser = browser_;\n",
+        "!tangent::IsSpaceSessionWindow(window->extra_data) &&\n"
+        "          ShouldRestoreToExistingBrowser()",
+    ),
+    # c. Never promote a hidden host to WindowShowState::kNormal when no other
+    #    window is visible; the fallback below creates the visible shell.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "        ui::mojom::WindowShowState show_state = window->show_state;\n"
+        "        if (!has_visible_browser) {\n"
+        "          show_state = ui::mojom::WindowShowState::kNormal;\n"
+        "          has_visible_browser = true;\n"
+        "        }\n",
+        "        ui::mojom::WindowShowState show_state = window->show_state;\n"
+        "        if (!has_visible_browser &&\n"
+        "            !tangent::IsSpaceSessionWindow(window->extra_data)) {\n"
+        "          show_state = ui::mojom::WindowShowState::kNormal;\n"
+        "          has_visible_browser = true;\n"
+        "        }\n",
+        "!has_visible_browser &&\n"
+        "            !tangent::IsSpaceSessionWindow(window->extra_data)",
+    ),
+    # d. Creation-time identity: role + SpaceId enter CreateParams before
+    #    Browser::Create (mirrors the vertical-tab-strip extra-data block), so
+    #    the headless registry, extension gates, and keep-open policies see
+    #    the host from its first instruction.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "    base::TimeTicks now = base::TimeTicks::Now();\n"
+        "    Browser* browser = Browser::Create(params);\n",
+        "    if (tangent::IsSpaceSessionWindow(extra_data)) {\n"
+        "      params.tangent_internal_browser_role =\n"
+        "          static_cast<int32_t>(tangent::InternalBrowserRole::kSpace);\n"
+        "      params.tangent_space_id =\n"
+        "          tangent::SpaceUuidForSessionWindow(extra_data);\n"
+        "    }\n"
+        "\n"
+        "    base::TimeTicks now = base::TimeTicks::Now();\n"
+        "    Browser* browser = Browser::Create(params);\n",
+        "params.tangent_space_id =\n"
+        "          tangent::SpaceUuidForSessionWindow(extra_data)",
+    ),
+    # e. A hidden host is never the restore's \"normal browser\" result: it
+    #    must not receive startup URLs, must not be the browser returned to
+    #    StartupBrowserCreator, and must not suppress the visible-shell
+    #    fallback when only hidden hosts were restored.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      // 2. Track TYPE_NORMAL browsers.\n"
+        "      if (is_normal_window) {\n"
+        "        has_normal_browser = true;\n"
+        "        last_normal_browser = browser;\n"
+        "        browser->SetWindowUserTitle(window->user_title);\n"
+        "      }\n",
+        "      // 2. Track TYPE_NORMAL browsers.\n"
+        "      // Tangent: hidden space hosts are internal — never the returned\n"
+        "      // normal browser, never a startup-URL target, and they must not\n"
+        "      // suppress the visible-shell fallback.\n"
+        "      if (is_normal_window && !tangent::IsInternalBrowser(browser)) {\n"
+        "        has_normal_browser = true;\n"
+        "        last_normal_browser = browser;\n"
+        "        browser->SetWindowUserTitle(window->user_title);\n"
+        "      }\n",
+        "if (is_normal_window && !tangent::IsInternalBrowser(browser))",
+    ),
+    # f. Never activate a hidden host, even if a stale record marked it active.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      if (window->window_id == active_window_id) {\n"
+        "        browser_to_activate = browser;\n"
+        "      }\n",
+        "      if (window->window_id == active_window_id &&\n"
+        "          !tangent::IsInternalBrowser(browser)) {\n"
+        "        browser_to_activate = browser;\n"
+        "      }\n",
+        "window->window_id == active_window_id &&\n"
+        "          !tangent::IsInternalBrowser(browser)",
+    ),
+    # g. Restored space hosts stay hidden: activate the selected tab (loads
+    #    it) but never Show() the window.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "    if (browser_ == browser) {\n"
+        "      return;\n"
+        "    }\n"
+        "\n"
+        "    browser->window()->Show();\n"
+        "    browser->set_is_session_restore(false);\n",
+        "    if (browser_ == browser) {\n"
+        "      return;\n"
+        "    }\n"
+        "\n"
+        "    // Tangent: internal space hosts restore hidden — never Show().\n"
+        "    if (tangent::IsInternalBrowser(browser)) {\n"
+        "      browser->set_is_session_restore(false);\n"
+        "      return;\n"
+        "    }\n"
+        "\n"
+        "    browser->window()->Show();\n"
+        "    browser->set_is_session_restore(false);\n",
+        "internal space hosts restore hidden",
+    ),
+    # h. Hand-over seam: after a window's tabs exist, a tagged host is
+    #    validated against the workspace catalog and adopted (or closed) by
+    #    the workspace service — an explicit callback, never a BrowserList
+    #    scan.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      // Sanity check: A restored browser should have an active tab.\n"
+        "      // TODO(crbug.com/40662817): Change to DCHECK once we understand\n"
+        "      // why some browsers don't have an active tab on startup.\n"
+        "      CHECK(browser->tab_strip_model()->GetActiveWebContents());\n"
+        "    }\n",
+        "      // Sanity check: A restored browser should have an active tab.\n"
+        "      // TODO(crbug.com/40662817): Change to DCHECK once we understand\n"
+        "      // why some browsers don't have an active tab on startup.\n"
+        "      CHECK(browser->tab_strip_model()->GetActiveWebContents());\n"
+        "\n"
+        "      // Tangent: hand restored hidden space hosts to the workspace\n"
+        "      // layer for catalog validation and adoption; a deleted/rebound/\n"
+        "      // duplicate record is closed there (deterministic discard).\n"
+        "      tangent::MaybeAdoptRestoredSpaceHost(window->extra_data, browser);\n"
+        "    }\n",
+        "MaybeAdoptRestoredSpaceHost(window->extra_data, browser)",
+    ),
     # Cmd+N (File > New Window) rides OpenEmptyWindow, which injects the same
     # NTP tab: gate it through the same predicate so a new window opens on
     # the empty-state Landing.
@@ -2297,37 +2352,19 @@ EDITS = [
         "  }\n",
         "Cmd+N) opens with zero",
     ),
-    # The Tangent workspace store is a standalone source_set so its focused
-    # corruption/recovery tests can join Chromium's existing unit_tests binary
-    # without adding test-only sources to chrome/browser/ui.
+    # Tangent's focused unit suites (workspace coordinator/state, saved-tab
+    # bridge, extension topology) join Chromium's existing unit_tests binary
+    # as registered source_set targets, without adding test-only sources to
+    # chrome/browser/ui.
     (
         "chrome/test/BUILD.gn",
         '    "//chrome/browser/diagnostics:unit_tests",\n',
         '    "//chrome/browser/diagnostics:unit_tests",\n'
+        '    "//components/saved_tab_groups:unit_tests",\n'
         '    "//tangent/browser/extensions:unit_tests",\n'
-        '    "//tangent/browser/session:unit_tests",\n',
-        "//tangent/browser/session:unit_tests",
-    ),
-    (
-        "chrome/test/BUILD.gn",
-        '    "//tangent/browser/session:unit_tests",\n',
-        '    "//tangent/browser/session:unit_tests",\n'
-        '    "//tangent/browser/extensions:unit_tests",\n',
-        "//tangent/browser/extensions:unit_tests",
-    ),
-    (
-        "chrome/test/BUILD.gn",
-        '    "//tangent/browser/session:unit_tests",\n',
-        '    "//tangent/browser/session:unit_tests",\n'
+        '    "//tangent/browser/saved_tabs:unit_tests",\n'
         '    "//tangent/browser/workspace:unit_tests",\n',
-        "//tangent/browser/workspace:unit_tests",
-    ),
-    (
-        "chrome/test/BUILD.gn",
-        '    "//tangent/browser/workspace:unit_tests",\n',
-        '    "//tangent/browser/workspace:unit_tests",\n'
-        '    "//components/saved_tab_groups:unit_tests",\n',
-        "//components/saved_tab_groups:unit_tests",
+        "//tangent/browser/saved_tabs:unit_tests",
     ),
     # Permanent space hosts are real normal Browsers for Chromium ownership,
     # but they are not user-visible windows and must never leak into session
@@ -2372,9 +2409,16 @@ EDITS = [
     (
         "chrome/browser/ui/browser_tab_strip_model_delegate.cc",
         "  return browser_->profile() && !browser_->profile()->IsOffTheRecord();\n",
+        "  // Tangent: permanent space hosts DO record closed tabs — stock\n"
+        "  // TabRestoreService is the closed-tab journal after the SessionService\n"
+        "  // cutover (docs/tab-model.md). Parking/legacy internal containers stay\n"
+        "  // excluded.\n"
+        "  const tangent::InternalBrowserRole tangent_role =\n"
+        "      tangent::GetInternalBrowserRole(browser_->session_id().id());\n"
         "  return browser_->profile() && !browser_->profile()->IsOffTheRecord() &&\n"
-        "         !tangent::IsInternalBrowser(browser_);\n",
-        "!tangent::IsInternalBrowser(browser_)",
+        "         (tangent_role == tangent::InternalBrowserRole::kNone ||\n"
+        "          tangent_role == tangent::InternalBrowserRole::kSpace);\n",
+        "stock\n  // TabRestoreService is the closed-tab journal",
     ),
     (
         "chrome/browser/ui/browser.cc",

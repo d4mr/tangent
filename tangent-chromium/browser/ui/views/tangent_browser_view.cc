@@ -108,7 +108,6 @@
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/notes/notes_registry.h"
 #include "tangent/browser/reading_list/reading_list_bridge.h"
-#include "tangent/browser/session/tangent_session_restore.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -241,24 +240,6 @@ DisplayContext CommittedDisplayContext(Browser* viewport,
     context.contents = nullptr;
   }
   return context;
-}
-
-Browser* ResolveRestoreSpaceHost(const std::string& space_id,
-                                 Profile* profile) {
-  return TangentPresenterManager::GetInstance()->GetOrCreateSpaceBrowser(
-      space_id, profile);
-}
-
-// Startup restore of the legacy custom snapshot directly into permanent
-// space hosts. Stays until the phase-5 SessionService cutover; the workspace
-// service's PrepareSpace runs the same once-per-profile trigger for lazily
-// loaded profiles.
-bool RestoreProfileDirectlyIntoSpaceHosts(Profile* profile) {
-  if (!profile || !OwnsRegularSession(profile)) {
-    return true;
-  }
-  return RestoreTangentProfileIntoSpaceHosts(
-      profile, base::BindRepeating(&ResolveRestoreSpaceHost));
 }
 
 std::vector<TangentBrowserView*> RestoredViewportViews(Profile* profile) {
@@ -622,12 +603,9 @@ void TangentBrowserView::FinishStartupInitialization() {
     return;
   }
 
-  // Authoritative snapshots reconstruct each tab directly in its permanent
-  // space host (stays until the phase-5 SessionService cutover).
-  if (!RestoreProfileDirectlyIntoSpaceHosts(browser()->profile())) {
-    LOG(ERROR) << "Failed to restore authoritative workspace into space hosts";
-    return;
-  }
+  // Chromium session restore has already materialized this profile's hidden
+  // space hosts (tagged windows, adopted through AdoptRestoredSpaceHost)
+  // before this posted task runs; nothing to restore here.
 
   // Reduce every other restored shell: exactly one visible viewport survives
   // startup. Shell-owned tabs are legacy state and are not preserved.
