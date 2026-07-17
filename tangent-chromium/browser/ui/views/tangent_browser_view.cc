@@ -8,6 +8,7 @@
 
 #include "base/auto_reset.h"
 #include "base/check.h"
+#include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/span.h"
@@ -482,8 +483,30 @@ void TangentBrowserView::Layout(PassKey key) {
 void TangentBrowserView::AddedToWidget() {
   BrowserView::AddedToWidget();
 
-  // Presenter/parking Browsers need a realized BrowserView and ContentsWebView
-  // but never own GPUI chrome, feature controllers, or a physical viewport.
+  // Tangent's chrome bring-up (GPUI boot below, and the posted
+  // FinishStartupInitialization) creates additional service-owned Browsers via
+  // Browser::Create (space hosts / presenters). Chromium's ownership model
+  // makes that ILLEGAL in a unit-test process: browser unittests construct
+  // caller-owned Browsers via Browser::DeprecatedCreateOwnedForTesting, and
+  // BrowserManagerService CHECK-fails if a service-owned Browser is ever added
+  // while caller-owned ones exist (the two registration worlds are mutually
+  // exclusive; see BrowserManagerService::AddBrowser /
+  // AddBrowserForTesting). Chromium exposes no per-Browser "created for
+  // testing" marker — both creation paths produce byte-identical Browsers and
+  // the registration difference is private service state — so gate on the
+  // process-wide test marker that guards DeprecatedCreateOwnedForTesting
+  // itself: base::test::AllowCheckIsTestForTesting() is called by every test
+  // suite and must never be called in production, which makes this branch a
+  // guaranteed production no-op. Real windows always take the bring-up path.
+  if (base::internal::get_is_test_impl()) {
+    // Assert (via the canonical macro) that this early-out is truly test-only.
+    CHECK_IS_TEST();
+    return;
+  }
+
+  // Internal space-host Browsers need a realized BrowserView and
+  // ContentsWebView but never own GPUI chrome, feature controllers, or a
+  // physical viewport.
   // Their creation-time role was registered before this window was built, so
   // suppressing the bridge here also removes the old create-then-destroy race.
   if (headless_home_browser_) {
