@@ -301,18 +301,11 @@ impl Render for TooltipLabel {
 /// way [`favorite_tile_style`] derives favorites tiles (translucent ink
 /// overlay — near-white on a dark surface, near-black on a light one), NO
 /// border, gentle radius. Hover brightens the fill one legible alpha step,
-/// press deepens it a further step. `tooltip` labels the tile after a short
-/// hover dwell — tiles carry no text. Caller centers its own content
-/// (icon/img/badge) and attaches listeners.
-pub fn menu_tile_base(
-    id: impl Into<ElementId>,
-    tooltip: impl Into<SharedString>,
-    theme: &Theme,
-) -> Stateful<Div> {
+/// press deepens it a further step. Shared base of [`menu_tile_base`]
+/// (tooltip-labeled, icon-only) and [`menu_action_tile`] (visibly labeled).
+fn menu_tile_plate(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
     let style = favorite_tile_style(theme, theme.palette_bg, None);
     let (fill, fill_hover, fill_active) = (style.fill, style.fill_hover, style.fill_active);
-    let label = tooltip.into();
-    let tooltip_theme = theme.clone();
     div()
         .id(id)
         .w(px(MENU_TILE_W))
@@ -326,6 +319,19 @@ pub fn menu_tile_base(
         .cursor_pointer()
         .hover(move |s| s.bg(fill_hover))
         .active(move |s| s.bg(fill_active))
+}
+
+/// [`menu_tile_plate`] labeled by a hover-dwell `tooltip` — icon-only tiles
+/// (extension actions) carry no text, so the dwell label is their only name.
+/// Caller centers its own content (icon/img/badge) and attaches listeners.
+pub fn menu_tile_base(
+    id: impl Into<ElementId>,
+    tooltip: impl Into<SharedString>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let label = tooltip.into();
+    let tooltip_theme = theme.clone();
+    menu_tile_plate(id, theme)
         .tooltip_show_delay(MENU_TOOLTIP_DELAY)
         .tooltip(move |_, cx| {
             cx.new(|_| TooltipLabel {
@@ -337,7 +343,7 @@ pub fn menu_tile_base(
 }
 
 /// [`menu_tile_base`] with a centered glyph that brightens on hover — the
-/// site menu's quick actions and the "+" manage-extensions tile.
+/// extension-action tiles and the "+" manage-extensions tile.
 pub fn menu_tile(
     id: &'static str,
     tooltip: impl Into<SharedString>,
@@ -350,13 +356,62 @@ pub fn menu_tile(
     )
 }
 
+/// A VISIBLY labeled quick-action tile: glyph over a small caption, both
+/// brightening on hover. The site menu's top pair ("Boost" / "Page Info")
+/// uses this — an unlabeled icon of ambiguous purpose can't lean on a 450ms
+/// tooltip dwell to explain itself. The caption sets at `section_header`
+/// size (10px) so the tile still reads as a button, not a row; the glyph
+/// drops to 15px so icon + caption keep the icon-only tile's visual weight
+/// inside the same [`MENU_TILE_H`].
+pub fn menu_action_tile(
+    id: &'static str,
+    label: &'static str,
+    glyph: &'static str,
+    theme: &Theme,
+) -> Stateful<Div> {
+    menu_tile_plate(id, theme).group(id).child(
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(theme.space.xs)
+            .child(
+                crate::icons::icon(glyph, px(15.0), theme.text_secondary)
+                    .group_hover(id, |s| s.text_color(theme.text_primary)),
+            )
+            .child(
+                div()
+                    .text_size(theme.text.section_header)
+                    .text_color(theme.text_secondary)
+                    .group_hover(id, |s| s.text_color(theme.text_primary))
+                    .child(label),
+            ),
+    )
+}
+
+/// The leading icon chip of a [`menu_row`]: the glyph set in a small filled
+/// circle (the same translucent ink the tiles use). Exposed so inert
+/// placeholder rows (the extensions empty state) share the exact geometry;
+/// `ink` is `text_secondary` on interactive rows, `text_muted` on inert ones.
+pub fn menu_row_chip(glyph: &'static str, ink: Hsla, theme: &Theme) -> Div {
+    let chip_fill = favorite_tile_style(theme, theme.palette_bg, None).fill;
+    div()
+        .size(px(22.0))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(chip_fill)
+        .child(crate::icons::icon(glyph, px(13.0), ink))
+}
+
 pub fn menu_row(
     id: &'static str,
     label: &'static str,
     glyph: &'static str,
     theme: &Theme,
 ) -> Stateful<Div> {
-    let chip_fill = favorite_tile_style(theme, theme.palette_bg, None).fill;
     div()
         .id(id)
         .h(px(MENU_ROW_HEIGHT))
@@ -370,17 +425,7 @@ pub fn menu_row(
         .active(|s| s.bg(theme.surface_active))
         .text_size(px(MENU_ROW_TEXT))
         .text_color(theme.text_secondary)
-        .child(
-            div()
-                .size(px(22.0))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(chip_fill)
-                .child(crate::icons::icon(glyph, px(13.0), theme.text_secondary)),
-        )
+        .child(menu_row_chip(glyph, theme.text_secondary, theme))
         .child(label)
 }
 
@@ -696,6 +741,7 @@ pub fn menu_section_header(theme: &Theme, label: impl Into<SharedString>) -> Div
         .flex()
         .items_center()
         .h(px(24.0))
+        .px(theme.space.md)
         .text_size(px(MENU_ROW_TEXT))
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.text_primary.alpha(0.88))

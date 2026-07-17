@@ -146,7 +146,7 @@ impl BrowserFrame {
                         .flex()
                         .gap(theme.space.sm)
                         .child(
-                            components::menu_tile(
+                            components::menu_action_tile(
                                 "menu-boost",
                                 "Boost",
                                 crate::icons::SPARKLES,
@@ -162,7 +162,7 @@ impl BrowserFrame {
                             ),
                         )
                         .child(
-                            components::menu_tile(
+                            components::menu_action_tile(
                                 "menu-page-info",
                                 "Page Info",
                                 crate::icons::INFO,
@@ -179,36 +179,70 @@ impl BrowserFrame {
                         ),
                 )
                 .child(components::menu_section_header(theme, "Extensions").mt(theme.space.sm))
-                .child({
-                    let mut grid = div().flex().flex_wrap().gap(theme.space.sm);
-                    if extension_tiles.is_empty() {
-                        grid = grid.child(
+                .child(if extension_tiles.is_empty() {
+                    // Empty state: one coherent block on the ROW grid, not a
+                    // message floating beside a lone "+" tile. An inert
+                    // placeholder row (muted chip + label, exact menu_row
+                    // geometry) states the fact; a full-width quiet row
+                    // beneath it is the affordance.
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme.space.sm)
+                        .child(
                             div()
-                                .h(px(components::MENU_TILE_H))
+                                .h(px(components::MENU_ROW_HEIGHT))
                                 .flex()
                                 .items_center()
+                                .gap(theme.space.md)
+                                .px(theme.space.md)
                                 .text_size(px(components::MENU_ROW_TEXT))
-                                .text_color(theme.text_secondary)
+                                .text_color(theme.text_muted)
+                                .child(components::menu_row_chip(
+                                    crate::icons::PUZZLE,
+                                    theme.text_muted,
+                                    theme,
+                                ))
                                 .child("No extensions installed"),
-                        );
-                    } else {
-                        grid = grid.children(extension_tiles);
-                    }
-                    grid.child(
-                        components::menu_tile(
-                            "menu-manage-extensions",
-                            "Manage Extensions",
-                            crate::icons::PLUS,
-                            theme,
                         )
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.close_transient_ui(cx);
-                                this.emit(HostEvent::ExtensionsManage);
-                            }),
-                        ),
-                    )
+                        .child(
+                            menu_row(
+                                "menu-manage-extensions",
+                                "Add Extension",
+                                crate::icons::PLUS,
+                                theme,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.close_transient_ui(cx);
+                                    this.emit(HostEvent::ExtensionsManage);
+                                }),
+                            ),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(theme.space.sm)
+                        .children(extension_tiles)
+                        .child(
+                            components::menu_tile(
+                                "menu-manage-extensions",
+                                "Manage Extensions",
+                                crate::icons::PLUS,
+                                theme,
+                            )
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.close_transient_ui(cx);
+                                    this.emit(HostEvent::ExtensionsManage);
+                                }),
+                            ),
+                        )
+                        .into_any_element()
                 })
                 .child(components::menu_section_header(theme, "Settings").mt(theme.space.sm))
                 .child(
