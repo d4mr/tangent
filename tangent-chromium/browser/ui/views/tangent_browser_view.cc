@@ -1866,10 +1866,10 @@ void TangentBrowserView::OnEventTabSaveRequested(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventSavedTabActivated(
     const base::DictValue& event) {
-  const std::string* saved_id = event.FindString("saved_id");
-  const std::string* url = event.FindString("url");
-  if (saved_id) {
-    HandleSavedTabActivated(*saved_id, url ? *url : std::string());
+  // The wire payload is the durable saved id only; the saved row is the sole
+  // URL authority.
+  if (const std::string* saved_id = event.FindString("saved_id")) {
+    HandleSavedTabActivated(*saved_id);
   }
 }
 
@@ -2894,7 +2894,29 @@ void TangentBrowserView::HandleTabPinToggled(const std::string& tab_id) {
   if (!contents || index == TabStripModel::kNoTab) {
     return;
   }
-  model->SetTabPinned(index, !model->IsTabPinned(index));
+  const bool pin = !model->IsTabPinned(index);
+  model->SetTabPinned(index, pin);
+  if (!pin) {
+    return;
+  }
+  // Favorite ⇔ saved-row invariant, enforced at pin time: a favorite's
+  // durable identity lives in the space's SavedTabGroup row, so pinning a tab
+  // that has no row records one now. The favorites projection
+  // (SyncSavedTabsToGpui) then renders from the single saved walk alone —
+  // there is no live-pinned side list to merge at render time.
+  Profile* profile = DisplayedProfile();
+  TangentSavedTabBridge* bridge =
+      profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
+  const base::Uuid space_id = base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
+    return;
+  }
+  // SetTabPinned moved the tab; re-derive identity from the contents, not the
+  // stale index.
+  const base::Uuid tab_uuid = TangentTabId::GetOrCreate(contents);
+  if (!bridge->RowForTabId(space_id, tab_uuid)) {
+    HandleTabSaveRequested(tab_uuid.AsLowercaseString(), /*index=*/std::nullopt);
+  }
 }
 
 void TangentBrowserView::HandleTabMuteToggled(const std::string& tab_id) {
@@ -4223,6 +4245,10 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
       // Projection is a pure read of the durable identity binding plus the
       // exact host model. URL matching is ambiguous and must never repair
       // state from a Sync function.
+      //
+      // Favorite rule: the host pin when the row is materialized live, else
+      // the row's durable unloaded-favorite bit.
+      info.is_favorite = tab.tangent_unloaded_favorite().value_or(false);
       std::optional<std::string> materialized_tab_id;
       if (tab.tangent_tab_id().has_value()) {
         content::WebContents* materialization = FindTabByUuidInModel(
@@ -4235,11 +4261,11 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
           info.is_favorite =
               materialized_index != TabStripModel::kNoTab &&
               space_model->IsTabPinned(materialized_index);
-        } else {
-          info.is_favorite =
-              tab.tangent_unloaded_favorite().value_or(false);
         }
       }
+      // THE favorites order: one ordinal per favorite, assigned by this
+      // single SavedTabGroup walk. GPUI renders favorites from these rows
+      // sorted by this ordinal alone — there is no second (live-pinned) list.
       if (info.is_favorite) {
         info.favorite_index = favorite_count++;
       }
@@ -4261,14 +4287,12 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
 #endif
 }
 
-void TangentBrowserView::HandleSavedTabActivated(const std::string& saved_id,
-                                                 const std::string& url) {
-  MaterializeOrActivateSavedTab(saved_id, url);
+void TangentBrowserView::HandleSavedTabActivated(const std::string& saved_id) {
+  MaterializeOrActivateSavedTab(saved_id);
 }
 
 void TangentBrowserView::MaterializeOrActivateSavedTab(
-    const std::string& saved_guid,
-    const std::string& url_string) {
+    const std::string& saved_guid) {
   base::Uuid guid = base::Uuid::ParseLowercase(saved_guid);
   if (!guid.is_valid()) {
     return;
@@ -4293,7 +4317,9 @@ void TangentBrowserView::MaterializeOrActivateSavedTab(
     HandleTabSelected(tab_id.AsLowercaseString());
     return;
   }
-  GURL url(url_string);
+  // The saved row (already resolved above for the durable tab id) is the sole
+  // URL authority for materialization.
+  const GURL url = row->tab.url();
   if (!url.is_valid()) {
     return;
   }

@@ -74,7 +74,10 @@ impl BrowserFrame {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_landing(
         &self,
-        tabs: &[crate::state::Tab],
+        // Live Today tabs no longer feed the favorites grid (favorites render
+        // from the host's saved-rows projection alone); kept in the signature
+        // for the caller's shape until landing needs live tabs again.
+        _tabs: &[crate::state::Tab],
         saved: &[crate::state::SavedTab],
         archived: &[crate::state::ArchivedTab],
         space_name: &str,
@@ -105,60 +108,37 @@ impl BrowserFrame {
         let ease = eased_out_cubic;
         let group_t = ease((elapsed_ms / 160.0).min(1.0));
 
-        // Favorites: pinned tabs, else the space's saved tabs. Unify into
-        // (event, url, title, favicon, loading) so the tile is source-agnostic.
+        // Favorites are the host's single ordered saved-rows projection
+        // (SyncSavedTabsToGpui): rows whose favorite bit is set — the live
+        // pin when materialized, else the durable unloaded-favorite bit —
+        // ordered by the walk ordinal `favorite_index`. Live `is_pinned` on
+        // Today tabs is a visual bit only; it never feeds favorites
+        // membership or order.
         struct Fav {
             event: HostEvent,
             url: String,
             favicon: Option<std::sync::Arc<Vec<u8>>>,
             loading: bool,
         }
-        let mut favorites: Vec<Fav> = tabs
-            .iter()
-            .filter(|t| t.is_pinned)
-            .map(|t| Fav {
-                event: HostEvent::TabSelected {
-                    tab_id: t.id.to_string(),
-                },
-                url: t.url.clone(),
-                favicon: t.favicon_png.clone(),
-                loading: t.is_loading,
-            })
-            .collect();
-        let mut persistent_favorites: Vec<&crate::state::SavedTab> =
+        let fav_tile = |s: &crate::state::SavedTab| Fav {
+            event: HostEvent::SavedTabActivated {
+                saved_id: s.id.to_string(),
+            },
+            url: s.url.clone(),
+            favicon: s.favicon_png.clone(),
+            loading: false,
+        };
+        let mut favorites: Vec<&crate::state::SavedTab> =
             saved.iter().filter(|saved| saved.is_favorite).collect();
-        persistent_favorites.sort_by_key(|saved| saved.favorite_index);
-        for saved in persistent_favorites {
-            let index = (saved.favorite_index as usize).min(favorites.len());
-            favorites.insert(
-                index,
-                Fav {
-                    event: HostEvent::SavedTabActivated {
-                        saved_id: saved.id.to_string(),
-                        url: saved.url.clone(),
-                    },
-                    url: saved.url.clone(),
-                    favicon: saved.favicon_png.clone(),
-                    loading: false,
-                },
-            );
-        }
+        favorites.sort_by_key(|saved| saved.favorite_index);
         let favs: Vec<Fav> = if favorites.is_empty() {
             saved
                 .iter()
                 .filter(|saved| !saved.is_favorite)
-                .map(|s| Fav {
-                    event: HostEvent::SavedTabActivated {
-                        saved_id: s.id.to_string(),
-                        url: s.url.clone(),
-                    },
-                    url: s.url.clone(),
-                    favicon: s.favicon_png.clone(),
-                    loading: false,
-                })
+                .map(fav_tile)
                 .collect()
         } else {
-            favorites
+            favorites.into_iter().map(fav_tile).collect()
         };
         let favs: Vec<Fav> = favs.into_iter().take(8).collect();
 

@@ -87,8 +87,9 @@ pub struct SavedTab {
     /// Persistent presentation stratum. Favorites remain here while unloaded;
     /// non-favorites render in the Saved section.
     pub is_favorite: bool,
-    /// Position in the space registry's pinned prefix. Used to merge loaded
-    /// and unloaded Favorite tiles without changing their visual order.
+    /// Ordinal among the space's favorites, assigned by the host's single
+    /// SavedTabGroup walk (SyncSavedTabsToGpui). THE favorites order:
+    /// renders sort by this and nothing else.
     pub favorite_index: u32,
 }
 

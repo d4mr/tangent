@@ -400,8 +400,7 @@ class TangentBrowserView : public BrowserView,
   void HandleTabSaveRequested(const std::string& tab_id,
                               std::optional<int> index);
   void HandleSavedTabRemoved(const std::string& saved_id);
-  void HandleSavedTabActivated(const std::string& saved_id,
-                               const std::string& url);
+  void HandleSavedTabActivated(const std::string& saved_id);
   void HandleSavedTabUnloaded(const std::string& saved_id);
   void HandleSavedTabFavoriteChanged(const std::string& saved_id,
                                      bool favorite);
@@ -419,11 +418,11 @@ class TangentBrowserView : public BrowserView,
                       const std::string& title,
                       const std::string& body);
   void HandleNoteDelete(const std::string& id);
-  // Backs saved_tab_activated: focus the live
-  // materialization of `saved_guid` if present, else open `url` and claim it as
-  // the materialization (SetSavedGuid) so it leaves Today.
-  void MaterializeOrActivateSavedTab(const std::string& saved_guid,
-                                     const std::string& url);
+  // Backs saved_tab_activated: focus the live materialization of `saved_guid`
+  // if present, else open the saved row's own URL (the row is the sole URL
+  // authority; the wire event carries only the durable id) and claim the new
+  // contents as the materialization so it leaves Today.
+  void MaterializeOrActivateSavedTab(const std::string& saved_guid);
   // IDC_CLOSE_TAB (Cmd+W / menu Close Tab) interception: persistent tabs
   // UNLOAD instead of closing. A saved materialization snapshots back to its
   // unloaded saved row (HandleSavedTabUnloaded); a pinned favorite is first

@@ -250,7 +250,6 @@ impl BrowserFrame {
                 if matches!(drag.source, DragSource::Saved | DragSource::SavedFavorite) {
                     events.push(HostEvent::SavedTabActivated {
                         saved_id: drag.tab_id.to_string(),
-                        url: drag.url.clone(),
                     });
                 }
             } else {

@@ -153,10 +153,10 @@ pub enum HostEvent {
 
     // --- Saved tabs ---
     /// Focus the current materialization or create one from the persistent
-    /// saved-tab identity. The host never infers this from a runtime tab id.
+    /// saved-tab identity. The durable id is the whole payload: the host
+    /// resolves the saved row itself and uses the row's own URL.
     SavedTabActivated {
         saved_id: String,
-        url: String,
     },
     SavedTabFavoriteChanged {
         saved_id: String,
@@ -303,11 +303,10 @@ mod tests {
         assert_eq!(
             HostEvent::SavedTabActivated {
                 saved_id: "s1".into(),
-                url: "https://example.com".into(),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"saved_tab_activated","saved_id":"s1","url":"https://example.com"}"#
+            r#"{"type":"saved_tab_activated","saved_id":"s1"}"#
         );
         assert_eq!(
             HostEvent::SpaceThemeChanged {
