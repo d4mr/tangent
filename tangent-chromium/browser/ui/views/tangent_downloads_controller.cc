@@ -9,15 +9,18 @@
 
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/download/download_core_service.h"
 #include "chrome/browser/download/download_core_service_factory.h"
+#include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
+#include "components/keyed_service/core/service_access_type.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #if BUILDFLAG(IS_MAC)
@@ -109,9 +112,23 @@ void TangentDownloadsController::RebindProfile(Profile* profile) {
   // into the manager, and that replay is lazy — stock Chrome triggers it via
   // chrome://downloads, which Tangent never opens. Without this poke,
   // past-session downloads silently never appear in the panel.
-  if (DownloadCoreService* download_core_service =
-          DownloadCoreServiceFactory::GetForBrowserContext(profile)) {
-    download_core_service->GetDownloadHistory();
+  //
+  // Only warm when the profile actually has a HistoryService:
+  // DownloadCoreServiceImpl::GetDownloadManagerDelegate() calls
+  // HistoryService::GetNextDownloadId() without a null check, and some
+  // profiles legitimately have no history backend (e.g. the System profile,
+  // TestingProfile). With no HistoryService there is no persisted download
+  // history to replay anyway. Probe with the same access the download core
+  // service itself uses.
+  if (HistoryServiceFactory::GetForProfile(
+          profile, ServiceAccessType::EXPLICIT_ACCESS)) {
+    if (DownloadCoreService* download_core_service =
+            DownloadCoreServiceFactory::GetForBrowserContext(profile)) {
+      download_core_service->GetDownloadHistory();
+    }
+  } else {
+    VLOG(1) << "TangentDownloadsController: profile has no HistoryService; "
+               "skipping download history warm-up";
   }
   HandleDownloadsQuery(downloads_query_text_);
 }
