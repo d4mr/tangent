@@ -75,9 +75,6 @@
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/reading_list/core/reading_list_entry.h"
 #include "components/reading_list/core/reading_list_model.h"
-#include "components/saved_tab_groups/internal/saved_tab_group_model.h"
-#include "components/saved_tab_groups/public/saved_tab_group.h"
-#include "components/saved_tab_groups/public/tab_group_sync_service.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
 #include "components/sessions/core/serialized_user_agent_override.h"
@@ -442,13 +439,9 @@ TangentBrowserView::~TangentBrowserView() {
     transplant_controller_->Detach();
   }
   if (!viewport_id_.empty()) {
-    // Resolve the displayed profile before the context entry disappears so
-    // the extension topology can be unmounted for it.
-    const DisplayContext context =
-        DisplayContextRegistry::GetInstance()->ForViewport(browser());
-    if (context.profile) {
-      TangentExtensionApi::Unmount(viewport_id_, context.profile);
-    }
+    // Retire this viewport's logical extension window deterministically: the
+    // removal events derive from the last emitted projection, so this does
+    // not depend on mid-teardown derivability.
     TangentExtensionApi::UnmountViewport(viewport_id_);
     // Unregister the context entry FIRST so the workspace projection sink
     // cannot resolve this half-destroyed view while the service retires the
@@ -2402,8 +2395,9 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
 
   // Snapshot the durable binding before AddTabAt. It owns identity while the
   // tab is unloaded; rematerialization must restore that UUID, not allocate a
-  // new identity and rewrite a live-tab registry.
-  bool persistent_favorite = false;
+  // new identity and rewrite a live-tab registry. The row lookup also covers
+  // the profile's Favorites folder: a favorite materializes into the CURRENT
+  // committed space's host.
   base::Uuid tab_uuid;
   if (saved_guid.is_valid()) {
     TangentSavedTabBridge* bridge =
@@ -2411,13 +2405,11 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
     const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
     std::optional<TangentSavedTabBridge::Row> row =
         bridge ? bridge->RowForSavedId(space_uuid, saved_guid) : std::nullopt;
-    if (!row || !row->tab.tangent_tab_id().has_value()) {
+    if (!row || !row->tab_id.is_valid()) {
       LOG(ERROR) << "Cannot materialize Saved row without durable identity";
       return;
     }
-    tab_uuid = *row->tab.tangent_tab_id();
-    persistent_favorite =
-        row->tab.tangent_unloaded_favorite().value_or(false);
+    tab_uuid = row->tab_id;
   }
 
   content::WebContents* contents = nullptr;
@@ -2432,11 +2424,13 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
     std::map<std::string, std::string> extra_data;
     extra_data.emplace(std::string(TangentTabId::kExtraDataKey),
                        tab_uuid.AsLowercaseString());
+    // Favorites no longer pin: favorite membership/order is the Favorites
+    // folder walk, and the host's native pinned prefix is decoupled from it.
     contents = chrome::AddRestoredTab(
         owner, navigations, owner->tab_strip_model()->count(),
         /*selected_navigation=*/0, /*extension_app_id=*/std::string(),
         /*group=*/std::nullopt, /*select=*/true,
-        /*pin=*/persistent_favorite, base::TimeTicks(), base::Time(),
+        /*pin=*/false, base::TimeTicks(), base::Time(),
         /*session_storage_namespace=*/nullptr,
         sessions::SerializedUserAgentOverride(), extra_data,
         /*from_session_restore=*/false,
@@ -2461,9 +2455,8 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
       LOG(ERROR) << "Failed to restore Saved tab stable identity";
       return;
     }
-    TangentSavedTabBridge::GetForProfile(owner->profile())
-        ->SetUnloadedFavorite(base::Uuid::ParseLowercase(space_id), saved_guid,
-                              std::nullopt);
+    // No unloaded-favorite bit to clear: folder membership already encodes
+    // favorite state, and it is unchanged by materialization.
   } else {
     TangentTabId::GetOrCreate(contents);
   }
@@ -2583,34 +2576,44 @@ void TangentBrowserView::HandleTabPinToggled(const std::string& tab_id) {
   TabStripModel* model = host ? host->tab_strip_model() : nullptr;
   content::WebContents* contents =
       FindTabByUuidInModel(model, ParseTabUuid(tab_id));
-  const int index = model ? model->GetIndexOfWebContents(contents)
-                          : TabStripModel::kNoTab;
-  if (!contents || index == TabStripModel::kNoTab) {
+  if (!contents ||
+      model->GetIndexOfWebContents(contents) == TabStripModel::kNoTab) {
     return;
   }
-  const bool pin = !model->IsTabPinned(index);
-  model->SetTabPinned(index, pin);
-  if (!pin) {
-    return;
-  }
-  // Favorite ⇔ saved-row invariant, enforced at pin time: a favorite's
-  // durable identity lives in the space's SavedTabGroup row, so pinning a tab
-  // that has no row records one now. The favorites projection
-  // (SyncSavedTabsToGpui) then renders from the single saved walk alone —
-  // there is no live-pinned side list to merge at render time.
+  // Pinning IS favoriting (P4B invariant): a favorite is a row in the
+  // profile's Favorites folder, so the toggle locates/records the tab's
+  // durable row and MOVES it between the Favorites folder and the current
+  // space's folder. Host-model SetTabPinned is no longer called — the native
+  // pinned prefix is decoupled from favorites entirely, and the favorites
+  // projection renders from the single Favorites folder walk alone.
   Profile* profile = DisplayedProfile();
   TangentSavedTabBridge* bridge =
       profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
-  const base::Uuid space_id = base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  const std::string active_space = ActiveSpaceIdString();
+  const base::Uuid space_id = base::Uuid::ParseLowercase(active_space);
   if (!bridge || !bridge->ready() || !space_id.is_valid()) {
     return;
   }
-  // SetTabPinned moved the tab; re-derive identity from the contents, not the
-  // stale index.
   const base::Uuid tab_uuid = TangentTabId::GetOrCreate(contents);
-  if (!bridge->RowForTabId(space_id, tab_uuid)) {
-    HandleTabSaveRequested(tab_uuid.AsLowercaseString(), /*index=*/std::nullopt);
+  std::optional<TangentSavedTabBridge::Row> row =
+      bridge->RowForTabId(space_id, tab_uuid);
+  if (!row) {
+    // No durable row yet: record one in the space's folder first
+    // (HandleTabSaveRequested stamps the tab's UUID onto the new row), then
+    // promote it below.
+    HandleTabSaveRequested(tab_uuid.AsLowercaseString(),
+                           /*index=*/std::nullopt);
+    row = bridge->RowForTabId(space_id, tab_uuid);
+    if (!row) {
+      return;
+    }
   }
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(active_space);
+  bridge->SetFavorite(space_id, space ? space->name : std::string(),
+                      row->saved_id, !row->is_favorite);
+  SyncTabsToAllWindows();
+  SyncSavedTabsToAllWindows();
 }
 
 void TangentBrowserView::HandleTabMuteToggled(const std::string& tab_id) {
@@ -3104,25 +3107,12 @@ void TangentBrowserView::SyncTabsToGpui() {
   }
 
   RefreshDisplayContext();
-  const DisplayContext display =
-      CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
-  if (display.owner_browser &&
-      GetInternalBrowserRole(display.owner_browser->session_id().id()) ==
-          InternalBrowserRole::kSpace) {
-    const InternalBrowserInfo* presenter_info =
-        GetInternalBrowserInfo(display.owner_browser->session_id().id());
-    if (presenter_info && presenter_info->space_id == ActiveSpaceIdString()) {
-      std::vector<content::WebContents*> ordered_contents;
-      TabStripModel* model = display.owner_browser->tab_strip_model();
-      ordered_contents.reserve(model->count());
-      for (int index = 0; index < model->count(); ++index) {
-        ordered_contents.push_back(model->GetWebContentsAt(index));
-      }
-      TangentExtensionApi::Present(
-          viewport_id_, display.owner_browser->profile(), ActiveSpaceIdString(),
-          ordered_contents, model->GetActiveWebContents(),
-          GetWidget() && GetWidget()->IsActive());
-    }
+  // Re-run the extension projection seam: Present derives from the committed
+  // authority and diffs against the last emitted projection, so this is a
+  // cheap no-op when nothing changed (it also carries window-focus diffs,
+  // since activation changes route through SyncTabsToGpui).
+  if (!viewport_id_.empty()) {
+    TangentExtensionApi::Present(viewport_id_);
   }
 
   // Live order, selection, and pinned state come directly from each permanent
@@ -3170,18 +3160,20 @@ void TangentBrowserView::SyncTabsToGpui() {
     std::set<std::string> saved_materialization_ids;
     TangentSavedTabBridge* saved_bridge =
         TangentSavedTabBridge::GetForProfile(space_profile);
-    std::optional<tab_groups::SavedTabGroup> saved_group =
-        saved_bridge ? saved_bridge->GroupForSpace(
-                           base::Uuid::ParseLowercase(space_id))
-                     : std::nullopt;
-    if (saved_group) {
-      for (const tab_groups::SavedTabGroupTab& row :
-           saved_group->saved_tabs()) {
-        if (!row.tangent_tab_id().has_value()) {
-          continue;
+    if (saved_bridge) {
+      // Space rows plus the profile's Favorites: favorites materialize into
+      // the current space's host, so their bindings also leave Today.
+      std::vector<TangentSavedTabBridge::Row> saved_rows =
+          saved_bridge->RowsForSpace(base::Uuid::ParseLowercase(space_id));
+      std::vector<TangentSavedTabBridge::Row> favorite_rows =
+          saved_bridge->FavoriteRows();
+      saved_rows.insert(saved_rows.end(),
+                        std::make_move_iterator(favorite_rows.begin()),
+                        std::make_move_iterator(favorite_rows.end()));
+      for (const TangentSavedTabBridge::Row& row : saved_rows) {
+        if (row.tab_id.is_valid()) {
+          saved_materialization_ids.insert(row.tab_id.AsLowercaseString());
         }
-        saved_materialization_ids.insert(
-            row.tangent_tab_id()->AsLowercaseString());
       }
     }
     std::optional<std::string> host_active_id;
@@ -3598,11 +3590,23 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
   if (!gpui_handle_) {
     return;
   }
-  // Saved tabs live in each space's SavedTabGroup, in that space's OWN
-  // profile's TabGroupSyncService. Serialize every space whose profile is
+  // Saved rows live in each space profile's BookmarkModel: one hidden
+  // Tangent root per profile with one folder per space, plus one
+  // profile-wide Favorites folder. Serialize every space whose profile is
   // loaded (rule 9: the swipe's cross-profile neighbor columns render from
   // already-pushed rows); the sidebar filters to the active space. Unloaded
   // profiles are skipped — identity-only fallback.
+  //
+  // Two walks per space:
+  //  1. the profile's Favorites folder in child order — THE favorite order.
+  //     Favorites are profile-level and shared across that profile's spaces,
+  //     so each space's slice re-emits them tagged with that space id (the
+  //     wire stays space-keyed; membership/order authority stays the single
+  //     folder walk). Their load/active state resolves against THIS space's
+  //     host — a favorite materializes into the current committed space.
+  //  2. the committed space's folder depth-first, emitted FLAT for now
+  //     (folder UI is a follow-up). These rows are never favorites — the
+  //     folders are disjoint by construction.
   const std::map<std::string, Profile*> space_profiles = LoadedSpaceProfiles();
   std::vector<GpuiSavedTabInfo> saved;
   for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
@@ -3618,9 +3622,12 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
     if (!bridge || !bridge->ready() || !space_uuid.is_valid()) {
       continue;
     }
-    std::optional<tab_groups::SavedTabGroup> group =
-        bridge->GroupForSpace(space_uuid);
-    if (!group) {
+    std::vector<TangentSavedTabBridge::Row> rows = bridge->FavoriteRows();
+    std::vector<TangentSavedTabBridge::Row> space_rows =
+        bridge->RowsForSpace(space_uuid);
+    rows.insert(rows.end(), std::make_move_iterator(space_rows.begin()),
+                std::make_move_iterator(space_rows.end()));
+    if (rows.empty()) {
       continue;
     }
     Browser* space_host = TangentPresenterManager::GetInstance()
@@ -3647,57 +3654,44 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
     }
     const size_t saved_start = saved.size();
     std::vector<workspace::SavedMaterializationInput> bindings;
-    bindings.reserve(group->saved_tabs().size());
+    bindings.reserve(rows.size());
     uint32_t favorite_count = 0;
-    for (const tab_groups::SavedTabGroupTab& tab : group->saved_tabs()) {
+    for (const TangentSavedTabBridge::Row& row : rows) {
       GpuiSavedTabInfo info;
-      base::Uuid tab_guid = tab.saved_tab_guid();
-      info.id = UuidBytesFromString(tab_guid.AsLowercaseString());
+      info.id = UuidBytesFromString(row.saved_id.AsLowercaseString());
       info.space_id = space.id;
-      info.title = base::UTF16ToUTF8(tab.title());
-      info.url = tab.url().spec();
+      info.title = base::UTF16ToUTF8(row.title);
+      info.url = row.url.spec();
       // Same hi-res preference as the Today tabs: the controller's cached
-      // per-host icon first (no live WebContents for a saved row, so only
-      // the FaviconService stage runs on a cache miss), then the synced
-      // SavedTabGroupTab favicon.
+      // per-host icon (no live WebContents for a saved row, so only the
+      // FaviconService stage runs on a cache miss).
       if (favicon_controller_) {
         info.favicon_png = favicon_controller_->HiResFaviconPngFor(
-            space_profile, tab.url(), /*contents=*/nullptr,
+            space_profile, row.url, /*contents=*/nullptr,
             space.theme_appearance == 0);
       }
-      if (info.favicon_png.empty() && tab.favicon().has_value() &&
-          !tab.favicon()->IsEmpty()) {
-        info.favicon_png = FaviconPngForAppearance(*tab.favicon(),
-                                                   space.theme_appearance == 0);
+      // Favorite rule: membership in the Favorites folder — nothing else.
+      // THE favorites order: one ordinal per favorite, assigned by the
+      // single Favorites folder walk. GPUI renders favorites from these
+      // rows sorted by this ordinal alone — there is no live-pinned list.
+      info.is_favorite = row.is_favorite;
+      if (info.is_favorite) {
+        info.favorite_index = favorite_count++;
       }
       // Projection is a pure read of the durable identity binding plus the
       // exact host model. URL matching is ambiguous and must never repair
       // state from a Sync function.
-      //
-      // Favorite rule: the host pin when the row is materialized live, else
-      // the row's durable unloaded-favorite bit.
-      info.is_favorite = tab.tangent_unloaded_favorite().value_or(false);
       std::optional<std::string> materialized_tab_id;
-      if (tab.tangent_tab_id().has_value()) {
-        content::WebContents* materialization = FindTabByUuidInModel(
-            space_model, *tab.tangent_tab_id());
+      if (row.tab_id.is_valid()) {
+        content::WebContents* materialization =
+            FindTabByUuidInModel(space_model, row.tab_id);
         if (materialization) {
           materialized_tab_id =
               TangentTabId::GetOrCreate(materialization).AsLowercaseString();
-          const int materialized_index =
-              space_model->GetIndexOfWebContents(materialization);
-          info.is_favorite =
-              materialized_index != TabStripModel::kNoTab &&
-              space_model->IsTabPinned(materialized_index);
         }
       }
-      // THE favorites order: one ordinal per favorite, assigned by this
-      // single SavedTabGroup walk. GPUI renders favorites from these rows
-      // sorted by this ordinal alone — there is no second (live-pinned) list.
-      if (info.is_favorite) {
-        info.favorite_index = favorite_count++;
-      }
-      bindings.push_back({tab_guid.AsLowercaseString(), materialized_tab_id});
+      bindings.push_back(
+          {row.saved_id.AsLowercaseString(), materialized_tab_id});
       saved.push_back(std::move(info));
     }
     std::optional<std::vector<workspace::SavedMaterializationProjection>>
@@ -3729,16 +3723,20 @@ void TangentBrowserView::MaterializeOrActivateSavedTab(
   if (!profile) {
     return;
   }
+  // The row lookup also searches the profile's Favorites folder: a favorite
+  // activated from any of the profile's spaces materializes into the CURRENT
+  // committed space's host (a shared live-favorites host is an explicitly
+  // separate follow-up feature).
   TangentSavedTabBridge* bridge =
       TangentSavedTabBridge::GetForProfile(profile);
   const base::Uuid space_id =
       base::Uuid::ParseLowercase(ActiveSpaceIdString());
   std::optional<TangentSavedTabBridge::Row> row =
       bridge ? bridge->RowForSavedId(space_id, guid) : std::nullopt;
-  if (!row || !row->tab.tangent_tab_id().has_value()) {
+  if (!row || !row->tab_id.is_valid()) {
     return;
   }
-  const base::Uuid tab_id = *row->tab.tangent_tab_id();
+  const base::Uuid tab_id = row->tab_id;
   Browser* host = TangentWorkspaceService::GetInstance()
                       ->CommittedSpaceBrowser(viewport_id_);
   if (host && FindTabByUuidInModel(host->tab_strip_model(), tab_id)) {
@@ -3747,7 +3745,7 @@ void TangentBrowserView::MaterializeOrActivateSavedTab(
   }
   // The saved row (already resolved above for the durable tab id) is the sole
   // URL authority for materialization.
-  const GURL url = row->tab.url();
+  const GURL url = row->url;
   if (!url.is_valid()) {
     return;
   }
@@ -3772,27 +3770,26 @@ void TangentBrowserView::HandleSavedTabUnloaded(const std::string& saved_id) {
       base::Uuid::ParseLowercase(ActiveSpaceIdString());
   std::optional<TangentSavedTabBridge::Row> row =
       bridge ? bridge->RowForSavedId(space_id, guid) : std::nullopt;
-  if (!row || !row->tab.tangent_tab_id().has_value()) {
+  if (!row || !row->tab_id.is_valid()) {
     return;
   }
-  const base::Uuid tab_id = *row->tab.tangent_tab_id();
+  const base::Uuid tab_id = row->tab_id;
   Browser* host = TangentWorkspaceService::GetInstance()
                       ->CommittedSpaceBrowser(viewport_id_);
   content::WebContents* contents =
       host ? FindTabByUuidInModel(host->tab_strip_model(), tab_id) : nullptr;
-  if (!host || !contents) {
+  if (!host || !contents ||
+      host->tab_strip_model()->GetIndexOfWebContents(contents) ==
+          TabStripModel::kNoTab) {
     return;
   }
-  const int index = host->tab_strip_model()->GetIndexOfWebContents(contents);
-  if (index == TabStripModel::kNoTab) {
+  if (!bridge->BeginUnload(space_id, guid, tab_id)) {
     return;
   }
-  if (!bridge->BeginUnload(space_id, guid, tab_id,
-                           host->tab_strip_model()->IsTabPinned(index))) {
-    return;
-  }
-  // Metadata commits only from the actual TabStripModel removal. A canceled
-  // beforeunload leaves the row and host projection untouched.
+  // The unload commits only from the actual TabStripModel removal. A canceled
+  // beforeunload leaves the row and host projection untouched. The row itself
+  // persists in its folder either way — folder membership already encodes
+  // favorite state, so there is no bit to write at commit time.
   HandleTabClosed(tab_id.AsLowercaseString());
 }
 
@@ -3806,48 +3803,36 @@ void TangentBrowserView::HandleSavedTabFavoriteChanged(
   }
   TangentSavedTabBridge* bridge =
       TangentSavedTabBridge::GetForProfile(profile);
-  const base::Uuid space_id =
-      base::Uuid::ParseLowercase(ActiveSpaceIdString());
-  std::optional<TangentSavedTabBridge::Row> row =
-      bridge ? bridge->RowForSavedId(space_id, guid) : std::nullopt;
-  if (!row || !row->tab.tangent_tab_id().has_value()) {
+  const std::string active_space = ActiveSpaceIdString();
+  const base::Uuid space_id = base::Uuid::ParseLowercase(active_space);
+  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
     return;
   }
-
-  // Snapshot identity before SetTabPinned: Chromium observers can reconcile
-  // synchronously and mutate the registry vector.
-  const base::Uuid tab_id = *row->tab.tangent_tab_id();
-  Browser* host = TangentWorkspaceService::GetInstance()
-                      ->CommittedSpaceBrowser(viewport_id_);
-  if (host) {
-    TabStripModel* model = host->tab_strip_model();
-    content::WebContents* contents = FindTabByUuidInModel(model, tab_id);
-    const int index = model->GetIndexOfWebContents(contents);
-    if (contents && index != TabStripModel::kNoTab &&
-        model->IsTabPinned(index) != favorite) {
-      model->SetTabPinned(index, favorite);
-    }
-    if (contents && index != TabStripModel::kNoTab) {
-      bridge->CancelUnload(tab_id);
-      bridge->SetUnloadedFavorite(space_id, guid, std::nullopt);
-      SyncTabsToAllWindows();
-      SyncSavedTabsToAllWindows();
-      return;
-    }
+  // Favorite membership IS the row's folder: one observed, synced
+  // BookmarkModel::Move between the profile's Favorites folder and the
+  // CURRENT space's folder. The same durable fact covers loaded and
+  // unloaded rows — host-model pinning no longer encodes favorites, so a
+  // live materialization needs no separate treatment.
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(active_space);
+  if (!bridge->SetFavorite(space_id, space ? space->name : std::string(),
+                           guid, favorite)) {
+    return;
   }
-  // Unloaded persistent tabs have no physical model, so this is the one
-  // durable favorite fact until rematerialization applies it to the host.
-  bridge->SetUnloadedFavorite(space_id, guid, favorite);
   SyncTabsToAllWindows();
   SyncSavedTabsToAllWindows();
 }
 
 bool TangentBrowserView::MaybeUnloadPersistentTabOnClose() {
   // Cmd+W routing (see HandleBrowserCommand):
-  //   saved materialization -> unload (row survives, shows unloaded)
-  //   pinned favorite       -> save into the space's group, then unload
-  //   plain tab             -> false (HandleBrowserCommand closes it through
-  //                            the transplant-aware HandleTabClosed path)
+  //   saved/favorite materialization -> unload (the row survives, unbound,
+  //                                     in its folder)
+  //   plain tab                      -> false (HandleBrowserCommand closes
+  //                                     it through the transplant-aware
+  //                                     HandleTabClosed path)
+  // The old pinned-favorite fallback is gone with the unloaded-favorite
+  // bit: a favorite always IS a row in the profile's Favorites folder, so
+  // RowForTabId (which searches that folder too) already routes it here.
   content::WebContents* active = EffectiveActiveWebContents();
   if (!active) {
     return false;
@@ -3868,30 +3853,11 @@ bool TangentBrowserView::MaybeUnloadPersistentTabOnClose() {
       base::Uuid::ParseLowercase(ActiveSpaceIdString());
   std::optional<TangentSavedTabBridge::Row> saved =
       bridge ? bridge->RowForTabId(space_id, tab_uuid) : std::nullopt;
-  if (saved) {
-    // Saved materialization: close the contents, keep the row (unloaded).
-    HandleSavedTabUnloaded(saved->tab.saved_tab_guid().AsLowercaseString());
-    return true;
-  }
-  if (!model->IsTabPinned(active_index)) {
+  if (!saved) {
     return false;
   }
-  // Pinned favorite without a saved row yet. Persistence lives in the space's
-  // SavedTabGroup, so record the tab there first — HandleTabSaveRequested
-  // stamps the new saved guid onto this registry entry — then unload through
-  // the standard path. The favorite survives its WebContents as an unloaded
-  // saved row (the favorites grid renders live pinned tabs only; an unloaded
-  // pinned TILE is a GPUI-side follow-up).
-  HandleTabSaveRequested(tab_uuid.AsLowercaseString(), /*index=*/std::nullopt);
-  saved = bridge ? bridge->RowForTabId(space_id, tab_uuid) : std::nullopt;
-  if (saved) {
-    HandleSavedTabUnloaded(saved->tab.saved_tab_guid().AsLowercaseString());
-    return true;
-  }
-  // The save could not record the tab (no saved group / sync service, or a
-  // foreign-profile transplant HandleTabSaveRequested cannot reach). Keeping
-  // the tab open is safer than silently discarding a favorite — report
-  // handled so the default close cannot run.
+  // Saved materialization: close the contents, keep the row (unloaded).
+  HandleSavedTabUnloaded(saved->saved_id.AsLowercaseString());
   return true;
 }
 
@@ -4280,40 +4246,15 @@ void TangentBrowserView::HandleTabSaveRequested(const std::string& tab_id,
     title = base::UTF8ToUTF16(url_host.empty() ? "Untitled" : url_host);
   }
   const GURL url = contents->GetVisibleURL();
-  std::optional<tab_groups::SavedTabGroup> group =
-      bridge->GroupForSpace(space_uuid);
-  size_t group_index = group ? group->saved_tabs().size() : 0;
-  if (group && index && *index >= 0) {
-    // Translate the GPUI Saved-only index through favorites in the same
-    // durable collection. This does not participate in live host ordering.
-    size_t visible_index = 0;
-    size_t candidate_index = 0;
-    for (const tab_groups::SavedTabGroupTab& saved_tab :
-         group->saved_tabs()) {
-      bool is_favorite = saved_tab.tangent_unloaded_favorite().value_or(false);
-      if (saved_tab.tangent_tab_id().has_value()) {
-        content::WebContents* materialization =
-            FindTabByUuidInModel(host->tab_strip_model(),
-                                 *saved_tab.tangent_tab_id());
-        const int materialized_index = host->tab_strip_model()
-                                           ->GetIndexOfWebContents(
-                                               materialization);
-        if (materialized_index != TabStripModel::kNoTab) {
-          is_favorite =
-              host->tab_strip_model()->IsTabPinned(materialized_index);
-        }
-      }
-      if (!is_favorite) {
-        if (visible_index == static_cast<size_t>(*index)) {
-          group_index = candidate_index;
-          break;
-        }
-        ++visible_index;
-      }
-      ++candidate_index;
-    }
+  // The GPUI Saved-section index maps directly onto the space folder:
+  // favorites live in a separate profile-level folder and no longer
+  // interleave with saved rows, so no favorite-skipping translation exists.
+  // The bridge clamps the index to the folder's child count.
+  std::optional<size_t> position;
+  if (index && *index >= 0) {
+    position = static_cast<size_t>(*index);
   }
-  if (!bridge->AddRow(space_uuid, space->name, url, title, group_index,
+  if (!bridge->AddRow(space_uuid, space->name, url, title, position,
                       TangentTabId::GetOrCreate(contents))) {
     LOG(ERROR) << "Saved row add rejected by authoritative bridge";
     return;
@@ -4682,23 +4623,25 @@ void TangentBrowserView::PollTestInput() {
         base::ListValue saved_list;
         TangentSavedTabBridge* saved_bridge =
             TangentSavedTabBridge::GetForProfile(space_profile);
-        std::optional<tab_groups::SavedTabGroup> saved_group;
         if (saved_bridge) {
-          saved_group = saved_bridge->GroupForSpace(
-              base::Uuid::ParseLowercase(space_id));
-        }
-        if (saved_group) {
-          for (const tab_groups::SavedTabGroupTab& saved_tab :
-               saved_group->saved_tabs()) {
+          // Space rows plus the profile's shared favorites, mirroring the
+          // GPUI projection's two walks.
+          std::vector<TangentSavedTabBridge::Row> saved_rows =
+              saved_bridge->FavoriteRows();
+          std::vector<TangentSavedTabBridge::Row> space_rows =
+              saved_bridge->RowsForSpace(base::Uuid::ParseLowercase(space_id));
+          saved_rows.insert(saved_rows.end(),
+                            std::make_move_iterator(space_rows.begin()),
+                            std::make_move_iterator(space_rows.end()));
+          for (const TangentSavedTabBridge::Row& saved_row : saved_rows) {
             base::DictValue saved_dict;
-            const base::Uuid guid = saved_tab.saved_tab_guid();
-            saved_dict.Set("saved_id", guid.AsLowercaseString());
-            saved_dict.Set("title", base::UTF16ToUTF8(saved_tab.title()));
-            saved_dict.Set("url", saved_tab.url().spec());
+            saved_dict.Set("saved_id", saved_row.saved_id.AsLowercaseString());
+            saved_dict.Set("title", base::UTF16ToUTF8(saved_row.title));
+            saved_dict.Set("url", saved_row.url.spec());
+            saved_dict.Set("favorite", saved_row.is_favorite);
             content::WebContents* materialization =
-                saved_tab.tangent_tab_id().has_value()
-                    ? FindTabByUuidInModel(space_model,
-                                           *saved_tab.tangent_tab_id())
+                saved_row.tab_id.is_valid()
+                    ? FindTabByUuidInModel(space_model, saved_row.tab_id)
                     : nullptr;
             saved_dict.Set("loaded", materialization != nullptr);
             saved_dict.Set("active",

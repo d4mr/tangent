@@ -195,9 +195,9 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
 };
 
 // WorkspaceProjectionSink: diffs committed presentation per viewport and runs
-// the ordered projection fan-out (R4): Unmount old profile (only on profile
-// change) -> Present -> UpdateSpaceEmptyState -> SyncSpaces -> SyncTabs ->
-// SyncSaved -> RebindExtensionActionsToDisplayedProfile.
+// the ordered projection fan-out (R4): Present (derived extension diff) ->
+// UpdateSpaceEmptyState -> SyncSpaces -> SyncTabs -> SyncSaved ->
+// RebindExtensionActionsToDisplayedProfile.
 class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
  public:
   void Publish(const WorkspaceSnapshot& snapshot) override {
@@ -206,7 +206,7 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
       const std::optional<SpaceId> old_committed =
           previous ? previous->committed_space_id : std::nullopt;
       if (old_committed != viewport.committed_space_id) {
-        ProjectCommittedChange(snapshot, viewport, old_committed);
+        ProjectCommittedChange(viewport);
       } else if (!previous || previous->pending != viewport.pending) {
         // Pending-only revision: GPUI may render the loading target's
         // identity, nothing else changes — no extension churn.
@@ -230,19 +230,7 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
     return nullptr;
   }
 
-  static const SpaceRecord* FindSpace(const WorkspaceSnapshot& snapshot,
-                                      const SpaceId& space_id) {
-    for (const SpaceRecord& space : snapshot.spaces) {
-      if (space.id == space_id) {
-        return &space;
-      }
-    }
-    return nullptr;
-  }
-
-  void ProjectCommittedChange(const WorkspaceSnapshot& snapshot,
-                              const ViewportRecord& viewport,
-                              const std::optional<SpaceId>& old_committed) {
+  void ProjectCommittedChange(const ViewportRecord& viewport) {
     TangentBrowserView* view = ResolveViewportView(viewport.id.value());
     if (!view) {
       // The viewport closed (or never realized a view). Its own teardown
@@ -250,40 +238,11 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
       return;
     }
 
-    Profile* old_profile = nullptr;
-    if (old_committed) {
-      if (const SpaceRecord* old_space =
-              FindSpace(last_snapshot_, *old_committed)) {
-        old_profile = LoadedProfileForKey(old_space->profile_key.value());
-      }
-    }
-    const SpaceRecord* new_space =
-        viewport.committed_space_id
-            ? FindSpace(snapshot, *viewport.committed_space_id)
-            : nullptr;
-    Profile* new_profile =
-        new_space ? LoadedProfileForKey(new_space->profile_key.value())
-                  : nullptr;
-
-    if (old_profile && old_profile != new_profile) {
-      TangentExtensionApi::Unmount(viewport.id.value(), old_profile);
-    }
-    if (new_space && new_profile && new_space->host) {
-      Browser* host = TangentPresenterManager::GetInstance()->ResolveHostBrowser(
-          *new_space->host);
-      if (host && host->profile() == new_profile) {
-        TabStripModel* model = host->tab_strip_model();
-        std::vector<content::WebContents*> ordered_contents;
-        ordered_contents.reserve(model->count());
-        for (int index = 0; index < model->count(); ++index) {
-          ordered_contents.push_back(model->GetWebContentsAt(index));
-        }
-        TangentExtensionApi::Present(
-            viewport.id.value(), new_profile, new_space->id.value(),
-            ordered_contents, model->GetActiveWebContents(),
-            view->GetWidget() && view->GetWidget()->IsActive());
-      }
-    }
+    // The presentation-commit seam for the extension projection: Present
+    // derives the viewport's logical window from the committed authority
+    // (workspace service -> host TabStripModel) and emits one diff batch —
+    // including the removal/creation pair when the committed profile changed.
+    TangentExtensionApi::Present(viewport.id.value());
 
     // DisplayContext publication precedes the GPUI pushes so command routing
     // and the syncs below observe the same committed presentation.

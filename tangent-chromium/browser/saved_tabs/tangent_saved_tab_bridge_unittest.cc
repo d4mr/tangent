@@ -1,0 +1,445 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "base/strings/utf_string_conversions.h"
+#include "base/test/test_file_util.h"
+#include "base/uuid.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/test/base/testing_profile.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/bookmarks/browser/bookmark_node.h"
+#include "components/bookmarks/test/bookmark_test_helpers.h"
+#include "content/public/test/browser_task_environment.h"
+#include "testing/gtest/include/gtest/gtest.h"
+#include "url/gurl.h"
+
+namespace tangent {
+
+namespace {
+
+const char kSpaceUuidKey[] = "tangent.space_uuid";
+const char kTabUuidKey[] = "tangent.tab_uuid";
+
+base::Uuid NewUuid() {
+  return base::Uuid::GenerateRandomV4();
+}
+
+class TangentSavedTabBridgeTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    TestingProfile::Builder builder;
+    builder.SetPath(base::CreateUniqueTempDirectoryScopedToTest());
+    builder.AddTestingFactory(BookmarkModelFactory::GetInstance(),
+                              BookmarkModelFactory::GetDefaultFactory());
+    profile_ = builder.Build();
+    space_id_ = NewUuid();
+    other_space_id_ = NewUuid();
+  }
+
+  TangentSavedTabBridge* bridge() {
+    return TangentSavedTabBridge::GetForProfile(profile_.get());
+  }
+
+  bookmarks::BookmarkModel* model() {
+    return BookmarkModelFactory::GetForBrowserContext(profile_.get());
+  }
+
+  void WaitForModelLoad() {
+    bookmarks::test::WaitForBookmarkModelToLoad(model());
+  }
+
+  // The Tangent root under other_node, as the durable structure defines it —
+  // resolved independently of the bridge so tests can cross-check.
+  const bookmarks::BookmarkNode* FindTangentRoot() {
+    for (const auto& child : model()->other_node()->children()) {
+      std::string value;
+      if (child->is_folder() && child->GetMetaInfo("tangent.root", &value) &&
+          value == "1") {
+        return child.get();
+      }
+    }
+    return nullptr;
+  }
+
+  const bookmarks::BookmarkNode* FindFavoritesFolder() {
+    const bookmarks::BookmarkNode* root = FindTangentRoot();
+    if (!root) {
+      return nullptr;
+    }
+    for (const auto& child : root->children()) {
+      std::string value;
+      if (child->is_folder() &&
+          child->GetMetaInfo("tangent.favorites", &value) && value == "1") {
+        return child.get();
+      }
+    }
+    return nullptr;
+  }
+
+  const bookmarks::BookmarkNode* FindSpaceFolder(const base::Uuid& space_id) {
+    const bookmarks::BookmarkNode* root = FindTangentRoot();
+    if (!root) {
+      return nullptr;
+    }
+    for (const auto& child : root->children()) {
+      std::string value;
+      if (child->is_folder() && child->GetMetaInfo(kSpaceUuidKey, &value) &&
+          value == space_id.AsLowercaseString()) {
+        return child.get();
+      }
+    }
+    return nullptr;
+  }
+
+  std::optional<base::Uuid> AddRow(const base::Uuid& tab_id,
+                                   const std::string& url,
+                                   std::optional<size_t> position =
+                                       std::nullopt) {
+    return bridge()->AddRow(space_id_, "Work", GURL(url), u"row", position,
+                            tab_id);
+  }
+
+  content::BrowserTaskEnvironment task_environment_;
+  std::unique_ptr<TestingProfile> profile_;
+  base::Uuid space_id_;
+  base::Uuid other_space_id_;
+};
+
+TEST_F(TangentSavedTabBridgeTest, LifecycleGatesBeforeReady) {
+  // The model load completes on the task runner; before that the bridge is
+  // Loading and every read fails closed and every write refuses. A missing
+  // folder before Ready means only "not loaded" — nothing may be created.
+  TangentSavedTabBridge* saved = bridge();
+  ASSERT_TRUE(saved);
+  EXPECT_EQ(TangentSavedTabBridge::State::kLoading, saved->state());
+  EXPECT_FALSE(saved->ready());
+  EXPECT_FALSE(AddRow(NewUuid(), "https://example.com/").has_value());
+  EXPECT_TRUE(saved->RowsForSpace(space_id_).empty());
+  EXPECT_TRUE(saved->FavoriteRows().empty());
+  EXPECT_FALSE(saved->RowForSavedId(space_id_, NewUuid()).has_value());
+  EXPECT_FALSE(saved->RowForTabId(space_id_, NewUuid()).has_value());
+  EXPECT_FALSE(saved->SpaceFolderUuid(space_id_).has_value());
+  EXPECT_FALSE(
+      saved->SetFavorite(space_id_, "Work", NewUuid(), true));
+
+  WaitForModelLoad();
+  EXPECT_TRUE(saved->ready());
+  // Nothing was minted by the gated calls above.
+  EXPECT_EQ(nullptr, FindTangentRoot());
+  EXPECT_TRUE(AddRow(NewUuid(), "https://example.com/").has_value());
+}
+
+TEST_F(TangentSavedTabBridgeTest, LazyFolderCreationOnFirstWrite) {
+  WaitForModelLoad();
+  // Ready alone creates nothing: a space with no saved rows has no folder.
+  EXPECT_EQ(nullptr, FindTangentRoot());
+  EXPECT_FALSE(bridge()->SpaceFolderUuid(space_id_).has_value());
+
+  ASSERT_TRUE(AddRow(NewUuid(), "https://example.com/").has_value());
+
+  const bookmarks::BookmarkNode* root = FindTangentRoot();
+  ASSERT_NE(nullptr, root);
+  const bookmarks::BookmarkNode* space_folder = FindSpaceFolder(space_id_);
+  ASSERT_NE(nullptr, space_folder);
+  EXPECT_EQ(root, space_folder->parent());
+  EXPECT_EQ(bridge()->SpaceFolderUuid(space_id_), space_folder->uuid());
+  // The untouched space still has no folder, and the Favorites folder is
+  // only minted by the first favorite write.
+  EXPECT_EQ(nullptr, FindSpaceFolder(other_space_id_));
+  EXPECT_FALSE(bridge()->SpaceFolderUuid(other_space_id_).has_value());
+  EXPECT_EQ(nullptr, FindFavoritesFolder());
+}
+
+TEST_F(TangentSavedTabBridgeTest, AddRowAndRemoveRow) {
+  WaitForModelLoad();
+  const base::Uuid tab_a = NewUuid();
+  const base::Uuid tab_b = NewUuid();
+  std::optional<base::Uuid> saved_a = AddRow(tab_a, "https://a.example/");
+  ASSERT_TRUE(saved_a.has_value());
+  // Position 0 inserts before the existing row.
+  std::optional<base::Uuid> saved_b =
+      AddRow(tab_b, "https://b.example/", /*position=*/0);
+  ASSERT_TRUE(saved_b.has_value());
+
+  std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->RowsForSpace(space_id_);
+  ASSERT_EQ(2u, rows.size());
+  EXPECT_EQ(*saved_b, rows[0].saved_id);
+  EXPECT_EQ(tab_b, rows[0].tab_id);
+  EXPECT_EQ(GURL("https://b.example/"), rows[0].url);
+  EXPECT_FALSE(rows[0].is_favorite);
+  EXPECT_EQ(*saved_a, rows[1].saved_id);
+  EXPECT_EQ(tab_a, rows[1].tab_id);
+
+  std::optional<TangentSavedTabBridge::Row> by_saved =
+      bridge()->RowForSavedId(space_id_, *saved_a);
+  ASSERT_TRUE(by_saved.has_value());
+  EXPECT_EQ(tab_a, by_saved->tab_id);
+  std::optional<TangentSavedTabBridge::Row> by_tab =
+      bridge()->RowForTabId(space_id_, tab_b);
+  ASSERT_TRUE(by_tab.has_value());
+  EXPECT_EQ(*saved_b, by_tab->saved_id);
+
+  EXPECT_TRUE(bridge()->RemoveRow(space_id_, *saved_a));
+  EXPECT_FALSE(bridge()->RowForSavedId(space_id_, *saved_a).has_value());
+  EXPECT_EQ(1u, bridge()->RowsForSpace(space_id_).size());
+  // A second remove of the same id is a clean failure, not a crash.
+  EXPECT_FALSE(bridge()->RemoveRow(space_id_, *saved_a));
+}
+
+// A durable identity is asserted idempotently but never rewritten, and one tab
+// identity binds at most one row across the whole profile.
+TEST_F(TangentSavedTabBridgeTest, TabIdentityIsUniqueAcrossProfile) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  std::optional<base::Uuid> saved = AddRow(tab_id, "https://a.example/");
+  ASSERT_TRUE(saved.has_value());
+
+  // Idempotent re-add in the same space resolves to the existing row.
+  EXPECT_EQ(saved, AddRow(tab_id, "https://elsewhere.example/"));
+  EXPECT_EQ(1u, bridge()->RowsForSpace(space_id_).size());
+
+  // The same identity may not be bound into another space's container.
+  EXPECT_FALSE(bridge()
+                   ->AddRow(other_space_id_, "Personal",
+                            GURL("https://b.example/"), u"row",
+                            std::nullopt, tab_id)
+                   .has_value());
+  EXPECT_EQ(nullptr, FindSpaceFolder(other_space_id_));
+
+  // A favorited row keeps satisfying the same-identity resolution (favorites
+  // materialize into the current space).
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+  EXPECT_EQ(saved, AddRow(tab_id, "https://elsewhere.example/"));
+  EXPECT_TRUE(bridge()->RowsForSpace(space_id_).empty());
+}
+
+TEST_F(TangentSavedTabBridgeTest,
+       SetFavoriteMovesBetweenFoldersPreservingIdentity) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  std::optional<base::Uuid> saved = AddRow(tab_id, "https://a.example/");
+  ASSERT_TRUE(saved.has_value());
+
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+  // Membership is the only favorite fact: the row left the space folder and
+  // lives in the Favorites folder, same node uuid, same tab binding.
+  EXPECT_TRUE(bridge()->RowsForSpace(space_id_).empty());
+  std::vector<TangentSavedTabBridge::Row> favorites = bridge()->FavoriteRows();
+  ASSERT_EQ(1u, favorites.size());
+  EXPECT_EQ(*saved, favorites[0].saved_id);
+  EXPECT_EQ(tab_id, favorites[0].tab_id);
+  EXPECT_TRUE(favorites[0].is_favorite);
+  const bookmarks::BookmarkNode* favorites_folder = FindFavoritesFolder();
+  ASSERT_NE(nullptr, favorites_folder);
+  ASSERT_EQ(1u, favorites_folder->children().size());
+  std::string bound;
+  ASSERT_TRUE(
+      favorites_folder->children()[0]->GetMetaInfo(kTabUuidKey, &bound));
+  EXPECT_EQ(tab_id.AsLowercaseString(), bound);
+
+  // Favoriting an already-favorite row is an idempotent success.
+  EXPECT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+  EXPECT_EQ(1u, bridge()->FavoriteRows().size());
+
+  // Unfavoriting moves it into the CURRENT space's folder.
+  ASSERT_TRUE(bridge()->SetFavorite(other_space_id_, "Personal", *saved,
+                                    false));
+  EXPECT_TRUE(bridge()->FavoriteRows().empty());
+  std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->RowsForSpace(other_space_id_);
+  ASSERT_EQ(1u, rows.size());
+  EXPECT_EQ(*saved, rows[0].saved_id);
+  EXPECT_EQ(tab_id, rows[0].tab_id);
+  EXPECT_FALSE(rows[0].is_favorite);
+}
+
+TEST_F(TangentSavedTabBridgeTest, FavoritesOrderIsChildOrder) {
+  WaitForModelLoad();
+  std::optional<base::Uuid> a = AddRow(NewUuid(), "https://a.example/");
+  std::optional<base::Uuid> b = AddRow(NewUuid(), "https://b.example/");
+  std::optional<base::Uuid> c = AddRow(NewUuid(), "https://c.example/");
+  ASSERT_TRUE(a && b && c);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *a, true));
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *b, true));
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *c, true));
+
+  std::vector<TangentSavedTabBridge::Row> favorites = bridge()->FavoriteRows();
+  ASSERT_EQ(3u, favorites.size());
+  EXPECT_EQ(*a, favorites[0].saved_id);
+  EXPECT_EQ(*b, favorites[1].saved_id);
+  EXPECT_EQ(*c, favorites[2].saved_id);
+
+  // Reordering the folder's children IS reordering the favorites.
+  const bookmarks::BookmarkNode* favorites_folder = FindFavoritesFolder();
+  ASSERT_NE(nullptr, favorites_folder);
+  model()->Move(favorites_folder->children()[2].get(), favorites_folder, 0);
+  favorites = bridge()->FavoriteRows();
+  ASSERT_EQ(3u, favorites.size());
+  EXPECT_EQ(*c, favorites[0].saved_id);
+  EXPECT_EQ(*a, favorites[1].saved_id);
+  EXPECT_EQ(*b, favorites[2].saved_id);
+}
+
+TEST_F(TangentSavedTabBridgeTest, RowLookupsSearchFavoritesFromAnySpace) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  std::optional<base::Uuid> saved = AddRow(tab_id, "https://a.example/");
+  ASSERT_TRUE(saved.has_value());
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+
+  // A profile-level favorite resolves through ANY of the profile's spaces —
+  // that is what lets it materialize into the current committed space.
+  std::optional<TangentSavedTabBridge::Row> by_saved =
+      bridge()->RowForSavedId(other_space_id_, *saved);
+  ASSERT_TRUE(by_saved.has_value());
+  EXPECT_TRUE(by_saved->is_favorite);
+  std::optional<TangentSavedTabBridge::Row> by_tab =
+      bridge()->RowForTabId(other_space_id_, tab_id);
+  ASSERT_TRUE(by_tab.has_value());
+  EXPECT_EQ(*saved, by_tab->saved_id);
+
+  // A non-favorite row of one space does NOT resolve through another space.
+  const base::Uuid plain_tab = NewUuid();
+  std::optional<base::Uuid> plain = AddRow(plain_tab, "https://b.example/");
+  ASSERT_TRUE(plain.has_value());
+  EXPECT_FALSE(bridge()->RowForSavedId(other_space_id_, *plain).has_value());
+  EXPECT_FALSE(bridge()->RowForTabId(other_space_id_, plain_tab).has_value());
+}
+
+TEST_F(TangentSavedTabBridgeTest, DuplicateTabBindingFailsClosed) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  ASSERT_TRUE(AddRow(tab_id, "https://a.example/").has_value());
+  // Simulate a sync-materialized duplicate binding: a second row carrying
+  // the same tangent.tab_uuid meta_info.
+  const bookmarks::BookmarkNode* folder = FindSpaceFolder(space_id_);
+  ASSERT_NE(nullptr, folder);
+  bookmarks::BookmarkNode::MetaInfoMap meta;
+  meta[kTabUuidKey] = tab_id.AsLowercaseString();
+  ASSERT_NE(nullptr, model()->AddURL(folder, folder->children().size(),
+                                     u"dup", GURL("https://dup.example/"),
+                                     &meta));
+  // Two rows claiming one live identity is corrupt input: fail closed, do
+  // not choose one by folder order.
+  EXPECT_FALSE(bridge()->RowForTabId(space_id_, tab_id).has_value());
+}
+
+TEST_F(TangentSavedTabBridgeTest, SpaceFolderConflictFailsClosed) {
+  WaitForModelLoad();
+  ASSERT_TRUE(AddRow(NewUuid(), "https://a.example/").has_value());
+  const bookmarks::BookmarkNode* root = FindTangentRoot();
+  ASSERT_NE(nullptr, root);
+  // A duplicate folder claiming the same space uuid (e.g. two devices raced
+  // the first write through sync).
+  bookmarks::BookmarkNode::MetaInfoMap meta;
+  meta[kSpaceUuidKey] = space_id_.AsLowercaseString();
+  ASSERT_NE(nullptr, model()->AddFolder(root, root->children().size(),
+                                        u"Work (dup)", &meta));
+
+  EXPECT_FALSE(bridge()->SpaceFolderUuid(space_id_).has_value());
+  EXPECT_TRUE(bridge()->RowsForSpace(space_id_).empty());
+  EXPECT_FALSE(bridge()->RowForTabId(space_id_, NewUuid()).has_value());
+  // Writes refuse too: never mint a third folder next to a corrupt pair.
+  EXPECT_FALSE(AddRow(NewUuid(), "https://b.example/").has_value());
+}
+
+TEST_F(TangentSavedTabBridgeTest, NormalizeMintsIdentityForSyncCreatedRows) {
+  WaitForModelLoad();
+  ASSERT_TRUE(AddRow(NewUuid(), "https://a.example/").has_value());
+  const bookmarks::BookmarkNode* folder = FindSpaceFolder(space_id_);
+  ASSERT_NE(nullptr, folder);
+
+  // A row landing without local identity (sync-created) is minted a
+  // tangent.tab_uuid at the observation edge — including rows nested in
+  // user folders.
+  const bookmarks::BookmarkNode* synced = model()->AddURL(
+      folder, folder->children().size(), u"synced",
+      GURL("https://synced.example/"));
+  ASSERT_NE(nullptr, synced);
+  std::string minted;
+  ASSERT_TRUE(synced->GetMetaInfo(kTabUuidKey, &minted));
+  EXPECT_TRUE(base::Uuid::ParseLowercase(minted).is_valid());
+
+  const bookmarks::BookmarkNode* nested_folder =
+      model()->AddFolder(folder, folder->children().size(), u"reading");
+  ASSERT_NE(nullptr, nested_folder);
+  const bookmarks::BookmarkNode* nested_row = model()->AddURL(
+      nested_folder, 0, u"nested", GURL("https://nested.example/"));
+  ASSERT_NE(nullptr, nested_row);
+  std::string nested_minted;
+  ASSERT_TRUE(nested_row->GetMetaInfo(kTabUuidKey, &nested_minted));
+  EXPECT_TRUE(base::Uuid::ParseLowercase(nested_minted).is_valid());
+
+  // Existing identity is never rewritten by normalization passes.
+  const std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->RowsForSpace(space_id_);
+  ASSERT_EQ(3u, rows.size());
+  std::string after;
+  ASSERT_TRUE(synced->GetMetaInfo(kTabUuidKey, &after));
+  EXPECT_EQ(minted, after);
+}
+
+TEST_F(TangentSavedTabBridgeTest, RowsForSpaceFlattensNestedFolders) {
+  WaitForModelLoad();
+  const base::Uuid tab_top = NewUuid();
+  ASSERT_TRUE(AddRow(tab_top, "https://top.example/").has_value());
+  const bookmarks::BookmarkNode* folder = FindSpaceFolder(space_id_);
+  ASSERT_NE(nullptr, folder);
+  const bookmarks::BookmarkNode* nested =
+      model()->AddFolder(folder, folder->children().size(), u"nested");
+  ASSERT_NE(nullptr, nested);
+  const bookmarks::BookmarkNode* nested_row = model()->AddURL(
+      nested, 0, u"deep", GURL("https://deep.example/"));
+  ASSERT_NE(nullptr, nested_row);
+  const base::Uuid tab_tail = NewUuid();
+  ASSERT_TRUE(AddRow(tab_tail, "https://tail.example/").has_value());
+
+  // Depth-first, emitted FLAT (folder UI is a follow-up): top, deep, tail.
+  std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->RowsForSpace(space_id_);
+  ASSERT_EQ(3u, rows.size());
+  EXPECT_EQ(GURL("https://top.example/"), rows[0].url);
+  EXPECT_EQ(GURL("https://deep.example/"), rows[1].url);
+  EXPECT_EQ(GURL("https://tail.example/"), rows[2].url);
+  // The nested row resolves by its minted identity like any other.
+  ASSERT_TRUE(rows[1].tab_id.is_valid());
+  EXPECT_TRUE(bridge()->RowForTabId(space_id_, rows[1].tab_id).has_value());
+}
+
+TEST_F(TangentSavedTabBridgeTest, UnloadBookkeepingValidatesBinding) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  std::optional<base::Uuid> saved = AddRow(tab_id, "https://a.example/");
+  ASSERT_TRUE(saved.has_value());
+
+  // BeginUnload validates the row/tab binding it is asked to unload.
+  EXPECT_FALSE(bridge()->BeginUnload(space_id_, *saved, NewUuid()));
+  EXPECT_FALSE(bridge()->BeginUnload(space_id_, NewUuid(), tab_id));
+  EXPECT_TRUE(bridge()->BeginUnload(space_id_, *saved, tab_id));
+  // Commit writes nothing durable — membership already encodes favorite
+  // state — and the row survives, still bound to its identity.
+  bridge()->CommitUnload(tab_id);
+  std::optional<TangentSavedTabBridge::Row> row =
+      bridge()->RowForSavedId(space_id_, *saved);
+  ASSERT_TRUE(row.has_value());
+  EXPECT_EQ(tab_id, row->tab_id);
+  EXPECT_FALSE(row->is_favorite);
+
+  // A favorite unloads the same way and stays a favorite.
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+  EXPECT_TRUE(bridge()->BeginUnload(space_id_, *saved, tab_id));
+  bridge()->CommitUnload(tab_id);
+  row = bridge()->RowForSavedId(space_id_, *saved);
+  ASSERT_TRUE(row.has_value());
+  EXPECT_TRUE(row->is_favorite);
+}
+
+}  // namespace
+}  // namespace tangent

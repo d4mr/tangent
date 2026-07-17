@@ -5,20 +5,34 @@
 
 #include <algorithm>
 #include <utility>
-#include <vector>
 
-#include "base/check.h"
-#include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
-#include "components/saved_tab_groups/internal/saved_tab_group_model.h"
-#include "components/saved_tab_groups/internal/tab_group_sync_service_impl.h"
+#include "base/location.h"
 #include "base/strings/utf_string_conversions.h"
-#include "url/gurl.h"
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/profiles/profile.h"
+#include "components/bookmarks/browser/bookmark_node.h"
+#include "components/bookmarks/common/bookmark_metrics.h"
 
 namespace tangent {
 namespace {
 
 const char kBridgeUserDataKey[] = "tangent-saved-tab-bridge";
+
+// Node meta_info keys (stock, synced API — no fork patch).
+const char kRootKey[] = "tangent.root";
+const char kFavoritesKey[] = "tangent.favorites";
+const char kSpaceUuidKey[] = "tangent.space_uuid";
+const char kTabUuidKey[] = "tangent.tab_uuid";
+const char kFlagValue[] = "1";
+
+std::optional<base::Uuid> TabUuidOf(const bookmarks::BookmarkNode* node) {
+  std::string value;
+  if (!node->GetMetaInfo(kTabUuidKey, &value)) {
+    return std::nullopt;
+  }
+  base::Uuid uuid = base::Uuid::ParseLowercase(value);
+  return uuid.is_valid() ? std::optional<base::Uuid>(uuid) : std::nullopt;
+}
 
 }  // namespace
 
@@ -40,19 +54,21 @@ TangentSavedTabBridge* TangentSavedTabBridge::GetForProfile(Profile* profile) {
 }
 
 TangentSavedTabBridge::TangentSavedTabBridge(Profile* profile)
-    : service_(tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile)) {
-  if (!service_) {
+    : model_(BookmarkModelFactory::GetForBrowserContext(profile)) {
+  if (!model_) {
     state_ = State::kDestroyed;
     return;
   }
-  service_->AddObserver(this);
-}
-
-TangentSavedTabBridge::~TangentSavedTabBridge() {
-  if (service_) {
-    service_->RemoveObserver(this);
+  model_observation_.Observe(model_.get());
+  if (model_->loaded()) {
+    // The model finished loading before the bridge existed; the loaded
+    // callback will not refire.
+    state_ = State::kReady;
+    NormalizeSubtree();
   }
 }
+
+TangentSavedTabBridge::~TangentSavedTabBridge() = default;
 
 void TangentSavedTabBridge::AddObserver(Observer* observer) {
   observers_.AddObserver(observer);
@@ -67,71 +83,69 @@ void TangentSavedTabBridge::RemoveObserver(Observer* observer) {
   observers_.RemoveObserver(observer);
 }
 
-std::optional<tab_groups::SavedTabGroup>
-TangentSavedTabBridge::GroupForSpace(const base::Uuid& space_id) const {
-  GroupLookup lookup = LookupGroupForSpace(space_id);
-  return lookup.state == LookupState::kFound ? std::move(lookup.group)
-                                             : std::nullopt;
+std::optional<base::Uuid> TangentSavedTabBridge::SpaceFolderUuid(
+    const base::Uuid& space_id) const {
+  FolderLookup lookup = LookupSpaceFolder(space_id);
+  return lookup.state == LookupState::kFound
+             ? std::optional<base::Uuid>(lookup.node->uuid())
+             : std::nullopt;
 }
 
-TangentSavedTabBridge::GroupLookup
-TangentSavedTabBridge::LookupGroupForSpace(const base::Uuid& space_id) const {
-  if (!ready() || !space_id.is_valid() || !service_) {
-    return {};
+std::vector<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowsForSpace(
+    const base::Uuid& space_id) const {
+  std::vector<Row> rows;
+  FolderLookup lookup = LookupSpaceFolder(space_id);
+  if (lookup.state == LookupState::kFound) {
+    AppendRowsDepthFirst(lookup.node, /*is_favorite=*/false, &rows);
   }
-  GroupLookup result;
-  for (const tab_groups::SavedTabGroup* group : service_->ReadAllGroups()) {
-    if (!group || group->tangent_space_id() != space_id) {
-      continue;
-    }
-    // Duplicate groups claiming one space are corrupt input. Fail closed
-    // instead of choosing based on service ordering.
-    if (result.state == LookupState::kFound) {
-      return GroupLookup{LookupState::kConflict, std::nullopt};
-    }
-    result.state = LookupState::kFound;
-    result.group = *group;
+  return rows;
+}
+
+std::vector<TangentSavedTabBridge::Row> TangentSavedTabBridge::FavoriteRows()
+    const {
+  std::vector<Row> rows;
+  FolderLookup lookup = LookupFavoritesFolder();
+  if (lookup.state == LookupState::kFound) {
+    AppendRowsDepthFirst(lookup.node, /*is_favorite=*/true, &rows);
   }
-  return result;
+  return rows;
 }
 
 std::optional<TangentSavedTabBridge::Row>
 TangentSavedTabBridge::RowForSavedId(const base::Uuid& space_id,
                                      const base::Uuid& saved_id) const {
-  GroupLookup lookup = LookupGroupForSpace(space_id);
-  if (lookup.state == LookupState::kConflict) {
-    return std::nullopt;
-  }
-  std::optional<tab_groups::SavedTabGroup> group = std::move(lookup.group);
-  const tab_groups::SavedTabGroupTab* tab =
-      group ? group->GetTab(saved_id) : nullptr;
-  return tab ? std::optional<Row>(Row{group->saved_guid(), *tab})
-             : std::nullopt;
+  bool is_favorite = false;
+  const bookmarks::BookmarkNode* node =
+      NodeForSavedId(space_id, saved_id, &is_favorite);
+  return node ? std::optional<Row>(MakeRow(node, is_favorite)) : std::nullopt;
 }
 
 std::optional<TangentSavedTabBridge::Row>
 TangentSavedTabBridge::RowForTabId(const base::Uuid& space_id,
                                    const base::Uuid& tab_id) const {
-  GroupLookup lookup = LookupGroupForSpace(space_id);
-  if (lookup.state == LookupState::kConflict) {
+  if (!ready() || !tab_id.is_valid()) {
     return std::nullopt;
   }
-  std::optional<tab_groups::SavedTabGroup> group = std::move(lookup.group);
-  if (!group) {
+  FolderLookup space = LookupSpaceFolder(space_id);
+  FolderLookup favorites = LookupFavoritesFolder();
+  if (space.state == LookupState::kConflict ||
+      favorites.state == LookupState::kConflict) {
     return std::nullopt;
   }
-  const tab_groups::SavedTabGroupTab* match = nullptr;
-  for (const tab_groups::SavedTabGroupTab& tab : group->saved_tabs()) {
-    if (tab.tangent_tab_id() != tab_id) {
-      continue;
-    }
-    if (match) {
-      return std::nullopt;
-    }
-    match = &tab;
+  std::vector<std::pair<const bookmarks::BookmarkNode*, bool>> matches;
+  if (favorites.state == LookupState::kFound) {
+    CollectTabIdMatches(favorites.node, tab_id, /*is_favorite=*/true,
+                        &matches);
   }
-  return match ? std::optional<Row>(Row{group->saved_guid(), *match})
-               : std::nullopt;
+  if (space.state == LookupState::kFound) {
+    CollectTabIdMatches(space.node, tab_id, /*is_favorite=*/false, &matches);
+  }
+  // A live tab may back at most one durable row. Two rows claiming one
+  // identity is the multi-active bug in data form — fail closed.
+  if (matches.size() != 1) {
+    return std::nullopt;
+  }
+  return MakeRow(matches[0].first, matches[0].second);
 }
 
 std::optional<base::Uuid> TangentSavedTabBridge::AddRow(
@@ -142,197 +156,419 @@ std::optional<base::Uuid> TangentSavedTabBridge::AddRow(
     std::optional<size_t> position,
     const base::Uuid& tab_id) {
   if (!ready() || !space_id.is_valid() || !tab_id.is_valid() ||
-      !url.is_valid() || !service_ || !model()) {
+      !url.is_valid() || !model_) {
     return std::nullopt;
   }
-  GroupLookup lookup = LookupGroupForSpace(space_id);
-  if (lookup.state == LookupState::kConflict) {
+  // Identity is never rewritten: an existing binding of this tab in this
+  // space (or the profile's Favorites — favorites materialize into the
+  // current space) resolves idempotently; a binding under another space
+  // fails.
+  FolderLookup root = LookupRoot();
+  if (root.state == LookupState::kConflict) {
     return std::nullopt;
   }
-  std::optional<tab_groups::SavedTabGroup> group = std::move(lookup.group);
-  for (const tab_groups::SavedTabGroup* candidate : service_->ReadAllGroups()) {
-    if (!candidate) {
-      continue;
-    }
-    for (const tab_groups::SavedTabGroupTab& candidate_tab :
-         candidate->saved_tabs()) {
-      if (candidate_tab.tangent_tab_id() != tab_id) {
+  if (root.state == LookupState::kFound) {
+    std::vector<Row> all;
+    AppendRowsDepthFirst(root.node, /*is_favorite=*/false, &all);
+    for (const Row& row : all) {
+      if (row.tab_id != tab_id) {
         continue;
       }
-      return candidate->tangent_space_id() == space_id
-                 ? std::optional<base::Uuid>(candidate_tab.saved_tab_guid())
-                 : std::nullopt;
+      std::optional<Row> scoped = RowForTabId(space_id, tab_id);
+      return scoped ? std::optional<base::Uuid>(scoped->saved_id)
+                    : std::nullopt;
     }
   }
-  if (group && group->is_shared_tab_group()) {
-    // Tangent local metadata is intentionally not written to the shared-data
-    // bridge. Backing groups cannot be shared until that storage is extended.
+  const bookmarks::BookmarkNode* folder =
+      EnsureSpaceFolder(space_id, space_name);
+  if (!folder) {
     return std::nullopt;
   }
-  const base::Uuid saved_id = base::Uuid::GenerateRandomV4();
-  if (!group) {
-    const base::Uuid group_id = base::Uuid::GenerateRandomV4();
-    tab_groups::SavedTabGroupTab tab(
-        url, title, group_id, /*position=*/0, saved_id,
-        /*local_tab_id=*/std::nullopt, /*creator_cache_guid=*/std::nullopt,
-        /*last_updater_cache_guid=*/std::nullopt,
-        /*creation_time=*/std::nullopt, /*update_time=*/std::nullopt,
-        /*favicon=*/std::nullopt, /*is_pending_ntp=*/false, tab_id,
-        /*tangent_unloaded_favorite=*/std::nullopt);
-    tab_groups::SavedTabGroup new_group(
-        base::UTF8ToUTF16(space_name), tab_groups::TabGroupColorId::kGrey,
-        std::vector<tab_groups::SavedTabGroupTab>{std::move(tab)},
-        /*position=*/std::nullopt, group_id);
-    new_group.SetTangentSpaceId(space_id);
-    service_->AddGroup(std::move(new_group));
-    return saved_id;
-  }
-  const size_t insertion =
-      std::min(position.value_or(group->saved_tabs().size()),
-               group->saved_tabs().size());
-  tab_groups::SavedTabGroupTab tab(
-      url, title, group->saved_guid(), insertion, saved_id,
-      /*local_tab_id=*/std::nullopt, /*creator_cache_guid=*/std::nullopt,
-      /*last_updater_cache_guid=*/std::nullopt,
-      /*creation_time=*/std::nullopt, /*update_time=*/std::nullopt,
-      /*favicon=*/std::nullopt, /*is_pending_ntp=*/false, tab_id,
-      /*tangent_unloaded_favorite=*/std::nullopt);
-  model()->AddTabToGroupLocally(group->saved_guid(), std::move(tab));
-  return saved_id;
+  const size_t index =
+      std::min(position.value_or(folder->children().size()),
+               folder->children().size());
+  bookmarks::BookmarkNode::MetaInfoMap meta_info;
+  meta_info[kTabUuidKey] = tab_id.AsLowercaseString();
+  const bookmarks::BookmarkNode* node =
+      model_->AddURL(folder, index, title, url, &meta_info);
+  return node ? std::optional<base::Uuid>(node->uuid()) : std::nullopt;
 }
 
-bool TangentSavedTabBridge::SetUnloadedFavorite(
-    const base::Uuid& space_id,
-    const base::Uuid& saved_id,
-    std::optional<bool> favorite) {
-  std::optional<Row> row = RowForSavedId(space_id, saved_id);
-  if (!row || !model() ||
-      row->tab.tangent_unloaded_favorite() == favorite) {
-    return row.has_value();
-  }
-  if (!model()->SetTangentUnloadedFavorite(row->group_id, saved_id,
-                                            favorite)) {
+bool TangentSavedTabBridge::SetFavorite(const base::Uuid& space_id,
+                                        const std::string& space_name,
+                                        const base::Uuid& saved_id,
+                                        bool favorite) {
+  bool is_favorite = false;
+  const bookmarks::BookmarkNode* node =
+      NodeForSavedId(space_id, saved_id, &is_favorite);
+  if (!node || !model_) {
     return false;
   }
-  NotifyChanged();
+  if (is_favorite == favorite) {
+    return true;
+  }
+  const bookmarks::BookmarkNode* target =
+      favorite ? EnsureFavoritesFolder()
+               : EnsureSpaceFolder(space_id, space_name);
+  if (!target) {
+    return false;
+  }
+  // One atomic, observed, synced move. Membership is the only favorite
+  // authority; destination child order is the only favorite order.
+  model_->Move(node, target, target->children().size());
   return true;
 }
 
 bool TangentSavedTabBridge::RemoveRow(const base::Uuid& space_id,
                                       const base::Uuid& saved_id) {
-  std::optional<Row> row = RowForSavedId(space_id, saved_id);
-  if (!row || !model()) {
+  bool is_favorite = false;
+  const bookmarks::BookmarkNode* node =
+      NodeForSavedId(space_id, saved_id, &is_favorite);
+  if (!node || !model_) {
     return false;
   }
-  model()->RemoveTabFromGroupLocally(row->group_id, saved_id);
+  model_->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser,
+                 FROM_HERE);
   return true;
 }
 
 bool TangentSavedTabBridge::BeginUnload(const base::Uuid& space_id,
                                         const base::Uuid& saved_id,
-                                        const base::Uuid& tab_id,
-                                        bool favorite) {
+                                        const base::Uuid& tab_id) {
   std::optional<Row> row = RowForSavedId(space_id, saved_id);
-  if (!row || row->tab.tangent_tab_id() != tab_id) {
+  if (!row || row->tab_id != tab_id) {
     return false;
   }
-  pending_unloads_[tab_id] = PendingUnload{space_id, saved_id, favorite};
+  pending_unloads_[tab_id] = PendingUnload{space_id, saved_id};
   return true;
 }
 
 void TangentSavedTabBridge::CommitUnload(const base::Uuid& tab_id) {
-  auto pending = pending_unloads_.find(tab_id);
-  if (pending == pending_unloads_.end()) {
-    return;
-  }
-  const PendingUnload intent = pending->second;
-  pending_unloads_.erase(pending);
-  SetUnloadedFavorite(intent.space_id, intent.saved_id, intent.favorite);
+  // The actual TabStripModel removal is the commit point. Folder membership
+  // already encodes favorite state, so there is nothing durable to write —
+  // the row simply unbinds from its dead WebContents.
+  pending_unloads_.erase(tab_id);
 }
 
 void TangentSavedTabBridge::CancelUnload(const base::Uuid& tab_id) {
   pending_unloads_.erase(tab_id);
 }
 
-void TangentSavedTabBridge::OnInitialized() {
-  state_ = State::kReady;
-  NormalizeAllGroups();
+void TangentSavedTabBridge::BookmarkModelChanged() {
+  // Funnel for mutations without a scoped override (e.g. remove-all).
   NotifyChanged();
 }
 
-void TangentSavedTabBridge::OnWillBeDestroyed() {
+void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
+  state_ = State::kReady;
+  NormalizeSubtree();
+  NotifyChanged();
+}
+
+void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
   pending_unloads_.clear();
-  service_ = nullptr;
+  model_observation_.Reset();
+  model_ = nullptr;
   state_ = State::kDestroyed;
   for (Observer& observer : observers_) {
     observer.OnTangentSavedTabsDestroyed();
   }
 }
 
-void TangentSavedTabBridge::OnTabGroupAdded(
-    const tab_groups::SavedTabGroup& group,
-    tab_groups::TriggerSource source) {
-  NormalizeGroup(group);
-  NotifyChanged();
-}
-void TangentSavedTabBridge::OnTabGroupUpdated(
-    const tab_groups::SavedTabGroup& group,
-    tab_groups::TriggerSource source) {
-  NormalizeGroup(group);
-  NotifyChanged();
-}
-void TangentSavedTabBridge::OnTabGroupRemoved(
-    const base::Uuid& sync_id,
-    tab_groups::TriggerSource source) {
-  NotifyChanged();
-}
-void TangentSavedTabBridge::OnTabGroupMigrated(
-    const tab_groups::SavedTabGroup& new_group,
-    const base::Uuid& old_sync_id,
-    tab_groups::TriggerSource source) {
-  // Sharing strips Tangent's local metadata. Do not silently retarget the
-  // space; the now-shared group is no longer a valid Tangent backing group.
-  NotifyChanged();
-}
-void TangentSavedTabBridge::OnTabGroupsReordered(
-    tab_groups::TriggerSource source) {
+void TangentSavedTabBridge::BookmarkNodeAdded(
+    const bookmarks::BookmarkNode* parent,
+    size_t index,
+    bool added_by_user) {
+  if (!IsInTangentSubtree(parent)) {
+    return;
+  }
+  // Sync-created rows arrive without local Tangent identity; mint it at the
+  // observation edge so projections always see a bound row.
+  NormalizeNode(parent->children()[index].get());
   NotifyChanged();
 }
 
-tab_groups::SavedTabGroupModel* TangentSavedTabBridge::model() const {
-  if (!service_) {
+void TangentSavedTabBridge::BookmarkNodeRemoved(
+    const bookmarks::BookmarkNode* parent,
+    size_t old_index,
+    const bookmarks::BookmarkNode* node,
+    const std::set<GURL>& removed_urls,
+    const base::Location& location) {
+  if (IsInTangentSubtree(parent)) {
+    NotifyChanged();
+  }
+}
+
+void TangentSavedTabBridge::BookmarkNodeMoved(
+    const bookmarks::BookmarkNode* old_parent,
+    size_t old_index,
+    const bookmarks::BookmarkNode* new_parent,
+    size_t new_index) {
+  if (IsInTangentSubtree(old_parent) || IsInTangentSubtree(new_parent)) {
+    NotifyChanged();
+  }
+}
+
+void TangentSavedTabBridge::BookmarkNodeChanged(
+    const bookmarks::BookmarkNode* node) {
+  if (IsInTangentSubtree(node)) {
+    NotifyChanged();
+  }
+}
+
+void TangentSavedTabBridge::BookmarkMetaInfoChanged(
+    const bookmarks::BookmarkNode* node) {
+  if (IsInTangentSubtree(node)) {
+    NotifyChanged();
+  }
+}
+
+void TangentSavedTabBridge::BookmarkNodeFaviconChanged(
+    const bookmarks::BookmarkNode* node) {
+  // Saved-row favicons ride the favicon controller, not bookmark icons.
+}
+
+TangentSavedTabBridge::FolderLookup TangentSavedTabBridge::LookupTaggedChild(
+    const bookmarks::BookmarkNode* parent,
+    const std::string& key,
+    const std::string& value) const {
+  FolderLookup result;
+  if (!parent) {
+    return result;
+  }
+  for (const auto& child : parent->children()) {
+    std::string tag;
+    if (!child->is_folder() || !child->GetMetaInfo(key, &tag) ||
+        tag != value) {
+      continue;
+    }
+    // Duplicate tagged folders are corrupt input. Fail closed instead of
+    // choosing by child order.
+    if (result.state == LookupState::kFound) {
+      return FolderLookup{LookupState::kConflict, nullptr};
+    }
+    result.state = LookupState::kFound;
+    result.node = child.get();
+  }
+  return result;
+}
+
+TangentSavedTabBridge::FolderLookup TangentSavedTabBridge::LookupRoot() const {
+  if (!ready() || !model_) {
+    return {};
+  }
+  return LookupTaggedChild(model_->other_node(), kRootKey, kFlagValue);
+}
+
+TangentSavedTabBridge::FolderLookup
+TangentSavedTabBridge::LookupFavoritesFolder() const {
+  FolderLookup root = LookupRoot();
+  if (root.state != LookupState::kFound) {
+    return root;
+  }
+  return LookupTaggedChild(root.node, kFavoritesKey, kFlagValue);
+}
+
+TangentSavedTabBridge::FolderLookup TangentSavedTabBridge::LookupSpaceFolder(
+    const base::Uuid& space_id) const {
+  if (!space_id.is_valid()) {
+    return {};
+  }
+  FolderLookup root = LookupRoot();
+  if (root.state != LookupState::kFound) {
+    return root;
+  }
+  return LookupTaggedChild(root.node, kSpaceUuidKey,
+                           space_id.AsLowercaseString());
+}
+
+const bookmarks::BookmarkNode* TangentSavedTabBridge::EnsureRoot() {
+  FolderLookup lookup = LookupRoot();
+  if (lookup.state == LookupState::kConflict) {
     return nullptr;
   }
-  return static_cast<tab_groups::TabGroupSyncServiceImpl*>(service_)->GetModel();
+  if (lookup.state == LookupState::kFound) {
+    return lookup.node;
+  }
+  if (!ready() || !model_) {
+    return nullptr;
+  }
+  bookmarks::BookmarkNode::MetaInfoMap meta_info;
+  meta_info[kRootKey] = kFlagValue;
+  return model_->AddFolder(model_->other_node(),
+                           model_->other_node()->children().size(),
+                           u"Tangent", &meta_info);
 }
 
-void TangentSavedTabBridge::NormalizeAllGroups() {
-  if (!ready() || !service_) {
-    return;
+const bookmarks::BookmarkNode* TangentSavedTabBridge::EnsureFavoritesFolder() {
+  FolderLookup lookup = LookupFavoritesFolder();
+  if (lookup.state == LookupState::kConflict) {
+    return nullptr;
   }
-  // No migration: rows only ever need local identity minted, which covers
-  // rows created by a remote sync peer (local-only metadata does not sync).
-  // A space without a bound group simply has no Saved rows yet; its group is
-  // created by the first AddRow.
-  for (const tab_groups::SavedTabGroup* group : service_->ReadAllGroups()) {
-    if (group && group->tangent_space_id().has_value()) {
-      NormalizeGroup(*group);
+  if (lookup.state == LookupState::kFound) {
+    return lookup.node;
+  }
+  const bookmarks::BookmarkNode* root = EnsureRoot();
+  if (!root) {
+    return nullptr;
+  }
+  bookmarks::BookmarkNode::MetaInfoMap meta_info;
+  meta_info[kFavoritesKey] = kFlagValue;
+  // Keep Favorites first for the human-readable chrome://bookmarks view;
+  // authority order lives inside the folder, not among siblings.
+  return model_->AddFolder(root, 0, u"Favorites", &meta_info);
+}
+
+const bookmarks::BookmarkNode* TangentSavedTabBridge::EnsureSpaceFolder(
+    const base::Uuid& space_id,
+    const std::string& space_name) {
+  if (!space_id.is_valid()) {
+    return nullptr;
+  }
+  FolderLookup lookup = LookupSpaceFolder(space_id);
+  if (lookup.state == LookupState::kConflict) {
+    return nullptr;
+  }
+  if (lookup.state == LookupState::kFound) {
+    return lookup.node;
+  }
+  const bookmarks::BookmarkNode* root = EnsureRoot();
+  if (!root) {
+    return nullptr;
+  }
+  bookmarks::BookmarkNode::MetaInfoMap meta_info;
+  meta_info[kSpaceUuidKey] = space_id.AsLowercaseString();
+  const std::u16string title = base::UTF8ToUTF16(
+      space_name.empty() ? space_id.AsLowercaseString() : space_name);
+  return model_->AddFolder(root, root->children().size(), title, &meta_info);
+}
+
+bool TangentSavedTabBridge::IsInTangentSubtree(
+    const bookmarks::BookmarkNode* node) const {
+  FolderLookup root = LookupRoot();
+  if (root.state != LookupState::kFound) {
+    return false;
+  }
+  for (const bookmarks::BookmarkNode* current = node; current;
+       current = current->parent()) {
+    if (current == root.node) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const bookmarks::BookmarkNode* TangentSavedTabBridge::NodeForSavedId(
+    const base::Uuid& space_id,
+    const base::Uuid& saved_id,
+    bool* is_favorite) const {
+  if (!ready() || !saved_id.is_valid() || !model_) {
+    return nullptr;
+  }
+  const bookmarks::BookmarkNode* node = model_->GetNodeByUuid(
+      saved_id, bookmarks::BookmarkModel::NodeTypeForUuidLookup::kAccountNodes);
+  if (!node) {
+    node = model_->GetNodeByUuid(
+        saved_id,
+        bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  }
+  if (!node || !node->is_url()) {
+    return nullptr;
+  }
+  // Scope: the given space's folder subtree, or the profile's Favorites
+  // folder (a favorite resolves from any of the profile's spaces).
+  FolderLookup favorites = LookupFavoritesFolder();
+  if (favorites.state == LookupState::kFound) {
+    for (const bookmarks::BookmarkNode* current = node; current;
+         current = current->parent()) {
+      if (current == favorites.node) {
+        *is_favorite = true;
+        return node;
+      }
+    }
+  }
+  FolderLookup space = LookupSpaceFolder(space_id);
+  if (space.state == LookupState::kFound) {
+    for (const bookmarks::BookmarkNode* current = node; current;
+         current = current->parent()) {
+      if (current == space.node) {
+        *is_favorite = false;
+        return node;
+      }
+    }
+  }
+  return nullptr;
+}
+
+// static
+TangentSavedTabBridge::Row TangentSavedTabBridge::MakeRow(
+    const bookmarks::BookmarkNode* node,
+    bool is_favorite) {
+  Row row;
+  row.saved_id = node->uuid();
+  row.tab_id = TabUuidOf(node).value_or(base::Uuid());
+  row.url = node->url();
+  row.title = node->GetTitle();
+  row.is_favorite = is_favorite;
+  return row;
+}
+
+void TangentSavedTabBridge::AppendRowsDepthFirst(
+    const bookmarks::BookmarkNode* folder,
+    bool is_favorite,
+    std::vector<Row>* rows) const {
+  for (const auto& child : folder->children()) {
+    if (child->is_url()) {
+      rows->push_back(MakeRow(child.get(), is_favorite));
+    } else if (child->is_folder()) {
+      AppendRowsDepthFirst(child.get(), is_favorite, rows);
     }
   }
 }
 
-void TangentSavedTabBridge::NormalizeGroup(
-    const tab_groups::SavedTabGroup& group) {
-  if (!ready() || !model() || group.is_shared_tab_group() ||
-      !group.tangent_space_id().has_value()) {
+void TangentSavedTabBridge::CollectTabIdMatches(
+    const bookmarks::BookmarkNode* folder,
+    const base::Uuid& tab_id,
+    bool is_favorite,
+    std::vector<std::pair<const bookmarks::BookmarkNode*, bool>>* matches)
+    const {
+  for (const auto& child : folder->children()) {
+    if (child->is_url()) {
+      if (TabUuidOf(child.get()) == std::optional<base::Uuid>(tab_id)) {
+        matches->emplace_back(child.get(), is_favorite);
+      }
+    } else if (child->is_folder()) {
+      CollectTabIdMatches(child.get(), tab_id, is_favorite, matches);
+    }
+  }
+}
+
+void TangentSavedTabBridge::NormalizeSubtree() {
+  FolderLookup root = LookupRoot();
+  if (root.state != LookupState::kFound) {
     return;
   }
-  const base::Uuid group_id = group.saved_guid();
-  for (const tab_groups::SavedTabGroupTab& row : group.saved_tabs()) {
-    if (!row.tangent_tab_id().has_value()) {
-      model()->BindTangentTabId(group_id, row.saved_tab_guid(),
-                                base::Uuid::GenerateRandomV4());
+  NormalizeNode(root.node);
+}
+
+void TangentSavedTabBridge::NormalizeNode(
+    const bookmarks::BookmarkNode* node) {
+  if (!ready() || !model_ || !node) {
+    return;
+  }
+  if (node->is_url()) {
+    // Mint local identity for rows created by a remote sync peer. Existing
+    // identity is never rewritten; duplicates are surfaced by fail-closed
+    // lookups, not silently repaired here.
+    if (!TabUuidOf(node).has_value()) {
+      model_->SetNodeMetaInfo(node, kTabUuidKey,
+                              base::Uuid::GenerateRandomV4()
+                                  .AsLowercaseString());
     }
+    return;
+  }
+  for (const auto& child : node->children()) {
+    NormalizeNode(child.get());
   }
 }
 

@@ -531,16 +531,20 @@ proto::WorkspaceSnapshot TangentWorkspaceModel::CaptureSnapshot() const {
       }
     }
 
-    std::optional<tab_groups::SavedTabGroup> saved_group;
     TangentSavedTabBridge *saved_bridge =
         TangentSavedTabBridge::GetForProfile(profile);
+    std::vector<TangentSavedTabBridge::Row> saved_rows;
+    std::vector<TangentSavedTabBridge::Row> favorite_rows;
     if (saved_bridge) {
-      saved_group =
-          saved_bridge->GroupForSpace(base::Uuid::ParseLowercase(space_id));
-      if (saved_group) {
-        output_space->set_saved_group_guid(
-            saved_group->saved_guid().AsLowercaseString());
+      const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+      if (std::optional<base::Uuid> folder_uuid =
+              saved_bridge->SpaceFolderUuid(space_uuid)) {
+        output_space->set_saved_group_guid(folder_uuid->AsLowercaseString());
       }
+      saved_rows = saved_bridge->RowsForSpace(space_uuid);
+      // Favorites are profile-level rows that materialize into the current
+      // space's host; they participate in live-tab identity stamping below.
+      favorite_rows = saved_bridge->FavoriteRows();
     }
     std::set<std::string> captured_tab_ids;
     TabStripModel *model = space_host ? space_host->tab_strip_model() : nullptr;
@@ -569,18 +573,23 @@ proto::WorkspaceSnapshot TangentWorkspaceModel::CaptureSnapshot() const {
           tab->set_opener_tab_uuid(opener_id->AsLowercaseString());
         }
       }
-      const tab_groups::SavedTabGroupTab *saved_row = nullptr;
-      if (saved_group) {
-        for (const tab_groups::SavedTabGroupTab &candidate :
-             saved_group->saved_tabs()) {
-          if (candidate.tangent_tab_id() == tab_uuid) {
-            saved_row = &candidate;
-            break;
-          }
+      const TangentSavedTabBridge::Row *saved_row = nullptr;
+      for (const TangentSavedTabBridge::Row &candidate : saved_rows) {
+        if (candidate.tab_id == tab_uuid) {
+          saved_row = &candidate;
+          break;
+        }
+      }
+      for (const TangentSavedTabBridge::Row &candidate : favorite_rows) {
+        if (saved_row) {
+          break;
+        }
+        if (candidate.tab_id == tab_uuid) {
+          saved_row = &candidate;
         }
       }
       if (saved_row) {
-        tab->set_saved_guid(saved_row->saved_tab_guid().AsLowercaseString());
+        tab->set_saved_guid(saved_row->saved_id.AsLowercaseString());
       }
       CaptureLiveTab(contents, tab);
     }
@@ -594,13 +603,14 @@ proto::WorkspaceSnapshot TangentWorkspaceModel::CaptureSnapshot() const {
 
     // Saved placeholders are durable non-live metadata, not a second live tab
     // authority. Their recovery order is separate from host-owned live order.
-    for (const tab_groups::SavedTabGroupTab &saved_row :
-         saved_group ? saved_group->saved_tabs()
-                     : std::vector<tab_groups::SavedTabGroupTab>()) {
-      if (!saved_row.tangent_tab_id().has_value()) {
+    // Only the space's own rows are captured here: favorites are
+    // profile-level (they live in the profile's Favorites folder, not in any
+    // space) and are not per-space recovery data.
+    for (const TangentSavedTabBridge::Row &saved_row : saved_rows) {
+      if (!saved_row.tab_id.is_valid()) {
         continue;
       }
-      const base::Uuid tab_uuid = *saved_row.tangent_tab_id();
+      const base::Uuid tab_uuid = saved_row.tab_id;
       const std::string tab_id = tab_uuid.AsLowercaseString();
       if (!captured_tab_ids.insert(tab_id).second) {
         continue;
@@ -610,24 +620,24 @@ proto::WorkspaceSnapshot TangentWorkspaceModel::CaptureSnapshot() const {
       tab->set_tab_uuid(tab_id);
       tab->set_profile_key(space.profile_key);
       tab->set_space_uuid(space_id);
-      tab->set_pinned(saved_row.tangent_unloaded_favorite().value_or(false));
-      tab->set_saved_guid(saved_row.saved_tab_guid().AsLowercaseString());
+      tab->set_pinned(saved_row.is_favorite);
+      tab->set_saved_guid(saved_row.saved_id.AsLowercaseString());
       tab->set_lifecycle(proto::TAB_LIFECYCLE_SAVED_UNLOADED);
-      tab->set_fallback_url(saved_row.url().spec());
-      tab->set_fallback_title(base::UTF16ToUTF8(saved_row.title()));
+      tab->set_fallback_url(saved_row.url.spec());
+      tab->set_fallback_title(base::UTF16ToUTF8(saved_row.title));
 
-      // SavedTabGroup owns the Saved row's URL/title/order. The Tangent
-      // snapshot copies its payload only as recovery data so a damaged or
-      // temporarily unavailable Chromium store cannot make an unloaded row
-      // unrecoverable. This is a pure read; serialization never repairs the
-      // live model.
+      // BookmarkModel owns the Saved row's URL/title/order/hierarchy. The
+      // Tangent snapshot copies its payload only as recovery data so a
+      // damaged or temporarily unavailable Chromium store cannot make an
+      // unloaded row unrecoverable. This is a pure read; serialization never
+      // repairs the live model.
       if (tab->fallback_url().empty() && loaded_snapshot_) {
         auto previous = std::ranges::find_if(
             loaded_snapshot_->tabs(), [&](const proto::TabSnapshot &prior) {
               return prior.tab_uuid() == tab_id &&
                      prior.space_uuid() == space_id &&
                      prior.saved_guid() ==
-                         saved_row.saved_tab_guid().AsLowercaseString();
+                         saved_row.saved_id.AsLowercaseString();
             });
         if (previous != loaded_snapshot_->tabs().end()) {
           tab->set_fallback_url(previous->fallback_url());

@@ -7,28 +7,47 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/memory/raw_ptr.h"
 #include "base/observer_list.h"
+#include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
 #include "base/uuid.h"
-#include "components/saved_tab_groups/public/saved_tab_group.h"
-#include "components/saved_tab_groups/public/tab_group_sync_service.h"
+#include "components/bookmarks/browser/base_bookmark_model_observer.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "url/gurl.h"
 
-class GURL;
 class Profile;
-
-namespace tab_groups {
-class SavedTabGroupModel;
-}
 
 namespace tangent {
 
-// This bridge observes the underlying service exactly once per Profile. Views
-// observe this bridge only for invalidation; they never cache saved state.
+// The one profile-scoped seam between Tangent's workspace and Chromium's
+// BookmarkModel (docs/tab-model.md). The saved layer is a hidden per-profile
+// subtree:
+//
+//   other_node
+//   └── "Tangent" root folder            meta_info: tangent.root = "1"
+//       ├── "Favorites" folder           meta_info: tangent.favorites = "1"
+//       │   └── rows (profile-wide favorites; child order = THE order)
+//       └── one folder per space         meta_info: tangent.space_uuid
+//           └── rows and nested user folders
+//
+// A row is a URL BookmarkNode. Its durable saved id is the node's uuid()
+// (stable, synced). `tangent.tab_uuid` node meta_info (stock, synced API)
+// binds the live materialization. Favorite membership IS membership in the
+// Favorites folder; favorite order IS that folder's child order — there is
+// no separate favorite bit anywhere.
+//
+// This bridge observes the profile's BookmarkModel exactly once per Profile.
+// Views observe this bridge only for invalidation; they never cache saved
+// state. Before Ready, missing folders mean "not loaded": the bridge never
+// creates, deletes, repairs, or repoints anything. Folders are created
+// lazily on first write. Duplicate tagged folders (or duplicate tab_uuid
+// bindings) are corrupt input and fail closed.
 class TangentSavedTabBridge final
     : public base::SupportsUserData::Data,
-      public tab_groups::TabGroupSyncService::Observer {
+      public bookmarks::BaseBookmarkModelObserver {
  public:
   enum class State { kLoading, kReady, kDestroyed };
 
@@ -38,9 +57,19 @@ class TangentSavedTabBridge final
     virtual void OnTangentSavedTabsDestroyed() = 0;
   };
 
+  // A pure-value projection of one saved row. Views and serializers re-read
+  // rows on every invalidation; they never retain BookmarkNode pointers.
   struct Row {
-    base::Uuid group_id;
-    tab_groups::SavedTabGroupTab tab;
+    // BookmarkNode::uuid() — the durable saved id.
+    base::Uuid saved_id;
+    // `tangent.tab_uuid` meta_info — the durable Tangent tab identity while
+    // unloaded. Invalid only for a just-synced row NormalizeSubtree has not
+    // yet reached.
+    base::Uuid tab_id;
+    GURL url;
+    std::u16string title;
+    // The row lives in the profile's Favorites folder.
+    bool is_favorite = false;
   };
 
   static TangentSavedTabBridge* GetForProfile(Profile* profile);
@@ -55,69 +84,140 @@ class TangentSavedTabBridge final
   void AddObserver(Observer* observer);
   void RemoveObserver(Observer* observer);
 
-  std::optional<tab_groups::SavedTabGroup> GroupForSpace(
-      const base::Uuid& space_id) const;
+  // The space folder's node uuid, for durable references to the backing
+  // container. Absent when the space has no folder yet (no saved rows) or on
+  // duplicate-folder conflict.
+  std::optional<base::Uuid> SpaceFolderUuid(const base::Uuid& space_id) const;
+
+  // The committed space folder's rows, depth-first, emitted FLAT (folder UI
+  // is a later feature). Empty on absence or conflict.
+  std::vector<Row> RowsForSpace(const base::Uuid& space_id) const;
+
+  // The profile's favorites in authority order (the Favorites folder walk).
+  std::vector<Row> FavoriteRows() const;
+
+  // Resolves a row by durable saved id, scoped to the given space's folder
+  // plus the profile's Favorites folder (a favorite resolves from any space
+  // of its profile).
   std::optional<Row> RowForSavedId(const base::Uuid& space_id,
                                    const base::Uuid& saved_id) const;
+
+  // Resolves the row bound to a durable tab id: the space folder subtree
+  // plus the Favorites folder. Duplicate bindings fail closed.
   std::optional<Row> RowForTabId(const base::Uuid& space_id,
                                  const base::Uuid& tab_id) const;
 
-  // Adds the first row and its group in one model mutation. Existing groups
-  // receive a fully-bound row in one AddTab mutation. A remotely deleted group
-  // is never resurrected under its old GUID.
+  // Appends (or inserts at `position`) a row in the space's folder, minting
+  // the root/space folders on first write. An existing binding of `tab_id`
+  // in this space or in Favorites is returned idempotently; a binding in
+  // another space fails (identity is never rewritten). Returns the new
+  // row's durable saved id.
   std::optional<base::Uuid> AddRow(const base::Uuid& space_id,
                                    const std::string& space_name,
                                    const GURL& url,
                                    const std::u16string& title,
                                    std::optional<size_t> position,
                                    const base::Uuid& tab_id);
-  bool SetUnloadedFavorite(const base::Uuid& space_id,
-                           const base::Uuid& saved_id,
-                           std::optional<bool> favorite);
+
+  // Favorite = the row lives in the Favorites folder. Favoriting MOVES the node
+  // into Favorites (profile-wide promotion); unfavoriting moves it into the
+  // CURRENT space's folder (`space_id`, created lazily). Both are single
+  // BookmarkModel::Move calls — atomic, observed, synced.
+  bool SetFavorite(const base::Uuid& space_id,
+                   const std::string& space_name,
+                   const base::Uuid& saved_id,
+                   bool favorite);
+
   bool RemoveRow(const base::Uuid& space_id, const base::Uuid& saved_id);
+
+  // Unload transaction bookkeeping. Membership already encodes favorite
+  // state, so CommitUnload writes nothing; the map exists so a canceled
+  // beforeunload and an actual model removal remain distinguishable
+  // transaction outcomes.
   bool BeginUnload(const base::Uuid& space_id,
                    const base::Uuid& saved_id,
-                   const base::Uuid& tab_id,
-                   bool favorite);
+                   const base::Uuid& tab_id);
   void CommitUnload(const base::Uuid& tab_id);
   void CancelUnload(const base::Uuid& tab_id);
 
-  // TabGroupSyncService::Observer:
-  void OnInitialized() override;
-  void OnWillBeDestroyed() override;
-  void OnTabGroupAdded(const tab_groups::SavedTabGroup& group,
-                       tab_groups::TriggerSource source) override;
-  void OnTabGroupUpdated(const tab_groups::SavedTabGroup& group,
-                         tab_groups::TriggerSource source) override;
-  void OnTabGroupRemoved(const base::Uuid& sync_id,
-                         tab_groups::TriggerSource source) override;
-  void OnTabGroupMigrated(const tab_groups::SavedTabGroup& new_group,
-                          const base::Uuid& old_sync_id,
-                          tab_groups::TriggerSource source) override;
-  void OnTabGroupsReordered(tab_groups::TriggerSource source) override;
+  // bookmarks::BaseBookmarkModelObserver:
+  void BookmarkModelChanged() override;
+  void BookmarkModelLoaded(bool ids_reassigned) override;
+  void BookmarkModelBeingDeleted() override;
+  void BookmarkNodeAdded(const bookmarks::BookmarkNode* parent,
+                         size_t index,
+                         bool added_by_user) override;
+  void BookmarkNodeRemoved(const bookmarks::BookmarkNode* parent,
+                           size_t old_index,
+                           const bookmarks::BookmarkNode* node,
+                           const std::set<GURL>& removed_urls,
+                           const base::Location& location) override;
+  void BookmarkNodeMoved(const bookmarks::BookmarkNode* old_parent,
+                         size_t old_index,
+                         const bookmarks::BookmarkNode* new_parent,
+                         size_t new_index) override;
+  void BookmarkNodeChanged(const bookmarks::BookmarkNode* node) override;
+  void BookmarkMetaInfoChanged(const bookmarks::BookmarkNode* node) override;
+  void BookmarkNodeFaviconChanged(const bookmarks::BookmarkNode* node) override;
 
  private:
   enum class LookupState { kAbsent, kFound, kConflict };
-  struct GroupLookup {
+  struct FolderLookup {
     LookupState state = LookupState::kAbsent;
-    std::optional<tab_groups::SavedTabGroup> group;
+    raw_ptr<const bookmarks::BookmarkNode> node = nullptr;
   };
 
   explicit TangentSavedTabBridge(Profile* profile);
 
-  GroupLookup LookupGroupForSpace(const base::Uuid& space_id) const;
-  tab_groups::SavedTabGroupModel* model() const;
-  void NormalizeAllGroups();
-  void NormalizeGroup(const tab_groups::SavedTabGroup& group);
+  // Fail-closed tagged-folder resolution. A duplicate tagged folder is
+  // corrupt input: reads return nothing and writes refuse rather than
+  // choosing by child order.
+  FolderLookup LookupTaggedChild(const bookmarks::BookmarkNode* parent,
+                                 const std::string& key,
+                                 const std::string& value) const;
+  FolderLookup LookupRoot() const;
+  FolderLookup LookupFavoritesFolder() const;
+  FolderLookup LookupSpaceFolder(const base::Uuid& space_id) const;
+
+  // Lazy creation on first write. Conflict → nullptr (never mint a second
+  // tagged folder next to a corrupt pair).
+  const bookmarks::BookmarkNode* EnsureRoot();
+  const bookmarks::BookmarkNode* EnsureFavoritesFolder();
+  const bookmarks::BookmarkNode* EnsureSpaceFolder(
+      const base::Uuid& space_id,
+      const std::string& space_name);
+
+  bool IsInTangentSubtree(const bookmarks::BookmarkNode* node) const;
+  const bookmarks::BookmarkNode* NodeForSavedId(const base::Uuid& space_id,
+                                                const base::Uuid& saved_id,
+                                                bool* is_favorite) const;
+  static Row MakeRow(const bookmarks::BookmarkNode* node, bool is_favorite);
+  void AppendRowsDepthFirst(const bookmarks::BookmarkNode* folder,
+                            bool is_favorite,
+                            std::vector<Row>* rows) const;
+  void CollectTabIdMatches(
+      const bookmarks::BookmarkNode* folder,
+      const base::Uuid& tab_id,
+      bool is_favorite,
+      std::vector<std::pair<const bookmarks::BookmarkNode*, bool>>* matches)
+      const;
+
+  // Mints `tangent.tab_uuid` for rows lacking it (sync-created rows), on
+  // Ready and on node-added. Existing identity is never rewritten.
+  void NormalizeSubtree();
+  void NormalizeNode(const bookmarks::BookmarkNode* node);
+
   void NotifyChanged();
 
-  raw_ptr<tab_groups::TabGroupSyncService> service_ = nullptr;
+  raw_ptr<bookmarks::BookmarkModel> model_ = nullptr;
+  base::ScopedObservation<bookmarks::BookmarkModel,
+                          bookmarks::BookmarkModelObserver>
+      model_observation_{this};
   State state_ = State::kLoading;
   base::ObserverList<Observer> observers_;
   struct PendingUnload {
     base::Uuid space_id;
     base::Uuid saved_id;
-    bool favorite = false;
   };
   std::map<base::Uuid, PendingUnload> pending_unloads_;
 };

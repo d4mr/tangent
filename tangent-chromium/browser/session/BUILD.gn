@@ -34,5 +34,10 @@ source_set("unit_tests") {
     "//base/test:test_support",
     "//crypto",
     "//testing/gtest",
+
+    # The saved-tab bridge suite rides this registered target into the
+    # unit_tests binary (chrome/test/BUILD.gn lists only
+    # session/workspace/extensions Tangent targets).
+    "//tangent/browser/saved_tabs:unit_tests",
   ]
 }

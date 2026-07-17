@@ -20,14 +20,9 @@ PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
 # Cohesive Chromium-component extensions are kept as normal unified patches
 # instead of dozens of string replacements. Each patch has a durable marker,
 # is applied exactly once, and fails closed if the pinned upstream tree no
-# longer matches.
-PATCHES = [
-    (
-        "saved-tab-local-metadata.patch",
-        "components/saved_tab_groups/proto/local_tab_group_data.proto",
-        "tangent_tab_uuid",
-    ),
-]
+# longer matches. (Currently empty: the saved layer moved onto stock
+# BookmarkModel meta_info, retiring the saved-tab-local-metadata fork patch.)
+PATCHES = []
 
 EDITS = [
     # (file, anchor, insertion, marker-that-means-already-applied)

@@ -4,7 +4,9 @@
 #include "tangent/browser/extensions/extension_topology.h"
 
 #include <algorithm>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -23,6 +25,10 @@ namespace tangent {
 
 namespace {
 
+using DerivedTabFacts = ExtensionTopology::DerivedTabFacts;
+using DerivedWindowState = ExtensionTopology::DerivedWindowState;
+using Kind = ExtensionTopologyEvent::Kind;
+
 ViewportId NewViewportId() {
   return ViewportId(base::Uuid::GenerateRandomV4());
 }
@@ -31,20 +37,54 @@ SpaceUuid NewSpaceUuid() {
   return SpaceUuid(base::Uuid::GenerateRandomV4());
 }
 
-TangentTabUuid NewTangentTabUuid() {
-  return TangentTabUuid(base::Uuid::GenerateRandomV4());
-}
+// Deterministic fake of the workspace-derived projection: each entry stands
+// in for "viewport -> committed space host TabStripModel".
+class FakeProjectionSource final : public ExtensionTopology::ProjectionSource {
+ public:
+  std::vector<ViewportId> Viewports() override {
+    std::vector<ViewportId> result;
+    for (const auto& [viewport_id, state] : windows_) {
+      result.push_back(viewport_id);
+    }
+    return result;
+  }
+
+  std::optional<DerivedWindowState> Derive(
+      const ViewportId& viewport_id) override {
+    auto it = windows_.find(viewport_id);
+    return it == windows_.end() ? std::nullopt
+                                : std::make_optional(it->second);
+  }
+
+  // std::map for reference stability: tests hold references across Upserts.
+  DerivedWindowState& Upsert(const ViewportId& viewport_id) {
+    return windows_[viewport_id];
+  }
+
+  void Remove(const ViewportId& viewport_id) { windows_.erase(viewport_id); }
+
+  void Clear() { windows_.clear(); }
+
+ private:
+  std::map<ViewportId, DerivedWindowState> windows_;
+};
 
 class ExtensionTopologyTest : public testing::Test {
  protected:
   void SetUp() override {
     topology_ = ExtensionTopology::GetInstance();
     topology_->ResetForTesting();
+    topology_->SetProjectionSource(&source_);
     topology_->SetEventSink(base::BindRepeating(
         &ExtensionTopologyTest::RecordEvents, base::Unretained(this)));
   }
 
-  void TearDown() override { topology_->ResetForTesting(); }
+  void TearDown() override {
+    topology_->ResetForTesting();
+    // Drop derived raw pointers before the WebContents they reference die.
+    source_.Clear();
+    web_contents_.clear();
+  }
 
   content::WebContents* CreateWebContents(Profile* profile = nullptr) {
     auto contents = content::WebContentsTester::CreateTestWebContents(
@@ -60,39 +100,22 @@ class ExtensionTopologyTest : public testing::Test {
         profile ? profile : &profile_, nullptr);
   }
 
-  LogicalWindowId RegisterWindow(ViewportId viewport_id,
-                                 Profile* profile = nullptr) {
-    auto result =
-        topology_->RegisterWindow(viewport_id, profile ? profile : &profile_);
-    EXPECT_TRUE(result.has_value());
-    return result.has_value() ? result.value() : LogicalWindowId{0};
+  DerivedWindowState& AddViewport(const ViewportId& viewport_id,
+                                  Profile* profile = nullptr) {
+    DerivedWindowState& state = source_.Upsert(viewport_id);
+    state.space_id = NewSpaceUuid();
+    state.profile = profile ? profile : &profile_;
+    return state;
   }
 
-  TangentTabUuid RegisterTab(
-      LogicalWindowId window_id,
-      content::WebContents* contents,
-      size_t index,
-      bool make_active = false,
-      std::optional<ExtensionTabId> opener = std::nullopt,
-      Profile* profile = nullptr,
-      std::optional<TangentTabUuid> tangent_id = std::nullopt,
-      std::optional<ExtensionTabId> extension_id = std::nullopt) {
-    LogicalTabRegistration registration;
-    registration.tangent_tab_id = tangent_id.value_or(NewTangentTabUuid());
-    registration.extension_tab_id =
-        extension_id.value_or(ExtensionTabId{next_extension_tab_id_++});
-    registration.window_id = window_id;
-    registration.space_id = NewSpaceUuid();
-    registration.profile = profile ? profile : &profile_;
-    registration.contents = contents;
-    registration.index = index;
-    registration.make_active = make_active;
-    registration.opener_tab_id = opener;
-    EXPECT_TRUE(topology_->RegisterTab(registration).has_value());
-    return registration.tangent_tab_id;
+  static void AddTab(DerivedWindowState& state,
+                     content::WebContents* contents) {
+    DerivedTabFacts facts;
+    facts.contents = contents;
+    state.tabs.push_back(std::move(facts));
   }
 
-  size_t CountEvents(ExtensionTopologyEvent::Kind kind) const {
+  size_t CountEvents(Kind kind) const {
     size_t result = 0;
     for (const auto& batch : event_batches_) {
       result += static_cast<size_t>(std::ranges::count_if(
@@ -101,6 +124,17 @@ class ExtensionTopologyTest : public testing::Test {
           }));
     }
     return result;
+  }
+
+  const ExtensionTopologyEvent* FindEvent(Kind kind) const {
+    for (const auto& batch : event_batches_) {
+      for (const auto& event : batch) {
+        if (event.kind == kind) {
+          return &event;
+        }
+      }
+    }
+    return nullptr;
   }
 
   void RecordEvents(ExtensionTopology::EventBatch batch) {
@@ -116,120 +150,193 @@ class ExtensionTopologyTest : public testing::Test {
   TestingProfile profile_{base::CreateUniqueTempDirectoryScopedToTest()};
   TestingProfile other_profile_{
       base::CreateUniqueTempDirectoryScopedToTest()};
+  FakeProjectionSource source_;
   raw_ptr<ExtensionTopology> topology_ = nullptr;
-  int32_t next_extension_tab_id_ = 1000;
   std::vector<std::unique_ptr<content::WebContents>> web_contents_;
   std::vector<ExtensionTopology::EventBatch> event_batches_;
 };
 
-TEST_F(ExtensionTopologyTest, WindowIdsAreUniqueAndLookupsAreStable) {
-  const ViewportId first_viewport = NewViewportId();
-  const ViewportId second_viewport = NewViewportId();
-  const LogicalWindowId first = RegisterWindow(first_viewport);
-  const LogicalWindowId same_key = RegisterWindow(first_viewport);
-  const LogicalWindowId second = RegisterWindow(second_viewport);
-  const LogicalWindowId other_profile =
-      RegisterWindow(first_viewport, &other_profile_);
+TEST_F(ExtensionTopologyTest, WindowAndTabIdsAreStableAcrossEmitsAndReorders) {
+  const ViewportId viewport = NewViewportId();
+  content::WebContents* first = CreateWebContents();
+  content::WebContents* second = CreateWebContents();
+  DerivedWindowState& state = AddViewport(viewport);
+  AddTab(state, first);
+  AddTab(state, second);
+  state.active_index = 0;
+  topology_->EmitDiffs();
 
-  EXPECT_EQ(first, same_key);
-  EXPECT_NE(first, second);
-  EXPECT_NE(first, other_profile);
-  EXPECT_NE(second, other_profile);
-  EXPECT_EQ(CountEvents(ExtensionTopologyEvent::Kind::kWindowCreated), 3u);
+  const std::optional<LogicalWindowSnapshot> window =
+      topology_->WindowForViewportAndProfile(viewport, &profile_);
+  ASSERT_TRUE(window);
+  ASSERT_EQ(window->tabs.size(), 2u);
+  const LogicalWindowId window_id = window->id;
+  const ExtensionTabId first_id = window->tabs[0];
+  const ExtensionTabId second_id = window->tabs[1];
+  EXPECT_NE(first_id, second_id);
+  EXPECT_EQ(window->active_tab, first_id);
 
-  ASSERT_TRUE(
-      topology_->WindowForViewportAndProfile(first_viewport, &profile_));
-  EXPECT_EQ(
-      topology_->WindowForViewportAndProfile(first_viewport, &profile_)->id,
-      first);
-  EXPECT_EQ(topology_->WindowsForProfile(&profile_).size(), 2u);
-  EXPECT_EQ(topology_->WindowsForProfile(&other_profile_).size(), 1u);
-  EXPECT_TRUE(topology_->CheckInvariants());
+  // Same durable identity through every lookup path.
+  ASSERT_TRUE(topology_->TabForContents(first));
+  EXPECT_EQ(topology_->TabForContents(first)->extension_tab_id, first_id);
+  ASSERT_TRUE(topology_->TabByExtensionId(first_id));
+  EXPECT_EQ(topology_->TabByExtensionId(first_id)->contents.get(), first);
+  EXPECT_EQ(topology_->WindowsForProfile(&profile_).size(), 1u);
+  EXPECT_TRUE(topology_->WindowsForProfile(&other_profile_).empty());
+  ASSERT_TRUE(topology_->WindowById(window_id));
 
-  auto invalid_viewport =
-      topology_->RegisterWindow(ViewportId{base::Uuid()}, &profile_);
-  ASSERT_FALSE(invalid_viewport.has_value());
-  EXPECT_EQ(invalid_viewport.error(), ExtensionTopologyError::kInvalidArgument);
-  auto null_profile = topology_->RegisterWindow(NewViewportId(), nullptr);
-  ASSERT_FALSE(null_profile.has_value());
-  EXPECT_EQ(null_profile.error(), ExtensionTopologyError::kInvalidArgument);
+  // Reorder in the authoritative (fake) model; ids must not change.
+  std::swap(state.tabs[0], state.tabs[1]);
+  state.active_index = 1;  // Still `first`.
+  topology_->EmitDiffs();
+
+  const std::vector<LogicalTabSnapshot> tabs =
+      topology_->TabsForWindow(window_id);
+  ASSERT_EQ(tabs.size(), 2u);
+  EXPECT_EQ(tabs[0].extension_tab_id, second_id);
+  EXPECT_EQ(tabs[1].extension_tab_id, first_id);
+  EXPECT_EQ(tabs[0].index, 0u);
+  EXPECT_EQ(tabs[1].index, 1u);
+  EXPECT_TRUE(tabs[1].active);
+  EXPECT_EQ(topology_->WindowForViewportAndProfile(viewport, &profile_)->id,
+            window_id);
 }
 
-TEST_F(ExtensionTopologyTest, NestedTransactionsBatchAndRollbackAtomically) {
+TEST_F(ExtensionTopologyTest, CommittedChangeEmitsOneLogicalBatch) {
+  const ViewportId viewport = NewViewportId();
+  content::WebContents* first = CreateWebContents();
+  DerivedWindowState& state = AddViewport(viewport);
+  AddTab(state, first);
+  state.active_index = 0;
+  state.focused = true;
+  topology_->EmitDiffs();
+
+  // Initial projection: one batch with created window/tab, activation, focus.
+  ASSERT_EQ(event_batches_.size(), 1u);
+  EXPECT_EQ(CountEvents(Kind::kWindowCreated), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabCreated), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabActivated), 1u);
+  EXPECT_EQ(CountEvents(Kind::kWindowPresentationChanged), 1u);
+  ASSERT_EQ(event_batches_[0][0].kind, Kind::kWindowCreated);
+
+  // No authoritative change: no batch.
+  event_batches_.clear();
+  topology_->EmitDiffs();
+  EXPECT_TRUE(event_batches_.empty());
+
+  // New tab in the host model -> exactly one batch, one created event.
+  content::WebContents* second = CreateWebContents();
+  AddTab(state, second);
+  topology_->EmitDiffs();
+  ASSERT_EQ(event_batches_.size(), 1u);
+  ASSERT_EQ(event_batches_[0].size(), 1u);
+  EXPECT_EQ(event_batches_[0][0].kind, Kind::kTabCreated);
+  ASSERT_TRUE(event_batches_[0][0].tab);
+  EXPECT_EQ(event_batches_[0][0].tab->index, 1u);
+
+  // Reorder -> one batch containing the logical move with previous index.
+  event_batches_.clear();
+  std::swap(state.tabs[0], state.tabs[1]);
+  state.active_index = 1;
+  topology_->EmitDiffs();
+  ASSERT_EQ(event_batches_.size(), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabMoved), 2u);
+  const ExtensionTopologyEvent* moved = FindEvent(Kind::kTabMoved);
+  ASSERT_TRUE(moved);
+  ASSERT_TRUE(moved->previous_index);
+
+  // Pin -> one batch, one kTabUpdated{kPinned}.
+  event_batches_.clear();
+  state.tabs[0].pinned = true;
+  topology_->EmitDiffs();
+  ASSERT_EQ(event_batches_.size(), 1u);
+  ASSERT_EQ(event_batches_[0].size(), 1u);
+  EXPECT_EQ(event_batches_[0][0].kind, Kind::kTabUpdated);
+  EXPECT_EQ(event_batches_[0][0].tab_changes,
+            std::vector<LogicalTabChange>{LogicalTabChange::kPinned});
+
+  // Activate the other tab -> activation plus its highlight update.
+  event_batches_.clear();
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  ASSERT_EQ(event_batches_.size(), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabActivated), 1u);
+
+  // Focus loss -> presentation change only.
+  event_batches_.clear();
+  state.focused = false;
+  topology_->EmitDiffs();
+  ASSERT_EQ(event_batches_.size(), 1u);
+  ASSERT_EQ(event_batches_[0].size(), 1u);
+  EXPECT_EQ(event_batches_[0][0].kind, Kind::kWindowPresentationChanged);
+  EXPECT_EQ(event_batches_[0][0].window_changes,
+            std::vector<LogicalWindowChange>{LogicalWindowChange::kFocused});
+  ASSERT_TRUE(event_batches_[0][0].window);
+  EXPECT_FALSE(event_batches_[0][0].window->focused);
+}
+
+TEST_F(ExtensionTopologyTest, ProfileSwitchAllocatesFreshWindowId) {
   const ViewportId viewport = NewViewportId();
   content::WebContents* contents = CreateWebContents();
-  LogicalWindowId window{0};
-  TangentTabUuid tab{base::Uuid()};
+  DerivedWindowState& state = AddViewport(viewport);
+  AddTab(state, contents);
+  state.active_index = 0;
+  topology_->EmitDiffs();
 
-  {
-    auto outer = topology_->BeginTransaction();
-    window = RegisterWindow(viewport);
-    {
-      auto inner = topology_->BeginTransaction();
-      tab = RegisterTab(window, contents, 0);
-      EXPECT_TRUE(inner.Commit().has_value());
-    }
-    EXPECT_TRUE(event_batches_.empty());
-    EXPECT_TRUE(outer.Commit().has_value());
-  }
-
-  ASSERT_EQ(event_batches_.size(), 1u);
-  EXPECT_EQ(event_batches_[0].size(), 3u);
-  EXPECT_EQ(event_batches_[0][0].kind,
-            ExtensionTopologyEvent::Kind::kWindowCreated);
-  EXPECT_EQ(event_batches_[0][1].kind,
-            ExtensionTopologyEvent::Kind::kTabCreated);
-  EXPECT_EQ(event_batches_[0][2].kind,
-            ExtensionTopologyEvent::Kind::kTabActivated);
-  EXPECT_TRUE(topology_->TabByUuid(tab));
-
+  const LogicalWindowId old_id =
+      topology_->WindowForViewportAndProfile(viewport, &profile_)->id;
   event_batches_.clear();
-  const ViewportId rolled_back_viewport = NewViewportId();
-  LogicalWindowId rolled_back_window{0};
-  {
-    auto transaction = topology_->BeginTransaction();
-    rolled_back_window = RegisterWindow(rolled_back_viewport);
-  }
-  EXPECT_FALSE(topology_->WindowById(rolled_back_window));
-  EXPECT_FALSE(
-      topology_->WindowForViewportAndProfile(rolled_back_viewport, &profile_));
-  EXPECT_TRUE(event_batches_.empty());
 
-  LogicalWindowId nested_abort_window{0};
-  auto outer = topology_->BeginTransaction();
-  nested_abort_window = RegisterWindow(NewViewportId());
-  {
-    auto inner = topology_->BeginTransaction();
-    EXPECT_TRUE(
-        topology_->SetWindowPresentation(nested_abort_window, true, true)
-            .has_value());
-  }
-  auto result = outer.Commit();
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error(), ExtensionTopologyError::kInvariantViolation);
-  EXPECT_FALSE(topology_->WindowById(nested_abort_window));
-  EXPECT_TRUE(event_batches_.empty());
-  EXPECT_TRUE(topology_->CheckInvariants());
+  // The viewport commits a space of another profile: derived window swaps
+  // profile and contents wholesale.
+  content::WebContents* other_contents = CreateWebContents(&other_profile_);
+  state.profile = &other_profile_;
+  state.space_id = NewSpaceUuid();
+  state.tabs.clear();
+  AddTab(state, other_contents);
+  state.active_index = 0;
+  topology_->EmitDiffs();
+
+  const std::optional<LogicalWindowSnapshot> new_window =
+      topology_->WindowForViewportAndProfile(viewport, &other_profile_);
+  ASSERT_TRUE(new_window);
+  EXPECT_NE(new_window->id, old_id);
+  EXPECT_FALSE(topology_->WindowById(old_id));
+  EXPECT_FALSE(topology_->WindowForViewportAndProfile(viewport, &profile_));
+
+  // One batch: the old profile's window retires, the new one appears.
+  ASSERT_EQ(event_batches_.size(), 1u);
+  EXPECT_EQ(CountEvents(Kind::kWindowRemoved), 1u);
+  EXPECT_EQ(CountEvents(Kind::kWindowCreated), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabRemoved), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabCreated), 1u);
+  const ExtensionTopologyEvent* removed = FindEvent(Kind::kWindowRemoved);
+  ASSERT_TRUE(removed);
+  ASSERT_TRUE(removed->window);
+  EXPECT_EQ(removed->window->id, old_id);
+  EXPECT_EQ(removed->window->profile.get(), &profile_);
+  const ExtensionTopologyEvent* created = FindEvent(Kind::kWindowCreated);
+  ASSERT_TRUE(created);
+  EXPECT_EQ(created->window->profile.get(), &other_profile_);
 }
 
-TEST_F(ExtensionTopologyTest, EventSinkMayQueryAndMutateCommittedTopology) {
-  const LogicalWindowId window = RegisterWindow(NewViewportId());
+TEST_F(ExtensionTopologyTest, EventSinkMayQueryAndReenterEmit) {
+  const ViewportId viewport = NewViewportId();
   content::WebContents* contents = CreateWebContents();
-  event_batches_.clear();
+  DerivedWindowState& state = AddViewport(viewport);
 
   bool queried_committed_tab = false;
-  bool reentrant_mutation_succeeded = false;
   bool did_reenter = false;
   topology_->SetEventSink(base::BindRepeating(
-      [](ExtensionTopology* topology,
+      [](ExtensionTopology* topology, FakeProjectionSource* source,
+         const ViewportId* viewport,
          std::vector<ExtensionTopology::EventBatch>* batches,
-         bool* queried_committed_tab, bool* reentrant_mutation_succeeded,
-         bool* did_reenter, ExtensionTopology::EventBatch batch) {
-        std::optional<TangentTabUuid> created_tab;
+         bool* queried_committed_tab, bool* did_reenter,
+         ExtensionTopology::EventBatch batch) {
+        std::optional<ExtensionTabId> created_tab;
         for (const auto& event : batch) {
-          if (event.kind == ExtensionTopologyEvent::Kind::kTabCreated &&
-              event.tab) {
-            created_tab = event.tab->tangent_tab_id;
+          if (event.kind == Kind::kTabCreated && event.tab) {
+            created_tab = event.tab->extension_tab_id;
           }
         }
         batches->push_back(std::move(batch));
@@ -237,333 +344,196 @@ TEST_F(ExtensionTopologyTest, EventSinkMayQueryAndMutateCommittedTopology) {
           return;
         }
         *did_reenter = true;
-        auto snapshot = topology->TabByUuid(*created_tab);
+        // The emitted batch reflects the already-overwritten cache: the tab
+        // is queryable from inside the sink.
+        auto snapshot = topology->TabByExtensionId(*created_tab);
         *queried_committed_tab = snapshot && snapshot->contents;
-        *reentrant_mutation_succeeded =
-            topology->SetTabPinned(*created_tab, true).has_value();
+        // Mutate the authority (fake host model) and re-enter the emitter.
+        source->Upsert(*viewport).tabs[0].pinned = true;
+        topology->EmitDiffs();
       },
-      topology_, &event_batches_, &queried_committed_tab,
-      &reentrant_mutation_succeeded, &did_reenter));
+      topology_.get(), &source_, &viewport, &event_batches_,
+      &queried_committed_tab, &did_reenter));
 
-  const TangentTabUuid tab = RegisterTab(window, contents, 0);
+  AddTab(state, contents);
+  state.active_index = 0;
+  topology_->EmitDiffs();
 
+  EXPECT_TRUE(did_reenter);
   EXPECT_TRUE(queried_committed_tab);
-  EXPECT_TRUE(reentrant_mutation_succeeded);
-  ASSERT_TRUE(topology_->TabByUuid(tab));
-  EXPECT_TRUE(topology_->TabByUuid(tab)->pinned);
   ASSERT_EQ(event_batches_.size(), 2u);
-  ASSERT_FALSE(event_batches_[0].empty());
-  ASSERT_TRUE(event_batches_[0][0].tab);
-  EXPECT_FALSE(event_batches_[0][0].tab->pinned);
   ASSERT_EQ(event_batches_[1].size(), 1u);
-  EXPECT_EQ(event_batches_[1][0].kind,
-            ExtensionTopologyEvent::Kind::kTabUpdated);
+  EXPECT_EQ(event_batches_[1][0].kind, Kind::kTabUpdated);
   EXPECT_EQ(event_batches_[1][0].tab_changes,
             std::vector<LogicalTabChange>{LogicalTabChange::kPinned});
+  ASSERT_TRUE(topology_->TabForContents(contents));
+  EXPECT_TRUE(topology_->TabForContents(contents)->pinned);
 }
 
-TEST_F(ExtensionTopologyTest, PresentationMaintainsGlobalFocusAndMountRules) {
-  const ViewportId first_viewport = NewViewportId();
-  const ViewportId second_viewport = NewViewportId();
-  const LogicalWindowId first = RegisterWindow(first_viewport);
-  const LogicalWindowId same_viewport_other_profile =
-      RegisterWindow(first_viewport, &other_profile_);
-  const LogicalWindowId second_viewport_window =
-      RegisterWindow(second_viewport);
+TEST_F(ExtensionTopologyTest, DestroyedWebContentsRetiresIndexAndEmitsRemoval) {
+  const ViewportId viewport = NewViewportId();
+  std::unique_ptr<content::WebContents> doomed = CreateOwnedWebContents();
+  content::WebContents* doomed_address = doomed.get();
+  content::WebContents* survivor = CreateWebContents();
+  DerivedWindowState& state = AddViewport(viewport);
+  AddTab(state, doomed.get());
+  AddTab(state, survivor);
+  state.active_index = 1;
+  topology_->EmitDiffs();
+
+  ASSERT_TRUE(topology_->TabForContents(doomed_address));
+  const ExtensionTabId doomed_id =
+      topology_->TabForContents(doomed_address)->extension_tab_id;
   event_batches_.clear();
 
-  EXPECT_TRUE(topology_->SetWindowPresentation(first, true, true).has_value());
-  EXPECT_TRUE(topology_->WindowById(first)->mounted);
-  EXPECT_TRUE(topology_->WindowById(first)->focused);
+  // The authoritative model drops the tab, then the contents dies without any
+  // observed model event in between: destruction itself must retire the id
+  // and emit the removal diff synchronously.
+  state.tabs.erase(state.tabs.begin());
+  state.active_index = 0;
+  doomed.reset();
 
-  EXPECT_TRUE(
-      topology_->SetWindowPresentation(same_viewport_other_profile, true, true)
-          .has_value());
-  EXPECT_FALSE(topology_->WindowById(first)->mounted);
-  EXPECT_FALSE(topology_->WindowById(first)->focused);
-  EXPECT_TRUE(topology_->WindowById(same_viewport_other_profile)->mounted);
-  EXPECT_TRUE(topology_->WindowById(same_viewport_other_profile)->focused);
-
-  EXPECT_TRUE(
-      topology_->SetWindowPresentation(second_viewport_window, true, true)
-          .has_value());
-  EXPECT_TRUE(topology_->WindowById(same_viewport_other_profile)->mounted);
-  EXPECT_FALSE(topology_->WindowById(same_viewport_other_profile)->focused);
-  EXPECT_TRUE(topology_->WindowById(second_viewport_window)->focused);
-
-  auto invalid = topology_->SetWindowPresentation(first, false, true);
-  ASSERT_FALSE(invalid.has_value());
-  EXPECT_EQ(invalid.error(), ExtensionTopologyError::kInvalidArgument);
-  EXPECT_TRUE(topology_->CheckInvariants());
-
-  ASSERT_FALSE(event_batches_.empty());
-  for (const auto& batch : event_batches_) {
-    for (const auto& event : batch) {
-      ASSERT_EQ(event.kind,
-                ExtensionTopologyEvent::Kind::kWindowPresentationChanged);
-      EXPECT_FALSE(event.window_changes.empty());
-    }
-  }
-}
-
-TEST_F(ExtensionTopologyTest, ActiveTabCannotBecomeUnhighlighted) {
-  const LogicalWindowId window = RegisterWindow(NewViewportId());
-  const TangentTabUuid first = RegisterTab(window, CreateWebContents(), 0);
-  const TangentTabUuid second = RegisterTab(window, CreateWebContents(), 1);
-
-  ASSERT_TRUE(topology_->WindowById(window));
-  EXPECT_EQ(topology_->WindowById(window)->active_tab,
-            topology_->TabByUuid(first)->extension_tab_id);
-  EXPECT_TRUE(topology_->TabByUuid(first)->active);
-  EXPECT_TRUE(topology_->TabByUuid(first)->highlighted);
-
-  auto unhighlight_active = topology_->SetTabHighlighted(first, false);
-  ASSERT_FALSE(unhighlight_active.has_value());
-  EXPECT_EQ(unhighlight_active.error(),
-            ExtensionTopologyError::kInvariantViolation);
-
-  EXPECT_TRUE(topology_->SetActiveTab(window, second).has_value());
-  EXPECT_FALSE(topology_->TabByUuid(first)->active);
-  EXPECT_TRUE(topology_->TabByUuid(second)->active);
-  EXPECT_TRUE(topology_->TabByUuid(second)->highlighted);
-
-  event_batches_.clear();
-  EXPECT_TRUE(topology_->RemoveTab(second, false).has_value());
-  ASSERT_TRUE(topology_->TabByUuid(first));
-  EXPECT_TRUE(topology_->TabByUuid(first)->active);
-  EXPECT_EQ(CountEvents(ExtensionTopologyEvent::Kind::kTabRemoved), 1u);
-  EXPECT_EQ(CountEvents(ExtensionTopologyEvent::Kind::kTabActivated), 1u);
-  EXPECT_TRUE(topology_->CheckInvariants());
-}
-
-TEST_F(ExtensionTopologyTest, SameWindowMoveEmitsOnlyLogicalMove) {
-  const LogicalWindowId window = RegisterWindow(NewViewportId());
-  const TangentTabUuid first = RegisterTab(window, CreateWebContents(), 0);
-  const TangentTabUuid second = RegisterTab(window, CreateWebContents(), 1);
-  const TangentTabUuid third = RegisterTab(window, CreateWebContents(), 2);
-  const SpaceUuid target_space = NewSpaceUuid();
-  event_batches_.clear();
-
-  EXPECT_TRUE(topology_->MoveTab(first, window, 2, target_space).has_value());
   ASSERT_EQ(event_batches_.size(), 1u);
-  ASSERT_EQ(event_batches_[0].size(), 1u);
-  const ExtensionTopologyEvent& moved = event_batches_[0][0];
-  EXPECT_EQ(moved.kind, ExtensionTopologyEvent::Kind::kTabMoved);
-  EXPECT_EQ(moved.previous_index, 0u);
-  ASSERT_TRUE(moved.tab);
-  EXPECT_EQ(moved.tab->index, 2u);
-  EXPECT_EQ(moved.tab->space_id, target_space);
-  EXPECT_TRUE(moved.tab->active);
-  EXPECT_EQ(CountEvents(ExtensionTopologyEvent::Kind::kTabActivated), 0u);
-
-  const auto tabs = topology_->TabsForWindow(window);
-  ASSERT_EQ(tabs.size(), 3u);
-  EXPECT_EQ(tabs[0].tangent_tab_id, second);
-  EXPECT_EQ(tabs[1].tangent_tab_id, third);
-  EXPECT_EQ(tabs[2].tangent_tab_id, first);
-
-  event_batches_.clear();
-  EXPECT_TRUE(topology_->MoveTab(first, window, 2, NewSpaceUuid()).has_value());
-  EXPECT_TRUE(event_batches_.empty());
-  EXPECT_TRUE(topology_->CheckInvariants());
-}
-
-TEST_F(ExtensionTopologyTest, CrossWindowMoveDetachesAttachesAndFallsBack) {
-  const LogicalWindowId source = RegisterWindow(NewViewportId());
-  const LogicalWindowId target = RegisterWindow(NewViewportId());
-  const TangentTabUuid moved_tab = RegisterTab(source, CreateWebContents(), 0);
-  const TangentTabUuid fallback = RegisterTab(source, CreateWebContents(), 1);
-  const TangentTabUuid target_tab = RegisterTab(target, CreateWebContents(), 0);
-  event_batches_.clear();
-
-  EXPECT_TRUE(
-      topology_->MoveTab(moved_tab, target, 1, NewSpaceUuid()).has_value());
-  ASSERT_EQ(event_batches_.size(), 1u);
-  ASSERT_EQ(event_batches_[0].size(), 3u);
-  EXPECT_EQ(event_batches_[0][0].kind,
-            ExtensionTopologyEvent::Kind::kTabDetached);
-  EXPECT_EQ(event_batches_[0][0].previous_window_id, source);
-  EXPECT_EQ(event_batches_[0][0].previous_index, 0u);
-  EXPECT_EQ(event_batches_[0][1].kind,
-            ExtensionTopologyEvent::Kind::kTabAttached);
-  EXPECT_EQ(event_batches_[0][2].kind,
-            ExtensionTopologyEvent::Kind::kTabActivated);
-  ASSERT_TRUE(event_batches_[0][2].tab);
-  EXPECT_EQ(event_batches_[0][2].tab->tangent_tab_id, fallback);
-
-  EXPECT_EQ(topology_->TabsForWindow(source).size(), 1u);
-  EXPECT_EQ(topology_->TabsForWindow(target).size(), 2u);
-  EXPECT_EQ(topology_->TabsForWindow(target)[0].tangent_tab_id, target_tab);
-  EXPECT_EQ(topology_->TabsForWindow(target)[1].tangent_tab_id, moved_tab);
-  EXPECT_FALSE(topology_->TabByUuid(moved_tab)->active);
-  EXPECT_TRUE(topology_->TabByUuid(fallback)->active);
-  EXPECT_TRUE(topology_->CheckInvariants());
-}
-
-TEST_F(ExtensionTopologyTest, RemovingOrMovingOpenerClearsRelationships) {
-  const LogicalWindowId source = RegisterWindow(NewViewportId());
-  const LogicalWindowId target = RegisterWindow(NewViewportId());
-  const TangentTabUuid opener = RegisterTab(source, CreateWebContents(), 0);
-  const ExtensionTabId opener_extension_id =
-      topology_->TabByUuid(opener)->extension_tab_id;
-  const TangentTabUuid child =
-      RegisterTab(source, CreateWebContents(), 1, false, opener_extension_id);
-  event_batches_.clear();
-
-  EXPECT_TRUE(
-      topology_->MoveTab(opener, target, 0, NewSpaceUuid()).has_value());
-  ASSERT_TRUE(topology_->TabByUuid(child));
-  EXPECT_FALSE(topology_->TabByUuid(child)->opener_tab_id);
-  EXPECT_EQ(CountEvents(ExtensionTopologyEvent::Kind::kTabUpdated), 1u);
-  EXPECT_EQ(event_batches_[0][0].tab_changes,
-            std::vector<LogicalTabChange>{LogicalTabChange::kOpener});
-
-  const TangentTabUuid second_opener =
-      RegisterTab(source, CreateWebContents(), 1);
-  const ExtensionTabId second_opener_id =
-      topology_->TabByUuid(second_opener)->extension_tab_id;
-  EXPECT_TRUE(topology_->SetTabOpener(child, second_opener_id).has_value());
-  event_batches_.clear();
-  EXPECT_TRUE(topology_->RemoveTab(second_opener, false).has_value());
-  EXPECT_FALSE(topology_->TabByUuid(child)->opener_tab_id);
-  ASSERT_FALSE(event_batches_.empty());
-  EXPECT_EQ(event_batches_[0][0].kind,
-            ExtensionTopologyEvent::Kind::kTabUpdated);
-  EXPECT_EQ(event_batches_[0][0].tab_changes,
-            std::vector<LogicalTabChange>{LogicalTabChange::kOpener});
-  EXPECT_TRUE(topology_->CheckInvariants());
-}
-
-TEST_F(ExtensionTopologyTest, DestroyedWebContentsIsRemovedAtomically) {
-  const LogicalWindowId window = RegisterWindow(NewViewportId());
-  auto contents = CreateOwnedWebContents();
-  content::WebContents* contents_address = contents.get();
-  const TangentTabUuid tab = RegisterTab(window, contents.get(), 0);
-
-  ASSERT_TRUE(topology_->TabForContents(contents_address));
-  event_batches_.clear();
-  contents.reset();
-
-  EXPECT_FALSE(topology_->TabByUuid(tab));
-  EXPECT_FALSE(topology_->TabForContents(contents_address));
-  ASSERT_TRUE(topology_->WindowById(window));
-  EXPECT_TRUE(topology_->TabsForWindow(window).empty());
-  EXPECT_FALSE(topology_->WindowById(window)->active_tab);
-  EXPECT_TRUE(topology_->CheckInvariants());
-  ASSERT_EQ(event_batches_.size(), 1u);
-  ASSERT_EQ(event_batches_[0].size(), 1u);
-  EXPECT_EQ(event_batches_[0][0].kind,
-            ExtensionTopologyEvent::Kind::kTabRemoved);
+  EXPECT_EQ(CountEvents(Kind::kTabRemoved), 1u);
+  const ExtensionTopologyEvent* removed = FindEvent(Kind::kTabRemoved);
+  ASSERT_TRUE(removed->tab);
+  EXPECT_EQ(removed->tab->extension_tab_id, doomed_id);
+  EXPECT_FALSE(topology_->TabForContents(doomed_address));
+  EXPECT_FALSE(topology_->TabByExtensionId(doomed_id));
+  ASSERT_TRUE(topology_->TabForContents(survivor));
+  EXPECT_EQ(topology_->TabForContents(survivor)->index, 0u);
   task_environment_.RunUntilIdle();
 }
 
 TEST_F(ExtensionTopologyTest, ProfileDestructionRetiresLogicalWindows) {
   auto profile = std::make_unique<TestingProfile>(
       base::CreateUniqueTempDirectoryScopedToTest());
-  const LogicalWindowId window = RegisterWindow(NewViewportId(), profile.get());
-  ASSERT_TRUE(topology_->WindowById(window));
+  const ViewportId viewport = NewViewportId();
+  AddViewport(viewport, profile.get());
+  topology_->EmitDiffs();
 
+  const std::optional<LogicalWindowSnapshot> window =
+      topology_->WindowForViewportAndProfile(viewport, profile.get());
+  ASSERT_TRUE(window);
+  const LogicalWindowId window_id = window->id;
   event_batches_.clear();
+
+  // Mirror production teardown order: the viewport stops deriving the dying
+  // profile's space, then the profile is destroyed. Retirement must come
+  // from the profile observation, before keyed services shut down.
+  source_.Remove(viewport);
   profile.reset();
 
-  EXPECT_FALSE(topology_->WindowById(window));
-  EXPECT_TRUE(topology_->CheckInvariants());
   ASSERT_EQ(event_batches_.size(), 1u);
   ASSERT_EQ(event_batches_[0].size(), 1u);
-  EXPECT_EQ(event_batches_[0][0].kind,
-            ExtensionTopologyEvent::Kind::kWindowRemoved);
+  EXPECT_EQ(event_batches_[0][0].kind, Kind::kWindowRemoved);
+  ASSERT_TRUE(event_batches_[0][0].window);
+  EXPECT_EQ(event_batches_[0][0].window->id, window_id);
+  EXPECT_FALSE(topology_->WindowById(window_id));
 }
 
-TEST_F(ExtensionTopologyTest, InvalidMutationsFailWithoutChangingState) {
-  const LogicalWindowId first_window = RegisterWindow(NewViewportId());
-  const LogicalWindowId second_window = RegisterWindow(NewViewportId());
-  content::WebContents* first_contents = CreateWebContents();
-  const TangentTabUuid first = RegisterTab(first_window, first_contents, 0);
-  const LogicalTabSnapshot original = *topology_->TabByUuid(first);
-  const TangentTabUuid duplicate_uuid = first;
-  const ExtensionTabId duplicate_extension_id = original.extension_tab_id;
-  const size_t original_batch_count = event_batches_.size();
+TEST_F(ExtensionTopologyTest, RetireViewportEmitsRemovalFromCache) {
+  const ViewportId viewport = NewViewportId();
+  content::WebContents* contents = CreateWebContents();
+  DerivedWindowState& state = AddViewport(viewport);
+  AddTab(state, contents);
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  const LogicalWindowId window_id =
+      topology_->WindowForViewportAndProfile(viewport, &profile_)->id;
+  event_batches_.clear();
 
-  LogicalTabRegistration duplicate;
-  duplicate.tangent_tab_id = duplicate_uuid;
-  duplicate.extension_tab_id = ExtensionTabId{next_extension_tab_id_++};
-  duplicate.window_id = first_window;
-  duplicate.space_id = NewSpaceUuid();
-  duplicate.profile = &profile_;
-  duplicate.contents = CreateWebContents();
-  auto duplicate_uuid_result = topology_->RegisterTab(duplicate);
-  ASSERT_FALSE(duplicate_uuid_result.has_value());
-  EXPECT_EQ(duplicate_uuid_result.error(),
-            ExtensionTopologyError::kDuplicateTab);
+  // Viewport teardown retires from the emitted cache even though the source
+  // still derives (mid-teardown order independence).
+  topology_->RetireViewport(viewport);
 
-  duplicate.tangent_tab_id = NewTangentTabUuid();
-  duplicate.extension_tab_id = duplicate_extension_id;
-  auto duplicate_id_result = topology_->RegisterTab(duplicate);
-  ASSERT_FALSE(duplicate_id_result.has_value());
-  EXPECT_EQ(duplicate_id_result.error(), ExtensionTopologyError::kDuplicateTab);
+  ASSERT_EQ(event_batches_.size(), 1u);
+  ASSERT_EQ(event_batches_[0].size(), 2u);
+  EXPECT_EQ(event_batches_[0][0].kind, Kind::kTabRemoved);
+  EXPECT_TRUE(event_batches_[0][0].window_closing);
+  EXPECT_EQ(event_batches_[0][1].kind, Kind::kWindowRemoved);
+  EXPECT_FALSE(topology_->WindowById(window_id));
+  // The durable tab id survives retirement (the tab still lives in its host).
+  EXPECT_TRUE(topology_->TabForContents(contents));
+}
 
-  duplicate.extension_tab_id = ExtensionTabId{next_extension_tab_id_++};
-  duplicate.contents = first_contents;
-  auto duplicate_contents_result = topology_->RegisterTab(duplicate);
-  ASSERT_FALSE(duplicate_contents_result.has_value());
-  EXPECT_EQ(duplicate_contents_result.error(),
-            ExtensionTopologyError::kDuplicateTab);
+TEST_F(ExtensionTopologyTest, CrossViewportMoveEmitsDetachAttach) {
+  const ViewportId first_viewport = NewViewportId();
+  const ViewportId second_viewport = NewViewportId();
+  content::WebContents* moved = CreateWebContents();
+  content::WebContents* stays = CreateWebContents();
+  content::WebContents* target_tab = CreateWebContents();
+  DerivedWindowState& first_state = AddViewport(first_viewport);
+  AddTab(first_state, moved);
+  AddTab(first_state, stays);
+  first_state.active_index = 1;
+  DerivedWindowState& second_state = AddViewport(second_viewport);
+  AddTab(second_state, target_tab);
+  second_state.active_index = 0;
+  topology_->EmitDiffs();
 
-  duplicate.contents = CreateWebContents(&other_profile_);
-  duplicate.profile = &other_profile_;
-  auto profile_mismatch = topology_->RegisterTab(duplicate);
-  ASSERT_FALSE(profile_mismatch.has_value());
-  EXPECT_EQ(profile_mismatch.error(), ExtensionTopologyError::kProfileMismatch);
+  const LogicalWindowId first_window =
+      topology_->WindowForViewportAndProfile(first_viewport, &profile_)->id;
+  const LogicalWindowId second_window =
+      topology_->WindowForViewportAndProfile(second_viewport, &profile_)->id;
+  const ExtensionTabId moved_id =
+      topology_->TabForContents(moved)->extension_tab_id;
+  event_batches_.clear();
 
-  auto negative_group = topology_->SetTabGroup(first, -1);
-  ASSERT_FALSE(negative_group.has_value());
-  EXPECT_EQ(negative_group.error(), ExtensionTopologyError::kInvalidArgument);
-  auto negative_split = topology_->SetTabSplit(first, -1);
-  ASSERT_FALSE(negative_split.has_value());
-  EXPECT_EQ(negative_split.error(), ExtensionTopologyError::kInvalidArgument);
+  // Explicit cross-space transaction lands the tab in the other committed
+  // host; one diff describes it as detach + attach with the stable id.
+  first_state.tabs.erase(first_state.tabs.begin());
+  first_state.active_index = 0;
+  AddTab(second_state, moved);
+  topology_->EmitDiffs();
 
-  auto missing_opener = topology_->SetTabOpener(first, ExtensionTabId{999999});
-  ASSERT_FALSE(missing_opener.has_value());
-  EXPECT_EQ(missing_opener.error(), ExtensionTopologyError::kTabNotFound);
-  auto self_opener = topology_->SetTabOpener(first, duplicate_extension_id);
-  ASSERT_FALSE(self_opener.has_value());
-  EXPECT_EQ(self_opener.error(), ExtensionTopologyError::kInvalidArgument);
-  EXPECT_EQ(event_batches_.size(), original_batch_count);
+  ASSERT_EQ(event_batches_.size(), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabRemoved), 0u);
+  EXPECT_EQ(CountEvents(Kind::kTabCreated), 0u);
+  const ExtensionTopologyEvent* detached = FindEvent(Kind::kTabDetached);
+  const ExtensionTopologyEvent* attached = FindEvent(Kind::kTabAttached);
+  ASSERT_TRUE(detached);
+  ASSERT_TRUE(attached);
+  EXPECT_EQ(detached->tab->extension_tab_id, moved_id);
+  EXPECT_EQ(detached->previous_window_id, first_window);
+  EXPECT_EQ(detached->previous_index, 0u);
+  EXPECT_EQ(attached->tab->window_id, second_window);
+  EXPECT_EQ(attached->tab->index, 1u);
+  EXPECT_EQ(topology_->TabForContents(moved)->window_id, second_window);
+}
 
-  const TangentTabUuid other_window_tab =
-      RegisterTab(second_window, CreateWebContents(), 0);
-  const size_t batch_count_before_cross_window_errors = event_batches_.size();
-  auto cross_window_opener = topology_->SetTabOpener(
-      first, topology_->TabByUuid(other_window_tab)->extension_tab_id);
-  ASSERT_FALSE(cross_window_opener.has_value());
-  EXPECT_EQ(cross_window_opener.error(),
-            ExtensionTopologyError::kInvalidArgument);
-  auto wrong_window_activation =
-      topology_->SetActiveTab(first_window, other_window_tab);
-  ASSERT_FALSE(wrong_window_activation.has_value());
-  EXPECT_EQ(wrong_window_activation.error(),
-            ExtensionTopologyError::kTabNotFound);
-  EXPECT_EQ(event_batches_.size(), batch_count_before_cross_window_errors);
+TEST_F(ExtensionTopologyTest, OpenerResolvesInWindowAndClearsOnRemoval) {
+  const ViewportId viewport = NewViewportId();
+  content::WebContents* opener = CreateWebContents();
+  content::WebContents* child = CreateWebContents();
+  DerivedWindowState& state = AddViewport(viewport);
+  AddTab(state, opener);
+  AddTab(state, child);
+  state.tabs[1].opener_contents = opener;
+  state.active_index = 0;
+  topology_->EmitDiffs();
 
-  auto wrong_profile_move = topology_->MoveTab(
-      first, RegisterWindow(NewViewportId(), &other_profile_), 0,
-      NewSpaceUuid());
-  ASSERT_FALSE(wrong_profile_move.has_value());
-  EXPECT_EQ(wrong_profile_move.error(),
-            ExtensionTopologyError::kProfileMismatch);
-  auto invalid_space_move =
-      topology_->MoveTab(first, first_window, 0, SpaceUuid{base::Uuid()});
-  ASSERT_FALSE(invalid_space_move.has_value());
-  EXPECT_EQ(invalid_space_move.error(),
-            ExtensionTopologyError::kInvalidArgument);
+  const ExtensionTabId opener_id =
+      topology_->TabForContents(opener)->extension_tab_id;
+  ASSERT_TRUE(topology_->TabForContents(child));
+  EXPECT_EQ(topology_->TabForContents(child)->opener_tab_id, opener_id);
+  event_batches_.clear();
 
-  auto remove_nonempty = topology_->RemoveWindow(first_window);
-  ASSERT_FALSE(remove_nonempty.has_value());
-  EXPECT_EQ(remove_nonempty.error(), ExtensionTopologyError::kWindowNotEmpty);
-  EXPECT_EQ(topology_->TabsForWindow(first_window).size(), 1u);
-  EXPECT_EQ(topology_->TabByUuid(first)->extension_tab_id,
-            original.extension_tab_id);
-  EXPECT_TRUE(topology_->CheckInvariants());
+  // The opener leaves the window. Even with a stale opener pointer in the
+  // derived facts, the projection must not resolve a cross-window opener;
+  // the diff reports removal plus the opener clearing.
+  state.tabs.erase(state.tabs.begin());
+  state.active_index = 0;
+  topology_->EmitDiffs();
+
+  ASSERT_EQ(event_batches_.size(), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabRemoved), 1u);
+  const ExtensionTopologyEvent* updated = FindEvent(Kind::kTabUpdated);
+  ASSERT_TRUE(updated);
+  EXPECT_TRUE(std::ranges::find(updated->tab_changes,
+                                LogicalTabChange::kOpener) !=
+              updated->tab_changes.end());
+  EXPECT_FALSE(topology_->TabForContents(child)->opener_tab_id);
 }
 
 }  // namespace

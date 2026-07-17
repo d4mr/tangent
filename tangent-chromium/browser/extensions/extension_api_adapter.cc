@@ -8,8 +8,11 @@
 #include <set>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
+#include "base/memory/raw_ptr.h"
+#include "base/no_destructor.h"
 #include "base/uuid.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
@@ -18,6 +21,7 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/common/extensions/api/tabs.h"
 #include "chrome/common/extensions/api/windows.h"
 #include "components/sessions/content/session_tab_helper.h"
@@ -30,8 +34,8 @@
 #include "extensions/common/constants.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/tabs/display_context.h"
-#include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "ui/base/base_window.h"
 
 namespace tangent {
@@ -253,16 +257,6 @@ void DispatchTopologyEvents(ExtensionTopology::EventBatch batch) {
   }
 }
 
-void EnsureEventBridgeInstalled() {
-  static bool installed = false;
-  if (installed) {
-    return;
-  }
-  installed = true;
-  ExtensionTopology::GetInstance()->SetEventSink(
-      base::BindRepeating(&DispatchTopologyEvents));
-}
-
 std::optional<ViewportId> ParseViewportId(const std::string& value) {
   base::Uuid uuid = base::Uuid::ParseLowercase(value);
   return uuid.is_valid() ? std::make_optional(ViewportId(uuid)) : std::nullopt;
@@ -271,6 +265,166 @@ std::optional<ViewportId> ParseViewportId(const std::string& value) {
 std::optional<SpaceUuid> ParseSpaceId(const std::string& value) {
   base::Uuid uuid = base::Uuid::ParseLowercase(value);
   return uuid.is_valid() ? std::make_optional(SpaceUuid(uuid)) : std::nullopt;
+}
+
+std::optional<int32_t> GroupId(tabs::TabInterface* tab) {
+  if (!tab || !tab->GetGroup()) {
+    return std::nullopt;
+  }
+  return ExtensionTabUtil::GetGroupId(*tab->GetGroup());
+}
+
+std::optional<int32_t> SplitId(tabs::TabInterface* tab) {
+  if (!tab || !tab->GetSplit()) {
+    return std::nullopt;
+  }
+  return ExtensionTabUtil::GetSplitId(*tab->GetSplit());
+}
+
+// The production ProjectionSource: viewport -> committed space
+// (TangentWorkspaceService, the workspace authority) -> host TabStripModel,
+// with DisplayContextRegistry as the pure viewport enumeration/focus lookup.
+// Nothing here is stored; every call re-derives from the authorities.
+class ProductionProjectionSource final
+    : public ExtensionTopology::ProjectionSource {
+ public:
+  std::vector<ViewportId> Viewports() override {
+    std::vector<ViewportId> result;
+    for (const DisplayContext& context :
+         DisplayContextRegistry::GetInstance()->All()) {
+      if (std::optional<ViewportId> viewport =
+              ParseViewportId(context.viewport_id)) {
+        result.push_back(*viewport);
+      }
+    }
+    return result;
+  }
+
+  std::optional<ExtensionTopology::DerivedWindowState> Derive(
+      const ViewportId& viewport_id) override {
+    const std::string viewport = viewport_id.value().AsLowercaseString();
+    TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
+    std::optional<SpaceUuid> space =
+        ParseSpaceId(workspace->CommittedSpaceId(viewport));
+    Browser* host = workspace->CommittedSpaceBrowser(viewport);
+    // A poisoned host (already attempting to close) is not a valid logical
+    // window owner; fail closed like every other resolver.
+    if (!space || !host || host->IsDeleteScheduled() ||
+        host->IsAttemptingToCloseBrowser()) {
+      return std::nullopt;
+    }
+
+    ExtensionTopology::DerivedWindowState state;
+    state.space_id = *space;
+    state.profile = host->profile();
+    Browser* viewport_browser =
+        DisplayContextRegistry::GetInstance()->ViewportBrowserById(viewport);
+    state.focused = viewport_browser && viewport_browser->IsActive();
+
+    TabStripModel* model = host->tab_strip_model();
+    const int active_index = model->active_index();
+    if (active_index != TabStripModel::kNoTab) {
+      state.active_index = static_cast<size_t>(active_index);
+    }
+    state.tabs.reserve(static_cast<size_t>(model->count()));
+    for (int i = 0; i < model->count(); ++i) {
+      ExtensionTopology::DerivedTabFacts facts;
+      facts.contents = model->GetWebContentsAt(i);
+      tabs::TabInterface* tab = model->GetTabAtIndex(i);
+      facts.pinned = model->IsTabPinned(i);
+      facts.highlighted = model->IsTabSelected(i);
+      facts.group_id = GroupId(tab);
+      facts.split_id = SplitId(tab);
+      if (tabs::TabInterface* opener = model->GetOpenerOfTabAt(i)) {
+        facts.opener_contents = opener->GetContents();
+      }
+      state.tabs.push_back(std::move(facts));
+    }
+    return state;
+  }
+};
+
+// Observes every committed space host's TabStripModel and turns each
+// committed authoritative mutation into one derived-projection diff batch.
+// The observed set is reconciled at the presentation-commit seam
+// (TangentExtensionApi::Present / UnmountViewport).
+class CommittedHostObserver final : public TabStripModelObserver {
+ public:
+  static CommittedHostObserver* GetInstance() {
+    static base::NoDestructor<CommittedHostObserver> observer;
+    return observer.get();
+  }
+
+  void Reconcile() {
+    std::set<raw_ptr<TabStripModel>> desired;
+    TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
+    for (const DisplayContext& context :
+         DisplayContextRegistry::GetInstance()->All()) {
+      Browser* host = workspace->CommittedSpaceBrowser(context.viewport_id);
+      if (host && !host->IsDeleteScheduled() &&
+          !host->IsAttemptingToCloseBrowser()) {
+        desired.insert(host->tab_strip_model());
+      }
+    }
+    for (auto it = observed_.begin(); it != observed_.end();) {
+      if (!desired.contains(*it)) {
+        (*it)->RemoveObserver(this);
+        it = observed_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    for (TabStripModel* model : desired) {
+      if (observed_.insert(model).second) {
+        model->AddObserver(this);
+      }
+    }
+  }
+
+  // TabStripModelObserver:
+  void OnTabStripModelChanged(TabStripModel* tab_strip_model,
+                              const TabStripModelChange& change,
+                              const TabStripSelectionChange& selection)
+      override {
+    ExtensionTopology::GetInstance()->EmitDiffs();
+  }
+  void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override {
+    ExtensionTopology::GetInstance()->EmitDiffs();
+  }
+  void TabGroupedStateChanged(TabStripModel* tab_strip_model,
+                              std::optional<tab_groups::TabGroupId> old_group,
+                              std::optional<tab_groups::TabGroupId> new_group,
+                              tabs::TabInterface* tab,
+                              int index) override {
+    ExtensionTopology::GetInstance()->EmitDiffs();
+  }
+  void OnSplitTabChanged(const SplitTabChange& change) override {
+    ExtensionTopology::GetInstance()->EmitDiffs();
+  }
+  void OnTabStripModelDestroyed(TabStripModel* tab_strip_model) override {
+    // The host's tabs were already closed (and diffed) before its model
+    // destruction; only drop the observation here. Deriving mid-Browser-
+    // teardown is deliberately avoided.
+    observed_.erase(tab_strip_model);
+  }
+
+ private:
+  friend class base::NoDestructor<CommittedHostObserver>;
+  CommittedHostObserver() = default;
+
+  std::set<raw_ptr<TabStripModel>> observed_;
+};
+
+void EnsureEventBridgeInstalled() {
+  static bool installed = false;
+  if (installed) {
+    return;
+  }
+  installed = true;
+  static base::NoDestructor<ProductionProjectionSource> source;
+  ExtensionTopology* topology = ExtensionTopology::GetInstance();
+  topology->SetProjectionSource(source.get());
+  topology->SetEventSink(base::BindRepeating(&DispatchTopologyEvents));
 }
 
 bool ProfileMatches(Profile* requested,
@@ -310,8 +464,8 @@ WindowController* ControllerForContents(content::WebContents* contents,
 std::optional<LogicalWindowSnapshot> CurrentWindowSnapshot(
     Profile* profile,
     bool include_incognito) {
-  ExtensionTopology* topology = ExtensionTopology::GetInstance();
   EnsureEventBridgeInstalled();
+  ExtensionTopology* topology = ExtensionTopology::GetInstance();
   std::vector<DisplayContext> contexts =
       DisplayContextRegistry::GetInstance()->All();
   std::ranges::stable_sort(
@@ -356,7 +510,7 @@ WindowController* ControllerForWindow(const LogicalWindowSnapshot& window) {
   }
   // Ownerless logical windows fail closed. Picking an arbitrary physical tab
   // owner conflates geometry/window operations with logical tab mutation and
-  // can create or update tabs in another space's presenter.
+  // can create or update tabs in another space's host.
   return nullptr;
 }
 
@@ -372,160 +526,17 @@ WindowController* ViewportControllerForWindow(
   return ControllerForWindow(window);
 }
 
-std::optional<int32_t> GroupId(tabs::TabInterface* tab) {
-  if (!tab || !tab->GetGroup()) {
-    return std::nullopt;
-  }
-  return ExtensionTabUtil::GetGroupId(*tab->GetGroup());
-}
-
-std::optional<int32_t> SplitId(tabs::TabInterface* tab) {
-  if (!tab || !tab->GetSplit()) {
-    return std::nullopt;
-  }
-  return ExtensionTabUtil::GetSplitId(*tab->GetSplit());
-}
-
 }  // namespace
 
 // static
-bool TangentExtensionApi::Present(
-    const std::string& viewport_id,
-    Profile* profile,
-    const std::string& space_id,
-    const std::vector<content::WebContents*>& ordered_tabs,
-    content::WebContents* selected_tab,
-    bool focused) {
-  std::optional<ViewportId> viewport = ParseViewportId(viewport_id);
-  std::optional<SpaceUuid> space = ParseSpaceId(space_id);
-  if (!viewport || !space || !profile) {
+bool TangentExtensionApi::Present(const std::string& viewport_id) {
+  if (!ParseViewportId(viewport_id)) {
     return false;
   }
-
   EnsureEventBridgeInstalled();
-  ExtensionTopology* topology = ExtensionTopology::GetInstance();
-  auto transaction = topology->BeginTransaction();
-  ExtensionTopology::WindowResult window_result =
-      topology->RegisterWindow(*viewport, profile);
-  if (!window_result.has_value()) {
-    return false;
-  }
-  const tangent::LogicalWindowId window_id = *window_result;
-
-  std::set<TangentTabUuid> desired_ids;
-  for (content::WebContents* contents : ordered_tabs) {
-    if (!contents ||
-        Profile::FromBrowserContext(contents->GetBrowserContext()) != profile) {
-      return false;
-    }
-    desired_ids.insert(TangentTabUuid(TangentTabId::GetOrCreate(contents)));
-  }
-
-  // Missing members of this mounted space are genuine logical removals. Tabs
-  // in other spaces remain in the logical window while physically parked.
-  for (const LogicalTabSnapshot& existing :
-       topology->TabsForWindow(window_id)) {
-    if (existing.space_id == *space &&
-        !desired_ids.contains(existing.tangent_tab_id)) {
-      if (!topology
-               ->RemoveTab(existing.tangent_tab_id,
-                           /*window_closing=*/false)
-               .has_value()) {
-        return false;
-      }
-    }
-  }
-
-  size_t insertion_index = topology->TabsForWindow(window_id).size();
-  for (const LogicalTabSnapshot& existing :
-       topology->TabsForWindow(window_id)) {
-    if (existing.space_id == *space) {
-      insertion_index = existing.index;
-      break;
-    }
-  }
-
-  for (size_t i = 0; i < ordered_tabs.size(); ++i) {
-    content::WebContents* contents = ordered_tabs[i];
-    TangentTabUuid tab_id(TangentTabId::GetOrCreate(contents));
-    tabs::TabInterface* physical_tab =
-        tabs::TabInterface::MaybeGetFromContents(contents);
-    if (!physical_tab) {
-      return false;
-    }
-
-    std::optional<LogicalTabSnapshot> logical = topology->TabByUuid(tab_id);
-    if (!logical) {
-      LogicalTabRegistration registration;
-      registration.tangent_tab_id = tab_id;
-      registration.extension_tab_id =
-          ExtensionTabId(SessionID::NewUnique().id());
-      registration.window_id = window_id;
-      registration.space_id = *space;
-      registration.profile = profile;
-      registration.contents = contents;
-      registration.index = insertion_index + i;
-      registration.make_active = contents == selected_tab;
-      registration.highlighted = contents == selected_tab;
-      registration.pinned = physical_tab->IsPinned();
-      registration.group_id = GroupId(physical_tab);
-      registration.split_id = SplitId(physical_tab);
-      if (!topology->RegisterTab(registration).has_value()) {
-        return false;
-      }
-    } else if (logical->window_id != window_id || logical->space_id != *space ||
-               logical->index != insertion_index + i) {
-      if (!topology->MoveTab(tab_id, window_id, insertion_index + i, *space)
-               .has_value()) {
-        return false;
-      }
-    }
-
-    if (!topology->SetTabPinned(tab_id, physical_tab->IsPinned()).has_value() ||
-        !topology->SetTabGroup(tab_id, GroupId(physical_tab)).has_value() ||
-        !topology->SetTabSplit(tab_id, SplitId(physical_tab)).has_value()) {
-      return false;
-    }
-  }
-
-  if (selected_tab) {
-    const base::Uuid* selected_id = TangentTabId::Get(selected_tab);
-    if (!selected_id ||
-        !topology->SetActiveTab(window_id, TangentTabUuid(*selected_id))
-             .has_value()) {
-      return false;
-    }
-  }
-  if (selected_tab) {
-    for (const LogicalTabSnapshot& logical :
-         topology->TabsForWindow(window_id)) {
-      if (!topology
-               ->SetTabHighlighted(logical.tangent_tab_id,
-                                   logical.contents.get() == selected_tab)
-               .has_value()) {
-        return false;
-      }
-    }
-  }
-  if (!topology->SetWindowPresentation(window_id, /*mounted=*/true, focused)
-           .has_value()) {
-    return false;
-  }
-  return transaction.Commit().has_value();
-}
-
-// static
-void TangentExtensionApi::Unmount(const std::string& viewport_id,
-                                  Profile* profile) {
-  std::optional<ViewportId> viewport = ParseViewportId(viewport_id);
-  if (!viewport || !profile) {
-    return;
-  }
-  ExtensionTopology* topology = ExtensionTopology::GetInstance();
-  if (auto window = topology->WindowForViewportAndProfile(*viewport, profile)) {
-    std::ignore = topology->SetWindowPresentation(window->id, /*mounted=*/false,
-                                                  /*focused=*/false);
-  }
+  CommittedHostObserver::GetInstance()->Reconcile();
+  ExtensionTopology::GetInstance()->EmitDiffs();
+  return true;
 }
 
 // static
@@ -534,24 +545,9 @@ void TangentExtensionApi::UnmountViewport(const std::string& viewport_id) {
   if (!viewport) {
     return;
   }
-  ExtensionTopology* topology = ExtensionTopology::GetInstance();
-  for (const LogicalWindowSnapshot& window :
-       topology->WindowsForViewport(*viewport)) {
-    std::ignore = topology->SetWindowPresentation(window.id, /*mounted=*/false,
-                                                  /*focused=*/false);
-  }
-}
-
-// static
-void TangentExtensionApi::Remove(content::WebContents* contents,
-                                 bool window_closing) {
-  if (!contents) {
-    return;
-  }
-  ExtensionTopology* topology = ExtensionTopology::GetInstance();
-  if (auto tab = topology->TabForContents(contents)) {
-    std::ignore = topology->RemoveTab(tab->tangent_tab_id, window_closing);
-  }
+  EnsureEventBridgeInstalled();
+  ExtensionTopology::GetInstance()->RetireViewport(*viewport);
+  CommittedHostObserver::GetInstance()->Reconcile();
 }
 
 // static
@@ -564,6 +560,7 @@ bool TangentExtensionApi::ResolveTab(int tab_id,
   if (!browser_context) {
     return false;
   }
+  EnsureEventBridgeInstalled();
   auto tab = ExtensionTopology::GetInstance()->TabByExtensionId(
       ExtensionTabId(tab_id));
   Profile* requested = Profile::FromBrowserContext(browser_context);
@@ -599,6 +596,7 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
   if (!browser_context) {
     return std::nullopt;
   }
+  EnsureEventBridgeInstalled();
   ExtensionTopology* topology = ExtensionTopology::GetInstance();
   auto tab = topology->TabByExtensionId(ExtensionTabId(tab_id));
   if (!tab) {
@@ -638,6 +636,9 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
       owner_info->space_id != tab->space_id.value().AsLowercaseString()) {
     return false;
   }
+  // Command the authoritative host model only. The committed-host observer
+  // derives the projection diff and emits the logical move event; there is
+  // no trailing projection write.
   TabStripModel* model = owner_browser->tab_strip_model();
   const int from_index = model->GetIndexOfWebContents(tab->contents.get());
   if (from_index == TabStripModel::kNoTab ||
@@ -647,24 +648,14 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
           static_cast<int>(target_index)) {
     return false;
   }
-
-  // Update the read-only extension projection after Chromium's authoritative
-  // model move succeeds. Observer-driven Present() will converge this too;
-  // the transaction makes the API response immediately coherent.
-  auto transaction = topology->BeginTransaction();
-  if (!topology
-           ->MoveTab(tab->tangent_tab_id, tab->window_id, target_index,
-                     tab->space_id)
-           .has_value()) {
-    return false;
-  }
-  return transaction.Commit().has_value();
+  return true;
 }
 
 // static
 WindowController* TangentExtensionApi::ResolveWindow(Profile* profile,
                                                      int window_id,
                                                      bool include_incognito) {
+  EnsureEventBridgeInstalled();
   auto window = ExtensionTopology::GetInstance()->WindowById(
       tangent::LogicalWindowId(window_id));
   if (!window ||
@@ -690,12 +681,14 @@ bool TangentExtensionApi::HasCurrentWindow(Profile* profile,
 
 // static
 int TangentExtensionApi::LogicalTabId(content::WebContents* contents) {
+  EnsureEventBridgeInstalled();
   auto tab = ExtensionTopology::GetInstance()->TabForContents(contents);
   return tab ? tab->extension_tab_id.value() : -1;
 }
 
 // static
 int TangentExtensionApi::LogicalWindowId(content::WebContents* contents) {
+  EnsureEventBridgeInstalled();
   auto tab = ExtensionTopology::GetInstance()->TabForContents(contents);
   return tab ? tab->window_id.value() : -1;
 }
@@ -705,6 +698,7 @@ int TangentExtensionApi::LogicalWindowId(WindowController* controller) {
   if (!controller) {
     return -1;
   }
+  EnsureEventBridgeInstalled();
   BrowserWindowInterface* browser = controller->GetBrowserWindowInterface();
   if (browser) {
     const InternalBrowserInfo* info =
@@ -747,6 +741,7 @@ void TangentExtensionApi::OverrideTab(content::WebContents* contents,
   if (!tab) {
     return;
   }
+  EnsureEventBridgeInstalled();
   auto logical = ExtensionTopology::GetInstance()->TabForContents(contents);
   if (!logical) {
     return;
@@ -770,6 +765,7 @@ base::ListValue TangentExtensionApi::CreateTabList(
     int logical_window_id,
     const extensions::Extension* extension,
     extensions::mojom::ContextType context) {
+  EnsureEventBridgeInstalled();
   base::ListValue result;
   for (const LogicalTabSnapshot& logical :
        ExtensionTopology::GetInstance()->TabsForWindow(
@@ -792,6 +788,7 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
     const extensions::Extension* extension,
     WindowController::PopulateTabBehavior populate_tabs,
     extensions::mojom::ContextType context) {
+  EnsureEventBridgeInstalled();
   auto logical = ExtensionTopology::GetInstance()->WindowById(
       tangent::LogicalWindowId(logical_window_id));
   if (!logical) {
@@ -833,6 +830,7 @@ base::ListValue TangentExtensionApi::CreateAllWindowValues(
     const extensions::Extension* extension,
     WindowController::PopulateTabBehavior populate_tabs,
     extensions::mojom::ContextType context) {
+  EnsureEventBridgeInstalled();
   base::ListValue result;
   if (!profile) {
     return result;

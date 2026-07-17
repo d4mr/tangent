@@ -111,8 +111,9 @@ class TangentBrowserView : public BrowserView,
   // Push the space registry to GPUI (spaces rail + active space).
   void SyncSpacesToGpui();
 
-  // Push this profile's saved tabs (each of its spaces' SavedTabGroups) to
-  // GPUI. The sidebar filters to the active space.
+  // Push this profile's saved rows (each space's BookmarkModel folder plus
+  // the profile-wide Favorites folder) to GPUI. The sidebar filters to the
+  // active space.
   void SyncSavedTabsToGpui();
 
   // Publishes whether the committed presentation's native attachment agrees
@@ -394,7 +395,8 @@ class TangentBrowserView : public BrowserView,
                                  const std::string& space_id,
                                  const GURL& url,
                                  const base::Uuid& saved_guid = base::Uuid());
-  // `index` (optional) positions the new saved tab within the space's group.
+  // `index` (optional) positions the new saved row within the space's
+  // BookmarkModel folder.
   void HandleTabSaveRequested(const std::string& tab_id,
                               std::optional<int> index);
   void HandleSavedTabRemoved(const std::string& saved_id);
@@ -422,11 +424,10 @@ class TangentBrowserView : public BrowserView,
   // contents as the materialization so it leaves Today.
   void MaterializeOrActivateSavedTab(const std::string& saved_guid);
   // IDC_CLOSE_TAB (Cmd+W / menu Close Tab) interception: persistent tabs
-  // UNLOAD instead of closing. A saved materialization snapshots back to its
-  // unloaded saved row (HandleSavedTabUnloaded); a pinned favorite is first
-  // recorded in the space's SavedTabGroup (so the favorite survives its
-  // contents) and then unloaded through the same path. Plain tabs return
-  // false so Chrome's default close runs.
+  // UNLOAD instead of closing. A saved or favorite materialization unbinds
+  // back to its durable row (HandleSavedTabUnloaded); the row persists in
+  // its BookmarkModel folder. Plain tabs return false so Chrome's default
+  // close runs.
   bool MaybeUnloadPersistentTabOnClose();
   // Opens Chrome's PageInfo bubble anchored at the top bar's site controls.
   void HandleSiteSettingsRequested();
@@ -537,7 +538,8 @@ class TangentBrowserView : public BrowserView,
   void ExecuteCommand(int command_id, int event_flags) override;
 
   // TangentSavedTabBridge::Observer. The profile bridge is the sole observer
-  // of Chromium's SavedTabGroup service; views receive invalidations only.
+  // of Chromium's BookmarkModel Tangent subtree; views receive invalidations
+  // only.
   void OnTangentSavedTabsChanged() override;
   void OnTangentSavedTabsDestroyed() override;
 

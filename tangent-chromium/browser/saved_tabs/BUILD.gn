@@ -1,0 +1,26 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+# The bridge itself (tangent_saved_tab_bridge.{h,cc}) is compiled into
+# //chrome/browser/ui's sources list (see tangent/patches/apply-wiring.py),
+# matching every other Tangent browser source. This target carries only the
+# focused unit suite; it joins the unit_tests binary through
+# //tangent/browser/session:unit_tests (registered in chrome/test/BUILD.gn).
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [ "tangent_saved_tab_bridge_unittest.cc" ]
+
+  deps = [
+    "//base",
+    "//base/test:test_support",
+    "//chrome/browser/ui",
+    "//chrome/test:test_support_unit",
+    "//components/bookmarks/browser",
+    "//components/bookmarks/test",
+    "//content/test:test_support",
+    "//testing/gtest",
+    "//url",
+  ]
+}
