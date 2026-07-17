@@ -4,13 +4,9 @@ import("//testing/libfuzzer/fuzzer_test.gni")
 
 source_set("workspace_core") {
   sources = [
-    "saved_lifecycle_state.cc",
-    "saved_lifecycle_state.h",
     "workspace_coordinator.cc",
     "workspace_coordinator.h",
     "workspace_projection.h",
-    "workspace_restore_plan.cc",
-    "workspace_restore_plan.h",
     "workspace_state.cc",
     "workspace_state.h",
   ]
@@ -21,11 +17,8 @@ source_set("workspace_core") {
 source_set("unit_tests") {
   testonly = true
   sources = [
-    "saved_lifecycle_state_fuzzer.cc",
-    "saved_lifecycle_state_unittest.cc",
     "workspace_coordinator_unittest.cc",
     "workspace_projection_unittest.cc",
-    "workspace_restore_plan_unittest.cc",
     "workspace_state_unittest.cc",
   ]
 
@@ -33,15 +26,6 @@ source_set("unit_tests") {
     ":workspace_core",
     "//base",
     "//testing/gtest",
-  ]
-}
-
-fuzzer_test("tangent_saved_lifecycle_fuzzer") {
-  sources = [ "saved_lifecycle_state_fuzzer.cc" ]
-  deps = [ ":workspace_core" ]
-  libfuzzer_options = [
-    "max_len=8192",
-    "timeout=10",
   ]
 }
 
