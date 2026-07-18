@@ -1130,7 +1130,7 @@ pub const FAVORITE_RING_RADIUS: f32 =
 /// through this helper instead of restating a number, so the left/right
 /// alignment line is a single fact.
 pub fn sidebar_gutter_inset(theme: &Theme) -> Pixels {
-    theme.space.sm
+    theme.space.xs
 }
 
 pub fn favorites_grid_rows(count: usize, available_width: f32, gap: f32) -> Vec<usize> {
