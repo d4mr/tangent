@@ -330,6 +330,57 @@ pub fn project_stored(raw: Oklch) -> (Oklch, f32) {
     )
 }
 
+// --- Interpolation -----------------------------------------------------------
+
+/// Below this chroma a color is treated as achromatic in [`lerp`]: its stored
+/// hue is quantization noise (a ±1/255 channel wobble on a grey moves C by
+/// ~0.002 with an arbitrary hue), so blends must not sweep through it.
+pub const ACHROMATIC_EPS: f32 = 0.005;
+
+/// Perceptual blend between two colors — THE mix for every space-transition
+/// color travel (the continuous swipe morph and the rail-click travel
+/// both route through this via `theme::lerp_hsla`, so the two transitions
+/// match by construction). L and C interpolate linearly; hue takes the
+/// SHORTEST arc around the wheel. Achromatic endpoints (C <
+/// [`ACHROMATIC_EPS`]) hold the OTHER end's hue — a grey fading toward a
+/// color must not rotate through its own meaningless stored hue (both
+/// achromatic: hue is irrelevant, `a`'s is kept). `t` clamps to 0..=1;
+/// endpoints return exactly.
+///
+/// Two in-gamut endpoints do NOT guarantee an in-gamut path: a dark-green ->
+/// dark-red travel crosses dark yellows, whose sRGB chroma ceiling dips
+/// below both endpoints'. Chroma therefore projects onto
+/// [`gamut_max_chroma`] at the blended `(L, H)` — the hue- and
+/// lightness-preserving correction (`project_stored`'s policy), instead of
+/// leaving `to_srgb`'s channel clamp to distort the mid-travel color.
+pub fn lerp(a: Oklch, b: Oklch, t: f32) -> Oklch {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return a;
+    }
+    if t >= 1.0 {
+        return b;
+    }
+    let a_achromatic = a.c < ACHROMATIC_EPS;
+    let b_achromatic = b.c < ACHROMATIC_EPS;
+    let h_deg = if a_achromatic && !b_achromatic {
+        b.h_deg
+    } else if b_achromatic && !a_achromatic {
+        a.h_deg
+    } else if a_achromatic && b_achromatic {
+        a.h_deg
+    } else {
+        let mut dh = (b.h_deg - a.h_deg).rem_euclid(360.0);
+        if dh > 180.0 {
+            dh -= 360.0;
+        }
+        (a.h_deg + dh * t).rem_euclid(360.0)
+    };
+    let l = a.l + (b.l - a.l) * t;
+    let c = (a.c + (b.c - a.c) * t).min(gamut_max_chroma(l, h_deg));
+    Oklch { l, c, h_deg }
+}
+
 // --- Accent ------------------------------------------------------------------
 
 /// The space's identity color for focus rings / active dot / Save button: the
@@ -547,6 +598,95 @@ mod tests {
         let blue = c_max(0.30, 265.0);
         assert!((blue - hue_budget(265.0) * base_budget(0.30)).abs() < 1e-4);
         assert!(blue < 0.6 * gamut_max_chroma(0.30, 265.0));
+    }
+
+    // --- lerp (the space-transition blend) -----------------------------------
+
+    /// Endpoints are exact (no round-trip drift at t=0/1) and out-of-range t
+    /// clamps — a swipe's progress 0 must paint the source theme bit-for-bit.
+    #[test]
+    fn lerp_endpoints_are_exact() {
+        let a = constrain(0.22, 0.70, 288.0);
+        let b = constrain(0.90, 0.70, 85.0);
+        assert_eq!(lerp(a, b, 0.0), a);
+        assert_eq!(lerp(a, b, 1.0), b);
+        assert_eq!(lerp(a, b, -0.5), a);
+        assert_eq!(lerp(a, b, 1.5), b);
+    }
+
+    /// The travel between two presets (Midnight -> Linen, the contrasting
+    /// dark->light pair; Pine -> Merlot, the red/green pair) stays inside sRGB
+    /// at every sample, moves monotonically in lightness, and never overshoots
+    /// the endpoint chromas: no detour through a color louder than either
+    /// theme.
+    #[test]
+    fn lerp_between_presets_stays_on_gamut_and_monotonic() {
+        let pairs = [
+            // Midnight -> Linen (dark indigo -> warm paper).
+            (constrain(0.22, 0.70, 288.0), constrain(0.90, 0.70, 85.0)),
+            // Pine -> Merlot: the short hue arc crosses dark yellows whose
+            // gamut ceiling dips below both endpoints' chroma — the blend's
+            // chroma projection is what keeps this leg on-gamut.
+            (constrain(0.28, 0.85, 152.0), constrain(0.26, 0.85, 15.0)),
+        ];
+        for (a, b) in pairs {
+            let c_cap = a.c.max(b.c) + 1e-6;
+            let mut prev = lerp(a, b, 0.0);
+            for i in 1..=20 {
+                let t = i as f32 / 20.0;
+                let mixed = lerp(a, b, t);
+                assert!(
+                    in_gamut(mixed.l, mixed.c, mixed.h_deg),
+                    "off-gamut at t={t}: {mixed:?}"
+                );
+                // L monotone toward b (non-strict: endpoints may tie).
+                assert!(
+                    (mixed.l - prev.l) * (b.l - a.l) >= -1e-6,
+                    "L not monotonic at t={t}"
+                );
+                // C bounded by the endpoints (the gamut projection may pull
+                // it below the linear path, never above).
+                assert!(mixed.c <= c_cap, "C overshoot at t={t}: {}", mixed.c);
+                prev = mixed;
+            }
+            // Midpoint lands between the endpoint lightnesses.
+            let mid = lerp(a, b, 0.5);
+            assert!((mid.l - (a.l + b.l) * 0.5).abs() < 1e-5);
+        }
+    }
+
+    /// Hue takes the SHORTEST arc, wrapping through 0 degrees when that is
+    /// the short way round.
+    #[test]
+    fn lerp_hue_takes_shortest_arc() {
+        let a = Oklch { l: 0.5, c: 0.08, h_deg: 350.0 };
+        let b = Oklch { l: 0.5, c: 0.08, h_deg: 10.0 };
+        let mid = lerp(a, b, 0.5);
+        assert!((mid.h_deg - 0.0).rem_euclid(360.0).min(360.0 - (mid.h_deg).rem_euclid(360.0)) < 1e-3,
+            "midpoint hue {} should wrap through 0", mid.h_deg);
+        // And never through the far side.
+        let quarter = lerp(a, b, 0.25);
+        let d = (quarter.h_deg - 355.0).abs();
+        assert!(d.min(360.0 - d) < 1e-3, "quarter hue {}", quarter.h_deg);
+    }
+
+    /// Achromatic endpoints hold the other end's hue: a grey blending toward
+    /// a color tints along THAT color's hue for every t, never through the
+    /// grey's noise hue; two greys blend without hue motion (and without
+    /// NaN).
+    #[test]
+    fn lerp_achromatic_endpoints_hold_the_others_hue() {
+        let grey = Oklch { l: 0.30, c: 0.001, h_deg: 123.0 };
+        let color = constrain(0.85, 0.85, 295.0);
+        for i in 1..20 {
+            let t = i as f32 / 20.0;
+            assert_eq!(lerp(grey, color, t).h_deg, color.h_deg);
+            assert_eq!(lerp(color, grey, t).h_deg, color.h_deg);
+        }
+        let grey2 = Oklch { l: 0.90, c: 0.0, h_deg: 41.0 };
+        let mid = lerp(grey, grey2, 0.5);
+        assert!(mid.h_deg.is_finite() && mid.c < ACHROMATIC_EPS);
+        assert!((mid.l - 0.60).abs() < 1e-6);
     }
 
     /// k(H) wraps across 0 degrees (355 -> 25 segment).

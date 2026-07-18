@@ -600,14 +600,32 @@ impl Theme {
         self.frame_stops.len() > 1
     }
 
-    /// Blend two resolved themes for the space-switch color travel: the
-    /// surface colors, accent, and grain interpolate from `from` to `to` on the
-    /// slide's eased `t`; geometry, text ramp, and near-neutral line tokens snap
-    /// to `to` (lerping near-neutral ink shimmers text). Hue takes the shortest
-    /// arc so a red→violet switch sweeps through magenta, never through green.
+    /// Blend two resolved themes for the space-transition color travel. The
+    /// continuous swipe morph (linear in finger progress, frame/swipe.rs) and
+    /// the rail-click travel (eased on the SPACE_SLIDE_MS clock, frame.rs) both
+    /// call this, so the two transitions traverse the same color path. All
+    /// color mixing is OKLCH via [`lerp_hsla`]; geometry scales come from `to`
+    /// (they are constant defaults).
+    ///
+    /// Gradient fidelity: the stops blend at the
+    /// RICHER of the two stop counts, each endpoint resampled with the
+    /// renderer's own sRGB mix ([`resample_stops_srgb`]) so inserted knots
+    /// are collinear with what the GPU already paints — at t=0 the output is
+    /// pixel-identical to `from`'s full gradient and at t=1 to `to`'s. (The
+    /// old to-count resample collapsed a gradient source to a single stop
+    /// the moment a swipe toward a flat theme began.)
+    ///
+    /// Ink travels too: the text ramp, borders, and interaction overlays
+    /// interpolate on the same `t` instead of snapping to `to`. At swipe
+    /// touch-down (progress ~0) the frame must still carry the SOURCE theme's
+    /// ink, blending toward the destination only as the columns actually slide.
+    /// OKLCH's achromatic hue-hold keeps the near-neutral inks from shimmering.
+    /// Per-column ink in the sidebar sheet renders each column with its OWN
+    /// space's theme; this blend is for the SHARED chrome (backdrop, top bar,
+    /// rail, edge strips).
     pub fn lerp(from: &Theme, to: &Theme, t: f32) -> Theme {
         let mut out = to.clone();
-        let n = to.frame_stops.len();
+        let n = from.frame_stops.len().max(to.frame_stops.len()).max(1);
         out.frame_stops = (0..n)
             .map(|i| {
                 let frac = if n <= 1 {
@@ -615,16 +633,44 @@ impl Theme {
                 } else {
                     i as f32 / (n - 1) as f32
                 };
-                lerp_hsla(sample_stops(&from.frame_stops, frac), to.frame_stops[i], t)
+                lerp_hsla(
+                    resample_stops_srgb(&from.frame_stops, frac),
+                    resample_stops_srgb(&to.frame_stops, frac),
+                    t,
+                )
             })
             .collect();
+        out.frame_offsets = even_offsets(n);
+        // Appearance is binary; flip at the travel's midpoint. (Nothing
+        // paints from it directly — glass keys off palette luminance — but
+        // the mirror must not read "light" over a still-dark frame.)
+        out.appearance = if t < 0.5 { from.appearance } else { to.appearance };
+        // Surfaces.
         out.frame_base = lerp_hsla(from.frame_base, to.frame_base, t);
         out.top_bar_bg = lerp_hsla(from.top_bar_bg, to.top_bar_bg, t);
         out.viewport_top_bg = lerp_hsla(from.viewport_top_bg, to.viewport_top_bg, t);
         out.edge_bg = lerp_hsla(from.edge_bg, to.edge_bg, t);
-        out.accent = lerp_hsla(from.accent, to.accent, t);
-        out.accent_soft = lerp_hsla(from.accent_soft, to.accent_soft, t);
         out.grain = from.grain + (to.grain - from.grain) * t;
+        // Panels & inputs.
+        out.palette_bg = lerp_hsla(from.palette_bg, to.palette_bg, t);
+        out.input_bg = lerp_hsla(from.input_bg, to.input_bg, t);
+        out.url_pill_bg = lerp_hsla(from.url_pill_bg, to.url_pill_bg, t);
+        out.tile_bg = lerp_hsla(from.tile_bg, to.tile_bg, t);
+        // Ink: text ramp, overlays, lines, depth.
+        out.text_primary = lerp_hsla(from.text_primary, to.text_primary, t);
+        out.text_secondary = lerp_hsla(from.text_secondary, to.text_secondary, t);
+        out.text_muted = lerp_hsla(from.text_muted, to.text_muted, t);
+        out.text_disabled = lerp_hsla(from.text_disabled, to.text_disabled, t);
+        out.surface_hover = lerp_hsla(from.surface_hover, to.surface_hover, t);
+        out.surface_active = lerp_hsla(from.surface_active, to.surface_active, t);
+        out.border = lerp_hsla(from.border, to.border, t);
+        out.border_strong = lerp_hsla(from.border_strong, to.border_strong, t);
+        out.overlay = lerp_hsla(from.overlay, to.overlay, t);
+        out.shadow_color = lerp_hsla(from.shadow_color, to.shadow_color, t);
+        // Accent family.
+        out.accent = lerp_hsla(from.accent, to.accent, t);
+        out.accent_hover = lerp_hsla(from.accent_hover, to.accent_hover, t);
+        out.accent_soft = lerp_hsla(from.accent_soft, to.accent_soft, t);
         // Keep the Save-button label legible against the traveling accent.
         out.on_accent = if relative_luminance(out.accent) > 0.5 {
             hsla(0.0, 0.0, 0.10, 1.0)
@@ -941,21 +987,24 @@ pub fn relative_luminance(color: Hsla) -> f32 {
     0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
 }
 
-/// Interpolate two colors for the space-switch travel. Hue takes the shortest
-/// arc around the wheel; saturation/lightness/alpha are linear.
+/// Interpolate two colors for the space-transition color travel, in OKLCH
+/// ([`oklch::lerp`]: L/C linear, hue by shortest arc, achromatic endpoints hold
+/// the other end's hue), alpha linear. Both transition clocks (the continuous
+/// swipe morph and the rail-click travel) route their color mixing through
+/// here, so a swiped and a clicked switch traverse the identical color path.
+/// OKLCH keeps the travel perceptually straight, and its achromatic hue-hold is
+/// what makes blending near-neutral INK safe (see [`Theme::lerp`]). Endpoints
+/// return exactly (no round-trip drift): at t=0 this IS `a`, bit-for-bit.
 pub fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
-    let mut dh = b.h - a.h;
-    if dh > 0.5 {
-        dh -= 1.0;
-    } else if dh < -0.5 {
-        dh += 1.0;
+    if t <= 0.0 {
+        return a;
     }
-    Hsla {
-        h: (a.h + dh * t).rem_euclid(1.0),
-        s: a.s + (b.s - a.s) * t,
-        l: a.l + (b.l - a.l) * t,
-        a: a.a + (b.a - a.a) * t,
+    if t >= 1.0 {
+        return b;
     }
+    let mut out = oklch::lerp(Oklch::from_hsla(a), Oklch::from_hsla(b), t).to_hsla();
+    out.a = a.a + (b.a - a.a) * t;
+    out
 }
 
 /// Index `i` of the gradient segment `[offsets[i], offsets[i + 1]]`
@@ -989,6 +1038,26 @@ fn mix_srgb(a: Hsla, b: Hsla, t: f32) -> Hsla {
         s,
         l,
         a: mix(a.a, b.a),
+    }
+}
+
+/// Resample a stop list at `frac` (0..=1, stops evenly spaced) with the
+/// RENDERER's mix — component-wise non-linear sRGB ([`mix_srgb`]), the same
+/// interpolation gpui_wgpu applies between gradient stops. A knot inserted
+/// this way is collinear with the painted gradient, so a stop list resampled
+/// to a higher count renders pixel-identically to the original. This is what
+/// lets [`Theme::lerp`] carry BOTH endpoint gradients at full fidelity from
+/// frame zero of a swipe. (Contrast [`sample_stops`], the perceptual-space
+/// sampler used at resolve time for the representative `frame_base`.)
+fn resample_stops_srgb(stops: &[Hsla], frac: f32) -> Hsla {
+    match stops {
+        [] => gpui::hsla(0.0, 0.0, 0.0, 1.0),
+        [only] => *only,
+        _ => {
+            let x = frac.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+            let i = (x.floor() as usize).min(stops.len() - 2);
+            mix_srgb(stops[i], stops[i + 1], x - i as f32)
+        }
     }
 }
 
@@ -1635,6 +1704,82 @@ mod tests {
         assert_eq!(stack[0].0.as_solid(), Some(theme.frame_base));
         assert_eq!(stack[0].1, 1.0);
         assert_eq!(theme.frame_color_at(0.37), theme.frame_base);
+    }
+
+    /// At t=0 the transition blend IS the source theme: the full gradient (a
+    /// 3-stop source blending toward a FLAT destination keeps all three stops,
+    /// exactly) and the SOURCE ink.
+    #[test]
+    fn theme_lerp_t0_preserves_source_gradient_and_ink() {
+        let from = Theme::resolve(&three_seed_theme());
+        let to = Theme::resolve(&SpaceTheme::preset_sand()); // flat, light
+        let out = Theme::lerp(&from, &to, 0.0);
+        assert_eq!(out.frame_stops.len(), 3);
+        for (blended, original) in out.frame_stops.iter().zip(&from.frame_stops) {
+            assert_close(*blended, *original);
+        }
+        assert_eq!(out.frame_offsets, from.frame_offsets);
+        assert!(out.has_gradient(), "gradient must survive frame zero");
+        // Ink: bit-identical to the source ramp at progress 0.
+        assert_eq!(out.text_primary, from.text_primary);
+        assert_eq!(out.text_muted, from.text_muted);
+        assert_eq!(out.border, from.border);
+        assert_eq!(out.surface_hover, from.surface_hover);
+        assert_eq!(out.appearance, from.appearance);
+    }
+
+    /// The other endpoint: at t=1 the blend paints the destination —
+    /// resampled stops are collinear with the renderer's sRGB gradient mix,
+    /// so a knot inserted into the destination's 2-stop gradient sits
+    /// exactly on the painted color at that fraction.
+    #[test]
+    fn theme_lerp_t1_matches_destination_gradient() {
+        let from = Theme::resolve(&three_seed_theme());
+        let to = Theme::resolve(&SpaceTheme {
+            seed_colors: vec![
+                oklch::constrain(0.22, 0.70, 288.0).to_hsla(),
+                oklch::constrain(0.27, 0.90, 235.0).to_hsla(),
+            ],
+            grain: 0.0,
+            appearance: Appearance::Dark,
+        });
+        let out = Theme::lerp(&from, &to, 1.0);
+        assert_eq!(out.frame_stops.len(), 3, "max stop count wins");
+        assert_close(out.frame_stops[0], to.frame_stops[0]);
+        // The inserted middle knot = the renderer's own mix at 0.5, so the
+        // 3-stop list paints pixel-identically to the 2-stop original.
+        assert_close(out.frame_stops[1], to.frame_color_at(0.5));
+        assert_close(out.frame_stops[2], to.frame_stops[1]);
+        assert_eq!(out.text_primary, to.text_primary);
+        assert_eq!(out.appearance, to.appearance);
+    }
+
+    /// Mid-travel the ink actually travels: dark->light at t=0.5 has a text
+    /// ramp strictly between the two endpoints', and every blended surface
+    /// stays a valid color (no NaN through the achromatic hue-hold).
+    #[test]
+    fn theme_lerp_ink_travels_with_progress() {
+        let from = Theme::default_dark(); // white ink
+        let to = Theme::resolve(&SpaceTheme::preset_sand()); // black ink
+        let mid = Theme::lerp(&from, &to, 0.5);
+        assert!(
+            mid.text_primary.l < from.text_primary.l && mid.text_primary.l > to.text_primary.l,
+            "ink L {} not between endpoints",
+            mid.text_primary.l
+        );
+        for color in [
+            mid.text_primary,
+            mid.text_secondary,
+            mid.surface_hover,
+            mid.border,
+            mid.frame_base,
+            mid.accent,
+        ] {
+            assert!(
+                color.h.is_finite() && color.s.is_finite() && color.l.is_finite(),
+                "non-finite blend: {color:?}"
+            );
+        }
     }
 
     /// Full-band slice weights partition the band (they drive flex grow

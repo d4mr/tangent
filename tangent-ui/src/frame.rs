@@ -512,6 +512,11 @@ pub fn create_window(
                                     this.top_bar
                                         .update(cx, |bar, cx| bar.set_site_menu_held(held, cx));
                                 }
+                                // The collapsed strip's inline expand button:
+                                // same animated path as the chrome button.
+                                top_bar::TopBarEvent::ToggleSidebar => {
+                                    this.toggle_sidebar_animated(cx)
+                                }
                             },
                         );
                         // The sidebar (E5a): rail + tab strip + sections +
@@ -962,7 +967,7 @@ impl BrowserFrame {
         // host routes keys to GPUI for the duration (gpui_wants_keys_).
         let renaming = {
             let s = self.state.borrow();
-            s.rename_space.is_some() || s.rename_tab.is_some()
+            s.rename_space.is_some() || s.rename_tab.is_some() || s.rename_saved_folder.is_some()
         };
         if renaming {
             // The rename editors render inside the sidebar view; the buffers
@@ -1125,26 +1130,37 @@ impl Render for BrowserFrame {
         // the sidebar hides (Cmd+S / auto-hide) — a view-side drain could
         // strand `WindowState::library` (and the widened content reflow)
         // behind a hidden sidebar.
-        {
-            let done = {
+        let library_open = {
+            let (done, animating, open) = {
                 let mut s = self.state.borrow_mut();
-                let done = s
-                    .library
-                    .as_ref()
-                    .and_then(|lib| lib.closing)
-                    .map(|closing| closing.elapsed().as_millis() >= 160)
-                    .unwrap_or(false);
+                let slide_ms = crate::state::LIBRARY_SLIDE_MS as u128;
+                let (done, animating) = match s.library.as_ref() {
+                    Some(lib) => match lib.closing {
+                        Some(closing) => {
+                            let done = closing.elapsed().as_millis() >= slide_ms;
+                            (done, !done)
+                        }
+                        None => (false, lib.opened_at.elapsed().as_millis() < slide_ms),
+                    },
+                    None => (false, false),
+                };
                 if done {
                     s.library = None;
                 }
-                done
+                (done, animating, s.library.is_some())
             };
-            if done {
+            if done || animating {
                 // Borrow released above: the bounds callback re-enters the
-                // host (relayout).
+                // host (relayout). While the open/close slide runs, the
+                // library WIDTH eases every frame (`effective_sidebar_width`
+                // is time-derived) — re-report per frame so the island
+                // reflow rides the animation, exactly as the collapse
+                // ease's clock ticks do. The drain's final report lands on
+                // the plain sidebar width.
                 self.state.borrow().report_content_bounds();
             }
-        }
+            open
+        };
         let (sidebar_width, ghost, empty_state, fullscreen, content_frame) = {
             let state = self.state.borrow();
             (
@@ -1312,10 +1328,13 @@ impl Render for BrowserFrame {
         // view's. The sidebar is hidden when: Cmd+S-collapsed, fullscreen, or
         // auto-hidden and not currently peeked. When auto-hidden it renders
         // at its REAL width (effective is 0 so content fills) as a floating
-        // overlay.
-        let sidebar_hidden = (collapsed_flag && !sidebar_animating)
-            || fullscreen
-            || (sidebar_autohide && !sidebar_peek);
+        // overlay. An OPEN LIBRARY overrides collapse/auto-hide: the panel
+        // column (which the library renders inside) must exist at the eased
+        // library width even though the sidebar proper is put away.
+        let sidebar_hidden = fullscreen
+            || (!library_open
+                && ((collapsed_flag && !sidebar_animating)
+                    || (sidebar_autohide && !sidebar_peek)));
         let sidebar = if sidebar_hidden {
             None
         } else {
@@ -1345,15 +1364,27 @@ impl Render for BrowserFrame {
                     // to impossible widths mid-animation. (The view's own
                     // layout reads `sidebar_width`, not the effective width,
                     // for the same reason — frame/sidebar.rs.)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .h_full()
-                            .w(real_sidebar_width)
-                            .child(self.sidebar.clone()),
-                    ),
+                    //
+                    // LIBRARY open: the wrapper instead lays out at the
+                    // library's panel width (max(sidebar, LIBRARY_MIN_WIDTH))
+                    // and anchors LEFT, so wrapper coordinates equal clip
+                    // coordinates while the clip's width eases — the library
+                    // fills its final geometry from frame one and is
+                    // progressively revealed left-to-right as the strip
+                    // slides out by the same panel width (sidebar.rs
+                    // lib_shift). At both endpoints of the open/close slide
+                    // the wrapper and clip widths coincide, so the
+                    // anchor flip is invisible.
+                    .child({
+                        let inner = div().absolute().top_0().h_full();
+                        let inner = if library_open {
+                            inner.left_0().w(px(f32::from(real_sidebar_width)
+                                .max(crate::state::LIBRARY_MIN_WIDTH)))
+                        } else {
+                            inner.right_0().w(real_sidebar_width)
+                        };
+                        inner.child(self.sidebar.clone())
+                    }),
             )
         };
 
@@ -1720,38 +1751,41 @@ impl Render for BrowserFrame {
             // Sidebar control lives beside the traffic lights, not inside the
             // active space header. The lights and this button form ONE fixed
             // cluster on a shared horizontal axis: the host pins the lights
-            // at left inset 8 / y-center 18 (PositionTrafficLights in
-            // tangent_browser_view_mac.mm — the 8px matches the frame's
-            // edge_padding rhythm, the 18 is this box's center: 26px at
-            // top 5). The button sits just right of the zoom button
-            // (cluster right edge ≤ 70 across macOS versions) with the
-            // lights' own inter-button gap. It no longer travels with the
-            // collapsing edge — the lights stay visible while collapsed
-            // (collapsed bounds now report x=8, so the host's x==0
-            // fullscreen check no longer hides them), so the button holds
-            // its slot in both states.
-            .child({
-                div()
-                    .id("sidebar-toggle")
-                    .absolute()
-                    .left(px(76.0))
-                    .top(px(5.0))
-                    .size(px(26.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(theme.radius.sm)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.surface_hover))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.toggle_sidebar_animated(cx)),
-                    )
-                    .child(crate::icons::icon(
-                        crate::icons::PANEL_LEFT,
-                        px(15.0),
-                        theme.text_muted,
-                    ))
+            // at left inset 16 / y-center 18 (PositionTrafficLights in
+            // tangent_browser_view_mac.mm — the 16px puts the close button's
+            // left edge on the sidebar's CONTENT axis, not the 8px frame
+            // edge; the 18 is this box's center: 26px at top 5). The button
+            // sits just right of the zoom button (cluster right edge ≤ 78
+            // across macOS versions at the 16px inset) with the lights' own
+            // inter-button gap. While the sidebar is COLLAPSED both the
+            // lights (host-hidden for content bounds x <= 8 — the same
+            // report that covers the x==0 fullscreen case) and this button
+            // disappear; the expand affordance moves inline into the top
+            // bar's nav cluster (top_bar.rs "sidebar-expand").
+            .when(!collapsed_flag, |root| {
+                root.child(
+                    div()
+                        .id("sidebar-toggle")
+                        .absolute()
+                        .left(px(84.0))
+                        .top(px(5.0))
+                        .size(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme.radius.sm)
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.surface_hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.toggle_sidebar_animated(cx)),
+                        )
+                        .child(crate::icons::icon(
+                            crate::icons::PANEL_LEFT,
+                            px(15.0),
+                            theme.text_muted,
+                        )),
+                )
             })
             // Sidebar resize handle: a 12px strip straddling the island's
             // left edge (6px each side), painted after the sidebar children
@@ -1906,7 +1940,18 @@ impl Render for BrowserFrame {
         // a tab drag is past the threshold. Offset from the cursor so it never
         // sits under it (the pointer must keep hitting rows and drop zones).
         if let Some(drag) = tab_drag.as_ref().filter(|drag| drag.active) {
-            let as_tile = drag_over_favorites && drag.source == crate::state::DragSource::List;
+            // Tile form over the favorites zone for every source that can
+            // live there: a Today row previews the tile it would pin into,
+            // and a favorite dragged OUT morphs to the row (tab) ghost —
+            // dragging back over the zone morphs it back. Saved rows keep the row form even over the zone (the
+            // promote-to-favorite drop reads fine as a row).
+            let as_tile = drag_over_favorites
+                && matches!(
+                    drag.source,
+                    crate::state::DragSource::List
+                        | crate::state::DragSource::Favorites
+                        | crate::state::DragSource::SavedFavorite
+                );
             // §3.3: morph between row and tile over 120ms when the zone flips
             // (the drag already repaints every frame — this is the clock).
             if as_tile != self.prev_as_tile {

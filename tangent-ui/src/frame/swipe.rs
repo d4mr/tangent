@@ -518,10 +518,17 @@ impl BrowserFrame {
 
     /// Render-side theme morph: while a swipe is live, the frame theme is
     /// `lerp(from_theme, neighbor_theme, |progress|)` — LINEAR in progress,
-    /// no easing, so color tracks the finger 1:1. Returns `None` when no
-    /// swipe is live (the caller falls through to the space_slide travel /
-    /// target theme). Also the render-side external-switch check: an active
-    /// space that is neither anchor nor commit target cancels the gesture.
+    /// no easing, so color tracks the finger 1:1. All color mixing is OKLCH
+    /// (`Theme::lerp` -> `theme::lerp_hsla` -> `oklch::lerp` — the same path
+    /// the rail-click travel takes, so the two transitions match), and
+    /// at progress 0 the blend IS the source theme bit-for-bit, full
+    /// gradient and ink included. This blended theme paints the SHARED
+    /// chrome (backdrop, top bar, rail, edge strips); the sheet's columns
+    /// each carry their OWN space's ink (sidebar.rs `theme_tokens`).
+    /// Returns `None` when no swipe is live (the caller falls through to
+    /// the space_slide travel / target theme). Also the render-side
+    /// external-switch check: an active space that is neither anchor nor
+    /// commit target cancels the gesture.
     pub(super) fn swipe_theme_override(&mut self) -> Option<Theme> {
         let cancel = {
             let active = self.state.borrow().active_space_id;

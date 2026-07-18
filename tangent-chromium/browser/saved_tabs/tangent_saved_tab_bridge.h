@@ -60,16 +60,23 @@ class TangentSavedTabBridge final
   // A pure-value projection of one saved row. Views and serializers re-read
   // rows on every invalidation; they never retain BookmarkNode pointers.
   struct Row {
-    // BookmarkNode::uuid() — the durable saved id.
+    // BookmarkNode::uuid() — the durable saved id (for a folder row, the
+    // folder node's uuid).
     base::Uuid saved_id;
     // `tangent.tab_uuid` meta_info — the durable Tangent tab identity while
     // unloaded. Invalid only for a just-synced row NormalizeSubtree has not
-    // yet reached.
+    // yet reached, and always invalid for folder rows.
     base::Uuid tab_id;
     GURL url;
     std::u16string title;
     // The row lives in the profile's Favorites folder.
     bool is_favorite = false;
+    // The row is a user FOLDER inside the space folder. Space walks emit
+    // folder rows depth-first (a folder immediately precedes its subtree);
+    // the Favorites walk never emits them.
+    bool is_folder = false;
+    // Nesting depth within the walked space folder (0 = direct child).
+    int depth = 0;
   };
 
   static TangentSavedTabBridge* GetForProfile(Profile* profile);
@@ -89,8 +96,9 @@ class TangentSavedTabBridge final
   // duplicate-folder conflict.
   std::optional<base::Uuid> SpaceFolderUuid(const base::Uuid& space_id) const;
 
-  // The committed space folder's rows, depth-first, emitted FLAT (folder UI
-  // is a later feature). Empty on absence or conflict.
+  // The committed space folder's rows, depth-first and FLAT, folder rows
+  // included (`is_folder` + `depth` encode the tree given the order). Empty
+  // on absence or conflict.
   std::vector<Row> RowsForSpace(const base::Uuid& space_id) const;
 
   // The profile's favorites in authority order (the Favorites folder walk).
@@ -129,6 +137,39 @@ class TangentSavedTabBridge final
                    bool favorite);
 
   bool RemoveRow(const base::Uuid& space_id, const base::Uuid& saved_id);
+
+  // Reorder within the profile's Favorites folder — the ONE favorites-order
+  // authority. `to_index` is the row's FINAL 0-based position among the
+  // folder's children after the move (this adjusts for BookmarkModel::Move's
+  // same-parent insert-before semantics). No-op success when the row is
+  // already there; false when the row isn't a favorite.
+  bool ReorderFavorite(const base::Uuid& saved_id, size_t to_index);
+
+  // Creates a user folder at the END of the space's folder (minting the
+  // root/space folders on first write). Returns the new folder node's uuid —
+  // the id its projection row will carry.
+  std::optional<base::Uuid> CreateFolder(const base::Uuid& space_id,
+                                         const std::string& space_name,
+                                         const std::u16string& name);
+
+  // Renames a user folder inside the space's folder subtree. False when the
+  // uuid doesn't resolve to such a folder (the space folder itself is not
+  // renameable through this — its name mirrors the space).
+  bool RenameFolder(const base::Uuid& space_id,
+                    const base::Uuid& folder_id,
+                    const std::u16string& name);
+
+  // Moves a row (or user folder) within the space's tree: into `folder_id`
+  // (nullopt/invalid = the space folder root) at insert-before position
+  // `index` among the target's current children (nullopt = append;
+  // BookmarkModel::Move handles the same-parent index adjustment, so a
+  // slot equal to the current position is a clean no-op). Fails closed on
+  // cycles (a folder into its own subtree) and on rows outside the space
+  // tree — favorites move through SetFavorite, never through this.
+  bool MoveRow(const base::Uuid& space_id,
+               const base::Uuid& saved_id,
+               const std::optional<base::Uuid>& folder_id,
+               std::optional<size_t> index);
 
   // Unload transaction bookkeeping. Membership already encodes favorite
   // state, so CommitUnload writes nothing; the map exists so a canceled
@@ -191,9 +232,17 @@ class TangentSavedTabBridge final
   const bookmarks::BookmarkNode* NodeForSavedId(const base::Uuid& space_id,
                                                 const base::Uuid& saved_id,
                                                 bool* is_favorite) const;
+  // Resolves `uuid` to a node (URL row or user folder) inside the space's
+  // folder subtree — the space folder itself never resolves. Null otherwise.
+  const bookmarks::BookmarkNode* NodeInSpaceTree(const base::Uuid& space_id,
+                                                 const base::Uuid& uuid) const;
   static Row MakeRow(const bookmarks::BookmarkNode* node, bool is_favorite);
+  // `emit_folders`: the space walk emits folder rows (with `depth`); the
+  // Favorites walk flattens and skips them (favorites are tiles).
   void AppendRowsDepthFirst(const bookmarks::BookmarkNode* folder,
                             bool is_favorite,
+                            bool emit_folders,
+                            int depth,
                             std::vector<Row>* rows) const;
   void CollectTabIdMatches(
       const bookmarks::BookmarkNode* folder,

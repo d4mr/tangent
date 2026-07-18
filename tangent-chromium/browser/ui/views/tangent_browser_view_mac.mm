@@ -238,6 +238,11 @@ struct FFISavedTabInfo {
   bool is_active;
   bool is_favorite;
   uint32_t favorite_index;
+  // Folder projection; appended LAST (append-only ABI, natural alignment).
+  // Rust's #[repr(C)] mirror appends the matching trailing bool + u8;
+  // never pack(1).
+  bool is_folder;
+  uint8_t depth;
 };
 // Matches tangent-ui's ArchivedTabInfo (two pointers, a byte pointer, a
 // length); natural alignment, NOT packed.
@@ -399,6 +404,8 @@ using WindowBeginSpaceRenameFn = void (*)(void* window, const char* space_id);
 using WindowBeginSpaceIconPickerFn = void (*)(void* window,
                                               const char* space_id);
 using WindowBeginTabRenameFn = void (*)(void* window, const char* tab_id);
+using WindowBeginSavedFolderRenameFn = void (*)(void* window,
+                                                const char* folder_id);
 using WindowOpenBoostEditorFn = void (*)(void* window,
                                          const char* origin,
                                          const char* css,
@@ -477,6 +484,7 @@ struct TangentGpuiApi {
   WindowBeginSpaceRenameFn window_begin_space_rename = nullptr;
   WindowBeginSpaceIconPickerFn window_begin_space_icon_picker = nullptr;
   WindowBeginTabRenameFn window_begin_tab_rename = nullptr;
+  WindowBeginSavedFolderRenameFn window_begin_saved_folder_rename = nullptr;
   WindowOpenBoostEditorFn window_open_boost_editor = nullptr;
   WindowOpenPaletteFn window_open_palette = nullptr;
   WindowClosePaletteFn window_close_palette = nullptr;
@@ -670,6 +678,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_space_icon_picker,
                           /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_begin_tab_rename, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_begin_saved_folder_rename,
+                          /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_open_boost_editor, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_open_palette, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_close_palette, /*is_required=*/false),
@@ -964,11 +974,16 @@ std::vector<uint8_t> DownloadRowIconPng(const std::string& path_utf8) {
 NSMutableDictionary<NSValue*, NSArray*>* g_traffic_light_observers = nil;
 
 // The traffic lights sit on the GPUI chrome's control axis: the top bar's
-// sidebar-collapse button is a 26px box at y = 5 — y-center 18 — and the
-// frame's edge rhythm is 8px (tangent-ui FrameMetrics::edge_padding). The
-// collapse button (frame.rs "sidebar-toggle") sits just right of the zoom
-// button at x = 76; keep the three constants in sync.
-constexpr CGFloat kTrafficLightsLeftInset = 8.0;
+// sidebar-collapse button is a 26px box at y = 5 — y-center 18. The left
+// inset is the sidebar's CONTENT axis (16px — where the sidebar rows' text
+// begins), not the frame's 8px edge rhythm, so the lights align with the
+// column's content instead of hugging the window edge. The collapse button
+// (frame.rs "sidebar-toggle") sits just right of the zoom button at x = 84
+// (cluster right edge ≤ 78 at this inset); keep the three constants in
+// sync. While the sidebar is collapsed the lights are hidden entirely
+// (SetTrafficLightsHiddenGpuiMac, driven by content bounds x <= 8 in
+// TangentBrowserView::SetGpuiContentBounds).
+constexpr CGFloat kTrafficLightsLeftInset = 16.0;
 constexpr CGFloat kTrafficLightsCenterY = 18.0;
 
 // Translates the button cluster so its leading (close) button starts at the
@@ -1489,6 +1504,8 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
     ffi_tab.is_active = tabs[i].is_active;
     ffi_tab.is_favorite = tabs[i].is_favorite;
     ffi_tab.favorite_index = tabs[i].favorite_index;
+    ffi_tab.is_folder = tabs[i].is_folder;
+    ffi_tab.depth = tabs[i].depth;
     ffi_tabs.push_back(ffi_tab);
   }
 
@@ -1655,6 +1672,14 @@ void BeginTabRenameGpuiMac(uintptr_t handle, const std::string& tab_id) {
   if (handle && g_api.window_begin_tab_rename) {
     g_api.window_begin_tab_rename(reinterpret_cast<void*>(handle),
                                   tab_id.c_str());
+  }
+}
+
+void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
+                                   const std::string& folder_id) {
+  if (handle && g_api.window_begin_saved_folder_rename) {
+    g_api.window_begin_saved_folder_rename(reinterpret_cast<void*>(handle),
+                                           folder_id.c_str());
   }
 }
 

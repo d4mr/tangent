@@ -6,7 +6,9 @@ use crate::host_event::HostEvent;
 
 impl SidebarView {
     pub(super) fn render_reading_list_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme.borrow().clone();
+        // Per-column tokens (theme_tokens): the reading list renders inside a
+        // swipe-sheet column and must carry that COLUMN's ink.
+        let theme = self.theme_tokens();
         let theme = &theme;
         let list = self.state.borrow().reading_list.clone();
         if list.is_empty() {
@@ -131,7 +133,7 @@ impl SidebarView {
         entry: &crate::state::ReadingListEntry,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme.borrow().clone();
+        let theme = self.theme_tokens();
         let theme = &theme;
         let is_read = entry.is_read;
         let url = entry.url.clone();

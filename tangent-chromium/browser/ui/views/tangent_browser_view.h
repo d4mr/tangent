@@ -403,6 +403,22 @@ class TangentBrowserView : public BrowserView,
   void HandleSavedTabUnloaded(const std::string& saved_id);
   void HandleSavedTabFavoriteChanged(const std::string& saved_id,
                                      bool favorite);
+  // Favorites drag-reorder: one BookmarkModel::Move within the profile's
+  // Favorites folder (child order is THE favorites order); `to_index` is the
+  // row's final position among the favorites.
+  void HandleFavoriteReordered(const std::string& saved_id, size_t to_index);
+  // Saved-tab folders. Create mints a "New Folder" at the end of the space's
+  // folder and immediately opens the GPUI inline rename for it (when the
+  // space is this window's active space). Renamed commits the inline rename.
+  // MovedToFolder moves a row into `folder_id` ("" = the space folder root)
+  // at the optional insert-before index — folder drops and folder-aware
+  // sibling reorders both land here.
+  void HandleSavedFolderCreate(const std::string& space_id);
+  void HandleSavedFolderRenamed(const std::string& folder_id,
+                                const std::string& name);
+  void HandleSavedTabMovedToFolder(const std::string& saved_id,
+                                   const std::string& folder_id,
+                                   std::optional<int> index);
   void HandleReadingListAdd();
   void HandleReadingListOpen(const std::string& url);
   void HandleReadingListRemove(const std::string& url);
@@ -457,6 +473,10 @@ class TangentBrowserView : public BrowserView,
   void OnEventSavedTabUnloaded(const base::DictValue& event);
   void OnEventSavedTabRemoved(const base::DictValue& event);
   void OnEventSavedTabFavoriteChanged(const base::DictValue& event);
+  void OnEventFavoriteReordered(const base::DictValue& event);
+  void OnEventSavedFolderCreate(const base::DictValue& event);
+  void OnEventSavedFolderRenamed(const base::DictValue& event);
+  void OnEventSavedTabMovedToFolder(const base::DictValue& event);
   void OnEventReadingListAdd(const base::DictValue& event);
   void OnEventReadingListOpen(const base::DictValue& event);
   void OnEventReadingListRemove(const base::DictValue& event);

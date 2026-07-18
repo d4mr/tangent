@@ -91,6 +91,56 @@ pub struct SavedTab {
     /// SavedTabGroup walk (SyncSavedTabsToGpui). THE favorites order:
     /// renders sort by this and nothing else.
     pub favorite_index: u32,
+    /// This row is a BookmarkModel FOLDER inside the space folder (its `id`
+    /// is the folder node's uuid; `url` is empty). The host emits the space
+    /// walk depth-first, so a folder row is immediately followed by its
+    /// subtree. Favorites rows are never folders.
+    pub is_folder: bool,
+    /// Nesting depth within the space folder: 0 = a direct child of the
+    /// space folder. Combined with the flat depth-first push order this
+    /// fully encodes the tree (parent = nearest preceding row one level up).
+    pub depth: u8,
+}
+
+/// One visible row of a space's Saved section after applying the per-window
+/// folder-collapse set: an index into `WindowState::saved_tabs` plus the
+/// tree facts renders and the drag machine both need. Produced by
+/// [`WindowState::visible_saved_rows`] — the ONE place the flat depth-first
+/// projection is turned into the on-screen row list, so the sidebar's rows
+/// and drag.rs's slot math can never disagree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VisibleSavedRow {
+    /// Index into `WindowState::saved_tabs`.
+    pub index: usize,
+    pub depth: u8,
+    pub is_folder: bool,
+    /// Folder rows only: this folder is collapsed in this window.
+    pub collapsed: bool,
+    /// Folder rows only: descendant URL-row count (the count badge).
+    pub child_count: usize,
+}
+
+/// Where a Saved-section drop lands: a BookmarkModel parent (None = the
+/// space folder itself) and the insert-before index among that parent's
+/// current children (`usize::MAX` = append). Produced by
+/// [`WindowState::saved_slot_target`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SavedDropTarget {
+    pub parent_folder: Option<Uuid>,
+    pub index: usize,
+}
+
+/// One favorites-grid tile identity, in render order — the merged view of
+/// live pinned tabs and persistent favorite rows the sidebar's grid shows.
+/// Shared by the grid render and the drag machine's reorder slot math
+/// ([`WindowState::favorite_tiles`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FavoriteTile {
+    /// A live pinned tab (no durable saved row) — not reorderable.
+    Live(Uuid),
+    /// A persistent favorite row (BookmarkModel Favorites folder child);
+    /// the payload is the saved id.
+    Saved(Uuid),
 }
 
 #[derive(Clone, Debug)]
@@ -201,11 +251,26 @@ pub enum LibrarySection {
     Boosts,
 }
 
+/// The Library panel's fixed minimum width. The panel opens at `max(sidebar_width, LIBRARY_MIN_WIDTH)` —
+/// never narrower than this, never narrower than the sidebar.
+pub const LIBRARY_MIN_WIDTH: f32 = 300.0;
+
+/// One clock for every leg of the Library open/close animation: the width
+/// ease in [`WindowState::effective_sidebar_width`], the strip's slide
+/// (frame/sidebar.rs `lib_shift`), and the root's exit drain (frame.rs) all
+/// pace against this so the island reflow and the slide arrive together.
+pub const LIBRARY_SLIDE_MS: f32 = 160.0;
+
 #[derive(Clone, Debug)]
 pub struct LibraryState {
     pub section: LibrarySection,
     pub opened_at: std::time::Instant,
     pub closing: Option<std::time::Instant>,
+    /// The effective sidebar width at the moment the library opened — the
+    /// width ease's starting point ([`WindowState::effective_sidebar_width`]
+    /// animates it toward `max(sidebar_width, LIBRARY_MIN_WIDTH)`). Captured
+    /// mid-animation on a reopen, so the width never snaps.
+    pub from_width: f32,
 }
 
 /// The open Downloads library panel's live state (its own search field).
@@ -446,6 +511,19 @@ pub struct WindowState {
     /// Inline tab-rename editor: (tab id, live edit buffer). Mirrors
     /// `rename_space` but for a sidebar tab row; seeded by begin_tab_rename.
     pub rename_tab: Option<(Uuid, String)>,
+    /// Inline saved-folder rename editor: (folder saved id, live edit
+    /// buffer). Mirrors `rename_tab`; seeded host-side by
+    /// begin_saved_folder_rename right after a "New Folder" create. Enter
+    /// commits (saved_folder_renamed), Escape cancels; both emit
+    /// rename_ended.
+    pub rename_saved_folder: Option<(Uuid, String)>,
+    /// Folder ids (saved ids of folder rows) collapsed in THIS window's
+    /// Saved section. GPUI-local per-window UI state (not persisted v1); the
+    /// host never writes it. SidebarView is the only WRITER; the root's drag
+    /// machine (drag.rs) is the foreign READER — both consume the same
+    /// [`Self::visible_saved_rows`] walk, which is what keeps their row math
+    /// aligned.
+    pub collapsed_saved_folders: std::collections::HashSet<Uuid>,
     /// Searchable curated icon picker opened by the native space menu.
     pub icon_picker_space: Option<Uuid>,
     pub icon_picker_query: String,
@@ -542,6 +620,8 @@ impl WindowState {
             palette_suggestions: Vec::new(),
             rename_space: None,
             rename_tab: None,
+            rename_saved_folder: None,
+            collapsed_saved_folders: std::collections::HashSet::new(),
             icon_picker_space: None,
             icon_picker_query: String::new(),
             icon_picker_tab: IconPickerTab::Icons,
@@ -575,25 +655,108 @@ impl WindowState {
         self.tabs.iter().filter(move |tab| tab.space_id == id)
     }
 
+    /// The Saved section's on-screen rows for space `id`: the space's
+    /// non-favorite rows in the host's flat depth-first order, with every
+    /// collapsed folder's subtree elided. The sidebar renders exactly this
+    /// list and the drag machine slot-indexes into it — one walk, two
+    /// consumers (see `collapsed_saved_folders`).
+    pub fn visible_saved_rows(&self, id: Uuid) -> Vec<VisibleSavedRow> {
+        visible_saved_rows(&self.saved_tabs, id, &self.collapsed_saved_folders)
+    }
+
+    /// Resolve a Saved-section insertion slot (0..=visible rows len, from
+    /// the drag machine's row math) to its BookmarkModel drop target. `None`
+    /// only when the space has no saved rows AND `slot` is 0 — that maps to
+    /// an append at the space root.
+    pub fn saved_slot_target(&self, id: Uuid, slot: usize) -> SavedDropTarget {
+        saved_slot_target(&self.saved_tabs, id, &self.collapsed_saved_folders, slot)
+    }
+
+    /// The BookmarkModel position of a saved row within its parent:
+    /// (parent folder id or None = space root, sibling index among the
+    /// parent's children — folders and rows both count, matching
+    /// BookmarkModel child order). None when the row isn't in the space's
+    /// non-favorite tree.
+    pub fn saved_row_position(&self, id: Uuid, saved_id: Uuid) -> Option<(Option<Uuid>, usize)> {
+        saved_row_positions(&self.saved_tabs, id)
+            .into_iter()
+            .find(|(row_id, _, _)| *row_id == saved_id)
+            .map(|(_, parent, sibling_ix)| (parent, sibling_ix))
+    }
+
+    /// The favorites grid's tile identities for space `id`, in render order:
+    /// live pinned tabs with the persistent favorite rows merged in at their
+    /// `favorite_index` ordinals — the exact merge the sidebar's grid
+    /// renders, shared so the drag machine's reorder slots index the same
+    /// list.
+    pub fn favorite_tiles(&self, id: Uuid) -> Vec<FavoriteTile> {
+        let mut tiles: Vec<FavoriteTile> = self
+            .tabs_for_space(id)
+            .filter(|tab| tab.is_pinned)
+            .map(|tab| FavoriteTile::Live(tab.id))
+            .collect();
+        let mut favorites: Vec<&SavedTab> = self
+            .saved_tabs
+            .iter()
+            .filter(|saved| saved.space_id == id && saved.is_favorite)
+            .collect();
+        favorites.sort_by_key(|saved| saved.favorite_index);
+        for saved in favorites {
+            let index = (saved.favorite_index as usize).min(tiles.len());
+            tiles.insert(index, FavoriteTile::Saved(saved.id));
+        }
+        tiles
+    }
+
     /// Width the CONTENT reserves for the sidebar. Cmd+S collapse = the 8px
     /// frame edge, so the collapsed island's left inset mirrors the right
-    /// edge_padding.
-    /// Auto-hide = the same thin 8px peek edge (so the left-edge hot-zone
-    /// stays in the frame region and receives hover), expanding to the full
-    /// sidebar while peeked (content reflows right — the sidebar is fully
-    /// interactive then, no mouse-intercept plumbing needed).
+    /// edge_padding (the host hides the traffic lights for any x <= 8 report:
+    /// collapsed and auto-hidden as well as the x == 0 fullscreen case).
+    /// Auto-hide = the same thin 8px peek edge (so the left-edge hot-zone stays
+    /// in the frame region and receives hover), expanding to the full sidebar
+    /// while peeked (content reflows right: the sidebar is fully interactive
+    /// then, no mouse-intercept plumbing needed).
     pub fn effective_sidebar_width(&self) -> Pixels {
         if let Some(width) = self.sidebar_transition_width {
             return width;
         }
-        // The Library replaces the sidebar at EXACTLY the sidebar's width
-        // (the user's persisted drag width): switching sidebar↔library must
-        // never reflow the content island. A collapsed or auto-hidden
-        // sidebar still surfaces the library at that same width — the
-        // library is a keyboard-grabbing panel, not a peek edge.
-        if self.library.is_some() {
-            return self.sidebar_width;
+        // The Library panel is at least [`LIBRARY_MIN_WIDTH`] wide (owner
+        // QA: narrower clipped its content) but never narrower than the
+        // sidebar it replaces. The width is TIME-DERIVED, like the strip
+        // slide it accompanies (frame/sidebar.rs `lib_shift`): opening eases
+        // `from_width -> target` and closing eases back toward the plain
+        // sidebar width on the same LIBRARY_SLIDE_MS ease-out clock, so the
+        // island reflow rides the exact mechanism the collapse ease uses (a
+        // width that changes every frame + per-frame report_content_bounds
+        // from the root render) and never snaps. The close leg lands exactly
+        // on the non-library width the drain reveals at t = 1.
+        if let Some(lib) = &self.library {
+            let target = f32::from(self.sidebar_width).max(LIBRARY_MIN_WIDTH);
+            let ease = |since: std::time::Instant| {
+                crate::frame::eased_out_cubic(
+                    (since.elapsed().as_secs_f32() * 1000.0 / LIBRARY_SLIDE_MS).min(1.0),
+                )
+            };
+            let width = match lib.closing {
+                None => {
+                    let e = ease(lib.opened_at);
+                    lib.from_width + (target - lib.from_width) * e
+                }
+                Some(closing) => {
+                    let back = f32::from(self.base_sidebar_width());
+                    let e = ease(closing);
+                    target + (back - target) * e
+                }
+            };
+            return px(width.max(0.0));
         }
+        self.base_sidebar_width()
+    }
+
+    /// The sidebar width IGNORING the library: the collapse / auto-hide /
+    /// expanded resolution alone. Split out so the library's closing ease
+    /// knows the width it must land on before the drain removes it.
+    fn base_sidebar_width(&self) -> Pixels {
         if self.sidebar_collapsed {
             // Matches `report_content_bounds`' edge_padding (8.0) — keep in
             // sync with FrameMetrics::edge_padding in theme.rs.
@@ -639,6 +802,237 @@ impl WindowState {
         self.event_callback = None;
         self.content_bounds_callback = None;
         self.user_data = std::ptr::null_mut();
+    }
+}
+
+/// Flat-order iterator over space `id`'s Saved-section rows (non-favorite,
+/// space-tagged), preserving the host's depth-first push order.
+fn space_saved_rows(saved: &[SavedTab], id: Uuid) -> impl Iterator<Item = (usize, &SavedTab)> {
+    saved
+        .iter()
+        .enumerate()
+        .filter(move |(_, row)| row.space_id == id && !row.is_favorite)
+}
+
+/// Pure core of [`WindowState::visible_saved_rows`] (unit-tested directly).
+fn visible_saved_rows(
+    saved: &[SavedTab],
+    id: Uuid,
+    collapsed: &std::collections::HashSet<Uuid>,
+) -> Vec<VisibleSavedRow> {
+    let flat: Vec<(usize, &SavedTab)> = space_saved_rows(saved, id).collect();
+    let mut rows = Vec::with_capacity(flat.len());
+    // While Some(d): skip every row deeper than d (a collapsed folder at
+    // depth d hides its whole subtree).
+    let mut skip_below: Option<u8> = None;
+    for (flat_ix, (index, row)) in flat.iter().enumerate() {
+        if let Some(depth) = skip_below {
+            if row.depth > depth {
+                continue;
+            }
+            skip_below = None;
+        }
+        let is_collapsed = row.is_folder && collapsed.contains(&row.id);
+        if is_collapsed {
+            skip_below = Some(row.depth);
+        }
+        let child_count = if row.is_folder {
+            flat[flat_ix + 1..]
+                .iter()
+                .take_while(|(_, r)| r.depth > row.depth)
+                .filter(|(_, r)| !r.is_folder)
+                .count()
+        } else {
+            0
+        };
+        rows.push(VisibleSavedRow {
+            index: *index,
+            depth: row.depth,
+            is_folder: row.is_folder,
+            collapsed: is_collapsed,
+            child_count,
+        });
+    }
+    rows
+}
+
+/// Every space-tree row's BookmarkModel position, in flat order:
+/// (row saved id, parent folder id or None = space root, sibling index among
+/// the parent's children — folders and URL rows both count, matching the
+/// model's child order).
+fn saved_row_positions(saved: &[SavedTab], id: Uuid) -> Vec<(Uuid, Option<Uuid>, usize)> {
+    let mut out = Vec::new();
+    // Ancestor folder ids; len == current depth.
+    let mut stack: Vec<Uuid> = Vec::new();
+    // Children counted so far per open parent (index-aligned with `stack`,
+    // slot 0 = the space root).
+    let mut counts: Vec<usize> = vec![0];
+    for (_, row) in space_saved_rows(saved, id) {
+        // Hostile-input guard: clamp a depth jump (a row deeper than
+        // stack+1) to the current stack rather than panicking.
+        while stack.len() > row.depth as usize {
+            stack.pop();
+            counts.pop();
+        }
+        let parent = stack.last().copied();
+        let sibling_ix = counts.last_mut().expect("root counter always present");
+        out.push((row.id, parent, *sibling_ix));
+        *sibling_ix += 1;
+        if row.is_folder {
+            stack.push(row.id);
+            counts.push(0);
+        }
+    }
+    out
+}
+
+/// Pure core of [`WindowState::saved_slot_target`]: anchor the insertion on
+/// the visible row the slot precedes — the drop lands as that row's new
+/// preceding sibling (which also means "first child" when the slot sits
+/// directly under an expanded folder header). A slot past the last visible
+/// row appends at the space root.
+fn saved_slot_target(
+    saved: &[SavedTab],
+    id: Uuid,
+    collapsed: &std::collections::HashSet<Uuid>,
+    slot: usize,
+) -> SavedDropTarget {
+    let visible = visible_saved_rows(saved, id, collapsed);
+    let Some(next) = visible.get(slot) else {
+        return SavedDropTarget {
+            parent_folder: None,
+            index: usize::MAX,
+        };
+    };
+    let next_id = saved[next.index].id;
+    let positions = saved_row_positions(saved, id);
+    let Some((_, parent, sibling_ix)) = positions.into_iter().find(|(row, _, _)| *row == next_id)
+    else {
+        return SavedDropTarget {
+            parent_folder: None,
+            index: usize::MAX,
+        };
+    };
+    SavedDropTarget {
+        parent_folder: parent,
+        index: sibling_ix,
+    }
+}
+
+#[cfg(test)]
+mod saved_tree_tests {
+    use super::*;
+
+    fn row(id: u128, space: Uuid, is_folder: bool, depth: u8) -> SavedTab {
+        SavedTab {
+            id: Uuid::from_u128(id),
+            title: String::new(),
+            url: String::new(),
+            favicon_png: None,
+            space_id: space,
+            is_loaded: false,
+            is_active: false,
+            is_favorite: false,
+            favorite_index: 0,
+            is_folder,
+            depth,
+        }
+    }
+
+    /// Fixture tree (flat depth-first, as the host pushes it):
+    ///   1 url            (root)
+    ///   2 folder         (root)
+    ///   3   url          (in 2)
+    ///   4   folder       (in 2)
+    ///   5     url        (in 4)
+    ///   6 url            (root)
+    fn fixture(space: Uuid) -> Vec<SavedTab> {
+        vec![
+            row(1, space, false, 0),
+            row(2, space, true, 0),
+            row(3, space, false, 1),
+            row(4, space, true, 1),
+            row(5, space, false, 2),
+            row(6, space, false, 0),
+        ]
+    }
+
+    #[test]
+    fn visible_rows_elide_collapsed_subtrees() {
+        let space = Uuid::from_u128(99);
+        let saved = fixture(space);
+        let none = std::collections::HashSet::new();
+        let all = visible_saved_rows(&saved, space, &none);
+        assert_eq!(all.len(), 6);
+        assert_eq!(all[1].child_count, 2, "folder 2 counts url rows 3 and 5");
+        assert_eq!(all[3].child_count, 1);
+
+        let mut collapsed = std::collections::HashSet::new();
+        collapsed.insert(Uuid::from_u128(2));
+        let vis = visible_saved_rows(&saved, space, &collapsed);
+        let ids: Vec<u128> = vis.iter().map(|r| saved[r.index].id.as_u128()).collect();
+        assert_eq!(ids, vec![1, 2, 6]);
+        assert!(vis[1].collapsed);
+    }
+
+    #[test]
+    fn positions_track_bookmark_child_order() {
+        let space = Uuid::from_u128(99);
+        let saved = fixture(space);
+        let positions = saved_row_positions(&saved, space);
+        let by_id = |id: u128| {
+            positions
+                .iter()
+                .find(|(row, _, _)| row.as_u128() == id)
+                .map(|(_, parent, ix)| (*parent, *ix))
+                .unwrap()
+        };
+        assert_eq!(by_id(1), (None, 0));
+        assert_eq!(by_id(2), (None, 1));
+        assert_eq!(by_id(3), (Some(Uuid::from_u128(2)), 0));
+        assert_eq!(by_id(4), (Some(Uuid::from_u128(2)), 1));
+        assert_eq!(by_id(5), (Some(Uuid::from_u128(4)), 0));
+        assert_eq!(by_id(6), (None, 2));
+    }
+
+    #[test]
+    fn slot_targets_anchor_on_the_next_visible_row() {
+        let space = Uuid::from_u128(99);
+        let saved = fixture(space);
+        let none = std::collections::HashSet::new();
+        // Slot 0: before url 1 — root index 0.
+        assert_eq!(
+            saved_slot_target(&saved, space, &none, 0),
+            SavedDropTarget { parent_folder: None, index: 0 }
+        );
+        // Slot 2: directly under folder 2's header — its first child.
+        assert_eq!(
+            saved_slot_target(&saved, space, &none, 2),
+            SavedDropTarget {
+                parent_folder: Some(Uuid::from_u128(2)),
+                index: 0
+            }
+        );
+        // Slot 5: before url 6 — root, after folder 2.
+        assert_eq!(
+            saved_slot_target(&saved, space, &none, 5),
+            SavedDropTarget { parent_folder: None, index: 2 }
+        );
+        // Slot past the end: append at the space root.
+        assert_eq!(
+            saved_slot_target(&saved, space, &none, 6),
+            SavedDropTarget {
+                parent_folder: None,
+                index: usize::MAX
+            }
+        );
+        // With folder 2 collapsed, slot 2 anchors on url 6 (root ix 2).
+        let mut collapsed = std::collections::HashSet::new();
+        collapsed.insert(Uuid::from_u128(2));
+        assert_eq!(
+            saved_slot_target(&saved, space, &collapsed, 2),
+            SavedDropTarget { parent_folder: None, index: 2 }
+        );
     }
 }
 

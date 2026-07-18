@@ -105,7 +105,7 @@ typedef struct {
 } TangentSpaceInfo;
 
 /* A saved tab belonging to a space's SavedTabGroup
- * (Rust: SavedTabInfo). Layout (64-bit): size 72, align 8. */
+ * (Rust: SavedTabInfo). Layout (64-bit): size 80, align 8. */
 typedef struct {
     uint8_t id[16];             /* SavedTabGroupTab saved_tab_guid bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -121,6 +121,13 @@ typedef struct {
     bool is_favorite;           /* persistent Favorite stratum; remains true
                                  * while the WebContents is unloaded */
     uint32_t favorite_index;    /* position in the registry's pinned prefix */
+    bool is_folder;             /* row is a FOLDER in the space folder (id =
+                                 * folder node uuid, url empty). Appended LAST
+                                 * (append-only ABI, natural alignment). */
+    uint8_t depth;              /* nesting depth in the space folder (0 =
+                                 * direct child); with the flat depth-first
+                                 * push order this encodes the tree. Appended
+                                 * after is_folder. */
 } TangentSavedTabInfo;
 
 
@@ -489,6 +496,13 @@ void tangent_gpui_window_begin_space_icon_picker(void* window,
  * to the tab menu's Rename). The chrome seeds the buffer with the tab's
  * current title and routes keys until it emits tab_renamed / rename_ended. */
 void tangent_gpui_window_begin_tab_rename(void* window, const char* tab_id);
+
+/* Start the inline saved-folder rename editor for folder_id (a UUID string;
+ * host-driven right after a "New Folder" create). The chrome seeds the buffer with
+ * the folder row's current title and routes keys until it emits
+ * saved_folder_renamed / rename_ended. */
+void tangent_gpui_window_begin_saved_folder_rename(void* window,
+                                                   const char* folder_id);
 
 /* Open the boost editor, seeded with the active origin's current CSS +
  * enabled state (host-driven from the "Boost this site" trigger). */

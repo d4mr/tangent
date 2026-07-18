@@ -42,9 +42,20 @@ pub(super) struct DragUi {
     /// under the cursor (index into the regular-tab list; `len` = after the
     /// last row). Drives the insertion-line indicator and positioned drops.
     pub(super) drag_insert_slot: Option<usize>,
-    /// While a List drag hovers the saved area: the insertion slot within the
-    /// saved rows (`len` = end). Drives the saved-side insertion line.
+    /// While a drag hovers the saved area: the insertion slot within the
+    /// VISIBLE saved rows (`WindowState::visible_saved_rows`; `len` = end).
+    /// Drives the saved-side insertion line; the drop maps it through
+    /// `saved_slot_target`. Mutually exclusive with `saved_folder_target`.
     pub(super) saved_insert_slot: Option<usize>,
+    /// While a Saved/SavedFavorite drag hovers the MIDDLE band of a folder
+    /// row: that folder's id. The row highlights and the drop moves the row
+    /// INTO the folder. Mutually exclusive with `saved_insert_slot`.
+    pub(super) saved_folder_target: Option<uuid::Uuid>,
+    /// While a favorite-tile drag (Favorites/SavedFavorite source) hovers the
+    /// favorites zone: the tile's preview position — a place-at index into
+    /// the merged tile list (`WindowState::favorite_tiles`). The grid renders
+    /// the live reflow preview from it; the drop emits `FavoriteReordered`.
+    pub(super) favorite_insert_slot: Option<usize>,
     /// Which drop zone the drag currently hovers (0 none / 1 favorites /
     /// 2 saved / 3 today-list) — haptics fire on transitions only.
     pub(super) drag_hover_zone: u8,
@@ -72,7 +83,19 @@ impl BrowserFrame {
             active: false,
         });
         ui.drag_insert_slot = None;
+        ui.saved_insert_slot = None;
+        ui.saved_folder_target = None;
+        ui.favorite_insert_slot = None;
         ui.drag_hover_zone = 0;
+        drop(ui);
+        // A favorite tile picked up inside its own zone starts as a TILE
+        // ghost (no row→tile morph on pickup); the cross-zone morph machinery
+        // in the root render takes it from there.
+        self.prev_as_tile = matches!(
+            source,
+            crate::state::DragSource::Favorites | crate::state::DragSource::SavedFavorite
+        );
+        self.ghost_morph = None;
     }
 
     pub(super) fn update_tab_drag(
@@ -83,14 +106,27 @@ impl BrowserFrame {
         if self.drag_ui.borrow().tab_drag.is_none() {
             return;
         }
-        // Row counts for the insertion-slot math, read from the host-pushed
+        // Row facts for the insertion-slot math, read from the host-pushed
         // WindowState under its own scoped borrow (the drag cell and the
         // window state are separate RefCells; neither borrow may span the
-        // emit below). Counts cover the ACTIVE space only — the rows the
+        // emit below). Facts cover the ACTIVE space only — the rows the
         // sidebar actually renders (`state.tabs` is the profile-wide union,
-        // space-tagged).
-        let (regular_count, saved_count) = {
+        // space-tagged). The saved rows are the VISIBLE (folder-collapse
+        // aware) list — the very list the sidebar renders — as
+        // (is_folder, id) pairs; the favorites are the merged tile
+        // identities the grid renders.
+        let (regular_count, visible_saved, favorite_count, sidebar_width) = {
             let state = self.state.borrow();
+            let visible: Vec<(bool, uuid::Uuid)> = state
+                .active_space_id
+                .map(|id| {
+                    state
+                        .visible_saved_rows(id)
+                        .into_iter()
+                        .map(|row| (row.is_folder, state.saved_tabs[row.index].id))
+                        .collect()
+                })
+                .unwrap_or_default();
             (
                 state
                     .active_space_id
@@ -101,15 +137,15 @@ impl BrowserFrame {
                             .count()
                     })
                     .unwrap_or(0),
+                visible,
                 state
-                    .saved_tabs
-                    .iter()
-                    .filter(|saved| {
-                        Some(saved.space_id) == state.active_space_id && !saved.is_favorite
-                    })
-                    .count(),
+                    .active_space_id
+                    .map(|id| state.favorite_tiles(id).len())
+                    .unwrap_or(0),
+                state.sidebar_width,
             )
         };
+        let saved_count = visible_saved.len();
         let mut haptic: Option<HapticPattern> = None;
         {
             let mut ui = self.drag_ui.borrow_mut();
@@ -196,28 +232,108 @@ impl BrowserFrame {
                     }
                 }
 
-                // Insertion slot within the saved rows while a Today tab
-                // hovers the saved area (line + slot haptics, mirroring the
-                // list-side feel).
-                let saved_slot = if drag.source == crate::state::DragSource::List && over_saved {
+                // Insertion slot / folder target within the saved rows while
+                // a drag hovers the saved area (line + slot haptics,
+                // mirroring the list-side feel). Every saved-capable source
+                // gets slot feedback now: List (save at position), Saved
+                // (folder-aware sibling reorder), SavedFavorite (unfavorite
+                // into position). Hovering a FOLDER row's middle band
+                // targets the folder itself (drop = move INTO it) — for the
+                // sources whose drop can move a row (not List: AddRow only
+                // targets the space root).
+                let saved_sources = matches!(
+                    drag.source,
+                    crate::state::DragSource::List
+                        | crate::state::DragSource::Saved
+                        | crate::state::DragSource::SavedFavorite
+                );
+                let (saved_slot, folder_target) = if saved_sources && over_saved {
                     if over_saved_rows {
-                        ui.saved_zone_bounds.map(|zone_bounds| {
-                            let row_h: f32 = f32::from(self.theme.metrics.sidebar_row_height);
-                            // The zone is the rows themselves (the header is
-                            // fixed chrome above the scroll region).
-                            let y: f32 = (position.y - zone_bounds.top()).into();
-                            ((y / row_h + 0.5).floor().max(0.0) as usize).min(saved_count)
-                        })
+                        ui.saved_zone_bounds
+                            .map(|zone_bounds| {
+                                let row_h: f32 =
+                                    f32::from(self.theme.metrics.sidebar_row_height);
+                                // The zone is the rows themselves (the header
+                                // is fixed chrome above the scroll region).
+                                let y: f32 = (position.y - zone_bounds.top()).into();
+                                let row_ix = (y / row_h).floor().max(0.0) as usize;
+                                let frac = (y / row_h - (y / row_h).floor()).clamp(0.0, 1.0);
+                                let into_folders =
+                                    drag.source != crate::state::DragSource::List;
+                                match visible_saved.get(row_ix) {
+                                    Some((true, folder_id))
+                                        if into_folders && (0.3..0.7).contains(&frac) =>
+                                    {
+                                        (None, Some(*folder_id))
+                                    }
+                                    _ => (
+                                        Some(
+                                            ((y / row_h + 0.5).floor().max(0.0) as usize)
+                                                .min(saved_count),
+                                        ),
+                                        None,
+                                    ),
+                                }
+                            })
+                            .unwrap_or((None, None))
                     } else {
                         // Hovering the header: insert at the top of the list.
-                        Some(0)
+                        (Some(0), None)
                     }
+                } else {
+                    (None, None)
+                };
+                if saved_slot != ui.saved_insert_slot || folder_target != ui.saved_folder_target {
+                    let armed = saved_slot.is_some() || folder_target.is_some();
+                    ui.saved_insert_slot = saved_slot;
+                    ui.saved_folder_target = folder_target;
+                    if armed && haptic.is_none() {
+                        haptic = Some(HapticPattern::Alignment);
+                    }
+                }
+
+                // Reorder preview within the favorites grid while a favorite
+                // tile drags inside its own zone: the place-at tile index
+                // under the cursor, from the same grid geometry the render
+                // lays out (favorites_grid_rows over the persisted sidebar
+                // width). The grid renders the dragged tile at this slot as
+                // a dimmed placeholder — the live reflow preview.
+                // SavedFavorite only: a Live (pinned-tab) tile has no
+                // BookmarkModel row, so its drop can't commit a reorder — a
+                // preview would promise what the drop can't do.
+                let fav_slot = if over_favorites
+                    && favorite_count > 0
+                    && drag.source == crate::state::DragSource::SavedFavorite
+                {
+                    ui.favorites_zone_bounds.map(|zone_bounds| {
+                        let inset = f32::from(components::sidebar_gutter_inset(&self.theme));
+                        let gap = f32::from(self.theme.space.xs);
+                        let available = f32::from(sidebar_width)
+                            - 2.0 * f32::from(self.theme.space.md)
+                            - 2.0 * inset;
+                        let rows =
+                            components::favorites_grid_rows(favorite_count, available, gap);
+                        let cell_h = components::FAVORITE_TILE_HEIGHT
+                            + 2.0 * (components::FAVORITE_RING_GAP
+                                + components::FAVORITE_RING_WIDTH);
+                        let pitch = cell_h + gap;
+                        let y: f32 = f32::from(position.y - zone_bounds.top()) - inset;
+                        let row_ix = ((y / pitch).floor().max(0.0) as usize)
+                            .min(rows.len().saturating_sub(1));
+                        let row_len = rows[row_ix].max(1);
+                        let cell_w = (available - (row_len as f32 - 1.0) * gap)
+                            / row_len as f32;
+                        let x: f32 = f32::from(position.x - zone_bounds.left()) - inset;
+                        let col = ((x / (cell_w + gap).max(1.0)).floor().max(0.0) as usize)
+                            .min(row_len - 1);
+                        rows[..row_ix].iter().sum::<usize>() + col
+                    })
                 } else {
                     None
                 };
-                if saved_slot != ui.saved_insert_slot {
-                    ui.saved_insert_slot = saved_slot;
-                    if saved_slot.is_some() && haptic.is_none() {
+                if fav_slot != ui.favorite_insert_slot {
+                    ui.favorite_insert_slot = fav_slot;
+                    if fav_slot.is_some() && haptic.is_none() {
                         haptic = Some(HapticPattern::Alignment);
                     }
                 }
@@ -241,13 +357,15 @@ impl BrowserFrame {
         // cell), act after both drop.
         let mut events: Vec<HostEvent> = Vec::new();
         {
-            let (drag, slot, saved_slot, over_favorites, over_saved) = {
+            let (drag, slot, saved_slot, fav_slot, folder_target, over_favorites, over_saved) = {
                 let mut ui = self.drag_ui.borrow_mut();
                 let Some(drag) = ui.tab_drag.take() else {
                     return;
                 };
                 let slot = ui.drag_insert_slot.take();
                 let saved_slot = ui.saved_insert_slot.take();
+                let fav_slot = ui.favorite_insert_slot.take();
+                let folder_target = ui.saved_folder_target.take();
                 ui.drag_hover_zone = 0;
                 let over_favorites = ui
                     .favorites_zone_bounds
@@ -261,7 +379,7 @@ impl BrowserFrame {
                         && ui
                             .scroll_viewport_bounds
                             .is_none_or(|viewport| viewport.contains(&position)));
-                (drag, slot, saved_slot, over_favorites, over_saved)
+                (drag, slot, saved_slot, fav_slot, folder_target, over_favorites, over_saved)
             };
             // Union-index map for reorders, read from the host-pushed
             // WindowState under its own scoped borrow. Indices are within
@@ -298,13 +416,71 @@ impl BrowserFrame {
                     });
                 }
             } else {
+                // Saved-tree drop resolution shared by the Saved /
+                // SavedFavorite arms below: the hovered folder, or the
+                // visible insertion slot mapped to its BookmarkModel
+                // (parent, insert-before index) target. All reads are
+                // scoped state borrows; nothing spans the emits at the end.
+                let saved_move_target = |for_saved_id: uuid::Uuid| -> Option<HostEvent> {
+                    let state = self.state.borrow();
+                    let space_id = state.active_space_id?;
+                    if let Some(folder_id) = folder_target {
+                        return Some(HostEvent::SavedTabMovedToFolder {
+                            saved_id: for_saved_id.to_string(),
+                            folder_id: folder_id.to_string(),
+                            // Append sentinel (u32::MAX): host FindInt fails
+                            // on it → append, same convention as
+                            // TabSaveRequested.
+                            index: u32::MAX as usize,
+                        });
+                    }
+                    let slot = saved_slot?;
+                    let target = state.saved_slot_target(space_id, slot);
+                    // Dropping back onto its own position is a no-op.
+                    if let Some((cur_parent, cur_ix)) =
+                        state.saved_row_position(space_id, for_saved_id)
+                    {
+                        if cur_parent == target.parent_folder
+                            && (target.index == cur_ix || target.index == cur_ix + 1)
+                        {
+                            return None;
+                        }
+                    }
+                    Some(HostEvent::SavedTabMovedToFolder {
+                        saved_id: for_saved_id.to_string(),
+                        folder_id: target
+                            .parent_folder
+                            .map(|id| id.to_string())
+                            .unwrap_or_default(),
+                        index: target.index.min(u32::MAX as usize),
+                    })
+                };
                 let drop_event = match drag.source {
                     DragSource::List if over_favorites => Some(HostEvent::TabPinToggled {
                         tab_id: drag.tab_id.to_string(),
                     }),
                     DragSource::List if over_saved => Some(HostEvent::TabSaveRequested {
                         tab_id: drag.tab_id.to_string(),
-                        index: saved_slot.unwrap_or(usize::MAX).min(u32::MAX as usize),
+                        // AddRow positions target the space folder ROOT: a
+                        // root-level slot passes its child index; a slot
+                        // inside an open folder degrades to append (the row
+                        // can then be dragged into the folder).
+                        index: {
+                            let state = self.state.borrow();
+                            state
+                                .active_space_id
+                                .zip(saved_slot)
+                                .map(|(space_id, slot)| {
+                                    let target = state.saved_slot_target(space_id, slot);
+                                    if target.parent_folder.is_none() {
+                                        target.index
+                                    } else {
+                                        usize::MAX
+                                    }
+                                })
+                                .unwrap_or(usize::MAX)
+                                .min(u32::MAX as usize)
+                        },
                     }),
                     DragSource::List => slot.and_then(|slot| {
                         // Reorder within the Today list: map the insertion
@@ -339,15 +515,84 @@ impl BrowserFrame {
                         });
                         None
                     }
-                    DragSource::Saved if !over_saved => Some(HostEvent::SavedTabRemoved {
-                        saved_id: drag.tab_id.to_string(),
-                    }),
-                    DragSource::SavedFavorite if !over_favorites => {
+                    DragSource::Saved if over_favorites => {
+                        // Dragging a saved row into the favorites zone
+                        // promotes it (SetFavorite(true) — one observed
+                        // BookmarkModel::Move into the Favorites folder).
+                        // Previously this fell into the "outside saved →
+                        // removed" arm, deleting the row.
                         Some(HostEvent::SavedTabFavoriteChanged {
                             saved_id: drag.tab_id.to_string(),
-                            favorite: false,
+                            favorite: true,
                         })
                     }
+                    DragSource::Saved if over_saved => saved_move_target(drag.tab_id),
+                    DragSource::Saved => Some(HostEvent::SavedTabRemoved {
+                        saved_id: drag.tab_id.to_string(),
+                    }),
+                    DragSource::SavedFavorite if over_favorites => {
+                        // Reorder within the favorites grid: map the preview
+                        // slot (place-at index into the merged tile list) to
+                        // the row's final ordinal within the Favorites
+                        // FOLDER — count only persistent tiles, excluding
+                        // the dragged one, before the preview position.
+                        let state = self.state.borrow();
+                        state
+                            .active_space_id
+                            .zip(fav_slot)
+                            .and_then(|(space_id, slot)| {
+                                let tiles = state.favorite_tiles(space_id);
+                                let dragged = crate::state::FavoriteTile::Saved(drag.tab_id);
+                                let cur = tiles.iter().position(|tile| *tile == dragged)?;
+                                if slot == cur {
+                                    return None; // dropped where it was
+                                }
+                                let rest: Vec<&crate::state::FavoriteTile> = tiles
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(ix, _)| *ix != cur)
+                                    .map(|(_, tile)| tile)
+                                    .collect();
+                                let slot = slot.min(rest.len());
+                                let to_index = rest[..slot]
+                                    .iter()
+                                    .filter(|tile| {
+                                        matches!(tile, crate::state::FavoriteTile::Saved(_))
+                                    })
+                                    .count();
+                                Some(HostEvent::FavoriteReordered {
+                                    saved_id: drag.tab_id.to_string(),
+                                    to_index,
+                                })
+                            })
+                    }
+                    DragSource::SavedFavorite if over_saved => {
+                        // Tile → saved row: unfavorite (SetFavorite(false)
+                        // moves the node to the space folder's end), then
+                        // place it at the drop target. FIFO emit order makes
+                        // the move see the row already in the space tree.
+                        events.push(HostEvent::SavedTabFavoriteChanged {
+                            saved_id: drag.tab_id.to_string(),
+                            favorite: false,
+                        });
+                        saved_move_target(drag.tab_id)
+                    }
+                    DragSource::SavedFavorite if slot.is_some() => {
+                        // Dropped into the Today list: unfavorite +
+                        // materialize/activate (the existing saved-row
+                        // activation semantics own placement).
+                        events.push(HostEvent::SavedTabFavoriteChanged {
+                            saved_id: drag.tab_id.to_string(),
+                            favorite: false,
+                        });
+                        Some(HostEvent::SavedTabActivated {
+                            saved_id: drag.tab_id.to_string(),
+                        })
+                    }
+                    DragSource::SavedFavorite => Some(HostEvent::SavedTabFavoriteChanged {
+                        saved_id: drag.tab_id.to_string(),
+                        favorite: false,
+                    }),
                     _ => None,
                 };
                 if let Some(event) = drop_event {
@@ -369,6 +614,8 @@ impl BrowserFrame {
         ui.tab_drag = None;
         ui.drag_insert_slot = None;
         ui.saved_insert_slot = None;
+        ui.saved_folder_target = None;
+        ui.favorite_insert_slot = None;
         ui.drag_hover_zone = 0;
         drop(ui);
         cx.notify();

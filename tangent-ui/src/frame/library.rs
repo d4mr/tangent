@@ -5,8 +5,11 @@
 //! The Downloads panel's search state lives on the view
 //! (`SidebarView::downloads_panel`); the library open/close state stays in
 //! [`WindowState`] because `effective_sidebar_width` (state.rs) reads it —
-//! the library renders at EXACTLY the sidebar's width (zero island reflow),
-//! but a collapsed/auto-hidden sidebar still expands to that width for it.
+//! the library panel is `max(sidebar_width, LIBRARY_MIN_WIDTH)` wide, and opening/closing
+//! EASES the panel width between the sidebar's width and that target on the
+//! same clock as the strip slide, reflowing the island smoothly (the
+//! collapse mechanism). A collapsed/auto-hidden sidebar expands from its
+//! 8px edge to the full panel width for it.
 
 use super::*;
 use crate::host_event::HostEvent;
@@ -21,9 +24,9 @@ impl BrowserFrame {
             .update(cx, |panel, cx| panel.force_close(cx));
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.open_library(section, cx));
-        // A collapsed/auto-hidden sidebar expands to the user width for the
-        // library — the root's positioned wrapper must repaint now, not on
-        // the next push. (Sidebar↔library at rest is width-identical.)
+        // The panel width eases from the sidebar's width to
+        // max(sidebar_width, LIBRARY_MIN_WIDTH) — the root's positioned
+        // wrapper must repaint now, not on the next push.
         cx.notify();
     }
 }
@@ -379,10 +382,16 @@ impl SidebarView {
         {
             let mut s = self.state.borrow_mut();
             s.boost_editor = None;
+            // The width ease's starting point is whatever the panel column
+            // measures RIGHT NOW — the plain sidebar width normally, 8 for a
+            // collapsed/auto-hidden sidebar, or a mid-flight value on a
+            // reopen during the close slide — so the width never snaps.
+            let from_width = f32::from(s.effective_sidebar_width());
             s.library = Some(crate::state::LibraryState {
                 section,
                 opened_at: std::time::Instant::now(),
                 closing: None,
+                from_width,
             });
         }
         self.downloads_panel = Some(crate::state::DownloadsPanel {
@@ -395,9 +404,9 @@ impl SidebarView {
             filter_open: false,
         });
         self.blink_on = true;
-        // At rest the library is width-identical to the sidebar; this reflow
-        // only moves the island when a collapsed/auto-hidden sidebar expands
-        // to the user width for the library.
+        // First frame of the width ease (≈ from_width); the root render
+        // re-reports every frame while the open/close slide runs, so the
+        // island reflow tracks the eased width continuously.
         self.state.borrow().report_content_bounds();
         self.bridge.emit(HostEvent::DownloadsOpened);
         cx.notify();

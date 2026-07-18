@@ -297,6 +297,14 @@ pub struct SavedTabInfo {
     pub is_favorite: bool,
     /// Position in the space registry's pinned prefix.
     pub favorite_index: u32,
+    /// This row is a FOLDER in the space folder (its `id` is the folder
+    /// node's uuid; `url` is empty). Appended LAST on both sides (append-only
+    /// ABI, natural alignment).
+    pub is_folder: bool,
+    /// Nesting depth within the space folder (0 = direct child). With the
+    /// flat depth-first push order this encodes the whole tree. Appended
+    /// after `is_folder`.
+    pub depth: u8,
 }
 
 #[repr(C)]
@@ -515,9 +523,22 @@ ffi_window_list_setter! {
             is_active: tab.is_active,
             is_favorite: tab.is_favorite,
             favorite_index: tab.favorite_index,
+            is_folder: tab.is_folder,
+            depth: tab.depth,
         },
         assign |state, list| {
             state.saved_tabs = list;
+            // Prune collapse state for folders that no longer exist so the
+            // per-window set can't grow without bound across syncs.
+            let folder_ids: std::collections::HashSet<uuid::Uuid> = state
+                .saved_tabs
+                .iter()
+                .filter(|row| row.is_folder)
+                .map(|row| row.id)
+                .collect();
+            state
+                .collapsed_saved_folders
+                .retain(|id| folder_ids.contains(id));
             true
         }
 }
@@ -1359,6 +1380,27 @@ ffi_window_setter! {
             .find(|t| t.id == uuid)
             .map(|t| t.title.clone());
         state.rename_tab = Some((uuid, name.unwrap_or_default()));
+        true
+    }
+}
+
+ffi_window_setter! {
+    /// Start the inline saved-folder rename editor for `folder_id`
+    /// (host-driven, right after the space menu's New Folder command creates
+    /// one). Seeds the buffer with the folder row's current title; the folder
+    /// row shows an editable field that takes the keys until it emits
+    /// saved_folder_renamed / rename_ended.
+    fn tangent_gpui_window_begin_saved_folder_rename(folder_id: *const c_char) => |state| {
+        let Ok(uuid) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
+            return;
+        };
+        // Seed with the folder's current title from the saved-rows projection.
+        let name = state
+            .saved_tabs
+            .iter()
+            .find(|row| row.is_folder && row.id == uuid)
+            .map(|row| row.title.clone());
+        state.rename_saved_folder = Some((uuid, name.unwrap_or_default()));
         true
     }
 }

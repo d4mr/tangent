@@ -201,6 +201,12 @@ struct GpuiSavedTabInfo {
   bool is_active = false;
   bool is_favorite = false;
   uint32_t favorite_index = 0;
+  // Folder projection (appended LAST — append-only ABI): the row is a user
+  // FOLDER in the space folder (id = folder node uuid, url empty), at
+  // `depth` levels below the space folder. The flat depth-first push order
+  // plus depth encodes the whole tree.
+  bool is_folder = false;
+  uint8_t depth = 0;
 };
 
 struct GpuiArchivedTabInfo {
@@ -343,6 +349,11 @@ void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id);
 // Start the GPUI inline rename editor for the given tab (host-driven; GPUI
 // replies with tab_renamed / rename_ended events).
 void BeginTabRenameGpuiMac(uintptr_t handle, const std::string& tab_id);
+// Start the GPUI inline rename editor for the given saved FOLDER (host-driven,
+// right after a "New Folder" create; GPUI replies with saved_folder_renamed /
+// rename_ended events).
+void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
+                                   const std::string& folder_id);
 // Open the GPUI Boost editor for `origin`, seeded with the origin's current
 // boost CSS + enabled flag (empty css / enabled=true when none exists). GPUI
 // replies with boost_saved / boost_toggled events.

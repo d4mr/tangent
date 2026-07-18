@@ -137,6 +137,26 @@ pub enum HostEvent {
     },
 
     // --- Saved tabs ---
+    /// Reorder within the profile's Favorites folder (BookmarkModel child
+    /// order is THE favorites order). `to_index` is the row's FINAL 0-based
+    /// position among the folder's children after the move — the host's
+    /// ReorderFavorite adjusts for the same-parent Move semantics.
+    FavoriteReordered {
+        saved_id: String,
+        to_index: usize,
+    },
+    /// Create a BookmarkModel folder in the space's saved folder. The host
+    /// defaults the name ("New Folder") and immediately seeds the inline
+    /// rename editor via begin_saved_folder_rename.
+    SavedFolderCreate {
+        space_id: String,
+    },
+    /// Commit of the inline saved-folder rename (`folder_id` is the folder
+    /// node's uuid — the same id its projection row carries).
+    SavedFolderRenamed {
+        folder_id: String,
+        name: String,
+    },
     /// Focus the current materialization or create one from the persistent
     /// saved-tab identity. The durable id is the whole payload: the host
     /// resolves the saved row itself and uses the row's own URL.
@@ -146,6 +166,16 @@ pub enum HostEvent {
     SavedTabFavoriteChanged {
         saved_id: String,
         favorite: bool,
+    },
+    /// Move a saved row within the space's tree: into folder `folder_id`
+    /// (`""` = the space folder root) at insert-before position `index`
+    /// among the target's current children (`u32::MAX` sentinel = append —
+    /// the host's FindInt fails on it, same convention as
+    /// [`Self::TabSaveRequested`]). Also the folder-aware sibling reorder.
+    SavedTabMovedToFolder {
+        saved_id: String,
+        folder_id: String,
+        index: usize,
     },
     SavedTabRemoved {
         saved_id: String,
@@ -283,6 +313,42 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"saved_tab_activated","saved_id":"s1"}"#
+        );
+        assert_eq!(
+            HostEvent::FavoriteReordered {
+                saved_id: "s1".into(),
+                to_index: 2,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"favorite_reordered","saved_id":"s1","to_index":2}"#
+        );
+        assert_eq!(
+            HostEvent::SavedFolderCreate {
+                space_id: "sp".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"saved_folder_create","space_id":"sp"}"#
+        );
+        assert_eq!(
+            HostEvent::SavedFolderRenamed {
+                folder_id: "f1".into(),
+                name: "Research".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"saved_folder_renamed","folder_id":"f1","name":"Research"}"#
+        );
+        assert_eq!(
+            HostEvent::SavedTabMovedToFolder {
+                saved_id: "s1".into(),
+                folder_id: "f1".into(),
+                index: 0,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"saved_tab_moved_to_folder","saved_id":"s1","folder_id":"f1","index":0}"#
         );
         assert_eq!(
             HostEvent::SpaceThemeChanged {

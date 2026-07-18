@@ -217,6 +217,15 @@ pub(super) struct SidebarView {
     /// drains the slide. Presentation only — the sheet replays the swipe's
     /// two-column slide between this space's column and the new active one.
     slide_from: Option<uuid::Uuid>,
+    /// Per-column theme override, `Some` only for the duration of one
+    /// [`Self::render_space_column`] build (set on entry, cleared before the
+    /// element is returned). Every column-scoped render helper reads its
+    /// tokens through [`Self::theme_tokens`], so each sheet column carries
+    /// ITS space's own ink — during a swipe (or the discrete slide replay)
+    /// the source column keeps the source theme's text ramp at progress 0
+    /// and the destination's ink rides in WITH its column, while the shared cell holds the progress-BLENDED frame
+    /// theme for the chrome outside the sheet (backdrop, rail, root strips).
+    column_theme: Option<Theme>,
 }
 
 /// Hairline scroll-indicator fade duration.
@@ -350,7 +359,19 @@ impl SidebarView {
             hairline_bottom: (false, std::time::Instant::now()),
             hairline_clock: AnimClock::new(),
             slide_from: None,
+            column_theme: None,
         }
+    }
+
+    /// The tokens for the surface being rendered RIGHT NOW: the per-column
+    /// theme while a space column is being built (`column_theme`, set by
+    /// [`Self::render_space_column`] — each swipe/slide column renders with
+    /// its OWN space's ink), the root-written shared cell — which is the
+    /// progress-blended frame theme mid-transition — everywhere else.
+    pub(super) fn theme_tokens(&self) -> Theme {
+        self.column_theme
+            .clone()
+            .unwrap_or_else(|| self.theme.borrow().clone())
     }
 
     /// Whether the Downloads library panel is open (the root's on_key_down
@@ -385,7 +406,9 @@ impl SidebarView {
         self.blink_clock.start_every(530, cx, |view| {
             let caret_visible = view.downloads_panel.is_some() || {
                 let s = view.state.borrow();
-                s.rename_space.is_some() || s.rename_tab.is_some()
+                s.rename_space.is_some()
+                    || s.rename_tab.is_some()
+                    || s.rename_saved_folder.is_some()
             };
             if !caret_visible {
                 view.blink_on = true;
@@ -421,6 +444,8 @@ impl SidebarView {
                         buf.pop();
                     } else if let Some((_, buf)) = state.rename_tab.as_mut() {
                         buf.pop();
+                    } else if let Some((_, buf)) = state.rename_saved_folder.as_mut() {
+                        buf.pop();
                     }
                 }
                 cx.notify();
@@ -437,6 +462,8 @@ impl SidebarView {
                             buf.push_str(key_char);
                         } else if let Some((_, buf)) = state.rename_tab.as_mut() {
                             buf.push_str(key_char);
+                        } else if let Some((_, buf)) = state.rename_saved_folder.as_mut() {
+                            buf.push_str(key_char);
                         }
                     }
                     cx.notify();
@@ -449,9 +476,13 @@ impl SidebarView {
     /// name, emit `space_renamed` / `tab_renamed` (host applies it). Always emit
     /// `rename_ended` so the host hands key focus back to the web contents.
     pub(super) fn end_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
-        let (space, tab) = {
+        let (space, tab, folder) = {
             let mut state = self.state.borrow_mut();
-            (state.rename_space.take(), state.rename_tab.take())
+            (
+                state.rename_space.take(),
+                state.rename_tab.take(),
+                state.rename_saved_folder.take(),
+            )
         };
         if commit {
             if let Some((id, name)) = &space {
@@ -469,6 +500,16 @@ impl SidebarView {
                     tab_id: id.to_string(),
                     name: name.trim().to_string(),
                 });
+            } else if let Some((id, name)) = &folder {
+                // Folder names never commit empty (a nameless folder row is
+                // unreadable); Escape/empty keeps the current name.
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    self.bridge.emit(HostEvent::SavedFolderRenamed {
+                        folder_id: id.to_string(),
+                        name: trimmed.to_string(),
+                    });
+                }
             }
         }
         self.bridge.emit(HostEvent::RenameEnded);
@@ -535,7 +576,7 @@ impl SidebarView {
         palette_mode: PaletteMode,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme.borrow().clone();
+        let theme = self.theme_tokens();
         let is_active = palette_mode == PaletteMode::NewTab;
 
         let mut button = div()
@@ -605,7 +646,7 @@ impl SidebarView {
         } else {
             tab.favicon_png.as_ref().map(|png| self.cached_image(png))
         };
-        let theme = self.theme.borrow().clone();
+        let theme = self.theme_tokens();
         components::FaviconSlot::new(
             &theme,
             ElementId::Name(format!("favicon-loader-{}", tab.id).into()),
@@ -627,7 +668,7 @@ impl SidebarView {
         drag_highlight: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme.borrow().clone();
+        let theme = self.theme_tokens();
         let collapsed = self.saved_collapsed;
         let show_identity = !collapsed || !has_saved;
         let menu_space_id = space.id.to_string();
@@ -819,7 +860,7 @@ impl SidebarView {
         hovered: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme.borrow().clone();
+        let theme = self.theme_tokens();
         let mut card = div()
             .relative()
             .flex()
@@ -912,7 +953,7 @@ impl SidebarView {
     /// The insertion-slot indicator shown between Today rows while a dragged
     /// tab hovers the list — [`components::insert_line`].
     pub(super) fn render_insert_line(&self) -> impl IntoElement {
-        components::insert_line(&self.theme.borrow().clone())
+        components::insert_line(&self.theme_tokens())
     }
 
     /// One saved-tab row: favicon + title; click opens/focuses the URL. Saved
@@ -922,7 +963,7 @@ impl SidebarView {
         saved: &crate::state::SavedTab,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme.borrow().clone();
+        let theme = self.theme_tokens();
         let title = if saved.title.is_empty() {
             saved.url.clone()
         } else {
@@ -1040,6 +1081,114 @@ impl SidebarView {
         row
     }
 
+    /// One saved-section FOLDER row: chevron + name + descendant count, on
+    /// the shared [`components::sidebar_row`] geometry. Click toggles this
+    /// window's collapse of the folder (GPUI-local per-window state —
+    /// `WindowState::collapsed_saved_folders`; this view is its only
+    /// WRITER, the root drag machine reads it through the shared
+    /// `visible_saved_rows` walk). While a Saved/SavedFavorite drag hovers
+    /// the row's middle band (`DragUi::saved_folder_target`) the row lights
+    /// with the selected plate — the drop moves the dragged row INTO it.
+    pub(super) fn render_saved_folder_row(
+        &self,
+        folder: &crate::state::SavedTab,
+        collapsed: bool,
+        child_count: usize,
+        drop_target: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = self.theme_tokens();
+        let folder_id = folder.id;
+        let title = if folder.title.is_empty() {
+            "New Folder".to_string()
+        } else {
+            folder.title.clone()
+        };
+        let mut row = components::sidebar_row(
+            ElementId::Name(format!("saved-folder-{folder_id}").into()),
+            &theme,
+            // The drop-target highlight reuses the selected plate — the same
+            // "this is where it lands" light the saved zone uses.
+            drop_target,
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                {
+                    let mut state = this.state.borrow_mut();
+                    if !state.collapsed_saved_folders.remove(&folder_id) {
+                        state.collapsed_saved_folders.insert(folder_id);
+                    }
+                }
+                cx.notify();
+            }),
+        )
+        // Leading slot: chevron on the row-favicon axis (16px + md gutter),
+        // pointing right when collapsed — the "there's more here" tell.
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(16.0))
+                .mr(theme.space.md)
+                .child(crate::icons::icon(
+                    if collapsed {
+                        crate::icons::CHEVRON_RIGHT
+                    } else {
+                        crate::icons::CHEVRON_DOWN
+                    },
+                    px(13.0),
+                    theme.text_muted,
+                )),
+        );
+        // Name, or the inline rename editor (buffer + caret) when this
+        // folder is the rename target — the same machinery as tab renames,
+        // seeded host-side by begin_saved_folder_rename after New Folder.
+        let renaming = self
+            .state
+            .borrow()
+            .rename_saved_folder
+            .as_ref()
+            .filter(|(id, _)| *id == folder_id)
+            .map(|(_, buf)| buf.clone());
+        if let Some(buf) = renaming {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .text_color(theme.text_primary)
+                    .child(buf)
+                    .child(
+                        div()
+                            .w(px(1.5))
+                            .h(px(13.0))
+                            .ml(px(1.0))
+                            .bg(if self.blink_on {
+                                theme.text_primary
+                            } else {
+                                theme.text_primary.alpha(0.0)
+                            }),
+                    ),
+            );
+        } else {
+            row = row.child(div().flex_1().truncate().child(title));
+        }
+        // Trailing descendant count, quiet — the collapse affordance's scale.
+        if child_count > 0 {
+            row = row.child(
+                div()
+                    .ml(theme.space.sm)
+                    .text_size(theme.text.section_header)
+                    .text_color(theme.text_muted)
+                    .child(child_count.to_string()),
+            );
+        }
+        row
+    }
+
     /// The split-pair wrapper: the two same-group rows
     /// render inside one plate (`input_bg`) with a single accent rail spanning
     /// both — one space-colored object, not two accented rows. A seam-centered
@@ -1052,7 +1201,7 @@ impl SidebarView {
         bottom: gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let theme = self.theme.borrow().clone();
+        let theme = self.theme_tokens();
         let accent = self.space_accent.unwrap_or(theme.text_secondary);
         let _ = group; // Phase-2 host contract will carry this in tab_unsplit.
         div()
@@ -1130,7 +1279,7 @@ impl SidebarView {
         ix: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme.borrow().clone();
+        let theme = self.theme_tokens();
         let is_active = Some(tab.id) == active_tab_id;
         let tab_id_string = tab.id.to_string();
         let close_id = tab.id.to_string();
@@ -1314,9 +1463,12 @@ impl SidebarView {
         &self,
         favorite: &FavoriteItem,
         tint: Option<gpui::Hsla>,
+        // Reorder-preview placeholder: this cell shows where the dragged
+        // tile lands; it renders dimmed under the tile ghost.
+        preview: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme.borrow().clone();
+        let theme = self.theme_tokens();
         let is_active = favorite.is_active;
         // The grid sits at the very top of the sidebar, so the surface under
         // the tiles is the space gradient's FIRST stop (frame_base averages
@@ -1455,6 +1607,7 @@ impl SidebarView {
             } else {
                 gpui::transparent_black()
             })
+            .when(preview, |cell| cell.opacity(0.35))
             .child(tile)
     }
 }
@@ -1478,7 +1631,18 @@ impl SidebarView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme.borrow().clone();
+        // Per-column ink: the column renders with ITS
+        // space's resolved theme, not the shared cell — mid-swipe the shared
+        // cell holds the progress-BLENDED frame theme, and a column adopting
+        // it used to re-ink the still-source-colored tab area with the
+        // destination's text ramp the moment the fingers touched down. The
+        // override feeds every column-scoped helper via `theme_tokens` and
+        // is cleared before the element is returned (the build below is
+        // eager, so all reads happen under it). Steady state — one column,
+        // the active space, no transition — resolves to exactly the tokens
+        // the shared cell carries.
+        self.column_theme = space.map(|space| Theme::resolve(&space.theme));
+        let theme = self.theme_tokens();
         let interactive = role == ColumnRole::Active;
         let bar_height = theme.metrics.top_bar_height;
         let space_id = space.map(|space| space.id);
@@ -1486,15 +1650,29 @@ impl SidebarView {
         // Per-column data: THIS space's rows out of the profile-union pools
         // (T1's space tagging); the reading list is per-profile and renders
         // unfiltered in every column.
-        let (active_tab_id, tabs, saved_tabs, sidebar_width) = {
+        let (active_tab_id, tabs, saved_tabs, visible_saved, sidebar_width) = {
             let state = self.state.borrow();
             let tabs: Vec<crate::state::Tab> = space_id
                 .map(|id| state.tabs_for_space(id).cloned().collect())
                 .unwrap_or_default();
+            // The Saved section's on-screen rows: the folder-collapse-aware
+            // walk shared with the drag machine (state.rs), paired with row
+            // clones for rendering.
+            let visible_saved: Vec<(crate::state::VisibleSavedRow, crate::state::SavedTab)> =
+                space_id
+                    .map(|id| {
+                        state
+                            .visible_saved_rows(id)
+                            .into_iter()
+                            .map(|row| (row, state.saved_tabs[row.index].clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
             (
                 state.active_tab_id,
                 tabs,
                 state.saved_tabs.clone(),
+                visible_saved,
                 // The PERSISTED width, never the effective/transition width:
                 // the column lays out at full width inside the root's
                 // animated clip (frame.rs) so a collapse slides it out
@@ -1557,6 +1735,7 @@ impl SidebarView {
             drag_over_favorites,
             drag_over_saved,
             (drag_insert_slot, saved_insert_slot),
+            (saved_folder_target, favorite_preview),
         ) = if interactive {
             let ui = self.drag_ui.borrow();
             match ui.tab_drag.as_ref().filter(|drag| drag.active) {
@@ -1576,11 +1755,20 @@ impl SidebarView {
                                 .scroll_viewport_bounds
                                 .is_none_or(|viewport| viewport.contains(&drag.position))),
                     (ui.drag_insert_slot, ui.saved_insert_slot),
+                    (
+                        ui.saved_folder_target,
+                        // Favorites reorder preview: (dragged tile id,
+                        // place-at slot) while a favorite tile drags inside
+                        // its zone — the grid renders the dragged tile AT
+                        // the slot, dimmed, so the tiles reflow live to the
+                        // committed arrangement.
+                        ui.favorite_insert_slot.map(|slot| (drag.tab_id, slot)),
+                    ),
                 ),
-                None => (false, false, false, (None, None)),
+                None => (false, false, false, (None, None), (None, None)),
             }
         } else {
-            (false, false, false, (None, None))
+            (false, false, false, (None, None), (None, None))
         };
         let own_state = Rc::as_ptr(&self.state);
         let other_active_tabs: Vec<uuid::Uuid> = WINDOWS.with(|windows| {
@@ -1593,14 +1781,12 @@ impl SidebarView {
         });
 
         // Persistent tabs have two presentation strata. `is_favorite` rows
-        // stay in the Favorite grid even with no WebContents; the remainder
-        // belong to the Saved section.
-        let space_saved: Vec<crate::state::SavedTab> = saved_tabs
+        // stay in the Favorite grid even with no WebContents; the Saved
+        // section renders `visible_saved` (the folder-aware walk above).
+        let mut saved_favorites: Vec<crate::state::SavedTab> = saved_tabs
             .into_iter()
-            .filter(|saved| Some(saved.space_id) == space_id)
+            .filter(|saved| Some(saved.space_id) == space_id && saved.is_favorite)
             .collect();
-        let (mut saved_favorites, active_saved): (Vec<_>, Vec<_>) =
-            space_saved.into_iter().partition(|saved| saved.is_favorite);
         let saved_visibility = {
             let t = self.saved_clock.progress(170.0);
             if t < 1.0 {
@@ -1631,6 +1817,8 @@ impl SidebarView {
             .collect();
         // The live-tab push omits persistent entries, so merge unloaded (and
         // loaded persistent) Favorites back into their registry positions.
+        // Same merge as `WindowState::favorite_tiles` — the drag machine's
+        // reorder slots index that list, so the two must stay in lockstep.
         saved_favorites.sort_by_key(|saved| saved.favorite_index);
         for saved in saved_favorites {
             let index = (saved.favorite_index as usize).min(favorites.len());
@@ -1645,6 +1833,24 @@ impl SidebarView {
                     is_active: saved.is_active,
                 },
             );
+        }
+        // Live reorder preview (favorites drag-reorder): while a favorite
+        // tile drags inside its zone, render the dragged tile AT the preview
+        // slot, dimmed — the other tiles reflow to exactly the arrangement
+        // the drop commits (the Today list's reorder feel, in grid form).
+        let mut favorite_preview_ix: Option<usize> = None;
+        if let Some((drag_id, slot)) = favorite_preview {
+            if let Some(cur) = favorites.iter().position(|favorite| {
+                matches!(
+                    favorite.identity,
+                    FavoriteIdentity::Live(id) | FavoriteIdentity::Saved(id) if id == drag_id
+                )
+            }) {
+                let item = favorites.remove(cur);
+                let at = slot.min(favorites.len());
+                favorites.insert(at, item);
+                favorite_preview_ix = Some(at);
+            }
         }
         // Favorite-tile tint pass: resolve each pinned favicon's dominant
         // color once, cached by decoded-image content id (the cache is
@@ -1678,7 +1884,7 @@ impl SidebarView {
             favorites.is_empty() && (!favorites_hint_dismissed || dragging_regular);
         let show_favorites = !favorites.is_empty() || favorites_card;
 
-        div()
+        let column = div()
             .size_full()
             .flex()
             .flex_col()
@@ -1701,7 +1907,7 @@ impl SidebarView {
                         - 2.0 * f32::from(inset);
                     let row_sizes =
                         components::favorites_grid_rows(favorites.len(), available, gap);
-                    let mut tiles = favorites.iter().zip(tile_tints.iter());
+                    let mut tiles = favorites.iter().zip(tile_tints.iter()).enumerate();
                     let mut grid = div()
                         .flex()
                         .flex_col()
@@ -1710,8 +1916,13 @@ impl SidebarView {
                         .rounded(theme.radius.md)
                         .children(row_sizes.into_iter().map(|row_len| {
                             div().flex().gap(theme.space.xs).children(
-                                tiles.by_ref().take(row_len).map(|(favorite, tint)| {
-                                    self.render_favorite_tab(favorite, *tint, cx)
+                                tiles.by_ref().take(row_len).map(|(ix, (favorite, tint))| {
+                                    self.render_favorite_tab(
+                                        favorite,
+                                        *tint,
+                                        favorite_preview_ix == Some(ix),
+                                        cx,
+                                    )
                                 }),
                             )
                         }));
@@ -1735,7 +1946,7 @@ impl SidebarView {
                         .child(self.render_space_header(
                             &space,
                             role,
-                            !active_saved.is_empty(),
+                            !visible_saved.is_empty(),
                             drag_over_saved && dragging_regular,
                             cx,
                         )),
@@ -1772,13 +1983,39 @@ impl SidebarView {
                     })
                     .when_some(space.cloned(), |col, _space| {
                         let mut rows: Vec<gpui::AnyElement> = Vec::new();
-                        for (ix, saved_tab) in active_saved.iter().enumerate() {
+                        // One house-grid step of plate inset per folder
+                        // depth; the row plates (and their gutter geometry)
+                        // shift right whole, keeping the shared gutter line
+                        // per level.
+                        let indent_step = f32::from(theme.space.md);
+                        for (ix, (fact, saved_tab)) in visible_saved.iter().enumerate() {
                             if saved_insert_slot == Some(ix) {
                                 rows.push(self.render_insert_line().into_any_element());
                             }
-                            rows.push(self.render_saved_tab_row(saved_tab, cx).into_any_element());
+                            let row: gpui::AnyElement = if fact.is_folder {
+                                self.render_saved_folder_row(
+                                    saved_tab,
+                                    fact.collapsed,
+                                    fact.child_count,
+                                    saved_folder_target == Some(saved_tab.id),
+                                    cx,
+                                )
+                                .into_any_element()
+                            } else {
+                                self.render_saved_tab_row(saved_tab, cx).into_any_element()
+                            };
+                            if fact.depth > 0 {
+                                rows.push(
+                                    div()
+                                        .pl(px(fact.depth as f32 * indent_step))
+                                        .child(row)
+                                        .into_any_element(),
+                                );
+                            } else {
+                                rows.push(row);
+                            }
                         }
-                        if saved_insert_slot == Some(active_saved.len()) {
+                        if saved_insert_slot == Some(visible_saved.len()) {
                             rows.push(self.render_insert_line().into_any_element());
                         }
                         // No trailing padding on the zone: the divider's own
@@ -1803,7 +2040,7 @@ impl SidebarView {
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .h(px(row_height * active_saved.len() as f32 * visibility))
+                                    .h(px(row_height * visible_saved.len() as f32 * visibility))
                                     .opacity(visibility)
                                     .overflow_hidden()
                                     .children(rows)
@@ -1864,7 +2101,11 @@ impl SidebarView {
                                     .opacity(hairline_bottom_alpha),
                             )
                     })
-            })
+            });
+        // The column's element tree is fully built; drop the per-column
+        // override so any later render work reads the shared cell again.
+        self.column_theme = None;
+        column
     }
 
     /// The Today (ephemeral) tab list: the regular rows with split pairs
@@ -1879,7 +2120,7 @@ impl SidebarView {
         interactive: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let theme = self.theme.borrow().clone();
+        let theme = self.theme_tokens();
         {
                 // Today list. While a List drag hovers it, a
                 // thin line marks the insertion slot.
@@ -2070,7 +2311,11 @@ impl Render for SidebarView {
         // sees t < 1.)
 
         // Scoped borrows, cloned out: no RefCell borrow may live across the
-        // listeners built below.
+        // listeners built below. This is the SHARED (root-written,
+        // progress-blended mid-transition) theme — right for everything
+        // outside the sheet's columns: backdrop, rail, the library-slide
+        // card. The columns themselves re-resolve per space inside
+        // `render_space_column` (per-column ink).
         let theme = self.theme.borrow().clone();
         // For slicing the window-space frame gradient (the library-slide
         // card below; the sidebar view spans the full window height, so its
@@ -2237,7 +2482,9 @@ impl Render for SidebarView {
         {
             let renaming = {
                 let s = self.state.borrow();
-                s.rename_space.is_some() || s.rename_tab.is_some()
+                s.rename_space.is_some()
+                    || s.rename_tab.is_some()
+                    || s.rename_saved_folder.is_some()
             };
             if renaming || self.downloads_panel.is_some() {
                 self.ensure_caret_blink(cx);
@@ -2303,21 +2550,29 @@ impl Render for SidebarView {
             .child({
                 let lib_shift: f32 = {
                     let s = self.state.borrow();
-                    // Full persisted width (the library always opens at it —
-                    // effective == sidebar_width whenever the library exists).
-                    let w = f32::from(s.sidebar_width);
+                    // The LIBRARY panel width (>= LIBRARY_MIN_WIDTH), which
+                    // is also this view's laid-out width while the library
+                    // exists (the root's inner wrapper widens to it —
+                    // frame.rs): the strip must slide the full layer width
+                    // to clear the clip, and the slide rides the same
+                    // LIBRARY_SLIDE_MS clock as the width ease in
+                    // `effective_sidebar_width`, so strip exit and island
+                    // reflow arrive together.
+                    let w = f32::from(s.sidebar_width).max(crate::state::LIBRARY_MIN_WIDTH);
+                    let slide_ms = crate::state::LIBRARY_SLIDE_MS;
                     match s.library.as_ref() {
                         Some(lib) => match lib.closing {
                             // t>=1 never renders: the root's top-of-
                             // render drain removed it already.
                             Some(closing) => {
-                                let t = (closing.elapsed().as_secs_f32() * 1000.0 / 160.0).min(1.0);
+                                let t =
+                                    (closing.elapsed().as_secs_f32() * 1000.0 / slide_ms).min(1.0);
                                 // Strip arrives back: ease-out of the
                                 // return leg.
                                 w * (1.0 - eased_out_cubic(t))
                             }
                             None => {
-                                let t = (lib.opened_at.elapsed().as_secs_f32() * 1000.0 / 160.0)
+                                let t = (lib.opened_at.elapsed().as_secs_f32() * 1000.0 / slide_ms)
                                     .min(1.0);
                                 w * eased_out_cubic(t)
                             }
@@ -2472,9 +2727,21 @@ impl Render for SidebarView {
 
                 div()
                     .absolute()
-                    .inset_0()
+                    .top_0()
+                    .bottom_0()
                     .left(px(lib_shift))
-                    .right(px(-lib_shift))
+                    // FIXED at the sidebar's persisted width, never stretched
+                    // to the view wrapper: while the library exists the
+                    // wrapper widens to the library's panel width (>=
+                    // LIBRARY_MIN_WIDTH — frame.rs), and an inset_0 layer
+                    // would re-center the rail / re-lay the columns against
+                    // that wider box, snapping them at the open/close
+                    // boundary frames. A fixed-width card keeps every chrome
+                    // pixel identical and lets the slide alone move it; the
+                    // slide distance (lib_shift's `w`, the panel width) is
+                    // always >= this width plus the clip growth, so the
+                    // card's right edge never uncovers the clip mid-slide.
+                    .w(sidebar_width)
                     // While the library is beneath, the strip is an
                     // opaque card sliding over it (else the rows
                     // ghost against the library). The card's fill is

@@ -130,6 +130,9 @@ pub const POPOVER_CARET: &str = "popover-caret";
 /// never the filled space-identity treatment.
 pub const TRASH: &str = "trash-2";
 
+/// 📁 — saved-section folder rows (folder).
+pub const FOLDER: &str = "folder";
+
 /// ↵ — the Return key in the palette footer's key hints.
 pub const CORNER_DOWN_LEFT: &str = "corner-down-left";
 /// ↑ — palette footer "select" key hint (paired with [`ARROW_DOWN`]).
@@ -189,6 +192,9 @@ fn markup(name: &str) -> Option<&'static str> {
         // lucide: puzzle
         PUZZLE => lucide!(
             r#"<path d="M15.39 4.39a1 1 0 0 0 1.68-.474 2.5 2.5 0 1 1 3.014 3.015 1 1 0 0 0-.474 1.68l1.683 1.682a2.414 2.414 0 0 1 0 3.414L19.61 15.39a1 1 0 0 1-1.68-.474 2.5 2.5 0 1 0-3.014 3.015 1 1 0 0 1 .474 1.68l-1.683 1.682a2.414 2.414 0 0 1-3.414 0L8.61 19.61a1 1 0 0 0-1.68.474 2.5 2.5 0 1 1-3.014-3.015 1 1 0 0 0 .474-1.68l-1.683-1.682a2.414 2.414 0 0 1 0-3.414L4.39 8.61a1 1 0 0 1 1.68.474 2.5 2.5 0 1 0 3.014-3.015 1 1 0 0 1-.474-1.68l1.683-1.682a2.414 2.414 0 0 1 3.414 0z"/>"#
+        ),
+        FOLDER => lucide!(
+            r#"<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>"#
         ),
         X => lucide!(r#"<path d="M18 6 6 18"/><path d="m6 6 12 12"/>"#),
         CHECK => lucide!(r#"<path d="M20 6 9 17l-5-5"/>"#),
@@ -365,6 +371,7 @@ mod tests {
             VOLUME_X,
             DOWNLOAD,
             SQUARE_LIBRARY,
+            FOLDER,
         ] {
             let svg = markup(name).unwrap_or_else(|| panic!("missing markup for {name}"));
             assert!(svg.starts_with("<svg"), "{name} is not an svg document");

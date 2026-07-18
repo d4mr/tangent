@@ -344,6 +344,7 @@ enum SpaceMenuCommand {
   kSpaceMenuRename = 1,
   kSpaceMenuChangeIcon,
   kSpaceMenuChangeProfile,
+  kSpaceMenuNewFolder,
   kSpaceMenuDelete,
   kSpaceMenuProfileBase = 100,
   kTabMenuRename = 600,
@@ -1226,7 +1227,13 @@ void TangentBrowserView::SetGpuiContentBounds(const gfx::Rect& bounds,
                                               int corner_radius) {
   gpui_content_bounds_ = bounds;
 #if BUILDFLAG(IS_MAC)
-  SetTrafficLightsHiddenGpuiMac(gpui_handle_, bounds.x() == 0);
+  // Hide the traffic lights whenever no sidebar column exists to host them:
+  // x == 0 is HTML5 fullscreen; x <= 8 covers the Cmd+S-collapsed and
+  // auto-hidden sidebar, both of which reserve exactly the 8px frame edge
+  // (tangent-ui WindowState::effective_sidebar_width). The GPUI chrome moves
+  // the expand affordance inline into the top bar's nav cluster while
+  // collapsed (top_bar.rs "sidebar-expand").
+  SetTrafficLightsHiddenGpuiMac(gpui_handle_, bounds.x() <= 8);
   // Publish the sidebar-resize handle zone (12px straddling the island's
   // left edge, spanning the island's height) so the GPUI host view claims
   // presses on BOTH sides of the edge — island-side presses otherwise fall
@@ -1518,6 +1525,14 @@ void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
        &TangentBrowserView::OnEventSavedTabActivated},
       {events::kSavedTabUnloaded, &TangentBrowserView::OnEventSavedTabUnloaded},
       {events::kSavedTabRemoved, &TangentBrowserView::OnEventSavedTabRemoved},
+      {events::kFavoriteReordered,
+       &TangentBrowserView::OnEventFavoriteReordered},
+      {events::kSavedFolderCreate,
+       &TangentBrowserView::OnEventSavedFolderCreate},
+      {events::kSavedFolderRenamed,
+       &TangentBrowserView::OnEventSavedFolderRenamed},
+      {events::kSavedTabMovedToFolder,
+       &TangentBrowserView::OnEventSavedTabMovedToFolder},
       {events::kSavedTabFavoriteChanged,
        &TangentBrowserView::OnEventSavedTabFavoriteChanged},
       {events::kReadingListAdd, &TangentBrowserView::OnEventReadingListAdd},
@@ -1703,6 +1718,43 @@ void TangentBrowserView::OnEventSavedTabFavoriteChanged(
   const std::optional<bool> favorite = event.FindBool("favorite");
   if (saved_id && favorite.has_value()) {
     HandleSavedTabFavoriteChanged(*saved_id, *favorite);
+  }
+}
+
+void TangentBrowserView::OnEventFavoriteReordered(
+    const base::DictValue& event) {
+  const std::string* saved_id = event.FindString("saved_id");
+  const std::optional<int> to_index = event.FindInt("to_index");
+  if (saved_id && to_index.has_value() && *to_index >= 0) {
+    HandleFavoriteReordered(*saved_id, static_cast<size_t>(*to_index));
+  }
+}
+
+void TangentBrowserView::OnEventSavedFolderCreate(
+    const base::DictValue& event) {
+  if (const std::string* space_id = event.FindString("space_id")) {
+    HandleSavedFolderCreate(*space_id);
+  }
+}
+
+void TangentBrowserView::OnEventSavedFolderRenamed(
+    const base::DictValue& event) {
+  const std::string* folder_id = event.FindString("folder_id");
+  const std::string* name = event.FindString("name");
+  if (folder_id && name) {
+    HandleSavedFolderRenamed(*folder_id, *name);
+  }
+}
+
+void TangentBrowserView::OnEventSavedTabMovedToFolder(
+    const base::DictValue& event) {
+  const std::string* saved_id = event.FindString("saved_id");
+  const std::string* folder_id = event.FindString("folder_id");
+  if (saved_id && folder_id) {
+    // The u32::MAX append sentinel fails FindInt (out of int range) →
+    // nullopt → append, same convention as tab_save_requested's index.
+    HandleSavedTabMovedToFolder(*saved_id, *folder_id,
+                                event.FindInt("index"));
   }
 }
 
@@ -3603,8 +3655,9 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
   //     wire stays space-keyed; membership/order authority stays the single
   //     folder walk). Their load/active state resolves against THIS space's
   //     host — a favorite materializes into the current committed space.
-  //  2. the committed space's folder depth-first, emitted FLAT for now
-  //     (folder UI is a follow-up). These rows are never favorites — the
+  //  2. the committed space's folder depth-first and FLAT, folder rows
+  //     included (`is_folder` + `depth` carry the tree given the push
+  //     order). These rows are never favorites — the
   //     folders are disjoint by construction.
   const std::map<std::string, Profile*> space_profiles = LoadedSpaceProfiles();
   std::vector<GpuiSavedTabInfo> saved;
@@ -3656,15 +3709,29 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
         active_live_tab_id = tab_id;
       }
     }
-    const size_t saved_start = saved.size();
     std::vector<workspace::SavedMaterializationInput> bindings;
+    // saved[] index per binding: folder rows carry no materialization
+    // binding, so the projection results map back through this.
+    std::vector<size_t> binding_rows;
     bindings.reserve(rows.size());
+    binding_rows.reserve(rows.size());
     uint32_t favorite_count = 0;
     for (const TangentSavedTabBridge::Row& row : rows) {
       GpuiSavedTabInfo info;
       info.id = UuidBytesFromString(row.saved_id.AsLowercaseString());
       info.space_id = space.id;
       info.title = base::UTF16ToUTF8(row.title);
+      // Folder projection: the space walk emits folder rows depth-first
+      // (a folder immediately precedes its subtree), so the flat order plus
+      // `depth` is the whole tree on the wire.
+      info.is_folder = row.is_folder;
+      info.depth = static_cast<uint8_t>(std::clamp(row.depth, 0, 255));
+      if (row.is_folder) {
+        // Folder rows carry no URL, favicon, favorite bit, or
+        // materialization binding.
+        saved.push_back(std::move(info));
+        continue;
+      }
       info.url = row.url.spec();
       // Same hi-res preference as the Today tabs: the controller's cached
       // per-host icon (no live WebContents for a saved row, so only the
@@ -3694,6 +3761,7 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
               TangentTabId::GetOrCreate(materialization).AsLowercaseString();
         }
       }
+      binding_rows.push_back(saved.size());
       bindings.push_back(
           {row.saved_id.AsLowercaseString(), materialized_tab_id});
       saved.push_back(std::move(info));
@@ -3705,8 +3773,8 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
                       << SpaceRegistry::IdToString(space.id);
     CHECK_EQ(projection->size(), bindings.size());
     for (size_t index = 0; index < projection->size(); ++index) {
-      saved[saved_start + index].is_loaded = (*projection)[index].is_loaded;
-      saved[saved_start + index].is_active = (*projection)[index].is_active;
+      saved[binding_rows[index]].is_loaded = (*projection)[index].is_loaded;
+      saved[binding_rows[index]].is_active = (*projection)[index].is_active;
     }
   }
   SetSavedTabsGpuiMac(gpui_handle_, saved);
@@ -3825,6 +3893,112 @@ void TangentBrowserView::HandleSavedTabFavoriteChanged(
   }
   SyncTabsToAllWindows();
   SyncSavedTabsToAllWindows();
+}
+
+void TangentBrowserView::HandleFavoriteReordered(const std::string& saved_id,
+                                                 size_t to_index) {
+  const base::Uuid guid = base::Uuid::ParseLowercase(saved_id);
+  Profile* profile = DisplayedProfile();
+  if (!guid.is_valid() || !profile) {
+    return;
+  }
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  if (!bridge || !bridge->ready()) {
+    return;
+  }
+  // One observed, synced move within the Favorites folder; child order is
+  // the sole favorites order, so the re-push closes the loop.
+  if (bridge->ReorderFavorite(guid, to_index)) {
+    SyncSavedTabsToAllWindows();
+  }
+}
+
+void TangentBrowserView::HandleSavedFolderCreate(const std::string& space_id) {
+  // The space menu can target any space in the rail, not just the displayed
+  // one — resolve the space's own (loaded) profile, as the saved sync does.
+  const std::optional<Space> space =
+      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  if (!space) {
+    return;
+  }
+  Profile* profile =
+      FindLoadedSpaceProfile(LoadedSpaceProfiles(), space->profile_key);
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+  if (!bridge || !bridge->ready() || !space_uuid.is_valid()) {
+    return;
+  }
+  const std::optional<base::Uuid> folder_id =
+      bridge->CreateFolder(space_uuid, space->name, u"New Folder");
+  if (!folder_id) {
+    return;
+  }
+  // Push the new folder row to every window FIRST so the rename editor's
+  // seed (the row title) exists in this window's projection, then open the
+  // inline rename for it — only when the folder is in THIS window's
+  // displayed space (the editor renders in that space's column).
+  SyncSavedTabsToAllWindows();
+  if (gpui_handle_ && space_id == ActiveSpaceIdString()) {
+    BeginSavedFolderRenameGpuiMac(gpui_handle_,
+                                  folder_id->AsLowercaseString());
+    GrabKeyboardForGpui();
+  }
+}
+
+void TangentBrowserView::HandleSavedFolderRenamed(const std::string& folder_id,
+                                                  const std::string& name) {
+  const base::Uuid guid = base::Uuid::ParseLowercase(folder_id);
+  Profile* profile = DisplayedProfile();
+  if (!guid.is_valid() || !profile || name.empty()) {
+    return;
+  }
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
+    return;
+  }
+  if (bridge->RenameFolder(space_id, guid, base::UTF8ToUTF16(name))) {
+    SyncSavedTabsToAllWindows();
+  }
+}
+
+void TangentBrowserView::HandleSavedTabMovedToFolder(
+    const std::string& saved_id,
+    const std::string& folder_id,
+    std::optional<int> index) {
+  const base::Uuid guid = base::Uuid::ParseLowercase(saved_id);
+  Profile* profile = DisplayedProfile();
+  if (!guid.is_valid() || !profile) {
+    return;
+  }
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
+    return;
+  }
+  // Empty folder_id targets the space folder root; the bridge fails closed
+  // on anything outside the space tree (favorites move via SetFavorite).
+  std::optional<base::Uuid> folder;
+  if (!folder_id.empty()) {
+    const base::Uuid parsed = base::Uuid::ParseLowercase(folder_id);
+    if (!parsed.is_valid()) {
+      return;
+    }
+    folder = parsed;
+  }
+  std::optional<size_t> position;
+  if (index && *index >= 0) {
+    position = static_cast<size_t>(*index);
+  }
+  if (bridge->MoveRow(space_id, guid, folder, position)) {
+    SyncSavedTabsToAllWindows();
+  }
 }
 
 bool TangentBrowserView::MaybeUnloadPersistentTabOnClose() {
@@ -4018,6 +4192,12 @@ void TangentBrowserView::ShowSpaceContextMenu(const std::string& space_id) {
   model->AddSubMenu(kSpaceMenuChangeProfile, u"Change Profile",
                     space_profile_menu_model_.get());
 
+  // Saved-tab folders: this menu is the saved section's context menu (the
+  // space header's three-dots AND its right-click), so folder creation lives
+  // here.
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  model->AddItem(kSpaceMenuNewFolder, u"New Folder");
+
   model->AddSeparator(ui::NORMAL_SEPARATOR);
   model->AddItem(kSpaceMenuDelete, u"Delete Space");
   space_menu_model_ = std::move(model);
@@ -4132,6 +4312,9 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
     case kSpaceMenuChangeIcon:
       BeginSpaceIconPickerGpuiMac(gpui_handle_, menu_target_space_id_);
       GrabKeyboardForGpui();
+      return;
+    case kSpaceMenuNewFolder:
+      HandleSavedFolderCreate(menu_target_space_id_);
       return;
     case kSpaceMenuDelete: {
       // Persistence-DTO removal first, then the runtime transaction: the

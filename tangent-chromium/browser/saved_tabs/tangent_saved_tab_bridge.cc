@@ -96,7 +96,8 @@ std::vector<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowsForSpace(
   std::vector<Row> rows;
   FolderLookup lookup = LookupSpaceFolder(space_id);
   if (lookup.state == LookupState::kFound) {
-    AppendRowsDepthFirst(lookup.node, /*is_favorite=*/false, &rows);
+    AppendRowsDepthFirst(lookup.node, /*is_favorite=*/false,
+                         /*emit_folders=*/true, /*depth=*/0, &rows);
   }
   return rows;
 }
@@ -106,7 +107,10 @@ std::vector<TangentSavedTabBridge::Row> TangentSavedTabBridge::FavoriteRows()
   std::vector<Row> rows;
   FolderLookup lookup = LookupFavoritesFolder();
   if (lookup.state == LookupState::kFound) {
-    AppendRowsDepthFirst(lookup.node, /*is_favorite=*/true, &rows);
+    // Favorites are tiles: no folder rows, degenerate (sync-created)
+    // subfolders flatten as before.
+    AppendRowsDepthFirst(lookup.node, /*is_favorite=*/true,
+                         /*emit_folders=*/false, /*depth=*/0, &rows);
   }
   return rows;
 }
@@ -169,7 +173,8 @@ std::optional<base::Uuid> TangentSavedTabBridge::AddRow(
   }
   if (root.state == LookupState::kFound) {
     std::vector<Row> all;
-    AppendRowsDepthFirst(root.node, /*is_favorite=*/false, &all);
+    AppendRowsDepthFirst(root.node, /*is_favorite=*/false,
+                         /*emit_folders=*/false, /*depth=*/0, &all);
     for (const Row& row : all) {
       if (row.tab_id != tab_id) {
         continue;
@@ -229,6 +234,104 @@ bool TangentSavedTabBridge::RemoveRow(const base::Uuid& space_id,
   }
   model_->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser,
                  FROM_HERE);
+  return true;
+}
+
+bool TangentSavedTabBridge::ReorderFavorite(const base::Uuid& saved_id,
+                                            size_t to_index) {
+  if (!ready() || !saved_id.is_valid() || !model_) {
+    return false;
+  }
+  bool is_favorite = false;
+  // Favorites resolve from any of the profile's spaces; an invalid space id
+  // scopes the lookup to the Favorites folder alone.
+  const bookmarks::BookmarkNode* node =
+      NodeForSavedId(base::Uuid(), saved_id, &is_favorite);
+  if (!node || !is_favorite) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* favorites = node->parent();
+  const std::optional<size_t> current = favorites->GetIndexOf(node);
+  if (!current) {
+    return false;
+  }
+  const size_t last = favorites->children().size() - 1;
+  const size_t target = std::min(to_index, last);
+  if (target == *current) {
+    return true;
+  }
+  // `to_index` is the FINAL position; BookmarkModel::Move takes an
+  // insert-before index and subtracts one when moving forward within the
+  // same parent — compensate so the row lands exactly at `target`.
+  model_->Move(node, favorites, target > *current ? target + 1 : target);
+  return true;
+}
+
+std::optional<base::Uuid> TangentSavedTabBridge::CreateFolder(
+    const base::Uuid& space_id,
+    const std::string& space_name,
+    const std::u16string& name) {
+  if (!ready() || !space_id.is_valid() || name.empty() || !model_) {
+    return std::nullopt;
+  }
+  const bookmarks::BookmarkNode* folder =
+      EnsureSpaceFolder(space_id, space_name);
+  if (!folder) {
+    return std::nullopt;
+  }
+  const bookmarks::BookmarkNode* node = model_->AddFolder(
+      folder, folder->children().size(), name, /*meta_info=*/nullptr);
+  return node ? std::optional<base::Uuid>(node->uuid()) : std::nullopt;
+}
+
+bool TangentSavedTabBridge::RenameFolder(const base::Uuid& space_id,
+                                         const base::Uuid& folder_id,
+                                         const std::u16string& name) {
+  if (name.empty()) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, folder_id);
+  if (!node || !node->is_folder() || !model_) {
+    return false;
+  }
+  model_->SetTitle(node, name, bookmarks::metrics::BookmarkEditSource::kUser);
+  return true;
+}
+
+bool TangentSavedTabBridge::MoveRow(const base::Uuid& space_id,
+                                    const base::Uuid& saved_id,
+                                    const std::optional<base::Uuid>& folder_id,
+                                    std::optional<size_t> index) {
+  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, saved_id);
+  if (!node || !model_) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* target = nullptr;
+  if (folder_id && folder_id->is_valid()) {
+    const bookmarks::BookmarkNode* folder =
+        NodeInSpaceTree(space_id, *folder_id);
+    if (!folder || !folder->is_folder()) {
+      return false;
+    }
+    target = folder;
+  } else {
+    FolderLookup space = LookupSpaceFolder(space_id);
+    if (space.state != LookupState::kFound) {
+      return false;
+    }
+    target = space.node;
+  }
+  // Cycle guard: a folder must never move into its own subtree (target ==
+  // node covers the degenerate self-drop).
+  for (const bookmarks::BookmarkNode* current = target; current;
+       current = current->parent()) {
+    if (current == node) {
+      return false;
+    }
+  }
+  const size_t child_count = target->children().size();
+  model_->Move(node, target, std::min(index.value_or(child_count),
+                                      child_count));
   return true;
 }
 
@@ -500,14 +603,46 @@ const bookmarks::BookmarkNode* TangentSavedTabBridge::NodeForSavedId(
   return nullptr;
 }
 
+const bookmarks::BookmarkNode* TangentSavedTabBridge::NodeInSpaceTree(
+    const base::Uuid& space_id,
+    const base::Uuid& uuid) const {
+  if (!ready() || !uuid.is_valid() || !model_) {
+    return nullptr;
+  }
+  FolderLookup space = LookupSpaceFolder(space_id);
+  if (space.state != LookupState::kFound) {
+    return nullptr;
+  }
+  const bookmarks::BookmarkNode* node = model_->GetNodeByUuid(
+      uuid, bookmarks::BookmarkModel::NodeTypeForUuidLookup::kAccountNodes);
+  if (!node) {
+    node = model_->GetNodeByUuid(
+        uuid,
+        bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  }
+  if (!node || node == space.node) {
+    return nullptr;
+  }
+  for (const bookmarks::BookmarkNode* current = node; current;
+       current = current->parent()) {
+    if (current == space.node) {
+      return node;
+    }
+  }
+  return nullptr;
+}
+
 // static
 TangentSavedTabBridge::Row TangentSavedTabBridge::MakeRow(
     const bookmarks::BookmarkNode* node,
     bool is_favorite) {
   Row row;
   row.saved_id = node->uuid();
-  row.tab_id = TabUuidOf(node).value_or(base::Uuid());
-  row.url = node->url();
+  row.is_folder = node->is_folder();
+  if (!row.is_folder) {
+    row.tab_id = TabUuidOf(node).value_or(base::Uuid());
+    row.url = node->url();
+  }
   row.title = node->GetTitle();
   row.is_favorite = is_favorite;
   return row;
@@ -516,12 +651,22 @@ TangentSavedTabBridge::Row TangentSavedTabBridge::MakeRow(
 void TangentSavedTabBridge::AppendRowsDepthFirst(
     const bookmarks::BookmarkNode* folder,
     bool is_favorite,
+    bool emit_folders,
+    int depth,
     std::vector<Row>* rows) const {
   for (const auto& child : folder->children()) {
     if (child->is_url()) {
-      rows->push_back(MakeRow(child.get(), is_favorite));
+      Row row = MakeRow(child.get(), is_favorite);
+      row.depth = emit_folders ? depth : 0;
+      rows->push_back(std::move(row));
     } else if (child->is_folder()) {
-      AppendRowsDepthFirst(child.get(), is_favorite, rows);
+      if (emit_folders) {
+        Row row = MakeRow(child.get(), is_favorite);
+        row.depth = depth;
+        rows->push_back(std::move(row));
+      }
+      AppendRowsDepthFirst(child.get(), is_favorite, emit_folders, depth + 1,
+                           rows);
     }
   }
 }

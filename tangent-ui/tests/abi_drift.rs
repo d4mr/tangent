@@ -197,11 +197,11 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentSavedTabInfo
     assert_layout!(SavedTabInfo {
-        size: 72, align: 8,
+        size: 80, align: 8,
         offsets: {
             id: 0, title: 16, url: 24, favicon_png: 32, favicon_png_len: 40,
             space_id: 48, is_loaded: 64, is_active: 65, is_favorite: 66,
-            favorite_index: 68,
+            favorite_index: 68, is_folder: 72, depth: 73,
         }
     });
 

@@ -297,17 +297,33 @@ impl Render for TooltipLabel {
     }
 }
 
+/// The one group name every menu tile carries (mirrors [`SIDEBAR_ROW_GROUP`]):
+/// the squircle rest/hover plates key off the tile's group, and the glyph
+/// brighten rides the same name. One shared name is safe — groups resolve on
+/// a paint-time stack, so each tile's `group_hover` binds to that tile alone.
+pub const MENU_TILE_GROUP: &str = "menu-tile";
+
+/// The shared group name for [`menu_row`]s, for the same squircle hover-plate
+/// keying as [`MENU_TILE_GROUP`].
+pub const MENU_ROW_GROUP: &str = "menu-row";
+
 /// The bare menu-tile plate: a soft luminance-opposing fill derived the same
 /// way [`favorite_tile_style`] derives favorites tiles (translucent ink
 /// overlay — near-white on a dark surface, near-black on a light one), NO
-/// border, gentle radius. Hover brightens the fill one legible alpha step,
-/// press deepens it a further step. Shared base of [`menu_tile_base`]
-/// (tooltip-labeled, icon-only) and [`menu_action_tile`] (visibly labeled).
+/// border, gentle radius. Hover brightens the fill one legible alpha step.
+/// The rest/hover fills are squircle plates (superellipse corners,
+/// `crate::squircle` — the sidebar rows' treatment, one `CORNER_SMOOTHING`
+/// for the whole chrome); hover REPLACES rest via the rest/hover plate pair
+/// so the translucent fills never stack. The old `.active()` pressed step is
+/// gone with the quad fills — same trade the sidebar rows made. Shared base
+/// of [`menu_tile_base`] (tooltip-labeled, icon-only) and
+/// [`menu_action_tile`] (visibly labeled).
 fn menu_tile_plate(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
     let style = favorite_tile_style(theme, theme.palette_bg, None);
-    let (fill, fill_hover, fill_active) = (style.fill, style.fill_hover, style.fill_active);
+    let (fill, fill_hover) = (style.fill, style.fill_hover);
     div()
         .id(id)
+        .group(MENU_TILE_GROUP)
         .w(px(MENU_TILE_W))
         .h(px(MENU_TILE_H))
         .flex_none()
@@ -315,10 +331,19 @@ fn menu_tile_plate(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded(theme.radius.md)
-        .bg(fill)
         .cursor_pointer()
-        .hover(move |s| s.bg(fill_hover))
-        .active(move |s| s.bg(fill_active))
+        .child(crate::squircle::rest_plate(
+            MENU_TILE_GROUP,
+            theme.radius.md,
+            Some(fill),
+            None,
+        ))
+        .child(crate::squircle::hover_plate(
+            MENU_TILE_GROUP,
+            theme.radius.md,
+            Some(fill_hover),
+            None,
+        ))
 }
 
 /// [`menu_tile_plate`] labeled by a hover-dwell `tooltip` — icon-only tiles
@@ -350,9 +375,9 @@ pub fn menu_tile(
     glyph: &'static str,
     theme: &Theme,
 ) -> Stateful<Div> {
-    menu_tile_base(id, tooltip, theme).group(id).child(
+    menu_tile_base(id, tooltip, theme).child(
         crate::icons::icon(glyph, px(MENU_TILE_ICON), theme.text_secondary)
-            .group_hover(id, |s| s.text_color(theme.text_primary)),
+            .group_hover(MENU_TILE_GROUP, |s| s.text_color(theme.text_primary)),
     )
 }
 
@@ -369,7 +394,7 @@ pub fn menu_action_tile(
     glyph: &'static str,
     theme: &Theme,
 ) -> Stateful<Div> {
-    menu_tile_plate(id, theme).group(id).child(
+    menu_tile_plate(id, theme).child(
         div()
             .flex()
             .flex_col()
@@ -377,13 +402,13 @@ pub fn menu_action_tile(
             .gap(theme.space.xs)
             .child(
                 crate::icons::icon(glyph, px(15.0), theme.text_secondary)
-                    .group_hover(id, |s| s.text_color(theme.text_primary)),
+                    .group_hover(MENU_TILE_GROUP, |s| s.text_color(theme.text_primary)),
             )
             .child(
                 div()
                     .text_size(theme.text.section_header)
                     .text_color(theme.text_secondary)
-                    .group_hover(id, |s| s.text_color(theme.text_primary))
+                    .group_hover(MENU_TILE_GROUP, |s| s.text_color(theme.text_primary))
                     .child(label),
             ),
     )
@@ -414,6 +439,7 @@ pub fn menu_row(
 ) -> Stateful<Div> {
     div()
         .id(id)
+        .group(MENU_ROW_GROUP)
         .h(px(MENU_ROW_HEIGHT))
         .flex()
         .items_center()
@@ -421,10 +447,15 @@ pub fn menu_row(
         .px(theme.space.md)
         .rounded(theme.radius.sm)
         .cursor_pointer()
-        .hover(|s| s.bg(theme.surface_hover).text_color(theme.text_primary))
-        .active(|s| s.bg(theme.surface_active))
+        .hover(|s| s.text_color(theme.text_primary))
         .text_size(px(MENU_ROW_TEXT))
         .text_color(theme.text_secondary)
+        .child(crate::squircle::hover_plate(
+            MENU_ROW_GROUP,
+            theme.radius.sm,
+            Some(theme.surface_hover),
+            None,
+        ))
         .child(menu_row_chip(glyph, theme.text_secondary, theme))
         .child(label)
 }

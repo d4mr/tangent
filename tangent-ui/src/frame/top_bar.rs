@@ -26,6 +26,10 @@ pub(super) enum TopBarEvent {
     /// overlay (menus.rs). The parent flips it and mirrors the new state back
     /// via [`TopBar::set_site_menu_held`].
     ToggleSiteMenu,
+    /// The inline expand button (shown while the sidebar is collapsed, first
+    /// slot of the nav cluster) was clicked: the parent runs the same
+    /// animated toggle as the chrome button / Cmd+S.
+    ToggleSidebar,
 }
 
 impl gpui::EventEmitter<TopBarEvent> for TopBar {}
@@ -311,15 +315,30 @@ impl Render for TopBar {
             .items_center()
             .gap(theme.space.sm)
             .px(theme.space.md)
-            // Collapsed: keep the nav cluster clear of the traffic lights AND
-            // the sidebar-collapse button, which the bar now spans across
-            // (lights end ≤ x=70, the collapse button's box at 76..102 —
-            // frame.rs "sidebar-toggle"; the strip itself starts at x=8).
-            .when(sidebar_collapsed, |bar| bar.pl(px(100.0)))
             // Nav cluster, built here (not `components::nav_buttons_ink`)
             // because the reload button carries the press-spin transform:
-            // same icon_button_ink primitives, same order/gap.
+            // same icon_button_ink primitives, same order/gap. While the
+            // sidebar is COLLAPSED the traffic lights are hidden (the host
+            // hides them for content bounds x <= 8) and the chrome
+            // "sidebar-toggle" button is gone too — the expand affordance
+            // moves INLINE here as the cluster's first button, so no
+            // left-padding clearance is needed anymore.
             .child({
+                let expand = sidebar_collapsed.then(|| {
+                    components::icon_button_ink(
+                        "sidebar-expand",
+                        crate::icons::PANEL_LEFT,
+                        &theme,
+                        true,
+                        ink,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            cx.emit(TopBarEvent::ToggleSidebar);
+                        }),
+                    )
+                });
                 let mut back = components::icon_button_ink(
                     "nav-back",
                     crate::icons::CHEVRON_LEFT,
@@ -396,6 +415,7 @@ impl Render for TopBar {
                     .flex()
                     .items_center()
                     .gap(theme.space.xs)
+                    .children(expand)
                     .child(back)
                     .child(forward)
                     .child(reload)
@@ -576,7 +596,21 @@ impl Render for TopBar {
         // below the strip. Absolute within the bar's wrapper (which spans to
         // the window's right edge); nothing is clipped since neither wrapper
         // hides overflow, and overlays below the strip are established
-        // grammar (the site menu draws there too).
+        // grammar (the site menu draws there too). Menu-row scale (13px
+        // label, MENU_ROW_HEIGHT pill) — the toast is a focal confirmation,
+        // not chrome furniture.
+        //
+        // Glass: the pill sits OVER the transparent content hole, where
+        // menu_surface's dual-kawase backdrop blur has no page pixels of its
+        // own to sample unless the host's live capture runs (sync_content_
+        // glass / SiteMenuGlass). Deliberately NOT registered as a glass
+        // surface: spinning up the IOSurface capture pipeline for a 1.9s
+        // toast costs more than it shows, so the blur samples whatever
+        // chrome/overlays exist in GPUI's framebuffer and otherwise lands on
+        // the luma-clamped scrim fallback — the tint + luminance grade alone
+        // keep the pill legible over any page (menu_glass's worst-case
+        // contrast guarantee). If the palette/site menu is open the capture
+        // is already live and the toast gets real page blur for free.
         let toast = copy_toast.map(|(opacity, rise)| {
             div()
                 .absolute()
@@ -586,16 +620,16 @@ impl Render for TopBar {
                 .child(
                     components::menu_surface(&theme)
                         .rounded(theme.radius.full)
-                        .h(px(30.0))
-                        .px(px(12.0))
+                        .h(px(components::MENU_ROW_HEIGHT))
+                        .px(px(14.0))
                         .flex()
                         .items_center()
                         .gap(theme.space.sm)
-                        .text_size(theme.text.section_header)
+                        .text_size(px(components::MENU_ROW_TEXT))
                         .text_color(theme.text_primary)
                         .child(crate::icons::icon(
                             crate::icons::CHECK,
-                            px(13.0),
+                            px(15.0),
                             theme.accent,
                         ))
                         .child("Link copied"),
