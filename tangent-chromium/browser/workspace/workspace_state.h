@@ -18,6 +18,10 @@ using SpaceId = base::StrongAlias<class SpaceIdTag, std::string>;
 using ViewportId = base::StrongAlias<class ViewportIdTag, std::string>;
 using ProfileKey = base::StrongAlias<class ProfileKeyTag, std::string>;
 using HostHandle = base::StrongAlias<class HostHandleTag, uint64_t>;
+// Durable Tangent tab identity (lowercase TangentTabId uuid string). The
+// state never resolves it against a live model; only presentation backends
+// do.
+using TabId = base::StrongAlias<class TabIdTag, std::string>;
 
 enum class Status {
   kOk,
@@ -66,6 +70,11 @@ struct SpaceRecord {
 struct ViewportRecord {
   ViewportId id;
   std::optional<SpaceId> committed_space_id;
+  // The tab this viewport presents: a per-viewport product fact, distinct from the host
+  // TabStripModel's single active tab (which follows the FOCUSED viewport).
+  // Valid only while committed_space_id is set; a tab is displayed by at
+  // most one viewport (a native contents view has one parent).
+  std::optional<TabId> displayed_tab_id;
   std::optional<PendingSelection> pending;
   bool focused = false;
 
@@ -115,6 +124,15 @@ class WorkspaceState {
   Status UnregisterViewport(const ViewportId& viewport_id);
   Status SetFocusedViewport(const ViewportId& viewport_id);
 
+  // Sets (or clears) the viewport's displayed tab. Validated: the viewport
+  // must be registered, a non-null tab requires a committed space, and a tab
+  // displayed by another viewport is rejected with kClaimedByOtherViewport
+  // (since the multi-window same-space change, that status means TAB claimed
+  // — spaces are no longer exclusively claimed). Setting the current value
+  // is an Ok no-op without a revision bump.
+  Status SetDisplayedTab(const ViewportId& viewport_id,
+                         std::optional<TabId> tab_id);
+
   BeginSelectionResult BeginSelection(const ViewportId& viewport_id,
                                       const SpaceId& target_space_id);
   Status AdvanceSelection(const SelectionToken& token,
@@ -126,10 +144,12 @@ class WorkspaceState {
   const ViewportRecord* FindViewport(const ViewportId& viewport_id) const;
   const SpaceRecord* CommittedSpace(const ViewportId& viewport_id) const;
 
-  // Returns the viewport that claims `space_id`, either as committed state or
-  // as a pending target. This derived scan is the exclusive presentation
-  // claim; there is intentionally no reverse lease table.
-  const ViewportRecord* ClaimingViewport(const SpaceId& space_id) const;
+  // Returns the viewport whose displayed_tab_id equals `tab_id`, or null.
+  // This derived scan is the exclusive presentation claim (a tab renders in
+  // at most one viewport); there is intentionally no reverse lease table.
+  // Spaces themselves are NOT exclusively claimed: any number of viewports
+  // may commit the same space.
+  const ViewportRecord* DisplayingViewport(const TabId& tab_id) const;
 
   WorkspaceSnapshot Snapshot() const;
   bool CheckInvariants(std::string* error) const;

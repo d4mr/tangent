@@ -544,7 +544,11 @@ impl SidebarView {
             .flex()
             .items_center()
             .h(theme.metrics.sidebar_row_height)
-            .px(theme.space.md)
+            // Plate edges on the shared sidebar gutter line, content topped
+            // back up to the column's md inset — same geometry as
+            // components::sidebar_row.
+            .mx(components::sidebar_gutter_inset(&theme))
+            .px(theme.space.md - components::sidebar_gutter_inset(&theme))
             .rounded(theme.radius.sm)
             .cursor_pointer()
             .text_size(theme.text.sidebar_row)
@@ -670,15 +674,15 @@ impl SidebarView {
             .text_size(theme.text.space_title)
             .text_color(theme.text_primary)
             // Hover plate as an INSET layer (first child paints beneath the
-            // content): its edges align exactly with the favorites grid's
-            // cell edges (components::favorites_grid_inset), not the full row.
+            // content): its edges sit on the shared sidebar gutter line
+            // (components::sidebar_gutter_inset), not the full row.
             .child(
                 div()
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(components::favorites_grid_inset(&theme))
-                    .right(components::favorites_grid_inset(&theme))
+                    .left(components::sidebar_gutter_inset(&theme))
+                    .right(components::sidebar_gutter_inset(&theme))
                     .rounded(theme.radius.md)
                     .invisible()
                     .group_hover("space-header", |s| s.visible())
@@ -1057,6 +1061,9 @@ impl SidebarView {
             .relative()
             .flex()
             .flex_col()
+            // The pair plate is a painted surface: its edges sit on the
+            // shared sidebar gutter line like every other plate.
+            .mx(components::sidebar_gutter_inset(&theme))
             .rounded(theme.radius.md)
             .bg(theme.input_bg)
             // 2px rail + 4px gap: the rows sit right of the bracket.
@@ -1687,20 +1694,22 @@ impl SidebarView {
                 if favorites.is_empty() {
                     zone = zone.child(self.render_favorites_card(hovered, cx));
                 } else {
-                    let gap = f32::from(theme.space.sm);
-                    let available =
-                        f32::from(sidebar_width) - 2.0 * f32::from(theme.space.md) - 2.0 * gap;
+                    let gap = f32::from(theme.space.xs);
+                    let inset = components::sidebar_gutter_inset(&theme);
+                    let available = f32::from(sidebar_width)
+                        - 2.0 * f32::from(theme.space.md)
+                        - 2.0 * f32::from(inset);
                     let row_sizes =
                         components::favorites_grid_rows(favorites.len(), available, gap);
                     let mut tiles = favorites.iter().zip(tile_tints.iter());
                     let mut grid = div()
                         .flex()
                         .flex_col()
-                        .gap(theme.space.sm)
-                        .p(theme.space.sm)
+                        .gap(theme.space.xs)
+                        .p(inset)
                         .rounded(theme.radius.md)
                         .children(row_sizes.into_iter().map(|row_len| {
-                            div().flex().gap(theme.space.sm).children(
+                            div().flex().gap(theme.space.xs).children(
                                 tiles.by_ref().take(row_len).map(|(favorite, tint)| {
                                     self.render_favorite_tab(favorite, *tint, cx)
                                 }),
@@ -1772,24 +1781,16 @@ impl SidebarView {
                         if saved_insert_slot == Some(active_saved.len()) {
                             rows.push(self.render_insert_line().into_any_element());
                         }
-                        // Reveal factor: rows compress/fade as one group; a
-                        // live tab drag reveals them immediately so the drop
-                        // target is never blind. The zone's trailing padding
-                        // scales with it so a collapsed/empty section adds no
-                        // phantom gap above the divider (vertical rhythm).
-                        let reveal = if dragging_regular {
-                            1.0
-                        } else if active_saved.is_empty() {
-                            0.0
-                        } else {
-                            saved_visibility
-                        };
+                        // No trailing padding on the zone: the divider's own
+                        // symmetric my(sm) is the ONLY spacing above the HR,
+                        // so the last-row→HR distance equals the HR→New Tab
+                        // distance in every state (expanded, collapsed,
+                        // empty) instead of stacking a zone pad on top.
                         let mut zone = div()
                             .relative()
                             .flex_none()
                             .flex()
                             .flex_col()
-                            .pb(px(f32::from(theme.space.md) * reveal))
                             .rounded(theme.radius.md)
                             .when(interactive, |el| el.child(self.drop_zone_probe(2)))
                             .child({
@@ -1817,7 +1818,7 @@ impl SidebarView {
                         div()
                             .flex_none()
                             .h(px(1.0))
-                            .mx(components::favorites_grid_inset(&theme))
+                            .mx(components::sidebar_gutter_inset(&theme))
                             .my(theme.space.sm)
                             .bg(theme.border),
                     )
@@ -1938,9 +1939,10 @@ impl SidebarView {
                                         .flex()
                                         .items_center()
                                         .h(px(row_h))
-                                        // Same inset token as the live rows
-                                        // (sidebar_row px) so the ghost never
-                                        // shifts during its collapse.
+                                        // Same CONTENT inset as the live rows
+                                        // (their mx gutter + px sums to md)
+                                        // so the ghost never shifts during
+                                        // its collapse.
                                         .px(theme.space.md)
                                         .text_size(theme.text.sidebar_row)
                                         .text_color(theme.text_secondary)
@@ -2033,7 +2035,11 @@ impl SidebarView {
                     .flex_none()
                     .flex()
                     .flex_col()
-                    .pt(theme.space.md)
+                    // Leading pad = the list's own inter-row gap: New Tab is
+                    // a row of this list rhythm-wise, so its distance to the
+                    // first tab row equals the tab rows' spacing (the HR's
+                    // my(sm) above New Tab is the section break).
+                    .pt(px(1.0))
                     .gap(px(1.0))
                     .when(interactive, |el| el.child(self.drop_zone_probe(3)))
                     .children(rows)

@@ -34,6 +34,7 @@
 #include "extensions/common/constants.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/tabs/display_context.h"
+#include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "ui/base/base_window.h"
@@ -322,7 +323,24 @@ class ProductionProjectionSource final
     state.focused = viewport_browser && viewport_browser->IsActive();
 
     TabStripModel* model = host->tab_strip_model();
-    const int active_index = model->active_index();
+    // window.active for a viewport is that viewport's DISPLAYED tab
+    //: two logical windows may
+    // legitimately project the same space with different active tabs. The
+    // host model's active index (which follows the FOCUSED viewport) is only
+    // the fallback while the displayed tab is unset (fresh restore) or
+    // momentarily unresolvable.
+    int active_index = model->active_index();
+    const std::string displayed_tab_id =
+        workspace->DisplayedTabId(viewport);
+    if (!displayed_tab_id.empty()) {
+      const int displayed_index = model->GetIndexOfWebContents(
+          TangentTabId::FindInModel(model,
+                                    base::Uuid::ParseLowercase(
+                                        displayed_tab_id)));
+      if (displayed_index != TabStripModel::kNoTab) {
+        active_index = displayed_index;
+      }
+    }
     if (active_index != TabStripModel::kNoTab) {
       state.active_index = static_cast<size_t>(active_index);
     }

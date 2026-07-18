@@ -72,6 +72,14 @@ void WorkspaceCoordinator::SelectSpace(ViewportId viewport_id,
                          std::move(target_space_id), std::move(callback)));
 }
 
+void WorkspaceCoordinator::SelectTab(ViewportId viewport_id,
+                                     TabId tab_id,
+                                     TabSelectionCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSelectTab,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(tab_id), std::move(callback)));
+}
+
 void WorkspaceCoordinator::RefreshPresentation(ViewportId viewport_id,
                                                RefreshCallback callback) {
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRefreshPresentation,
@@ -143,8 +151,11 @@ void WorkspaceCoordinator::ReleaseSpacePresentationAndHost(
     }
     if (viewport.committed_space_id == space_id) {
       // Detach the space's contents from the viewport (GPUI Landing owns the
-      // island) while the host Browser is still alive.
-      presentation_backend_->Replace(viewport.id, host, std::nullopt);
+      // island) while the host Browser is still alive. The state mutation
+      // that follows clears both committed_space_id and displayed_tab_id.
+      presentation_backend_->Replace(viewport.id, host, std::nullopt,
+                                     std::nullopt, /*require_target=*/false,
+                                     /*excluded_tabs=*/{});
     }
   }
   if (host) {
@@ -178,6 +189,13 @@ void WorkspaceCoordinator::ReduceUnregisterViewport(ViewportId viewport_id,
 void WorkspaceCoordinator::ReduceSetFocusedViewport(ViewportId viewport_id,
                                                     StatusCallback callback) {
   const Status status = state_.SetFocusedViewport(viewport_id);
+  if (status == Status::kOk) {
+    // Host activation follows focus: the newly focused viewport's displayed tab
+    // becomes its host model's active tab, so Chromium behaviors keyed on
+    // activation track the window the user is in. The backend no-ops when it is
+    // already active.
+    ActivateDisplayedTabIfFocused(viewport_id);
+  }
   PublishIfChanged();
   if (callback) {
     std::move(callback).Run(status);
@@ -193,13 +211,13 @@ void WorkspaceCoordinator::ReduceSelectSpace(ViewportId viewport_id,
     superseded = viewport->pending->token;
   }
 
+  // BeginSelection enforces no space exclusivity: any number of viewports may
+  // present the same space.
   BeginSelectionResult begin =
       state_.BeginSelection(viewport_id, target_space_id);
   if (begin.status != Status::kOk || !begin.token) {
     if (callback) {
-      std::move(callback).Run(begin.status == Status::kClaimedByOtherViewport
-                                  ? SelectionOutcome::kClaimedByOtherViewport
-                                  : SelectionOutcome::kInvalidRequest);
+      std::move(callback).Run(SelectionOutcome::kInvalidRequest);
     }
     return;
   }
@@ -324,8 +342,19 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
   target = state_.FindSpace(token.target_space_id);
   const std::optional<HostHandle> target_host =
       target ? target->host : std::nullopt;
-  if (!presentation_backend_->Replace(token.viewport_id, old_host,
-                                      target_host)) {
+  // Displayed-tab resolution at commit: prefer the
+  // viewport's previous displayed tab — for a same-space reselect it is
+  // still present and simply kept; for a cross-space switch it cannot
+  // resolve in the new host and the backend falls back to the host's active
+  // tab, then nearest-by-index, skipping tabs displayed by other viewports.
+  const ViewportRecord* viewport = state_.FindViewport(token.viewport_id);
+  const std::optional<TabId> preferred_tab =
+      viewport ? viewport->displayed_tab_id : std::nullopt;
+  const PresentationReplaceResult replaced = presentation_backend_->Replace(
+      token.viewport_id, old_host, target_host, preferred_tab,
+      /*require_target=*/false,
+      TabsDisplayedByOtherViewports(token.viewport_id));
+  if (!replaced.success) {
     state_.FailSelection(token);
     PublishIfChanged();
     FinishSelection(token, SelectionOutcome::kPresentationFailed);
@@ -334,9 +363,67 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
   if (state_.CommitSelection(token) != Status::kOk) {
     return;
   }
+  // Record the backend-resolved tab in the same commit; the single
+  // PublishIfChanged below emits one coherent snapshot for both facts.
+  state_.SetDisplayedTab(token.viewport_id, replaced.displayed_tab);
+  ActivateDisplayedTabIfFocused(token.viewport_id);
   presentation_backend_->Focus(token.viewport_id);
   PublishIfChanged();
   FinishSelection(token, SelectionOutcome::kCommitted);
+}
+
+void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
+                                           TabId tab_id,
+                                           TabSelectionCallback callback) {
+  const auto finish = [&callback](TabSelectionOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  const ViewportRecord* viewport = state_.FindViewport(viewport_id);
+  if (!viewport || tab_id.value().empty()) {
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  if (viewport->pending) {
+    // A space transition is in flight; its commit resolves the displayed tab
+    // for the NEW space, so a racing row click for the old projection fails
+    // closed instead of interleaving with the attachment.
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  if (!viewport->committed_space_id) {
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  const ViewportRecord* claimant = state_.DisplayingViewport(tab_id);
+  if (claimant && claimant->id != viewport_id) {
+    // v1 policy: reject, never steal. The GPUI layer may focus the
+    // displaying window as a nicety.
+    finish(TabSelectionOutcome::kClaimedByOtherViewport);
+    return;
+  }
+  const std::optional<HostHandle> host = HostForCommittedViewport(viewport_id);
+  if (!host) {
+    // A hostless (empty) committed space has no live tabs to select.
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  // Run the checked native effect even when tab_id is already the displayed
+  // tab: Replace re-asserts the attachment (the host's hidden BrowserView
+  // can transiently re-parent a newly activated contents; see the
+  // production backend).
+  const PresentationReplaceResult replaced = presentation_backend_->Replace(
+      viewport_id, host, host, tab_id, /*require_target=*/true,
+      TabsDisplayedByOtherViewports(viewport_id));
+  if (!replaced.success) {
+    finish(TabSelectionOutcome::kPresentationFailed);
+    return;
+  }
+  state_.SetDisplayedTab(viewport_id, replaced.displayed_tab);
+  ActivateDisplayedTabIfFocused(viewport_id);
+  PublishIfChanged();
+  finish(TabSelectionOutcome::kSelected);
 }
 
 void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
@@ -359,15 +446,31 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
     finish(RefreshOutcome::kNoCommittedSpace);
     return;
   }
-  // No logical state changes and no focus: this is a pure re-derivation of
-  // the committed presentation effect (the backend resolves the host's
-  // current active contents at Replace time).
+  // Re-derivation of the committed presentation effect, never focus. The
+  // displayed tab is re-validated:
+  //   - focused viewport: prefer the HOST'S ACTIVE tab (target_tab nullopt).
+  //     Host activation follows focus, so this is normally the viewport's
+  //     own displayed tab; when Chromium itself moved activation (foreground
+  //     window.open, close-selects-neighbor), the focused viewport follows
+  //     it — this is the displayed-tab update seam for foreground tab
+  //     activation.
+  //   - unfocused viewport: prefer its current displayed tab, so it keeps
+  //     its independent tab across host activation churn; only a
+  //     gone/claimed tab falls back (host active, then nearest-by-index).
+  // Either way the resolved tab is recorded, so a fallback updates state.
   const std::optional<HostHandle> host =
       HostForCommittedViewport(viewport_id);
-  if (!presentation_backend_->Replace(viewport_id, host, host)) {
+  const std::optional<TabId> preferred_tab =
+      viewport->focused ? std::nullopt : viewport->displayed_tab_id;
+  const PresentationReplaceResult replaced = presentation_backend_->Replace(
+      viewport_id, host, host, preferred_tab, /*require_target=*/false,
+      TabsDisplayedByOtherViewports(viewport_id));
+  if (!replaced.success) {
     finish(RefreshOutcome::kPresentationFailed);
     return;
   }
+  state_.SetDisplayedTab(viewport_id, replaced.displayed_tab);
+  PublishIfChanged();
   finish(RefreshOutcome::kRefreshed);
 }
 
@@ -400,6 +503,29 @@ std::optional<HostHandle> WorkspaceCoordinator::HostForCommittedViewport(
     const ViewportId& viewport_id) const {
   const SpaceRecord* space = state_.CommittedSpace(viewport_id);
   return space ? space->host : std::nullopt;
+}
+
+std::vector<TabId> WorkspaceCoordinator::TabsDisplayedByOtherViewports(
+    const ViewportId& viewport_id) const {
+  std::vector<TabId> excluded;
+  for (const ViewportRecord& viewport : state_.Snapshot().viewports) {
+    if (viewport.id != viewport_id && viewport.displayed_tab_id) {
+      excluded.push_back(*viewport.displayed_tab_id);
+    }
+  }
+  return excluded;
+}
+
+void WorkspaceCoordinator::ActivateDisplayedTabIfFocused(
+    const ViewportId& viewport_id) {
+  const ViewportRecord* viewport = state_.FindViewport(viewport_id);
+  if (!viewport || !viewport->focused || !viewport->displayed_tab_id) {
+    return;
+  }
+  const std::optional<HostHandle> host = HostForCommittedViewport(viewport_id);
+  if (host) {
+    host_backend_->ActivateTab(*host, *viewport->displayed_tab_id);
+  }
 }
 
 }  // namespace tangent::workspace

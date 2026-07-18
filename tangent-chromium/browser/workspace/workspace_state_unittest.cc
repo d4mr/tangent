@@ -61,21 +61,87 @@ TEST(WorkspaceStateTest, HostBindingIsOneToOneAndProfileChecked) {
   ExpectValid(state);
 }
 
-TEST(WorkspaceStateTest, PresentationClaimIsDerivedAndExclusive) {
+TEST(WorkspaceStateTest, MultipleViewportsMayCommitTheSameSpace) {
+  // Multi-window same-space: spaces are not exclusively claimed. Two viewports
+  // commit the same space concurrently.
   WorkspaceState state;
   ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
 
-  SelectionToken pending = BeginAndReady(state, Viewport(1), Space(1));
-  EXPECT_EQ(state.ClaimingViewport(Space(1))->id, Viewport(1));
-  EXPECT_EQ(state.BeginSelection(Viewport(2), Space(1)).status,
-            Status::kClaimedByOtherViewport);
+  SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
+  EXPECT_EQ(state.BeginSelection(Viewport(2), Space(1)).status, Status::kOk);
+  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
 
-  ASSERT_EQ(state.CommitSelection(pending), Status::kOk);
+  SelectionToken second = BeginAndReady(state, Viewport(2), Space(1));
+  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
   EXPECT_EQ(state.CommittedSpace(Viewport(1))->id, Space(1));
-  EXPECT_EQ(state.BeginSelection(Viewport(2), Space(1)).status,
+  EXPECT_EQ(state.CommittedSpace(Viewport(2))->id, Space(1));
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+
+  // A displayed tab requires a committed space.
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-1")),
+            Status::kInvalidStage);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(3), TabId("tab-1")),
+            Status::kNotFound);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), TabId("")),
+            Status::kInvalidArgument);
+
+  SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
+  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  SelectionToken second = BeginAndReady(state, Viewport(2), Space(1));
+  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-1")), Status::kOk);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(1));
+
+  // The tab claim is exclusive; another tab in the same space is fine.
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), TabId("tab-1")),
             Status::kClaimedByOtherViewport);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), TabId("tab-2")), Status::kOk);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2"))->id, Viewport(2));
+
+  // Same-value set is an Ok no-op without a revision bump.
+  const uint64_t revision = state.revision();
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-1")), Status::kOk);
+  EXPECT_EQ(state.revision(), revision);
+
+  // Clearing releases the derived claim; the other viewport may then take
+  // the tab (its own previous claim on tab-2 is simply replaced).
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), std::nullopt), Status::kOk);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), TabId("tab-1")), Status::kOk);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(2));
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2")), nullptr);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, CommitAndSpaceTransactionsClearDisplayedTab) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+
+  SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
+  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-1")), Status::kOk);
+
+  // Committing another space clears the (previous space's) displayed tab;
+  // the coordinator records the freshly resolved one right after commit.
+  SelectionToken second = BeginAndReady(state, Viewport(1), Space(2));
+  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab_id.has_value());
+
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-2")), Status::kOk);
+  ASSERT_EQ(state.RebindSpaceProfile(Space(2), Profile(2)), Status::kOk);
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab_id.has_value());
   ExpectValid(state);
 }
 
@@ -94,8 +160,6 @@ TEST(WorkspaceStateTest, FailurePreservesPreviousCommit) {
   ASSERT_NE(viewport, nullptr);
   EXPECT_EQ(viewport->committed_space_id, Space(1));
   EXPECT_FALSE(viewport->pending.has_value());
-  EXPECT_EQ(state.ClaimingViewport(Space(1))->id, Viewport(1));
-  EXPECT_EQ(state.ClaimingViewport(Space(2)), nullptr);
   ExpectValid(state);
 }
 
@@ -163,11 +227,14 @@ TEST(WorkspaceStateTest, RemoveSpaceAtomicallyRetiresAllReferences) {
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
   SelectionToken committed = BeginAndReady(state, Viewport(1), Space(1));
   ASSERT_EQ(state.CommitSelection(committed), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-1")), Status::kOk);
   ASSERT_EQ(state.BeginSelection(Viewport(2), Space(2)).status, Status::kOk);
 
   ASSERT_EQ(state.RemoveSpace(Space(1)), Status::kOk);
   EXPECT_EQ(state.FindSpace(Space(1)), nullptr);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->committed_space_id.has_value());
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab_id.has_value());
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
   EXPECT_TRUE(state.FindViewport(Viewport(2))->pending.has_value());
   EXPECT_EQ(state.BindHost(Space(2), Profile(1), HostHandle(1)), Status::kOk);
   ExpectValid(state);
@@ -200,7 +267,7 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
     std::minstd_rand random(seed + 1);
     WorkspaceState state;
     for (int operation = 0; operation < kOperationsPerSeed; ++operation) {
-      const int opcode = random() % 14;
+      const int opcode = random() % 15;
       const int a = random() % 8;
       const int b = random() % 8;
       const SpaceId space = Space(a);
@@ -279,6 +346,17 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
         case 13:
           state.Snapshot();
           break;
+        case 14: {
+          const TabId tab = TabId("tab-" + std::to_string(a));
+          if ((a & 3) == 0) {
+            state.SetDisplayedTab(viewport, std::nullopt);
+          } else if (state.SetDisplayedTab(viewport, tab) == Status::kOk) {
+            const ViewportRecord* claimant = state.DisplayingViewport(tab);
+            ASSERT_TRUE(claimant);
+            EXPECT_EQ(claimant->id, viewport);
+          }
+          break;
+        }
       }
       SCOPED_TRACE(testing::Message()
                    << "seed=" << seed << " operation=" << operation);

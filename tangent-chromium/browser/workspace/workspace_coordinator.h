@@ -7,6 +7,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <vector>
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ref.h"
@@ -44,17 +45,52 @@ class SpaceHostBackend {
                             const ProfileKey& profile_key,
                             Callback callback) = 0;
   virtual void RetireHost(HostHandle host) = 0;
+  // Activates `tab_id` in `host`'s model. Host activation is a Chromium
+  // mechanism that FOLLOWS the focused viewport: the coordinator issues this
+  // only for the focused viewport's displayed tab, so Chromium behaviors keyed
+  // on the active tab track the window the user is in. Must be a no-op when the
+  // tab is already active or cannot be resolved.
+  virtual void ActivateTab(HostHandle host, const TabId& tab_id) = 0;
+};
+
+// Result of a presentation replace. `displayed_tab` reports the tab the
+// backend actually attached (nullopt = Landing/empty island) so the
+// coordinator can record it in the same commit. This seam — rather than
+// HostPreparationResult — carries the resolution because refreshes and tab
+// selections also need it, and only Replace observes the host model at
+// attach time.
+struct PresentationReplaceResult {
+  bool success = false;
+  std::optional<TabId> displayed_tab;
 };
 
 class PresentationBackend {
  public:
   virtual ~PresentationBackend() = default;
 
-  // Strong guarantee: success leaves `target_host` attached; failure restores
-  // `old_host` before returning. Both may be null for an empty/Landing space.
-  virtual bool Replace(const ViewportId& viewport_id,
-                       std::optional<HostHandle> old_host,
-                       std::optional<HostHandle> target_host) = 0;
+  // Strong guarantee: success leaves a tab of `target_host` (or Landing)
+  // attached; failure restores the previous attachment before returning.
+  // Hosts may be null for an empty/Landing space.
+  //
+  // Displayed-tab resolution (the backend resolves contents by TangentTabId
+  // uuid in the host model; the coordinator stays browser-free):
+  //   - `require_target` true: attach exactly `target_tab`; fail without
+  //     side effects when it is absent from the target host or listed in
+  //     `excluded_tabs`.
+  //   - `require_target` false: attach the first eligible of
+  //       1. `target_tab` (the viewport's previous displayed tab),
+  //       2. the host's active tab,
+  //       3. the nearest-by-index tab to the host's active index,
+  //     skipping tabs in `excluded_tabs` (displayed by other viewports) and
+  //     ineligible contents; when none remains (empty host / all claimed),
+  //     detach to Landing and succeed with displayed_tab = nullopt.
+  virtual PresentationReplaceResult Replace(
+      const ViewportId& viewport_id,
+      std::optional<HostHandle> old_host,
+      std::optional<HostHandle> target_host,
+      std::optional<TabId> target_tab,
+      bool require_target,
+      const std::vector<TabId>& excluded_tabs) = 0;
   virtual void Focus(const ViewportId& viewport_id) = 0;
 };
 
@@ -68,10 +104,20 @@ enum class SelectionOutcome {
   kCommitted,
   kSuperseded,
   kInvalidRequest,
-  kClaimedByOtherViewport,
   kProfileLoadFailed,
   kHostPreparationFailed,
   kHostIdentityMismatch,
+  kPresentationFailed,
+};
+
+// Outcome of a per-viewport tab selection (SelectTab). v1 policy for a tab
+// displayed by another viewport is REJECT (no steal); the GPUI layer may
+// focus the displaying window as a product nicety, but the coordinator
+// rejects.
+enum class TabSelectionOutcome {
+  kSelected,
+  kInvalidRequest,
+  kClaimedByOtherViewport,
   kPresentationFailed,
 };
 
@@ -93,6 +139,7 @@ class WorkspaceCoordinator {
  public:
   using StatusCallback = base::OnceCallback<void(Status)>;
   using SelectionCallback = base::OnceCallback<void(SelectionOutcome)>;
+  using TabSelectionCallback = base::OnceCallback<void(TabSelectionOutcome)>;
   using RefreshCallback = base::OnceCallback<void(RefreshOutcome)>;
 
   WorkspaceCoordinator(ProfileLoader& profile_loader,
@@ -120,6 +167,16 @@ class WorkspaceCoordinator {
   void SelectSpace(ViewportId viewport_id,
                    SpaceId target_space_id,
                    SelectionCallback callback = {});
+  // Per-viewport tab selection:
+  // attaches `tab_id` to the viewport's island (checked native effect) and
+  // records it as the viewport's displayed tab. Rejects with
+  // kClaimedByOtherViewport when another viewport displays it. When the
+  // selecting viewport is focused, the host model additionally activates the
+  // tab (host activation follows focus). Fails closed: on any failure the
+  // previous logical and native presentation is unchanged.
+  void SelectTab(ViewportId viewport_id,
+                 TabId tab_id,
+                 TabSelectionCallback callback = {});
   // Re-performs the committed presentation effect for `viewport_id` without
   // changing any logical state — used when the committed host's derived
   // presentation (e.g. its active contents) changed underneath the viewport.
@@ -150,6 +207,9 @@ class WorkspaceCoordinator {
   void ReduceSelectSpace(ViewportId viewport_id,
                          SpaceId target_space_id,
                          SelectionCallback callback);
+  void ReduceSelectTab(ViewportId viewport_id,
+                       TabId tab_id,
+                       TabSelectionCallback callback);
   void ReduceRefreshPresentation(ViewportId viewport_id,
                                  RefreshCallback callback);
   void OnProfileLoaded(SelectionToken token, bool success);
@@ -160,6 +220,13 @@ class WorkspaceCoordinator {
   bool IsCurrent(const SelectionToken& token) const;
   std::optional<HostHandle> HostForCommittedViewport(
       const ViewportId& viewport_id) const;
+  // Tabs displayed by viewports OTHER than `viewport_id` — the exclusion set
+  // the presentation backend must skip during displayed-tab resolution.
+  std::vector<TabId> TabsDisplayedByOtherViewports(
+      const ViewportId& viewport_id) const;
+  // Host activation follows focus: activates `viewport_id`'s displayed tab
+  // in its committed host when the viewport is focused. No-op otherwise.
+  void ActivateDisplayedTabIfFocused(const ViewportId& viewport_id);
 
   raw_ref<ProfileLoader> profile_loader_;
   raw_ref<SpaceHostBackend> host_backend_;

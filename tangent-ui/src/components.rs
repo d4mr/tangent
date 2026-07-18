@@ -451,9 +451,15 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
         .group(SIDEBAR_ROW_GROUP)
         .flex()
         .items_center()
-        .w_full()
+        // No w_full: the parent columns' cross-axis stretch sizes the row
+        // margin-aware (100% + mx would overflow the column).
         .h(theme.metrics.sidebar_row_height)
-        .px(theme.space.md)
+        // The plate edges sit on the shared sidebar gutter line
+        // ([`sidebar_gutter_inset`]); the inner padding tops the content
+        // back up to the column's md inset, so row text/favicons share one
+        // vertical axis with the space-header content.
+        .mx(sidebar_gutter_inset(theme))
+        .px(theme.space.md - sidebar_gutter_inset(theme))
         .rounded(theme.radius.sm)
         .text_size(theme.text.sidebar_row)
         .cursor_pointer();
@@ -1084,12 +1090,15 @@ pub const FAVORITE_RING_WIDTH: f32 = 1.5;
 pub const FAVORITE_RING_RADIUS: f32 =
     FAVORITE_TILE_RADIUS + FAVORITE_RING_GAP + FAVORITE_RING_WIDTH;
 
-/// Horizontal inset from the sidebar column's content edge to the favorites
-/// grid's cell edges — the grid's own inner padding, i.e. where the active
-/// tile's ring strokes. Sibling chrome that must share the grid's optical
-/// edges (the space-header hover plate, the sidebar divider) insets by this
-/// same amount instead of restating a number.
-pub fn favorites_grid_inset(theme: &Theme) -> Pixels {
+/// THE sidebar gutter: the one horizontal inset from the sidebar column's
+/// content edge to every painted plate edge — the favorites grid's cell
+/// edges (its inner padding, where the active tile's ring strokes), the
+/// space-header hover plate, the saved/tab/New Tab/reading-list row hover
+/// plates ([`sidebar_row`] applies it as `mx`), the split-pair plate, and
+/// the divider hairline. Any sidebar surface that paints a plate routes
+/// through this helper instead of restating a number, so the left/right
+/// alignment line is a single fact.
+pub fn sidebar_gutter_inset(theme: &Theme) -> Pixels {
     theme.space.sm
 }
 

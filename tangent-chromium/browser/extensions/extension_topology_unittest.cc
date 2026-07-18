@@ -536,6 +536,55 @@ TEST_F(ExtensionTopologyTest, OpenerResolvesInWindowAndClearsOnRemoval) {
   EXPECT_FALSE(topology_->TabForContents(child)->opener_tab_id);
 }
 
+TEST_F(ExtensionTopologyTest, SameSpaceViewportsProjectPerViewportActiveTabs) {
+  // Multi-window same-space: two viewports legitimately
+  // project the SAME host tabs — one logical window per viewport — while
+  // window.active differs per viewport (each viewport's displayed tab).
+  const ViewportId first_viewport = NewViewportId();
+  const ViewportId second_viewport = NewViewportId();
+  content::WebContents* first_tab = CreateWebContents();
+  content::WebContents* second_tab = CreateWebContents();
+
+  DerivedWindowState& first_state = AddViewport(first_viewport);
+  AddTab(first_state, first_tab);
+  AddTab(first_state, second_tab);
+  first_state.active_index = 0;
+
+  DerivedWindowState& second_state = AddViewport(second_viewport);
+  second_state.space_id = first_state.space_id;
+  AddTab(second_state, first_tab);
+  AddTab(second_state, second_tab);
+  second_state.active_index = 1;
+  topology_->EmitDiffs();
+
+  const std::optional<LogicalWindowSnapshot> first_window =
+      topology_->WindowForViewportAndProfile(first_viewport, &profile_);
+  const std::optional<LogicalWindowSnapshot> second_window =
+      topology_->WindowForViewportAndProfile(second_viewport, &profile_);
+  ASSERT_TRUE(first_window);
+  ASSERT_TRUE(second_window);
+  EXPECT_NE(first_window->id, second_window->id);
+
+  // A physical tab keeps ONE stable extension id across both projections.
+  ASSERT_EQ(first_window->tabs.size(), 2u);
+  ASSERT_EQ(second_window->tabs.size(), 2u);
+  EXPECT_EQ(first_window->tabs, second_window->tabs);
+
+  // Per-viewport active: each logical window reports its own displayed tab.
+  EXPECT_EQ(first_window->active_tab, first_window->tabs[0]);
+  EXPECT_EQ(second_window->active_tab, second_window->tabs[1]);
+  const std::vector<LogicalTabSnapshot> first_tabs =
+      topology_->TabsForWindow(first_window->id);
+  const std::vector<LogicalTabSnapshot> second_tabs =
+      topology_->TabsForWindow(second_window->id);
+  ASSERT_EQ(first_tabs.size(), 2u);
+  ASSERT_EQ(second_tabs.size(), 2u);
+  EXPECT_TRUE(first_tabs[0].active);
+  EXPECT_FALSE(first_tabs[1].active);
+  EXPECT_FALSE(second_tabs[0].active);
+  EXPECT_TRUE(second_tabs[1].active);
+}
+
 }  // namespace
 
 }  // namespace tangent

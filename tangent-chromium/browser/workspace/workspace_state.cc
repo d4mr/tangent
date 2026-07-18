@@ -22,6 +22,17 @@ bool IsEmpty(const ProfileKey& key) {
   return key.value().empty();
 }
 
+bool IsEmpty(const TabId& id) {
+  return id.value().empty();
+}
+
+// A viewport that loses its committed space also loses its displayed tab:
+// displayed_tab_id is only meaningful against the committed space's host.
+void ClearCommittedPresentation(ViewportRecord& viewport) {
+  viewport.committed_space_id.reset();
+  viewport.displayed_tab_id.reset();
+}
+
 }  // namespace
 
 WorkspaceState::WorkspaceState() = default;
@@ -51,7 +62,7 @@ Status WorkspaceState::RemoveSpace(const SpaceId& space_id) {
   }
   for (auto& [viewport_id, viewport] : viewports_) {
     if (viewport.committed_space_id == space_id) {
-      viewport.committed_space_id.reset();
+      ClearCommittedPresentation(viewport);
     }
     if (viewport.pending &&
         viewport.pending->token.target_space_id == space_id) {
@@ -85,7 +96,7 @@ Status WorkspaceState::RebindSpaceProfile(const SpaceId& space_id,
   }
   for (auto& [viewport_id, viewport] : viewports_) {
     if (viewport.committed_space_id == space_id) {
-      viewport.committed_space_id.reset();
+      ClearCommittedPresentation(viewport);
     }
     if (viewport.pending &&
         viewport.pending->token.target_space_id == space_id) {
@@ -142,7 +153,7 @@ Status WorkspaceState::RegisterViewport(ViewportId viewport_id) {
     return Status::kInvalidArgument;
   }
   auto [it, inserted] = viewports_.emplace(
-      viewport_id, ViewportRecord{viewport_id, {}, {}, false});
+      viewport_id, ViewportRecord{viewport_id, {}, {}, {}, false});
   if (!inserted) {
     return Status::kAlreadyExists;
   }
@@ -185,11 +196,9 @@ BeginSelectionResult WorkspaceState::BeginSelection(
     return {Status::kNotFound, std::nullopt};
   }
 
-  const ViewportRecord* claimant = ClaimingViewport(target_space_id);
-  if (claimant && claimant->id != viewport_id) {
-    return {Status::kClaimedByOtherViewport, std::nullopt};
-  }
-
+  // Deliberately NO space-exclusivity check: any number of viewports may
+  // target/commit the same space. Exclusivity moved to the per-tab display
+  // claim (SetDisplayedTab).
   ViewportRecord& viewport = viewport_it->second;
   const SelectionToken token{viewport_id, target_space_id, ++next_generation_};
   viewport.pending = PendingSelection{token, SelectionStage::kLoadingProfile};
@@ -223,6 +232,10 @@ Status WorkspaceState::CommitSelection(const SelectionToken& token) {
   if (viewport.pending->stage != SelectionStage::kReadyToAttach) {
     return Status::kInvalidStage;
   }
+  // The previous displayed tab belonged to the previous committed space's
+  // host; the committing transition records its freshly resolved tab via
+  // SetDisplayedTab immediately after this commit.
+  viewport.displayed_tab_id.reset();
   viewport.committed_space_id = token.target_space_id;
   viewport.pending.reset();
   BumpRevision();
@@ -258,16 +271,49 @@ const SpaceRecord* WorkspaceState::CommittedSpace(
              : nullptr;
 }
 
-const ViewportRecord* WorkspaceState::ClaimingViewport(
-    const SpaceId& space_id) const {
+const ViewportRecord* WorkspaceState::DisplayingViewport(
+    const TabId& tab_id) const {
+  if (IsEmpty(tab_id)) {
+    return nullptr;
+  }
   for (const auto& [viewport_id, viewport] : viewports_) {
-    if (viewport.committed_space_id == space_id ||
-        (viewport.pending &&
-         viewport.pending->token.target_space_id == space_id)) {
+    if (viewport.displayed_tab_id == tab_id) {
       return &viewport;
     }
   }
   return nullptr;
+}
+
+Status WorkspaceState::SetDisplayedTab(const ViewportId& viewport_id,
+                                       std::optional<TabId> tab_id) {
+  auto it = viewports_.find(viewport_id);
+  if (it == viewports_.end()) {
+    return Status::kNotFound;
+  }
+  ViewportRecord& viewport = it->second;
+  if (!tab_id.has_value()) {
+    if (viewport.displayed_tab_id.has_value()) {
+      viewport.displayed_tab_id.reset();
+      BumpRevision();
+    }
+    return Status::kOk;
+  }
+  if (IsEmpty(*tab_id)) {
+    return Status::kInvalidArgument;
+  }
+  if (!viewport.committed_space_id) {
+    return Status::kInvalidStage;
+  }
+  const ViewportRecord* claimant = DisplayingViewport(*tab_id);
+  if (claimant && claimant->id != viewport_id) {
+    return Status::kClaimedByOtherViewport;
+  }
+  if (viewport.displayed_tab_id == tab_id) {
+    return Status::kOk;
+  }
+  viewport.displayed_tab_id = std::move(tab_id);
+  BumpRevision();
+  return Status::kOk;
 }
 
 WorkspaceSnapshot WorkspaceState::Snapshot() const {
@@ -312,29 +358,38 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
     return fail("orphan host reverse binding");
   }
 
-  std::map<SpaceId, ViewportId> claims;
+  // Spaces are deliberately NOT exclusively claimed: several viewports may
+  // commit or target the same space. Exclusivity holds per displayed TAB
+  // instead.
+  std::map<TabId, ViewportId> displayed_claims;
   size_t focused = 0;
   for (const auto& [viewport_id, viewport] : viewports_) {
     if (IsEmpty(viewport.id) || viewport.id != viewport_id) {
       return fail("invalid viewport identity");
     }
     focused += viewport.focused ? 1u : 0u;
-    auto record_claim = [&](const SpaceId& claimed) {
-      if (!spaces_.contains(claimed)) {
-        return false;
-      }
-      auto [it, inserted] = claims.emplace(claimed, viewport_id);
-      return inserted || it->second == viewport_id;
-    };
     if (viewport.committed_space_id &&
-        !record_claim(*viewport.committed_space_id)) {
-      return fail("missing or multiply claimed committed space");
+        !spaces_.contains(*viewport.committed_space_id)) {
+      return fail("committed space missing from catalog");
+    }
+    if (viewport.displayed_tab_id) {
+      if (IsEmpty(*viewport.displayed_tab_id)) {
+        return fail("empty displayed tab id");
+      }
+      if (!viewport.committed_space_id) {
+        return fail("displayed tab without committed space");
+      }
+      auto [it, inserted] =
+          displayed_claims.emplace(*viewport.displayed_tab_id, viewport_id);
+      if (!inserted) {
+        return fail("tab displayed by multiple viewports");
+      }
     }
     if (viewport.pending) {
       const SelectionToken& token = viewport.pending->token;
       if (token.viewport_id != viewport_id || token.generation == 0 ||
-          !record_claim(token.target_space_id)) {
-        return fail("invalid or multiply claimed pending space");
+          !spaces_.contains(token.target_space_id)) {
+        return fail("invalid pending selection");
       }
     }
   }

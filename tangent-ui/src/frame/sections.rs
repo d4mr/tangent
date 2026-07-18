@@ -80,11 +80,14 @@ impl SidebarView {
 
         // flex_none: this section is a scroll-region child now — it must
         // keep its content height, never compress to fit the viewport.
+        // LEADING pad (separation from the saved rows above), never
+        // trailing: the divider beneath owns its own symmetric spacing and
+        // a section pb would stack on it (vertical rhythm).
         let mut section = div()
             .flex_none()
             .flex()
             .flex_col()
-            .pb(theme.space.md)
+            .pt(theme.space.md)
             .child(header);
         if !collapsed {
             let visible = if show_all {
@@ -193,7 +196,10 @@ impl SidebarView {
             .flex()
             .items_center()
             .h(theme.metrics.sidebar_row_height)
-            .px(theme.space.md)
+            // Same plate geometry as components::sidebar_row: edges on the
+            // shared sidebar gutter line, content topped back up to md.
+            .mx(components::sidebar_gutter_inset(theme))
+            .px(theme.space.md - components::sidebar_gutter_inset(theme))
             .rounded(theme.radius.sm)
             .cursor_pointer()
             .text_size(theme.text.sidebar_row)
@@ -227,11 +233,13 @@ impl SidebarView {
                     .group_hover("rl-row", |s| s.invisible())
                     .child(host),
             )
-            // Hover controls: ✓ mark read/unread, ✕ remove.
+            // Hover controls: ✓ mark read/unread, ✕ remove. right() is
+            // relative to the gutter-inset row edge, so md - gutter keeps
+            // the controls on the same absolute axis as before.
             .child(
                 div()
                     .absolute()
-                    .right(theme.space.md)
+                    .right(theme.space.md - components::sidebar_gutter_inset(theme))
                     .flex()
                     .items_center()
                     .gap(theme.space.xs)

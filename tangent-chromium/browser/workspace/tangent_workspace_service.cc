@@ -3,6 +3,8 @@
 
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <optional>
 #include <set>
 #include <utility>
@@ -12,6 +14,7 @@
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/uuid.h"
 #include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/task/sequenced_task_runner.h"
@@ -34,6 +37,7 @@
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_infrastructure_tab.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
+#include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "ui/views/view_utils.h"
@@ -45,9 +49,11 @@ namespace {
 using workspace::HostHandle;
 using workspace::HostPreparationResult;
 using workspace::PreparedHost;
+using workspace::PresentationReplaceResult;
 using workspace::ProfileKey;
 using workspace::SpaceId;
 using workspace::SpaceRecord;
+using workspace::TabId;
 using workspace::ViewportId;
 using workspace::ViewportRecord;
 using workspace::WorkspaceSnapshot;
@@ -74,6 +80,24 @@ TangentBrowserView* ResolveViewportView(const std::string& viewport_id) {
   }
   BrowserView* view = BrowserView::GetBrowserViewForBrowser(viewport_browser);
   return view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
+}
+
+// A contents a viewport may display: alive and not a Tangent infrastructure
+// tab.
+bool IsPresentableContents(content::WebContents* contents) {
+  return contents && !contents->IsBeingDestroyed() &&
+         !IsInfrastructureTab(contents);
+}
+
+// Resolves a TabId (lowercase TangentTabId uuid) inside the authoritative
+// host model. Identity resolution deliberately cannot scan BrowserList.
+content::WebContents* ResolveTabInHost(Browser* host, const TabId& tab_id) {
+  if (!host) {
+    return nullptr;
+  }
+  content::WebContents* contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(tab_id.value()));
+  return IsPresentableContents(contents) ? contents : nullptr;
 }
 
 // ProfileLoader over ProfileManager. The already-loaded fast path completes
@@ -152,6 +176,32 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
     TangentPresenterManager::GetInstance()->RetireHost(host);
   }
 
+  // Host activation follows focus: the coordinator issues this only for the FOCUSED viewport's
+  // displayed tab. Chromium behaviors keyed on the host's active tab
+  // (foreground insertion, close-selects-neighbor, command targets) then
+  // track the window the user is in. No-op when the tab is already active or
+  // unresolvable — activation is a follower, never a source of truth.
+  void ActivateTab(HostHandle host, const TabId& tab_id) override {
+    Browser* browser =
+        TangentPresenterManager::GetInstance()->ResolveHostBrowser(host);
+    content::WebContents* contents = ResolveTabInHost(browser, tab_id);
+    if (!contents) {
+      return;
+    }
+    TabStripModel* model = browser->tab_strip_model();
+    const int index = model->GetIndexOfWebContents(contents);
+    if (index != TabStripModel::kNoTab && index != model->active_index()) {
+      // NOTE: activating a model-inactive tab makes the HOST's hidden
+      // BrowserView bind the newly active contents into its own (never
+      // shown) ContentsWebView — transiently re-parenting a contents that a
+      // viewport displays. The displaying viewport's deferred
+      // RefreshPresentation re-asserts the island attachment
+      // (TransplantController::ReplaceAttached detects the stolen NSView);
+      // see tangent_content_transplant.mm.
+      model->ActivateTabAt(index);
+    }
+  }
+
  private:
   void RestoreThenPrepare(const SpaceId& space_id,
                           const ProfileKey& profile_key,
@@ -221,34 +271,95 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
 
 // PresentationBackend over the viewport's TransplantController. The native
 // attach never focuses; Focus runs post-commit.
+// Resolves the viewport's displayed tab by TangentTabId uuid in the host
+// model — the coordinator stays
+// browser-free and this backend reports the tab it actually attached.
 class ProductionPresentationBackend : public workspace::PresentationBackend {
  public:
-  bool Replace(const ViewportId& viewport_id,
-               std::optional<HostHandle> old_host,
-               std::optional<HostHandle> target_host) override {
+  PresentationReplaceResult Replace(
+      const ViewportId& viewport_id,
+      std::optional<HostHandle> old_host,
+      std::optional<HostHandle> target_host,
+      std::optional<TabId> target_tab,
+      bool require_target,
+      const std::vector<TabId>& excluded_tabs) override {
     TangentBrowserView* view = ResolveViewportView(viewport_id.value());
     TransplantController* transplant =
         view ? view->transplant_controller() : nullptr;
     if (!transplant) {
-      return false;
+      return {};
     }
     Browser* target =
         target_host ? TangentPresenterManager::GetInstance()->ResolveHostBrowser(
                           *target_host)
                     : nullptr;
-    content::WebContents* contents =
-        target ? target->tab_strip_model()->GetActiveWebContents() : nullptr;
-    if (contents &&
-        (contents->IsBeingDestroyed() || IsInfrastructureTab(contents))) {
-      contents = nullptr;
+    content::WebContents* contents = nullptr;
+    if (target) {
+      const auto excluded = [&excluded_tabs](content::WebContents* candidate) {
+        const base::Uuid* uuid = TangentTabId::Get(candidate);
+        return uuid && std::ranges::contains(
+                           excluded_tabs, TabId(uuid->AsLowercaseString()));
+      };
+      if (require_target) {
+        // SelectTab: exactly this tab or nothing. The coordinator already
+        // rejected other-viewport claims; a vanished/excluded tab fails
+        // closed with no native side effects.
+        CHECK(target_tab.has_value());
+        contents = ResolveTabInHost(target, *target_tab);
+        if (!contents || excluded(contents)) {
+          return {};
+        }
+      } else {
+        // Displayed-tab resolution chain: previous displayed tab, host
+        // active, nearest-by-index unclaimed. Claimed-elsewhere tabs are
+        // skipped (a native contents view has one parent).
+        if (target_tab) {
+          contents = ResolveTabInHost(target, *target_tab);
+          if (contents && excluded(contents)) {
+            contents = nullptr;
+          }
+        }
+        TabStripModel* model = target->tab_strip_model();
+        if (!contents) {
+          content::WebContents* active = model->GetActiveWebContents();
+          if (IsPresentableContents(active) && !excluded(active)) {
+            contents = active;
+          }
+        }
+        if (!contents) {
+          const int active_index =
+              model->active_index() == TabStripModel::kNoTab
+                  ? 0
+                  : model->active_index();
+          int best_distance = -1;
+          for (int index = 0; index < model->count(); ++index) {
+            content::WebContents* candidate = model->GetWebContentsAt(index);
+            if (!IsPresentableContents(candidate) || excluded(candidate)) {
+              continue;
+            }
+            const int distance = std::abs(index - active_index);
+            if (best_distance < 0 || distance < best_distance) {
+              best_distance = distance;
+              contents = candidate;
+            }
+          }
+        }
+      }
     }
     if (!contents) {
-      // Detach-only: an empty (or hostless) space presents Landing — the
-      // GPUI empty state owns the island.
+      if (require_target) {
+        return {};
+      }
+      // Detach-only: an empty (or hostless / fully claimed-elsewhere) space
+      // presents Landing — the GPUI empty state owns the island.
       transplant->Detach();
-      return true;
+      return {true, std::nullopt};
     }
-    return transplant->ReplaceAttached(contents, target);
+    if (!transplant->ReplaceAttached(contents, target)) {
+      return {};
+    }
+    return {true,
+            TabId(TangentTabId::GetOrCreate(contents).AsLowercaseString())};
   }
 
   void Focus(const ViewportId& viewport_id) override {
@@ -272,8 +383,22 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
       const ViewportRecord* previous = FindViewport(last_snapshot_, viewport.id);
       const std::optional<SpaceId> old_committed =
           previous ? previous->committed_space_id : std::nullopt;
+      const std::optional<TabId> old_displayed =
+          previous ? previous->displayed_tab_id : std::nullopt;
       if (old_committed != viewport.committed_space_id) {
         ProjectCommittedChange(viewport);
+      } else if (old_displayed != viewport.displayed_tab_id) {
+        // Displayed-tab-only revision (multi-window same-space): the
+        // committed space is unchanged, but WHAT this viewport presents
+        // moved. Re-run the per-viewport projections that depend on the
+        // displayed tab: display context, GPUI active row/URL strip (both
+        // inside SyncTabsToGpui, which also re-runs the extension Present
+        // diff for window.active), and saved-row active highlight.
+        if (TangentBrowserView* view =
+                ResolveViewportView(viewport.id.value())) {
+          view->SyncTabsToGpui();
+          view->SyncSavedTabsToGpui();
+        }
       } else if (!previous || previous->pending != viewport.pending) {
         // Pending-only revision: GPUI may render the loading target's
         // identity, nothing else changes — no extension churn.
@@ -461,6 +586,14 @@ void TangentWorkspaceService::SelectSpace(const std::string& viewport_id,
                             std::move(callback));
 }
 
+void TangentWorkspaceService::SelectTab(const std::string& viewport_id,
+                                        const std::string& tab_id,
+                                        TabSelectionCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->SelectTab(ViewportId(viewport_id), TabId(tab_id),
+                          std::move(callback));
+}
+
 void TangentWorkspaceService::RefreshPresentation(
     const std::string& viewport_id,
     RefreshCallback callback) {
@@ -527,6 +660,48 @@ bool TangentWorkspaceService::IsCommittedPresentation(
   return !viewport_id.empty() && !space_id.empty() && space_browser &&
          CommittedSpaceId(viewport_id) == space_id &&
          CommittedSpaceBrowser(viewport_id) == space_browser;
+}
+
+std::string TangentWorkspaceService::DisplayedTabId(
+    const std::string& viewport_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const ViewportRecord* viewport =
+      coordinator_->state().FindViewport(ViewportId(viewport_id));
+  return viewport && viewport->displayed_tab_id
+             ? viewport->displayed_tab_id->value()
+             : std::string();
+}
+
+content::WebContents* TangentWorkspaceService::DisplayedContents(
+    const std::string& viewport_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  Browser* host = CommittedSpaceBrowser(viewport_id);
+  if (!host) {
+    return nullptr;
+  }
+  const ViewportRecord* viewport =
+      coordinator_->state().FindViewport(ViewportId(viewport_id));
+  if (!viewport) {
+    return nullptr;
+  }
+  if (viewport->displayed_tab_id) {
+    // A recorded-but-vanished displayed tab fails closed until the pending
+    // RefreshPresentation re-resolves it; never silently substitute the
+    // host's active tab for a viewport that claims a specific one.
+    return ResolveTabInHost(host, *viewport->displayed_tab_id);
+  }
+  // Unset displayed tab (fresh restore): the host's active tab is the
+  // documented fallback.
+  content::WebContents* active = host->tab_strip_model()->GetActiveWebContents();
+  return IsPresentableContents(active) ? active : nullptr;
+}
+
+std::string TangentWorkspaceService::DisplayingViewportId(
+    const std::string& tab_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const ViewportRecord* viewport =
+      coordinator_->state().DisplayingViewport(TabId(tab_id));
+  return viewport ? viewport->id.value() : std::string();
 }
 
 const workspace::WorkspaceState& TangentWorkspaceService::state() const {

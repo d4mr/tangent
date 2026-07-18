@@ -624,24 +624,13 @@ impl WindowState {
                 );
                 return;
             }
-            let sidebar_width: f32 = self.effective_sidebar_width().into();
-            let top_bar_height = 36.0_f32;
-            let edge_padding = 8.0_f32;
             let corner_radius = 10;
-            // The strip is the island's top section: content starts below
-            // frame gutter + strip.
-            let content_top = edge_padding + top_bar_height;
-
-            let width = (self.width as f32 - sidebar_width - edge_padding).max(0.0) as i32;
-            let height = (self.height as f32 - content_top - edge_padding).max(0.0) as i32;
-            callback(
-                self.user_data,
-                sidebar_width as i32,
-                content_top as i32,
-                width,
-                height,
-                corner_radius,
+            let (x, y, width, height) = content_hole_rect(
+                self.width as f32,
+                self.height as f32,
+                self.effective_sidebar_width().into(),
             );
+            callback(self.user_data, x, y, width, height, corner_radius);
         }
     }
 
@@ -650,5 +639,93 @@ impl WindowState {
         self.event_callback = None;
         self.content_bounds_callback = None;
         self.user_data = std::ptr::null_mut();
+    }
+}
+
+/// Rounding rule: FLOOR the origin, CEIL the far edges, so the integer rect
+/// always COVERS the frame's real (fractional) island rect. The web view
+/// sits BEHIND the GPUI layer and every frame region around the island is
+/// painted opaque, so overhang is invisible — but a gap is not: the hole is
+/// transparent, and any sliver of it the web view doesn't cover shows the
+/// bare window background as a hard-edged dark band. Plain `as i32`
+/// truncation did exactly that whenever the sidebar width was fractional
+/// (drag/animation set it from raw mouse x): e.g. sidebar 220.5 in a 1440
+/// window truncated x to 220 AND width to 1211, parking the web view's right
+/// edge at 1431 while the frame's right gutter starts at 1432 — a 1px
+/// uncovered transparent column reading as a black vertical line between
+/// page and frame.
+pub(crate) fn content_hole_rect(
+    window_width: f32,
+    window_height: f32,
+    sidebar_width: f32,
+) -> (i32, i32, i32, i32) {
+    let top_bar_height = 36.0_f32;
+    let edge_padding = 8.0_f32;
+    // The strip is the island's top section: content starts below frame
+    // gutter + strip (integer by construction, so floor is exact).
+    let content_top = edge_padding + top_bar_height;
+
+    let x = sidebar_width.floor();
+    let right = (window_width - edge_padding).ceil().max(x);
+    let bottom = (window_height - edge_padding).ceil().max(content_top);
+    (
+        x as i32,
+        content_top as i32,
+        (right - x) as i32,
+        (bottom - content_top) as i32,
+    )
+}
+
+#[cfg(test)]
+mod content_hole_rect_tests {
+    use super::content_hole_rect;
+
+    /// Whole numbers in, the same whole numbers out.
+    #[test]
+    fn integer_inputs_are_exact() {
+        let (x, y, w, h) = content_hole_rect(1440.0, 900.0, 240.0);
+        assert_eq!((x, y, w, h), (240, 44, 1192, 848));
+    }
+
+    /// Regression: a fractional
+    /// sidebar width must never leave the reported rect short of the frame's
+    /// island edges — the uncovered transparent sliver shows the window
+    /// background as a hard black line. The rect may overhang (covered by
+    /// opaque frame paint); it must never undershoot.
+    #[test]
+    fn fractional_sidebar_never_uncovers_the_hole() {
+        let (w_win, h_win) = (1440.0_f32, 900.0_f32);
+        for sidebar in [160.25, 220.5, 239.75, 300.9] {
+            let (x, y, w, h) = content_hole_rect(w_win, h_win, sidebar);
+            // Covers the island's left/top edges...
+            assert!(x as f32 <= sidebar, "sidebar {sidebar}: x {x} uncovers left");
+            assert_eq!(y, 44);
+            // ...and reaches (at least) the frame gutters on the right and
+            // bottom: right gutter starts at W - 8, bottom strip at H - 8.
+            assert!(
+                (x + w) as f32 >= w_win - 8.0,
+                "sidebar {sidebar}: right edge {} short of {}",
+                x + w,
+                w_win - 8.0
+            );
+            assert!((y + h) as f32 >= h_win - 8.0);
+        }
+    }
+
+    /// Fractional window sizes (scaled displays) round outward too.
+    #[test]
+    fn fractional_window_rounds_outward() {
+        let (x, y, w, h) = content_hole_rect(1439.5, 899.5, 240.0);
+        assert!((x + w) as f32 >= 1439.5 - 8.0);
+        assert!((y + h) as f32 >= 899.5 - 8.0);
+        assert_eq!((x, y), (240, 44));
+    }
+
+    /// Degenerate (tiny window): never negative.
+    #[test]
+    fn tiny_window_clamps_to_empty() {
+        let (_, _, w, h) = content_hole_rect(10.0, 10.0, 240.0);
+        assert!(w >= 0);
+        assert!(h >= 0);
     }
 }

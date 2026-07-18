@@ -1045,6 +1045,9 @@ pub(crate) fn frame_fill_children(
 /// The above/below bands span the full frame width so each corner's falloff
 /// belongs to exactly one band; the left/right bands hand over to them
 /// precisely at the island's top/bottom edges.
+///
+/// The `island` rect the renderer passes is [`island_shadow_surface`] — the
+/// UNION of the URL-bar strip and the content cutout, not the cutout alone.
 pub(crate) fn island_shadow_bands(
     viewport: gpui::Size<gpui::Pixels>,
     island: gpui::Bounds<gpui::Pixels>,
@@ -1075,6 +1078,29 @@ pub(crate) fn island_shadow_bands(
     ]
 }
 
+/// The rect the island shadow wraps: the URL-bar strip and the web-content
+/// cutout as ONE surface — x from the sidebar's right edge to the right
+/// frame gutter, y from the top frame gutter to the bottom one. The strip
+/// carries the surface's rounded top corners (top_bar.rs paints them; the
+/// corner ring at `edge - radius` traces the same outline), so the shadow
+/// must start at the strip's top edge (`edge`), NOT at the content cutout's
+/// (`edge + bar_height`). Starting at the cutout painted the top band's
+/// falloff INTO the strip — a shadow visually separating the URL bar from
+/// the page it belongs to.
+pub(crate) fn island_shadow_surface(
+    viewport: gpui::Size<gpui::Pixels>,
+    sidebar_width: gpui::Pixels,
+    edge: gpui::Pixels,
+) -> gpui::Bounds<gpui::Pixels> {
+    gpui::Bounds::new(
+        gpui::point(sidebar_width, edge),
+        gpui::size(
+            px(f32::from(viewport.width - sidebar_width - edge).max(0.0)),
+            px(f32::from(viewport.height - edge - edge).max(0.0)),
+        ),
+    )
+}
+
 /// Discrete space-switch slide: one duration paces BOTH consumers of
 /// `WindowState::space_slide` — the root's color travel below and the sidebar
 /// sheet's positional two-column slide (frame/sidebar.rs), so motion and color
@@ -1087,11 +1113,10 @@ impl Render for BrowserFrame {
         // Window height in logical px: every frame region slices the
         // window-space theme gradient against it (see frame_fill_children /
         // Theme::frame_fill_band), so regions painted as separate elements
-        // resolve identical colors at shared boundaries. Width feeds the
-        // island-shadow band geometry below.
+        // resolve identical colors at shared boundaries. The full size feeds
+        // the island-shadow surface/band geometry below.
         let viewport_size = window.viewport_size();
         let viewport_height = viewport_size.height;
-        let viewport_width = viewport_size.width;
         // Library exit-slide drain FIRST, before any other state borrow this
         // frame: at t>=1 the library is gone and this very frame paints the
         // plain sidebar at the snapped-back width. This stays ROOT-side even
@@ -1655,13 +1680,12 @@ impl Render for BrowserFrame {
                     )),
             )
             .child({
-                let island = Bounds::new(
-                    gpui::point(sidebar_width, edge + bar_height),
-                    gpui::size(
-                        px(f32::from(viewport_width - sidebar_width - edge).max(0.0)),
-                        px(f32::from(viewport_height - (edge + bar_height) - edge).max(0.0)),
-                    ),
-                );
+                // The shadowed surface is the URL-bar strip PLUS the content
+                // cutout ([`island_shadow_surface`]) — the strip's rounded
+                // top corners are the surface's top corners, and the shadow
+                // wraps the union against the frame instead of separating
+                // the bar from the page below it.
+                let island = island_shadow_surface(viewport_size, sidebar_width, edge);
                 let bands = island_shadow_bands(viewport_size, island);
                 let shadows = theme.island_shadow();
                 div().absolute().inset_0().children(
@@ -1932,20 +1956,38 @@ fn format_url(url: &str) -> String {
 
 #[cfg(test)]
 mod island_shadow_band_tests {
-    use super::island_shadow_bands;
+    use super::{island_shadow_bands, island_shadow_surface};
     use crate::theme::Theme;
     use gpui::{px, Bounds, Pixels};
 
     const W: f32 = 1440.0;
     const H: f32 = 900.0;
 
-    /// Representative window geometry: 240px sidebar, 8px edge padding,
-    /// 36px top bar (the `Metrics` defaults).
+    /// Representative window geometry: 240px sidebar, 8px edge padding
+    /// (the `FrameMetrics` defaults). The shadowed rect is the SURFACE —
+    /// URL-bar strip plus content cutout — so it starts at the top frame
+    /// gutter (y = 8), not below the bar.
     fn island() -> Bounds<Pixels> {
-        Bounds::new(
-            gpui::point(px(240.0), px(44.0)),
-            gpui::size(px(W - 240.0 - 8.0), px(H - 44.0 - 8.0)),
-        )
+        island_shadow_surface(gpui::size(px(W), px(H)), px(240.0), px(8.0))
+    }
+
+    /// Regression: the shadow
+    /// surface must include the URL-bar strip. If the rect started at the
+    /// content cutout's top (`edge + bar_height` = 44) the top band would
+    /// paint falloff BETWEEN the bar and the page — the two are one surface,
+    /// so the only top-side falloff allowed is in the 8px frame gutter above
+    /// the bar.
+    #[test]
+    fn shadow_surface_includes_url_bar_strip() {
+        let surface = island();
+        assert_eq!(f32::from(surface.top()), 8.0, "surface starts at the frame gutter");
+        assert_eq!(f32::from(surface.left()), 240.0);
+        assert_eq!(f32::from(surface.right()), W - 8.0);
+        assert_eq!(f32::from(surface.bottom()), H - 8.0);
+        // And the band above the surface is exactly the top gutter: no band
+        // real estate remains between the bar and the content.
+        let [above, ..] = island_shadow_bands(gpui::size(px(W), px(H)), surface);
+        assert_eq!(f32::from(above.size.height), 8.0);
     }
 
     fn bands_for(island: Bounds<Pixels>) -> [Bounds<Pixels>; 4] {

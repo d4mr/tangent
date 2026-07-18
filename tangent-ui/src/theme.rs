@@ -852,31 +852,40 @@ impl Theme {
         )
     }
 
-    /// The y offsets must stay well under [`Metrics::edge_padding`] (8px):
-    /// the cutout's bottom/right frame margins are exactly that strip, so an
-    /// offset that pushes the shadow BODY past the island edge saturates the
-    /// whole strip — a flat dark border "beyond the content's bottom edge"
-    /// instead of a falloff that hugs it.
+    /// Strength is calibrated for SUBTLE depth, not a vignette. Combined edge intensity is now ≈0.13 black on
+    /// dark themes / ≈0.07 on light (each layer contributes ~half its alpha
+    /// at the outline), roughly a third of the old value, and the largest
+    /// blur is small enough that most of the falloff completes within the
+    /// visible gutters.
+    ///
+    /// The y offsets must stay well under [`FrameMetrics::edge_padding`]
+    /// (8px): the cutout's bottom/right frame margins are exactly that
+    /// strip, so an offset that pushes the shadow BODY past the island edge
+    /// saturates the whole strip — a flat dark border "beyond the content's
+    /// bottom edge" instead of a falloff that hugs it.
     pub fn island_shadow(&self) -> Vec<BoxShadow> {
         vec![
+            // Barely-there ambient wash.
             BoxShadow {
-                color: self.shadow_color.alpha(self.shadow_color.a * 0.35),
+                color: self.shadow_color.alpha(self.shadow_color.a * 0.16),
                 offset: point(px(0.0), px(0.0)),
-                blur_radius: px(40.0),
+                blur_radius: px(24.0),
                 spread_radius: px(0.0),
                 inset: false,
             },
+            // Soft drop.
             BoxShadow {
-                color: self.shadow_color,
-                offset: point(px(0.0), px(2.0)),
-                blur_radius: px(22.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            BoxShadow {
-                color: self.shadow_color.alpha(self.shadow_color.a * 0.5),
+                color: self.shadow_color.alpha(self.shadow_color.a * 0.30),
                 offset: point(px(0.0), px(1.0)),
-                blur_radius: px(3.0),
+                blur_radius: px(10.0),
+                spread_radius: px(0.0),
+                inset: false,
+            },
+            // A whisper of contact hugging the outline.
+            BoxShadow {
+                color: self.shadow_color.alpha(self.shadow_color.a * 0.18),
+                offset: point(px(0.0), px(1.0)),
+                blur_radius: px(2.0),
                 spread_radius: px(0.0),
                 inset: false,
             },
@@ -1030,9 +1039,17 @@ impl Theme {
                 border: gpui::hsla(0.0, 0.0, 0.0, 0.08),
             }
         } else {
+            // One step STRONGER than the general chrome ramp (secondary at
+            // rest, primary on hover/glyphs): the resting URL is the top
+            // bar's one load-bearing text and `text_muted` (L 0.55) was
+            // "too muted on dark themes" — ~4.9:1
+            // on the default dark strip and far worse on mid-dark page
+            // theme-colors. Secondary (L 0.78) is ~9.6:1 on the default
+            // strip; near the 0.5-luminance cutoff no white-based ink can
+            // reach 4.5:1, so this is the best the binary split affords.
             StripInk {
-                text: self.text_secondary,
-                muted: self.text_muted,
+                text: self.text_primary,
+                muted: self.text_secondary,
                 hover_fill: self.surface_hover,
                 active_fill: self.surface_active,
                 border: self.border,

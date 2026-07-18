@@ -10,6 +10,7 @@
 #include <string>
 
 #include "base/check.h"
+#include "base/check_op.h"
 
 namespace tangent::workspace {
 namespace {
@@ -26,6 +27,10 @@ ViewportId ViewportFor(size_t index) {
 
 ProfileKey ProfileFor(size_t index) {
   return ProfileKey("profile-" + std::to_string(index % 3));
+}
+
+TabId TabFor(size_t index) {
+  return TabId("tab-" + std::to_string(index % kPoolSize));
 }
 
 void Audit(const WorkspaceState& state) {
@@ -48,7 +53,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   size_t operations = 0;
   while (provider.remaining_bytes() && operations++ < 512) {
-    const uint8_t opcode = provider.ConsumeIntegral<uint8_t>() % 14;
+    const uint8_t opcode = provider.ConsumeIntegral<uint8_t>() % 15;
     const size_t a = provider.ConsumeIntegral<uint8_t>();
     const size_t b = provider.ConsumeIntegral<uint8_t>();
     const SpaceId space = SpaceFor(a);
@@ -130,6 +135,25 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       case 13:
         state.Snapshot();
         break;
+      case 14: {
+        // Displayed-tab claim: set/clear a viewport's displayed tab and audit
+        // that a granted claim is exclusive and derivable.
+        const TabId tab = TabFor(a);
+        if ((a & 3) == 0) {
+          state.SetDisplayedTab(viewport, std::nullopt);
+        } else {
+          const Status status = state.SetDisplayedTab(viewport, tab);
+          if (status == Status::kOk) {
+            const ViewportRecord* claimant = state.DisplayingViewport(tab);
+            CHECK(claimant && claimant->id == viewport);
+          } else {
+            CHECK(status == Status::kNotFound ||
+                  status == Status::kInvalidStage ||
+                  status == Status::kClaimedByOtherViewport);
+          }
+        }
+        break;
+      }
     }
     Audit(state);
   }

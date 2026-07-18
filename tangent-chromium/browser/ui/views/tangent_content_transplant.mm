@@ -3,6 +3,8 @@
 
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 
+#import <AppKit/AppKit.h>
+
 #include <memory>
 #include <utility>
 
@@ -19,6 +21,7 @@
 #include "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -101,6 +104,13 @@ void TransplantController::Attach(content::WebContents* contents,
     return;
   }
   if (transplanted_contents_ == contents) {
+    // Already recorded — but the NSView may have been re-claimed by the
+    // home's hidden BrowserView since (host activation change). Re-assert
+    // instead of blindly no-opping.
+    ReassertAttached();
+    if (focus) {
+      contents->Focus();
+    }
     return;
   }
   // Restore any previous transplant to its own home first.
@@ -119,6 +129,25 @@ void TransplantController::Attach(content::WebContents* contents,
   //    MigrateNSViewBridge + accessibility re-point all happen inside
   //    NativeViewHostMac::AttachNativeView).
   transplant_host_->Attach(contents->GetNativeView());
+  // 2b. Assert VISIBLE explicitly.
+  //     Findings, pinned: on macOS WebContents visibility is driven by the
+  //     APPKIT HIERARCHY, not by TabStripModel activation —
+  //     WebContentsViewCocoa's -viewDidMoveToWindow / occlusion callbacks
+  //     call updateWebContentsVisibility, which reports kVisible for a view
+  //     parented in an on-screen window (content/app_shim_remote_cocoa/
+  //     web_contents_view_cocoa.mm). A model-INACTIVE tab attached to a
+  //     visible island therefore renders, ticks rAF, keeps audio, and is
+  //     discard-protected exactly like an active one. Two reasons to assert
+  //     it anyway rather than rely on the notification: (a) the occlusion
+  //     checker's kOccluded path is coalesced/asynchronous (1s delay), so
+  //     ordering with a rapid steal/re-attach cycle is otherwise timing
+  //     dependent; (b) the ONE Chromium path that re-hides a transplanted
+  //     contents is the host's hidden BrowserView binding a newly
+  //     model-activated contents into its own ContentsWebView — its contents
+  //     container is unbound at this seam (step 1 above) but re-binds on
+  //     every host activation change; ReassertAttached() undoes that steal
+  //     and this call restores VISIBLE deterministically.
+  contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
   transplanted_contents_ = contents;
   home_browser_ = home_browser->GetWeakPtr();
   // Both pointers are now held across time into a Browser we do not own:
@@ -173,7 +202,10 @@ bool TransplantController::ReplaceAttached(content::WebContents* new_contents,
     return false;
   }
   if (transplanted_contents_ == new_contents) {
-    return true;
+    // Cheap no-op unless the host's hidden BrowserView re-claimed the NSView
+    // on a host activation change — then re-parent it back to the island.
+    ReassertAttached();
+    return transplanted_contents_ == new_contents;
   }
 
   // Remember the previous attachment so a failed attach can restore it
@@ -229,6 +261,14 @@ void TransplantController::Detach() {
     if (owner_view && owner_view->contents_web_view()) {
       owner_view->contents_web_view()->SetWebContents(contents);
     }
+  } else if (!contents->IsBeingDestroyed()) {
+    // Model-INACTIVE contents returning to the hidden home (the ordinary
+    // multi-window same-space detach): no Chromium view path hides it —
+    // ViewsHostableDetach parks the NSView in the never-shown home NSWindow
+    // and the occlusion machinery's kOccluded downgrade is coalesced and
+    // asynchronous. Hide explicitly so an undisplayed tab never keeps
+    // rendering/rAF/discard-protection as if it were still on screen.
+    contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
   }
 
   // Undo the JS-dialog transplant wiring (symmetric with Attach step 3): stop
@@ -244,6 +284,45 @@ void TransplantController::Detach() {
       modal_manager->SetDelegate(BrowserWindowModalDialogDelegate::From(owner));
     }
   }
+}
+
+void TransplantController::ReassertAttached() {
+  if (!transplanted_contents_ || !transplant_host_ || !host_view_ ||
+      !host_view_->GetWidget()) {
+    return;
+  }
+  NSView* contents_view =
+      transplanted_contents_->GetNativeView().GetNativeNSView();
+  NSWindow* island_window =
+      host_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  if (!contents_view || !island_window) {
+    return;
+  }
+  if ([contents_view window] == island_window) {
+    // Still parented at the island — the genuine cheap no-op.
+    return;
+  }
+  // The host's hidden BrowserView bound this (newly model-activated)
+  // contents into its own ContentsWebView, re-parenting the NSView into the
+  // never-shown host window and re-hiding the contents via
+  // -viewDidMoveToWindow. Undo the steal: unbind the home container, then
+  // re-run the NativeViewHost attach cycle (NativeViewHost still records the
+  // native view, so detach first) and re-assert VISIBLE.
+  Browser* home = home_browser();
+  BrowserView* home_view =
+      home ? BrowserView::GetBrowserViewForBrowser(home) : nullptr;
+  if (home_view && home_view->contents_web_view() &&
+      home_view->contents_web_view()->web_contents() ==
+          transplanted_contents_) {
+    home_view->contents_web_view()->SetWebContents(nullptr);
+  }
+  if (transplant_host_->native_view()) {
+    transplant_host_->Detach();
+  }
+  transplant_host_->Attach(transplanted_contents_->GetNativeView());
+  transplanted_contents_->UpdateWebContentsVisibility(
+      content::Visibility::VISIBLE);
+  host_view_->InvalidateLayout();
 }
 
 void TransplantController::WebContentsDestroyed() {

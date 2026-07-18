@@ -51,6 +51,7 @@ namespace tangent {
 namespace workspace {
 enum class RefreshOutcome;
 enum class SelectionOutcome;
+enum class TabSelectionOutcome;
 }  // namespace workspace
 
 class TangentAccountController;
@@ -340,6 +341,10 @@ class TangentBrowserView : public BrowserView,
   // writes the persisted catalog default on commit.
   void OnSpaceSelectionFinished(const std::string& space_id,
                                 workspace::SelectionOutcome outcome);
+  // Tab-selection completion (SelectTab). kClaimedByOtherViewport focuses
+  // the window already displaying the tab (v1: reject, no steal).
+  void OnTabSelectionFinished(const std::string& tab_id,
+                              workspace::TabSelectionOutcome outcome);
   void OnPresentationRefreshed(workspace::RefreshOutcome outcome);
 
   // GPUI event handlers.

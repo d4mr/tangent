@@ -95,8 +95,11 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
     return result;
   }
   result.profile = result.owner_browser->profile();
-  result.contents =
-      result.owner_browser->tab_strip_model()->GetActiveWebContents();
+  // What this viewport displays is its own DISPLAYED tab, not the host's single active tab: several
+  // viewports may project the same owner with different tabs. The service
+  // resolves the recorded displayed tab in the host model (falling back to
+  // host active only when unset) and fails closed when it vanished.
+  result.contents = workspace->DisplayedContents(result.viewport_id);
   return result;
 }
 
@@ -163,8 +166,12 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
   if (!context.contents) {
     return model->empty();
   }
+  // The committed presentation is the viewport's DISPLAYED tab, not the
+  // host's active tab (which follows the focused viewport and may belong to
+  // another window presenting the same space).
   if (context.contents->IsBeingDestroyed() ||
-      model->GetActiveWebContents() != context.contents ||
+      TangentWorkspaceService::GetInstance()->DisplayedContents(
+          context.viewport_id) != context.contents ||
       model->GetIndexOfWebContents(context.contents) == TabStripModel::kNoTab) {
     return false;
   }
@@ -189,6 +196,11 @@ DisplayContext DisplayContextRegistry::CommittedForViewport(
   return empty;
 }
 
+// Presentation-window derivation for a specific tab (dialog anchoring et
+// al.): because Resolve() projects each viewport's own displayed tab, this
+// finds THE viewport displaying `contents` — exact even when several
+// viewports present the same space (DisplayingViewport is the underlying
+// exclusive claim).
 DisplayContext DisplayContextRegistry::ForContents(
     content::WebContents* contents) {
   PruneStaleEntries();

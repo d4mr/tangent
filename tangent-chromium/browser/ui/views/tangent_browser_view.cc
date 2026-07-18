@@ -172,19 +172,12 @@ base::Uuid ParseTabUuid(std::string value) {
   return base::Uuid::ParseCaseInsensitive(value);
 }
 
+// Thin local alias over the shared resolver (tangent_tab_id.h): identity
+// resolves only inside an already-chosen authoritative model. The workspace
+// presentation backend uses the shared helper directly.
 content::WebContents* FindTabByUuidInModel(TabStripModel* model,
                                            const base::Uuid& uuid) {
-  if (!model || !uuid.is_valid()) {
-    return nullptr;
-  }
-  for (int index = 0; index < model->count(); ++index) {
-    content::WebContents* contents = model->GetWebContentsAt(index);
-    const base::Uuid* candidate = TangentTabId::Get(contents);
-    if (candidate && *candidate == uuid) {
-      return contents;
-    }
-  }
-  return nullptr;
+  return TangentTabId::FindInModel(model, uuid);
 }
 
 std::map<base::Uuid, std::u16string>& TabCustomTitles() {
@@ -575,10 +568,33 @@ void TangentBrowserView::FinishStartupInitialization() {
     return;
   }
 
+  // The one-visible-viewport reduction below is a STARTUP policy: it collapses
+  // the shells that Chromium's startup/session-restore machinery materializes
+  // into exactly one visible viewport. It must never run for a window the user
+  // creates at runtime (Cmd+N / File > New Window / dock reopen / tab
+  // drag-out): those arrive with CreationSource::kUnknown, and running the
+  // reduction here made every Cmd+N window hide-then-close itself one task
+  // after Show() because the pre-existing viewport won PreferredRestored-
+  // Viewport — "New Window does nothing". Startup-created windows keep the full
+  // reduction: restored shells self-cull against the winner, and the winner
+  // closes any stragglers.
+  const Browser::CreationSource creation_source = browser()->creation_source();
+  const bool startup_created_window =
+      creation_source == Browser::CreationSource::kSessionRestore ||
+      creation_source == Browser::CreationSource::kStartupCreator ||
+      creation_source == Browser::CreationSource::kLastAndUrlsStartupPref;
+  VLOG(1) << "Tangent: FinishStartupInitialization viewport=" << viewport_id_
+          << " creation_source=" << static_cast<int>(creation_source)
+          << " startup_created=" << startup_created_window;
+
   std::vector<TangentBrowserView*> restored_views =
       RestoredViewportViews(browser()->profile());
-  TangentBrowserView* preferred = PreferredRestoredViewport(restored_views);
+  TangentBrowserView* preferred =
+      startup_created_window ? PreferredRestoredViewport(restored_views)
+                             : nullptr;
   if (preferred && preferred != this) {
+    VLOG(1) << "Tangent: startup reduction culls viewport=" << viewport_id_
+            << " (preferred viewport survives)";
     // Never expose a shell that cannot win the one-visible-viewport startup
     // reduction. Do not rely on the preferred view to discover this loser:
     // Chromium can restore another window after the winner's posted startup
@@ -608,12 +624,16 @@ void TangentBrowserView::FinishStartupInitialization() {
   // before this posted task runs; nothing to restore here.
 
   // Reduce every other restored shell: exactly one visible viewport survives
-  // startup. Shell-owned tabs are legacy state and are not preserved.
-  for (TangentBrowserView* restored_view : restored_views) {
-    Browser* restored_browser = restored_view->browser();
-    if (restored_view != this && restored_browser &&
-        !restored_browser->IsDeleteScheduled()) {
-      restored_browser->window()->Close();
+  // startup. Shell-owned tabs are legacy state and are not preserved. Runtime
+  // windows (kUnknown) reduce nothing — a user's Cmd+N must never close the
+  // window it was invoked from.
+  if (startup_created_window) {
+    for (TangentBrowserView* restored_view : restored_views) {
+      Browser* restored_browser = restored_view->browser();
+      if (restored_view != this && restored_browser &&
+          !restored_browser->IsDeleteScheduled()) {
+        restored_browser->window()->Close();
+      }
     }
   }
 
@@ -1282,10 +1302,17 @@ void TangentBrowserView::RefreshDisplayContext() {
     if (model->empty()) {
       attachment_agrees = !transplant_controller_->has_transplant();
     } else if (!ghost_active_ && transplant_controller_->has_transplant() &&
-               transplant_controller_->home_browser() == owner &&
-               transplant_controller_->transplanted_contents() ==
-                   model->GetActiveWebContents()) {
-      attachment_agrees = true;
+               transplant_controller_->home_browser() == owner) {
+      // The native attachment must agree with this viewport's DISPLAYED tab
+      // — not the host's active tab, which follows the focused viewport and
+      // may be presented by another window sharing this space. DisplayedContents fails closed while
+      // the recorded tab is gone (pending refresh), keeping commands off a
+      // stale attachment.
+      content::WebContents* expected =
+          service->DisplayedContents(viewport_id_);
+      attachment_agrees =
+          expected &&
+          transplant_controller_->transplanted_contents() == expected;
     }
   }
   DisplayContextRegistry::GetInstance()->UpdateViewport(
@@ -2228,33 +2255,54 @@ void TangentBrowserView::SelectVisibleTabAtIndex(int visible_index) {
 
 void TangentBrowserView::HandleTabSelected(const std::string& tab_id) {
   const base::Uuid tab_uuid = ParseTabUuid(tab_id);
-  if (!tab_uuid.is_valid() || browser()->IsDeleteScheduled() ||
+  if (!tab_uuid.is_valid() || viewport_id_.empty() ||
+      browser()->IsDeleteScheduled() ||
       browser()->IsAttemptingToCloseBrowser()) {
     return;
   }
 
-  // Selection mutates exactly one authority: the committed space host's
-  // TabStripModel. The presentation follows through the workspace service's
-  // checked refresh — never a direct native re-parent here.
-  const DisplayContext display =
-      CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
-  if (display.owner_browser &&
-      GetInternalBrowserRole(display.owner_browser->session_id().id()) ==
-          InternalBrowserRole::kSpace) {
-    TabStripModel* model = display.owner_browser->tab_strip_model();
-    content::WebContents* selected =
-        FindTabByUuidInModel(model, tab_uuid);
-    const int index = model->GetIndexOfWebContents(selected);
-    if (index == TabStripModel::kNoTab) {
+  // One entry point: the workspace service's SelectTab op. The coordinator serializes the checked
+  // native attach, records this viewport's displayed tab, and — when this
+  // viewport is focused — activates the tab in the host model (host
+  // activation follows focus). Never a direct host ActivateTabAt or native
+  // re-parent here.
+  TangentWorkspaceService::GetInstance()->SelectTab(
+      viewport_id_, tab_uuid.AsLowercaseString(),
+      base::BindOnce(&TangentBrowserView::OnTabSelectionFinished,
+                     weak_factory_.GetWeakPtr(),
+                     tab_uuid.AsLowercaseString()));
+}
+
+void TangentBrowserView::OnTabSelectionFinished(
+    const std::string& tab_id,
+    workspace::TabSelectionOutcome outcome) {
+  switch (outcome) {
+    case workspace::TabSelectionOutcome::kSelected:
+      // The projection sink already ran the displayed-tab fan-out.
+      return;
+    case workspace::TabSelectionOutcome::kClaimedByOtherViewport: {
+      // v1 policy: the coordinator rejects (no steal). Product nicety: bring
+      // the window already displaying the tab to the front instead.
+      VLOG(1) << "Tangent: tab " << tab_id
+              << " is displayed by another viewport; focusing it";
+      const std::string displaying =
+          TangentWorkspaceService::GetInstance()->DisplayingViewportId(tab_id);
+      Browser* displaying_browser =
+          DisplayContextRegistry::GetInstance()->ViewportBrowserById(
+              displaying);
+      if (displaying_browser && displaying_browser->window()) {
+        displaying_browser->window()->Activate();
+      }
       return;
     }
-    model->ActivateTabAt(index);
-    ReconcileCommittedPresentationFromHost();
-    return;
+    case workspace::TabSelectionOutcome::kInvalidRequest:
+    case workspace::TabSelectionOutcome::kPresentationFailed:
+      // Fail closed: the previous displayed tab (logical and native) is
+      // unchanged.
+      VLOG(1) << "Tangent: tab selection failed for " << tab_id
+              << " outcome=" << static_cast<int>(outcome);
+      return;
   }
-
-  LOG(ERROR) << "Tab selection has no committed permanent space host for "
-             << ActiveSpaceIdString();
 }
 
 void TangentBrowserView::HandleNavigate(const std::string& target,
@@ -2820,7 +2868,6 @@ void TangentBrowserView::OnSpaceSelectionFinished(
       VLOG(1) << "Tangent: space selection superseded for " << space_id;
       return;
     case workspace::SelectionOutcome::kInvalidRequest:
-    case workspace::SelectionOutcome::kClaimedByOtherViewport:
     case workspace::SelectionOutcome::kProfileLoadFailed:
     case workspace::SelectionOutcome::kHostPreparationFailed:
     case workspace::SelectionOutcome::kHostIdentityMismatch:
@@ -3078,8 +3125,10 @@ void TangentBrowserView::SyncTabsToGpui() {
                                            ->FindSpace(ActiveSpaceIdString())
                                            .value_or(Space())
                                            .theme_appearance == 0;
-  // What this window displays: its own model's active tab, or the
-  // transplanted foreign contents while a cross-profile space is shown.
+  // What this window displays: THIS viewport's displayed tab (multi-window
+  // same-space — several windows can project the same host with different
+  // active rows), resolved through the committed display context; the shell
+  // model's active tab only for an unregistered/headless view.
   content::WebContents* effective_active = EffectiveActiveWebContents();
 
   for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
@@ -3220,9 +3269,10 @@ void TangentBrowserView::SyncTabsToGpui() {
           }
         }
       }
-      // ACTIVE is per-window: the row backing what this window displays (its
-      // own active tab, or the transplanted foreign contents). A tab lives
-      // in exactly one model, so pointer equality is exact.
+      // ACTIVE is per-window: the row backing what this window DISPLAYS —
+      // its viewport's displayed tab, which for an unfocused window sharing
+      // a space is intentionally NOT the host model's active tab. A tab
+      // lives in exactly one model, so pointer equality is exact.
       if (contents == effective_active) {
         active_tab_uuid = tab.id;
         have_active = true;
@@ -3587,8 +3637,13 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
         space_host ? space_host->tab_strip_model() : nullptr;
     std::vector<std::string> live_order;
     std::optional<std::string> active_live_tab_id;
-    content::WebContents* host_active =
-        space_model ? space_model->GetActiveWebContents() : nullptr;
+    // Saved-row active state is per-WINDOW: it resolves against what this
+    // viewport displays (its displayed tab), not the host model's active tab
+    // — another window sharing the space may display a different tab
+    //. Pointer equality only
+    // matches inside the displayed space's model; other spaces publish no
+    // active row, which ProjectSavedMaterializations treats as valid.
+    content::WebContents* displayed_active = EffectiveActiveWebContents();
     for (int index = 0; space_model && index < space_model->count(); ++index) {
       content::WebContents* contents = space_model->GetWebContentsAt(index);
       if (!contents || contents->IsBeingDestroyed()) {
@@ -3597,7 +3652,7 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
       const std::string tab_id =
           TangentTabId::GetOrCreate(contents).AsLowercaseString();
       live_order.push_back(tab_id);
-      if (contents == host_active) {
+      if (contents == displayed_active) {
         active_live_tab_id = tab_id;
       }
     }

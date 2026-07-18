@@ -98,6 +98,15 @@ class TransplantController : public content::WebContentsObserver {
   // `home_browser_` from ever dangling.
   void OnHomeBrowserDidClose(BrowserWindowInterface* browser);
 
+  // Re-parents the CURRENT transplant's NSView back into this window's
+  // island if something re-claimed it (the host's hidden BrowserView binds a
+  // newly model-activated contents into its own ContentsWebView), and
+  // re-asserts VISIBLE. Multi-window same-space makes that re-claim
+  // ordinary: host activation follows the focused viewport while other
+  // viewports display model-inactive tabs. No-op when the NSView is still
+  // parented here.
+  void ReassertAttached();
+
   raw_ptr<TangentBrowserView> host_view_;
   raw_ptr<views::NativeViewHost> transplant_host_;  // owned by the view tree
   raw_ptr<content::WebContents> transplanted_contents_ = nullptr;

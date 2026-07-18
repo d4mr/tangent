@@ -14,6 +14,10 @@
 
 class Browser;
 
+namespace content {
+class WebContents;
+}
+
 namespace tangent {
 
 // Restore-time adoption of a Chromium-restored hidden kSpace host
@@ -45,6 +49,8 @@ void AdoptRestoredSpaceHost(const std::string& space_id, Browser* browser);
 class TangentWorkspaceService {
  public:
   using SelectionCallback = workspace::WorkspaceCoordinator::SelectionCallback;
+  using TabSelectionCallback =
+      workspace::WorkspaceCoordinator::TabSelectionCallback;
   using RefreshCallback = workspace::WorkspaceCoordinator::RefreshCallback;
   using StatusCallback = workspace::WorkspaceCoordinator::StatusCallback;
 
@@ -80,6 +86,15 @@ class TangentWorkspaceService {
                    const std::string& space_id,
                    SelectionCallback callback = {});
 
+  // Per-viewport tab selection:
+  // checked native attach of the tab to this viewport's island, recorded as
+  // the viewport's displayed tab. A tab displayed by another viewport is
+  // rejected (kClaimedByOtherViewport — no steal in v1). When the viewport
+  // is focused, the host model activates the tab (activation follows focus).
+  void SelectTab(const std::string& viewport_id,
+                 const std::string& tab_id,
+                 TabSelectionCallback callback = {});
+
   // Re-performs the committed presentation effect (e.g. after the committed
   // host's active tab changed, or a transplant was lost). Serialized with
   // selections; skipped while a selection is pending for the viewport.
@@ -95,6 +110,17 @@ class TangentWorkspaceService {
   bool IsCommittedPresentation(const std::string& viewport_id,
                                const std::string& space_id,
                                Browser* space_browser) const;
+
+  // Per-viewport displayed tab (multi-window same-space). DisplayedTabId is
+  // the recorded product fact (may be empty when unset). DisplayedContents
+  // resolves it in the committed host's model: a recorded-but-vanished tab
+  // fails closed (nullptr, until the next refresh re-resolves); an UNSET
+  // displayed tab falls back to the host's active tab (restore does not
+  // persist displayed tabs). DisplayingViewportId returns the viewport
+  // currently displaying `tab_id`, or empty.
+  std::string DisplayedTabId(const std::string& viewport_id) const;
+  content::WebContents* DisplayedContents(const std::string& viewport_id) const;
+  std::string DisplayingViewportId(const std::string& tab_id) const;
 
   const workspace::WorkspaceState& state() const;
 
