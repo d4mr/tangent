@@ -46,6 +46,19 @@ bool ShouldUseCloseTabAccelerator(BrowserWindowInterface* browser);
 // UI) is showing. Called from Browser::TabStripEmpty.
 bool ShouldKeepEmptyWindowOpen(Browser* browser);
 
+// True when `browser` must close without running beforeunload/unload handlers.
+// Hidden internal Browsers (space hosts, parking, favorites hosts) own tabs
+// but their windows are never shown, so a beforeunload confirmation dialog
+// would be parked app-modally on an invisible window — and the moment that
+// dialog is requested, content stops every beforeunload timer and blocks the
+// renderer process, so Quit stalls forever before ANY window closes
+// (BrowserCloseManager confirms every Browser before closing the first one).
+// Product rule (docs/tab-model.md): a space host must never keep the process
+// alive. SessionService has already persisted these tabs; skipping unload
+// events gives crash-restore data-loss semantics, which stock Chromium
+// accepts. Consulted by UnloadController at every unload-decision seam.
+bool ShouldSkipUnloadEventsOnClose(const Browser* browser);
+
 }  // namespace tangent
 
 #endif  // TANGENT_BROWSER_UI_TANGENT_COMMANDS_H_

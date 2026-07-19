@@ -329,6 +329,71 @@ EDITS = [
         "  // Set is_attempting_to_close_browser_ here, so that extensions, etc, do not\n",
         "deliberately empty ownership container is not closing",
     ),
+    # Quit must never be vetoed by a Browser whose window cannot show UI. On
+    # quit, BrowserCloseManager::TryToCloseBrowsers confirms EVERY Browser
+    # (hidden space hosts included) before closing the FIRST window. A tab in
+    # a hidden host whose beforeunload handler requests a confirmation parks
+    # an app-modal dialog on a never-shown window; RunBeforeUnloadConfirm has
+    # already stopped every beforeunload timer and blocked the renderer
+    # process, so the quit stalls forever with zero visible effect. Gate the
+    # single set-builder every unload decision derives from
+    # (TryToCloseWindow, GetBrowserClosingStatus, TabsNeedBeforeUnloadFired,
+    # ProcessPendingTabs) so internal Browsers always report "no unload
+    # work". docs/tab-model.md: a space host must never keep the process
+    # alive; SessionService has persisted its tabs, so skipping handlers has
+    # crash-restore data-loss semantics.
+    (
+        "chrome/browser/ui/unload_controller.cc",
+        "UnloadController::UnloadListenerSet\n"
+        "UnloadController::GetTabsNeedingBeforeUnloadFired() const {\n",
+        "UnloadController::UnloadListenerSet\n"
+        "UnloadController::GetTabsNeedingBeforeUnloadFired() const {\n"
+        "  // Tangent: a hidden internal Browser must never keep the process alive.\n"
+        "  // Its window is never shown, so a beforeunload confirmation would park an\n"
+        "  // app-modal dialog on an invisible window and stall Quit forever, before\n"
+        "  // any window closes. Report no beforeunload work; the tabs close with\n"
+        "  // crash-restore semantics (SessionService has already persisted them).\n"
+        "  if (tangent::ShouldSkipUnloadEventsOnClose(browser_)) {\n"
+        "    return {};\n"
+        "  }\n",
+        "must never keep the process alive",
+    ),
+    # The per-tab twin of the hunk above: TabStripModel consults these two
+    # delegate seams while a window (or CloseAllTabs during shutdown) closes
+    # individual tabs. Without the gate a hidden host's tab would still
+    # dispatch beforeunload from the tab-close path.
+    (
+        "chrome/browser/ui/unload_controller.cc",
+        "bool UnloadController::ShouldRunUnloadListenerBeforeClosing(\n"
+        "    content::WebContents* web_contents) {\n"
+        "  return !force_skip_warning_user_on_close_ &&\n"
+        "         ShouldRunUnloadEventsHelper(web_contents);\n"
+        "}\n",
+        "bool UnloadController::ShouldRunUnloadListenerBeforeClosing(\n"
+        "    content::WebContents* web_contents) {\n"
+        "  // Tangent: hidden internal Browsers skip the beforeunload listener check.\n"
+        "  return !tangent::ShouldSkipUnloadEventsOnClose(browser_) &&\n"
+        "         !force_skip_warning_user_on_close_ &&\n"
+        "         ShouldRunUnloadEventsHelper(web_contents);\n"
+        "}\n",
+        "skip the beforeunload listener check",
+    ),
+    (
+        "chrome/browser/ui/unload_controller.cc",
+        "bool UnloadController::RunUnloadListenerBeforeClosing(\n"
+        "    content::WebContents* web_contents) {\n"
+        "  return !force_skip_warning_user_on_close_ &&\n"
+        "         RunUnloadEventsHelper(web_contents);\n"
+        "}\n",
+        "bool UnloadController::RunUnloadListenerBeforeClosing(\n"
+        "    content::WebContents* web_contents) {\n"
+        "  // Tangent: hidden internal Browsers skip firing unload events on close.\n"
+        "  return !tangent::ShouldSkipUnloadEventsOnClose(browser_) &&\n"
+        "         !force_skip_warning_user_on_close_ &&\n"
+        "         RunUnloadEventsHelper(web_contents);\n"
+        "}\n",
+        "skip firing unload events on close",
+    ),
     # Persist the stable Tangent identity through Chromium's regular session:
     # TabId as tab extra data (write below + rebuild re-emit), space-host role
     # + SpaceId as window extra data (TangentWindowTagController writes live;

@@ -163,4 +163,19 @@ bool ShouldKeepEmptyWindowOpen(Browser *browser) {
           tangent_view->has_gpui_bridge());
 }
 
+bool ShouldSkipUnloadEventsOnClose(const Browser *browser) {
+  if (!browser || !IsInternalBrowser(browser)) {
+    return false;
+  }
+  // Decision point: this internal Browser's tabs close without beforeunload/
+  // unload. Its window can never show a confirmation dialog, and a queued
+  // app-modal beforeunload dialog on a never-shown window stalls Quit forever
+  // with no timeout (RunBeforeUnloadConfirm stops every beforeunload timer).
+  VLOG(1) << "Tangent: skipping unload events on close for internal browser"
+          << " session_id=" << browser->session_id().id() << " role="
+          << static_cast<int32_t>(
+                 GetInternalBrowserRole(browser->session_id().id()));
+  return true;
+}
+
 } // namespace tangent
