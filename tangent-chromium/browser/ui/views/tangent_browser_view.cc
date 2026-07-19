@@ -2373,6 +2373,8 @@ void TangentBrowserView::OnEventWindowDragZones(const base::DictValue& event) {
       zones.emplace_back(*x, *y, *w, *h);
     }
   }
+  VLOG(1) << "window_drag_zones: count=" << zones.size() << " first="
+          << (zones.empty() ? std::string("none") : zones.front().ToString());
   SetWindowDragZonesGpuiMac(gpui_handle_, zones);
 #endif
 }
@@ -2549,8 +2551,9 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
 
   // Snapshot the durable binding before AddTabAt. It owns identity while the
   // tab is unloaded; rematerialization must restore that UUID, not allocate a
-  // new identity and rewrite a live-tab registry. Favorite rows never reach
-  // this seam.
+  // new identity and rewrite a live-tab registry. Favorite rows never
+  // materialize here: the row resolve below reroutes them into the
+  // per-profile FAVORITES host.
   base::Uuid tab_uuid;
   if (saved_guid.is_valid()) {
     TangentSavedTabBridge* bridge =
@@ -2560,6 +2563,17 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
         bridge ? bridge->RowForSavedId(space_uuid, saved_guid) : std::nullopt;
     if (!row || !row->tab_id.is_valid()) {
       LOG(ERROR) << "Cannot materialize Saved row without durable identity";
+      return;
+    }
+    if (row->is_favorite) {
+      // Birth invariant: a favorite row
+      // must never materialize into a space host. Upstream routing already
+      // branches favorites into MaterializeOrActivateFavorite; enforcing it
+      // here makes a space-host favorite birth impossible for any caller.
+      VLOG(1) << "Tangent: favorite row " << saved_guid
+              << " reached space materialization; rerouting to the "
+                 "FAVORITES host";
+      MaterializeOrActivateFavorite(*row, owner->profile());
       return;
     }
     tab_uuid = row->tab_id;
@@ -4047,28 +4061,13 @@ void TangentBrowserView::MaterializeOrActivateFavorite(
     return;
   }
   TabStripModel* favorites_model = favorites_host->tab_strip_model();
+  // Profile-wide resolution: favorites host first, then EVERY space host
+  // (migrating the first hit, reaping duplicate shadows). Searching only the
+  // first-hit space and leaving the rest was the cross-space duplicate bug:
+  // a shadow left in another space's host later outranked the shared
+  // instance at attach time.
   content::WebContents* instance =
-      FindTabByUuidInModel(favorites_model, tab_id);
-  if (!instance) {
-    // One-time migration: the row's live instance may still live in a SPACE
-    // host (the pre-favorites-host model materialized favorites into the
-    // committed space's host). Adopt the SAME TabModel — same video
-    // position, same scroll — instead of duplicating the instance.
-    for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
-      if (space.profile_key != profile->GetBaseName().AsUTF8Unsafe()) {
-        continue;
-      }
-      Browser* space_host = hosts->GetSpaceBrowser(
-          SpaceRegistry::IdToString(space.id), profile);
-      if (!space_host ||
-          !FindTabByUuidInModel(space_host->tab_strip_model(), tab_id)) {
-        continue;
-      }
-      instance = MoveTabBetweenHostsForFavoriteChange(space_host,
-                                                      favorites_host, tab_id);
-      break;
-    }
-  }
+      ResolveFavoriteInstanceProfileWide(profile, favorites_host, tab_id);
   if (!instance) {
     // Not live anywhere: materialize into the FAVORITES host from the row's
     // durable identity + URL (the row is the sole URL authority). Mirrors
@@ -4077,6 +4076,8 @@ void TangentBrowserView::MaterializeOrActivateFavorite(
     if (!row.url.is_valid()) {
       return;
     }
+    VLOG(1) << "Tangent: materializing favorite " << tab_id
+            << " fresh in the FAVORITES host (not live anywhere)";
     sessions::SerializedNavigationEntry navigation;
     navigation.set_index(0);
     navigation.set_virtual_url(row.url);
@@ -4117,6 +4118,78 @@ void TangentBrowserView::MaterializeOrActivateFavorite(
   SyncSavedTabsToAllWindows();
 }
 
+content::WebContents* TangentBrowserView::ResolveFavoriteInstanceProfileWide(
+    Profile* profile,
+    Browser* favorites_host,
+    const base::Uuid& tab_uuid) {
+  if (!profile || !favorites_host || !tab_uuid.is_valid()) {
+    return nullptr;
+  }
+  TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
+  content::WebContents* instance =
+      FindTabByUuidInModel(favorites_host->tab_strip_model(), tab_uuid);
+  if (instance) {
+    VLOG(1) << "Tangent: favorite " << tab_uuid
+            << " resolved in the FAVORITES host";
+  }
+  // Sweep EVERY space host of the profile — not just the first hit. The
+  // pre-favorites-host model materialized one instance per space host under
+  // the SAME durable uuid, and session restore resurrects all of them; a
+  // single-hit scan adopts one and leaves the rest as shadows that a later
+  // committed-host tab resolution can attach instead of the shared instance
+
+  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
+  for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
+    if (space.profile_key != profile_key) {
+      continue;
+    }
+    const std::string space_id = SpaceRegistry::IdToString(space.id);
+    Browser* space_host = hosts->GetSpaceBrowser(space_id, profile);
+    if (!space_host) {
+      continue;
+    }
+    TabStripModel* space_model = space_host->tab_strip_model();
+    // Snapshot the matches before mutating the model: a close deferred by
+    // the page (beforeunload) must never respin a live-scan loop.
+    std::vector<content::WebContents*> matches;
+    for (int index = 0; index < space_model->count(); ++index) {
+      content::WebContents* contents = space_model->GetWebContentsAt(index);
+      if (!contents || contents->IsBeingDestroyed()) {
+        continue;
+      }
+      const base::Uuid* uuid = TangentTabId::Get(contents);
+      if (uuid && *uuid == tab_uuid) {
+        matches.push_back(contents);
+      }
+    }
+    for (content::WebContents* match : matches) {
+      if (!instance) {
+        // First live hit anywhere: adopt the SAME TabModel — same video
+        // position, same scroll — into the favorites host (the one
+        // sanctioned cross-host move).
+        VLOG(1) << "Tangent: favorite " << tab_uuid
+                << " resolved in space host " << space_id
+                << "; migrating into the FAVORITES host";
+        instance = MoveTabBetweenHostsForFavoriteChange(space_host,
+                                                        favorites_host,
+                                                        tab_uuid);
+        continue;
+      }
+      // The shared instance already exists; this same-uuid instance is a
+      // duplicate shadow. Close it — its durable row identity, URL, and
+      // ordering all live on the row and the shared instance.
+      const int index = space_model->GetIndexOfWebContents(match);
+      if (index == TabStripModel::kNoTab) {
+        continue;
+      }
+      VLOG(1) << "Tangent: reaping duplicate favorite instance shadow "
+              << tab_uuid << " from space host " << space_id;
+      space_model->CloseWebContentsAt(index, TabCloseTypes::CLOSE_NONE);
+    }
+  }
+  return instance;
+}
+
 void TangentBrowserView::ReconcileFavoriteInstanceHost(
     Profile* profile,
     const base::Uuid& tab_uuid,
@@ -4127,6 +4200,8 @@ void TangentBrowserView::ReconcileFavoriteInstanceHost(
   if (favorite) {
     // The (possibly live) instance is promoted profile-wide: adopt the SAME
     // TabModel into the favorites host so every space shares one instance.
+    // Liveness probe first — an unloaded row must not force-create the
+    // favorites host.
     Browser* source = nullptr;
     for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
       if (space.profile_key != profile->GetBaseName().AsUTF8Unsafe()) {
@@ -4144,8 +4219,17 @@ void TangentBrowserView::ReconcileFavoriteInstanceHost(
       return;  // Not live (unloaded row) — nothing to move.
     }
     Browser* favorites_host = hosts->GetOrCreateFavoritesBrowser(profile);
-    moved = MoveTabBetweenHostsForFavoriteChange(source, favorites_host,
-                                                 tab_uuid);
+    if (!favorites_host) {
+      LOG(ERROR) << "Tangent: cannot create favorites host to promote "
+                 << tab_uuid;
+      return;
+    }
+    // Profile-wide adopt-and-reap, not a single-hit move: if a legacy
+    // duplicate shadow exists in another space host (or the instance is
+    // somehow already in the favorites host), a bare move would insert a
+    // SECOND same-uuid tab into the favorites host.
+    moved = ResolveFavoriteInstanceProfileWide(profile, favorites_host,
+                                               tab_uuid);
   } else {
     Browser* favorites_host = hosts->GetFavoritesBrowser(profile);
     if (!favorites_host ||

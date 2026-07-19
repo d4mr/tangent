@@ -14,6 +14,14 @@
 use super::*;
 use crate::host_event::HostEvent;
 
+/// The hover-exit grace window (ms) for the downloads chip/sheet pair: how
+/// long after the pointer leaves both zones the sheet stays alive (covering
+/// the 2-4px gap between them). `drag_zone_suppressed` MUST use the same
+/// window — the `dl_hover_gone` tombstone marks "grace may be running", and
+/// reading it unbounded latched the window-drag zones off for the rest of
+/// the session after a single pass over the chip.
+pub(super) const DL_HOVER_GRACE_MS: u128 = 220;
+
 impl BrowserFrame {
     pub(super) fn open_library(
         &mut self,
@@ -146,9 +154,14 @@ impl SidebarView {
                 let hovering = frame.dl_zone_hover || frame.dl_sheet_hover;
                 let grace = frame
                     .dl_hover_gone
-                    .map(|t| t.elapsed().as_millis() < 220)
+                    .map(|t| t.elapsed().as_millis() < DL_HOVER_GRACE_MS)
                     .unwrap_or(false);
                 if !hovering && !grace {
+                    // Drain the tombstone with the grace it marks: leaving it
+                    // `Some` forever kept `drag_zone_suppressed()` true for
+                    // the rest of the session — every window-drag zone pushed
+                    // empty after one hover of the downloads chip.
+                    frame.dl_hover_gone = None;
                     frame.dl_hover_clock.clear_stamp();
                 }
                 hovering || grace

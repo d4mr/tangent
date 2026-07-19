@@ -376,11 +376,20 @@ impl SidebarView {
     /// Sidebar-scoped transient surfaces that must outrank the window-drag
     /// zones (frame/drag_regions.rs): while any is up, the root pushes the
     /// zones empty so a host-claimed rect can never steal its clicks.
+    ///
+    /// `dl_hover_gone` is time-bounded by the SAME grace window the hover
+    /// pump uses: the tombstone only means "the sheet may still be alive in
+    /// its exit grace". Reading it as a plain `is_some()` latched this true
+    /// for the rest of the session (the pump never cleared the tombstone),
+    /// which pushed every window-drag zone empty forever after one pass of
+    /// the pointer over the downloads chip.
     pub(super) fn drag_zone_suppressed(&self) -> bool {
         self.downloads_panel.is_some()
             || self.dl_zone_hover
             || self.dl_sheet_hover
-            || self.dl_hover_gone.is_some()
+            || self
+                .dl_hover_gone
+                .is_some_and(|t| t.elapsed().as_millis() < super::library::DL_HOVER_GRACE_MS)
             || self.acct_popover
     }
 

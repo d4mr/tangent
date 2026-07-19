@@ -451,6 +451,19 @@ class TangentBrowserView : public BrowserView,
       Browser* source_host,
       Browser* target_host,
       const base::Uuid& tab_uuid);
+  // Profile-wide favorite-instance resolution: the favorites host FIRST, then EVERY space host of the
+  // profile. The first space-host hit (favorites host empty-handed) is
+  // adopted via the sanctioned move above; any FURTHER live instance
+  // carrying the same durable uuid is a legacy duplicate shadow — the
+  // pre-favorites-host model materialized one instance per space host and
+  // session restore resurrects them — and is closed here, restoring the
+  // one-live-instance-per-durable-uuid invariant that shared favorites
+  // depend on. Returns the favorites-host instance, or null when the row
+  // is not live anywhere.
+  content::WebContents* ResolveFavoriteInstanceProfileWide(
+      Profile* profile,
+      Browser* favorites_host,
+      const base::Uuid& tab_uuid);
   // Post-favorite-toggle reconciliation: moves the row's LIVE instance (if
   // any) into the host kind that now owns it — favoriting: space host ->
   // profile favorites host; unfavoriting: favorites host -> the committed

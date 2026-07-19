@@ -317,10 +317,32 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
       return uuid && std::ranges::contains(
                          excluded_tabs, TabId(uuid->AsLowercaseString()));
     };
-    // Resolves a requested tab id across both hosts (ids are unique across
-    // hosts; the favorites host is per-profile so profile consistency is
-    // structural). Excluded (claimed-elsewhere) instances resolve to null.
+    // Resolves a requested tab id across both hosts (the favorites host is
+    // per-profile so profile consistency is structural). FAVORITES HOST
+    // FIRST: ids are unique across hosts through every sanctioned path, but
+    // legacy pre-favorites-host sessions materialized one instance per
+    // space host under the SAME durable uuid, and session restore
+    // resurrects those shadows. The favorites-host instance is by
+    // definition the shared instance, so it must outrank a committed-host
+    // shadow here; normal Today tabs never live in
+    // the favorites host, so the order is behavior-neutral for them.
+    // Excluded (claimed-elsewhere) instances resolve to null.
     const auto resolve_by_id = [&](const TabId& tab) -> content::WebContents* {
+      if (content::WebContents* in_favorites =
+              ResolveTabInHost(favorites_host, tab)) {
+        if (excluded(in_favorites)) {
+          return nullptr;
+        }
+        if (ResolveTabInHost(target, tab)) {
+          VLOG(1) << "tangent-diag: tab " << tab.value()
+                  << " resolves in BOTH the favorites host and the "
+                     "committed space host (legacy duplicate shadow); "
+                     "attaching the favorites-host instance";
+        }
+        resolved_favorite = true;
+        attach_home = favorites_host;
+        return in_favorites;
+      }
       if (content::WebContents* in_host = ResolveTabInHost(target, tab)) {
         if (excluded(in_host)) {
           return nullptr;
@@ -328,15 +350,6 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
         resolved_favorite = false;
         attach_home = target;
         return in_host;
-      }
-      if (content::WebContents* in_favorites =
-              ResolveTabInHost(favorites_host, tab)) {
-        if (excluded(in_favorites)) {
-          return nullptr;
-        }
-        resolved_favorite = true;
-        attach_home = favorites_host;
-        return in_favorites;
       }
       return nullptr;
     };

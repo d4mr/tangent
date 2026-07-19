@@ -344,6 +344,17 @@ pub(super) fn push_drag_zones(
         }
     };
     if changed {
+        // Deduped, so this fires only on real transitions. One line
+        // discriminates the failure classes at a glance: no line at all =
+        // the assembler never ran; `count=0 enabled=false` = a gate stuck;
+        // `count=0 enabled=true` = probes/geometry produced nothing;
+        // nonzero count = the Rust side is healthy, look at the host.
+        log::debug!(
+            "drag zones push: count={} first={:?} enabled={}",
+            zones.len(),
+            zones.first(),
+            cell.borrow().enabled,
+        );
         bridge.emit(HostEvent::WindowDragZones { zones });
     }
 }
