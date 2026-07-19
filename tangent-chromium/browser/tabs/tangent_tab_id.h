@@ -39,6 +39,21 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId> {
   // attached; UUID replacement is forbidden.
   static bool Restore(content::WebContents* contents, const base::Uuid& uuid);
 
+  // Carries the durable identity across a contents-replace (tab discard:
+  // TabLifecycleUnit::FinishDiscard destroys the old WebContents and swaps a
+  // fresh one into the TabModel — with kWebContentsDiscard disabled on
+  // desktop this is the ONLY path that preserves the logical tab while
+  // changing the WebContents). Without this, every durable reference — the
+  // saved/favorites tangent.tab_uuid binding, the workspace displayed-tab
+  // record, SelectTab resolution — dangles after a discard. This is the one
+  // legitimate identity-replacement writer: if an interleaved observer
+  // already stamped a fresh uuid on the replacement (GetOrCreate racing the
+  // kReplaced notification order), the fresh uuid is discarded in favor of
+  // the old contents' identity. Returns false when the old contents carries
+  // no identity (nothing to migrate).
+  static bool Migrate(content::WebContents* old_contents,
+                      content::WebContents* new_contents);
+
   static const base::Uuid* Get(content::WebContents* contents);
   // Resolves identity only inside an already-chosen authoritative model.
   // Callers must resolve the space host first; this API deliberately cannot

@@ -42,10 +42,13 @@ Browser* TangentPresenterManager::CreateInternalBrowser(
   }
   Browser::CreateParams params(Browser::TYPE_NORMAL, profile,
                                /*user_gesture=*/false);
-  // Permanent kSpace hosts are persisted and restored by Chromium's regular
-  // SessionService. Every other internal role stays out of the
-  // session record.
-  params.omit_from_session_restore = role != InternalBrowserRole::kSpace;
+  // Permanent kSpace hosts and per-profile kFavoritesHost hosts are persisted
+  // and restored by Chromium's regular SessionService (tagged via window extra
+  // data; docs/tab-model.md, "Persistence and restore"). Every other internal
+  // role stays out of the session record.
+  params.omit_from_session_restore =
+      role != InternalBrowserRole::kSpace &&
+      role != InternalBrowserRole::kFavoritesHost;
   params.should_trigger_session_restore = false;
   params.tangent_internal_browser_role = static_cast<int32_t>(role);
   params.tangent_viewport_id = viewport_id;
@@ -86,6 +89,9 @@ workspace::HostHandle TangentPresenterManager::StableHandleForSpace(
 
 void TangentPresenterManager::PruneStaleEntries() {
   std::erase_if(hosts_, [this](const auto& entry) {
+    return !entry.second.profile || !ResolveBrowser(entry.second.browser);
+  });
+  std::erase_if(favorites_hosts_, [this](const auto& entry) {
     return !entry.second.profile || !ResolveBrowser(entry.second.browser);
   });
 }
@@ -151,6 +157,97 @@ bool TangentPresenterManager::AdoptRestoredHost(const std::string& space_id,
   entry.browser = browser->GetWeakPtr();
   entry.handle = StableHandleForSpace(space_id);
   hosts_.insert_or_assign(space_id, std::move(entry));
+  return true;
+}
+
+Browser* TangentPresenterManager::GetOrCreateFavoritesBrowser(
+    Profile* profile) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  PruneStaleEntries();
+  if (!profile || profile->IsOffTheRecord()) {
+    return nullptr;
+  }
+  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
+  auto existing = favorites_hosts_.find(profile_key);
+  if (existing != favorites_hosts_.end()) {
+    if (existing->second.profile.get() != profile) {
+      // A live favorites host under a different Profile object for the same
+      // key means the key was reused across a profile destroy/reload without
+      // the host dying with it. Fail closed.
+      LOG(ERROR) << "Favorites host exists under a different profile object "
+                    "for key "
+                 << profile_key;
+      return nullptr;
+    }
+    if (Browser* browser = ResolveBrowser(existing->second.browser)) {
+      return browser;
+    }
+    favorites_hosts_.erase(existing);
+  }
+
+  Browser* browser =
+      browser_factory_.Run(profile, InternalBrowserRole::kFavoritesHost,
+                           std::string(), std::string());
+  if (!browser || browser->profile() != profile ||
+      GetInternalBrowserRole(browser->session_id().id()) !=
+          InternalBrowserRole::kFavoritesHost) {
+    return nullptr;
+  }
+  HostEntry entry;
+  entry.profile = profile->GetWeakPtr();
+  entry.browser = browser->GetWeakPtr();
+  favorites_hosts_.insert_or_assign(profile_key, std::move(entry));
+  return browser;
+}
+
+Browser* TangentPresenterManager::GetFavoritesBrowser(Profile* profile) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!profile) {
+    return nullptr;
+  }
+  auto it = favorites_hosts_.find(profile->GetBaseName().AsUTF8Unsafe());
+  if (it == favorites_hosts_.end() || it->second.profile.get() != profile) {
+    return nullptr;
+  }
+  return ResolveBrowser(it->second.browser);
+}
+
+Browser* TangentPresenterManager::GetFavoritesBrowserForProfileKey(
+    const std::string& profile_key) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (profile_key.empty()) {
+    return nullptr;
+  }
+  auto it = favorites_hosts_.find(profile_key);
+  if (it == favorites_hosts_.end() || !it->second.profile) {
+    return nullptr;
+  }
+  return ResolveBrowser(it->second.browser);
+}
+
+bool TangentPresenterManager::AdoptRestoredFavoritesHost(Browser* browser) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  PruneStaleEntries();
+  if (!browser || !browser->window() || !browser->profile() ||
+      browser->profile()->IsOffTheRecord() ||
+      browser->IsAttemptingToCloseBrowser() || browser->IsDeleteScheduled()) {
+    return false;
+  }
+  if (GetInternalBrowserRole(browser->session_id().id()) !=
+      InternalBrowserRole::kFavoritesHost) {
+    return false;
+  }
+  const std::string profile_key =
+      browser->profile()->GetBaseName().AsUTF8Unsafe();
+  if (favorites_hosts_.contains(profile_key)) {
+    // Duplicate restored record (or restore raced a lazily created host).
+    // The caller discards the candidate.
+    return false;
+  }
+  HostEntry entry;
+  entry.profile = browser->profile()->GetWeakPtr();
+  entry.browser = browser->GetWeakPtr();
+  favorites_hosts_.insert_or_assign(profile_key, std::move(entry));
   return true;
 }
 

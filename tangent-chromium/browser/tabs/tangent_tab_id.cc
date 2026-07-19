@@ -46,6 +46,28 @@ bool TangentTabId::Restore(content::WebContents* contents,
 }
 
 // static
+bool TangentTabId::Migrate(content::WebContents* old_contents,
+                           content::WebContents* new_contents) {
+  const base::Uuid* old_id = Get(old_contents);
+  if (!old_id || !new_contents || new_contents == old_contents) {
+    return false;
+  }
+  // Copy before touching user data: `old_id` points into `old_contents`'
+  // storage and a same-pointer hazard is cheap to eliminate outright.
+  const base::Uuid value = *old_id;
+  if (const base::Uuid* existing = Get(new_contents)) {
+    if (*existing == value) {
+      return true;
+    }
+    // An interleaved GetOrCreate stamped a fresh identity on the replacement
+    // before the migration seam ran. The durable identity wins.
+    new_contents->RemoveUserData(UserDataKey());
+  }
+  CreateForWebContents(new_contents, value);
+  return true;
+}
+
+// static
 const base::Uuid* TangentTabId::Get(content::WebContents* contents) {
   TangentTabId* identity = contents ? FromWebContents(contents) : nullptr;
   return identity ? &identity->value() : nullptr;

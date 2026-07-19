@@ -169,13 +169,25 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
   // The committed presentation is the viewport's DISPLAYED tab, not the
   // host's active tab (which follows the focused viewport and may belong to
   // another window presenting the same space).
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   if (context.contents->IsBeingDestroyed() ||
-      TangentWorkspaceService::GetInstance()->DisplayedContents(
-          context.viewport_id) != context.contents ||
-      model->GetIndexOfWebContents(context.contents) == TabStripModel::kNoTab) {
+      service->DisplayedContents(context.viewport_id) != context.contents) {
     return false;
   }
-  return true;
+  if (model->GetIndexOfWebContents(context.contents) != TabStripModel::kNoTab) {
+    return true;
+  }
+  // Favorite display: the instance lives
+  // in the profile's FAVORITES host, not the committed space host. Same
+  // profile by construction; verify physical membership all the same.
+  if (service->DisplayedTabIsFavorite(context.viewport_id)) {
+    Browser* favorites_host =
+        service->FavoritesHostBrowser(context.viewport_id);
+    return favorites_host &&
+           favorites_host->tab_strip_model()->GetIndexOfWebContents(
+               context.contents) != TabStripModel::kNoTab;
+  }
+  return false;
 }
 
 DisplayContext DisplayContextRegistry::CommittedForViewport(

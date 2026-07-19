@@ -21,6 +21,12 @@ enum class InternalBrowserRole : int32_t {
   // Value 2 is reserved for the removed per-viewport presenter role. Never
   // reuse it: role values cross the narrow Browser::CreateParams boundary.
   kSpace = 3,
+  // One hidden Browser per profile owning that profile's LIVE favorite
+  // instances. Session-persisted and
+  // restored hidden exactly like kSpace. Its active tab is meaningless and
+  // never focus-synced. Values are append-only: they cross the
+  // Browser::CreateParams wiring and the session extra-data contract.
+  kFavoritesHost = 4,
 };
 
 struct InternalBrowserInfo {
@@ -28,7 +34,8 @@ struct InternalBrowserInfo {
   // Empty for permanent space hosts. Retained only for the bounded legacy
   // parking/import path.
   std::string viewport_id;
-  // Immutable creation-time identity for kSpace. Empty for legacy roles.
+  // Immutable creation-time identity for kSpace. Empty for every other role
+  // (a kFavoritesHost is identified by its Profile alone).
   std::string space_id;
 };
 

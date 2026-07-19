@@ -217,6 +217,10 @@ pub(super) struct SidebarView {
     /// drains the slide. Presentation only — the sheet replays the swipe's
     /// two-column slide between this space's column and the new active one.
     slide_from: Option<uuid::Uuid>,
+    /// The window-drag dead-zone probe cell (frame/drag_regions.rs), shared
+    /// with the root: this view's first-content-top probe bounds drag zone 1
+    /// (the sidebar's top area, up to the window top).
+    drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
     /// Per-column theme override, `Some` only for the duration of one
     /// [`Self::render_space_column`] build (set on entry, cleared before the
     /// element is returned). Every column-scoped render helper reads its
@@ -313,6 +317,10 @@ impl BrowserFrame {
 }
 
 impl SidebarView {
+    // The child-entity constructor convention: state + theme + bridge plus
+    // every shared cell this region actually needs;
+    // the drag-regions cell tipped it over clippy's default arity.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
@@ -321,6 +329,7 @@ impl SidebarView {
         last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
         drag_ui: Rc<RefCell<DragUi>>,
         swipe_ui: swipe::SwipeUi,
+        drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
     ) -> Self {
         SidebarView {
             state,
@@ -359,8 +368,20 @@ impl SidebarView {
             hairline_bottom: (false, std::time::Instant::now()),
             hairline_clock: AnimClock::new(),
             slide_from: None,
+            drag_regions,
             column_theme: None,
         }
+    }
+
+    /// Sidebar-scoped transient surfaces that must outrank the window-drag
+    /// zones (frame/drag_regions.rs): while any is up, the root pushes the
+    /// zones empty so a host-claimed rect can never steal its clicks.
+    pub(super) fn drag_zone_suppressed(&self) -> bool {
+        self.downloads_panel.is_some()
+            || self.dl_zone_hover
+            || self.dl_sheet_hover
+            || self.dl_hover_gone.is_some()
+            || self.acct_popover
     }
 
     /// The tokens for the surface being rendered RIGHT NOW: the per-column
@@ -1890,6 +1911,16 @@ impl SidebarView {
             .flex_col()
             .pt(bar_height)
             .px(theme.space.md)
+            // Drag-zone probe (Active column only, like the drop-zone
+            // probes): a zero-height in-flow marker whose top edge is where
+            // the sidebar's first content element (favorites grid or space
+            // header) begins — the bottom of window-drag zone 1.
+            .when(interactive, |col| {
+                col.child(drag_regions::drag_region_flow_probe(
+                    self.drag_regions.clone(),
+                    drag_regions::DragProbe::SidebarContentTop,
+                ))
+            })
             .when(show_favorites, |sidebar| {
                 let hovered = drag_over_favorites && dragging_regular;
                 let mut zone = div()

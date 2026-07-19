@@ -143,6 +143,7 @@ void WorkspaceCoordinator::ReleaseSpacePresentationAndHost(
     const SpaceId& space_id) {
   const SpaceRecord* space = state_.FindSpace(space_id);
   const std::optional<HostHandle> host = space ? space->host : std::nullopt;
+  const ProfileKey profile_key = space ? space->profile_key : ProfileKey();
   for (const ViewportRecord& viewport : state_.Snapshot().viewports) {
     if (viewport.pending &&
         viewport.pending->token.target_space_id == space_id) {
@@ -152,9 +153,12 @@ void WorkspaceCoordinator::ReleaseSpacePresentationAndHost(
     if (viewport.committed_space_id == space_id) {
       // Detach the space's contents from the viewport (GPUI Landing owns the
       // island) while the host Browser is still alive. The state mutation
-      // that follows clears both committed_space_id and displayed_tab_id.
+      // that follows clears both committed_space_id and displayed_tab. The
+      // profile's favorites host is NOT retired here — it is per-profile and
+      // outlives any one space.
       presentation_backend_->Replace(viewport.id, host, std::nullopt,
-                                     std::nullopt, /*require_target=*/false,
+                                     profile_key, std::nullopt,
+                                     /*require_target=*/false,
                                      /*excluded_tabs=*/{});
     }
   }
@@ -342,16 +346,22 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
   target = state_.FindSpace(token.target_space_id);
   const std::optional<HostHandle> target_host =
       target ? target->host : std::nullopt;
-  // Displayed-tab resolution at commit: prefer the
-  // viewport's previous displayed tab — for a same-space reselect it is
-  // still present and simply kept; for a cross-space switch it cannot
-  // resolve in the new host and the backend falls back to the host's active
-  // tab, then nearest-by-index, skipping tabs displayed by other viewports.
-  const ViewportRecord* viewport = state_.FindViewport(token.viewport_id);
+  const ProfileKey target_profile_key =
+      target ? target->profile_key : ProfileKey();
+  // Displayed-tab resolution at commit: prefer the viewport's REMEMBERED
+  // last-displayed tab for the target space — returning to a space shows what
+  // the user last viewed THERE, including a favorite instance. The memory is
+  // remembered intent: the backend re-validates it (still exists, unclaimed)
+  // and falls back to the host's active tab, then nearest-by-index, skipping
+  // tabs displayed by other viewports. A same-space reselect is the degenerate
+  // case (memory == current displayed tab).
+  const DisplayedTab* remembered = state_.LastDisplayedForSpace(
+      token.viewport_id, token.target_space_id);
   const std::optional<TabId> preferred_tab =
-      viewport ? viewport->displayed_tab_id : std::nullopt;
+      remembered ? std::make_optional(remembered->tab_id) : std::nullopt;
   const PresentationReplaceResult replaced = presentation_backend_->Replace(
-      token.viewport_id, old_host, target_host, preferred_tab,
+      token.viewport_id, old_host, target_host, target_profile_key,
+      preferred_tab,
       /*require_target=*/false,
       TabsDisplayedByOtherViewports(token.viewport_id));
   if (!replaced.success) {
@@ -403,18 +413,21 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
     finish(TabSelectionOutcome::kClaimedByOtherViewport);
     return;
   }
-  const std::optional<HostHandle> host = HostForCommittedViewport(viewport_id);
-  if (!host) {
-    // A hostless (empty) committed space has no live tabs to select.
-    finish(TabSelectionOutcome::kInvalidRequest);
-    return;
-  }
+  // A hostless (empty) committed space is still selectable INTO for a
+  // favorite: the instance lives in the profile's favorites host, not the
+  // space host. The backend fails closed
+  // when the tab resolves in neither host.
+  const SpaceRecord* committed = state_.CommittedSpace(viewport_id);
+  const std::optional<HostHandle> host =
+      committed ? committed->host : std::nullopt;
+  const ProfileKey profile_key =
+      committed ? committed->profile_key : ProfileKey();
   // Run the checked native effect even when tab_id is already the displayed
-  // tab: Replace re-asserts the attachment (the host's hidden BrowserView
+  // tab: Replace re-asserts the attachment (a hidden host BrowserView
   // can transiently re-parent a newly activated contents; see the
   // production backend).
   const PresentationReplaceResult replaced = presentation_backend_->Replace(
-      viewport_id, host, host, tab_id, /*require_target=*/true,
+      viewport_id, host, host, profile_key, tab_id, /*require_target=*/true,
       TabsDisplayedByOtherViewports(viewport_id));
   if (!replaced.success) {
     finish(TabSelectionOutcome::kPresentationFailed);
@@ -448,22 +461,35 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
   }
   // Re-derivation of the committed presentation effect, never focus. The
   // displayed tab is re-validated:
-  //   - focused viewport: prefer the HOST'S ACTIVE tab (target_tab nullopt).
-  //     Host activation follows focus, so this is normally the viewport's
-  //     own displayed tab; when Chromium itself moved activation (foreground
-  //     window.open, close-selects-neighbor), the focused viewport follows
-  //     it — this is the displayed-tab update seam for foreground tab
-  //     activation.
+  //   - focused viewport displaying a SPACE-HOST tab (or nothing): prefer
+  //     the HOST'S ACTIVE tab (target_tab nullopt). Host activation follows
+  //     focus, so this is normally the viewport's own displayed tab; when
+  //     Chromium itself moved activation (foreground window.open,
+  //     close-selects-neighbor), the focused viewport follows it — this is
+  //     the displayed-tab update seam for foreground tab activation.
+  //   - focused viewport displaying a FAVORITE: prefer the favorite. The space
+  //     host's active tab does not follow a favorite display, so it is stale by
+  //     construction and adopting it would kick the user off the favorite on
+  //     every routine refresh. Explicit transitions off a favorite are
+  //     SelectTab and the space switch.
   //   - unfocused viewport: prefer its current displayed tab, so it keeps
   //     its independent tab across host activation churn; only a
   //     gone/claimed tab falls back (host active, then nearest-by-index).
   // Either way the resolved tab is recorded, so a fallback updates state.
+  const SpaceRecord* committed = state_.CommittedSpace(viewport_id);
   const std::optional<HostHandle> host =
-      HostForCommittedViewport(viewport_id);
+      committed ? committed->host : std::nullopt;
+  const ProfileKey profile_key =
+      committed ? committed->profile_key : ProfileKey();
+  const bool keep_displayed =
+      viewport->displayed_tab &&
+      (!viewport->focused || viewport->displayed_tab->is_favorite);
   const std::optional<TabId> preferred_tab =
-      viewport->focused ? std::nullopt : viewport->displayed_tab_id;
+      keep_displayed ? std::make_optional(viewport->displayed_tab->tab_id)
+                     : std::nullopt;
   const PresentationReplaceResult replaced = presentation_backend_->Replace(
-      viewport_id, host, host, preferred_tab, /*require_target=*/false,
+      viewport_id, host, host, profile_key, preferred_tab,
+      /*require_target=*/false,
       TabsDisplayedByOtherViewports(viewport_id));
   if (!replaced.success) {
     finish(RefreshOutcome::kPresentationFailed);
@@ -509,8 +535,8 @@ std::vector<TabId> WorkspaceCoordinator::TabsDisplayedByOtherViewports(
     const ViewportId& viewport_id) const {
   std::vector<TabId> excluded;
   for (const ViewportRecord& viewport : state_.Snapshot().viewports) {
-    if (viewport.id != viewport_id && viewport.displayed_tab_id) {
-      excluded.push_back(*viewport.displayed_tab_id);
+    if (viewport.id != viewport_id && viewport.displayed_tab) {
+      excluded.push_back(viewport.displayed_tab->tab_id);
     }
   }
   return excluded;
@@ -519,12 +545,19 @@ std::vector<TabId> WorkspaceCoordinator::TabsDisplayedByOtherViewports(
 void WorkspaceCoordinator::ActivateDisplayedTabIfFocused(
     const ViewportId& viewport_id) {
   const ViewportRecord* viewport = state_.FindViewport(viewport_id);
-  if (!viewport || !viewport->focused || !viewport->displayed_tab_id) {
+  if (!viewport || !viewport->focused || !viewport->displayed_tab) {
+    return;
+  }
+  // Favorites-host spec, 2026-07-20: a displayed FAVORITE never drives any
+  // host activation. The favorites host's active tab is meaningless, and
+  // activating the instance in a space host is the cross-space active-tab
+  // leak this design removes.
+  if (viewport->displayed_tab->is_favorite) {
     return;
   }
   const std::optional<HostHandle> host = HostForCommittedViewport(viewport_id);
   if (host) {
-    host_backend_->ActivateTab(*host, *viewport->displayed_tab_id);
+    host_backend_->ActivateTab(*host, viewport->displayed_tab->tab_id);
   }
 }
 

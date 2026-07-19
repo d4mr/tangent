@@ -276,6 +276,13 @@ impl ThemePickerView {
         }
     }
 
+    /// Whether the picker popover is open. The root's window-drag zone
+    /// gating (frame/drag_regions.rs) reads it each render: the zones push
+    /// empty while any overlay is up.
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
     /// Toggle the picker popover.
     pub(super) fn toggle(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;

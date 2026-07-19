@@ -23,6 +23,14 @@ ProfileKey Profile(int value) {
   return ProfileKey("profile-" + std::to_string(value));
 }
 
+DisplayedTab SpaceTab(const std::string& id) {
+  return DisplayedTab{TabId(id), /*is_favorite=*/false};
+}
+
+DisplayedTab Favorite(const std::string& id) {
+  return DisplayedTab{TabId(id), /*is_favorite=*/true};
+}
+
 void ExpectValid(const WorkspaceState& state) {
   std::string error;
   EXPECT_TRUE(state.CheckInvariants(&error)) << error;
@@ -87,11 +95,11 @@ TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
 
   // A displayed tab requires a committed space.
-  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-1")),
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-1")),
             Status::kInvalidStage);
-  EXPECT_EQ(state.SetDisplayedTab(Viewport(3), TabId("tab-1")),
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(3), SpaceTab("tab-1")),
             Status::kNotFound);
-  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), TabId("")),
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("")),
             Status::kInvalidArgument);
 
   SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
@@ -99,27 +107,91 @@ TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
   SelectionToken second = BeginAndReady(state, Viewport(2), Space(1));
   ASSERT_EQ(state.CommitSelection(second), Status::kOk);
 
-  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-1")), Status::kOk);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-1")), Status::kOk);
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(1));
 
-  // The tab claim is exclusive; another tab in the same space is fine.
-  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), TabId("tab-1")),
+  // The tab claim is exclusive — regardless of host kind (a favorite
+  // instance is one shared tab); another tab in the same space is fine.
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-1")),
             Status::kClaimedByOtherViewport);
-  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), TabId("tab-2")), Status::kOk);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), Favorite("tab-1")),
+            Status::kClaimedByOtherViewport);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-2")), Status::kOk);
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-2"))->id, Viewport(2));
 
   // Same-value set is an Ok no-op without a revision bump.
   const uint64_t revision = state.revision();
-  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-1")), Status::kOk);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-1")), Status::kOk);
   EXPECT_EQ(state.revision(), revision);
 
   // Clearing releases the derived claim; the other viewport may then take
   // the tab (its own previous claim on tab-2 is simply replaced).
   EXPECT_EQ(state.SetDisplayedTab(Viewport(1), std::nullopt), Status::kOk);
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
-  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), TabId("tab-1")), Status::kOk);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-1")), Status::kOk);
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(2));
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-2")), nullptr);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, PerSpaceMemoryFollowsDisplayedTab) {
+  // Every displayed-tab set records the per-(viewport, space) memory entry; a
+  // clear erases it; commits keep the OLD space's entry so returning to that
+  // space can consult it.
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+
+  SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
+  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), Favorite("fav-1")), Status::kOk);
+  const DisplayedTab* memory =
+      state.LastDisplayedForSpace(Viewport(1), Space(1));
+  ASSERT_NE(memory, nullptr);
+  EXPECT_EQ(*memory, Favorite("fav-1"));
+
+  // Committing space 2 clears the displayed tab but keeps space 1's memory.
+  SelectionToken second = BeginAndReady(state, Viewport(1), Space(2));
+  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab.has_value());
+  memory = state.LastDisplayedForSpace(Viewport(1), Space(1));
+  ASSERT_NE(memory, nullptr);
+  EXPECT_EQ(*memory, Favorite("fav-1"));
+  ExpectValid(state);
+
+  // The SAME favorite instance may be displayed (and remembered) for space 2
+  // too — per-profile favorites are shared across that profile's spaces.
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), Favorite("fav-1")), Status::kOk);
+  EXPECT_EQ(*state.LastDisplayedForSpace(Viewport(1), Space(2)),
+            Favorite("fav-1"));
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-2")), Status::kOk);
+  EXPECT_EQ(*state.LastDisplayedForSpace(Viewport(1), Space(2)),
+            SpaceTab("tab-2"));
+
+  // A clear (Landing) erases the committed space's entry only.
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), std::nullopt), Status::kOk);
+  EXPECT_EQ(state.LastDisplayedForSpace(Viewport(1), Space(2)), nullptr);
+  EXPECT_NE(state.LastDisplayedForSpace(Viewport(1), Space(1)), nullptr);
+
+  // Removing a space purges its memory in every viewport.
+  ASSERT_EQ(state.RemoveSpace(Space(1)), Status::kOk);
+  EXPECT_EQ(state.LastDisplayedForSpace(Viewport(1), Space(1)), nullptr);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, ProfileRebindPurgesSpaceMemory) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
+  ASSERT_EQ(state.CommitSelection(token), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), Favorite("fav-1")), Status::kOk);
+
+  // Remembered tabs lived in the old profile's hosts; the rebind drops them.
+  ASSERT_EQ(state.RebindSpaceProfile(Space(1), Profile(2)), Status::kOk);
+  EXPECT_EQ(state.LastDisplayedForSpace(Viewport(1), Space(1)), nullptr);
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab.has_value());
   ExpectValid(state);
 }
 
@@ -131,17 +203,17 @@ TEST(WorkspaceStateTest, CommitAndSpaceTransactionsClearDisplayedTab) {
 
   SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
   ASSERT_EQ(state.CommitSelection(first), Status::kOk);
-  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-1")), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-1")), Status::kOk);
 
   // Committing another space clears the (previous space's) displayed tab;
   // the coordinator records the freshly resolved one right after commit.
   SelectionToken second = BeginAndReady(state, Viewport(1), Space(2));
   ASSERT_EQ(state.CommitSelection(second), Status::kOk);
-  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab_id.has_value());
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab.has_value());
 
-  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-2")), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-2")), Status::kOk);
   ASSERT_EQ(state.RebindSpaceProfile(Space(2), Profile(2)), Status::kOk);
-  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab_id.has_value());
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab.has_value());
   ExpectValid(state);
 }
 
@@ -227,13 +299,13 @@ TEST(WorkspaceStateTest, RemoveSpaceAtomicallyRetiresAllReferences) {
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
   SelectionToken committed = BeginAndReady(state, Viewport(1), Space(1));
   ASSERT_EQ(state.CommitSelection(committed), Status::kOk);
-  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), TabId("tab-1")), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-1")), Status::kOk);
   ASSERT_EQ(state.BeginSelection(Viewport(2), Space(2)).status, Status::kOk);
 
   ASSERT_EQ(state.RemoveSpace(Space(1)), Status::kOk);
   EXPECT_EQ(state.FindSpace(Space(1)), nullptr);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->committed_space_id.has_value());
-  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab_id.has_value());
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab.has_value());
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
   EXPECT_TRUE(state.FindViewport(Viewport(2))->pending.has_value());
   EXPECT_EQ(state.BindHost(Space(2), Profile(1), HostHandle(1)), Status::kOk);
@@ -347,13 +419,21 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
           state.Snapshot();
           break;
         case 14: {
-          const TabId tab = TabId("tab-" + std::to_string(a));
+          const DisplayedTab tab{TabId("tab-" + std::to_string(a)),
+                                 /*is_favorite=*/(a & 4) != 0};
           if ((a & 3) == 0) {
             state.SetDisplayedTab(viewport, std::nullopt);
           } else if (state.SetDisplayedTab(viewport, tab) == Status::kOk) {
-            const ViewportRecord* claimant = state.DisplayingViewport(tab);
+            const ViewportRecord* claimant =
+                state.DisplayingViewport(tab.tab_id);
             ASSERT_TRUE(claimant);
             EXPECT_EQ(claimant->id, viewport);
+            const ViewportRecord* record = state.FindViewport(viewport);
+            ASSERT_TRUE(record && record->committed_space_id);
+            const DisplayedTab* memory = state.LastDisplayedForSpace(
+                viewport, *record->committed_space_id);
+            ASSERT_TRUE(memory);
+            EXPECT_EQ(*memory, tab);
           }
           break;
         }

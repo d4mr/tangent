@@ -136,16 +136,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         state.Snapshot();
         break;
       case 14: {
-        // Displayed-tab claim: set/clear a viewport's displayed tab and audit
-        // that a granted claim is exclusive and derivable.
-        const TabId tab = TabFor(a);
+        // Displayed-tab claim: set/clear a viewport's displayed tab (space
+        // host or favorites-host instance) and audit that a granted claim is
+        // exclusive, derivable, and mirrored into the per-space memory.
+        const DisplayedTab tab{TabFor(a), /*is_favorite=*/(b & 4) != 0};
         if ((a & 3) == 0) {
           state.SetDisplayedTab(viewport, std::nullopt);
         } else {
           const Status status = state.SetDisplayedTab(viewport, tab);
           if (status == Status::kOk) {
-            const ViewportRecord* claimant = state.DisplayingViewport(tab);
+            const ViewportRecord* claimant =
+                state.DisplayingViewport(tab.tab_id);
             CHECK(claimant && claimant->id == viewport);
+            const ViewportRecord* record = state.FindViewport(viewport);
+            CHECK(record && record->committed_space_id);
+            const DisplayedTab* memory = state.LastDisplayedForSpace(
+                viewport, *record->committed_space_id);
+            CHECK(memory && *memory == tab);
           } else {
             CHECK(status == Status::kNotFound ||
                   status == Status::kInvalidStage ||

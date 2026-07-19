@@ -32,6 +32,7 @@ use gpui_component::input::{InputEvent, InputState};
 mod account;
 mod anim;
 mod drag;
+mod drag_regions;
 mod editors;
 mod history;
 mod landing;
@@ -480,6 +481,13 @@ pub fn create_window(
                                 InputEvent::Focus | InputEvent::Blur => {}
                             },
                         );
+                        // The window-drag dead-zone probe cell (frame/
+                        // drag_regions.rs): the top bar writes its cluster
+                        // bounds, the sidebar its first-content top, the
+                        // root the toggle-button bounds + per-frame flags;
+                        // the root's last paint probe assembles and pushes.
+                        let drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
+                            Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
                         // The top bar owns the loading-pill clock and renders
                         // the gutter + URL strip; the root keeps only the
                         // positioned wrapper.
@@ -488,6 +496,7 @@ pub fn create_window(
                                 state_for_view.clone(),
                                 theme_shared.clone(),
                                 bridge.clone(),
+                                drag_regions.clone(),
                             )
                         });
                         // Window-aware subscription: opening the palette moves
@@ -549,6 +558,7 @@ pub fn create_window(
                                 last_mouse.clone(),
                                 drag_ui.clone(),
                                 swipe_ui.clone(),
+                                drag_regions.clone(),
                             )
                         });
                         // Window-aware subscription: opening the palette moves
@@ -606,6 +616,7 @@ pub fn create_window(
                         BrowserFrame {
                             state: state_for_view.clone(),
                             drag_ui,
+                            drag_regions,
                             bridge,
                             focus_handle,
                             theme: Theme::default_dark(),
@@ -771,6 +782,13 @@ pub struct BrowserFrame {
     /// move/up listeners, and the ghost; the sidebar view holds a clone for
     /// its drop-zone canvas probes and insert-line/zone-hover rendering.
     drag_ui: Rc<RefCell<DragUi>>,
+    /// The window-drag dead-zone probe cell (frame/drag_regions.rs): probes
+    /// on the top bar, the sidebar, and this root record real chrome bounds
+    /// each paint; the root render writes the enable/geometry flags; the
+    /// frame's LAST paint probe assembles the zones and pushes them to the
+    /// host on change (`HostEvent::WindowDragZones`). The host NSView claims
+    /// the rects in hitTest and starts the native window drag on mouse-down.
+    drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
     /// Cloneable chrome→host event pipe; [`BrowserFrame::emit`] delegates
     /// here, and child entities split out of this view get their own clone.
     bridge: HostBridge,
@@ -1310,6 +1328,10 @@ impl Render for BrowserFrame {
         // full-window while fullscreen), so the web content fills the screen.
         // Keep focus + key routing so Escape/F exit fullscreen reach the page.
         if fullscreen {
+            // Fullscreen paints no chrome and skips the drag-zone assembler
+            // below — push the zones empty (deduped) so no host-claimed rect
+            // can steal clicks over the fullscreen content.
+            drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
             return div()
                 .id("browser-frame")
                 .size_full()
@@ -1335,6 +1357,50 @@ impl Render for BrowserFrame {
             || (!library_open
                 && ((collapsed_flag && !sidebar_animating)
                     || (sidebar_autohide && !sidebar_peek)));
+
+        // Window-drag dead zones (frame/drag_regions.rs): write this frame's
+        // enable/geometry flags into the probe cell; the assembler (the LAST
+        // child below) reads it at paint time. `enabled` goes false in every
+        // state where an overlay, a live gesture, or an animation could make
+        // the probed bounds lie about what is on screen — the zones push
+        // empty then, so interactive surfaces always win.
+        {
+            let zones_enabled = {
+                let s = self.state.borrow();
+                s.tab_menu.is_none()
+                    && s.icon_picker_space.is_none()
+                    && s.boost_editor.is_none()
+                    && s.rename_space.is_none()
+                    && s.rename_tab.is_none()
+                    && s.rename_saved_folder.is_none()
+                    && !s.sidebar_resizing
+            } && !library_open
+                && !slide_live
+                && !self.site_menu_open
+                && self.space_menu_pos.is_none()
+                && !self.palette.read(cx).is_open()
+                && !self.history_panel.read(cx).is_open()
+                && !self.theme_picker.read(cx).is_open()
+                && self.swipe_ui.borrow().is_none()
+                && self.drag_ui.borrow().tab_drag.is_none()
+                && !self.sidebar.read(cx).drag_zone_suppressed();
+            let mut dz = self.drag_regions.borrow_mut();
+            dz.enabled = zones_enabled;
+            dz.window = (
+                f32::from(viewport_size.width),
+                f32::from(viewport_size.height),
+            );
+            dz.sidebar_width = f32::from(sidebar_width);
+            dz.sidebar_expanded = !sidebar_hidden && !collapsed_flag && !sidebar_animating;
+            dz.edge_strip = !library_open
+                && ((collapsed_flag && !sidebar_animating)
+                    || (sidebar_autohide && !sidebar_peek && !collapsed_flag));
+            if collapsed_flag {
+                // The toggle button is not built while collapsed; a paint
+                // probe cannot clear itself.
+                dz.toggle_button = None;
+            }
+        }
         let sidebar = if sidebar_hidden {
             None
         } else {
@@ -1784,6 +1850,14 @@ impl Render for BrowserFrame {
                             crate::icons::PANEL_LEFT,
                             px(15.0),
                             theme.text_muted,
+                        ))
+                        // Drag-zone probe: the control cluster's right/bottom
+                        // edges (traffic lights + this button share the row)
+                        // bound the sidebar-top drag zone; cleared by the
+                        // render-side flag write while collapsed.
+                        .child(drag_regions::drag_region_probe(
+                            self.drag_regions.clone(),
+                            drag_regions::DragProbe::ToggleButton,
                         )),
                 )
             })
@@ -1981,6 +2055,16 @@ impl Render for BrowserFrame {
             self.ghost_morph = None;
             self.prev_as_tile = false;
         }
+
+        // Window-drag dead zones: the assembler MUST be the last child so its
+        // paint runs after every probe of the frame has recorded this frame's
+        // bounds. It computes the zones, dedups, and pushes
+        // `HostEvent::WindowDragZones` (deferred-FIFO) on change.
+        root = root.child(drag_regions::drag_zone_assembler(
+            self.drag_regions.clone(),
+            self.drag_ui.clone(),
+            self.bridge.clone(),
+        ));
 
         root
     }

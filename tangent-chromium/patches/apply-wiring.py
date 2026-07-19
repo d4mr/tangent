@@ -2230,7 +2230,9 @@ EDITS = [
         "          ShouldRestoreToExistingBrowser()) {\n"
         "        // The first set of tabs is added to the existing browser.\n"
         "        browser = browser_;\n",
-        "!tangent::IsSpaceSessionWindow(window->extra_data) &&\n"
+        # Marker matches BOTH the space-only edit and the favorites-host
+        # generalization applied further below (b2).
+        "SessionWindow(window->extra_data) &&\n"
         "          ShouldRestoreToExistingBrowser()",
     ),
     # c. Never promote a hidden host to WindowShowState::kNormal when no other
@@ -2248,8 +2250,10 @@ EDITS = [
         "          show_state = ui::mojom::WindowShowState::kNormal;\n"
         "          has_visible_browser = true;\n"
         "        }\n",
+        # Marker matches BOTH the space-only edit and the favorites-host
+        # generalization applied further below (c2).
         "!has_visible_browser &&\n"
-        "            !tangent::IsSpaceSessionWindow(window->extra_data)",
+        "            !tangent::Is",
     ),
     # d. Creation-time identity: role + SpaceId enter CreateParams before
     #    Browser::Create (mirrors the vertical-tab-strip extra-data block), so
@@ -2452,6 +2456,123 @@ EDITS = [
         "  if (tab_restore_service && notify_restore_service &&\n"
         "      !tangent::IsInternalBrowser(this)) {\n",
         "notify_restore_service &&\n      !tangent::IsInternalBrowser(this)",
+    ),
+    # ---- Per-profile favorites host ----
+    # The hunks below extend the ALREADY-APPLIED SessionService-cutover edits
+    # above (they anchor on that patched text, so they apply cleanly to both
+    # a freshly wired tree and one carrying the earlier markers). A hidden
+    # kFavoritesHost Browser per profile persists/restores exactly like a
+    # kSpace host: tagged window extra data, hidden restore, hand-over to the
+    # workspace layer for adoption. Role values are append-only.
+    (
+        "chrome/browser/ui/browser.h",
+        " host. Kept as\n",
+        " host, 4 = per-profile favorites host. Kept as\n",
+        "4 = per-profile favorites host",
+    ),
+    # a2. Hidden-window bookkeeping covers every session-tagged internal
+    # role. The replacement RETAINS the original hunk's applied-marker phrase
+    # ("hidden space hosts never participate in visible-window") so re-runs
+    # keep skipping the space hunk above.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "      // Tangent: hidden space hosts never participate in visible-window\n"
+        "      // bookkeeping.\n"
+        "      if (tangent::IsSpaceSessionWindow(window->extra_data)) {\n",
+        "      // Tangent: hidden space hosts never participate in visible-window\n"
+        "      // bookkeeping — nor favorites hosts (any session-tagged internal\n"
+        "      // role).\n"
+        "      if (tangent::IsTangentInternalSessionWindow(window->extra_data)) {\n",
+        "nor favorites hosts (any session-tagged internal",
+    ),
+    # b2. Never merge any internal host's tabs into the visible browser.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "          !tangent::IsSpaceSessionWindow(window->extra_data) &&\n"
+        "          ShouldRestoreToExistingBrowser()) {\n",
+        "          !tangent::IsTangentInternalSessionWindow(window->extra_data) &&\n"
+        "          ShouldRestoreToExistingBrowser()) {\n",
+        "!tangent::IsTangentInternalSessionWindow(window->extra_data) &&\n"
+        "          ShouldRestoreToExistingBrowser()",
+    ),
+    # c2. Never promote any internal host to a visible show state.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "        if (!has_visible_browser &&\n"
+        "            !tangent::IsSpaceSessionWindow(window->extra_data)) {\n",
+        "        if (!has_visible_browser &&\n"
+        "            !tangent::IsTangentInternalSessionWindow(window->extra_data)) {\n",
+        "!has_visible_browser &&\n"
+        "            !tangent::IsTangentInternalSessionWindow(window->extra_data)",
+    ),
+    # d2. Creation-time identity for restored favorites hosts (no SpaceId —
+    #     the owning profile IS the identity).
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "    if (tangent::IsSpaceSessionWindow(extra_data)) {\n"
+        "      params.tangent_internal_browser_role =\n"
+        "          static_cast<int32_t>(tangent::InternalBrowserRole::kSpace);\n"
+        "      params.tangent_space_id =\n"
+        "          tangent::SpaceUuidForSessionWindow(extra_data);\n"
+        "    }\n",
+        "    if (tangent::IsSpaceSessionWindow(extra_data)) {\n"
+        "      params.tangent_internal_browser_role =\n"
+        "          static_cast<int32_t>(tangent::InternalBrowserRole::kSpace);\n"
+        "      params.tangent_space_id =\n"
+        "          tangent::SpaceUuidForSessionWindow(extra_data);\n"
+        "    } else if (tangent::IsFavoritesSessionWindow(extra_data)) {\n"
+        "      params.tangent_internal_browser_role = static_cast<int32_t>(\n"
+        "          tangent::InternalBrowserRole::kFavoritesHost);\n"
+        "    }\n",
+        "tangent::InternalBrowserRole::kFavoritesHost);",
+    ),
+    # Rebuild re-emit for the favorites-host tag (same compaction hazard as
+    # the space-host tags: an untagged restored host becomes a visible
+    # window). Anchored on the tail of the applied space-host block, INSIDE
+    # the same kSessionRestore gate.
+    (
+        "chrome/browser/sessions/session_service_base.cc",
+        "      command_storage_manager()->AppendRebuildCommand(\n"
+        "          sessions::CreateAddWindowExtraDataCommand(\n"
+        "              browser->session_id(),\n"
+        "              tangent::kSessionWindowSpaceUuidKey,\n"
+        "              tangent_info->space_id));\n"
+        "    }\n"
+        "  }\n",
+        "      command_storage_manager()->AppendRebuildCommand(\n"
+        "          sessions::CreateAddWindowExtraDataCommand(\n"
+        "              browser->session_id(),\n"
+        "              tangent::kSessionWindowSpaceUuidKey,\n"
+        "              tangent_info->space_id));\n"
+        "    }\n"
+        "    if (const tangent::InternalBrowserInfo* tangent_info =\n"
+        "            tangent::GetInternalBrowserInfo(browser->session_id().id());\n"
+        "        tangent_info &&\n"
+        "        tangent_info->role ==\n"
+        "            tangent::InternalBrowserRole::kFavoritesHost) {\n"
+        "      command_storage_manager()->AppendRebuildCommand(\n"
+        "          sessions::CreateAddWindowExtraDataCommand(\n"
+        "              browser->session_id(),\n"
+        "              tangent::kSessionWindowRoleKey,\n"
+        "              tangent::kSessionWindowRoleFavoritesValue));\n"
+        "    }\n"
+        "  }\n",
+        "tangent::kSessionWindowRoleFavoritesValue));",
+    ),
+    # Write side: BrowserWindowFeatures owns a TangentWindowTagController for
+    # BOTH session-persisted internal roles (the controller itself picks the
+    # tangent.role value from the registry).
+    (
+        "chrome/browser/ui/browser_window/internal/browser_window_features.cc",
+        "    if (tangent::GetInternalBrowserRole(browser->GetSessionID().id()) ==\n"
+        "        tangent::InternalBrowserRole::kSpace) {\n"
+        "      tangent_window_tag_controller_ =\n",
+        "    if (const tangent::InternalBrowserRole tangent_role =\n"
+        "            tangent::GetInternalBrowserRole(browser->GetSessionID().id());\n"
+        "        tangent_role == tangent::InternalBrowserRole::kSpace ||\n"
+        "        tangent_role == tangent::InternalBrowserRole::kFavoritesHost) {\n"
+        "      tangent_window_tag_controller_ =\n",
+        "tangent_role == tangent::InternalBrowserRole::kFavoritesHost",
     ),
 ]
 

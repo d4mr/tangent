@@ -67,14 +67,36 @@ struct SpaceRecord {
   friend bool operator==(const SpaceRecord&, const SpaceRecord&) = default;
 };
 
+// What a viewport presents. Tab ids are unique across hosts, so the id alone
+// identifies the instance; `is_favorite` records WHICH host kind the backend
+// resolved it in. The state never resolves either — the flag exists so activation
+// gating, refresh preference, and projections stay checkable without a live
+// model: a favorite display does NOT require the tab to be in the committed
+// space's host, and the space host's active tab must never follow it.
+struct DisplayedTab {
+  TabId tab_id;
+  bool is_favorite = false;
+
+  friend bool operator==(const DisplayedTab&, const DisplayedTab&) = default;
+};
+
 struct ViewportRecord {
   ViewportId id;
   std::optional<SpaceId> committed_space_id;
   // The tab this viewport presents: a per-viewport product fact, distinct from the host
-  // TabStripModel's single active tab (which follows the FOCUSED viewport).
-  // Valid only while committed_space_id is set; a tab is displayed by at
-  // most one viewport (a native contents view has one parent).
-  std::optional<TabId> displayed_tab_id;
+  // TabStripModel's single active tab (which follows the FOCUSED viewport,
+  // and only for non-favorite displays). Valid only while committed_space_id
+  // is set; a tab is displayed by at most one viewport (a native contents
+  // view has one parent).
+  std::optional<DisplayedTab> displayed_tab;
+  // Per-(viewport, space) last-displayed memory: what this viewport last
+  // presented for each space, written on every displayed-tab change and
+  // consulted at space-commit resolution BEFORE the host-active fallback, so
+  // returning to a space shows what the user last viewed THERE. Values are
+  // remembered intent, not claims: the backend re-validates
+  // existence/unclaimed-ness at commit time. Keys always reference catalog
+  // spaces (purged with the space).
+  std::map<SpaceId, DisplayedTab> last_displayed_by_space;
   std::optional<PendingSelection> pending;
   bool focused = false;
 
@@ -129,9 +151,18 @@ class WorkspaceState {
   // displayed by another viewport is rejected with kClaimedByOtherViewport
   // (since the multi-window same-space change, that status means TAB claimed
   // — spaces are no longer exclusively claimed). Setting the current value
-  // is an Ok no-op without a revision bump.
+  // is an Ok no-op without a revision bump. A successful non-null set also
+  // records the value in the viewport's per-space last-displayed memory for
+  // the committed space; a clear erases that space's memory entry (the
+  // presentation fell back to Landing, so there is nothing to return to).
   Status SetDisplayedTab(const ViewportId& viewport_id,
-                         std::optional<TabId> tab_id);
+                         std::optional<DisplayedTab> displayed);
+
+  // The viewport's remembered last-displayed tab for `space_id`, or null.
+  // Remembered intent only — consumers must re-validate against the live
+  // backend before presenting it.
+  const DisplayedTab* LastDisplayedForSpace(const ViewportId& viewport_id,
+                                            const SpaceId& space_id) const;
 
   BeginSelectionResult BeginSelection(const ViewportId& viewport_id,
                                       const SpaceId& target_space_id);

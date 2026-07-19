@@ -18,6 +18,19 @@ bool IsSpaceSessionWindow(
   return it != extra_data.end() && it->second == kSessionWindowRoleSpaceValue;
 }
 
+bool IsFavoritesSessionWindow(
+    const std::map<std::string, std::string>& extra_data) {
+  auto it = extra_data.find(kSessionWindowRoleKey);
+  return it != extra_data.end() &&
+         it->second == kSessionWindowRoleFavoritesValue;
+}
+
+bool IsTangentInternalSessionWindow(
+    const std::map<std::string, std::string>& extra_data) {
+  return IsSpaceSessionWindow(extra_data) ||
+         IsFavoritesSessionWindow(extra_data);
+}
+
 std::string SpaceUuidForSessionWindow(
     const std::map<std::string, std::string>& extra_data) {
   auto it = extra_data.find(kSessionWindowSpaceUuidKey);
@@ -27,10 +40,16 @@ std::string SpaceUuidForSessionWindow(
 void MaybeAdoptRestoredSpaceHost(
     const std::map<std::string, std::string>& extra_data,
     Browser* browser) {
-  if (!browser || !IsSpaceSessionWindow(extra_data)) {
+  if (!browser) {
     return;
   }
-  AdoptRestoredSpaceHost(SpaceUuidForSessionWindow(extra_data), browser);
+  if (IsSpaceSessionWindow(extra_data)) {
+    AdoptRestoredSpaceHost(SpaceUuidForSessionWindow(extra_data), browser);
+  } else if (IsFavoritesSessionWindow(extra_data)) {
+    // The favorites host: same hidden-restore path, per-profile identity
+    // (catalog validation = the profile exists and is regular).
+    AdoptRestoredFavoritesHost(browser);
+  }
 }
 
 TangentWindowTagController::TangentWindowTagController(
@@ -39,12 +58,18 @@ TangentWindowTagController::TangentWindowTagController(
     : session_service_(session_service),
       session_id_(browser->GetSessionID()) {
   const InternalBrowserInfo* info = GetInternalBrowserInfo(session_id_.id());
-  if (!info || info->role != InternalBrowserRole::kSpace ||
-      info->space_id.empty() || !session_service_) {
+  if (info && session_service_) {
+    if (info->role == InternalBrowserRole::kSpace && !info->space_id.empty()) {
+      role_value_ = kSessionWindowRoleSpaceValue;
+      space_id_ = info->space_id;
+    } else if (info->role == InternalBrowserRole::kFavoritesHost) {
+      role_value_ = kSessionWindowRoleFavoritesValue;
+    }
+  }
+  if (role_value_.empty()) {
     session_service_ = nullptr;
     return;
   }
-  space_id_ = info->space_id;
   session_service_->AddObserver(this);
 
   // AddWindowExtraData is silently dropped until the SessionService tracks
@@ -94,9 +119,11 @@ void TangentWindowTagController::WriteTags() {
     return;
   }
   session_service_->AddWindowExtraData(session_id_, kSessionWindowRoleKey,
-                                       kSessionWindowRoleSpaceValue);
-  session_service_->AddWindowExtraData(session_id_, kSessionWindowSpaceUuidKey,
-                                       space_id_);
+                                       role_value_);
+  if (!space_id_.empty()) {
+    session_service_->AddWindowExtraData(session_id_,
+                                         kSessionWindowSpaceUuidKey, space_id_);
+  }
 }
 
 }  // namespace tangent

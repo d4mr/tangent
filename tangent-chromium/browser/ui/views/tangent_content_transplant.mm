@@ -21,9 +21,11 @@
 #include "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
+#include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/views/controls/native/native_view_host.h"
@@ -31,6 +33,14 @@
 namespace tangent {
 
 namespace {
+
+// Diagnostic-only uuid rendering; never stamps an identity (GetOrCreate is
+// forbidden here — a fresh discard-replacement contents must reach the
+// migration seam in TangentBrowserView::OnTabStripModelChanged unstamped).
+std::string TabUuidForLog(content::WebContents* contents) {
+  const base::Uuid* uuid = TangentTabId::Get(contents);
+  return uuid ? uuid->AsLowercaseString() : std::string("none");
+}
 
 // A command can move a transplanted tab to another Browser before the visible
 // host releases its native view. Never assume the Browser recorded at Attach
@@ -148,6 +158,25 @@ void TransplantController::Attach(content::WebContents* contents,
   //     every host activation change; ReassertAttached() undoes that steal
   //     and this call restores VISIBLE deterministically.
   contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+  // 2c. Displayed ⇒ loaded. A discarded tab (TabLifecycleUnit::FinishDiscard)
+  //     arrives as a freshly swapped WebContents with no renderer process and
+  //     needs_reload deliberately false; Chromium's reload-on-activation runs
+  //     ONLY through TabLifecycleUnit::SetFocused, which is driven by the
+  //     focused browser window's active tab — and a hidden space host is
+  //     never the focused browser, so no Chromium path ever reloads it here.
+  //     Without this, attaching a discarded tab presents a permanently blank
+  //     (grey) island. The renderer-liveness check makes this a no-op for
+  //     anything already loaded (WasDiscarded can linger across the reload).
+  if (contents->WasDiscarded() &&
+      !contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
+    VLOG(1) << "tangent-diag: attach loading discarded contents=" << contents;
+    contents->GetController().SetNeedsReload();
+    contents->GetController().LoadIfNecessary();
+  }
+  VLOG(1) << "tangent-diag: attach contents=" << contents
+          << " uuid=" << TabUuidForLog(contents)
+          << " vis=" << static_cast<int>(contents->GetVisibility())
+          << " focus=" << focus;
   transplanted_contents_ = contents;
   home_browser_ = home_browser->GetWeakPtr();
   // Both pointers are now held across time into a Browser we do not own:
@@ -243,6 +272,12 @@ void TransplantController::Detach() {
   }
   content::WebContents* contents = transplanted_contents_;
   Browser* owner = FindOwningBrowser(contents);
+  VLOG(1) << "tangent-diag: detach contents=" << contents
+          << " uuid=" << TabUuidForLog(contents)
+          << " vis=" << static_cast<int>(contents->GetVisibility())
+          << " owner_active="
+          << (owner && owner->tab_strip_model()->GetActiveWebContents() ==
+                           contents);
   transplanted_contents_ = nullptr;
   home_browser_ = {};
   Observe(nullptr);
@@ -299,9 +334,36 @@ void TransplantController::ReassertAttached() {
     return;
   }
   if ([contents_view window] == island_window) {
-    // Still parented at the island — the genuine cheap no-op.
+    // Still parented at the island — the cheap no-op for the NSView. The
+    // VISIBILITY may still be wrong: a coalesced occlusion downgrade (display
+    // sleep, fully covered window — the checker is asynchronous) or an
+    // explicit HIDDEN that landed after the last VISIBLE assert leaves the
+    // render widget hidden and its surface evicted while the NSView is
+    // correctly parented. Every Attach/ReplaceAttached of the same contents
+    // funnels through this early-return, so without re-asserting here the
+    // contents can NEVER be re-shown (grey island; reload runs but a hidden
+    // widget submits no frames). Re-assert only when the island window is
+    // actually on screen and unoccluded, so this never fights genuine
+    // occlusion bookkeeping.
+    if (transplanted_contents_->GetVisibility() !=
+            content::Visibility::VISIBLE &&
+        [island_window isVisible] &&
+        ([island_window occlusionState] & NSWindowOcclusionStateVisible)) {
+      VLOG(1) << "tangent-diag: reassert(no-op parent) re-showing contents="
+              << transplanted_contents_ << " uuid="
+              << TabUuidForLog(transplanted_contents_) << " stuck_vis="
+              << static_cast<int>(transplanted_contents_->GetVisibility());
+      transplanted_contents_->UpdateWebContentsVisibility(
+          content::Visibility::VISIBLE);
+    }
     return;
   }
+  VLOG(1) << "tangent-diag: reassert undoing NSView steal contents="
+          << transplanted_contents_
+          << " uuid=" << TabUuidForLog(transplanted_contents_)
+          << " stolen_window=" << (__bridge void*)[contents_view window]
+          << " vis="
+          << static_cast<int>(transplanted_contents_->GetVisibility());
   // The host's hidden BrowserView bound this (newly model-activated)
   // contents into its own ContentsWebView, re-parenting the NSView into the
   // never-shown host window and re-hiding the contents via
@@ -333,6 +395,11 @@ void TransplantController::WebContentsDestroyed() {
   // but never re-bind into the home ContentsWebView (the home may be dying
   // too, and re-binding a doomed contents helps nobody).
   content::WebContents* contents = transplanted_contents_;
+  VLOG(1) << "tangent-diag: transplanted contents destroyed under island, "
+             "contents="
+          << contents << " uuid=" << TabUuidForLog(contents)
+          << " (discard swap or external teardown; OnTransplantLost refresh "
+             "follows)";
   transplanted_contents_ = nullptr;
   home_browser_ = {};
   Observe(nullptr);

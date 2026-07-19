@@ -21,10 +21,13 @@ class Profile;
 
 namespace tangent {
 
-// Physical registry of Tangent's permanent internal space-host Browsers:
+// Physical registry of Tangent's permanent internal host Browsers:
 // exactly one hidden `InternalBrowserRole::kSpace` Browser per logical space
-//. A space host's TabStripModel is the sole live
-// authority for that space's tabs; viewports only present it.
+//, and at most one hidden
+// `InternalBrowserRole::kFavoritesHost` Browser per profile owning that
+// profile's LIVE favorite instances. A
+// host's TabStripModel is the sole live authority for its tabs; viewports
+// only present them. The favorites host's active tab is meaningless.
 //
 // This class is deliberately NOT a workspace authority. It owns Browser
 // creation (with creation-time role identity in CreateParams, before
@@ -68,6 +71,24 @@ class TangentPresenterManager {
   // registration.
   bool AdoptRestoredHost(const std::string& space_id, Browser* browser);
 
+  // Per-profile favorites host. Lazy: the host Browser is created on the
+  // profile's first favorite materialization, with kFavoritesHost creation-time
+  // identity in CreateParams. Keyed by the profile directory basename (the same
+  // ProfileKey the workspace uses).
+  Browser* GetOrCreateFavoritesBrowser(Profile* profile);
+  Browser* GetFavoritesBrowser(Profile* profile) const;
+  // Handle-free lookup for presentation backends that only carry the
+  // committed space's ProfileKey (the committed space may be hostless while
+  // a favorite is displayed).
+  Browser* GetFavoritesBrowserForProfileKey(
+      const std::string& profile_key) const;
+
+  // Registers a kFavoritesHost Browser restored hidden by Chromium session
+  // restore. Fails (false) on role mismatch or when the profile already has
+  // a live favorites host (duplicate restored record); the caller owns
+  // discarding the duplicate.
+  bool AdoptRestoredFavoritesHost(Browser* browser);
+
   // The space's host handle. Handles are allocated once per space id and are
   // stable across host re-creation, so WorkspaceState's host binding stays
   // consistent if a host Browser is ever replaced. Returns HostHandle(0)
@@ -106,6 +127,11 @@ class TangentPresenterManager {
 
   BrowserFactory browser_factory_;
   std::map<std::string, HostEntry> hosts_;
+  // profile_key (directory basename) -> the profile's favorites host. No
+  // HostHandle: favorites hosts are never bound into WorkspaceState — they
+  // are per-profile presentation infrastructure, resolved directly by the
+  // production backends.
+  std::map<std::string, HostEntry> favorites_hosts_;
   // space_id -> its once-allocated handle (stable across host re-creation).
   std::map<std::string, workspace::HostHandle> stable_handles_;
   uint64_t next_host_handle_ = 0;

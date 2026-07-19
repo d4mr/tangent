@@ -20,13 +20,19 @@ class SessionService;
 
 namespace tangent {
 
-// Chromium's regular SessionService persists every permanent space host; the
-// only Tangent extension is product identity stamped into the session
-// window's extra data. These
-// keys are the whole write/read contract:
+// Chromium's regular SessionService persists every permanent internal host
+// (space hosts and per-profile favorites hosts); the only Tangent extension is
+// product identity stamped into the session window's extra data
+// (docs/tab-model.md, "Persistence and restore"). These keys are the whole
+// write/read contract:
 //
-//   tangent.role       == "space"  -> the window is a hidden kSpace host;
-//   tangent.space_uuid == <uuid>   -> the host's immutable SpaceId.
+//   tangent.role       == "space"      -> the window is a hidden kSpace host;
+//   tangent.role       == "favorites"  -> the window is the profile's hidden
+//                                         kFavoritesHost (no uuid key — the
+//                                         owning profile IS the identity, and
+//                                         each profile's session is already
+//                                         per-profile);
+//   tangent.space_uuid == <uuid>       -> a kSpace host's immutable SpaceId.
 //
 // Writers: TangentWindowTagController (live write when the browser becomes
 // tracked) and the rebuild re-emit in SessionServiceBase::
@@ -37,16 +43,25 @@ namespace tangent {
 // tagged windows hidden and hands them to MaybeAdoptRestoredSpaceHost.
 inline constexpr char kSessionWindowRoleKey[] = "tangent.role";
 inline constexpr char kSessionWindowRoleSpaceValue[] = "space";
+inline constexpr char kSessionWindowRoleFavoritesValue[] = "favorites";
 inline constexpr char kSessionWindowSpaceUuidKey[] = "tangent.space_uuid";
 
 // Parse helpers over SessionWindow::extra_data.
 bool IsSpaceSessionWindow(const std::map<std::string, std::string>& extra_data);
+bool IsFavoritesSessionWindow(
+    const std::map<std::string, std::string>& extra_data);
+// Any session-tagged internal host window (space or favorites). The
+// session_restore.cc hidden-window gates key off this: tagged hosts never
+// count as (or get promoted to) visible startup windows.
+bool IsTangentInternalSessionWindow(
+    const std::map<std::string, std::string>& extra_data);
 std::string SpaceUuidForSessionWindow(
     const std::map<std::string, std::string>& extra_data);
 
 // The restore hand-over seam: called by SessionRestoreImpl for each restored
-// window after its tabs exist. Non-space windows are ignored. Space hosts are
-// validated against the SpaceRegistry catalog and adopted into
+// window after its tabs exist. Untagged windows are ignored. Space hosts are
+// validated against the SpaceRegistry catalog; favorites hosts against their
+// profile (existence + role). Valid hosts are adopted into
 // TangentPresenterManager by the workspace service; a deleted/rebound/
 // duplicate/malformed host is closed (deterministic discard, VLOG'd).
 void MaybeAdoptRestoredSpaceHost(
@@ -54,12 +69,12 @@ void MaybeAdoptRestoredSpaceHost(
     Browser* browser);
 
 // Write side of the tagging contract, owned per-Browser by
-// BrowserWindowFeatures for kSpace hosts only (the vertical-tab-strip
-// state-controller pattern). AddWindowExtraData is dropped until the window
-// is tracked by the SessionService, so the write is deferred until the
-// browser appears in the GlobalBrowserCollection when construction runs
-// before tracking. No-op for OTR (null SessionService) and non-kSpace
-// browsers.
+// BrowserWindowFeatures for session-persisted internal hosts only (kSpace
+// and kFavoritesHost; the vertical-tab-strip state-controller pattern).
+// AddWindowExtraData is dropped until the window is tracked by the
+// SessionService, so the write is deferred until the browser appears in the
+// GlobalBrowserCollection when construction runs before tracking. No-op for
+// OTR (null SessionService) and untagged-role browsers.
 class TangentWindowTagController : public SessionServiceBaseObserver,
                                    public BrowserCollectionObserver {
  public:
@@ -81,6 +96,9 @@ class TangentWindowTagController : public SessionServiceBaseObserver,
 
   raw_ptr<SessionService> session_service_ = nullptr;
   const SessionID session_id_;
+  // The tangent.role value to stamp ("space" / "favorites").
+  std::string role_value_;
+  // Set only for kSpace hosts.
   std::string space_id_;
 
   base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>

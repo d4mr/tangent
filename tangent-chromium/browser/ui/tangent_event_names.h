@@ -83,6 +83,7 @@ inline constexpr std::string_view kTabSaveRequested = "tab_save_requested";
 inline constexpr std::string_view kTabSelected = "tab_selected";
 inline constexpr std::string_view kTransientUiClosed = "transient_ui_closed";
 inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
+inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
 }  // namespace tangent::events

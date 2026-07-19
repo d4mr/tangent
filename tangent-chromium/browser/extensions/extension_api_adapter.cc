@@ -344,7 +344,7 @@ class ProductionProjectionSource final
     if (active_index != TabStripModel::kNoTab) {
       state.active_index = static_cast<size_t>(active_index);
     }
-    state.tabs.reserve(static_cast<size_t>(model->count()));
+    state.tabs.reserve(static_cast<size_t>(model->count()) + 1);
     for (int i = 0; i < model->count(); ++i) {
       ExtensionTopology::DerivedTabFacts facts;
       facts.contents = model->GetWebContentsAt(i);
@@ -357,6 +357,43 @@ class ProductionProjectionSource final
         facts.opener_contents = opener->GetContents();
       }
       state.tabs.push_back(std::move(facts));
+    }
+    // Displayed FAVORITE instance: the viewport's logical window is
+    // the committed host's tabs PLUS — appended last — the favorite the
+    // viewport currently displays, active = it. The favorites host itself is
+    // never a physical extension window and its other (undisplayed) tabs are
+    // not projected anywhere.
+    if (workspace->DisplayedTabIsFavorite(viewport)) {
+      Browser* favorites_host = workspace->FavoritesHostBrowser(viewport);
+      TabStripModel* favorites_model =
+          favorites_host && !favorites_host->IsDeleteScheduled() &&
+                  !favorites_host->IsAttemptingToCloseBrowser()
+              ? favorites_host->tab_strip_model()
+              : nullptr;
+      content::WebContents* instance =
+          favorites_model
+              ? TangentTabId::FindInModel(
+                    favorites_model,
+                    base::Uuid::ParseLowercase(displayed_tab_id))
+              : nullptr;
+      if (instance) {
+        const int favorites_index =
+            favorites_model->GetIndexOfWebContents(instance);
+        ExtensionTopology::DerivedTabFacts facts;
+        facts.contents = instance;
+        facts.pinned = false;
+        facts.highlighted = false;
+        facts.group_id = std::nullopt;
+        facts.split_id = std::nullopt;
+        if (favorites_index != TabStripModel::kNoTab) {
+          if (tabs::TabInterface* opener =
+                  favorites_model->GetOpenerOfTabAt(favorites_index)) {
+            facts.opener_contents = opener->GetContents();
+          }
+        }
+        state.active_index = state.tabs.size();
+        state.tabs.push_back(std::move(facts));
+      }
     }
     return state;
   }
@@ -382,6 +419,15 @@ class CommittedHostObserver final : public TabStripModelObserver {
       if (host && !host->IsDeleteScheduled() &&
           !host->IsAttemptingToCloseBrowser()) {
         desired.insert(host->tab_strip_model());
+      }
+      // The committed profile's FAVORITES host too: the viewport's logical window appends its displayed
+      // favorite instance, so that instance's strip mutations must also
+      // drive projection diffs.
+      Browser* favorites_host =
+          workspace->FavoritesHostBrowser(context.viewport_id);
+      if (favorites_host && !favorites_host->IsDeleteScheduled() &&
+          !favorites_host->IsAttemptingToCloseBrowser()) {
+        desired.insert(favorites_host->tab_strip_model());
       }
     }
     for (auto it = observed_.begin(); it != observed_.end();) {

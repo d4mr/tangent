@@ -20,6 +20,14 @@ pub enum HapticPattern {
     Generic,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DragZone {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
 /// Theme appearance on the wire: `0` dark, `1` light (host registry format).
 fn appearance_code<S: serde::Serializer>(
     appearance: &crate::theme::Appearance,
@@ -223,6 +231,16 @@ pub enum HostEvent {
         appearance: crate::theme::Appearance,
     },
 
+    // --- Window ---
+    /// The window-drag dead zones changed (frame/drag_regions.rs; pushed only
+    /// on change). The host stores the rects on the chrome's NSView, which
+    /// claims them in hitTest and starts a native window drag
+    /// (`performWindowDragWithEvent:`) on mouse-down. An empty list clears
+    /// every zone (fullscreen, overlays open, layout mid-animation).
+    WindowDragZones {
+        zones: Vec<DragZone>,
+    },
+
     // --- Splits ---
     SplitClose,
     SplitCreate {
@@ -349,6 +367,19 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"saved_tab_moved_to_folder","saved_id":"s1","folder_id":"f1","index":0}"#
+        );
+        assert_eq!(
+            HostEvent::WindowDragZones {
+                zones: vec![DragZone {
+                    x: 110.0,
+                    y: 0.0,
+                    w: 84.0,
+                    h: 36.0,
+                }],
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"window_drag_zones","zones":[{"x":110.0,"y":0.0,"w":84.0,"h":36.0}]}"#
         );
         assert_eq!(
             HostEvent::SpaceThemeChanged {

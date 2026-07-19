@@ -431,8 +431,34 @@ class TangentBrowserView : public BrowserView,
   // Backs saved_tab_activated: focus the live materialization of `saved_guid`
   // if present, else open the saved row's own URL (the row is the sole URL
   // authority; the wire event carries only the durable id) and claim the new
-  // contents as the materialization so it leaves Today.
+  // contents as the materialization so it leaves Today. FAVORITE rows branch
+  // into MaterializeOrActivateFavorite.
   void MaterializeOrActivateSavedTab(const std::string& saved_guid);
+  // Favorite activation: resolves/materializes the row's live instance in
+  // the profile's per-profile FAVORITES host (creating the host lazily),
+  // migrates a legacy space-host materialization into it (the one sanctioned
+  // cross-host TabModel move), and presents it via the workspace SelectTab
+  // op — which never mutates any space host's active tab.
+  void MaterializeOrActivateFavorite(const TangentSavedTabBridge::Row& row,
+                                     Profile* profile);
+  // The one sanctioned cross-host TabModel move. Triggers: (a) first activation
+  // of a favorite whose live instance still lives in a SPACE host (legacy
+  // pre-favorites-host materializations), (b) favorite-state toggle of a
+  // live instance (favoriting moves space host -> favorites host;
+  // unfavoriting moves back into the current committed space's host).
+  // Returns the moved contents, or null when the move failed.
+  content::WebContents* MoveTabBetweenHostsForFavoriteChange(
+      Browser* source_host,
+      Browser* target_host,
+      const base::Uuid& tab_uuid);
+  // Post-favorite-toggle reconciliation: moves the row's LIVE instance (if
+  // any) into the host kind that now owns it — favoriting: space host ->
+  // profile favorites host; unfavoriting: favorites host -> the committed
+  // space's host — and re-records the displayed-tab claim of whichever
+  // viewport presents it (the recorded host kind changed).
+  void ReconcileFavoriteInstanceHost(Profile* profile,
+                                     const base::Uuid& tab_uuid,
+                                     bool favorite);
   // IDC_CLOSE_TAB (Cmd+W / menu Close Tab) interception: persistent tabs
   // UNLOAD instead of closing. A saved or favorite materialization unbinds
   // back to its durable row (HandleSavedTabUnloaded); the row persists in
@@ -521,6 +547,12 @@ class TangentBrowserView : public BrowserView,
   void OnEventDownloadsOpen(const base::DictValue& event);
   void OnEventDownloadsRemove(const base::DictValue& event);
   void OnEventPipToggle(const base::DictValue& event);
+  // GPUI recomputed the window-drag dead zones (rects of chrome with no
+  // interactive element, pushed deduped on change); stores them on the GPUI
+  // host NSView, which claims them in hitTest and starts a native window
+  // drag on mouse-down (performWindowDragWithEvent:). Mirrors the sidebar
+  // resize zone's publish/claim shape.
+  void OnEventWindowDragZones(const base::DictValue& event);
 
   // Runs an extension action clicked in the GPUI strip: ExtensionActionRunner::
   // RunAction on the active tab, then (if it returns kShowPopup or the action

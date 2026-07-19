@@ -54,40 +54,49 @@ class SpaceHostBackend {
 };
 
 // Result of a presentation replace. `displayed_tab` reports the tab the
-// backend actually attached (nullopt = Landing/empty island) so the
-// coordinator can record it in the same commit. This seam — rather than
+// backend actually attached (nullopt = Landing/empty island) — including
+// WHICH host kind it resolved in (`is_favorite`) — so the coordinator can
+// record it in the same commit. This seam — rather than
 // HostPreparationResult — carries the resolution because refreshes and tab
-// selections also need it, and only Replace observes the host model at
+// selections also need it, and only Replace observes the live models at
 // attach time.
 struct PresentationReplaceResult {
   bool success = false;
-  std::optional<TabId> displayed_tab;
+  std::optional<DisplayedTab> displayed_tab;
 };
 
 class PresentationBackend {
  public:
   virtual ~PresentationBackend() = default;
 
-  // Strong guarantee: success leaves a tab of `target_host` (or Landing)
-  // attached; failure restores the previous attachment before returning.
-  // Hosts may be null for an empty/Landing space.
+  // Strong guarantee: success leaves a tab of `target_host`, a favorite
+  // instance of `profile_key`'s favorites host, or Landing attached; failure
+  // restores the previous attachment before returning. Hosts may be null for
+  // an empty/Landing space.
   //
   // Displayed-tab resolution (the backend resolves contents by TangentTabId
-  // uuid in the host model; the coordinator stays browser-free):
+  // uuid; the coordinator stays browser-free). Tab-id lookup spans the
+  // committed space host AND `profile_key`'s per-profile favorites host
+  //; a tab resolved in the favorites host
+  // is reported with displayed_tab->is_favorite = true.
   //   - `require_target` true: attach exactly `target_tab`; fail without
-  //     side effects when it is absent from the target host or listed in
+  //     side effects when it resolves in neither host or is listed in
   //     `excluded_tabs`.
   //   - `require_target` false: attach the first eligible of
-  //       1. `target_tab` (the viewport's previous displayed tab),
-  //       2. the host's active tab,
-  //       3. the nearest-by-index tab to the host's active index,
+  //       1. `target_tab` (the viewport's remembered/previous displayed
+  //          tab — space-host or favorites-host instance),
+  //       2. the space host's active tab,
+  //       3. the nearest-by-index space-host tab to its active index,
   //     skipping tabs in `excluded_tabs` (displayed by other viewports) and
   //     ineligible contents; when none remains (empty host / all claimed),
-  //     detach to Landing and succeed with displayed_tab = nullopt.
+  //     detach to Landing and succeed with displayed_tab = nullopt. The
+  //     favorites host never participates in the 2./3. fallbacks — its own
+  //     active tab is meaningless.
   virtual PresentationReplaceResult Replace(
       const ViewportId& viewport_id,
       std::optional<HostHandle> old_host,
       std::optional<HostHandle> target_host,
+      const ProfileKey& profile_key,
       std::optional<TabId> target_tab,
       bool require_target,
       const std::vector<TabId>& excluded_tabs) = 0;
@@ -169,11 +178,15 @@ class WorkspaceCoordinator {
                    SelectionCallback callback = {});
   // Per-viewport tab selection:
   // attaches `tab_id` to the viewport's island (checked native effect) and
-  // records it as the viewport's displayed tab. Rejects with
-  // kClaimedByOtherViewport when another viewport displays it. When the
-  // selecting viewport is focused, the host model additionally activates the
-  // tab (host activation follows focus). Fails closed: on any failure the
-  // previous logical and native presentation is unchanged.
+  // records it as the viewport's displayed tab. The backend resolves the tab
+  // in the committed space host OR the profile's favorites host
+  //. Rejects with kClaimedByOtherViewport
+  // when another viewport displays it. When the selecting viewport is
+  // focused AND the resolved tab is a space-host tab, the host model
+  // additionally activates the tab (host activation follows focus; a
+  // favorite display NEVER mutates any space host's active tab). Fails
+  // closed: on any failure the previous logical and native presentation is
+  // unchanged.
   void SelectTab(ViewportId viewport_id,
                  TabId tab_id,
                  TabSelectionCallback callback = {});
@@ -224,8 +237,12 @@ class WorkspaceCoordinator {
   // the presentation backend must skip during displayed-tab resolution.
   std::vector<TabId> TabsDisplayedByOtherViewports(
       const ViewportId& viewport_id) const;
-  // Host activation follows focus: activates `viewport_id`'s displayed tab
-  // in its committed host when the viewport is focused. No-op otherwise.
+  // Host activation follows focus — for SPACE-HOST displays only: activates
+  // `viewport_id`'s displayed tab in its committed host when the viewport is
+  // focused and the display is not a favorite. A displayed favorite lives in
+  // the profile's favorites host, whose active tab is meaningless and is
+  // never focus-synced; activating the favorite in a space host is exactly
+  // the cross-space active-tab leak this design removes.
   void ActivateDisplayedTabIfFocused(const ViewportId& viewport_id);
 
   raw_ref<ProfileLoader> profile_loader_;

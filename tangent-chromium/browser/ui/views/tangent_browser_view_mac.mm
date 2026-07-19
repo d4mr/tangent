@@ -22,6 +22,7 @@
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/views/widget/widget.h"
 
 // Hosts GPUI's CAMetalLayer at the FRONT of the window's content view, above
@@ -44,6 +45,16 @@
 // the web-content NSView and a resize drag could never start there. Empty
 // while the sidebar is collapsed. Set via SetSidebarResizeZoneGpuiMac.
 @property(nonatomic, assign) NSRect resizeZoneTopDown;
+// Window-drag dead zones in the same TOP-DOWN view coordinates: rects of
+// GPUI chrome where no interactive element paints (the sidebar's top area,
+// the empty run below the last tab row, the URL strip's dead space). Like
+// the resize zone they are claimed by hitTest permanently; a mouse-down in
+// one starts a native window drag (performWindowDragWithEvent:) instead of
+// forwarding to GPUI, and a double-click performs the system titlebar
+// action. GPUI recomputes the rects from real layout and pushes them
+// (deduped, empty while overlays/animations are live) via
+// SetWindowDragZonesGpuiMac. Ordering: intercept > resize zone > drag zones.
+@property(nonatomic, copy) NSArray<NSValue*>* dragZonesTopDown;
 // Frosted-glass backdrop for the empty state. Lives at the BACK of the same
 // content view (below both this host view and the web-content NSView), so it
 // only ever shows through the transparent GPUI hole + transparent empty-state
@@ -58,6 +69,7 @@ void HostViewForwardMouse(TangentGpuiHostView* view,
                           uint32_t kind,
                           uint32_t button);
 uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
+void PerformTitlebarDoubleClickAction(NSWindow* window);
 }  // namespace
 }  // namespace tangent
 
@@ -65,24 +77,56 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
 @synthesize tangentHandle = _tangentHandle;
 @synthesize interceptEvents = _interceptEvents;
 @synthesize resizeZoneTopDown = _resizeZoneTopDown;
+@synthesize dragZonesTopDown = _dragZonesTopDown;
 @synthesize backdropView = _backdropView;
+
+// `local` is an UNFLIPPED view-local point (the view is not flipped —
+// flipping would mirror the hosted Metal layer); the zones are stored
+// top-down, so compare against the distance from the view's top.
+- (BOOL)tangentHitsResizeZone:(NSPoint)local {
+  NSRect zone = self.resizeZoneTopDown;
+  if (NSIsEmptyRect(zone)) {
+    return NO;
+  }
+  const CGFloat y_from_top = NSHeight(self.bounds) - local.y;
+  return local.x >= NSMinX(zone) && local.x <= NSMaxX(zone) &&
+         y_from_top >= NSMinY(zone) && y_from_top <= NSMaxY(zone);
+}
+
+- (BOOL)tangentHitsDragZone:(NSPoint)local {
+  NSArray<NSValue*>* zones = self.dragZonesTopDown;
+  if (zones.count == 0) {
+    return NO;
+  }
+  const CGFloat y_from_top = NSHeight(self.bounds) - local.y;
+  for (NSValue* value in zones) {
+    NSRect zone = [value rectValue];
+    if (local.x >= NSMinX(zone) && local.x <= NSMaxX(zone) &&
+        y_from_top >= NSMinY(zone) && y_from_top <= NSMaxY(zone)) {
+      return YES;
+    }
+  }
+  return NO;
+}
 
 - (NSView*)hitTest:(NSPoint)point {
   if (self.interceptEvents) {
     return [super hitTest:point];
   }
+  NSPoint local = [self convertPoint:point fromView:[self superview]];
   // Claim the sidebar-resize handle zone even while otherwise click-through:
   // once the press lands here, AppKit delivers the WHOLE drag (dragged + up)
   // to this view natively, so the gesture works from both sides of the
   // island edge with no dependence on views-tree forwarding.
-  if (!NSIsEmptyRect(self.resizeZoneTopDown)) {
-    NSPoint local = [self convertPoint:point fromView:[self superview]];
-    const CGFloat y_from_top = NSHeight(self.bounds) - local.y;
-    NSRect zone = self.resizeZoneTopDown;
-    if (local.x >= NSMinX(zone) && local.x <= NSMaxX(zone) &&
-        y_from_top >= NSMinY(zone) && y_from_top <= NSMaxY(zone)) {
-      return [super hitTest:point];
-    }
+  if ([self tangentHitsResizeZone:local]) {
+    return [super hitTest:point];
+  }
+  // Claim the window-drag dead zones the same way: mouseDown starts the
+  // native window drag there instead of forwarding. The titlebar's traffic
+  // lights live ABOVE the content view in AppKit's own hit order, so they
+  // win before this view is ever asked.
+  if ([self tangentHitsDragZone:local]) {
+    return [super hitTest:point];
   }
   return nil;
 }
@@ -103,6 +147,26 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
   return YES;
 }
 - (void)mouseDown:(NSEvent*)event {
+  // Window-drag dead zones: BEFORE forwarding (a forwarded press is always
+  // SetHandled and captures the stream on the GPUI side), AFTER the
+  // intercept and resize-zone claims (interactive surfaces win). AppKit has
+  // already hit-tested the traffic lights above this view.
+  if (!self.interceptEvents) {
+    NSPoint local = [self convertPoint:[event locationInWindow] fromView:nil];
+    if (![self tangentHitsResizeZone:local] &&
+        [self tangentHitsDragZone:local]) {
+      if ([event clickCount] == 2) {
+        // performWindowDragWithEvent: only moves the window; replicate the
+        // titlebar double-click default (zoom/minimize per system pref).
+        tangent::PerformTitlebarDoubleClickAction([self window]);
+      } else {
+        // The native drag session: momentum, Spaces/display dragging, and a
+        // clean no-op when the user releases without moving.
+        [[self window] performWindowDragWithEvent:event];
+      }
+      return;
+    }
+  }
   tangent::HostViewForwardMouse(self, event, /*kind=*/0, /*button=*/0);
 }
 - (void)mouseUp:(NSEvent*)event {
@@ -582,6 +646,28 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event) {
   }
   // NSEventPhaseChanged updates and phaseless mouse-wheel ticks.
   return kGpuiScrollKindUpdate;
+}
+
+// The system titlebar double-click action, replicated for the GPUI drag
+// zones: performWindowDragWithEvent: gives the native drag but not the
+// double-click behavior, so read the user's "Double-click a window's title
+// bar to" preference and act accordingly. Unrecognized/unset values take the
+// macOS default (zoom); "Fill" has no public one-shot API, so it zooms too —
+// the closest supported behavior.
+void PerformTitlebarDoubleClickAction(NSWindow* window) {
+  if (!window) {
+    return;
+  }
+  NSString* action = [[NSUserDefaults standardUserDefaults]
+      stringForKey:@"AppleActionOnDoubleClick"];
+  if ([action isEqualToString:@"None"]) {
+    return;
+  }
+  if ([action isEqualToString:@"Minimize"]) {
+    [window performMiniaturize:nil];
+    return;
+  }
+  [window performZoom:nil];
 }
 
 bool LoadGpuiBridgeDylib() {
@@ -1269,6 +1355,23 @@ void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
                  zone_top_down.height());
   // Re-evaluate cursor rects so the resize arrows track the new edge.
   [host_view.window invalidateCursorRectsForView:host_view];
+}
+
+void SetWindowDragZonesGpuiMac(uintptr_t handle,
+                               const std::vector<gfx::RectF>& zones_top_down) {
+  TangentGpuiHostView* host_view =
+      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  if (!host_view) {
+    return;
+  }
+  NSMutableArray<NSValue*>* zones =
+      [NSMutableArray arrayWithCapacity:zones_top_down.size()];
+  for (const gfx::RectF& zone : zones_top_down) {
+    [zones addObject:[NSValue valueWithRect:NSMakeRect(zone.x(), zone.y(),
+                                                       zone.width(),
+                                                       zone.height())]];
+  }
+  host_view.dragZonesTopDown = zones;
 }
 
 void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept) {

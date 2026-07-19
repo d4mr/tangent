@@ -585,6 +585,61 @@ TEST_F(ExtensionTopologyTest, SameSpaceViewportsProjectPerViewportActiveTabs) {
   EXPECT_TRUE(second_tabs[1].active);
 }
 
+TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
+  // Favorites-host spec, 2026-07-20 (extension-model.md "favorites host"):
+  // when a viewport displays a FAVORITE, the production adapter derives the
+  // logical window as the committed host's tabs PLUS the displayed favorite
+  // instance appended LAST, with active = it. This exercises the topology
+  // side of that contract: the appended tab gets a stable extension id, is
+  // the window's active tab, and deactivating it (space-tab selection
+  // removes the appended entry) diffs cleanly back.
+  const ViewportId viewport = NewViewportId();
+  content::WebContents* host_tab = CreateWebContents();
+  content::WebContents* favorite_instance = CreateWebContents();
+
+  DerivedWindowState& state = AddViewport(viewport);
+  AddTab(state, host_tab);
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  const std::optional<LogicalWindowSnapshot> before =
+      topology_->WindowForViewportAndProfile(viewport, &profile_);
+  ASSERT_TRUE(before);
+  ASSERT_EQ(before->tabs.size(), 1u);
+
+  // The favorite becomes the displayed tab: appended last, active.
+  AddTab(state, favorite_instance);
+  state.active_index = 1;
+  topology_->EmitDiffs();
+
+  const std::optional<LogicalWindowSnapshot> with_favorite =
+      topology_->WindowForViewportAndProfile(viewport, &profile_);
+  ASSERT_TRUE(with_favorite);
+  ASSERT_EQ(with_favorite->tabs.size(), 2u);
+  EXPECT_EQ(with_favorite->id, before->id);
+  const std::optional<LogicalTabSnapshot> favorite_tab =
+      topology_->TabForContents(favorite_instance);
+  ASSERT_TRUE(favorite_tab);
+  EXPECT_EQ(with_favorite->tabs[1], favorite_tab->extension_tab_id);
+  EXPECT_EQ(with_favorite->active_tab, favorite_tab->extension_tab_id);
+  EXPECT_EQ(favorite_tab->index, 1u);
+  EXPECT_TRUE(favorite_tab->active);
+  EXPECT_GE(CountEvents(Kind::kTabCreated), 1u);
+  EXPECT_GE(CountEvents(Kind::kTabActivated), 1u);
+
+  // Selecting a space tab again removes the appended favorite from the
+  // logical window; the host tab regains active with a clean diff.
+  state.tabs.pop_back();
+  state.active_index = 0;
+  topology_->EmitDiffs();
+
+  const std::optional<LogicalWindowSnapshot> after =
+      topology_->WindowForViewportAndProfile(viewport, &profile_);
+  ASSERT_TRUE(after);
+  ASSERT_EQ(after->tabs.size(), 1u);
+  EXPECT_EQ(after->active_tab, after->tabs[0]);
+  EXPECT_GE(CountEvents(Kind::kTabRemoved), 1u);
+}
+
 }  // namespace
 
 }  // namespace tangent

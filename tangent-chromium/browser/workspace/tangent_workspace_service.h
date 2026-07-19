@@ -29,6 +29,13 @@ namespace tangent {
 // hand-over seam (MaybeAdoptRestoredSpaceHost).
 void AdoptRestoredSpaceHost(const std::string& space_id, Browser* browser);
 
+// Restore-time adoption of a Chromium-restored hidden kFavoritesHost Browser.
+// Validation is per-profile: the creation- time role must be kFavoritesHost and
+// the profile must exist as a regular (non-OTR) profile;
+// TangentPresenterManager rejects duplicates. Invalid or duplicate candidates
+// are closed deterministically like space hosts.
+void AdoptRestoredFavoritesHost(Browser* browser);
+
 // The single production workspace authority. Owns the
 // WorkspaceCoordinator plus the four production adapters:
 //
@@ -113,14 +120,21 @@ class TangentWorkspaceService {
 
   // Per-viewport displayed tab (multi-window same-space). DisplayedTabId is
   // the recorded product fact (may be empty when unset). DisplayedContents
-  // resolves it in the committed host's model: a recorded-but-vanished tab
-  // fails closed (nullptr, until the next refresh re-resolves); an UNSET
-  // displayed tab falls back to the host's active tab (restore does not
-  // persist displayed tabs). DisplayingViewportId returns the viewport
-  // currently displaying `tab_id`, or empty.
+  // resolves it in the committed space host's model — or, for a favorite
+  // display, in the profile's favorites host: a recorded-but-vanished tab fails closed (nullptr, until
+  // the next refresh re-resolves); an UNSET displayed tab falls back to the
+  // space host's active tab (restore does not persist displayed tabs).
+  // DisplayingViewportId returns the viewport currently displaying
+  // `tab_id`, or empty.
   std::string DisplayedTabId(const std::string& viewport_id) const;
+  bool DisplayedTabIsFavorite(const std::string& viewport_id) const;
   content::WebContents* DisplayedContents(const std::string& viewport_id) const;
   std::string DisplayingViewportId(const std::string& tab_id) const;
+
+  // The per-profile favorites host backing the viewport's committed space's
+  // profile, or null (no committed space / none materialized yet). Lookup
+  // only — creation happens at favorite materialization.
+  Browser* FavoritesHostBrowser(const std::string& viewport_id) const;
 
   const workspace::WorkspaceState& state() const;
 

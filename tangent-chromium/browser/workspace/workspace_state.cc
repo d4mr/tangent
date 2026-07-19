@@ -27,10 +27,11 @@ bool IsEmpty(const TabId& id) {
 }
 
 // A viewport that loses its committed space also loses its displayed tab:
-// displayed_tab_id is only meaningful against the committed space's host.
+// a displayed tab is only meaningful against the committed space's hosts
+// (space host or the profile's favorites host).
 void ClearCommittedPresentation(ViewportRecord& viewport) {
   viewport.committed_space_id.reset();
-  viewport.displayed_tab_id.reset();
+  viewport.displayed_tab.reset();
 }
 
 }  // namespace
@@ -68,6 +69,9 @@ Status WorkspaceState::RemoveSpace(const SpaceId& space_id) {
         viewport.pending->token.target_space_id == space_id) {
       viewport.pending.reset();
     }
+    // The space is gone; so is every viewport's remembered presentation of
+    // it (memory keys must always reference catalog spaces).
+    viewport.last_displayed_by_space.erase(space_id);
   }
   spaces_.erase(space_it);
   BumpRevision();
@@ -102,6 +106,9 @@ Status WorkspaceState::RebindSpaceProfile(const SpaceId& space_id,
         viewport.pending->token.target_space_id == space_id) {
       viewport.pending.reset();
     }
+    // Remembered tabs lived in the OLD profile's hosts (space host or the
+    // profile's favorites host); a rebind invalidates them wholesale.
+    viewport.last_displayed_by_space.erase(space_id);
   }
   it->second.profile_key = std::move(profile_key);
   BumpRevision();
@@ -152,8 +159,8 @@ Status WorkspaceState::RegisterViewport(ViewportId viewport_id) {
   if (IsEmpty(viewport_id)) {
     return Status::kInvalidArgument;
   }
-  auto [it, inserted] = viewports_.emplace(
-      viewport_id, ViewportRecord{viewport_id, {}, {}, {}, false});
+  auto [it, inserted] =
+      viewports_.emplace(viewport_id, ViewportRecord{viewport_id});
   if (!inserted) {
     return Status::kAlreadyExists;
   }
@@ -233,9 +240,11 @@ Status WorkspaceState::CommitSelection(const SelectionToken& token) {
     return Status::kInvalidStage;
   }
   // The previous displayed tab belonged to the previous committed space's
-  // host; the committing transition records its freshly resolved tab via
-  // SetDisplayedTab immediately after this commit.
-  viewport.displayed_tab_id.reset();
+  // hosts; the committing transition records its freshly resolved tab via
+  // SetDisplayedTab immediately after this commit. The per-space memory is
+  // deliberately NOT touched: the entry written while the previous space was
+  // displayed is exactly what a later return to it consults.
+  viewport.displayed_tab.reset();
   viewport.committed_space_id = token.target_space_id;
   viewport.pending.reset();
   BumpRevision();
@@ -277,7 +286,7 @@ const ViewportRecord* WorkspaceState::DisplayingViewport(
     return nullptr;
   }
   for (const auto& [viewport_id, viewport] : viewports_) {
-    if (viewport.displayed_tab_id == tab_id) {
+    if (viewport.displayed_tab && viewport.displayed_tab->tab_id == tab_id) {
       return &viewport;
     }
   }
@@ -285,35 +294,61 @@ const ViewportRecord* WorkspaceState::DisplayingViewport(
 }
 
 Status WorkspaceState::SetDisplayedTab(const ViewportId& viewport_id,
-                                       std::optional<TabId> tab_id) {
+                                       std::optional<DisplayedTab> displayed) {
   auto it = viewports_.find(viewport_id);
   if (it == viewports_.end()) {
     return Status::kNotFound;
   }
   ViewportRecord& viewport = it->second;
-  if (!tab_id.has_value()) {
-    if (viewport.displayed_tab_id.has_value()) {
-      viewport.displayed_tab_id.reset();
+  if (!displayed.has_value()) {
+    bool changed = false;
+    if (viewport.displayed_tab.has_value()) {
+      viewport.displayed_tab.reset();
+      changed = true;
+    }
+    // The presentation resolved to Landing: nothing to return to for THIS
+    // space (a remembered-but-gone tab would only fail validation later).
+    if (viewport.committed_space_id &&
+        viewport.last_displayed_by_space.erase(*viewport.committed_space_id) >
+            0) {
+      changed = true;
+    }
+    if (changed) {
       BumpRevision();
     }
     return Status::kOk;
   }
-  if (IsEmpty(*tab_id)) {
+  if (IsEmpty(displayed->tab_id)) {
     return Status::kInvalidArgument;
   }
   if (!viewport.committed_space_id) {
     return Status::kInvalidStage;
   }
-  const ViewportRecord* claimant = DisplayingViewport(*tab_id);
+  const ViewportRecord* claimant = DisplayingViewport(displayed->tab_id);
   if (claimant && claimant->id != viewport_id) {
     return Status::kClaimedByOtherViewport;
   }
-  if (viewport.displayed_tab_id == tab_id) {
+  if (viewport.displayed_tab == displayed) {
     return Status::kOk;
   }
-  viewport.displayed_tab_id = std::move(tab_id);
+  viewport.displayed_tab = *displayed;
+  // Per-(viewport, space) memory: the space-commit resolution consults this
+  // BEFORE the host-active fallback.
+  viewport.last_displayed_by_space.insert_or_assign(
+      *viewport.committed_space_id, std::move(*displayed));
   BumpRevision();
   return Status::kOk;
+}
+
+const DisplayedTab* WorkspaceState::LastDisplayedForSpace(
+    const ViewportId& viewport_id,
+    const SpaceId& space_id) const {
+  const ViewportRecord* viewport = FindViewport(viewport_id);
+  if (!viewport) {
+    return nullptr;
+  }
+  auto it = viewport->last_displayed_by_space.find(space_id);
+  return it == viewport->last_displayed_by_space.end() ? nullptr : &it->second;
 }
 
 WorkspaceSnapshot WorkspaceState::Snapshot() const {
@@ -372,17 +407,36 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
         !spaces_.contains(*viewport.committed_space_id)) {
       return fail("committed space missing from catalog");
     }
-    if (viewport.displayed_tab_id) {
-      if (IsEmpty(*viewport.displayed_tab_id)) {
+    if (viewport.displayed_tab) {
+      if (IsEmpty(viewport.displayed_tab->tab_id)) {
         return fail("empty displayed tab id");
       }
       if (!viewport.committed_space_id) {
         return fail("displayed tab without committed space");
       }
-      auto [it, inserted] =
-          displayed_claims.emplace(*viewport.displayed_tab_id, viewport_id);
+      auto [it, inserted] = displayed_claims.emplace(
+          viewport.displayed_tab->tab_id, viewport_id);
       if (!inserted) {
         return fail("tab displayed by multiple viewports");
+      }
+    }
+    for (const auto& [space_id, remembered] :
+         viewport.last_displayed_by_space) {
+      if (!spaces_.contains(space_id)) {
+        return fail("last-displayed memory for unknown space");
+      }
+      if (IsEmpty(remembered.tab_id)) {
+        return fail("empty last-displayed memory entry");
+      }
+    }
+    // A set displayed tab must agree with the committed space's memory entry
+    // (every non-null set writes it; a clear erases it).
+    if (viewport.displayed_tab && viewport.committed_space_id) {
+      auto memory =
+          viewport.last_displayed_by_space.find(*viewport.committed_space_id);
+      if (memory == viewport.last_displayed_by_space.end() ||
+          memory->second != *viewport.displayed_tab) {
+        return fail("displayed tab disagrees with per-space memory");
       }
     }
     if (viewport.pending) {

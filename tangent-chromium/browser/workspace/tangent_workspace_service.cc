@@ -46,6 +46,7 @@ namespace tangent {
 
 namespace {
 
+using workspace::DisplayedTab;
 using workspace::HostHandle;
 using workspace::HostPreparationResult;
 using workspace::PreparedHost;
@@ -198,6 +199,9 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
       // RefreshPresentation re-asserts the island attachment
       // (TransplantController::ReplaceAttached detects the stolen NSView);
       // see tangent_content_transplant.mm.
+      VLOG(1) << "tangent-diag: host ActivateTab (hidden BrowserView will "
+                 "steal the NSView; reassert must follow) tab="
+              << tab_id.value() << " contents=" << contents;
       model->ActivateTabAt(index);
     }
   }
@@ -271,15 +275,20 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
 
 // PresentationBackend over the viewport's TransplantController. The native
 // attach never focuses; Focus runs post-commit.
-// Resolves the viewport's displayed tab by TangentTabId uuid in the host
-// model — the coordinator stays
-// browser-free and this backend reports the tab it actually attached.
+// Resolves the viewport's displayed tab by TangentTabId uuid
+// — the coordinator stays browser-free and this
+// backend reports the tab it actually attached. Tab-id lookup spans the
+// committed space host AND the profile's favorites host: a favorite instance attaches from the favorites host
+// with is_favorite reported back; only the space host participates in the
+// host-active / nearest-by-index fallbacks (the favorites host's own active
+// tab is meaningless).
 class ProductionPresentationBackend : public workspace::PresentationBackend {
  public:
   PresentationReplaceResult Replace(
       const ViewportId& viewport_id,
       std::optional<HostHandle> old_host,
       std::optional<HostHandle> target_host,
+      const ProfileKey& profile_key,
       std::optional<TabId> target_tab,
       bool require_target,
       const std::vector<TabId>& excluded_tabs) override {
@@ -293,38 +302,63 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
         target_host ? TangentPresenterManager::GetInstance()->ResolveHostBrowser(
                           *target_host)
                     : nullptr;
+    // Lookup only, never creates: a favorites host exists once the profile's
+    // first favorite materialized. A hostless committed space (no space host
+    // yet) can still attach a favorite, which is why resolution does not
+    // require `target`.
+    Browser* favorites_host =
+        TangentPresenterManager::GetInstance()->GetFavoritesBrowserForProfileKey(
+            profile_key.value());
     content::WebContents* contents = nullptr;
-    if (target) {
-      const auto excluded = [&excluded_tabs](content::WebContents* candidate) {
-        const base::Uuid* uuid = TangentTabId::Get(candidate);
-        return uuid && std::ranges::contains(
-                           excluded_tabs, TabId(uuid->AsLowercaseString()));
-      };
-      if (require_target) {
-        // SelectTab: exactly this tab or nothing. The coordinator already
-        // rejected other-viewport claims; a vanished/excluded tab fails
-        // closed with no native side effects.
-        CHECK(target_tab.has_value());
-        contents = ResolveTabInHost(target, *target_tab);
-        if (!contents || excluded(contents)) {
-          return {};
+    bool resolved_favorite = false;
+    Browser* attach_home = nullptr;
+    const auto excluded = [&excluded_tabs](content::WebContents* candidate) {
+      const base::Uuid* uuid = TangentTabId::Get(candidate);
+      return uuid && std::ranges::contains(
+                         excluded_tabs, TabId(uuid->AsLowercaseString()));
+    };
+    // Resolves a requested tab id across both hosts (ids are unique across
+    // hosts; the favorites host is per-profile so profile consistency is
+    // structural). Excluded (claimed-elsewhere) instances resolve to null.
+    const auto resolve_by_id = [&](const TabId& tab) -> content::WebContents* {
+      if (content::WebContents* in_host = ResolveTabInHost(target, tab)) {
+        if (excluded(in_host)) {
+          return nullptr;
         }
-      } else {
-        // Displayed-tab resolution chain: previous displayed tab, host
-        // active, nearest-by-index unclaimed. Claimed-elsewhere tabs are
-        // skipped (a native contents view has one parent).
-        if (target_tab) {
-          contents = ResolveTabInHost(target, *target_tab);
-          if (contents && excluded(contents)) {
-            contents = nullptr;
-          }
+        resolved_favorite = false;
+        attach_home = target;
+        return in_host;
+      }
+      if (content::WebContents* in_favorites =
+              ResolveTabInHost(favorites_host, tab)) {
+        if (excluded(in_favorites)) {
+          return nullptr;
         }
+        resolved_favorite = true;
+        attach_home = favorites_host;
+        return in_favorites;
+      }
+      return nullptr;
+    };
+    if (require_target) {
+      // SelectTab: exactly this tab or nothing. The coordinator already
+      // rejected other-viewport claims; a vanished/excluded tab fails
+      // closed with no native side effects.
+      CHECK(target_tab.has_value());
+      contents = resolve_by_id(*target_tab);
+    } else {
+      // Displayed-tab resolution chain: remembered/previous displayed tab
+      // (either host), space-host active, nearest-by-index unclaimed.
+      // Claimed-elsewhere tabs are skipped (a native contents view has one
+      // parent).
+      if (target_tab) {
+        contents = resolve_by_id(*target_tab);
+      }
+      if (!contents && target) {
         TabStripModel* model = target->tab_strip_model();
-        if (!contents) {
-          content::WebContents* active = model->GetActiveWebContents();
-          if (IsPresentableContents(active) && !excluded(active)) {
-            contents = active;
-          }
+        content::WebContents* active = model->GetActiveWebContents();
+        if (IsPresentableContents(active) && !excluded(active)) {
+          contents = active;
         }
         if (!contents) {
           const int active_index =
@@ -344,10 +378,32 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
             }
           }
         }
+        if (contents) {
+          resolved_favorite = false;
+          attach_home = target;
+        }
       }
     }
+    VLOG(1) << "tangent-diag: presentation replace viewport="
+            << viewport_id.value() << " requested_tab="
+            << (target_tab ? target_tab->value() : std::string("none"))
+            << " require_target=" << require_target
+            << " resolved_contents=" << contents
+            << " resolved_favorite=" << resolved_favorite << " host_active="
+            << (target ? target->tab_strip_model()->GetActiveWebContents()
+                       : nullptr)
+            << " fallback_used="
+            << (contents && target_tab &&
+                contents != ResolveTabInHost(target, *target_tab) &&
+                contents != ResolveTabInHost(favorites_host, *target_tab));
     if (!contents) {
       if (require_target) {
+        // Discriminator: a SelectTab that fails here after a discard means
+        // the requested TangentTabId no longer resolves in either host
+        // (identity lost across a contents-replace).
+        VLOG(1) << "tangent-diag: presentation replace FAILED-CLOSED "
+                   "(required tab unresolvable) viewport="
+                << viewport_id.value();
         return {};
       }
       // Detach-only: an empty (or hostless / fully claimed-elsewhere) space
@@ -355,11 +411,17 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
       transplant->Detach();
       return {true, std::nullopt};
     }
-    if (!transplant->ReplaceAttached(contents, target)) {
+    if (!transplant->ReplaceAttached(contents, attach_home)) {
       return {};
     }
+    // `contents` was resolved by uuid or taken from a host model whose
+    // replacement seam (TangentTabId::Migrate on kReplaced) runs before any
+    // deferred refresh reaches here, so GetOrCreate can only mint an id for
+    // a genuinely fresh tab.
     return {true,
-            TabId(TangentTabId::GetOrCreate(contents).AsLowercaseString())};
+            workspace::DisplayedTab{
+                TabId(TangentTabId::GetOrCreate(contents).AsLowercaseString()),
+                resolved_favorite}};
   }
 
   void Focus(const ViewportId& viewport_id) override {
@@ -383,19 +445,20 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
       const ViewportRecord* previous = FindViewport(last_snapshot_, viewport.id);
       const std::optional<SpaceId> old_committed =
           previous ? previous->committed_space_id : std::nullopt;
-      const std::optional<TabId> old_displayed =
-          previous ? previous->displayed_tab_id : std::nullopt;
+      const std::optional<DisplayedTab> old_displayed =
+          previous ? previous->displayed_tab : std::nullopt;
       if (old_committed != viewport.committed_space_id) {
         ProjectCommittedChange(viewport);
-      } else if (old_displayed != viewport.displayed_tab_id) {
+      } else if (old_displayed != viewport.displayed_tab) {
         // Displayed-tab-only revision (multi-window same-space): the
         // committed space is unchanged, but WHAT this viewport presents
         // moved. Re-run the per-viewport projections that depend on the
-        // displayed tab: display context, GPUI active row/URL strip (both
+        // displayed tab: empty state, display context, GPUI active row/URL strip (both
         // inside SyncTabsToGpui, which also re-runs the extension Present
         // diff for window.active), and saved-row active highlight.
         if (TangentBrowserView* view =
                 ResolveViewportView(viewport.id.value())) {
+          view->UpdateSpaceEmptyState();
           view->SyncTabsToGpui();
           view->SyncSavedTabsToGpui();
         }
@@ -449,6 +512,25 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
   WorkspaceSnapshot last_snapshot_;
 };
 
+// Deterministic discard for an invalid/duplicate restored internal host, off
+// the restore machinery's stack.
+void CloseDiscardedRestoredHost(Browser* browser) {
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<BrowserWindowInterface> window) {
+            BrowserWindowInterface* live = window.get();
+            if (!live || live->IsDeleteScheduled()) {
+              return;
+            }
+            Browser* browser = live->GetBrowserForMigrationOnly();
+            if (browser && browser->window()) {
+              browser->window()->Close();
+            }
+          },
+          browser->GetWeakPtr()));
+}
+
 }  // namespace
 
 void AdoptRestoredSpaceHost(const std::string& space_id, Browser* browser) {
@@ -478,21 +560,32 @@ void AdoptRestoredSpaceHost(const std::string& space_id, Browser* browser) {
   VLOG(1) << "Discarding restored space host (catalog mismatch, duplicate, or "
              "malformed record) for space "
           << space_id;
-  // Deterministic discard, off the restore machinery's stack.
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE,
-      base::BindOnce(
-          [](base::WeakPtr<BrowserWindowInterface> window) {
-            BrowserWindowInterface* live = window.get();
-            if (!live || live->IsDeleteScheduled()) {
-              return;
-            }
-            Browser* browser = live->GetBrowserForMigrationOnly();
-            if (browser && browser->window()) {
-              browser->window()->Close();
-            }
-          },
-          browser->GetWeakPtr()));
+  CloseDiscardedRestoredHost(browser);
+}
+
+void AdoptRestoredFavoritesHost(Browser* browser) {
+  if (!browser) {
+    return;
+  }
+  // Favorites host: per-profile validation only — the creation-time role must
+  // be kFavoritesHost (stamped from session extra data into CreateParams before
+  // Browser::Create) and the profile must be a live regular profile. There is
+  // no catalog record to check: the host's identity IS its profile, and the
+  // profile's session store is already per-profile.
+  Profile* profile = browser->profile();
+  const InternalBrowserInfo* info =
+      GetInternalBrowserInfo(browser->session_id().id());
+  const bool valid = profile && !profile->IsOffTheRecord() && info &&
+                     info->role == InternalBrowserRole::kFavoritesHost;
+  if (valid && TangentPresenterManager::GetInstance()->AdoptRestoredFavoritesHost(
+                   browser)) {
+    VLOG(1) << "Adopted restored favorites host for profile "
+            << profile->GetBaseName().AsUTF8Unsafe();
+    return;
+  }
+  VLOG(1) << "Discarding restored favorites host (role mismatch, OTR, or "
+             "duplicate record)";
+  CloseDiscardedRestoredHost(browser);
 }
 
 // static
@@ -667,28 +760,57 @@ std::string TangentWorkspaceService::DisplayedTabId(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const ViewportRecord* viewport =
       coordinator_->state().FindViewport(ViewportId(viewport_id));
-  return viewport && viewport->displayed_tab_id
-             ? viewport->displayed_tab_id->value()
+  return viewport && viewport->displayed_tab
+             ? viewport->displayed_tab->tab_id.value()
              : std::string();
+}
+
+bool TangentWorkspaceService::DisplayedTabIsFavorite(
+    const std::string& viewport_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const ViewportRecord* viewport =
+      coordinator_->state().FindViewport(ViewportId(viewport_id));
+  return viewport && viewport->displayed_tab &&
+         viewport->displayed_tab->is_favorite;
+}
+
+Browser* TangentWorkspaceService::FavoritesHostBrowser(
+    const std::string& viewport_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const SpaceRecord* space =
+      coordinator_->state().CommittedSpace(ViewportId(viewport_id));
+  if (!space) {
+    return nullptr;
+  }
+  return TangentPresenterManager::GetInstance()
+      ->GetFavoritesBrowserForProfileKey(space->profile_key.value());
 }
 
 content::WebContents* TangentWorkspaceService::DisplayedContents(
     const std::string& viewport_id) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  Browser* host = CommittedSpaceBrowser(viewport_id);
-  if (!host) {
-    return nullptr;
-  }
   const ViewportRecord* viewport =
       coordinator_->state().FindViewport(ViewportId(viewport_id));
   if (!viewport) {
     return nullptr;
   }
-  if (viewport->displayed_tab_id) {
+  if (viewport->displayed_tab && viewport->displayed_tab->is_favorite) {
+    // Favorite display: the instance lives in the profile's favorites host; the
+    // committed space may legitimately be hostless. Fails closed like the
+    // space-host path when the instance vanished (until the pending refresh
+    // re-resolves).
+    return ResolveTabInHost(FavoritesHostBrowser(viewport_id),
+                            viewport->displayed_tab->tab_id);
+  }
+  Browser* host = CommittedSpaceBrowser(viewport_id);
+  if (!host) {
+    return nullptr;
+  }
+  if (viewport->displayed_tab) {
     // A recorded-but-vanished displayed tab fails closed until the pending
     // RefreshPresentation re-resolves it; never silently substitute the
     // host's active tab for a viewport that claims a specific one.
-    return ResolveTabInHost(host, *viewport->displayed_tab_id);
+    return ResolveTabInHost(host, viewport->displayed_tab->tab_id);
   }
   // Unset displayed tab (fresh restore): the host's active tab is the
   // documented fallback.

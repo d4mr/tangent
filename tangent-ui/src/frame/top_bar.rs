@@ -66,6 +66,11 @@ pub(super) struct TopBar {
     reload_release: Option<(std::time::Instant, f32)>,
     /// Notify loop behind the reload spin.
     reload_clock: AnimClock,
+    /// The window-drag dead-zone probe cell (frame/drag_regions.rs), shared
+    /// with the root. This bar's paint probes record the gutter, strip, and
+    /// cluster bounds; the strip's dead space between them becomes window
+    /// drag handles.
+    drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
 }
 
 impl TopBar {
@@ -73,11 +78,13 @@ impl TopBar {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
+        drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
     ) -> Self {
         TopBar {
             state,
             theme,
             bridge,
+            drag_regions,
             pill_clock: AnimClock::new(),
             pill_fade_out: None,
             site_menu_held: false,
@@ -265,6 +272,14 @@ impl Render for TopBar {
         // placeholder, never the last tab's leftover text.
         let url_text = if empty_state { String::new() } else { url_text };
 
+        // Drag-zone probe hygiene: the copy-link button only exists when
+        // there is a URL; clear its probe on the frames that don't build it
+        // (a paint probe can never clear itself), so the dead-zone walk
+        // doesn't cut around a button that is no longer there.
+        if url_text.is_empty() {
+            self.drag_regions.borrow_mut().copy_button = None;
+        }
+
         // Loading pill: while the ACTIVE tab loads, a thin pill floats in the
         // top frame gutter — fades in, oscillates its length, fades out.
         let pill = self.pill_frame(active_is_loading, cx);
@@ -292,7 +307,15 @@ impl Render for TopBar {
             .bg(theme.frame_fill_band(px(0.0), edge, viewport_height))
             .flex()
             .items_center()
-            .justify_center();
+            .justify_center()
+            // Drag-zone probe: the gutter's only occupant is the
+            // (non-interactive) loading pill, so the whole band is a window
+            // drag handle.
+            .relative()
+            .child(drag_regions::drag_region_probe(
+                self.drag_regions.clone(),
+                drag_regions::DragProbe::Gutter,
+            ));
         if let Some((opacity, frac)) = pill {
             gutter = gutter.child(
                 div()
@@ -315,6 +338,14 @@ impl Render for TopBar {
             .items_center()
             .gap(theme.space.sm)
             .px(theme.space.md)
+            // Drag-zone probes: the strip's own bounds plus each occupied
+            // cluster below; the gaps between clusters become window drag
+            // handles (frame/drag_regions.rs).
+            .relative()
+            .child(drag_regions::drag_region_probe(
+                self.drag_regions.clone(),
+                drag_regions::DragProbe::Strip,
+            ))
             // Nav cluster, built here (not `components::nav_buttons_ink`)
             // because the reload button carries the press-spin transform:
             // same icon_button_ink primitives, same order/gap. While the
@@ -415,6 +446,14 @@ impl Render for TopBar {
                     .flex()
                     .items_center()
                     .gap(theme.space.xs)
+                    // Drag-zone probe: the nav cluster's bounds (including
+                    // the inline expand button while collapsed) are cut out
+                    // of the strip's drag zones.
+                    .relative()
+                    .child(drag_regions::drag_region_probe(
+                        self.drag_regions.clone(),
+                        drag_regions::DragProbe::NavCluster,
+                    ))
                     .children(expand)
                     .child(back)
                     .child(forward)
@@ -444,6 +483,14 @@ impl Render for TopBar {
                             .justify_center()
                             .rounded(theme.radius.full)
                             .overflow_hidden()
+                            // Drag-zone probe: the pill itself is a click
+                            // target (opens the palette); the flex_1 dead
+                            // space either side of it drags the window.
+                            .relative()
+                            .child(drag_regions::drag_region_probe(
+                                self.drag_regions.clone(),
+                                drag_regions::DragProbe::UrlPill,
+                            ))
                             .cursor_pointer()
                             .text_size(theme.text.url_text)
                             .text_color(ink.muted)
@@ -474,6 +521,14 @@ impl Render for TopBar {
                             .justify_center()
                             .size(px(28.0))
                             .rounded(theme.radius.sm)
+                            // Drag-zone probe; the render-side clear above
+                            // handles the empty-URL frames where this button
+                            // is not built.
+                            .relative()
+                            .child(drag_regions::drag_region_probe(
+                                self.drag_regions.clone(),
+                                drag_regions::DragProbe::CopyButton,
+                            ))
                             .cursor_pointer()
                             .hover(move |style| style.bg(ink.hover_fill))
                             .on_mouse_down(
@@ -527,6 +582,13 @@ impl Render for TopBar {
                     .flex()
                     .items_center()
                     .gap(theme.space.xs)
+                    // Drag-zone probe: the right control cluster (zoom chip /
+                    // reader / site menu) is cut out of the strip's zones.
+                    .relative()
+                    .child(drag_regions::drag_region_probe(
+                        self.drag_regions.clone(),
+                        drag_regions::DragProbe::RightCluster,
+                    ))
                     .children((zoom != 100).then(|| {
                         div()
                             .id("zoom-indicator")
