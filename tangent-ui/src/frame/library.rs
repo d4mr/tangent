@@ -14,13 +14,24 @@
 use super::*;
 use crate::host_event::HostEvent;
 
-/// The hover-exit grace window (ms) for the downloads chip/sheet pair: how
-/// long after the pointer leaves both zones the sheet stays alive (covering
-/// the 2-4px gap between them). `drag_zone_suppressed` MUST use the same
-/// window — the `dl_hover_gone` tombstone marks "grace may be running", and
-/// reading it unbounded latched the window-drag zones off for the rest of
-/// the session after a single pass over the chip.
-pub(super) const DL_HOVER_GRACE_MS: u128 = 220;
+/// The hover-exit grace window for the downloads chip/sheet pair: how long
+/// after the pointer leaves both zones the sheet stays alive (covering the
+/// 2-4px gap between them). This is the `dl_hover_gone` [`Transient`]'s TTL,
+/// so every reader — sheet visibility AND `drag_zone_suppressed` — shares
+/// the one bound by construction (reading the old bare tombstone unbounded
+/// latched the window-drag zones off for the rest of the session after a
+/// single pass over the chip).
+pub(super) const DL_HOVER_GRACE: std::time::Duration = std::time::Duration::from_millis(220);
+
+/// TTL for the ACTIVE hover zones (`dl_zone_hover`/`dl_sheet_hover`). These
+/// are actively-maintained states: the hover pump re-arms them every 16ms
+/// tick that proves the pointer inside chip ∪ sheet, so this TTL never ends
+/// a real hover — it only bounds the dead-maintainer case (pump stopped, or
+/// hover-false skipped with no position evidence), where the old bare bools
+/// could latch the sheet visible and the drag zones suppressed forever.
+/// 400ms = comfortably above any real pump hiccup, still one blink to
+/// recover.
+pub(super) const DL_HOVER_HOLD: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl BrowserFrame {
     pub(super) fn open_library(
@@ -50,7 +61,7 @@ impl SidebarView {
         let icon_lift = self
             .dl_hover_clock
             .started()
-            .filter(|_| self.dl_zone_hover || self.dl_sheet_hover)
+            .filter(|_| self.dl_zone_hover.is_live() || self.dl_sheet_hover.is_live())
             .map(|since| {
                 let t = (since.elapsed().as_secs_f32() * 1000.0 / 200.0).clamp(0.0, 1.0);
                 3.0 * (1.0 - eased_out_cubic(t))
@@ -109,67 +120,85 @@ impl SidebarView {
     }
 
     /// Hover bookkeeping shared by the chip and the sheet: visibility is the
-    /// union of both zones; when BOTH go dark a 180ms grace keeps the sheet
-    /// alive across the 2-4px gap between chip and sheet.
+    /// union of both zones; when BOTH go dark the `DL_HOVER_GRACE` window
+    /// keeps the sheet alive across the 2-4px gap between chip and sheet.
+    ///
+    /// All three flags are [`crate::transient::Transient`]s (sidebar.rs):
+    /// hover-true arms, hover-false clears, and the pump below re-arms the
+    /// zones while the tracked pointer is provably inside chip ∪ sheet — so
+    /// a skipped hover-false (37315f5's teleporting-pointer class) is
+    /// TTL-bounded instead of latching the sheet and the drag-zone
+    /// suppression forever.
     pub(super) fn set_dl_hover_zone(
         &mut self,
         hovered: bool,
         is_sheet: bool,
         cx: &mut Context<Self>,
     ) {
-        let was_visible = self.dl_zone_hover || self.dl_sheet_hover;
-        if is_sheet {
-            self.dl_sheet_hover = hovered;
+        let was_visible = self.dl_zone_hover.is_live() || self.dl_sheet_hover.is_live();
+        let zone = if is_sheet {
+            &mut self.dl_sheet_hover
         } else {
-            self.dl_zone_hover = hovered;
+            &mut self.dl_zone_hover
+        };
+        if hovered {
+            zone.arm(());
+        } else {
+            zone.clear();
         }
-        let now_visible = self.dl_zone_hover || self.dl_sheet_hover;
+        let now_visible = self.dl_zone_hover.is_live() || self.dl_sheet_hover.is_live();
         if now_visible {
-            self.dl_hover_gone = None;
-            if !was_visible
-                && self.dl_hover_gone.is_none()
-                && self.dl_hover_clock.started().is_none()
-            {
+            self.dl_hover_gone.clear();
+            if !was_visible && self.dl_hover_clock.started().is_none() {
                 self.dl_hover_clock.stamp();
             }
-            // Pump frames for the entrance and to fire the grace-expiry
-            // re-render after the pointer leaves both zones.
+            // Pump frames for the entrance, to keep the live zones armed,
+            // and to fire the grace-expiry re-render after the pointer
+            // leaves both zones.
             self.dl_hover_clock.ensure_running(cx, |frame| {
                 // Eviction: hover-false can be skipped entirely when the
                 // pointer exits fast — if the tracked position is outside
-                // chip ∪ sheet, force the flags dark ourselves.
-                if frame.dl_zone_hover || frame.dl_sheet_hover {
+                // chip ∪ sheet, force the zones dark ourselves. Inside, the
+                // position is positive evidence the hover is real: re-arm
+                // the live zones so an actively-maintained hover never
+                // expires under a resting pointer (the TTL only bounds the
+                // no-evidence case).
+                if frame.dl_zone_hover.is_live() || frame.dl_sheet_hover.is_live() {
                     if let Some(pos) = frame.last_mouse.get() {
                         let (sheet_top, sidebar_w) = frame.dl_sheet_geometry();
                         let x = f32::from(pos.x);
                         let y = f32::from(pos.y);
                         let inside = x >= 0.0 && x <= sidebar_w && y >= sheet_top - 8.0;
                         if !inside {
-                            frame.dl_zone_hover = false;
-                            frame.dl_sheet_hover = false;
-                            frame.dl_hover_gone = Some(std::time::Instant::now());
+                            frame.dl_zone_hover.clear();
+                            frame.dl_sheet_hover.clear();
+                            frame.dl_hover_gone.arm(());
+                        } else {
+                            if frame.dl_zone_hover.is_live() {
+                                frame.dl_zone_hover.arm(());
+                            }
+                            if frame.dl_sheet_hover.is_live() {
+                                frame.dl_sheet_hover.arm(());
+                            }
                         }
                     }
                 }
-                let hovering = frame.dl_zone_hover || frame.dl_sheet_hover;
-                let grace = frame
-                    .dl_hover_gone
-                    .map(|t| t.elapsed().as_millis() < DL_HOVER_GRACE_MS)
-                    .unwrap_or(false);
+                let hovering = frame.dl_zone_hover.is_live() || frame.dl_sheet_hover.is_live();
+                let grace = frame.dl_hover_gone.is_live();
                 if !hovering && !grace {
-                    // Drain the tombstone with the grace it marks: leaving it
-                    // `Some` forever kept `drag_zone_suppressed()` true for
-                    // the rest of the session — every window-drag zone pushed
-                    // empty after one hover of the downloads chip.
-                    frame.dl_hover_gone = None;
+                    // The tombstone already expired structurally (its TTL is
+                    // the grace); drain the slot and park the clock. Unlike
+                    // the old bare `Option<Instant>`, forgetting this drain
+                    // could no longer latch `drag_zone_suppressed()`.
+                    let _ = frame.dl_hover_gone.take_expired();
                     frame.dl_hover_clock.clear_stamp();
                 }
                 hovering || grace
             });
         } else if was_visible {
-            self.dl_hover_gone = Some(std::time::Instant::now());
+            self.dl_hover_gone.arm(());
         }
-        if !now_visible && self.dl_hover_gone.is_none() {
+        if !now_visible && !self.dl_hover_gone.is_live() {
             self.dl_hover_clock.clear_stamp();
         }
         cx.notify();
@@ -181,11 +210,12 @@ impl SidebarView {
     ) -> Option<gpui::AnyElement> {
         let theme = self.theme.borrow().clone();
         let theme = &theme;
-        let hovering = self.dl_zone_hover || self.dl_sheet_hover;
-        let grace = self
-            .dl_hover_gone
-            .map(|t| t.elapsed().as_millis() < 180)
-            .unwrap_or(false);
+        // Visibility = live zones ∪ live exit-grace tombstone. The grace is
+        // the tombstone's own TTL (`DL_HOVER_GRACE`), so this can never
+        // disagree with `drag_zone_suppressed` again (it briefly did: 180ms
+        // here vs 220ms there).
+        let hovering = self.dl_zone_hover.is_live() || self.dl_sheet_hover.is_live();
+        let grace = self.dl_hover_gone.is_live();
         if !hovering && !grace {
             return None;
         }

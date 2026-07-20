@@ -26,6 +26,7 @@ pub mod space_icon;
 pub mod squircle;
 pub mod state;
 pub mod theme;
+pub(crate) mod transient;
 
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
@@ -1106,11 +1107,31 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
                         touch_phase,
                     })
                 }
-                4 => gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
-                    position,
-                    pressed_button: None,
-                    modifiers,
-                }),
+                4 => {
+                    // The pointer left the GPUI-forwarded frame region (into
+                    // web content): retract a peeked auto-hidden sidebar HERE,
+                    // at the one seam that reliably observes the exit. The
+                    // render-side retract listeners only see moves INSIDE the
+                    // frame, so a pointer teleporting into content would
+                    // strand the peek forever (the stuck-transient family —
+                    // see docs/idioms.md "Transient UI state"). A TTL is
+                    // wrong for peek (a resting pointer inside the sidebar
+                    // must not retract it); the exit event is the truth.
+                    // Borrow ends before the dispatch below, per the
+                    // scroll_is_momentum discipline above.
+                    let peek_cleared = {
+                        let mut state = handle.state.borrow_mut();
+                        std::mem::take(&mut state.sidebar_peek)
+                    };
+                    if peek_cleared {
+                        frame::notify_window(&handle);
+                    }
+                    gpui::PlatformInput::MouseExited(gpui::MouseExitEvent {
+                        position,
+                        pressed_button: None,
+                        modifiers,
+                    })
+                }
                 _ => return false,
             };
 

@@ -1364,6 +1364,16 @@ impl Render for BrowserFrame {
         // state where an overlay, a live gesture, or an animation could make
         // the probed bounds lie about what is on screen — the zones push
         // empty then, so interactive surfaces always win.
+        //
+        // INVARIANT (idioms.md "Transient UI state"): every term of the
+        // `zones_enabled` expression must be either derived from live
+        // layout/state-machine facts each frame (modal Options with explicit
+        // dismiss paths, gesture machines with always-registered window
+        // listeners, entity `is_open()`s) or a `crate::transient::Transient`
+        // read through `is_live()`. A bare stored `bool`/`Option` whose
+        // clear rides a skippable event is a review rejection — one such
+        // flag (`dl_hover_gone`, behind `drag_zone_suppressed`) latched
+        // every window-drag zone empty for a whole session.
         {
             let zones_enabled = {
                 let s = self.state.borrow();

@@ -22,6 +22,7 @@
 
 use super::*;
 use crate::host_event::HostEvent;
+use crate::transient::Transient;
 
 /// Events the sidebar emits to its parent frame (`cx.subscribe_in` in
 /// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
@@ -159,10 +160,17 @@ pub(super) struct SidebarView {
     /// Downloads hover-sheet entrance clock + its frame pump.
     pub(super) dl_hover_clock: AnimClock,
     /// Sheet visibility = chip-hover ∪ sheet-hover (+ a grace window when
-    /// both go dark, so the pointer can cross the gap between them).
-    pub(super) dl_zone_hover: bool,
-    pub(super) dl_sheet_hover: bool,
-    pub(super) dl_hover_gone: Option<std::time::Instant>,
+    /// both go dark, so the pointer can cross the gap between them). All
+    /// three are [`Transient`]s because their clear paths are
+    /// event-dependent (hover-false can be skipped by a teleporting
+    /// pointer — 37315f5's bug class): the zones are re-armed every hover
+    /// pump tick that proves the pointer inside chip ∪ sheet, so their TTL
+    /// only bounds a dead maintainer, and the gone-tombstone's TTL IS the
+    /// exit grace (`library::DL_HOVER_GRACE`) — expiry is structural, no
+    /// pump has to remember to drain it (the `dl_hover_gone` latch bug).
+    pub(super) dl_zone_hover: Transient<()>,
+    pub(super) dl_sheet_hover: Transient<()>,
+    pub(super) dl_hover_gone: Transient<()>,
     /// Library enter/exit slide clock (the strip sliding over/off the
     /// library beneath); the exit drains `WindowState::library` at t=1.
     lib_clock: AnimClock,
@@ -353,9 +361,9 @@ impl SidebarView {
             rl_show_all: false,
             downloads_panel: None,
             dl_hover_clock: AnimClock::new(),
-            dl_zone_hover: false,
-            dl_sheet_hover: false,
-            dl_hover_gone: None,
+            dl_zone_hover: Transient::new(library::DL_HOVER_HOLD),
+            dl_sheet_hover: Transient::new(library::DL_HOVER_HOLD),
+            dl_hover_gone: Transient::new(library::DL_HOVER_GRACE),
             lib_clock: AnimClock::new(),
             acct_popover: false,
             space_accent: None,
@@ -377,19 +385,25 @@ impl SidebarView {
     /// zones (frame/drag_regions.rs): while any is up, the root pushes the
     /// zones empty so a host-claimed rect can never steal its clicks.
     ///
-    /// `dl_hover_gone` is time-bounded by the SAME grace window the hover
-    /// pump uses: the tombstone only means "the sheet may still be alive in
-    /// its exit grace". Reading it as a plain `is_some()` latched this true
-    /// for the rest of the session (the pump never cleared the tombstone),
-    /// which pushed every window-drag zone empty forever after one pass of
-    /// the pointer over the downloads chip.
+    /// INVARIANT (idioms.md "Transient UI state"): every term of this
+    /// predicate — like every term of the root's `zones_enabled`
+    /// expression — must be either derived from live layout/state-machine
+    /// facts (an open panel the user explicitly closes, a latch with a
+    /// dismiss backdrop) or a [`Transient`] read through
+    /// `is_live()`/`get()`. A bare stored `bool`/`Option` whose clear rides
+    /// an event that can be skipped is a review rejection: one missed
+    /// hover-false here latched the tombstone `Some` and pushed every
+    /// window-drag zone empty for the rest of the session
+    /// (the `dl_hover_gone` bug; before it, 37315f5).
     pub(super) fn drag_zone_suppressed(&self) -> bool {
+        // `downloads_panel` is an explicit open/close state machine (user
+        // click to open, Esc/close to drain); `acct_popover` is a latch with
+        // a dismiss backdrop (account.rs) and is currently parked. The three
+        // hover terms are Transients: TTL-bounded by construction.
         self.downloads_panel.is_some()
-            || self.dl_zone_hover
-            || self.dl_sheet_hover
-            || self
-                .dl_hover_gone
-                .is_some_and(|t| t.elapsed().as_millis() < super::library::DL_HOVER_GRACE_MS)
+            || self.dl_zone_hover.is_live()
+            || self.dl_sheet_hover.is_live()
+            || self.dl_hover_gone.is_live()
             || self.acct_popover
     }
 
