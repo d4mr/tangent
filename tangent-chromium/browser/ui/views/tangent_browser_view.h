@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -23,6 +24,7 @@
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "components/zoom/zoom_observer.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/view_tracker.h"
 
@@ -161,6 +163,13 @@ class TangentBrowserView : public BrowserView,
   // tangent::MaybeHandleBrowserCommand — the single funnel for menu items,
   // shortcuts, and programmatic dispatch). Returns true when handled.
   bool HandleBrowserCommand(int command_id);
+
+  // Window-drag dead zones: HTCAPTION for points inside the GPUI-computed
+  // zones, which BridgedContentView translates into a native AppKit window
+  // drag (kDraggableBackground -> hitTest nil) — the PWA app-region: drag
+  // mechanism. The NSView-side claim cannot work here: the views layer wins
+  // the contentView hit test for the entire chrome region.
+  int NonClientHitTest(const gfx::Point& point) override;
 
   TangentBrowserViewLayout* GetTangentLayout() { return tangent_layout_; }
 
@@ -644,6 +653,12 @@ class TangentBrowserView : public BrowserView,
   std::string extension_popup_action_id_;
   base::TimeTicks extension_popup_started_;
   gfx::Rect gpui_content_bounds_;
+
+  // GPUI-computed window-drag dead zones in BrowserView coordinates
+  // (top-down DIP). Consulted by NonClientHitTest; pushed (deduped) by
+  // OnEventWindowDragZones, empty whenever overlays/gestures/animations are
+  // live or in fullscreen.
+  std::vector<gfx::RectF> window_drag_zones_;
   raw_ptr<TangentBrowserViewLayout> tangent_layout_ = nullptr;
 
   // Opaque handle to the GPUI window (TangentWindowHandle in tangent-ui).

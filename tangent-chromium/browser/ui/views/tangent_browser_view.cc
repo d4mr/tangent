@@ -138,6 +138,7 @@
 #include "ui/display/screen.h"
 #include "ui/events/event.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/base/hit_test.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/image/image.h"
 #include "ui/menus/simple_menu_model.h"
@@ -2346,18 +2347,22 @@ void TangentBrowserView::OnEventDownloadsRemove(const base::DictValue& event) {
 
 void TangentBrowserView::OnEventWindowDragZones(const base::DictValue& event) {
   // GPUI derives the window-drag dead zones from real chrome layout every
-  // paint and pushes them (deduped) only on change; this is the wiring of
-  // that push onto the host view, mirroring the sidebar resize zone
-  // (SetGpuiContentBounds -> SetSidebarResizeZoneGpuiMac). Rects arrive in
-  // TOP-DOWN view-local logical points — the same coordinate convention as
-  // the resize zone — so the NSView compares them against
-  // (bounds.height - local.y) with no further conversion. An empty or
-  // missing list clears every zone (fullscreen, overlays open, layout
-  // mid-animation).
-#if BUILDFLAG(IS_MAC)
-  std::vector<gfx::RectF> zones;
+  // paint and pushes them (deduped) only on change. The zones feed the VIEWS
+  // hit test, not the host NSView: BridgedContentView::hitTest consults the
+  // views layer FIRST and returns itself for the whole chrome region without
+  // ever descending to its NSView subviews — an NSView-side claim is dead
+  // code there (proven at runtime: zones present on the view, hitTest never
+  // consulted). Returning HTCAPTION from NonClientHitTest instead makes
+  // BridgedContentView report kDraggableBackground and return nil, handing
+  // the press to AppKit as a NATIVE window drag, with the double-click
+  // titlebar action handled upstream in NativeWidgetMacNSWindow::sendEvent —
+  // the exact mechanism PWA `app-region: drag` regions use. Rects arrive in
+  // top-down logical points, which is already this full-window BrowserView's
+  // coordinate space. An empty or missing list clears every zone
+  // (fullscreen, overlays open, layout mid-animation).
+  window_drag_zones_.clear();
   if (const base::ListValue* list = event.FindList("zones")) {
-    zones.reserve(list->size());
+    window_drag_zones_.reserve(list->size());
     for (const base::Value& value : *list) {
       const base::DictValue* zone = value.GetIfDict();
       if (!zone) {
@@ -2370,13 +2375,28 @@ void TangentBrowserView::OnEventWindowDragZones(const base::DictValue& event) {
       if (!x || !y || !w || !h) {
         continue;
       }
-      zones.emplace_back(*x, *y, *w, *h);
+      window_drag_zones_.emplace_back(*x, *y, *w, *h);
     }
   }
-  VLOG(1) << "window_drag_zones: count=" << zones.size() << " first="
-          << (zones.empty() ? std::string("none") : zones.front().ToString());
-  SetWindowDragZonesGpuiMac(gpui_handle_, zones);
-#endif
+  VLOG(1) << "window_drag_zones: count=" << window_drag_zones_.size()
+          << " first="
+          << (window_drag_zones_.empty()
+                  ? std::string("none")
+                  : window_drag_zones_.front().ToString());
+}
+
+int TangentBrowserView::NonClientHitTest(const gfx::Point& point) {
+  // `point` arrives in BrowserView coordinates (top-down DIP) — the same
+  // space GPUI's zone rects are expressed in (the GPUI layer fills this
+  // view). Interactive-element precedence is guaranteed upstream of here:
+  // GPUI computes the zones as the COMPLEMENT of interactive chrome and
+  // pushes them empty whenever any overlay, gesture, or animation is live.
+  for (const gfx::RectF& zone : window_drag_zones_) {
+    if (zone.Contains(gfx::PointF(point))) {
+      return HTCAPTION;
+    }
+  }
+  return BrowserView::NonClientHitTest(point);
 }
 
 void TangentBrowserView::OnEventPipToggle(const base::DictValue&) {

@@ -130,18 +130,6 @@ void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept);
 void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
                                  const gfx::Rect& zone_top_down);
 
-// Window-drag dead zones (GPUI-computed rects of chrome where no interactive
-// element paints, top-down view-local logical points — the resize zone's
-// coordinate convention). The GPUI host NSView claims them in hitTest even
-// while otherwise click-through and starts a native window drag on
-// mouse-down (performWindowDragWithEvent:), with the titlebar double-click
-// action (zoom/minimize per system preference) replicated. Ordering inside
-// the view: palette-time intercept first, then the sidebar resize zone, then
-// these — interactive surfaces always win. Pass an empty vector to clear
-// (fullscreen, overlays open, layout mid-animation).
-void SetWindowDragZonesGpuiMac(uintptr_t handle,
-                               const std::vector<gfx::RectF>& zones_top_down);
-
 // Ghost viewport: this window's last tab was taken by another window; GPUI
 // renders "open in another window" + bring-back in the content region.
 void WindowSetGhostGpuiMac(uintptr_t handle,
