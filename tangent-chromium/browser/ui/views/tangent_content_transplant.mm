@@ -21,6 +21,7 @@
 #include "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/navigation_controller.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
@@ -43,29 +44,6 @@ std::string TabUuidForLog(content::WebContents* contents) {
   return uuid ? uuid->AsLowercaseString() : std::string("none");
 }
 
-// A command can move a transplanted tab to another Browser before the visible
-// host releases its native view. Never assume the Browser recorded at Attach
-// time still owns it; resolve current TabStripModel ownership at Detach time.
-Browser* FindOwningBrowser(content::WebContents* contents) {
-  if (!contents) {
-    return nullptr;
-  }
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->IsDeleteScheduled()) {
-      continue;
-    }
-    Browser* candidate = window->GetBrowserForMigrationOnly();
-    if (!candidate || candidate->IsAttemptingToCloseBrowser()) {
-      continue;
-    }
-    if (candidate->tab_strip_model()->GetIndexOfWebContents(contents) !=
-        TabStripModel::kNoTab) {
-      return candidate;
-    }
-  }
-  return nullptr;
-}
-
 }  // namespace
 
 TransplantController::TransplantController(TangentBrowserView* host_view)
@@ -79,7 +57,6 @@ TransplantController::TransplantController(TangentBrowserView* host_view)
 }
 
 TransplantController::~TransplantController() {
-  home_close_subscription_ = {};
   // The host view still owns transplant_host_ at this point (members are
   // destroyed before the BrowserView base tears down child views). Detach the
   // NSView so it does not dangle; do NOT re-bind to a possibly-closing home.
@@ -102,15 +79,23 @@ TransplantController::~TransplantController() {
   }
   transplant_host_ = nullptr;
   transplanted_contents_ = nullptr;
-  home_browser_ = {};
 }
 
 views::View* TransplantController::content_host_view() const {
   return transplant_host_;
 }
 
-Browser* TransplantController::home_browser() const {
-  BrowserWindowInterface* window = home_browser_.get();
+// static
+Browser* TransplantController::OwningBrowserOf(content::WebContents* contents) {
+  // The tab's own Chromium ownership relationship: TabInterface ->
+  // BrowserWindowInterface, re-derived fresh at every use. Null mid
+  // detach/insert (no owner) and while the owner is closing — callers fail
+  // closed for that interval. Never a BrowserList scan, never a cached copy,
+  // which would go stale.
+  tabs::TabInterface* tab =
+      contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
+  BrowserWindowInterface* window = tab ? tab->GetBrowserWindowInterface()
+                                       : nullptr;
   if (!window || window->IsDeleteScheduled()) {
     return nullptr;
   }
@@ -196,16 +181,11 @@ void TransplantController::Attach(content::WebContents* contents,
           << " vis=" << static_cast<int>(contents->GetVisibility())
           << " focus=" << focus;
   transplanted_contents_ = contents;
-  home_browser_ = home_browser->GetWeakPtr();
-  // Both pointers are now held across time into a Browser we do not own:
-  // observe the contents (WebContentsDestroyed clears the transplant before
-  // anything can deref a freed WebContents) and the home Browser's close
-  // (backstop for home_browser_; tabs die before the Browser does, so the
-  // contents observer normally fires first).
+  // Held across time into a Browser we do not own: observe the contents
+  // (WebContentsDestroyed clears the transplant before anything can deref a
+  // freed WebContents). The owning Browser is never cached — derived fresh
+  // via OwningBrowserOf at every use.
   Observe(contents);
-  home_close_subscription_ = home_browser->RegisterBrowserDidClose(
-      base::BindRepeating(&TransplantController::OnHomeBrowserDidClose,
-                          weak_factory_.GetWeakPtr()));
 
   // 3. Rewire JS dialogs (alert/confirm/prompt) so they SHOW, and show at the
   //    visible island, for this transplanted tab. Two independent Chromium
@@ -258,7 +238,7 @@ bool TransplantController::ReplaceAttached(content::WebContents* new_contents,
   // Remember the previous attachment so a failed attach can restore it
   // (strong guarantee — the coordinator commits only after this succeeds).
   content::WebContents* old_contents = transplanted_contents_;
-  Browser* old_home = home_browser();
+  Browser* old_home = OwningBrowserOf(old_contents);
   Detach();
 
   if (!new_contents->GetNativeView()) {
@@ -289,7 +269,7 @@ void TransplantController::Detach() {
     return;
   }
   content::WebContents* contents = transplanted_contents_;
-  Browser* owner = FindOwningBrowser(contents);
+  Browser* owner = OwningBrowserOf(contents);
   VLOG(1) << "tangent-diag: detach contents=" << contents
           << " uuid=" << TabUuidForLog(contents)
           << " vis=" << static_cast<int>(contents->GetVisibility())
@@ -297,9 +277,7 @@ void TransplantController::Detach() {
           << (owner && owner->tab_strip_model()->GetActiveWebContents() ==
                            contents);
   transplanted_contents_ = nullptr;
-  home_browser_ = {};
   Observe(nullptr);
-  home_close_subscription_ = {};
 
   // Detach from the visible window. ViewsHostableDetach parks the NSView
   // PARENTLESS ([ns_view removeFromSuperview]; the contentView-restore path
@@ -412,9 +390,7 @@ void TransplantController::WebContentsDestroyed() {
           << " (discard swap or external teardown; OnTransplantLost refresh "
              "follows)";
   transplanted_contents_ = nullptr;
-  home_browser_ = {};
   Observe(nullptr);
-  home_close_subscription_ = {};
   if (contents) {
     JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
         contents, /*transplanted=*/false);
@@ -427,36 +403,6 @@ void TransplantController::WebContentsDestroyed() {
   // space's empty state). Deferred inside — we are mid WebContents teardown.
   if (host_view_) {
     host_view_->OnTransplantLost();
-  }
-}
-
-void TransplantController::OnHomeBrowserDidClose(
-    BrowserWindowInterface* browser) {
-  // Tabs are destroyed before the Browser finishes closing, so
-  // WebContentsDestroyed normally already cleared everything and this is a
-  // no-op. It exists so `home_browser_` STRUCTURALLY cannot dangle (e.g. a
-  // contents moved out of the home strip by some future path, leaving the
-  // home to close with the transplant still recorded).
-  // The subscription is bound to exactly the current home and is replaced on
-  // every Attach, so the callback itself is the identity proof. The weak
-  // Browser pointer may already be invalid by this notification.
-  home_browser_ = {};
-  home_close_subscription_ = {};
-  if (transplanted_contents_) {
-    // The contents may outlive its Browser only if something re-parented it;
-    // the island NSView is no longer backed by a live home. Drop the
-    // transplant without re-binding.
-    content::WebContents* contents = transplanted_contents_;
-    transplanted_contents_ = nullptr;
-    Observe(nullptr);
-    JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
-        contents, /*transplanted=*/false);
-    if (transplant_host_ && transplant_host_->native_view()) {
-      transplant_host_->Detach();
-    }
-    if (host_view_) {
-      host_view_->OnTransplantLost();
-    }
   }
 }
 

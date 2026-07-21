@@ -35,15 +35,18 @@ class TangentBrowserView;
 // Owned by TangentBrowserView (the "host" window). Creates a NativeViewHost
 // child of that view; the layout positions it at gpui_content_bounds_.
 //
-// Lifetime contract: `transplanted_contents_` and `home_browser_` are held
-// ACROSS TIME while the foreign contents lives in a Browser this controller
-// does not own — so both are observed, never trusted. WebContentsObserver
-// invalidates the transplant the instant the contents is destroyed outside our
-// own close paths (home window closed, renderer window.close(), profile
-// teardown), and a BrowserDidClose subscription clears `home_browser_` when
-// the home Browser is scheduled for deletion. A 2026-07-15 SIGSEGV
-// (SyncTabsToGpui virtual call on the freed transplanted WebContents) is the
-// failure class this exists to prevent.
+// Lifetime contract: `transplanted_contents_` is held ACROSS TIME while the
+// foreign contents lives in a Browser this controller does not own — so it
+// is observed, never trusted. WebContentsObserver invalidates the transplant
+// the instant the contents is destroyed outside our own close paths (home
+// window closed, renderer window.close(), profile teardown). A 2026-07-15
+// SIGSEGV (SyncTabsToGpui virtual call on the freed transplanted
+// WebContents) is the failure class this exists to prevent.
+//
+// There is deliberately NO cached home Browser: the owning Browser is derived
+// fresh at use via the tab's own Chromium relationship (`OwningBrowserOf`,
+// tab-model.md — a cached copy with no write path on cross-host moves would go
+// stale).
 class TransplantController : public content::WebContentsObserver {
  public:
   // `host_view` must already be in a Widget (call from AddedToWidget). Adds the
@@ -76,7 +79,12 @@ class TransplantController : public content::WebContentsObserver {
   content::WebContents* transplanted_contents() const {
     return transplanted_contents_;
   }
-  Browser* home_browser() const;
+
+  // The Browser that owns `contents` NOW, derived via
+  // TabInterface::GetBrowserWindowInterface (tab-model.md — never a BrowserList
+  // scan, never a cached copy). Null while the tab is mid detach/insert (no
+  // owner) or the owner is closing; callers fail closed for that interval.
+  static Browser* OwningBrowserOf(content::WebContents* contents);
 
   // Navigate the transplanted contents (Cmd+L / palette while a foreign space
   // is shown). No-op if no transplant is active.
@@ -92,12 +100,6 @@ class TransplantController : public content::WebContentsObserver {
   void WebContentsDestroyed() override;
 
  private:
-  // The home hidden Browser finished closing (scheduled for deletion). Its
-  // tabs are destroyed first, so WebContentsDestroyed normally cleared the
-  // transplant already; this is the structural backstop that keeps
-  // `home_browser_` from ever dangling.
-  void OnHomeBrowserDidClose(BrowserWindowInterface* browser);
-
   // Re-parents the CURRENT transplant's NSView back into this window's
   // island if something re-claimed it (the host's hidden BrowserView binds a
   // newly model-activated contents into its own ContentsWebView), and
@@ -110,9 +112,6 @@ class TransplantController : public content::WebContentsObserver {
   raw_ptr<TangentBrowserView> host_view_;
   raw_ptr<views::NativeViewHost> transplant_host_;  // owned by the view tree
   raw_ptr<content::WebContents> transplanted_contents_ = nullptr;
-  base::WeakPtr<BrowserWindowInterface> home_browser_;
-  // Clears home_browser_ when the home Browser closes; cancelled on Detach.
-  base::CallbackListSubscription home_close_subscription_;
   base::WeakPtrFactory<TransplantController> weak_factory_{this};
 };
 

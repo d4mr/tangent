@@ -1424,16 +1424,15 @@ void TangentBrowserView::RefreshDisplayContext() {
       // the empty space host proves nothing); that case falls through to
       // the displayed-tab agreement check below.
       attachment_agrees = !transplant_controller_->has_transplant();
-    } else if (!ghost_active_ && transplant_controller_->has_transplant() &&
-               (transplant_controller_->home_browser() == owner ||
-                (service->DisplayedTabIsFavorite(viewport_id_) &&
-                 transplant_controller_->home_browser() ==
-                     service->FavoritesHostBrowser(viewport_id_)))) {
+    } else if (!ghost_active_ && transplant_controller_->has_transplant()) {
       // The native attachment must agree with this viewport's DISPLAYED tab
       // — not the host's active tab, which follows the focused viewport and
-      // may be presented by another window sharing this space. A displayed FAVORITE's home is the
-      // profile's favorites host, not the space host. DisplayedContents fails closed while the recorded tab
-      // is gone (pending refresh), keeping commands off a stale attachment.
+      // may be presented by another window sharing this space. No home-Browser comparison: host membership is the model's own fact —
+      // DisplayedContents resolves the recorded tab in the correct host
+      // (space or favorites) and fails closed while it is gone (pending
+      // refresh), which is the entire agreement check. The deleted cached
+      // home comparison was the stale-home bug class (dead commands after
+      // unfavoriting).
       content::WebContents* expected =
           service->DisplayedContents(viewport_id_);
       attachment_agrees =
@@ -2576,7 +2575,15 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
   const DisplayContext display =
       CommittedDisplayContext(browser(), viewport_id_, space_id);
   Browser* owner = display.owner_browser;
-  if (has_transplant && owner != transplant_controller_->home_browser()) {
+  if (has_transplant &&
+      transplant_controller_->transplanted_contents() !=
+          TangentWorkspaceService::GetInstance()->DisplayedContents(
+              viewport_id_)) {
+    // The attachment disagrees with the recorded displayed tab (stale/
+    // pending) — never route a URL into it. Phase 2 note: this replaces the
+    // cached-home comparison, which also wrongly nulled `owner` for a
+    // displayed FAVORITE (home == favorites host != owner), sending
+    // URL opens to a new tab instead of navigating the favorite.
     owner = nullptr;
   }
   if (owner &&
@@ -3178,7 +3185,6 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   const bool presenter_ready =
       space_has_live_contents && has_transplant &&
       ((presenter &&
-        transplant_controller_->home_browser() == presenter &&
         presenter->tab_strip_model()->GetIndexOfWebContents(
             transplant_controller_->transplanted_contents()) !=
             TabStripModel::kNoTab) ||
