@@ -2705,9 +2705,18 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
   } else {
     TangentTabId::GetOrCreate(contents);
   }
-  // The new tab is the host's active tab; present it through the checked
-  // refresh (which also re-runs the empty-state/projection fan-out).
-  ReconcileCommittedPresentationFromHost();
+  // Present the created tab through an EXPLICIT selection, never the
+  // refresh: a focused viewport displaying a FAVORITE deliberately keeps
+  // the favorite across refreshes (the reducer carve-out), so a
+  // refresh-presented creation never appears while a favorite is displayed
+  //. A user-initiated creation IS the doctrine's
+  // "explicit selection" that legitimately leaves the favorite
+
+  if (const base::Uuid* created_id = TangentTabId::Get(contents)) {
+    HandleTabSelected(created_id->AsLowercaseString());
+  } else {
+    ReconcileCommittedPresentationFromHost();
+  }
   SyncTabsToAllWindows();
   SyncSavedTabsToAllWindows();
 }
