@@ -22,10 +22,10 @@ enum class InternalBrowserRole : int32_t {
   // reuse it: role values cross the narrow Browser::CreateParams boundary.
   kSpace = 3,
   // One hidden Browser per profile owning that profile's LIVE favorite
-  // instances. Session-persisted and
-  // restored hidden exactly like kSpace. Its active tab is meaningless and
-  // never focus-synced. Values are append-only: they cross the
-  // Browser::CreateParams wiring and the session extra-data contract.
+  // instances. Session-persisted and restored hidden exactly like kSpace. Its
+  // active tab follows focus: a follower for stock command routing, never a
+  // source of truth or resolution input. Values are append-only: they cross
+  // the Browser::CreateParams wiring and the session extra-data contract.
   kFavoritesHost = 4,
 };
 

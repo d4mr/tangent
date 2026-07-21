@@ -231,6 +231,7 @@ DisplayContext CommittedDisplayContext(Browser* viewport,
                                                                   space_id);
   if (context.viewport_id != viewport_id) {
     context.owner_browser = nullptr;
+    context.contents_host = nullptr;
     context.profile = nullptr;
     context.contents = nullptr;
   }
@@ -905,7 +906,6 @@ void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
   if (active && !viewport_id_.empty() && !headless_home_browser_) {
     TangentWorkspaceService::GetInstance()->SetFocusedViewport(viewport_id_);
   }
-  RefreshDisplayContext();
 #if BUILDFLAG(IS_MAC)
   if (gpui_handle_) {
     WindowSetActiveGpuiMac(gpui_handle_, active);
@@ -1382,8 +1382,21 @@ content::WebContents* TangentBrowserView::EffectiveActiveWebContents() {
 Browser* TangentBrowserView::EffectiveCommandBrowser() {
   const DisplayContext context =
       CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
+  // Tab/page commands act on the Browser whose TabStripModel physically
+  // holds the displayed contents (authority-restoration plan 3.2): the
+  // committed space host normally, the profile's FAVORITES host for a
+  // displayed favorite — the space host's active tab is stale by
+  // construction while a favorite is displayed.
+  if (context.contents_host && !context.contents_host->IsDeleteScheduled() &&
+      !context.contents_host->IsAttemptingToCloseBrowser()) {
+    return context.contents_host;
+  }
   if (context.owner_browser && !context.owner_browser->IsDeleteScheduled() &&
-      !context.owner_browser->IsAttemptingToCloseBrowser()) {
+      !context.owner_browser->IsAttemptingToCloseBrowser() &&
+      !TangentWorkspaceService::GetInstance()->DisplayedTabIsFavorite(
+          viewport_id_)) {
+    // Landing/empty committed space: the space host still fields the
+    // command. A favorite display never falls back to the space host.
     return context.owner_browser;
   }
   if (!context.viewport_id.empty()) {
@@ -1403,45 +1416,6 @@ Profile* TangentBrowserView::DisplayedProfile() {
     return nullptr;
   }
   return profile;
-}
-
-void TangentBrowserView::RefreshDisplayContext() {
-  if (viewport_id_.empty() || headless_home_browser_ ||
-      !transplant_controller_) {
-    return;
-  }
-
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  const std::string space_id = ActiveSpaceIdString();
-  Browser* owner = service->CommittedSpaceBrowser(viewport_id_);
-  bool attachment_agrees = false;
-  if (owner && service->IsCommittedPresentation(viewport_id_, space_id,
-                                                owner)) {
-    TabStripModel* model = owner->tab_strip_model();
-    if (model->empty() && !service->DisplayedTabIsFavorite(viewport_id_)) {
-      // An empty space presents Landing — unless this viewport displays a
-      // FAVORITE (whose instance lives in the profile's favorites host, so
-      // the empty space host proves nothing); that case falls through to
-      // the displayed-tab agreement check below.
-      attachment_agrees = !transplant_controller_->has_transplant();
-    } else if (!ghost_active_ && transplant_controller_->has_transplant()) {
-      // The native attachment must agree with this viewport's DISPLAYED tab
-      // — not the host's active tab, which follows the focused viewport and
-      // may be presented by another window sharing this space. No home-Browser comparison: host membership is the model's own fact —
-      // DisplayedContents resolves the recorded tab in the correct host
-      // (space or favorites) and fails closed while it is gone (pending
-      // refresh), which is the entire agreement check. The deleted cached
-      // home comparison was the stale-home bug class (dead commands after
-      // unfavoriting).
-      content::WebContents* expected =
-          service->DisplayedContents(viewport_id_);
-      attachment_agrees =
-          expected &&
-          transplant_controller_->transplanted_contents() == expected;
-    }
-  }
-  DisplayContextRegistry::GetInstance()->UpdateViewport(
-      browser(), attachment_agrees ? space_id : std::string());
 }
 
 void TangentBrowserView::ReconcileCommittedPresentationFromHost() {
@@ -1470,8 +1444,8 @@ void TangentBrowserView::OnPresentationRefreshed(
   }
   // Refreshes change no logical state, so the projection sink stays silent;
   // re-run this viewport's projections against the (possibly re-attached)
-  // committed presentation.
-  RefreshDisplayContext();
+  // committed presentation. The display context needs no push: it derives
+  // commitment and attachment agreement on every query (plan 3.1).
   UpdateSpaceEmptyState();
   RebindExtensionActionsToDisplayedProfile();
   SyncTabsToGpui();
@@ -3389,7 +3363,6 @@ void TangentBrowserView::SyncTabsToGpui() {
     return;
   }
 
-  RefreshDisplayContext();
   // Re-run the extension projection seam: Present derives from the committed
   // authority and diffs against the last emitted projection, so this is a
   // cheap no-op when nothing changed (it also carries window-focus diffs,
@@ -4200,8 +4173,8 @@ void TangentBrowserView::MaterializeOrActivateFavorite(
   }
   // Present the shared instance through the workspace SelectTab op: checked
   // native attach from the favorites host, displayed-tab commit, NO
-  // ActivateTabAt on any space host (the favorites host's own active tab is
-  // meaningless and never focus-synced).
+  // ActivateTabAt on any space host — a focused viewport's favorite display
+  // activates in the FAVORITES host instead.
   HandleTabSelected(tab_id.AsLowercaseString());
   SyncTabsToAllWindows();
   SyncSavedTabsToAllWindows();

@@ -51,6 +51,15 @@ class SpaceHostBackend {
   // on the active tab track the window the user is in. Must be a no-op when the
   // tab is already active or cannot be resolved.
   virtual void ActivateTab(HostHandle host, const TabId& tab_id) = 0;
+  // Activates `tab_id` in the FAVORITES host backing `viewport_id`'s committed
+  // space's profile. The favorites host has no HostHandle — it is per-profile,
+  // presenter-managed, never bound into WorkspaceState — so the backend
+  // resolves it from the viewport's committed profile. The alignment is
+  // activation-event-scoped and the active index remains a follower, never a
+  // resolution input. Must be a no-op when the tab is already active or cannot
+  // be resolved.
+  virtual void ActivateFavorite(const ViewportId& viewport_id,
+                                const TabId& tab_id) = 0;
 };
 
 // Result of a presentation replace. `displayed_tab` reports the tab the
@@ -90,8 +99,8 @@ class PresentationBackend {
   //     skipping tabs in `excluded_tabs` (displayed by other viewports) and
   //     ineligible contents; when none remains (empty host / all claimed),
   //     detach to Landing and succeed with displayed_tab = nullopt. The
-  //     favorites host never participates in the 2./3. fallbacks — its own
-  //     active tab is meaningless.
+  //     favorites host never participates in the 2./3. fallbacks — its active
+  //     tab is a focus FOLLOWER, never a resolution input.
   virtual PresentationReplaceResult Replace(
       const ViewportId& viewport_id,
       std::optional<HostHandle> old_host,
@@ -182,9 +191,10 @@ class WorkspaceCoordinator {
   // in the committed space host OR the profile's favorites host
   //. Rejects with kClaimedByOtherViewport
   // when another viewport displays it. When the selecting viewport is
-  // focused AND the resolved tab is a space-host tab, the host model
-  // additionally activates the tab (host activation follows focus; a
-  // favorite display NEVER mutates any space host's active tab). Fails
+  // focused, the resolved tab additionally activates in its OWNING host —
+  // the space host for a space-host tab, the profile's favorites host for a
+  // favorite. A
+  // favorite display NEVER mutates any SPACE host's active tab. Fails
   // closed: on any failure the previous logical and native presentation is
   // unchanged.
   void SelectTab(ViewportId viewport_id,
@@ -237,12 +247,12 @@ class WorkspaceCoordinator {
   // the presentation backend must skip during displayed-tab resolution.
   std::vector<TabId> TabsDisplayedByOtherViewports(
       const ViewportId& viewport_id) const;
-  // Host activation follows focus — for SPACE-HOST displays only: activates
-  // `viewport_id`'s displayed tab in its committed host when the viewport is
-  // focused and the display is not a favorite. A displayed favorite lives in
-  // the profile's favorites host, whose active tab is meaningless and is
-  // never focus-synced; activating the favorite in a space host is exactly
-  // the cross-space active-tab leak this design removes.
+  // Host activation follows focus: activates `viewport_id`'s displayed tab in
+  // its OWNING host when the viewport is focused — the committed space host for
+  // a space-host display, the profile's favorites host for a favorite display
+  // (favorites-host active-follows-focus; activation-event-scoped alignment). A
+  // favorite still never activates in a SPACE host — that is exactly the
+  // cross-space active-tab leak this design removes.
   void ActivateDisplayedTabIfFocused(const ViewportId& viewport_id);
 
   raw_ref<ProfileLoader> profile_loader_;

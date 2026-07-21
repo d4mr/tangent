@@ -27,7 +27,10 @@ namespace tangent {
 // `InternalBrowserRole::kFavoritesHost` Browser per profile owning that
 // profile's LIVE favorite instances. A
 // host's TabStripModel is the sole live authority for its tabs; viewports
-// only present them. The favorites host's active tab is meaningless.
+// only present them. The favorites host's active tab FOLLOWS FOCUS: the coordinator activates the focused viewport's displayed
+// favorite in it so stock tab/page commands route correctly. The alignment
+// is activation-event-scoped, and the active index is a follower — never a
+// source of truth or a displayed-tab resolution input.
 //
 // This class is deliberately NOT a workspace authority. It owns Browser
 // creation (with creation-time role identity in CreateParams, before

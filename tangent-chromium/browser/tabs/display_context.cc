@@ -13,12 +13,57 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "ui/views/view_utils.h"
 
 namespace tangent {
+
+namespace {
+
+// The attachment-agreement read: a READ-ONLY checked-effect query of the
+// viewport's transplant state. Native attachment is a checked effect owned by
+// the viewport controller, so its agreement with the committed presentation is
+// not derivable from WorkspaceState alone — this is the one sanctioned tabs/ ->
+// ui/views seam, and it must never write anything.
+bool AttachmentAgrees(Browser* viewport_browser,
+                      const std::string& viewport_id,
+                      Browser* owner_browser,
+                      TangentWorkspaceService* service) {
+  BrowserView* view = BrowserView::GetBrowserViewForBrowser(viewport_browser);
+  TangentBrowserView* tangent_view =
+      view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
+  TransplantController* transplant =
+      tangent_view ? tangent_view->transplant_controller() : nullptr;
+  if (!transplant) {
+    return false;
+  }
+  if (owner_browser->tab_strip_model()->empty() &&
+      !service->DisplayedTabIsFavorite(viewport_id)) {
+    // An empty space presents Landing — unless this viewport displays a
+    // FAVORITE (whose instance lives in the profile's favorites host, so
+    // the empty space host proves nothing); that case falls through to the
+    // displayed-tab agreement check below.
+    return !transplant->has_transplant();
+  }
+  if (tangent_view->ghost_active() || !transplant->has_transplant()) {
+    return false;
+  }
+  // The native attachment must agree with this viewport's DISPLAYED tab —
+  // not the host's active tab, which follows the focused viewport and may
+  // be presented by another window sharing this space. DisplayedContents resolves the recorded
+  // tab in the correct host (space or favorites) and fails closed while it
+  // is gone (pending refresh), which is the entire agreement check.
+  content::WebContents* expected = service->DisplayedContents(viewport_id);
+  return expected && transplant->transplanted_contents() == expected;
+}
+
+}  // namespace
 
 DisplayContextRegistry::DisplayContextRegistry() = default;
 DisplayContextRegistry::~DisplayContextRegistry() = default;
@@ -53,26 +98,23 @@ void DisplayContextRegistry::UnregisterViewport(Browser* viewport_browser) {
   });
 }
 
-void DisplayContextRegistry::UpdateViewport(Browser* viewport_browser,
-                                            const std::string& space_id) {
-  CHECK(viewport_browser);
-  const std::string viewport_id = RegisterViewport(viewport_browser);
-  auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
-    return entry.viewport_id == viewport_id;
-  });
-  CHECK(it != entries_.end());
-  it->published_space_id = space_id;
-}
-
 DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   DisplayContext result;
   result.viewport_id = entry.viewport_id;
-  result.space_id = entry.published_space_id;
   BrowserWindowInterface* viewport = entry.viewport.get();
   result.viewport_browser =
       viewport ? viewport->GetBrowserForMigrationOnly() : nullptr;
   result.focused = viewport && viewport->IsActive();
-  if (!result.viewport_browser || result.space_id.empty()) {
+  if (!result.viewport_browser) {
+    return result;
+  }
+
+  // Commitment is derived on demand: the coordinator's WorkspaceState is the
+  // only presentation ledger — there is no published latch here. An uncommitted
+  // viewport resolves with an empty space_id.
+  TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
+  result.space_id = workspace->CommittedSpaceId(result.viewport_id);
+  if (result.space_id.empty()) {
     return result;
   }
 
@@ -83,14 +125,22 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
     return result;
   }
   result.profile_key = space->profile_key;
-  TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
+  // The committed space host. With space_id derived from the same committed
+  // record, the old IsCommittedPresentation cross-check is tautological; a
+  // hostless committed space (empty space, Landing pending its first tab)
+  // fails closed with a null owner, as before.
   result.owner_browser =
       workspace->CommittedSpaceBrowser(result.viewport_id);
-  if (!workspace->IsCommittedPresentation(result.viewport_id, result.space_id,
-                                          result.owner_browser) ||
-      !result.owner_browser ||
+  if (!result.owner_browser ||
       result.owner_browser->profile()->GetBaseName().AsUTF8Unsafe() !=
           result.profile_key) {
+    result.owner_browser = nullptr;
+    return result;
+  }
+  if (!AttachmentAgrees(result.viewport_browser, result.viewport_id,
+                        result.owner_browser, workspace)) {
+    // The native attachment disagrees with the committed presentation
+    // (selection gap, pending transplant, ghost, mid-teardown): fail closed.
     result.owner_browser = nullptr;
     return result;
   }
@@ -100,6 +150,15 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   // resolves the recorded displayed tab in the host model (falling back to
   // host active only when unset) and fails closed when it vanished.
   result.contents = workspace->DisplayedContents(result.viewport_id);
+  // The Browser whose TabStripModel physically holds the displayed contents:
+  // the committed space host normally, the profile's FAVORITES host for a
+  // displayed favorite. Generic tab/page commands route here.
+  if (result.contents) {
+    result.contents_host =
+        workspace->DisplayedTabIsFavorite(result.viewport_id)
+            ? workspace->FavoritesHostBrowser(result.viewport_id)
+            : result.owner_browser.get();
+  }
   return result;
 }
 
@@ -132,6 +191,8 @@ DisplayContext DisplayContextRegistry::ForViewport(Browser* viewport_browser) {
 }
 
 bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
+  // Validate the caller-held snapshot's own coherence first (cheap checks
+  // that need no re-derivation).
   if (context.viewport_id.empty() || context.space_id.empty() ||
       !context.viewport_browser || !context.owner_browser || !context.profile ||
       context.owner_browser->IsDeleteScheduled() ||
@@ -142,52 +203,33 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
           InternalBrowserRole::kSpace) {
     return false;
   }
-  const std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(context.space_id);
   const InternalBrowserInfo* info =
       GetInternalBrowserInfo(context.owner_browser->session_id().id());
-  if (!space || space->profile_key != context.profile_key || !info ||
-      info->space_id != context.space_id) {
+  if (!info || info->space_id != context.space_id) {
     return false;
   }
-  if (!TangentWorkspaceService::GetInstance()->IsCommittedPresentation(
-          context.viewport_id, context.space_id, context.owner_browser)) {
-    return false;
-  }
+  // Resolve() derives commitment on every query (committed space, catalog
+  // identity, live space host, attachment agreement, displayed contents), so
+  // re-resolving and comparing IS the staleness check for a caller-held
+  // snapshot. The old separate catalog / IsCommittedPresentation /
+  // DisplayedContents / host-membership re-checks were re-derivations of the
+  // same facts and are folded into this comparison: a committed `current`
+  // implies its contents resolved inside the owning model (space or
+  // favorites host — DisplayedContents only resolves in-model tabs).
   const DisplayContext current = ForViewport(context.viewport_browser);
   if (current.viewport_id != context.viewport_id ||
       current.space_id != context.space_id ||
       current.owner_browser != context.owner_browser ||
+      current.contents_host != context.contents_host ||
       current.contents != context.contents) {
     return false;
   }
-
-  TabStripModel* model = context.owner_browser->tab_strip_model();
   if (!context.contents) {
-    return model->empty();
+    // The Landing-agreement case: an empty committed space displaying
+    // nothing (a favorite-less empty host with no transplant).
+    return context.owner_browser->tab_strip_model()->empty();
   }
-  // The committed presentation is the viewport's DISPLAYED tab, not the
-  // host's active tab (which follows the focused viewport and may belong to
-  // another window presenting the same space).
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  if (context.contents->IsBeingDestroyed() ||
-      service->DisplayedContents(context.viewport_id) != context.contents) {
-    return false;
-  }
-  if (model->GetIndexOfWebContents(context.contents) != TabStripModel::kNoTab) {
-    return true;
-  }
-  // Favorite display: the instance lives
-  // in the profile's FAVORITES host, not the committed space host. Same
-  // profile by construction; verify physical membership all the same.
-  if (service->DisplayedTabIsFavorite(context.viewport_id)) {
-    Browser* favorites_host =
-        service->FavoritesHostBrowser(context.viewport_id);
-    return favorites_host &&
-           favorites_host->tab_strip_model()->GetIndexOfWebContents(
-               context.contents) != TabStripModel::kNoTab;
-  }
-  return false;
+  return !context.contents->IsBeingDestroyed() && context.contents_host;
 }
 
 DisplayContext DisplayContextRegistry::CommittedForViewport(
@@ -224,13 +266,22 @@ DisplayContext DisplayContextRegistry::ForContents(
 
 DisplayContext DisplayContextRegistry::ForOwner(Browser* owner_browser) {
   PruneStaleEntries();
+  // A context "presents" this Browser when it is the committed space host OR
+  // the physical contents host (the profile's favorites host during a favorite
+  // display). The contents_host match is load-bearing for command routing: the
+  // redirect seam re-enters the routing gate on the target Browser's own
+  // command controller, and a favorites host is never anyone's owner_browser.
+  const auto presents = [&](const DisplayContext& context) {
+    return context.owner_browser == owner_browser ||
+           context.contents_host == owner_browser;
+  };
   auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
     const DisplayContext context = Resolve(entry);
-    return context.owner_browser == owner_browser && context.focused;
+    return presents(context) && context.focused;
   });
   if (it == entries_.end()) {
     it = std::ranges::find_if(entries_, [&](const Entry& entry) {
-      return Resolve(entry).owner_browser == owner_browser;
+      return presents(Resolve(entry));
     });
   }
   return it == entries_.end() ? DisplayContext() : Resolve(*it);

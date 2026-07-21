@@ -30,16 +30,28 @@ struct DisplayContext {
   std::string space_id;
   std::string profile_key;
   raw_ptr<Browser> viewport_browser = nullptr;
+  // The committed SPACE host: space-scoped semantics (space membership,
+  // empty state, new-tab target) key off it.
   raw_ptr<Browser> owner_browser = nullptr;
+  // The Browser whose TabStripModel physically holds the displayed contents:
+  // the committed space host normally, the profile's FAVORITES host when the
+  // displayed tab is a favorite. Generic tab/page commands route here; null
+  // when nothing is displayed or the context is not committed.
+  raw_ptr<Browser> contents_host = nullptr;
   raw_ptr<Profile> profile = nullptr;
   raw_ptr<content::WebContents> contents = nullptr;
   bool focused = false;
 };
 
-// UI-thread registry for physical viewport presentation. It is the single
-// context seam used by browser commands, profile-scoped services, UI anchors,
-// and ExtensionTopology. The registry stores weak Browser/WebContents handles;
-// every query re-resolves live objects and drops stale entries.
+// UI-thread registry for physical viewport identity, and a PURE derived lookup
+// over the workspace authority. It is the single context seam used by browser
+// commands, profile-scoped services, UI anchors, and ExtensionTopology. The
+// registry stores ONLY {viewport_id, weak Browser}: commitment, owner, profile,
+// displayed contents, and attachment agreement are re-derived from
+// TangentWorkspaceService (plus the read-only checked-effect query of the
+// viewport's transplant state) on every query — there is no published
+// presentation copy here, and no query mutates any state (entry pruning is
+// registration hygiene, not presentation state).
 class DisplayContextRegistry {
  public:
   static DisplayContextRegistry* GetInstance();
@@ -54,25 +66,24 @@ class DisplayContextRegistry {
   // to reach a viewport's view/controllers from workspace identity.
   Browser* ViewportBrowserById(const std::string& viewport_id);
 
-  // Publishes only that the native attachment for `space_id` has committed.
-  // Passing an empty id clears publication during a selection gap. Owner,
-  // profile, active contents, and focus are never copied here: Resolve derives
-  // them from WorkspaceState, the permanent host TabStripModel, and the live
-  // viewport on every query.
-  void UpdateViewport(Browser* viewport_browser, const std::string& space_id);
-
   DisplayContext ForViewport(Browser* viewport_browser);
   // Returns the viewport context only when logical space, presenter metadata,
-  // profile, active WebContents, and registry membership all agree. On
-  // disagreement it preserves viewport/space identity but clears the owner,
-  // profile, and contents so every consumer fails closed in the same way.
+  // profile, displayed WebContents, native attachment, and registry
+  // membership all agree. On disagreement it preserves viewport/space
+  // identity but clears the owner, contents host, profile, and contents so
+  // every consumer fails closed in the same way.
   DisplayContext CommittedForViewport(Browser* viewport_browser,
                                       const std::string& expected_space_id);
   bool IsCommitted(const DisplayContext& context);
   DisplayContext ForContents(content::WebContents* contents);
-  // When a legacy/shared owner is presented by multiple viewports, resolves
-  // the focused viewport first. This preserves the originating user context
-  // after generic command routing has crossed into the owner Browser.
+  // Resolves the viewport context presenting `owner_browser` — as its
+  // committed space host, or as its physical contents host (the profile's
+  // favorites host during a favorite display). When multiple viewports
+  // present it, resolves the focused viewport first. This preserves the
+  // originating user context after generic command routing has crossed into
+  // the presented Browser (the redirect seam re-enters the routing gate on
+  // the target's own command controller, so the favorites host must resolve
+  // here or every command routed to it would fail closed).
   DisplayContext ForOwner(Browser* owner_browser);
   std::vector<DisplayContext> ForProfile(Profile* profile);
   std::vector<DisplayContext> All();
@@ -82,7 +93,6 @@ class DisplayContextRegistry {
 
   struct Entry {
     std::string viewport_id;
-    std::string published_space_id;
     base::WeakPtr<BrowserWindowInterface> viewport;
   };
 

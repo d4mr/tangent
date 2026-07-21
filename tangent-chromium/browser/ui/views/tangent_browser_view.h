@@ -119,12 +119,6 @@ class TangentBrowserView : public BrowserView,
   // active space.
   void SyncSavedTabsToGpui();
 
-  // Publishes whether the committed presentation's native attachment agrees
-  // with the committed space host (DisplayContextRegistry::UpdateViewport).
-  // Called by the workspace projection sink after every committed change and
-  // by focus/attachment transitions.
-  void RefreshDisplayContext();
-
   // Recompute the DISPLAYED SPACE's empty state from the committed space
   // host's TabStripModel; enters/exits the GPUI Landing accordingly. Public
   // because the workspace projection sink runs it in the committed fan-out.
@@ -198,9 +192,13 @@ class TangentBrowserView : public BrowserView,
   // GetActiveWebContents() (this window's own active tab).
   content::WebContents* EffectiveActiveWebContents();
 
-  // Browser that owns EffectiveActiveWebContents(). Normally browser(); while
-  // a foreign-profile tab is transplanted this is its tagged headless home.
-  // BrowserCommandController uses it as the generic command-routing target.
+  // Browser whose TabStripModel physically holds
+  // EffectiveActiveWebContents() (the displayed context's contents_host):
+  // the committed space host normally, the profile's favorites host while a
+  // favorite is displayed; the space host for a displayed Landing/empty
+  // space. Fails closed (nullptr) for a registered viewport with no
+  // committed/agreeing presentation. BrowserCommandController uses it as
+  // the generic command-routing target.
   Browser* EffectiveCommandBrowser();
 
   // Profile backing the space this viewport currently displays. Feature

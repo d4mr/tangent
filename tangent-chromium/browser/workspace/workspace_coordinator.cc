@@ -559,11 +559,14 @@ void WorkspaceCoordinator::ActivateDisplayedTabIfFocused(
   if (!viewport || !viewport->focused || !displayed) {
     return;
   }
-  // Favorites-host spec, 2026-07-20: a displayed FAVORITE never drives any
-  // host activation. The favorites host's active tab is meaningless, and
-  // activating the instance in a space host is the cross-space active-tab
-  // leak this design removes.
   if (displayed->is_favorite) {
+    // Favorites-host active-follows-focus: the instance activates in its OWNING
+    // host — the profile's favorites host (which has no HostHandle; the backend
+    // resolves it from the viewport's committed profile) — so stock tab/page
+    // commands route through a physically active tab. Activating the instance
+    // in a SPACE host remains forbidden: that would leak an active tab across
+    // spaces.
+    host_backend_->ActivateFavorite(viewport_id, displayed->tab_id);
     return;
   }
   const std::optional<HostHandle> host = HostForCommittedViewport(viewport_id);

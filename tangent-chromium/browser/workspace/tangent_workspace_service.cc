@@ -205,6 +205,34 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
     }
   }
 
+  // Favorites-host active-follows-focus: the focused
+  // viewport's displayed FAVORITE activates in its owning host — the
+  // profile's favorites host, which has no HostHandle (per-profile,
+  // presenter-managed, never bound into WorkspaceState), so it resolves
+  // through the viewport's committed profile. Same follower discipline as
+  // ActivateTab: no-op when the tab is already active or unresolvable, and
+  // the active index is never a resolution input.
+  void ActivateFavorite(const ViewportId& viewport_id,
+                        const TabId& tab_id) override {
+    Browser* browser = TangentWorkspaceService::GetInstance()
+                           ->FavoritesHostBrowser(viewport_id.value());
+    content::WebContents* contents = ResolveTabInHost(browser, tab_id);
+    if (!contents) {
+      return;
+    }
+    TabStripModel* model = browser->tab_strip_model();
+    const int index = model->GetIndexOfWebContents(contents);
+    if (index != TabStripModel::kNoTab && index != model->active_index()) {
+      // Like space hosts, activation in the hidden favorites host is
+      // view-layer side-effect-free (the steal-prevention seam suppresses
+      // the hidden BrowserView's contents bind); the Browser-side
+      // activation machinery still runs, which is the point.
+      VLOG(1) << "tangent-diag: favorites host ActivateFavorite tab="
+              << tab_id.value() << " contents=" << contents;
+      model->ActivateTabAt(index);
+    }
+  }
+
  private:
   void RestoreThenPrepare(const SpaceId& space_id,
                           const ProfileKey& profile_key,
@@ -279,8 +307,7 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
 // backend reports the tab it actually attached. Tab-id lookup spans the
 // committed space host AND the profile's favorites host: a favorite instance attaches from the favorites host
 // with is_favorite reported back; only the space host participates in the
-// host-active / nearest-by-index fallbacks (the favorites host's own active
-// tab is meaningless).
+// host-active / nearest-by-index fallbacks.
 class ProductionPresentationBackend : public workspace::PresentationBackend {
  public:
   PresentationReplaceResult Replace(
@@ -514,9 +541,10 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
     // including the removal/creation pair when the committed profile changed.
     TangentExtensionApi::Present(viewport.id.value());
 
-    // DisplayContext publication precedes the GPUI pushes so command routing
-    // and the syncs below observe the same committed presentation.
-    view->RefreshDisplayContext();
+    // No DisplayContext publication step: the registry derives commitment
+    // and attachment agreement from this same authority on every query
+    // (authority-restoration plan 3.1), so command routing and the syncs
+    // below observe the committed presentation by construction.
     view->UpdateSpaceEmptyState();
     view->SyncSpacesToGpui();
     view->SyncTabsToGpui();
@@ -851,6 +879,52 @@ std::string TangentWorkspaceService::DisplayingViewportId(
 const workspace::WorkspaceState& TangentWorkspaceService::state() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return coordinator_->state();
+}
+
+std::vector<std::pair<std::string, Browser*>>
+TangentWorkspaceService::LiveSpaceHosts() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  std::vector<std::pair<std::string, Browser*>> result;
+  std::set<std::string> seen;
+  TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
+  const auto is_live = [](Browser* host) {
+    return host && !host->IsDeleteScheduled() &&
+           !host->IsAttemptingToCloseBrowser();
+  };
+  // Runtime catalog first: spaces mirrored into the coordinator state, with
+  // their bound host (or, for a space adopted from session restore before its
+  // first selection bound it, an identity probe of the physical registry).
+  const WorkspaceSnapshot snapshot = coordinator_->state().Snapshot();
+  for (const SpaceRecord& space : snapshot.spaces) {
+    Browser* host =
+        space.host ? hosts->ResolveHostBrowser(*space.host) : nullptr;
+    if (!host) {
+      host = hosts->GetSpaceBrowser(space.id.value(),
+                                    LoadedProfileForKey(space.profile_key.value()));
+    }
+    seen.insert(space.id.value());
+    if (is_live(host)) {
+      result.emplace_back(space.id.value(), host);
+    }
+  }
+  // Persistence-catalog rows not yet mirrored (lazy SelectSpace mirror):
+  // a lazily restored profile replays ALL its persisted space hosts, so a
+  // never-selected space can own a live hidden host with real tabs — a real
+  // logical extension window. Accepted
+  // Phase-5 double-touch: this read moves to the coordinator catalog once
+  // InitializeCatalog lands.
+  for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
+    const std::string space_id = SpaceRegistry::IdToString(space.id);
+    if (seen.contains(space_id)) {
+      continue;
+    }
+    Browser* host = hosts->GetSpaceBrowser(
+        space_id, LoadedProfileForKey(space.profile_key));
+    if (is_live(host)) {
+      result.emplace_back(space_id, host);
+    }
+  }
+  return result;
 }
 
 }  // namespace tangent

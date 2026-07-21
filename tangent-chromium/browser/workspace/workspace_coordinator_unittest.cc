@@ -95,10 +95,10 @@ class FakePresentationBackend final : public PresentationBackend {
       return {};
     }
     PresentationReplaceResult result;
-    // Stand-ins for the committed space host's TabStripModel and the
-    // profile's favorites host. Tab-id resolution spans both; only the
-    // space host participates in active/nearest fallbacks (a favorites
-    // host's own active tab is meaningless).
+    // Stand-ins for the committed space host's TabStripModel and the profile's
+    // favorites host. Tab-id resolution spans both; only the space host
+    // participates in active/nearest fallbacks (the favorites host's active tab
+    // is a focus follower — never a resolution input).
     const std::vector<TabId>* tabs =
         target_host ? &host_tabs[*target_host] : nullptr;
     const std::vector<TabId>& favorites = favorites_tabs[profile_key];
@@ -182,7 +182,10 @@ class FakePresentationBackend final : public PresentationBackend {
   // The stand-in for each host's authoritative TabStripModel.
   std::map<HostHandle, std::vector<TabId>> host_tabs;
   std::map<HostHandle, std::optional<TabId>> host_active;
-  // The stand-in for each profile's favorites-host model. No active tab on purpose.
+  // The stand-in for each profile's favorites-host model. Deliberately no
+  // active-tab entry: the favorites host's active tab is a follower recorded on
+  // the host backend (ActivateFavorite) and is never read back during
+  // resolution.
   std::map<ProfileKey, std::vector<TabId>> favorites_tabs;
   std::vector<ViewportId> focused;
   base::RepeatingClosure on_replace;
@@ -214,6 +217,14 @@ class FakeHostBackend final : public SpaceHostBackend {
     }
   }
 
+  void ActivateFavorite(const ViewportId& viewport_id,
+                        const TabId& tab_id) override {
+    // Favorites-host active-follows-focus. Recorded only: the favorites host's
+    // active tab is a follower — resolution never reads it, so the fake keeps
+    // no active entry for it.
+    favorite_activated.push_back({viewport_id, tab_id});
+  }
+
   void CompleteNext(std::optional<PreparedHost> host, bool success = true) {
     ASSERT_FALSE(requests.empty());
     Callback callback = std::move(requests.front().callback);
@@ -230,6 +241,7 @@ class FakeHostBackend final : public SpaceHostBackend {
   std::deque<Request> requests;
   std::vector<HostHandle> retired;
   std::vector<std::pair<HostHandle, TabId>> activated;
+  std::vector<std::pair<ViewportId, TabId>> favorite_activated;
   raw_ptr<FakePresentationBackend> presentation = nullptr;
 };
 
@@ -830,11 +842,11 @@ TEST_F(WorkspaceCoordinatorTest, RefreshSkipsWhilePendingAndFailsClosed) {
   ExpectValid();
 }
 
-TEST_F(WorkspaceCoordinatorTest, FavoriteSelectionNeverActivatesSpaceHost) {
-  // Favorites-host spec, 2026-07-20: activating a favorite records it as the
-  // viewport's displayed tab (resolved in the profile's favorites host) and
-  // must NEVER mutate any space host's active tab — even for the focused
-  // viewport. This is the cross-space active-leak repro in coordinator form.
+TEST_F(WorkspaceCoordinatorTest, FavoriteActivatesFavoritesHostNotSpaceHost) {
+  // Favorites-host active-follows-focus: the focused viewport's displayed
+  // favorite activates in its OWNING host — the profile's favorites host,
+  // through the handle-free ActivateFavorite seam — while NO space host's
+  // active tab ever moves.
   Add(Space(1), Profile(1));
   AddViewport(Viewport(1));
   presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
@@ -843,7 +855,8 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteSelectionNeverActivatesSpaceHost) {
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
   coordinator.SetFocusedViewport(Viewport(1));
-  const size_t activations_before = hosts.activated.size();
+  const size_t space_activations_before = hosts.activated.size();
+  const size_t favorite_activations_before = hosts.favorite_activated.size();
 
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
@@ -854,12 +867,24 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteSelectionNeverActivatesSpaceHost) {
   EXPECT_EQ(outcome, TabSelectionOutcome::kSelected);
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
-  // No host activation for a favorite display: the space host's active tab
-  // is untouched, and a later focus change must not activate it either.
-  EXPECT_EQ(hosts.activated.size(), activations_before);
+  // The favorite activated in the favorites host (activation-event-scoped
+  // alignment)...
+  ASSERT_EQ(hosts.favorite_activated.size(), favorite_activations_before + 1);
+  EXPECT_EQ(hosts.favorite_activated.back(),
+            (std::pair<ViewportId, TabId>{Viewport(1), Tab(7)}));
+  // ...and NO space host activation happened: its active tab is untouched.
+  EXPECT_EQ(hosts.activated.size(), space_activations_before);
   EXPECT_EQ(presentation.host_active[HostHandle(1)], Tab(1));
+
+  // A focus (re-)assertion re-activates the displayed favorite in the
+  // favorites host — active follows focus — and still never touches a
+  // space host.
   coordinator.SetFocusedViewport(Viewport(1));
-  EXPECT_EQ(hosts.activated.size(), activations_before);
+  ASSERT_EQ(hosts.favorite_activated.size(), favorite_activations_before + 2);
+  EXPECT_EQ(hosts.favorite_activated.back(),
+            (std::pair<ViewportId, TabId>{Viewport(1), Tab(7)}));
+  EXPECT_EQ(hosts.activated.size(), space_activations_before);
+  EXPECT_EQ(presentation.host_active[HostHandle(1)], Tab(1));
   ExpectValid();
 }
 
@@ -929,6 +954,10 @@ TEST_F(WorkspaceCoordinatorTest, PerSpaceMemoryWinsOverHostActiveOnReturn) {
 }
 
 TEST_F(WorkspaceCoordinatorTest, FavoriteDisplayIsRememberedPerSpace) {
+  // One favorite instance viewed from two same-profile spaces. Activating it
+  // from either space attaches the SAME instance, never touches a SPACE host's
+  // active tab (the focused display activates in the favorites host instead),
+  // and each space's memory restores independently.
   Add(Space(1), Profile(1));
   Add(Space(2), Profile(1));
   AddViewport(Viewport(1));

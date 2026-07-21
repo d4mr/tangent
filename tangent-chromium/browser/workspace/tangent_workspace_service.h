@@ -6,6 +6,8 @@
 
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "base/no_destructor.h"
 #include "base/sequence_checker.h"
@@ -135,6 +137,14 @@ class TangentWorkspaceService {
   // profile, or null (no committed space / none materialized yet). Lookup
   // only — creation happens at favorite materialization.
   Browser* FavoritesHostBrowser(const std::string& viewport_id) const;
+
+  // Every space with a LIVE, non-poisoned host Browser, as
+  // {space_id, host} pairs. Read-only enumeration: the coordinator catalog's
+  // bound hosts first, then restored-but-not-yet-selected hosts probed by
+  // identity (SpaceRegistry rows not yet mirrored into the runtime catalog —
+  // an accepted double-touch until Phase 5 makes the coordinator state the
+  // one catalog). Raw pointers must not be retained across tasks.
+  std::vector<std::pair<std::string, Browser*>> LiveSpaceHosts() const;
 
   const workspace::WorkspaceState& state() const;
 

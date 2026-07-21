@@ -14,6 +14,7 @@
 #include "tangent/browser/tangent_features.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "ui/views/view_utils.h"
 
 namespace tangent {
@@ -97,9 +98,27 @@ Browser *BrowserForUnhandledCommand(Browser *browser, int command_id) {
     if (!DisplayContextRegistry::GetInstance()->IsCommitted(context)) {
       return nullptr;
     }
+    // Tab/page commands act on the Browser whose TabStripModel physically holds
+    // the displayed contents: the committed space host normally, the profile's
+    // FAVORITES host for a displayed favorite — routing to the space host there
+    // reaches its stale active tab (Cmd+R on a favorite).
+    if (context.contents_host) {
+      return context.contents_host;
+    }
+    if (TangentWorkspaceService::GetInstance()->DisplayedTabIsFavorite(
+            context.viewport_id)) {
+      // A committed favorite display with no physical host is an
+      // inconsistency: fail closed rather than reach the space host.
+      return nullptr;
+    }
+    // Landing/empty space: the committed space host still fields the
+    // command (e.g. new tab into the empty space).
     return context.owner_browser;
   }
-  return browser;
+  // No display context on a non-internal Browser: fail closed. Executing on
+  // `browser` here would run the command against the viewport shell profile
+  // (tab-model.md, "falling back to the viewport shell profile").
+  return nullptr;
 }
 
 bool ShouldExecuteWithoutSelectedTab(int command_id) {
