@@ -85,14 +85,11 @@ class TangentBrowserView : public BrowserView,
   views::View* gpui_host() { return gpui_host_; }
   views::View* extension_popup_anchor() { return extension_popup_anchor_; }
 
-  // The NativeViewHost hosting a transplanted space-host tab's NSView. Null
-  // until the controller is created; the layout positions it at the GPUI
-  // island rect. See tangent_content_transplant.
-  views::View* transplant_content_host();
-
   // The per-viewport native-attachment controller. The workspace service's
   // presentation backend drives it for every checked attach/detach; the view
-  // itself never re-parents contents outside that seam.
+  // itself never re-parents contents outside that seam. The layout positions
+  // its pane NativeViewHosts (one for Single, two for a Split) at the GPUI
+  // island rect. See tangent_content_transplant.
   TransplantController* transplant_controller() {
     return transplant_controller_.get();
   }
@@ -397,6 +394,15 @@ class TangentBrowserView : public BrowserView,
   // projections. This is the only normal tab-strip transition path that may
   // change the native attachment — through the presentation backend.
   void ReconcileCommittedPresentationFromHost();
+  // For a HIDDEN HOST view only: posts one deferred task that calls
+  // ReconcileCommittedPresentationFromHost on every viewport whose committed
+  // presentation is this exact host (or, when this host is a per-profile
+  // FAVORITES host, whose displayed favorite instance lives in it). Shared
+  // by the settled-selection strip transitions (OnTabStripModelChanged) and
+  // the split-fact transitions (OnSplitTabChanged — a split created or
+  // dissolved changes what the Phase-3.5 presenter must show without any
+  // active-tab movement).
+  void ScheduleHostViewportPresentationReconcile();
   // No-NTP invariant for INHERITED tabs: a restored session can carry a tab
   // whose REAL (committed) URL is chrome://newtab — restored entries bypass
   // BrowserURLHandler rewrites, and on a regular profile that URL has no

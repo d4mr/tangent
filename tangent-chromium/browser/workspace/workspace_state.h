@@ -197,9 +197,11 @@ class WorkspaceState {
   // distinct non-empty tab ids, and NEITHER pane displayed by another
   // viewport (kClaimedByOtherViewport; the scan counts all panes of all
   // other viewports). On success the ACTIVE pane is recorded in the
-  // per-space last-displayed memory (split-shaped memory is Phase 3.5
-  // scope). Setting the current value is an Ok no-op without a revision
-  // bump, like SetDisplayedTab.
+  // per-space last-displayed memory — deliberately not a split-shaped entry:
+  // the split FACT lives in the host TabStripModel, so a remembered pane tab
+  // re-resolves the whole split at commit time (Phase 3.5). Setting the
+  // current value is an Ok no-op without a revision bump, like
+  // SetDisplayedTab.
   Status SetDisplayedSplit(const ViewportId& viewport_id,
                            DisplayedSplit split);
 

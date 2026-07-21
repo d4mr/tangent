@@ -1058,64 +1058,7 @@ void TangentBrowserView::OnTabStripModelChanged(
     // that tab — its transplant seam holds the destroyed old contents until
     // WebContentsDestroyed fires, and the refresh here re-resolves the
     // (migrated, see above) TangentTabId onto the replacement contents.
-    // Defer out of TabStripModel's mutation. Move-to-window removes then
-    // inserts, so synchronously detaching here can observe a WebContents with
-    // no owner between those phases. One task later ownership and the final
-    // active selection are stable (and bursts coalesce into harmless no-ops).
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            [](base::WeakPtr<TangentBrowserView> home_view) {
-              if (!home_view || !home_view->headless_home_browser_) {
-                return;
-              }
-              Browser* home = home_view->browser();
-              for (const DisplayContext& viewport :
-                   DisplayContextRegistry::GetInstance()->All()) {
-                Browser* candidate_browser = viewport.viewport_browser;
-                BrowserView* candidate_browser_view =
-                    candidate_browser ? BrowserView::GetBrowserViewForBrowser(
-                                            candidate_browser)
-                                      : nullptr;
-                auto* candidate = candidate_browser_view
-                                      ? views::AsViewClass<TangentBrowserView>(
-                                            candidate_browser_view)
-                                      : nullptr;
-                if (!candidate || candidate == home_view.get() ||
-                    !candidate->gpui_handle_ ||
-                    !candidate->transplant_controller_) {
-                  continue;
-                }
-                // Refresh only viewports whose COMMITTED presentation is this
-                // exact host — or, when this host is a per-profile FAVORITES
-                // host, viewports whose
-                // DISPLAYED favorite instance lives in it (a favorite
-                // display never routes through the committed host). The
-                // service's refresh op skips viewports with a pending
-                // selection (the commit attaches the right contents).
-                TangentWorkspaceService* service =
-                    TangentWorkspaceService::GetInstance();
-                bool affects_candidate =
-                    service->CommittedSpaceBrowser(candidate->viewport_id_) ==
-                    home;
-                if (!affects_candidate &&
-                    GetInternalBrowserRole(home->session_id().id()) ==
-                        InternalBrowserRole::kFavoritesHost &&
-                    service->DisplayedTabIsFavorite(candidate->viewport_id_)) {
-                  content::WebContents* displayed =
-                      service->DisplayedContents(candidate->viewport_id_);
-                  affects_candidate =
-                      displayed &&
-                      home->tab_strip_model()->GetIndexOfWebContents(
-                          displayed) != TabStripModel::kNoTab;
-                }
-                if (!affects_candidate) {
-                  continue;
-                }
-                candidate->ReconcileCommittedPresentationFromHost();
-              }
-            },
-            weak_factory_.GetWeakPtr()));
+    ScheduleHostViewportPresentationReconcile();
   }
 #endif
   if (ghost_active_ && !tab_strip_model->empty()) {
@@ -1365,11 +1308,6 @@ void TangentBrowserView::SetGpuiContentBounds(const gfx::Rect& bounds,
   InvalidateLayout();
 }
 
-views::View* TangentBrowserView::transplant_content_host() {
-  return transplant_controller_ ? transplant_controller_->content_host_view()
-                                : nullptr;
-}
-
 content::WebContents* TangentBrowserView::EffectiveActiveWebContents() {
   const DisplayContext context =
       CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
@@ -1450,6 +1388,73 @@ void TangentBrowserView::OnPresentationRefreshed(
   RebindExtensionActionsToDisplayedProfile();
   SyncTabsToGpui();
   SyncSavedTabsToGpui();
+}
+
+void TangentBrowserView::ScheduleHostViewportPresentationReconcile() {
+#if BUILDFLAG(IS_MAC)
+  if (!headless_home_browser_) {
+    return;
+  }
+  // Defer out of the host model's mutation. Move-to-window removes then
+  // inserts, so synchronously detaching here can observe a WebContents with
+  // no owner between those phases; AddToNewSplit reorders tabs mid-callback.
+  // One task later ownership and the final active selection are stable (and
+  // bursts coalesce into harmless no-ops).
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<TangentBrowserView> home_view) {
+            if (!home_view || !home_view->headless_home_browser_) {
+              return;
+            }
+            Browser* home = home_view->browser();
+            for (const DisplayContext& viewport :
+                 DisplayContextRegistry::GetInstance()->All()) {
+              Browser* candidate_browser = viewport.viewport_browser;
+              BrowserView* candidate_browser_view =
+                  candidate_browser ? BrowserView::GetBrowserViewForBrowser(
+                                          candidate_browser)
+                                    : nullptr;
+              auto* candidate = candidate_browser_view
+                                    ? views::AsViewClass<TangentBrowserView>(
+                                          candidate_browser_view)
+                                    : nullptr;
+              if (!candidate || candidate == home_view.get() ||
+                  !candidate->gpui_handle_ ||
+                  !candidate->transplant_controller_) {
+                continue;
+              }
+              // Refresh only viewports whose COMMITTED presentation is this
+              // exact host — or, when this host is a per-profile FAVORITES
+              // host, viewports whose
+              // DISPLAYED favorite instance lives in it (a favorite
+              // display never routes through the committed host). The
+              // service's refresh op skips viewports with a pending
+              // selection (the commit attaches the right contents).
+              TangentWorkspaceService* service =
+                  TangentWorkspaceService::GetInstance();
+              bool affects_candidate =
+                  service->CommittedSpaceBrowser(candidate->viewport_id_) ==
+                  home;
+              if (!affects_candidate &&
+                  GetInternalBrowserRole(home->session_id().id()) ==
+                      InternalBrowserRole::kFavoritesHost &&
+                  service->DisplayedTabIsFavorite(candidate->viewport_id_)) {
+                content::WebContents* displayed =
+                    service->DisplayedContents(candidate->viewport_id_);
+                affects_candidate =
+                    displayed &&
+                    home->tab_strip_model()->GetIndexOfWebContents(
+                        displayed) != TabStripModel::kNoTab;
+              }
+              if (!affects_candidate) {
+                continue;
+              }
+              candidate->ReconcileCommittedPresentationFromHost();
+            }
+          },
+          weak_factory_.GetWeakPtr()));
+#endif
 }
 
 void TangentBrowserView::OnTransplantLost() {
@@ -2901,9 +2906,17 @@ void TangentBrowserView::HandleTabReordered(const std::string& tab_id,
 }
 
 void TangentBrowserView::HandleSplitCreate(const std::string& other_tab_id) {
-  Browser* host = TangentWorkspaceService::GetInstance()
-                      ->CommittedSpaceBrowser(viewport_id_);
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  Browser* host = service->CommittedSpaceBrowser(viewport_id_);
   if (!host || host->profile() != ActiveSpaceProfile()) {
+    return;
+  }
+  // Splits are SPACE-HOST-ONLY (Phase 3.5): a favorites-host instance is
+  // shared across the profile's spaces and never participates as a split
+  // pane. While a favorite is displayed, the space host's active tab is
+  // stale by construction, so a split formed from it would not even involve
+  // what the user is looking at — splits never form here.
+  if (service->DisplayedTabIsFavorite(viewport_id_)) {
     return;
   }
   TabStripModel* model = host->tab_strip_model();
@@ -2974,9 +2987,20 @@ void TangentBrowserView::SuppressNativeSplitChrome() {
 void TangentBrowserView::OnSplitTabChanged(const SplitTabChange& change) {
   // Drive the stock views path first (ShowSplitView / UpdateSplitVisualData /
   // CloseSplitView) so MultiContentsView lays the two panes out at the island.
+  // For a HIDDEN host this is neutered at the source
+  // (ShouldBindActiveContentsToBrowserView guards all four split-state
+  // functions): a hidden host's MultiContentsView never enters split state.
   BrowserView::OnSplitTabChanged(change);
 
   SuppressNativeSplitChrome();
+
+  // Split-fact transition on a hidden host (Phase 3.5): creating or
+  // dissolving a split changes what the two-pane presenter must show WITHOUT
+  // any active-tab movement (AddToNewSplit/RemoveSplit keep the active tab),
+  // so the strip-observer reconcile above never fires for it. Reconcile the
+  // committed viewports so the deferred RefreshPresentation resolves the
+  // Split (or collapses back to Single) through the presentation seam.
+  ScheduleHostViewportPresentationReconcile();
 
   // Re-push the host-derived sidebar grouping. Deferred one task
   // like OnTabStripModelChanged: this observer can fire mid tab-strip mutation

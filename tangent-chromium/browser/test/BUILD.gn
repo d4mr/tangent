@@ -10,7 +10,10 @@ source_set("browser_tests") {
   testonly = true
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
 
-  sources = [ "tangent_steal_characterization_browsertest.mm" ]
+  sources = [
+    "tangent_split_presenter_browsertest.mm",
+    "tangent_steal_characterization_browsertest.mm",
+  ]
 
   deps = [
     "//base",
@@ -19,9 +22,12 @@ source_set("browser_tests") {
     "//chrome/browser/ui",
     "//chrome/test:test_support",
     "//chrome/test:test_support_ui",
+    "//components/split_tabs",
+    "//components/tabs:public",
     "//content/public/browser",
     "//content/test:test_support",
     "//testing/gtest",
+    "//ui/views",
     "//url",
   ]
 

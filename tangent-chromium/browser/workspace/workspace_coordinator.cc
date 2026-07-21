@@ -374,9 +374,10 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
   if (state_.CommitSelection(token) != Status::kOk) {
     return;
   }
-  // Record the backend-resolved tab in the same commit; the single
-  // PublishIfChanged below emits one coherent snapshot for both facts.
-  state_.SetDisplayedTab(token.viewport_id, replaced.displayed_tab);
+  // Record the backend-resolved presentation (Single or Split) in the same
+  // commit; the single PublishIfChanged below emits one coherent snapshot
+  // for both facts.
+  CommitReplacedPresentation(token.viewport_id, replaced);
   ActivateDisplayedTabIfFocused(token.viewport_id);
   presentation_backend_->Focus(token.viewport_id);
   PublishIfChanged();
@@ -434,7 +435,12 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
     finish(TabSelectionOutcome::kPresentationFailed);
     return;
   }
-  state_.SetDisplayedTab(viewport_id, replaced.displayed_tab);
+  // A tab resolved INSIDE a host split records the whole split with that tab
+  // as active pane (Phase 3.5): selecting the other pane's tab of the
+  // currently displayed split is therefore a pure active-pane flip — same
+  // split value with a moved active_pane, no native re-attach beyond the
+  // focus/activation below.
+  CommitReplacedPresentation(viewport_id, replaced);
   ActivateDisplayedTabIfFocused(viewport_id);
   PublishIfChanged();
   finish(TabSelectionOutcome::kSelected);
@@ -483,8 +489,10 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
   const ProfileKey profile_key =
       committed ? committed->profile_key : ProfileKey();
   // Refresh preference keys on the ACTIVE displayed tab (a split's active
-  // pane; interim active-pane-only rendering until the Phase-3.5 two-pane
-  // presenter).
+  // pane). The backend re-derives the FULL presentation from the host model: a
+  // preferred/active tab inside a host split resolves the whole split, so a
+  // split created around the displayed tab materializes here, and a dissolved
+  // split collapses back to Single the same way.
   const DisplayedTab* displayed = viewport->active_displayed_tab();
   const bool keep_displayed =
       displayed && (!viewport->focused || displayed->is_favorite);
@@ -498,9 +506,23 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
     finish(RefreshOutcome::kPresentationFailed);
     return;
   }
-  state_.SetDisplayedTab(viewport_id, replaced.displayed_tab);
+  CommitReplacedPresentation(viewport_id, replaced);
   PublishIfChanged();
   finish(RefreshOutcome::kRefreshed);
+}
+
+void WorkspaceCoordinator::CommitReplacedPresentation(
+    const ViewportId& viewport_id,
+    const PresentationReplaceResult& replaced) {
+  if (replaced.displayed_split) {
+    // Split commit claims BOTH panes; the
+    // per-space memory records the active pane — the split FACT lives in the
+    // host model, so remembering the active pane alone reconstitutes the
+    // split on return.
+    state_.SetDisplayedSplit(viewport_id, *replaced.displayed_split);
+  } else {
+    state_.SetDisplayedTab(viewport_id, replaced.displayed_tab);
+  }
 }
 
 void WorkspaceCoordinator::PublishIfChanged() {

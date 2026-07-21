@@ -30,6 +30,10 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_paths.h"
+#include "components/split_tabs/split_tab_id.h"
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "components/tabs/public/split_tab_data.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/spaces/space_registry.h"
@@ -47,6 +51,7 @@ namespace tangent {
 namespace {
 
 using workspace::DisplayedPresentation;
+using workspace::DisplayedSplit;
 using workspace::DisplayedTab;
 using workspace::HostHandle;
 using workspace::HostPreparationResult;
@@ -450,6 +455,63 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
       transplant->Detach();
       return {true, std::nullopt};
     }
+    // Split resolution (Phase 3.5, splits-in-foundation): when the resolved
+    // tab IsSplit in the committed SPACE host, present BOTH split tabs in
+    // host visual order with the resolved tab as active pane. Space-host-only
+    // by construction: a favorites-host instance never resolves a split
+    // (splits never form around a displayed favorite), and the split FACT
+    // (membership, visual data) stays the host TabStripModel's — this only
+    // projects it.
+    if (!resolved_favorite && target && attach_home == target) {
+      TabStripModel* model = target->tab_strip_model();
+      const int index = model->GetIndexOfWebContents(contents);
+      const std::optional<split_tabs::SplitTabId> split_id =
+          index == TabStripModel::kNoTab ? std::nullopt
+                                         : model->GetSplitForTab(index);
+      split_tabs::SplitTabData* split_data =
+          split_id ? model->GetSplitData(*split_id) : nullptr;
+      const std::vector<tabs::TabInterface*> split_members =
+          split_data ? split_data->ListTabs()
+                     : std::vector<tabs::TabInterface*>();
+      content::WebContents* first =
+          split_members.size() == 2 ? split_members[0]->GetContents() : nullptr;
+      content::WebContents* second =
+          split_members.size() == 2 ? split_members[1]->GetContents() : nullptr;
+      content::WebContents* other = first == contents ? second : first;
+      if (first && second && (first == contents || second == contents) &&
+          IsPresentableContents(other) && !excluded(other)) {
+        if (!transplant->ReplaceAttachedSplit(
+                {TransplantPane{first, target},
+                 TransplantPane{second, target}},
+                /*active_pane=*/contents == first ? 0 : 1,
+                split_data->visual_data()->split_ratio())) {
+          // Both-or-nothing: the transplant restored the previous
+          // presentation whole; fail the replace.
+          return {};
+        }
+        PresentationReplaceResult split_result;
+        split_result.success = true;
+        split_result.displayed_split = DisplayedSplit{
+            TabId(split_id->ToString()),
+            {DisplayedTab{
+                 TabId(TangentTabId::GetOrCreate(first).AsLowercaseString()),
+                 /*is_favorite=*/false},
+             DisplayedTab{
+                 TabId(TangentTabId::GetOrCreate(second).AsLowercaseString()),
+                 /*is_favorite=*/false}},
+            /*active_pane=*/contents == first ? 0 : 1};
+        return split_result;
+      }
+      if (split_id) {
+        // The split exists but its other pane is unpresentable or displayed
+        // by another viewport (no steal — display exclusivity spans every
+        // pane). Fail safe to a Single of the resolved tab; the next refresh
+        // re-resolves once the claim clears.
+        VLOG(1) << "tangent-diag: split " << split_id->ToString()
+                << " not presentable as two panes (other pane claimed or "
+                   "gone); presenting the resolved tab as Single";
+      }
+    }
     if (!transplant->ReplaceAttached(contents, attach_home)) {
       return {};
     }
@@ -457,10 +519,12 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
     // replacement seam (TangentTabId::Migrate on kReplaced) runs before any
     // deferred refresh reaches here, so GetOrCreate can only mint an id for
     // a genuinely fresh tab.
-    return {true,
-            workspace::DisplayedTab{
-                TabId(TangentTabId::GetOrCreate(contents).AsLowercaseString()),
-                resolved_favorite}};
+    PresentationReplaceResult single_result;
+    single_result.success = true;
+    single_result.displayed_tab = workspace::DisplayedTab{
+        TabId(TangentTabId::GetOrCreate(contents).AsLowercaseString()),
+        resolved_favorite};
+    return single_result;
   }
 
   void Focus(const ViewportId& viewport_id) override {
@@ -803,8 +867,8 @@ std::string TangentWorkspaceService::DisplayedTabId(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const ViewportRecord* viewport =
       coordinator_->state().FindViewport(ViewportId(viewport_id));
-  // The ACTIVE displayed tab (a split's active pane; interim
-  // active-pane-only rendering until the Phase-3.5 two-pane presenter).
+  // The ACTIVE displayed tab (a split's active pane — commands, dialogs, and
+  // focus target the active pane).
   const DisplayedTab* displayed =
       viewport ? viewport->active_displayed_tab() : nullptr;
   return displayed ? displayed->tab_id.value() : std::string();
@@ -840,9 +904,8 @@ content::WebContents* TangentWorkspaceService::DisplayedContents(
   if (!viewport) {
     return nullptr;
   }
-  // Contents resolution keys on the ACTIVE displayed tab (a split's active
-  // pane; interim active-pane-only rendering until the Phase-3.5 two-pane
-  // presenter).
+  // Contents resolution keys on the ACTIVE displayed tab (a split's active pane
+  // — commands, dialogs, and focus target the active pane).
   const DisplayedTab* displayed = viewport->active_displayed_tab();
   if (displayed && displayed->is_favorite) {
     // Favorite display: the instance lives in the profile's favorites host; the

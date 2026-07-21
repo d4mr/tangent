@@ -36,15 +36,29 @@ TabId Tab(int value) {
   return TabId("tab-" + std::to_string(value));
 }
 
-// Expected-value helpers for ViewportRecord::displayed comparisons: a
-// coordinator-recorded presentation is Single-shaped today (splits arrive
-// with the Phase-3.5 two-pane presenter), wrapped in DisplayedPresentation.
+// Opaque host-model split identity (DisplayedSplit::split_id is TabId-typed).
+TabId SplitIdOf(int value) {
+  return TabId("split-" + std::to_string(value));
+}
+
+// Expected-value helpers for ViewportRecord::displayed comparisons, wrapped
+// in DisplayedPresentation.
 DisplayedPresentation SpaceDisplay(int value) {
   return DisplayedTab{Tab(value), /*is_favorite=*/false};
 }
 
 DisplayedPresentation FavoriteDisplay(int value) {
   return DisplayedTab{Tab(value), /*is_favorite=*/true};
+}
+
+// A two-pane split display: panes in host visual order, both space-host tabs
+// (splits are space-host-only).
+DisplayedPresentation SplitDisplay(int split, int first, int second,
+                                   int active_pane) {
+  return DisplayedSplit{SplitIdOf(split),
+                        {DisplayedTab{Tab(first), /*is_favorite=*/false},
+                         DisplayedTab{Tab(second), /*is_favorite=*/false}},
+                        active_pane};
 }
 
 class FakeProfileLoader final : public ProfileLoader {
@@ -163,9 +177,39 @@ class FakePresentationBackend final : public PresentationBackend {
         }
       }
     }
+    // Split resolution (Phase 3.5), mirroring the production backend: a tab
+    // resolved in the SPACE host that is a member of a host split resolves
+    // the whole split (host visual order) with that tab as active pane —
+    // unless the other pane is claimed elsewhere or gone, which fails safe
+    // to a Single of the resolved tab (no steal). Favorites never resolve a
+    // split.
+    if (result.displayed_tab && !result.displayed_tab->is_favorite &&
+        target_host) {
+      for (const HostSplit& split : host_splits[*target_host]) {
+        const TabId& resolved = result.displayed_tab->tab_id;
+        if (resolved != split.tabs[0] && resolved != split.tabs[1]) {
+          continue;
+        }
+        const TabId& other =
+            resolved == split.tabs[0] ? split.tabs[1] : split.tabs[0];
+        if (host_eligible(other)) {
+          result.displayed_split = DisplayedSplit{
+              split.split_id,
+              {DisplayedTab{split.tabs[0], /*is_favorite=*/false},
+               DisplayedTab{split.tabs[1], /*is_favorite=*/false}},
+              /*active_pane=*/resolved == split.tabs[0] ? 0 : 1};
+          result.displayed_tab.reset();
+        }
+        break;
+      }
+    }
     result.success = true;
     attached[viewport_id] = target_host;
-    displayed[viewport_id] = result.displayed_tab;
+    displayed[viewport_id] = result.displayed_split
+                                 ? std::make_optional(
+                                       result.displayed_split->panes
+                                           [result.displayed_split->active_pane])
+                                 : result.displayed_tab;
     if (on_replace) {
       on_replace.Run();
     }
@@ -176,12 +220,21 @@ class FakePresentationBackend final : public PresentationBackend {
     focused.push_back(viewport_id);
   }
 
+  // The stand-in for a host model's split fact (Phase 3.5): which tabs are
+  // split together, in visual order. The split FACT lives here (the "host
+  // model"), never in WorkspaceState.
+  struct HostSplit {
+    TabId split_id;
+    std::array<TabId, 2> tabs;
+  };
+
   std::vector<ReplaceCall> calls;
   std::map<ViewportId, std::optional<HostHandle>> attached;
   std::map<ViewportId, std::optional<DisplayedTab>> displayed;
   // The stand-in for each host's authoritative TabStripModel.
   std::map<HostHandle, std::vector<TabId>> host_tabs;
   std::map<HostHandle, std::optional<TabId>> host_active;
+  std::map<HostHandle, std::vector<HostSplit>> host_splits;
   // The stand-in for each profile's favorites-host model. Deliberately no
   // active-tab entry: the favorites host's active tab is a follower recorded on
   // the host backend (ActivateFavorite) and is never read back during
@@ -1062,6 +1115,227 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteClaimIsExclusiveAcrossViewports) {
   EXPECT_EQ(outcome, TabSelectionOutcome::kClaimedByOtherViewport);
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             SpaceDisplay(5));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SelectTabInsideSplitDisplaysWholeSplit) {
+  // Selecting a tab that IsSplit in the host model displays the SPLIT — both
+  // panes in host visual order, the selected tab as active pane — and the
+  // commit claims BOTH panes.
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2), Tab(3)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.host_splits[HostHandle(1)] = {
+      {SplitIdOf(9), {Tab(2), Tab(3)}}};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+
+  std::optional<TabSelectionOutcome> outcome;
+  coordinator.SelectTab(
+      Viewport(1), Tab(3),
+      base::BindOnce([](std::optional<TabSelectionOutcome>* out,
+                        TabSelectionOutcome result) { *out = result; },
+                     &outcome));
+  EXPECT_EQ(outcome, TabSelectionOutcome::kSelected);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SplitDisplay(9, 2, 3, /*active_pane=*/1));
+  // BOTH panes are claimed by this viewport (display exclusivity spans every
+  // pane Chromium considers visible together).
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(2))->id, Viewport(1));
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(3))->id, Viewport(1));
+  // Memory records the ACTIVE pane (the split fact re-resolves from the host
+  // model on return).
+  const DisplayedTab* remembered =
+      coordinator.state().LastDisplayedForSpace(Viewport(1), Space(1));
+  ASSERT_NE(remembered, nullptr);
+  EXPECT_EQ(remembered->tab_id, Tab(3));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SplitCreatedWhileDisplayedResolvesOnRefresh) {
+  // A split formed around the displayed tab (HandleSplitCreate -> host
+  // mutation -> deferred reconcile -> RefreshPresentation) resolves into the
+  // Split presentation with the displayed tab as active pane.
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+
+  // The host model gains the split fact; the presentation refresh projects
+  // it.
+  presentation.host_splits[HostHandle(1)] = {
+      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  std::optional<RefreshOutcome> outcome;
+  coordinator.RefreshPresentation(
+      Viewport(1), base::BindOnce([](std::optional<RefreshOutcome>* out,
+                                     RefreshOutcome o) { *out = o; },
+                                  &outcome));
+  EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SplitDisplay(4, 1, 2, /*active_pane=*/0));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SplitDissolveRefreshCollapsesToSingle) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.host_splits[HostHandle(1)] = {
+      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SplitDisplay(4, 1, 2, /*active_pane=*/0));
+
+  // The host split dissolves (RemoveSplit keeps both tabs); the refresh
+  // resolves back to Single{the active pane's tab} and releases the other
+  // pane's claim.
+  presentation.host_splits[HostHandle(1)].clear();
+  std::optional<RefreshOutcome> outcome;
+  coordinator.RefreshPresentation(
+      Viewport(1), base::BindOnce([](std::optional<RefreshOutcome>* out,
+                                     RefreshOutcome o) { *out = o; },
+                                  &outcome));
+  EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(2)), nullptr);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SelectTabOnOtherPaneFlipsActivePane) {
+  // Selecting the OTHER pane's tab of the displayed split is a pure
+  // active-pane flip: same split value, moved active_pane, host activation
+  // follows the new active pane when the viewport is focused.
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.host_splits[HostHandle(1)] = {
+      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SetFocusedViewport(Viewport(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SplitDisplay(4, 1, 2, /*active_pane=*/0));
+
+  std::optional<TabSelectionOutcome> outcome;
+  coordinator.SelectTab(
+      Viewport(1), Tab(2),
+      base::BindOnce([](std::optional<TabSelectionOutcome>* out,
+                        TabSelectionOutcome result) { *out = result; },
+                     &outcome));
+  EXPECT_EQ(outcome, TabSelectionOutcome::kSelected);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SplitDisplay(4, 1, 2, /*active_pane=*/1));
+  // Host activation followed the flip (the focused viewport's active pane).
+  EXPECT_EQ(hosts.activated.back(),
+            (std::pair<HostHandle, TabId>{HostHandle(1), Tab(2)}));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SplitPaneClaimedElsewhereFallsBackToSingle) {
+  // No steal: a split whose other pane is displayed by another viewport
+  // cannot be presented as two panes — the refresh fails safe to a Single of
+  // the resolved tab and neither viewport's claim moves.
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  AddViewport(Viewport(2));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2), Tab(3)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SelectSpace(Viewport(2), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
+            SpaceDisplay(2));
+
+  // The host gains a split joining viewport 1's tab with viewport 2's tab.
+  presentation.host_splits[HostHandle(1)] = {
+      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  std::optional<RefreshOutcome> outcome;
+  coordinator.RefreshPresentation(
+      Viewport(1), base::BindOnce([](std::optional<RefreshOutcome>* out,
+                                     RefreshOutcome o) { *out = o; },
+                                  &outcome));
+  EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(2))->id, Viewport(2));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, SplitPanesRejectSelectionFromOtherViewport) {
+  // Both panes of a displayed split are exclusive claims: another viewport's
+  // SelectTab onto EITHER pane rejects (v1: no steal).
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  AddViewport(Viewport(2));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2), Tab(3)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.host_splits[HostHandle(1)] = {
+      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SplitDisplay(4, 1, 2, /*active_pane=*/0));
+  coordinator.SelectSpace(Viewport(2), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
+            SpaceDisplay(3));
+
+  for (int pane_tab : {1, 2}) {
+    std::optional<TabSelectionOutcome> outcome;
+    coordinator.SelectTab(
+        Viewport(2), Tab(pane_tab),
+        base::BindOnce([](std::optional<TabSelectionOutcome>* out,
+                          TabSelectionOutcome result) { *out = result; },
+                       &outcome));
+    EXPECT_EQ(outcome, TabSelectionOutcome::kClaimedByOtherViewport);
+  }
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
+            SpaceDisplay(3));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, RememberedPaneReconstitutesSplitOnReturn) {
+  // Memory stores only the ACTIVE pane, and that suffices: the split fact
+  // lives in the host model, so returning to the space re-resolves the whole
+  // split from the remembered pane tab.
+  Add(Space(1), Profile(1));
+  Add(Space(2), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.host_splits[HostHandle(1)] = {
+      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  presentation.host_tabs[HostHandle(2)] = {Tab(5)};
+  presentation.host_active[HostHandle(2)] = Tab(5);
+
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SplitDisplay(4, 1, 2, /*active_pane=*/0));
+
+  coordinator.SelectSpace(Viewport(1), Space(2));
+  CompleteSelectionWithHost(HostHandle(2));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(5));
+
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SplitDisplay(4, 1, 2, /*active_pane=*/0));
   ExpectValid();
 }
 

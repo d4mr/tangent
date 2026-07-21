@@ -69,9 +69,17 @@ class SpaceHostBackend {
 // HostPreparationResult — carries the resolution because refreshes and tab
 // selections also need it, and only Replace observes the live models at
 // attach time.
+//
+// When the resolved tab IsSplit in the committed space host, the backend
+// attaches BOTH split tabs (host visual order) and reports `displayed_split`
+// instead — `displayed_tab` stays unset then; the resolved tab becomes the
+// split's active pane. Exactly one of the two fields is set for a non-Landing
+// result. Splits are space-host-only: a tab resolved in the favorites host
+// never reports a split.
 struct PresentationReplaceResult {
   bool success = false;
   std::optional<DisplayedTab> displayed_tab;
+  std::optional<DisplayedSplit> displayed_split;
 };
 
 class PresentationBackend {
@@ -238,6 +246,11 @@ class WorkspaceCoordinator {
   void OnProfileLoaded(SelectionToken token, bool success);
   void OnHostPrepared(SelectionToken token, HostPreparationResult result);
 
+  // Records a successful Replace's resolution in the state: a split result
+  // commits via SetDisplayedSplit (claiming BOTH panes), a single/Landing
+  // result via SetDisplayedTab (Phase 3.5).
+  void CommitReplacedPresentation(const ViewportId& viewport_id,
+                                  const PresentationReplaceResult& replaced);
   void PublishIfChanged();
   void FinishSelection(const SelectionToken& token, SelectionOutcome outcome);
   bool IsCurrent(const SelectionToken& token) const;

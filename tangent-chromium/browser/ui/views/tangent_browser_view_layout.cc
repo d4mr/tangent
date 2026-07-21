@@ -3,11 +3,14 @@
 
 #include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 
+#include <algorithm>
 #include <functional>
 
+#include "base/numerics/safe_conversions.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/view.h"
@@ -65,13 +68,35 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
     ApplyContentCornerRadius();
   }
 
-  // Transplant host (Phase 1 view-transplant): a NativeViewHost hosting a
-  // foreign-profile tab's NSView, at the same island rect and stacked above
-  // contents_container. Empty (no attached view) when no cross-profile space is
-  // shown, so this is a harmless no-op then.
-  if (views::View* transplant_host =
-          browser_view_->transplant_content_host()) {
-    transplant_host->SetBoundsRect(content_rect);
+  // Transplant pane hosts (Phase 1 view-transplant, generalized to two panes
+  // by the Phase 3.5 split presenter): NativeViewHosts hosting hidden-host
+  // tabs' NSViews, at the island rect and stacked above contents_container.
+  // Single (or nothing attached — a harmless no-op then): pane 0 fills the
+  // island. Split: both panes side-by-side, divided by the host split's
+  // SplitTabVisualData ratio (pane 0's share of the width — cached on the
+  // transplant from the authoritative host model at attach/refresh), with a
+  // small gap matching stock MultiContentsView's content inset.
+  TransplantController* transplant = browser_view_->transplant_controller();
+  views::View* pane0 = transplant ? transplant->pane_host_view(0) : nullptr;
+  views::View* pane1 = transplant ? transplant->pane_host_view(1) : nullptr;
+  if (pane0) {
+    if (transplant->is_split() && pane1) {
+      constexpr int kPaneGap = 8;  // MultiContentsView::kSplitViewContentInset
+      const double ratio = std::clamp(transplant->split_ratio(), 0.1, 0.9);
+      const int available = std::max(0, content_rect.width() - kPaneGap);
+      const int first_width = base::ClampRound(available * ratio);
+      pane0->SetBoundsRect(gfx::Rect(content_rect.x(), content_rect.y(),
+                                     first_width, content_rect.height()));
+      pane1->SetBoundsRect(gfx::Rect(content_rect.x() + first_width + kPaneGap,
+                                     content_rect.y(),
+                                     available - first_width,
+                                     content_rect.height()));
+    } else {
+      pane0->SetBoundsRect(content_rect);
+      if (pane1) {
+        pane1->SetBounds(0, 0, 0, 0);
+      }
+    }
   }
 
   // 3. Whitelist sweep: every direct child we do not explicitly place gets zero
@@ -97,11 +122,10 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   views::View* extension_popup_anchor =
       browser_view_->extension_popup_anchor();
   views::View* contents_container_view = browser_view_->contents_container();
-  views::View* transplant_host_view = browser_view_->transplant_content_host();
   for (views::View* child : host->children()) {
     if (child == gpui_host_view || child == extension_popup_anchor ||
-        child == contents_container_view ||
-        child == transplant_host_view) {
+        child == contents_container_view || child == pane0 ||
+        child == pane1) {
       continue;
     }
     // Infobars included: Chrome's popup surfaces (API-keys warning, session

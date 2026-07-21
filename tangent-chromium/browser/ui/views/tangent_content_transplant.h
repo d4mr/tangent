@@ -4,10 +4,11 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTENT_TRANSPLANT_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTENT_TRANSPLANT_H_
 
-#include "base/callback_list.h"
+#include <array>
+#include <memory>
+
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "content/public/browser/web_contents_observer.h"
 #include "url/gurl.h"
 
 class Browser;
@@ -26,59 +27,90 @@ namespace tangent {
 
 class TangentBrowserView;
 
-// Phase 1 view-transplant machinery (Architecture B). Reparents the active tab
-// NSView of a hidden, foreign-profile Browser into the single visible Tangent
-// window's content island, using the same ViewsHostable / NativeViewHost path
-// that tab-drag-between-windows rides. See tangent_content_transplant.mm for
-// the attach/detach contract.
+// One pane of a requested transplant presentation: the contents and the
+// hidden Browser that owns it NOW (derived by the caller, never cached here).
+struct TransplantPane {
+  raw_ptr<content::WebContents> contents = nullptr;
+  raw_ptr<Browser> home = nullptr;
+};
+
+// View-transplant machinery (Architecture B), generalized to one or two panes
+//. Reparents the tab NSViews of a hidden, foreign-profile Browser
+// into the single visible Tangent window's content island, using the same
+// ViewsHostable / NativeViewHost path that tab-drag-between-windows rides.
+// See tangent_content_transplant.mm for the attach/detach contract.
 //
-// Owned by TangentBrowserView (the "host" window). Creates a NativeViewHost
-// child of that view; the layout positions it at gpui_content_bounds_.
+// Owned by TangentBrowserView (the "host" window). Creates per-pane
+// NativeViewHost children of that view (the second lazily, on the first split
+// attach); the layout positions pane 0 at the island rect for a Single
+// presentation and both panes side-by-side (host split visual ratio) for a
+// Split.
 //
-// Lifetime contract: `transplanted_contents_` is held ACROSS TIME while the
-// foreign contents lives in a Browser this controller does not own — so it
-// is observed, never trusted. WebContentsObserver invalidates the transplant
-// the instant the contents is destroyed outside our own close paths (home
-// window closed, renderer window.close(), profile teardown). A 2026-07-15
-// SIGSEGV (SyncTabsToGpui virtual call on the freed transplanted
-// WebContents) is the failure class this exists to prevent.
+// Lifetime contract: each pane's contents is held ACROSS TIME while it lives in
+// a Browser this controller does not own — so it is observed, never trusted. A
+// per-pane WebContentsObserver invalidates that pane the instant the contents
+// is destroyed outside our own close paths (home window closed, renderer
+// window.close(), profile teardown). This prevents a use after free
+// (SyncTabsToGpui calling into a freed transplanted WebContents).
 //
 // There is deliberately NO cached home Browser: the owning Browser is derived
 // fresh at use via the tab's own Chromium relationship (`OwningBrowserOf`,
 // tab-model.md — a cached copy with no write path on cross-host moves would go
 // stale).
-class TransplantController : public content::WebContentsObserver {
+class TransplantController {
  public:
-  // `host_view` must already be in a Widget (call from AddedToWidget). Adds the
-  // transplant NativeViewHost as a child of `host_view`.
+  // `host_view` must already be in a Widget (call from AddedToWidget). Adds
+  // the primary transplant NativeViewHost as a child of `host_view`.
   explicit TransplantController(TangentBrowserView* host_view);
   TransplantController(const TransplantController&) = delete;
   TransplantController& operator=(const TransplantController&) = delete;
-  ~TransplantController() override;
+  ~TransplantController();
 
-  // Transplant `contents` (the active tab of hidden `home_browser`) into the
-  // host window's island. Detaches any current transplant first. `focus`
-  // makes the contents first responder after the reparent; the workspace
-  // presentation backend attaches WITHOUT focus
-  // and focuses separately after commit (step 8).
+  // Transplant `contents` (a tab of hidden `home_browser`) into the host
+  // window's island as a SINGLE presentation. Detaches any current transplant
+  // (all panes) first. `focus` makes the contents first responder after the
+  // reparent; the workspace presentation backend attaches WITHOUT focus
+  // and focuses separately after commit (step
+  // 8).
   void Attach(content::WebContents* contents,
               Browser* home_browser,
               bool focus);
 
-  // Checked presentation replace: detach the
-  // current transplant, attach `new_contents` (active tab of `new_home`)
-  // WITHOUT focusing. Strong guarantee: on failure the previously attached
-  // contents is re-attached before returning false. Attaching the already
-  // attached contents is a cheap no-op returning true.
+  // Checked presentation replace to a SINGLE pane (docs/tab-model.md,
+  // "Operations"): detach the current transplant (all panes — a displayed split
+  // collapses), attach `new_contents` (a tab of `new_home`) WITHOUT focusing.
+  // Strong guarantee: on failure the previously attached presentation is
+  // restored whole before returning false. Replacing an already-attached
+  // Single with the same contents is a cheap no-op returning true.
   bool ReplaceAttached(content::WebContents* new_contents, Browser* new_home);
 
-  // Restore the current transplant to its home hidden window. No-op if none.
+  // Checked presentation replace to a TWO-PANE SPLIT (Phase 3.5). `panes` is
+  // the host split's visual order (pane 0 left); `active_pane` selects which
+  // pane commands/dialogs/focus target; `split_ratio` is the host split's
+  // SplitTabVisualData ratio (pane 0's share of the island width), cached
+  // here for the layout. Never focuses — the backend focuses post-commit.
+  // Checked-effect discipline: BOTH panes attach before success is reported;
+  // on any failure the previous presentation (Single or Split) is restored
+  // whole — both-or-nothing. Re-requesting the currently attached split is a
+  // cheap no-op that still adopts `active_pane` and `split_ratio`.
+  bool ReplaceAttachedSplit(const std::array<TransplantPane, 2>& panes,
+                            int active_pane,
+                            double split_ratio);
+
+  // Restore the current transplant (every pane) to its home hidden window.
+  // No-op if none.
   void Detach();
 
-  bool has_transplant() const { return transplanted_contents_ != nullptr; }
-  content::WebContents* transplanted_contents() const {
-    return transplanted_contents_;
-  }
+  bool has_transplant() const { return pane_contents(0) || pane_contents(1); }
+  bool is_split() const { return pane_contents(0) && pane_contents(1); }
+  int active_pane() const { return active_pane_; }
+  double split_ratio() const { return split_ratio_; }
+
+  // The ACTIVE pane's contents (pane 0 for a Single) — existing callers'
+  // semantics: commands, dialogs, URL loads, and focus target the active
+  // pane. Null when nothing is attached.
+  content::WebContents* transplanted_contents() const;
+  content::WebContents* pane_contents(int pane) const;
 
   // The Browser that owns `contents` NOW, derived via
   // TabInterface::GetBrowserWindowInterface (tab-model.md — never a BrowserList
@@ -86,32 +118,66 @@ class TransplantController : public content::WebContentsObserver {
   // owner) or the owner is closing; callers fail closed for that interval.
   static Browser* OwningBrowserOf(content::WebContents* contents);
 
-  // Navigate the transplanted contents (Cmd+L / palette while a foreign space
-  // is shown). No-op if no transplant is active.
+  // Navigate the ACTIVE pane's contents (Cmd+L / palette while a foreign
+  // space is shown). No-op if no transplant is active.
   void LoadInCurrent(const GURL& url);
 
-  // The NativeViewHost the layout positions at the island rect (never null).
-  views::View* content_host_view() const;
-
-  // content::WebContentsObserver — the transplanted contents is being torn
-  // down by something other than our own Detach-first close paths. Drop the
-  // NSView and clear every pointer BEFORE they dangle, then let the host view
-  // re-orchestrate (deferred).
-  void WebContentsDestroyed() override;
+  // The NativeViewHost the layout positions for `pane`. Pane 0 is created at
+  // construction (never null); pane 1 is lazy — null until the first split
+  // attach.
+  views::View* pane_host_view(int pane) const;
 
  private:
-  // Re-parents the CURRENT transplant's NSView back into this window's
-  // island if something re-claimed it (the host's hidden BrowserView binds a
-  // newly model-activated contents into its own ContentsWebView), and
-  // re-asserts VISIBLE. Multi-window same-space makes that re-claim
-  // ordinary: host activation follows the focused viewport while other
-  // viewports display model-inactive tabs. No-op when the NSView is still
+  class PaneObserver;
+
+  struct Pane {
+    raw_ptr<views::NativeViewHost> host = nullptr;  // owned by the view tree
+    raw_ptr<content::WebContents> contents = nullptr;
+    std::unique_ptr<PaneObserver> observer;
+  };
+
+  // Saved previous presentation for the both-or-nothing restore.
+  struct SavedPane {
+    raw_ptr<content::WebContents> contents = nullptr;
+    raw_ptr<Browser> home = nullptr;
+  };
+  struct SavedPresentation {
+    std::array<SavedPane, 2> panes;
+    int active_pane = 0;
+    bool split = false;
+  };
+
+  // The per-pane attach primitive (never focuses): steps 1–3 of the attach
+  // contract (home unbind invariant, NSView reparent + VISIBLE assert,
+  // discarded-tab reload, JS-dialog rewire). Fails without side effects when
+  // the contents has no native view or the pane is occupied.
+  bool AttachPane(int pane, content::WebContents* contents, Browser* home);
+  // The per-pane detach primitive: NSView back to parentless, role-aware
+  // re-bind or explicit HIDDEN, JS-dialog unwire.
+  void DetachPane(int pane);
+  // Lazily creates pane 1's NativeViewHost.
+  void EnsureSecondaryHost();
+
+  SavedPresentation CapturePresentation() const;
+  // Best-effort re-attach of a captured presentation (each pane re-validated
+  // against its home model). Used only on a failed replace.
+  void RestorePresentation(const SavedPresentation& saved);
+
+  // Re-parents any pane's NSView back into this window's island if something
+  // re-claimed it, and re-asserts VISIBLE. No-op when every NSView is still
   // parented here.
   void ReassertAttached();
 
+  // A pane's contents is being destroyed outside our own Detach-first close
+  // paths. Drops that pane's NSView and pointers BEFORE they dangle,
+  // promotes a surviving pane to the primary slot, then lets the host view
+  // re-orchestrate (deferred).
+  void OnPaneContentsDestroyed(content::WebContents* contents);
+
   raw_ptr<TangentBrowserView> host_view_;
-  raw_ptr<views::NativeViewHost> transplant_host_;  // owned by the view tree
-  raw_ptr<content::WebContents> transplanted_contents_ = nullptr;
+  std::array<Pane, 2> panes_;
+  int active_pane_ = 0;
+  double split_ratio_ = 0.5;
   base::WeakPtrFactory<TransplantController> weak_factory_{this};
 };
 

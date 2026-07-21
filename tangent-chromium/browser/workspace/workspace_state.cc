@@ -401,9 +401,10 @@ Status WorkspaceState::SetDisplayedSplit(const ViewportId& viewport_id,
   if (viewport.displayed == DisplayedPresentation(split)) {
     return Status::kOk;
   }
-  // Per-(viewport, space) memory records the ACTIVE pane only: memory is a
-  // single remembered DisplayedTab today; the split-shaped memory upgrade is
-  // Phase 3.5 scope (two-pane island presenter).
+  // Per-(viewport, space) memory records the ACTIVE pane only — not a
+  // split-shaped entry: the split FACT lives in the host TabStripModel, so a
+  // remembered pane tab re-resolves the whole split at commit time (the
+  // presentation backend's split resolution, Phase 3.5).
   const DisplayedTab active = split.panes[split.active_pane];
   viewport.displayed = DisplayedPresentation(std::move(split));
   viewport.last_displayed_by_space.insert_or_assign(
