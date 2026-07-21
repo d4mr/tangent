@@ -2428,11 +2428,14 @@ void TangentBrowserView::OnEventWindowDragZones(const base::DictValue& event) {
       window_drag_zones_.emplace_back(*x, *y, *w, *h);
     }
   }
-  VLOG(1) << "window_drag_zones: count=" << window_drag_zones_.size()
-          << " first="
-          << (window_drag_zones_.empty()
-                  ? std::string("none")
-                  : window_drag_zones_.front().ToString());
+  if (VLOG_IS_ON(1)) {
+    std::string all;
+    for (const gfx::RectF& zone : window_drag_zones_) {
+      all += zone.ToString() + " | ";
+    }
+    VLOG(1) << "window_drag_zones applied count="
+            << window_drag_zones_.size() << " [" << all << "]";
+  }
 }
 
 int TangentBrowserView::NonClientHitTest(const gfx::Point& point) {

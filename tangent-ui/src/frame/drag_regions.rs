@@ -350,10 +350,10 @@ pub(super) fn push_drag_zones(
         // `count=0 enabled=true` = probes/geometry produced nothing;
         // nonzero count = the Rust side is healthy, look at the host.
         log::debug!(
-            "drag zones push: count={} first={:?} enabled={}",
+            "drag zones push: count={} enabled={} zones={:?}",
             zones.len(),
-            zones.first(),
             cell.borrow().enabled,
+            zones,
         );
         bridge.emit(HostEvent::WindowDragZones { zones });
     }

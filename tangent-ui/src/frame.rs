@@ -1375,26 +1375,49 @@ impl Render for BrowserFrame {
         // flag (`dl_hover_gone`, behind `drag_zone_suppressed`) latched
         // every window-drag zone empty for a whole session.
         {
-            let zones_enabled = {
+            let (state_terms_ok, resizing) = {
                 let s = self.state.borrow();
-                s.tab_menu.is_none()
-                    && s.icon_picker_space.is_none()
-                    && s.boost_editor.is_none()
-                    && s.rename_space.is_none()
-                    && s.rename_tab.is_none()
-                    && s.rename_saved_folder.is_none()
-                    && !s.sidebar_resizing
-            } && !library_open
+                (
+                    s.tab_menu.is_none()
+                        && s.icon_picker_space.is_none()
+                        && s.boost_editor.is_none()
+                        && s.rename_space.is_none()
+                        && s.rename_tab.is_none()
+                        && s.rename_saved_folder.is_none(),
+                    s.sidebar_resizing,
+                )
+            };
+            let palette_open = self.palette.read(cx).is_open();
+            let history_open = self.history_panel.read(cx).is_open();
+            let theme_open = self.theme_picker.read(cx).is_open();
+            let swipe_none = self.swipe_ui.borrow().is_none();
+            let tab_drag_none = self.drag_ui.borrow().tab_drag.is_none();
+            let sidebar_sup = self.sidebar.read(cx).drag_zone_suppressed();
+            let zones_enabled = state_terms_ok
+                && !resizing
+                && !library_open
                 && !slide_live
                 && !self.site_menu_open
                 && self.space_menu_pos.is_none()
-                && !self.palette.read(cx).is_open()
-                && !self.history_panel.read(cx).is_open()
-                && !self.theme_picker.read(cx).is_open()
-                && self.swipe_ui.borrow().is_none()
-                && self.drag_ui.borrow().tab_drag.is_none()
-                && !self.sidebar.read(cx).drag_zone_suppressed();
+                && !palette_open
+                && !history_open
+                && !theme_open
+                && swipe_none
+                && tab_drag_none
+                && !sidebar_sup;
             let mut dz = self.drag_regions.borrow_mut();
+            if dz.enabled != zones_enabled {
+                // Gate-flip diagnostic: names the term holding the gate. RUST_LOG=debug.
+                log::debug!(
+                    "drag zones gate -> {}: state_ok={} resize={} lib={} \
+                     slide={} site={} spaceMenu={} palette={} history={} \
+                     theme={} swipeNone={} tabDragNone={} sidebarSup={}",
+                    zones_enabled, state_terms_ok, resizing, library_open,
+                    slide_live, self.site_menu_open,
+                    self.space_menu_pos.is_some(), palette_open, history_open,
+                    theme_open, swipe_none, tab_drag_none, sidebar_sup,
+                );
+            }
             dz.enabled = zones_enabled;
             dz.window = (
                 f32::from(viewport_size.width),

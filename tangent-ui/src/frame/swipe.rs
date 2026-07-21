@@ -327,6 +327,9 @@ impl BrowserFrame {
                 None => (None, None),
             }
         });
+        // Shows restarts from momentum phases after a commit, at
+        // RUST_LOG=debug.
+        log::debug!("space swipe START wheel_driven={wheel_driven}");
         *self.swipe_ui.borrow_mut() = Some(SpaceSwipe {
             anchor,
             progress: 0.0,
@@ -512,6 +515,7 @@ impl BrowserFrame {
     /// the normal path `set_active_space` already `take()`s it and this is a
     /// no-op.
     fn clear_space_swipe(&mut self) {
+        log::debug!("space swipe CLEAR");
         self.swipe_ui.borrow_mut().take();
         self.state.borrow_mut().suppress_space_slide_for = None;
     }
