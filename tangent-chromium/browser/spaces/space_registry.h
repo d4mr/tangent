@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,10 @@ class ProfileManager;
 class ScopedProfileKeepAlive;
 
 namespace tangent {
+
+namespace workspace {
+struct WorkspaceSnapshot;
+}
 
 // A space (workspace): a named set of tabs pinned to exactly one Chrome
 // profile. Profiles give full isolation (storage, cookies, extensions) and
@@ -45,12 +50,10 @@ struct Space {
   int theme_appearance = 0;
 };
 
-// Process-global registry of spaces, persisted OUTSIDE any profile (spaces
-// span profiles) in User Data/TangentSpaces.json.
-//
-// Scope note: this owns the space model + profile mapping. The window
-// orchestration for cross-profile space switching (activating a Browser of
-// the target profile in place) lives with the browser view, not here.
+// Persistence adapter for the process-global space catalog stored outside any
+// profile in User Data/TangentSpaces.json. It loads DTOs once for coordinator
+// hydration and thereafter only saves published WorkspaceSnapshots; it is
+// never a mutable runtime catalog.
 //
 // Profile lifetime: with DestroyProfileOnBrowserClose (default-on for macOS)
 // Chromium destroys a Profile when its last browser window closes — but a
@@ -63,53 +66,30 @@ struct Space {
 // the user permanently deletes the profile, or at ProfileManager teardown.
 class SpaceRegistry : public ProfileManagerObserver {
  public:
+  struct LoadedCatalog {
+    std::vector<Space> spaces;
+    std::string startup_active_space_id;
+  };
+
   static SpaceRegistry* GetInstance();
 
   SpaceRegistry(const SpaceRegistry&) = delete;
   SpaceRegistry& operator=(const SpaceRegistry&) = delete;
 
-  const std::vector<Space>& spaces() const { return spaces_; }
-  std::optional<Space> FindSpace(const std::string& id_string) const;
+  // Startup-only DTO reads. Production calls these exactly once while
+  // constructing the InitializeCatalog transaction; runtime consumers read
+  // TangentWorkspaceService snapshots instead.
+  LoadedCatalog TakeLoadedCatalogForHydration();
 
-  const std::array<uint8_t, 16>& active_space_id() const {
-    return active_space_id_;
-  }
-  void SetActiveSpace(const std::string& id_string);
-
-  // Re-pin a space to a different profile. The caller is responsible for
-  // window orchestration afterwards.
-  void SetSpaceProfile(const std::string& id_string,
-                       const std::string& profile_key);
-
-  // Space management mutators (context menu). Each persists immediately.
-  void RenameSpace(const std::string& id_string, const std::string& name);
-  void SetSpaceIcon(const std::string& id_string, const std::string& icon);
-  // Replaces a space's persisted theme (interim alt-click affordance / future
-  // picker). `colors` are "#rrggbb" seed strings.
-  void SetSpaceTheme(const std::string& id_string,
-                     const std::vector<std::string>& colors,
-                     double grain,
-                     int appearance);
-  // Removes the space from the registry (the underlying profile and its
-  // SavedTabGroup are left intact). If the removed space was active, the first
-  // remaining space becomes active; returns the new active id string (empty if
-  // none remain).
-  std::string RemoveSpace(const std::string& id_string);
+  // Write-behind subscriber invoked by the production projection sink for
+  // every coordinator publication. Saves catalog rows in snapshot order,
+  // derives keep-alives, and updates the startup default from the focused
+  // viewport's committed space when one exists.
+  void ProjectSnapshot(const workspace::WorkspaceSnapshot& snapshot);
 
   // Canonical lowercase-UUID string for a space id (for callers that hold a
   // Space/active-id and need the string form used across the FFI + handlers).
   static std::string IdToString(const std::array<uint8_t, 16>& id);
-
-  // Creates a default space pinned to `profile` when the registry is empty
-  // (first run).
-  void EnsureDefaultSpace(Profile* profile);
-
-  // Appends a new space pinned to `profile_key`; returns it (reference valid
-  // until the next mutation).
-  const Space& AddSpace(const std::string& name,
-                        const std::string& icon,
-                        const std::string& profile_key,
-                        bool set_active);
 
   // ProfileManagerObserver — keeps profile_keep_alives_ in sync with which
   // referenced profiles are actually loaded, and implements the
@@ -121,14 +101,6 @@ class SpaceRegistry : public ProfileManagerObserver {
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override;
   void OnProfileManagerDestroying() override;
 
-  // How the registry tells the UI layer that spaces changed OUTSIDE a GPUI
-  // event (today: the profile-deletion rebind). Installed by
-  // TangentBrowserView at startup (avoids a spaces/ -> ui/views dependency);
-  // invoked from a posted task so it never runs mid profile-teardown
-  // notification.
-  using ChangedExternallyCallback = void (*)();
-  static void SetChangedExternallyCallback(ChangedExternallyCallback callback);
-
  private:
   SpaceRegistry();
   // NoDestructor singleton: never runs (kept defined — a deleted destructor
@@ -138,17 +110,19 @@ class SpaceRegistry : public ProfileManagerObserver {
   friend class base::NoDestructor<SpaceRegistry>;
 
   void Load();
-  void Save();
+  void Save(const workspace::WorkspaceSnapshot& snapshot);
   base::FilePath StoragePath() const;
 
-  // Re-derives the keep-alive set from spaces_: acquires for every referenced
-  // profile currently loaded, releases for keys no space references. Lazily
+  // Re-derives the keep-alive set from the last published snapshot's profile
+  // keys: acquires for every referenced profile currently loaded, releases
+  // for keys no space references. Lazily
   // registers the ProfileManager observation on first use (GetInstance can
   // run before/without a ProfileManager, e.g. unit tests).
   void UpdateProfileKeepAlives();
 
-  std::vector<Space> spaces_;
-  std::array<uint8_t, 16> active_space_id_{};
+  std::vector<Space> loaded_spaces_;
+  std::string startup_active_space_id_;
+  std::set<std::string> projected_profile_keys_;
 
   // profile_key (user-data-dir basename) -> keep-alive pinning that profile
   // while at least one space references it. See the class comment.

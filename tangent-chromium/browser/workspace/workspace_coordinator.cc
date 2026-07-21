@@ -22,12 +22,24 @@ WorkspaceCoordinator::WorkspaceCoordinator(
 
 WorkspaceCoordinator::~WorkspaceCoordinator() = default;
 
+void WorkspaceCoordinator::InitializeCatalog(std::vector<SpaceSeed> seeds,
+                                             StatusCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceInitializeCatalog,
+                         weak_factory_.GetWeakPtr(), std::move(seeds),
+                         std::move(callback)));
+}
+
+void WorkspaceCoordinator::AddSpace(SpaceSeed seed, StatusCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceAddSpace,
+                         weak_factory_.GetWeakPtr(), std::move(seed),
+                         std::move(callback)));
+}
+
 void WorkspaceCoordinator::AddSpace(SpaceId space_id,
                                     ProfileKey profile_key,
                                     StatusCallback callback) {
-  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceAddSpace,
-                         weak_factory_.GetWeakPtr(), std::move(space_id),
-                         std::move(profile_key), std::move(callback)));
+  AddSpace(SpaceSeed{std::move(space_id), std::move(profile_key)},
+           std::move(callback));
 }
 
 void WorkspaceCoordinator::RemoveSpace(SpaceId space_id,
@@ -43,6 +55,41 @@ void WorkspaceCoordinator::RebindSpaceProfile(SpaceId space_id,
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRebindSpaceProfile,
                          weak_factory_.GetWeakPtr(), std::move(space_id),
                          std::move(profile_key), std::move(callback)));
+}
+
+void WorkspaceCoordinator::RenameSpace(SpaceId space_id,
+                                       std::string name,
+                                       StatusCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRenameSpace,
+                         weak_factory_.GetWeakPtr(), std::move(space_id),
+                         std::move(name), std::move(callback)));
+}
+
+void WorkspaceCoordinator::SetSpaceIcon(SpaceId space_id,
+                                        std::string icon,
+                                        StatusCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetSpaceIcon,
+                         weak_factory_.GetWeakPtr(), std::move(space_id),
+                         std::move(icon), std::move(callback)));
+}
+
+void WorkspaceCoordinator::SetSpaceTheme(SpaceId space_id,
+                                         std::vector<std::string> colors,
+                                         double grain,
+                                         int appearance,
+                                         StatusCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetSpaceTheme,
+                         weak_factory_.GetWeakPtr(), std::move(space_id),
+                         std::move(colors), grain, appearance,
+                         std::move(callback)));
+}
+
+void WorkspaceCoordinator::ReorderSpace(SpaceId space_id,
+                                        size_t to_index,
+                                        StatusCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceReorderSpace,
+                         weak_factory_.GetWeakPtr(), std::move(space_id),
+                         to_index, std::move(callback)));
 }
 
 void WorkspaceCoordinator::RegisterViewport(ViewportId viewport_id,
@@ -124,11 +171,61 @@ void WorkspaceCoordinator::Enqueue(base::OnceClosure operation) {
   dispatching_ = false;
 }
 
-void WorkspaceCoordinator::ReduceAddSpace(SpaceId space_id,
-                                          ProfileKey profile_key,
+void WorkspaceCoordinator::ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
+                                                   StatusCallback callback) {
+  const Status status = state_.InitializeCatalog(std::move(seeds));
+  PublishIfChanged();
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReduceAddSpace(SpaceSeed seed,
                                           StatusCallback callback) {
+  const Status status = state_.AddSpace(std::move(seed));
+  PublishIfChanged();
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReduceRenameSpace(SpaceId space_id,
+                                             std::string name,
+                                             StatusCallback callback) {
+  const Status status = state_.RenameSpace(space_id, std::move(name));
+  PublishIfChanged();
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReduceSetSpaceIcon(SpaceId space_id,
+                                              std::string icon,
+                                              StatusCallback callback) {
+  const Status status = state_.SetSpaceIcon(space_id, std::move(icon));
+  PublishIfChanged();
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
+                                               std::vector<std::string> colors,
+                                               double grain,
+                                               int appearance,
+                                               StatusCallback callback) {
   const Status status =
-      state_.AddSpace(std::move(space_id), std::move(profile_key));
+      state_.SetSpaceTheme(space_id, std::move(colors), grain, appearance);
+  PublishIfChanged();
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReduceReorderSpace(SpaceId space_id,
+                                              size_t to_index,
+                                              StatusCallback callback) {
+  const Status status = state_.ReorderSpace(space_id, to_index);
   PublishIfChanged();
   if (callback) {
     std::move(callback).Run(status);

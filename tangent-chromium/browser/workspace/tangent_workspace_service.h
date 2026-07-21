@@ -4,7 +4,9 @@
 #ifndef TANGENT_BROWSER_WORKSPACE_TANGENT_WORKSPACE_SERVICE_H_
 #define TANGENT_BROWSER_WORKSPACE_TANGENT_WORKSPACE_SERVICE_H_
 
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,7 +26,7 @@ namespace tangent {
 
 // Restore-time adoption of a Chromium-restored hidden kSpace host
 // (docs/tab-model.md, "Persistence and restore"). Validates the host's
-// creation-time {SpaceId, profile} identity against the SpaceRegistry
+// creation-time {SpaceId, profile} identity against the workspace-service
 // catalog and registers it with TangentPresenterManager; a deleted, rebound,
 // duplicate, or malformed record is discarded deterministically (the host
 // Browser is closed via a posted task, VLOG'd). Called from the session-restore
@@ -73,13 +75,33 @@ class TangentWorkspaceService {
   // Catalog transactions. Removing or rebinding a space retires its physical
   // host and clears any viewport presentation of it; the caller re-selects a
   // fallback space explicitly.
+  void EnsureCatalogInitialized(const std::string& default_profile_key);
   void AddSpace(const std::string& space_id,
                 const std::string& profile_key,
+                const std::string& name,
+                const std::string& icon,
+                std::vector<std::string> theme_colors = {},
+                double theme_grain = 0.0,
+                int theme_appearance = 0,
                 StatusCallback callback = {});
   void RemoveSpace(const std::string& space_id, StatusCallback callback = {});
   void RebindSpaceProfile(const std::string& space_id,
                           const std::string& profile_key,
                           StatusCallback callback = {});
+  void RenameSpace(const std::string& space_id,
+                   const std::string& name,
+                   StatusCallback callback = {});
+  void SetSpaceIcon(const std::string& space_id,
+                    const std::string& icon,
+                    StatusCallback callback = {});
+  void SetSpaceTheme(const std::string& space_id,
+                     std::vector<std::string> colors,
+                     double grain,
+                     int appearance,
+                     StatusCallback callback = {});
+  void ReorderSpace(const std::string& space_id,
+                    size_t to_index,
+                    StatusCallback callback = {});
 
   // Viewport lifecycle.
   void RegisterViewport(const std::string& viewport_id,
@@ -89,10 +111,10 @@ class TangentWorkspaceService {
   void SetFocusedViewport(const std::string& viewport_id,
                           StatusCallback callback = {});
 
-  // The one space-selection entry point. Lazily mirrors the space's catalog
-  // record (id + profile binding) from SpaceRegistry into the runtime state,
-  // then runs the coordinator's staged selection: load profile -> prepare
-  // host -> checked native attach -> commit -> focus -> project.
+  // The one space-selection entry point. The one-shot catalog hydration has
+  // already completed; selection runs only against coordinator state: load
+  // profile -> prepare host -> checked native attach -> commit -> focus ->
+  // project.
   void SelectSpace(const std::string& viewport_id,
                    const std::string& space_id,
                    SelectionCallback callback = {});
@@ -123,6 +145,13 @@ class TangentWorkspaceService {
                       FavoriteMutationCallback callback = {});
 
   // Read facades over the runtime authority. All fail closed (empty/null).
+  std::optional<workspace::SpaceRecord> FindSpace(
+      const std::string& space_id) const;
+  workspace::WorkspaceSnapshot CatalogSnapshot() const;
+  // Initial selection for a newly registered viewport: the currently focused
+  // committed space when available, otherwise the process-start persisted
+  // default, then a same-profile/first-row fallback.
+  std::string InitialSpaceId(const std::string& profile_key) const;
   std::string CommittedSpaceId(const std::string& viewport_id) const;
   std::string PendingTargetSpaceId(const std::string& viewport_id) const;
   bool HasPendingSelection(const std::string& viewport_id) const;
@@ -150,12 +179,11 @@ class TangentWorkspaceService {
   // only — creation happens at favorite materialization.
   Browser* FavoritesHostBrowser(const std::string& viewport_id) const;
 
-  // Every space with a LIVE, non-poisoned host Browser, as
-  // {space_id, host} pairs. Read-only enumeration: the coordinator catalog's
-  // bound hosts first, then restored-but-not-yet-selected hosts probed by
-  // identity (SpaceRegistry rows not yet mirrored into the runtime catalog —
-  // an accepted double-touch until Phase 5 makes the coordinator state the
-  // one catalog). Raw pointers must not be retained across tasks.
+  // Every space with a LIVE, non-poisoned host Browser, as {space_id, host}
+  // pairs (extension window = Space projection: one logical extension window
+  // per live space host, committed by a viewport or not). Read-only enumeration
+  // over the fully hydrated coordinator catalog. Raw pointers must not be
+  // retained across tasks.
   std::vector<std::pair<std::string, Browser*>> LiveSpaceHosts() const;
 
   const workspace::WorkspaceState& state() const;
@@ -172,6 +200,8 @@ class TangentWorkspaceService {
   std::unique_ptr<workspace::PresentationBackend> presentation_backend_;
   std::unique_ptr<workspace::WorkspaceProjectionSink> projection_sink_;
   std::unique_ptr<workspace::WorkspaceCoordinator> coordinator_;
+  bool catalog_initialized_ = false;
+  std::string startup_default_space_id_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 };

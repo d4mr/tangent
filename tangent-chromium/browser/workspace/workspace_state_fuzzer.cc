@@ -53,7 +53,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   size_t operations = 0;
   while (provider.remaining_bytes() && operations++ < 512) {
-    const uint8_t opcode = provider.ConsumeIntegral<uint8_t>() % 16;
+    const uint8_t opcode = provider.ConsumeIntegral<uint8_t>() % 21;
     const size_t a = provider.ConsumeIntegral<uint8_t>();
     const size_t b = provider.ConsumeIntegral<uint8_t>();
     const SpaceId space = SpaceFor(a);
@@ -61,7 +61,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
     switch (opcode) {
       case 0:
-        state.AddSpace(space, ProfileFor(b));
+        state.AddSpace(SpaceSeed{space, ProfileFor(b),
+                                 "name-" + std::to_string(a % kPoolSize),
+                                 "icon-" + std::to_string(b % kPoolSize)});
         break;
       case 1:
         state.RemoveSpace(space);
@@ -193,6 +195,28 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         }
         break;
       }
+      case 16:
+        state.RenameSpace(space, "renamed-" + std::to_string(b % kPoolSize));
+        break;
+      case 17:
+        state.SetSpaceIcon(space, "icon-" + std::to_string(b % kPoolSize));
+        break;
+      case 18:
+        state.SetSpaceTheme(space, {"#112233", (b & 1) ? "#abcdef" : "#445566"},
+                            static_cast<double>(a) / 255.0, b % 2);
+        break;
+      case 19: {
+        const WorkspaceSnapshot snapshot = state.Snapshot();
+        if (!snapshot.spaces.empty()) {
+          state.ReorderSpace(space, b % snapshot.spaces.size());
+        }
+        break;
+      }
+      case 20:
+        state.InitializeCatalog(
+            {SpaceSeed{SpaceFor(a), ProfileFor(a), "hydrated-a", "a"},
+             SpaceSeed{SpaceFor(a + 1), ProfileFor(b), "hydrated-b", "b"}});
+        break;
     }
     Audit(state);
   }

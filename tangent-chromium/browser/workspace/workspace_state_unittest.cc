@@ -36,8 +36,21 @@ DisplayedSplit Split(const std::string& split_id,
                      DisplayedTab first,
                      DisplayedTab second,
                      int active_pane = 0) {
-  return DisplayedSplit{TabId(split_id),
-                        {std::move(first), std::move(second)}, active_pane};
+  return DisplayedSplit{
+      TabId(split_id), {std::move(first), std::move(second)}, active_pane};
+}
+
+SpaceSeed Seed(int value,
+               int profile,
+               std::string name,
+               std::string icon = {}) {
+  return SpaceSeed{Space(value),
+                   Profile(profile),
+                   std::move(name),
+                   std::move(icon),
+                   {"#112233", "#445566"},
+                   0.25,
+                   1};
 }
 
 void ExpectValid(const WorkspaceState& state) {
@@ -57,6 +70,71 @@ SelectionToken BeginAndReady(WorkspaceState& state,
   EXPECT_EQ(state.AdvanceSelection(token, SelectionStage::kReadyToAttach),
             Status::kOk);
   return token;
+}
+
+TEST(WorkspaceStateTest, InitializeCatalogIsAtomicOrderedAndOneShot) {
+  WorkspaceState state;
+  std::vector<SpaceSeed> seeds;
+  seeds.push_back(Seed(2, 1, "Second", "two"));
+  seeds.push_back(Seed(1, 2, "First", "one"));
+
+  EXPECT_EQ(state.InitializeCatalog(seeds), Status::kOk);
+  EXPECT_EQ(state.revision(), 1u);
+  const WorkspaceSnapshot snapshot = state.Snapshot();
+  ASSERT_EQ(snapshot.spaces.size(), 2u);
+  EXPECT_EQ(snapshot.spaces[0].id, Space(2));
+  EXPECT_EQ(snapshot.spaces[1].id, Space(1));
+  EXPECT_EQ(snapshot.spaces[0].name, "Second");
+  EXPECT_EQ(snapshot.spaces[0].icon, "two");
+  EXPECT_EQ(snapshot.spaces[0].theme_colors,
+            (std::vector<std::string>{"#112233", "#445566"}));
+  EXPECT_EQ(snapshot.spaces[0].theme_grain, 0.25);
+  EXPECT_EQ(snapshot.spaces[0].theme_appearance, 1);
+  EXPECT_FALSE(snapshot.spaces[0].host.has_value());
+
+  EXPECT_EQ(state.InitializeCatalog({}), Status::kAlreadyExists);
+  EXPECT_EQ(state.revision(), 1u);
+  EXPECT_EQ(state.Snapshot(), snapshot);
+  ExpectValid(state);
+
+  WorkspaceState rejected;
+  EXPECT_EQ(
+      rejected.InitializeCatalog({Seed(1, 1, "A"), Seed(1, 2, "duplicate")}),
+      Status::kAlreadyExists);
+  EXPECT_TRUE(rejected.Snapshot().spaces.empty());
+  EXPECT_EQ(rejected.revision(), 0u);
+}
+
+TEST(WorkspaceStateTest, CatalogMutationsPreserveExplicitRailOrder) {
+  WorkspaceState state;
+  ASSERT_EQ(state.InitializeCatalog(
+                {Seed(3, 1, "Three"), Seed(1, 1, "One"), Seed(2, 1, "Two")}),
+            Status::kOk);
+
+  EXPECT_EQ(state.RenameSpace(Space(1), "Renamed"), Status::kOk);
+  EXPECT_EQ(state.SetSpaceIcon(Space(1), "icon"), Status::kOk);
+  EXPECT_EQ(state.SetSpaceTheme(Space(1), {"#abcdef"}, 0.75, 0), Status::kOk);
+  EXPECT_EQ(state.ReorderSpace(Space(2), 0), Status::kOk);
+
+  const WorkspaceSnapshot snapshot = state.Snapshot();
+  ASSERT_EQ(snapshot.spaces.size(), 3u);
+  EXPECT_EQ(snapshot.spaces[0].id, Space(2));
+  EXPECT_EQ(snapshot.spaces[1].id, Space(3));
+  EXPECT_EQ(snapshot.spaces[2].id, Space(1));
+  EXPECT_EQ(snapshot.spaces[2].name, "Renamed");
+  EXPECT_EQ(snapshot.spaces[2].icon, "icon");
+  EXPECT_EQ(snapshot.spaces[2].theme_colors,
+            (std::vector<std::string>{"#abcdef"}));
+  EXPECT_EQ(snapshot.spaces[2].theme_grain, 0.75);
+  EXPECT_EQ(snapshot.spaces[2].theme_appearance, 0);
+
+  const uint64_t revision = state.revision();
+  EXPECT_EQ(state.ReorderSpace(Space(2), 0), Status::kOk);
+  EXPECT_EQ(state.RenameSpace(Space(1), "Renamed"), Status::kOk);
+  EXPECT_EQ(state.revision(), revision);
+  EXPECT_EQ(state.ReorderSpace(Space(2), 3), Status::kInvalidArgument);
+  EXPECT_EQ(state.ReorderSpace(Space(9), 0), Status::kNotFound);
+  ExpectValid(state);
 }
 
 TEST(WorkspaceStateTest, HostBindingIsOneToOneAndProfileChecked) {
@@ -152,11 +230,11 @@ TEST(WorkspaceStateTest, DisplayedSplitClaimsBothPanes) {
   SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
   ASSERT_EQ(state.CommitSelection(token), Status::kOk);
 
-  ASSERT_EQ(state.SetDisplayedSplit(
-                Viewport(1),
-                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
-                      /*active_pane=*/1)),
-            Status::kOk);
+  ASSERT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
+                             /*active_pane=*/1)),
+      Status::kOk);
   // BOTH pane ids resolve to the displaying viewport.
   ASSERT_NE(state.DisplayingViewport(TabId("tab-1")), nullptr);
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(1));
@@ -196,10 +274,10 @@ TEST(WorkspaceStateTest, DisplayedSplitPaneClaimsAreExclusiveBothDirections) {
 
   // Split-then-single: a split claims both panes, so another viewport can
   // display NEITHER pane — regardless of host kind.
-  ASSERT_EQ(state.SetDisplayedSplit(
-                Viewport(1),
-                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
-            Status::kOk);
+  ASSERT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
+      Status::kOk);
   EXPECT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-1")),
             Status::kClaimedByOtherViewport);
   EXPECT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-2")),
@@ -207,15 +285,15 @@ TEST(WorkspaceStateTest, DisplayedSplitPaneClaimsAreExclusiveBothDirections) {
   EXPECT_EQ(state.SetDisplayedTab(Viewport(2), Favorite("tab-2")),
             Status::kClaimedByOtherViewport);
   // Split-then-split: a foreign split may not take either claimed pane.
-  EXPECT_EQ(state.SetDisplayedSplit(
-                Viewport(2),
-                Split("split-2", SpaceTab("tab-2"), SpaceTab("tab-3"))),
-            Status::kClaimedByOtherViewport);
+  EXPECT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(2), Split("split-2", SpaceTab("tab-2"), SpaceTab("tab-3"))),
+      Status::kClaimedByOtherViewport);
   // An unclaimed pair is fine.
-  EXPECT_EQ(state.SetDisplayedSplit(
-                Viewport(2),
-                Split("split-2", SpaceTab("tab-3"), SpaceTab("tab-4"))),
-            Status::kOk);
+  EXPECT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(2), Split("split-2", SpaceTab("tab-3"), SpaceTab("tab-4"))),
+      Status::kOk);
   ExpectValid(state);
 
   // Single-then-split: a split may not take a pane displayed as another
@@ -223,14 +301,14 @@ TEST(WorkspaceStateTest, DisplayedSplitPaneClaimsAreExclusiveBothDirections) {
   ASSERT_EQ(state.SetDisplayedTab(Viewport(1), std::nullopt), Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(2), std::nullopt), Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-2")), Status::kOk);
-  EXPECT_EQ(state.SetDisplayedSplit(
-                Viewport(1),
-                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
-            Status::kClaimedByOtherViewport);
-  EXPECT_EQ(state.SetDisplayedSplit(
-                Viewport(1),
-                Split("split-1", SpaceTab("tab-2"), SpaceTab("tab-1"))),
-            Status::kClaimedByOtherViewport);
+  EXPECT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
+      Status::kClaimedByOtherViewport);
+  EXPECT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("split-1", SpaceTab("tab-2"), SpaceTab("tab-1"))),
+      Status::kClaimedByOtherViewport);
   // The rejected split left no partial claim behind.
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
   ExpectValid(state);
@@ -242,23 +320,23 @@ TEST(WorkspaceStateTest, DisplayedSplitValidatesPanesAndActivePane) {
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
 
   // Unregistered viewport / no committed space fail like SetDisplayedTab.
-  EXPECT_EQ(state.SetDisplayedSplit(
-                Viewport(9),
-                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
-            Status::kNotFound);
-  EXPECT_EQ(state.SetDisplayedSplit(
-                Viewport(1),
-                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
-            Status::kInvalidStage);
+  EXPECT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(9), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
+      Status::kNotFound);
+  EXPECT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
+      Status::kInvalidStage);
 
   SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
   ASSERT_EQ(state.CommitSelection(token), Status::kOk);
 
   // Duplicate panes rejected — a split of a tab with itself is not a thing.
-  EXPECT_EQ(state.SetDisplayedSplit(
-                Viewport(1),
-                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-1"))),
-            Status::kInvalidArgument);
+  EXPECT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-1"))),
+      Status::kInvalidArgument);
   // Empty pane ids rejected.
   EXPECT_EQ(state.SetDisplayedSplit(
                 Viewport(1), Split("split-1", SpaceTab(""), SpaceTab("tab-2"))),
@@ -267,16 +345,16 @@ TEST(WorkspaceStateTest, DisplayedSplitValidatesPanesAndActivePane) {
                 Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab(""))),
             Status::kInvalidArgument);
   // active_pane out of range rejected.
-  EXPECT_EQ(state.SetDisplayedSplit(
-                Viewport(1),
-                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
-                      /*active_pane=*/2)),
-            Status::kInvalidArgument);
-  EXPECT_EQ(state.SetDisplayedSplit(
-                Viewport(1),
-                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
-                      /*active_pane=*/-1)),
-            Status::kInvalidArgument);
+  EXPECT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
+                             /*active_pane=*/2)),
+      Status::kInvalidArgument);
+  EXPECT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
+                             /*active_pane=*/-1)),
+      Status::kInvalidArgument);
   // Nothing was claimed by the rejected sets.
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-2")), nullptr);
@@ -326,10 +404,10 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
   SelectionToken second = BeginAndReady(state, Viewport(2), Space(2));
   ASSERT_EQ(state.CommitSelection(second), Status::kOk);
 
-  ASSERT_EQ(state.SetDisplayedSplit(
-                Viewport(1),
-                Split("split-1", SpaceTab("tab-1"), Favorite("fav-1"))),
-            Status::kOk);
+  ASSERT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("split-1", SpaceTab("tab-1"), Favorite("fav-1"))),
+      Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-2")), Status::kOk);
   ExpectValid(state);
 
@@ -343,10 +421,10 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
   ExpectValid(state);
 
   // Space removal retires a split presentation atomically.
-  ASSERT_EQ(state.SetDisplayedSplit(
-                Viewport(1),
-                Split("split-2", SpaceTab("tab-3"), SpaceTab("tab-4"))),
-            Status::kOk);
+  ASSERT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("split-2", SpaceTab("tab-3"), SpaceTab("tab-4"))),
+      Status::kOk);
   ASSERT_EQ(state.RemoveSpace(Space(2)), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-3")), nullptr);
@@ -548,7 +626,9 @@ TEST(WorkspaceStateTest, SnapshotAndValidationArePureAndDeterministic) {
   EXPECT_EQ(first, second);
   EXPECT_EQ(state.revision(), revision);
   ASSERT_EQ(first.spaces.size(), 2u);
-  EXPECT_EQ(first.spaces[0].id, Space(1));
+  // Catalog snapshots use insertion/rail order, not std::map key order.
+  EXPECT_EQ(first.spaces[0].id, Space(2));
+  EXPECT_EQ(first.spaces[1].id, Space(1));
   EXPECT_EQ(first.viewports[0].id, Viewport(1));
 }
 

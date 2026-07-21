@@ -64,9 +64,28 @@ struct PendingSelection {
 struct SpaceRecord {
   SpaceId id;
   ProfileKey profile_key;
+  std::string name;
+  std::string icon;
+  std::vector<std::string> theme_colors;
+  double theme_grain = 0.0;
+  int theme_appearance = 0;
   std::optional<HostHandle> host;
 
   friend bool operator==(const SpaceRecord&, const SpaceRecord&) = default;
+};
+
+// Persistence/bootstrap DTO for one catalog row. Host bindings are runtime
+// effects and therefore never hydrate from disk.
+struct SpaceSeed {
+  SpaceId id;
+  ProfileKey profile_key;
+  std::string name;
+  std::string icon;
+  std::vector<std::string> theme_colors;
+  double theme_grain = 0.0;
+  int theme_appearance = 0;
+
+  friend bool operator==(const SpaceSeed&, const SpaceSeed&) = default;
 };
 
 // What a viewport presents. Tab ids are unique across hosts, so the id alone
@@ -162,9 +181,23 @@ class WorkspaceState {
   WorkspaceState(const WorkspaceState&) = delete;
   WorkspaceState& operator=(const WorkspaceState&) = delete;
 
+  // One-shot startup hydration. The input order is the catalog/rail order;
+  // validation completes before any row is installed, and success bumps the
+  // revision exactly once even for an empty catalog.
+  Status InitializeCatalog(std::vector<SpaceSeed> seeds);
+  Status AddSpace(SpaceSeed seed);
+  // Convenience overload retained for browser-free tests and callers that do
+  // not care about presentation metadata.
   Status AddSpace(SpaceId space_id, ProfileKey profile_key);
   Status RemoveSpace(const SpaceId& space_id);
   Status RebindSpaceProfile(const SpaceId& space_id, ProfileKey profile_key);
+  Status RenameSpace(const SpaceId& space_id, std::string name);
+  Status SetSpaceIcon(const SpaceId& space_id, std::string icon);
+  Status SetSpaceTheme(const SpaceId& space_id,
+                       std::vector<std::string> colors,
+                       double grain,
+                       int appearance);
+  Status ReorderSpace(const SpaceId& space_id, size_t to_index);
 
   Status BindHost(const SpaceId& space_id,
                   const ProfileKey& profile_key,
@@ -202,8 +235,7 @@ class WorkspaceState {
   // re-resolves the whole split at commit time (Phase 3.5). Setting the
   // current value is an Ok no-op without a revision bump, like
   // SetDisplayedTab.
-  Status SetDisplayedSplit(const ViewportId& viewport_id,
-                           DisplayedSplit split);
+  Status SetDisplayedSplit(const ViewportId& viewport_id, DisplayedSplit split);
 
   // The viewport's remembered last-displayed tab for `space_id`, or null.
   // Remembered intent only — consumers must re-validate against the live
@@ -240,10 +272,14 @@ class WorkspaceState {
   void BumpRevision();
 
   std::map<SpaceId, SpaceRecord> spaces_;
+  // Sole catalog-order authority. `spaces_` is keyed only for lookup; map
+  // iteration order must never leak into a WorkspaceSnapshot.
+  std::vector<SpaceId> space_order_;
   std::map<ViewportId, ViewportRecord> viewports_;
   std::map<HostHandle, SpaceId> space_by_host_;
   uint64_t next_generation_ = 0;
   uint64_t revision_ = 0;
+  bool catalog_initialized_ = false;
 };
 
 }  // namespace tangent::workspace

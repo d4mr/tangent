@@ -351,7 +351,7 @@ class TangentBrowserView : public BrowserView,
   // committed space. Never used for command routing.
   std::string DisplayedSpaceIdString();
   // The startup selection candidate, read ONCE from the persisted catalog
-  // default (SpaceRegistry active space) by FinishStartupInitialization. Not
+  // persisted startup default by FinishStartupInitialization. Not
   // a runtime authority.
   std::string StartupDefaultSpaceId();
 
@@ -608,8 +608,6 @@ class TangentBrowserView : public BrowserView,
   void OnZoomControllerDestroyed(
       zoom::ZoomController* zoom_controller) override;
 
-  // Refresh the spaces rail of every window (the registry is global).
-  static void SyncSpacesToAllWindows();
   // Tabs/saved tabs are pushed per-window (windows can host different
   // profiles); model changes fan out so every sidebar refreshes.
   static void SyncTabsToAllWindows();

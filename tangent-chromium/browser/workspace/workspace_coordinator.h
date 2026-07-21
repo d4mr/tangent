@@ -258,6 +258,11 @@ class WorkspaceCoordinator {
   WorkspaceCoordinator(const WorkspaceCoordinator&) = delete;
   WorkspaceCoordinator& operator=(const WorkspaceCoordinator&) = delete;
 
+  // One-shot catalog bootstrap. All rows install in one reducer transition
+  // and therefore produce one publication, never partial startup catalogs.
+  void InitializeCatalog(std::vector<SpaceSeed> seeds,
+                         StatusCallback callback = {});
+  void AddSpace(SpaceSeed seed, StatusCallback callback = {});
   void AddSpace(SpaceId space_id,
                 ProfileKey profile_key,
                 StatusCallback callback = {});
@@ -268,6 +273,20 @@ class WorkspaceCoordinator {
   void RebindSpaceProfile(SpaceId space_id,
                           ProfileKey profile_key,
                           StatusCallback callback = {});
+  void RenameSpace(SpaceId space_id,
+                   std::string name,
+                   StatusCallback callback = {});
+  void SetSpaceIcon(SpaceId space_id,
+                    std::string icon,
+                    StatusCallback callback = {});
+  void SetSpaceTheme(SpaceId space_id,
+                     std::vector<std::string> colors,
+                     double grain,
+                     int appearance,
+                     StatusCallback callback = {});
+  void ReorderSpace(SpaceId space_id,
+                    size_t to_index,
+                    StatusCallback callback = {});
   void RegisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void UnregisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void SetFocusedViewport(ViewportId viewport_id, StatusCallback callback = {});
@@ -316,13 +335,27 @@ class WorkspaceCoordinator {
 
  private:
   void Enqueue(base::OnceClosure operation);
-  void ReduceAddSpace(SpaceId space_id,
-                      ProfileKey profile_key,
-                      StatusCallback callback);
+  void ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
+                               StatusCallback callback);
+  void ReduceAddSpace(SpaceSeed seed, StatusCallback callback);
   void ReduceRemoveSpace(SpaceId space_id, StatusCallback callback);
   void ReduceRebindSpaceProfile(SpaceId space_id,
                                 ProfileKey profile_key,
                                 StatusCallback callback);
+  void ReduceRenameSpace(SpaceId space_id,
+                         std::string name,
+                         StatusCallback callback);
+  void ReduceSetSpaceIcon(SpaceId space_id,
+                          std::string icon,
+                          StatusCallback callback);
+  void ReduceSetSpaceTheme(SpaceId space_id,
+                           std::vector<std::string> colors,
+                           double grain,
+                           int appearance,
+                           StatusCallback callback);
+  void ReduceReorderSpace(SpaceId space_id,
+                          size_t to_index,
+                          StatusCallback callback);
   // Shared teardown for remove/rebind: releases every viewport presentation
   // of `space_id` and retires its host. Must run BEFORE the state mutation
   // so the host is still resolvable.

@@ -15,7 +15,6 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "content/public/browser/web_contents.h"
-#include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
@@ -118,19 +117,18 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
     return result;
   }
 
-  const std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(result.space_id);
+  const std::optional<tangent::workspace::SpaceRecord> space =
+      workspace->FindSpace(result.space_id);
   if (!space) {
     result.space_id.clear();
     return result;
   }
-  result.profile_key = space->profile_key;
+  result.profile_key = space->profile_key.value();
   // The committed space host. With space_id derived from the same committed
   // record, the old IsCommittedPresentation cross-check is tautological; a
   // hostless committed space (empty space, Landing pending its first tab)
   // fails closed with a null owner, as before.
-  result.owner_browser =
-      workspace->CommittedSpaceBrowser(result.viewport_id);
+  result.owner_browser = workspace->CommittedSpaceBrowser(result.viewport_id);
   if (!result.owner_browser ||
       result.owner_browser->profile()->GetBaseName().AsUTF8Unsafe() !=
           result.profile_key) {
@@ -243,9 +241,10 @@ DisplayContext DisplayContextRegistry::CommittedForViewport(
   empty.viewport_id = context.viewport_id;
   empty.viewport_browser = viewport_browser;
   empty.space_id = expected_space_id;
-  if (const std::optional<Space> space =
-          SpaceRegistry::GetInstance()->FindSpace(expected_space_id)) {
-    empty.profile_key = space->profile_key;
+  if (const std::optional<workspace::SpaceRecord> space =
+          TangentWorkspaceService::GetInstance()->FindSpace(
+              expected_space_id)) {
+    empty.profile_key = space->profile_key.value();
   }
   return empty;
 }
@@ -280,9 +279,8 @@ DisplayContext DisplayContextRegistry::ForOwner(Browser* owner_browser) {
     return presents(context) && context.focused;
   });
   if (it == entries_.end()) {
-    it = std::ranges::find_if(entries_, [&](const Entry& entry) {
-      return presents(Resolve(entry));
-    });
+    it = std::ranges::find_if(
+        entries_, [&](const Entry& entry) { return presents(Resolve(entry)); });
   }
   return it == entries_.end() ? DisplayContext() : Resolve(*it);
 }

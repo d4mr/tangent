@@ -108,7 +108,6 @@
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/reading_list/reading_list_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
-#include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -303,11 +302,13 @@ std::map<std::string, Profile*> LoadedSpaceProfiles() {
   if (!pm || !base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
     return profiles;
   }
-  for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
-    auto [it, inserted] = profiles.try_emplace(space.profile_key, nullptr);
+  for (const workspace::SpaceRecord& space :
+       TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
+    auto [it, inserted] =
+        profiles.try_emplace(space.profile_key.value(), nullptr);
     if (inserted) {
       it->second =
-          pm->GetProfileByPath(user_data_dir.Append(space.profile_key));
+          pm->GetProfileByPath(user_data_dir.Append(space.profile_key.value()));
     }
   }
   return profiles;
@@ -661,22 +662,8 @@ void TangentBrowserView::FinishStartupInitialization() {
 }
 
 std::string TangentBrowserView::StartupDefaultSpaceId() {
-  SpaceRegistry* registry = SpaceRegistry::GetInstance();
-  const std::optional<Space> active = registry->FindSpace(
-      SpaceRegistry::IdToString(registry->active_space_id()));
-  if (active) {
-    return SpaceRegistry::IdToString(active->id);
-  }
-  const std::string profile_key =
-      browser()->profile()->GetBaseName().AsUTF8Unsafe();
-  for (const Space& space : registry->spaces()) {
-    if (space.profile_key == profile_key) {
-      return SpaceRegistry::IdToString(space.id);
-    }
-  }
-  return registry->spaces().empty()
-             ? std::string()
-             : SpaceRegistry::IdToString(registry->spaces().front().id);
+  return TangentWorkspaceService::GetInstance()->InitialSpaceId(
+      browser()->profile()->GetBaseName().AsUTF8Unsafe());
 }
 
 void TangentBrowserView::OnMouseEvent(ui::MouseEvent* event) {
@@ -1347,11 +1334,11 @@ Browser* TangentBrowserView::EffectiveCommandBrowser() {
 }
 
 Profile* TangentBrowserView::DisplayedProfile() {
-  const std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(ActiveSpaceIdString());
+  const std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(ActiveSpaceIdString());
   Profile* profile = ActiveSpaceProfile();
   if (!space || !profile ||
-      profile->GetBaseName().AsUTF8Unsafe() != space->profile_key) {
+      profile->GetBaseName().AsUTF8Unsafe() != space->profile_key.value()) {
     return nullptr;
   }
   return profile;
@@ -1895,17 +1882,16 @@ void TangentBrowserView::HandleSpaceThemeChanged(const base::DictValue& event) {
       }
     }
   }
-  SpaceRegistry::GetInstance()->SetSpaceTheme(
-      *space_id, color_strings, grain.value_or(0.0), appearance.value_or(0));
-  SyncSpacesToAllWindows();
+  TangentWorkspaceService::GetInstance()->SetSpaceTheme(
+      *space_id, std::move(color_strings), grain.value_or(0.0),
+      appearance.value_or(0));
 }
 
 void TangentBrowserView::OnEventSpaceRenamed(const base::DictValue& event) {
   const std::string* space_id = event.FindString("space_id");
   const std::string* name = event.FindString("name");
   if (space_id && name) {
-    SpaceRegistry::GetInstance()->RenameSpace(*space_id, *name);
-    SyncSpacesToAllWindows();
+    TangentWorkspaceService::GetInstance()->RenameSpace(*space_id, *name);
   }
 }
 
@@ -1959,8 +1945,7 @@ void TangentBrowserView::OnEventSpaceIconChanged(const base::DictValue& event) {
   const std::string* space_id = event.FindString("space_id");
   const std::string* value = event.FindString("value");
   if (space_id && value) {
-    SpaceRegistry::GetInstance()->SetSpaceIcon(*space_id, *value);
-    SyncSpacesToAllWindows();
+    TangentWorkspaceService::GetInstance()->SetSpaceIcon(*space_id, *value);
   }
 }
 
@@ -2541,8 +2526,8 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
                                      const GURL& url,
                                      const base::Uuid& saved_guid) {
   const std::string space_id = ActiveSpaceIdString();
-  const std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  const std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(space_id);
   if (!space) {
     return;
   }
@@ -2565,7 +2550,8 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
   }
   if (owner &&
       (owner->IsDeleteScheduled() || owner->IsAttemptingToCloseBrowser() ||
-       owner->profile()->GetBaseName().AsUTF8Unsafe() != space->profile_key)) {
+       owner->profile()->GetBaseName().AsUTF8Unsafe() !=
+           space->profile_key.value())) {
     owner = nullptr;
   }
 
@@ -2594,11 +2580,12 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
     const std::string& space_id,
     const GURL& url,
     const base::Uuid& saved_guid) {
-  const std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  const std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(space_id);
   if (!owner || !space || !url.is_valid() || owner->IsDeleteScheduled() ||
       owner->IsAttemptingToCloseBrowser() ||
-      owner->profile()->GetBaseName().AsUTF8Unsafe() != space->profile_key) {
+      owner->profile()->GetBaseName().AsUTF8Unsafe() !=
+          space->profile_key.value()) {
     LOG(ERROR) << "Rejected new-tab materialization with mismatched space "
                << space_id;
     return;
@@ -3016,33 +3003,18 @@ void TangentBrowserView::HandleCreateSpace() {
   // separate, deliberate action (space menu). The new space starts empty
   // (its tab partition has no entries) and becomes this window's active
   // space immediately — no profile creation, no window choreography.
-  size_t space_number = SpaceRegistry::GetInstance()->spaces().size() + 1;
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  size_t space_number = service->CatalogSnapshot().spaces.size() + 1;
   std::string space_name = "Space " + base::NumberToString(space_number);
-  const Space& new_space = SpaceRegistry::GetInstance()->AddSpace(
-      space_name, "\xF0\x9F\x8C\x90",  // 🌐
-      profile->GetBaseName().AsUTF8Unsafe(), /*set_active=*/false);
-  const std::string new_space_id = SpaceRegistry::IdToString(new_space.id);
+  const std::string new_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  service->AddSpace(new_space_id, profile->GetBaseName().AsUTF8Unsafe(),
+                    space_name, "\xF0\x9F\x8C\x90");  // 🌐
   // Route through the normal switch path so a freshly-created (always empty)
   // space shows its Landing surface — same as switching to one via the rail —
   // instead of leaving the previous space's page painting in the island.
   HandleSpaceSelected(new_space_id);
-  // The other windows still need to learn the new space exists.
-  SyncSpacesToAllWindows();
-}
-
-// static
-void TangentBrowserView::SyncSpacesToAllWindows() {
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->IsDeleteScheduled()) {
-      continue;
-    }
-    BrowserView* view = BrowserView::GetBrowserViewForBrowser(
-        window->GetBrowserForMigrationOnly());
-    if (auto* tangent_view = views::AsViewClass<TangentBrowserView>(view)) {
-      tangent_view->SyncSpacesToGpui();
-    }
-  }
+  // The publication fans the new catalog out to every window.
 }
 
 std::string TangentBrowserView::ActiveSpaceIdString() {
@@ -3065,13 +3037,13 @@ std::string TangentBrowserView::DisplayedSpaceIdString() {
 }
 
 Profile* TangentBrowserView::ActiveSpaceProfile() {
-  std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(ActiveSpaceIdString());
+  std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(ActiveSpaceIdString());
   if (!space) {
     return nullptr;
   }
   std::string own_key = browser()->profile()->GetBaseName().AsUTF8Unsafe();
-  if (space->profile_key == own_key) {
+  if (space->profile_key.value() == own_key) {
     return browser()->profile();
   }
   ProfileManager* manager = g_browser_process->profile_manager();
@@ -3079,7 +3051,7 @@ Profile* TangentBrowserView::ActiveSpaceProfile() {
   if (manager &&
       base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
     if (Profile* loaded = manager->GetProfileByPath(
-            user_data_dir.Append(space->profile_key))) {
+            user_data_dir.Append(space->profile_key.value()))) {
       return loaded;
     }
   }
@@ -3094,8 +3066,8 @@ void TangentBrowserView::HandleSpaceSelected(const std::string& space_id) {
       !transplant_controller_) {
     return;
   }
-  const std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  const std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(space_id);
   if (!space) {
     return;
   }
@@ -3120,10 +3092,8 @@ void TangentBrowserView::OnSpaceSelectionFinished(
     workspace::SelectionOutcome outcome) {
   switch (outcome) {
     case workspace::SelectionOutcome::kCommitted:
-      // Persistence-DTO write only (the startup default); never read back as
-      // runtime authority. The projection sink already ran the committed
-      // fan-out before this callback.
-      SpaceRegistry::GetInstance()->SetActiveSpace(space_id);
+      // The projection sink already persisted the focused committed space and
+      // ran the coherent fan-out before this callback.
       return;
     case workspace::SelectionOutcome::kSuperseded:
       VLOG(1) << "Tangent: space selection superseded for " << space_id;
@@ -3158,8 +3128,8 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   }
 
   const std::string space_id = ActiveSpaceIdString();
-  const std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  const std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(space_id);
   Profile* profile = DisplayedProfile();
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   Browser* presenter = service->CommittedSpaceBrowser(viewport_id_);
@@ -3281,17 +3251,18 @@ void TangentBrowserView::SyncSpacesToGpui() {
   if (!gpui_handle_) {
     return;
   }
-  SpaceRegistry* registry = SpaceRegistry::GetInstance();
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const workspace::WorkspaceSnapshot snapshot = service->CatalogSnapshot();
 
   std::vector<GpuiSpaceInfo> spaces;
-  spaces.reserve(registry->spaces().size());
-  for (const Space& space : registry->spaces()) {
+  spaces.reserve(snapshot.spaces.size());
+  for (const workspace::SpaceRecord& space : snapshot.spaces) {
     GpuiSpaceInfo info;
-    info.id = space.id;
+    info.id = UuidBytesFromString(space.id.value());
     info.name = space.name;
     info.icon = space.icon;
-    info.profile_id = space.profile_key;
-    info.profile_name = space.profile_key;
+    info.profile_id = space.profile_key.value();
+    info.profile_name = space.profile_key.value();
     for (size_t i = 0; i < info.seed_colors.size(); i++) {
       info.seed_colors[i] = i < space.theme_colors.size()
                                 ? PackRgbaHex(space.theme_colors[i])
@@ -3304,7 +3275,7 @@ void TangentBrowserView::SyncSpacesToGpui() {
       if (base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
         ProfileAttributesEntry* entry =
             pm->GetProfileAttributesStorage().GetProfileAttributesWithPath(
-                user_data_dir.Append(space.profile_key));
+                user_data_dir.Append(space.profile_key.value()));
         if (entry) {
           info.profile_name = base::UTF16ToUTF8(entry->GetName());
         }
@@ -3319,13 +3290,13 @@ void TangentBrowserView::SyncSpacesToGpui() {
   // while one is in flight (identity-only "loading" rendering — while a
   // profile loads, the viewport renders the target space's identity only;
   // docs/tab-model.md, "Profile binding and lifetime"), else its committed
-  // space. Never the process-global registry value: SyncSpacesToAllWindows
-  // runs after any window changes the persisted default, and painting that
-  // global here would repaint EVERY window as the last-selected space.
-  std::optional<Space> displayed_space =
-      registry->FindSpace(DisplayedSpaceIdString());
+  // space. Never the process-global persisted startup default.
+  std::optional<workspace::SpaceRecord> displayed_space =
+      service->FindSpace(DisplayedSpaceIdString());
   if (displayed_space) {
-    SetActiveSpaceGpuiMac(gpui_handle_, displayed_space->id.data());
+    const std::array<uint8_t, 16> id =
+        UuidBytesFromString(displayed_space->id.value());
+    SetActiveSpaceGpuiMac(gpui_handle_, id.data());
   }
 #endif
 }
@@ -3388,23 +3359,24 @@ void TangentBrowserView::SyncTabsToGpui() {
   uint32_t next_split_group_id = 1;
   std::array<uint8_t, 16> active_tab_uuid{};
   bool have_active = false;
-  const bool dark_favicon_background = SpaceRegistry::GetInstance()
-                                           ->FindSpace(ActiveSpaceIdString())
-                                           .value_or(Space())
-                                           .theme_appearance == 0;
+  const std::optional<workspace::SpaceRecord> active_space =
+      TangentWorkspaceService::GetInstance()->FindSpace(ActiveSpaceIdString());
+  const bool dark_favicon_background =
+      !active_space || active_space->theme_appearance == 0;
   // What this window displays: THIS viewport's displayed tab (multi-window
   // same-space — several windows can project the same host with different
   // active rows), resolved through the committed display context; the shell
   // model's active tab only for an unregistered/headless view.
   content::WebContents* effective_active = EffectiveActiveWebContents();
 
-  for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
+  for (const workspace::SpaceRecord& space :
+       TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
     Profile* space_profile =
-        FindLoadedSpaceProfile(space_profiles, space.profile_key);
+        FindLoadedSpaceProfile(space_profiles, space.profile_key.value());
     if (!space_profile) {
       continue;
     }
-    const std::string space_id = SpaceRegistry::IdToString(space.id);
+    const std::string space_id = space.id.value();
     Browser* space_host =
         TangentPresenterManager::GetInstance()->GetSpaceBrowser(space_id,
                                                                 space_profile);
@@ -3469,7 +3441,7 @@ void TangentBrowserView::SyncTabsToGpui() {
       tab.id = TangentTabId::ToBytes(tab_uuid);
       // The owning space: GPUI filters its renders to the active space and
       // feeds the swipe's neighbor columns from the other tags.
-      tab.space_id = space.id;
+      tab.space_id = UuidBytesFromString(space.id.value());
       const std::map<base::Uuid, std::u16string>& custom_titles =
           TabCustomTitles();
       auto custom_it = custom_titles.find(tab_uuid);
@@ -3879,16 +3851,16 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
   //     folders are disjoint by construction.
   const std::map<std::string, Profile*> space_profiles = LoadedSpaceProfiles();
   std::vector<GpuiSavedTabInfo> saved;
-  for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
+  for (const workspace::SpaceRecord& space :
+       TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
     Profile* space_profile =
-        FindLoadedSpaceProfile(space_profiles, space.profile_key);
+        FindLoadedSpaceProfile(space_profiles, space.profile_key.value());
     if (!space_profile) {
       continue;
     }
     TangentSavedTabBridge* bridge =
         TangentSavedTabBridge::GetForProfile(space_profile);
-    const base::Uuid space_uuid =
-        base::Uuid::ParseLowercase(SpaceRegistry::IdToString(space.id));
+    const base::Uuid space_uuid = base::Uuid::ParseLowercase(space.id.value());
     if (!bridge || !bridge->ready() || !space_uuid.is_valid()) {
       continue;
     }
@@ -3902,7 +3874,7 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
     }
     Browser* space_host =
         TangentPresenterManager::GetInstance()->GetSpaceBrowser(
-            SpaceRegistry::IdToString(space.id), space_profile);
+            space.id.value(), space_profile);
     TabStripModel* space_model =
         space_host ? space_host->tab_strip_model() : nullptr;
     // Favorite instances live in the profile's favorites host. Lookup only — never creates.
@@ -3949,7 +3921,7 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
     for (const TangentSavedTabBridge::Row& row : rows) {
       GpuiSavedTabInfo info;
       info.id = UuidBytesFromString(row.saved_id.AsLowercaseString());
-      info.space_id = space.id;
+      info.space_id = UuidBytesFromString(space.id.value());
       info.title = base::UTF16ToUTF8(row.title);
       // Folder projection: the space walk emits folder rows depth-first
       // (a folder immediately precedes its subtree), so the flat order plus
@@ -4011,7 +3983,7 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
         projection = workspace::ProjectSavedMaterializations(
             live_order, bindings, active_live_tab_id);
     CHECK(projection) << "invalid saved materialization projection for space "
-                      << SpaceRegistry::IdToString(space.id);
+                      << space.id.value();
     CHECK_EQ(projection->size(), bindings.size());
     for (size_t index = 0; index < projection->size(); ++index) {
       saved[binding_rows[index]].is_loaded = (*projection)[index].is_loaded;
@@ -4253,13 +4225,13 @@ void TangentBrowserView::HandleFavoriteReordered(const std::string& saved_id,
 void TangentBrowserView::HandleSavedFolderCreate(const std::string& space_id) {
   // The space menu can target any space in the rail, not just the displayed
   // one — resolve the space's own (loaded) profile, as the saved sync does.
-  const std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(space_id);
+  const std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(space_id);
   if (!space) {
     return;
   }
   Profile* profile =
-      FindLoadedSpaceProfile(LoadedSpaceProfiles(), space->profile_key);
+      FindLoadedSpaceProfile(LoadedSpaceProfiles(), space->profile_key.value());
   TangentSavedTabBridge* bridge = TangentSavedTabBridge::GetForProfile(profile);
   const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
   if (!bridge || !bridge->ready() || !space_uuid.is_valid()) {
@@ -4598,7 +4570,6 @@ bool TangentBrowserView::IsCommandIdEnabled(int command_id) const {
 }
 
 void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
-  SpaceRegistry* registry = SpaceRegistry::GetInstance();
   switch (command_id) {
     case kExtensionMenuDisable: {
 #if BUILDFLAG(ENABLE_EXTENSIONS)
@@ -4656,18 +4627,25 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
       HandleSavedFolderCreate(menu_target_space_id_);
       return;
     case kSpaceMenuDelete: {
-      // Persistence-DTO removal first, then the runtime transaction: the
-      // workspace service retires the space's host and clears any viewport
-      // presentation of it. Selecting the fallback re-enters the normal
-      // selection path on the same serialized queue.
-      std::string new_active = registry->RemoveSpace(menu_target_space_id_);
-      TangentWorkspaceService::GetInstance()->RemoveSpace(
-          menu_target_space_id_);
-      if (!new_active.empty()) {
-        HandleSpaceSelected(new_active);
-      } else {
-        SyncSpacesToAllWindows();
-      }
+      // One serialized runtime transaction retires the host, clears affected
+      // presentations, publishes/persists the catalog, then selects the first
+      // remaining rail row as the fallback.
+      TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+      service->RemoveSpace(
+          menu_target_space_id_,
+          base::BindOnce(
+              [](base::WeakPtr<TangentBrowserView> view,
+                 workspace::Status status) {
+                if (!view || status != workspace::Status::kOk) {
+                  return;
+                }
+                const workspace::WorkspaceSnapshot snapshot =
+                    TangentWorkspaceService::GetInstance()->CatalogSnapshot();
+                if (!snapshot.spaces.empty()) {
+                  view->HandleSpaceSelected(snapshot.spaces.front().id.value());
+                }
+              },
+              weak_factory_.GetWeakPtr()));
       return;
     }
     case kSpaceMenuChangeProfile:
@@ -4675,11 +4653,8 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
     default: {
       auto it = menu_profile_targets_.find(command_id);
       if (it != menu_profile_targets_.end()) {
-        // Persistence-DTO write, then the transactional runtime rebind (the
-        // service retires the old-profile host and uncommits viewports),
-        // then the explicit re-selection that materializes the new-profile
-        // host through PrepareSpace.
-        registry->SetSpaceProfile(menu_target_space_id_, it->second);
+        // The transaction retires the old-profile host and uncommits affected
+        // viewports; explicit re-selection materializes the new-profile host.
         TangentWorkspaceService::GetInstance()->RebindSpaceProfile(
             menu_target_space_id_, it->second);
         HandleSpaceSelected(menu_target_space_id_);
@@ -4691,10 +4666,10 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
 
 void TangentBrowserView::HandleTabSaveRequested(const std::string& tab_id,
                                                 std::optional<int> index) {
-  SpaceRegistry* registry = SpaceRegistry::GetInstance();
   const std::string active_space = ActiveSpaceIdString();
   Profile* profile = DisplayedProfile();
-  std::optional<Space> space = registry->FindSpace(active_space);
+  std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(active_space);
   Browser* host = TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
       viewport_id_);
   content::WebContents* contents =
@@ -5063,19 +5038,20 @@ void TangentBrowserView::PollTestInput() {
       root.Set("active_space", ActiveSpaceIdString());
       root.Set("empty_state", empty_state_);
       base::ListValue spaces_list;
-      SpaceRegistry* registry = SpaceRegistry::GetInstance();
       ProfileManager* profile_manager = g_browser_process->profile_manager();
       base::FilePath user_data_dir;
       base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
-      for (const Space& space : registry->spaces()) {
+      for (const workspace::SpaceRecord& space :
+           TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
         base::DictValue space_dict;
-        const std::string space_id = SpaceRegistry::IdToString(space.id);
+        const std::string space_id = space.id.value();
         space_dict.Set("id", space_id);
-        space_dict.Set("profile_key", space.profile_key);
+        space_dict.Set("profile_key", space.profile_key.value());
         Profile* space_profile =
-            profile_manager ? profile_manager->GetProfileByPath(
-                                  user_data_dir.Append(space.profile_key))
-                            : nullptr;
+            profile_manager
+                ? profile_manager->GetProfileByPath(
+                      user_data_dir.Append(space.profile_key.value()))
+                : nullptr;
         Browser* space_host =
             space_profile
                 ? TangentPresenterManager::GetInstance()->GetSpaceBrowser(
@@ -5335,32 +5311,6 @@ void TangentBrowserView::InitGpuiBridge() {
     // ~120Hz tick; GPUI internally skips frames with no dirty state.
     frame_timer_.Start(FROM_HERE, base::Hertz(120), this,
                        &TangentBrowserView::OnFrameTick);
-    SpaceRegistry* registry = SpaceRegistry::GetInstance();
-    registry->EnsureDefaultSpace(browser()->profile());
-    // The registry can mutate spaces OUTSIDE any GPUI event (today: the
-    // profile-deletion rebind — docs/tab-model.md, "Profile binding and
-    // lifetime"). Fan the change out to every window — posted by the
-    // registry, so the world is re-resolved after the deletion notification
-    // unwinds.
-    SpaceRegistry::SetChangedExternallyCallback([]() {
-      for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-        if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-            window->IsDeleteScheduled()) {
-          continue;
-        }
-        BrowserView* view = BrowserView::GetBrowserViewForBrowser(
-            window->GetBrowserForMigrationOnly());
-        if (auto* tangent_view = views::AsViewClass<TangentBrowserView>(view)) {
-          // A window displaying a re-bound space settles into that space's
-          // (reset, hence empty) partition under its NEW profile.
-          tangent_view->UpdateSpaceEmptyState();
-          tangent_view->RebindExtensionActionsToDisplayedProfile();
-        }
-      }
-      SyncSpacesToAllWindows();
-      SyncTabsToAllWindows();
-      SyncSavedTabsToAllWindows();
-    });
     // Hi-res favicons (controller shape, like the feature controllers below,
     // but created before the first pushes so the initial tab/saved syncs
     // already schedule their per-host lookups; landed icons re-push).

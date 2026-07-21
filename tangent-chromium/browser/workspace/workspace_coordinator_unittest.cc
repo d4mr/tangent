@@ -467,6 +467,86 @@ class WorkspaceCoordinatorTest : public testing::Test {
 };
 
 TEST_F(WorkspaceCoordinatorTest,
+       InitializeCatalogPublishesOnceInSeedOrderAndRejectsReplay) {
+  std::optional<Status> status;
+  coordinator.InitializeCatalog(
+      {SpaceSeed{Space(2), Profile(1), "Two", "icon-2", {"#112233"}, 0.5, 1},
+       SpaceSeed{Space(1), Profile(2), "One", "icon-1"}},
+      base::BindOnce(
+          [](std::optional<Status>* out, Status value) { *out = value; },
+          &status));
+
+  EXPECT_EQ(status, Status::kOk);
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+  const WorkspaceSnapshot& snapshot = projections.snapshots.back();
+  EXPECT_EQ(snapshot.revision, 1u);
+  ASSERT_EQ(snapshot.spaces.size(), 2u);
+  EXPECT_EQ(snapshot.spaces[0].id, Space(2));
+  EXPECT_EQ(snapshot.spaces[1].id, Space(1));
+  EXPECT_EQ(snapshot.spaces[0].name, "Two");
+  EXPECT_EQ(snapshot.spaces[0].theme_colors,
+            (std::vector<std::string>{"#112233"}));
+
+  status.reset();
+  coordinator.InitializeCatalog(
+      {}, base::BindOnce(
+              [](std::optional<Status>* out, Status value) { *out = value; },
+              &status));
+  EXPECT_EQ(status, Status::kAlreadyExists);
+  EXPECT_EQ(projections.snapshots.size(), 1u);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, HydratedCatalogSelectsWithoutPerSpaceAdd) {
+  coordinator.InitializeCatalog(
+      {SpaceSeed{Space(7), Profile(2), "Hydrated", "seed"}});
+  AddViewport(Viewport(1));
+  projections.snapshots.clear();
+
+  std::optional<SelectionOutcome> outcome;
+  coordinator.SelectSpace(
+      Viewport(1), Space(7),
+      base::BindOnce([](std::optional<SelectionOutcome>* out,
+                        SelectionOutcome value) { *out = value; },
+                     &outcome));
+  ASSERT_EQ(profile_loader.requests.size(), 1u);
+  EXPECT_EQ(profile_loader.requests.front().profile_key, Profile(2));
+  CompleteSelectionWithHost(HostHandle(7));
+
+  EXPECT_EQ(outcome, SelectionOutcome::kCommitted);
+  ASSERT_NE(coordinator.state().CommittedSpace(Viewport(1)), nullptr);
+  EXPECT_EQ(coordinator.state().CommittedSpace(Viewport(1))->id, Space(7));
+  EXPECT_EQ(coordinator.state().Snapshot().spaces.size(), 1u);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, CatalogMetadataAndOrderOpsPublishCoherently) {
+  coordinator.InitializeCatalog({SpaceSeed{Space(3), Profile(1), "Three", "3"},
+                                 SpaceSeed{Space(1), Profile(1), "One", "1"},
+                                 SpaceSeed{Space(2), Profile(1), "Two", "2"}});
+  projections.snapshots.clear();
+
+  coordinator.RenameSpace(Space(1), "Renamed");
+  coordinator.SetSpaceIcon(Space(1), "new-icon");
+  coordinator.SetSpaceTheme(Space(1), {"#abcdef", "#123456"}, 0.75, 1);
+  coordinator.ReorderSpace(Space(2), 0);
+
+  ASSERT_EQ(projections.snapshots.size(), 4u);
+  const WorkspaceSnapshot& snapshot = projections.snapshots.back();
+  ASSERT_EQ(snapshot.spaces.size(), 3u);
+  EXPECT_EQ(snapshot.spaces[0].id, Space(2));
+  EXPECT_EQ(snapshot.spaces[1].id, Space(3));
+  EXPECT_EQ(snapshot.spaces[2].id, Space(1));
+  EXPECT_EQ(snapshot.spaces[2].name, "Renamed");
+  EXPECT_EQ(snapshot.spaces[2].icon, "new-icon");
+  EXPECT_EQ(snapshot.spaces[2].theme_colors,
+            (std::vector<std::string>{"#abcdef", "#123456"}));
+  EXPECT_EQ(snapshot.spaces[2].theme_grain, 0.75);
+  EXPECT_EQ(snapshot.spaces[2].theme_appearance, 1);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
        SetFavoritePromotesLiveBeforeDurableMoveAndPublishesOnce) {
   Add(Space(1), Profile(1));
   AddViewport(Viewport(1));

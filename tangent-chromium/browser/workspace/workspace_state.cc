@@ -3,6 +3,7 @@
 
 #include "tangent/browser/workspace/workspace_state.h"
 
+#include <algorithm>
 #include <set>
 #include <utility>
 #include <variant>
@@ -68,17 +69,54 @@ std::vector<const DisplayedTab*> ViewportRecord::all_displayed_tabs() const {
 WorkspaceState::WorkspaceState() = default;
 WorkspaceState::~WorkspaceState() = default;
 
-Status WorkspaceState::AddSpace(SpaceId space_id, ProfileKey profile_key) {
-  if (IsEmpty(space_id) || IsEmpty(profile_key)) {
+Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
+  if (catalog_initialized_ || !spaces_.empty()) {
+    return Status::kAlreadyExists;
+  }
+  std::set<SpaceId> ids;
+  for (const SpaceSeed& seed : seeds) {
+    if (IsEmpty(seed.id) || IsEmpty(seed.profile_key)) {
+      return Status::kInvalidArgument;
+    }
+    if (!ids.insert(seed.id).second) {
+      return Status::kAlreadyExists;
+    }
+  }
+
+  for (SpaceSeed& seed : seeds) {
+    SpaceId id = seed.id;
+    spaces_.emplace(id,
+                    SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
+                                std::move(seed.name), std::move(seed.icon),
+                                std::move(seed.theme_colors), seed.theme_grain,
+                                seed.theme_appearance, std::nullopt});
+    space_order_.push_back(std::move(id));
+  }
+  catalog_initialized_ = true;
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::AddSpace(SpaceSeed seed) {
+  if (IsEmpty(seed.id) || IsEmpty(seed.profile_key)) {
     return Status::kInvalidArgument;
   }
+  SpaceId id = seed.id;
   auto [it, inserted] = spaces_.emplace(
-      space_id, SpaceRecord{space_id, std::move(profile_key), {}});
+      id, SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
+                      std::move(seed.name), std::move(seed.icon),
+                      std::move(seed.theme_colors), seed.theme_grain,
+                      seed.theme_appearance, std::nullopt});
   if (!inserted) {
     return Status::kAlreadyExists;
   }
+  space_order_.push_back(std::move(id));
   BumpRevision();
   return Status::kOk;
+}
+
+Status WorkspaceState::AddSpace(SpaceId space_id, ProfileKey profile_key) {
+  return AddSpace(SpaceSeed{std::move(space_id), std::move(profile_key)});
 }
 
 Status WorkspaceState::RemoveSpace(const SpaceId& space_id) {
@@ -103,6 +141,7 @@ Status WorkspaceState::RemoveSpace(const SpaceId& space_id) {
     viewport.last_displayed_by_space.erase(space_id);
   }
   spaces_.erase(space_it);
+  std::erase(space_order_, space_id);
   BumpRevision();
   return Status::kOk;
 }
@@ -140,6 +179,70 @@ Status WorkspaceState::RebindSpaceProfile(const SpaceId& space_id,
     viewport.last_displayed_by_space.erase(space_id);
   }
   it->second.profile_key = std::move(profile_key);
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::RenameSpace(const SpaceId& space_id, std::string name) {
+  auto it = spaces_.find(space_id);
+  if (it == spaces_.end()) {
+    return Status::kNotFound;
+  }
+  if (it->second.name == name) {
+    return Status::kOk;
+  }
+  it->second.name = std::move(name);
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::SetSpaceIcon(const SpaceId& space_id, std::string icon) {
+  auto it = spaces_.find(space_id);
+  if (it == spaces_.end()) {
+    return Status::kNotFound;
+  }
+  if (it->second.icon == icon) {
+    return Status::kOk;
+  }
+  it->second.icon = std::move(icon);
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::SetSpaceTheme(const SpaceId& space_id,
+                                     std::vector<std::string> colors,
+                                     double grain,
+                                     int appearance) {
+  auto it = spaces_.find(space_id);
+  if (it == spaces_.end()) {
+    return Status::kNotFound;
+  }
+  if (it->second.theme_colors == colors && it->second.theme_grain == grain &&
+      it->second.theme_appearance == appearance) {
+    return Status::kOk;
+  }
+  it->second.theme_colors = std::move(colors);
+  it->second.theme_grain = grain;
+  it->second.theme_appearance = appearance;
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::ReorderSpace(const SpaceId& space_id, size_t to_index) {
+  auto it = std::ranges::find(space_order_, space_id);
+  if (it == space_order_.end()) {
+    return Status::kNotFound;
+  }
+  if (to_index >= space_order_.size()) {
+    return Status::kInvalidArgument;
+  }
+  const size_t from_index = static_cast<size_t>(it - space_order_.begin());
+  if (from_index == to_index) {
+    return Status::kOk;
+  }
+  SpaceId moved = std::move(*it);
+  space_order_.erase(it);
+  space_order_.insert(space_order_.begin() + to_index, std::move(moved));
   BumpRevision();
   return Status::kOk;
 }
@@ -340,9 +443,8 @@ Status WorkspaceState::SetDisplayedTab(const ViewportId& viewport_id,
     }
     // The presentation resolved to Landing: nothing to return to for THIS
     // space (a remembered-but-gone tab would only fail validation later).
-    if (viewport.committed_space_id &&
-        viewport.last_displayed_by_space.erase(*viewport.committed_space_id) >
-            0) {
+    if (viewport.committed_space_id && viewport.last_displayed_by_space.erase(
+                                           *viewport.committed_space_id) > 0) {
       changed = true;
     }
     if (changed) {
@@ -429,8 +531,8 @@ WorkspaceSnapshot WorkspaceState::Snapshot() const {
   snapshot.revision = revision_;
   snapshot.spaces.reserve(spaces_.size());
   snapshot.viewports.reserve(viewports_.size());
-  for (const auto& [space_id, space] : spaces_) {
-    snapshot.spaces.push_back(space);
+  for (const SpaceId& space_id : space_order_) {
+    snapshot.spaces.push_back(spaces_.find(space_id)->second);
   }
   for (const auto& [viewport_id, viewport] : viewports_) {
     snapshot.viewports.push_back(viewport);
@@ -447,6 +549,16 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
   };
 
   std::set<HostHandle> hosts;
+  if (space_order_.size() != spaces_.size()) {
+    return fail("catalog order size mismatch");
+  }
+  std::set<SpaceId> ordered_spaces;
+  for (const SpaceId& space_id : space_order_) {
+    if (!spaces_.contains(space_id) ||
+        !ordered_spaces.insert(space_id).second) {
+      return fail("catalog order identity mismatch");
+    }
+  }
   for (const auto& [space_id, space] : spaces_) {
     if (IsEmpty(space.id) || IsEmpty(space.profile_key) ||
         space.id != space_id) {

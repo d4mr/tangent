@@ -60,8 +60,8 @@ std::string SpaceUuidForSessionWindow(
 
 // The restore hand-over seam: called by SessionRestoreImpl for each restored
 // window after its tabs exist. Untagged windows are ignored. Space hosts are
-// validated against the SpaceRegistry catalog; favorites hosts against their
-// profile (existence + role). Valid hosts are adopted into
+// validated against the workspace-service catalog; favorites hosts against
+// their profile (existence + role). Valid hosts are adopted into
 // TangentPresenterManager by the workspace service; a deleted/rebound/
 // duplicate/malformed host is closed (deterministic discard, VLOG'd).
 void MaybeAdoptRestoredSpaceHost(

@@ -30,6 +30,7 @@
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
 #include "components/split_tabs/split_tab_id.h"
 #include "components/split_tabs/split_tab_visual_data.h"
@@ -63,6 +64,7 @@ using workspace::PresentationReplaceResult;
 using workspace::ProfileKey;
 using workspace::SpaceId;
 using workspace::SpaceRecord;
+using workspace::SpaceSeed;
 using workspace::TabId;
 using workspace::ViewportId;
 using workspace::ViewportRecord;
@@ -480,8 +482,8 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     if (!bridge || !space_uuid.is_valid() || !saved_uuid.is_valid()) {
       return false;
     }
-    const std::optional<Space> space =
-        SpaceRegistry::GetInstance()->FindSpace(space_id.value());
+    const std::optional<SpaceRecord> space =
+        TangentWorkspaceService::GetInstance()->FindSpace(space_id.value());
     if (!bridge->SetFavorite(space_uuid, space ? space->name : std::string(),
                              saved_uuid, favorite)) {
       return false;
@@ -758,6 +760,10 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
 class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
  public:
   void Publish(const WorkspaceSnapshot& snapshot) override {
+    // Persistence and profile keep-alives are write-behind projections of the
+    // coordinator publication. SpaceRegistry is never read back at runtime.
+    SpaceRegistry::GetInstance()->ProjectSnapshot(snapshot);
+    const bool catalog_changed = snapshot.spaces != last_snapshot_.spaces;
     for (const ViewportRecord& viewport : snapshot.viewports) {
       const ViewportRecord* previous =
           FindViewport(last_snapshot_, viewport.id);
@@ -789,6 +795,23 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
         if (TangentBrowserView* view =
                 ResolveViewportView(viewport.id.value())) {
           view->SyncSpacesToGpui();
+        }
+      }
+    }
+    if (catalog_changed) {
+      // Catalog identity/order/profile/theme changes affect every rail and
+      // every cross-space tab/saved slice, not only a committed viewport.
+      for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+        if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+            window->IsDeleteScheduled()) {
+          continue;
+        }
+        BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(
+            window->GetBrowserForMigrationOnly());
+        if (auto* view = views::AsViewClass<TangentBrowserView>(browser_view)) {
+          view->SyncSpacesToGpui();
+          view->SyncTabsToGpui();
+          view->SyncSavedTabsToGpui();
         }
       }
     }
@@ -865,13 +888,14 @@ void AdoptRestoredSpaceHost(const std::string& space_id, Browser* browser) {
                info && info->role == InternalBrowserRole::kSpace &&
                info->space_id == space_id;
   if (valid) {
+    TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+    service->EnsureCatalogInitialized(profile->GetBaseName().AsUTF8Unsafe());
     // Catalog check: the restored host's {SpaceId, profile} must match the
     // account-global catalog binding. A deleted, rebound, duplicate, or
     // malformed record fails here.
-    const std::optional<Space> space =
-        SpaceRegistry::GetInstance()->FindSpace(space_id);
+    const std::optional<SpaceRecord> space = service->FindSpace(space_id);
     valid = space.has_value() &&
-            space->profile_key == profile->GetBaseName().AsUTF8Unsafe();
+            space->profile_key.value() == profile->GetBaseName().AsUTF8Unsafe();
   }
   if (valid && TangentPresenterManager::GetInstance()->AdoptRestoredHost(
                    space_id, browser)) {
@@ -931,12 +955,94 @@ TangentWorkspaceService::TangentWorkspaceService()
 
 TangentWorkspaceService::~TangentWorkspaceService() = default;
 
+void TangentWorkspaceService::EnsureCatalogInitialized(
+    const std::string& default_profile_key) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (catalog_initialized_) {
+    return;
+  }
+  catalog_initialized_ = true;
+
+  const std::string effective_default_profile = default_profile_key.empty()
+                                                    ? chrome::kInitialProfile
+                                                    : default_profile_key;
+  SpaceRegistry* persistence = SpaceRegistry::GetInstance();
+  SpaceRegistry::LoadedCatalog loaded =
+      persistence->TakeLoadedCatalogForHydration();
+  std::vector<SpaceSeed> seeds;
+  for (const Space& space : loaded.spaces) {
+    seeds.push_back(SpaceSeed{SpaceId(SpaceRegistry::IdToString(space.id)),
+                              ProfileKey(space.profile_key), space.name,
+                              space.icon, space.theme_colors, space.theme_grain,
+                              space.theme_appearance});
+  }
+  if (seeds.empty()) {
+    const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    seeds.push_back(SpaceSeed{SpaceId(id),
+                              ProfileKey(effective_default_profile), "Personal",
+                              "\xF0\x9F\x8F\xA0"});  // 🏠
+  }
+
+  startup_default_space_id_ = std::move(loaded.startup_active_space_id);
+  const auto has_id = [&](const std::string& id) {
+    return std::ranges::any_of(
+        seeds, [&](const SpaceSeed& seed) { return seed.id.value() == id; });
+  };
+  if (!has_id(startup_default_space_id_)) {
+    auto same_profile = std::ranges::find_if(seeds, [&](const SpaceSeed& seed) {
+      return seed.profile_key.value() == effective_default_profile;
+    });
+    startup_default_space_id_ =
+        (same_profile != seeds.end() ? same_profile : seeds.begin())
+            ->id.value();
+  }
+  coordinator_->InitializeCatalog(std::move(seeds));
+}
+
 void TangentWorkspaceService::AddSpace(const std::string& space_id,
                                        const std::string& profile_key,
+                                       const std::string& name,
+                                       const std::string& icon,
+                                       std::vector<std::string> theme_colors,
+                                       double theme_grain,
+                                       int theme_appearance,
                                        StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->AddSpace(SpaceId(space_id), ProfileKey(profile_key),
-                         std::move(callback));
+  coordinator_->AddSpace(
+      SpaceSeed{SpaceId(space_id), ProfileKey(profile_key), name, icon,
+                std::move(theme_colors), theme_grain, theme_appearance},
+      std::move(callback));
+}
+
+void TangentWorkspaceService::RenameSpace(const std::string& space_id,
+                                          const std::string& name,
+                                          StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->RenameSpace(SpaceId(space_id), name, std::move(callback));
+}
+
+void TangentWorkspaceService::SetSpaceIcon(const std::string& space_id,
+                                           const std::string& icon,
+                                           StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->SetSpaceIcon(SpaceId(space_id), icon, std::move(callback));
+}
+
+void TangentWorkspaceService::SetSpaceTheme(const std::string& space_id,
+                                            std::vector<std::string> colors,
+                                            double grain,
+                                            int appearance,
+                                            StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->SetSpaceTheme(SpaceId(space_id), std::move(colors), grain,
+                              appearance, std::move(callback));
+}
+
+void TangentWorkspaceService::ReorderSpace(const std::string& space_id,
+                                           size_t to_index,
+                                           StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->ReorderSpace(SpaceId(space_id), to_index, std::move(callback));
 }
 
 void TangentWorkspaceService::RemoveSpace(const std::string& space_id,
@@ -956,6 +1062,12 @@ void TangentWorkspaceService::RebindSpaceProfile(const std::string& space_id,
 void TangentWorkspaceService::RegisterViewport(const std::string& viewport_id,
                                                StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  Browser* viewport =
+      DisplayContextRegistry::GetInstance()->ViewportBrowserById(viewport_id);
+  EnsureCatalogInitialized(
+      viewport && viewport->profile()
+          ? viewport->profile()->GetBaseName().AsUTF8Unsafe()
+          : chrome::kInitialProfile);
   coordinator_->RegisterViewport(ViewportId(viewport_id), std::move(callback));
 }
 
@@ -977,28 +1089,51 @@ void TangentWorkspaceService::SelectSpace(const std::string& viewport_id,
                                           const std::string& space_id,
                                           SelectionCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  const std::optional<Space> space =
-      SpaceRegistry::GetInstance()->FindSpace(space_id);
-  if (!space) {
+  if (!coordinator_->state().FindSpace(SpaceId(space_id))) {
     if (callback) {
       std::move(callback).Run(workspace::SelectionOutcome::kInvalidRequest);
     }
     return;
   }
-  // Lazily mirror the catalog DTO into the runtime authority. SpaceRegistry
-  // is persistence I/O only; once mirrored, the coordinator state's record
-  // (including its profile binding) is what selection runs against. These
-  // enqueue ahead of the selection on the same FIFO.
-  const SpaceRecord* record =
-      coordinator_->state().FindSpace(SpaceId(space_id));
-  if (!record) {
-    coordinator_->AddSpace(SpaceId(space_id), ProfileKey(space->profile_key));
-  } else if (record->profile_key.value() != space->profile_key) {
-    coordinator_->RebindSpaceProfile(SpaceId(space_id),
-                                     ProfileKey(space->profile_key));
-  }
   coordinator_->SelectSpace(ViewportId(viewport_id), SpaceId(space_id),
                             std::move(callback));
+}
+
+std::optional<SpaceRecord> TangentWorkspaceService::FindSpace(
+    const std::string& space_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const SpaceRecord* space = coordinator_->state().FindSpace(SpaceId(space_id));
+  return space ? std::optional<SpaceRecord>(*space) : std::nullopt;
+}
+
+WorkspaceSnapshot TangentWorkspaceService::CatalogSnapshot() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return coordinator_->state().Snapshot();
+}
+
+std::string TangentWorkspaceService::InitialSpaceId(
+    const std::string& profile_key) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const WorkspaceSnapshot snapshot = coordinator_->state().Snapshot();
+  for (const ViewportRecord& viewport : snapshot.viewports) {
+    if (viewport.focused && viewport.committed_space_id) {
+      return viewport.committed_space_id->value();
+    }
+  }
+  if (std::ranges::any_of(snapshot.spaces, [&](const SpaceRecord& space) {
+        return space.id.value() == startup_default_space_id_;
+      })) {
+    return startup_default_space_id_;
+  }
+  auto same_profile =
+      std::ranges::find_if(snapshot.spaces, [&](const SpaceRecord& space) {
+        return space.profile_key.value() == profile_key;
+      });
+  if (same_profile != snapshot.spaces.end()) {
+    return same_profile->id.value();
+  }
+  return snapshot.spaces.empty() ? std::string()
+                                 : snapshot.spaces.front().id.value();
 }
 
 void TangentWorkspaceService::SelectTab(const std::string& viewport_id,
@@ -1183,15 +1318,13 @@ std::vector<std::pair<std::string, Browser*>>
 TangentWorkspaceService::LiveSpaceHosts() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   std::vector<std::pair<std::string, Browser*>> result;
-  std::set<std::string> seen;
   TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
   const auto is_live = [](Browser* host) {
     return host && !host->IsDeleteScheduled() &&
            !host->IsAttemptingToCloseBrowser();
   };
-  // Runtime catalog first: spaces mirrored into the coordinator state, with
-  // their bound host (or, for a space adopted from session restore before its
-  // first selection bound it, an identity probe of the physical registry).
+  // The fully hydrated runtime catalog, with a bound host or a restore-time
+  // identity probe for a host adopted before its first selection.
   const WorkspaceSnapshot snapshot = coordinator_->state().Snapshot();
   for (const SpaceRecord& space : snapshot.spaces) {
     Browser* host =
@@ -1200,26 +1333,8 @@ TangentWorkspaceService::LiveSpaceHosts() const {
       host = hosts->GetSpaceBrowser(
           space.id.value(), LoadedProfileForKey(space.profile_key.value()));
     }
-    seen.insert(space.id.value());
     if (is_live(host)) {
       result.emplace_back(space.id.value(), host);
-    }
-  }
-  // Persistence-catalog rows not yet mirrored (lazy SelectSpace mirror):
-  // a lazily restored profile replays ALL its persisted space hosts, so a
-  // never-selected space can own a live hidden host with real tabs — a real
-  // logical extension window. Accepted
-  // Phase-5 double-touch: this read moves to the coordinator catalog once
-  // InitializeCatalog lands.
-  for (const Space& space : SpaceRegistry::GetInstance()->spaces()) {
-    const std::string space_id = SpaceRegistry::IdToString(space.id);
-    if (seen.contains(space_id)) {
-      continue;
-    }
-    Browser* host = hosts->GetSpaceBrowser(
-        space_id, LoadedProfileForKey(space.profile_key));
-    if (is_live(host)) {
-      result.emplace_back(space_id, host);
     }
   }
   return result;

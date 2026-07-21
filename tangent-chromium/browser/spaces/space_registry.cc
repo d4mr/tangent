@@ -30,9 +30,6 @@ namespace tangent {
 
 namespace {
 
-SpaceRegistry::ChangedExternallyCallback g_changed_externally_callback =
-    nullptr;
-
 std::string UuidToString(const std::array<uint8_t, 16>& id) {
   char buffer[37];
   snprintf(buffer, sizeof(buffer),
@@ -62,12 +59,6 @@ std::optional<std::array<uint8_t, 16>> UuidFromString(
   return id;
 }
 
-std::array<uint8_t, 16> GenerateSpaceId() {
-  base::Uuid uuid = base::Uuid::GenerateRandomV4();
-  return UuidFromString(uuid.AsLowercaseString())
-      .value_or(std::array<uint8_t, 16>{});
-}
-
 }  // namespace
 
 Space::Space() = default;
@@ -88,10 +79,13 @@ SpaceRegistry* SpaceRegistry::GetInstance() {
 
 SpaceRegistry::SpaceRegistry() {
   Load();
-  UpdateProfileKeepAlives();
 }
 
 SpaceRegistry::~SpaceRegistry() = default;
+
+SpaceRegistry::LoadedCatalog SpaceRegistry::TakeLoadedCatalogForHydration() {
+  return LoadedCatalog{std::move(loaded_spaces_), startup_active_space_id_};
+}
 
 void SpaceRegistry::UpdateProfileKeepAlives() {
   ProfileManager* manager =
@@ -105,10 +99,7 @@ void SpaceRegistry::UpdateProfileKeepAlives() {
     // OnProfileManagerDestroying instead.
     profile_manager_observation_.Observe(manager);
   }
-  std::set<std::string> referenced;
-  for (const Space& space : spaces_) {
-    referenced.insert(space.profile_key);
-  }
+  const std::set<std::string>& referenced = projected_profile_keys_;
   // Release pins for profiles no space references anymore, so an orphaned
   // profile can unload normally once its windows close.
   std::erase_if(profile_keep_alives_, [&](const auto& entry) {
@@ -162,9 +153,11 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
     // exists): re-bind to the first profile some OTHER space references, so
     // the spaces stay on a real directory. If none exists the keys are left
     // as-is — Chromium recreates "Default" on next use.
-    for (const Space& space : spaces_) {
-      if (space.profile_key != deleted_key) {
-        target_key = space.profile_key;
+    const workspace::WorkspaceSnapshot snapshot =
+        TangentWorkspaceService::GetInstance()->CatalogSnapshot();
+    for (const workspace::SpaceRecord& space : snapshot.spaces) {
+      if (space.profile_key.value() != deleted_key) {
+        target_key = space.profile_key.value();
         break;
       }
     }
@@ -175,20 +168,19 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
     }
   }
   std::vector<std::string> rebound_space_ids;
-  for (Space& space : spaces_) {
-    if (space.profile_key != deleted_key) {
+  const workspace::WorkspaceSnapshot snapshot =
+      TangentWorkspaceService::GetInstance()->CatalogSnapshot();
+  for (const workspace::SpaceRecord& space : snapshot.spaces) {
+    if (space.profile_key.value() != deleted_key) {
       continue;
     }
-    space.profile_key = target_key;
-    rebound_space_ids.push_back(IdToString(space.id));
+    rebound_space_ids.push_back(space.id.value());
     VLOG(1) << "Tangent spaces: profile '" << deleted_key << "' deleted; space "
-            << IdToString(space.id) << " re-bound to '" << target_key << "'";
+            << space.id.value() << " re-bound to '" << target_key << "'";
   }
   if (rebound_space_ids.empty()) {
     return;
   }
-  Save();
-  UpdateProfileKeepAlives();
   // Runtime rebind through the workspace service (retires the dead profile's
   // hosts and uncommits their viewports) — DEFERRED: this notification fires
   // inside the profile-deletion flow, and host retirement walks Browsers that
@@ -203,20 +195,6 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
             }
           },
           rebound_space_ids, target_key));
-  // Fan the change out to the UI — DEFERRED: this notification fires inside
-  // the profile-deletion flow, and the sync fan-out walks windows/profiles
-  // that are mid-teardown right now (rule 13: deferred tasks re-resolve the
-  // world when they run).
-  if (g_changed_externally_callback) {
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(g_changed_externally_callback));
-  }
-}
-
-// static
-void SpaceRegistry::SetChangedExternallyCallback(
-    ChangedExternallyCallback callback) {
-  g_changed_externally_callback = callback;
 }
 
 void SpaceRegistry::OnProfileManagerDestroying() {
@@ -229,144 +207,27 @@ void SpaceRegistry::OnProfileManagerDestroying() {
   profile_manager_observation_.Reset();
 }
 
-std::optional<Space> SpaceRegistry::FindSpace(
-    const std::string& id_string) const {
-  auto id = UuidFromString(id_string);
-  if (!id) {
-    return std::nullopt;
+void SpaceRegistry::ProjectSnapshot(
+    const workspace::WorkspaceSnapshot& snapshot) {
+  projected_profile_keys_.clear();
+  std::set<std::string> catalog_ids;
+  for (const workspace::SpaceRecord& space : snapshot.spaces) {
+    projected_profile_keys_.insert(space.profile_key.value());
+    catalog_ids.insert(space.id.value());
   }
-  for (const Space& space : spaces_) {
-    if (space.id == *id) {
-      return space;
-    }
-  }
-  return std::nullopt;
-}
-
-void SpaceRegistry::SetActiveSpace(const std::string& id_string) {
-  if (auto id = UuidFromString(id_string)) {
-    active_space_id_ = *id;
-    Save();
-  }
-}
-
-void SpaceRegistry::SetSpaceProfile(const std::string& id_string,
-                                    const std::string& profile_key) {
-  auto id = UuidFromString(id_string);
-  if (!id) {
-    return;
-  }
-  for (Space& space : spaces_) {
-    if (space.id == *id) {
-      space.profile_key = profile_key;
-      Save();
-      UpdateProfileKeepAlives();
-      return;
-    }
-  }
-}
-
-void SpaceRegistry::RenameSpace(const std::string& id_string,
-                                const std::string& name) {
-  auto id = UuidFromString(id_string);
-  if (!id) {
-    return;
-  }
-  for (Space& space : spaces_) {
-    if (space.id == *id) {
-      space.name = name;
-      Save();
-      return;
-    }
-  }
-}
-
-void SpaceRegistry::SetSpaceIcon(const std::string& id_string,
-                                 const std::string& icon) {
-  auto id = UuidFromString(id_string);
-  if (!id) {
-    return;
-  }
-  for (Space& space : spaces_) {
-    if (space.id == *id) {
-      space.icon = icon;
-      Save();
-      return;
-    }
-  }
-}
-
-void SpaceRegistry::SetSpaceTheme(const std::string& id_string,
-                                  const std::vector<std::string>& colors,
-                                  double grain,
-                                  int appearance) {
-  auto id = UuidFromString(id_string);
-  if (!id) {
-    return;
-  }
-  for (Space& space : spaces_) {
-    if (space.id == *id) {
-      space.theme_colors = colors;
-      space.theme_grain = grain;
-      space.theme_appearance = appearance;
-      Save();
-      return;
-    }
-  }
-}
-
-std::string SpaceRegistry::RemoveSpace(const std::string& id_string) {
-  auto id = UuidFromString(id_string);
-  if (!id) {
-    return std::string();
-  }
-  bool was_active = (active_space_id_ == *id);
-  for (auto it = spaces_.begin(); it != spaces_.end(); ++it) {
-    if (it->id == *id) {
-      spaces_.erase(it);
+  for (const workspace::ViewportRecord& viewport : snapshot.viewports) {
+    if (viewport.focused && viewport.committed_space_id) {
+      startup_active_space_id_ = viewport.committed_space_id->value();
       break;
     }
   }
-  if (was_active) {
-    active_space_id_ =
-        spaces_.empty() ? std::array<uint8_t, 16>{} : spaces_.front().id;
+  if (!catalog_ids.contains(startup_active_space_id_)) {
+    startup_active_space_id_ = snapshot.spaces.empty()
+                                   ? std::string()
+                                   : snapshot.spaces.front().id.value();
   }
-  Save();
+  Save(snapshot);
   UpdateProfileKeepAlives();
-  return spaces_.empty() ? std::string() : IdToString(active_space_id_);
-}
-
-void SpaceRegistry::EnsureDefaultSpace(Profile* profile) {
-  if (!spaces_.empty() || !profile) {
-    return;
-  }
-  Space space;
-  space.id = GenerateSpaceId();
-  space.name = "Personal";
-  space.icon = "\xF0\x9F\x8F\xA0";  // 🏠
-  space.profile_key = profile->GetBaseName().AsUTF8Unsafe();
-  spaces_.push_back(space);
-  active_space_id_ = spaces_.front().id;
-  Save();
-  UpdateProfileKeepAlives();
-}
-
-const Space& SpaceRegistry::AddSpace(const std::string& name,
-                                     const std::string& icon,
-                                     const std::string& profile_key,
-                                     bool set_active) {
-  Space space;
-  space.id = GenerateSpaceId();
-  space.name = name;
-  space.icon = icon;
-  space.profile_key = profile_key;
-  spaces_.push_back(std::move(space));
-  if (set_active) {
-    active_space_id_ = spaces_.back().id;
-  }
-  Save();
-  UpdateProfileKeepAlives();
-  return spaces_.back();
 }
 
 base::FilePath SpaceRegistry::StoragePath() const {
@@ -397,7 +258,7 @@ void SpaceRegistry::Load() {
 
   if (const std::string* active = root.FindString("active_space")) {
     if (auto id = UuidFromString(*active)) {
-      active_space_id_ = *id;
+      startup_active_space_id_ = UuidToString(*id);
     }
   }
   const base::ListValue* spaces = root.FindList("spaces");
@@ -436,23 +297,23 @@ void SpaceRegistry::Load() {
       space.theme_grain = theme->FindDouble("grain").value_or(0.0);
       space.theme_appearance = theme->FindInt("appearance").value_or(0);
     }
-    spaces_.push_back(std::move(space));
+    loaded_spaces_.push_back(std::move(space));
   }
 }
 
-void SpaceRegistry::Save() {
+void SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot) {
   base::FilePath path = StoragePath();
   if (path.empty()) {
     return;
   }
 
   base::ListValue spaces;
-  for (const Space& space : spaces_) {
+  for (const workspace::SpaceRecord& space : snapshot.spaces) {
     base::DictValue entry;
-    entry.Set("id", UuidToString(space.id));
+    entry.Set("id", space.id.value());
     entry.Set("name", space.name);
     entry.Set("icon", space.icon);
-    entry.Set("profile", space.profile_key);
+    entry.Set("profile", space.profile_key.value());
     base::ListValue theme_colors;
     for (const std::string& color : space.theme_colors) {
       theme_colors.Append(color);
@@ -466,7 +327,7 @@ void SpaceRegistry::Save() {
   }
   base::DictValue root;
   root.Set("spaces", std::move(spaces));
-  root.Set("active_space", UuidToString(active_space_id_));
+  root.Set("active_space", startup_active_space_id_);
 
   std::optional<std::string> json =
       base::WriteJsonWithOptions(root, base::JSONWriter::OPTIONS_PRETTY_PRINT);
