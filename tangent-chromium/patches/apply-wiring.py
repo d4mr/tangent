@@ -2578,6 +2578,29 @@ EDITS = [
         "  }\n",
         "hidden hosts never flip split state.",
     ),
+    # Tangent: nil-hitTest draggable regions swallow scrollWheel too — AppKit
+    # routes scrolls through the same hitTest that enables native drag, so the
+    # space-switch swipe (a phase-encoded scroll stream forwarded to GPUI) died
+    # wherever the drag zones live.
+    # Same shape as the right-click forwarding above: manually forward scrolls
+    # through the content view so the full Began/Changed/Ended/momentum stream
+    # reaches the views pipeline while left-drag stays native.
+    (
+        "components/remote_cocoa/app_shim/native_widget_mac_nswindow.mm",
+        "  // Draggable regions only respond to left-click dragging, but the system will\n",
+        "  // Tangent: draggable regions must not swallow scroll/swipe phases — the\n"
+        "  // space-switch swipe is a scroll stream that must reach the views\n"
+        "  // pipeline (and GPUI) even where hitTest returns nil for native drag.\n"
+        "  if (type == NSEventTypeScrollWheel &&\n"
+        "      NSPointInRect(event.locationInWindow, self.contentLayoutRect) &&\n"
+        "      [[self contentView] hitTest:event.locationInWindow] == nil) {\n"
+        "    [[self contentView] scrollWheel:event];\n"
+        "    return;\n"
+        "  }\n"
+        "\n"
+        "  // Draggable regions only respond to left-click dragging, but the system will\n",
+        "must not swallow scroll/swipe phases",
+    ),
     # Permanent space hosts are real normal Browsers for Chromium ownership,
     # but they are not user-visible windows and must never leak into session
     # sync or stock recently-closed state.
