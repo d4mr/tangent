@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "base/check.h"
 #include "base/location.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
@@ -24,6 +25,11 @@ const char kFavoritesKey[] = "tangent.favorites";
 const char kSpaceUuidKey[] = "tangent.space_uuid";
 const char kTabUuidKey[] = "tangent.tab_uuid";
 const char kFlagValue[] = "1";
+
+// UI-sequence-only count used by view-layer projection/reconcile gates. The
+// workspace coordinator FIFO permits only one production favorite transaction
+// at a time; a count keeps the seam fail-safe if bridge teardown overlaps.
+int g_favorite_projection_suppression_count = 0;
 
 std::optional<base::Uuid> TabUuidOf(const bookmarks::BookmarkNode* node) {
   std::string value;
@@ -115,18 +121,18 @@ std::vector<TangentSavedTabBridge::Row> TangentSavedTabBridge::FavoriteRows()
   return rows;
 }
 
-std::optional<TangentSavedTabBridge::Row>
-TangentSavedTabBridge::RowForSavedId(const base::Uuid& space_id,
-                                     const base::Uuid& saved_id) const {
+std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForSavedId(
+    const base::Uuid& space_id,
+    const base::Uuid& saved_id) const {
   bool is_favorite = false;
   const bookmarks::BookmarkNode* node =
       NodeForSavedId(space_id, saved_id, &is_favorite);
   return node ? std::optional<Row>(MakeRow(node, is_favorite)) : std::nullopt;
 }
 
-std::optional<TangentSavedTabBridge::Row>
-TangentSavedTabBridge::RowForTabId(const base::Uuid& space_id,
-                                   const base::Uuid& tab_id) const {
+std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForTabId(
+    const base::Uuid& space_id,
+    const base::Uuid& tab_id) const {
   if (!ready() || !tab_id.is_valid()) {
     return std::nullopt;
   }
@@ -138,8 +144,7 @@ TangentSavedTabBridge::RowForTabId(const base::Uuid& space_id,
   }
   std::vector<std::pair<const bookmarks::BookmarkNode*, bool>> matches;
   if (favorites.state == LookupState::kFound) {
-    CollectTabIdMatches(favorites.node, tab_id, /*is_favorite=*/true,
-                        &matches);
+    CollectTabIdMatches(favorites.node, tab_id, /*is_favorite=*/true, &matches);
   }
   if (space.state == LookupState::kFound) {
     CollectTabIdMatches(space.node, tab_id, /*is_favorite=*/false, &matches);
@@ -189,9 +194,8 @@ std::optional<base::Uuid> TangentSavedTabBridge::AddRow(
   if (!folder) {
     return std::nullopt;
   }
-  const size_t index =
-      std::min(position.value_or(folder->children().size()),
-               folder->children().size());
+  const size_t index = std::min(position.value_or(folder->children().size()),
+                                folder->children().size());
   bookmarks::BookmarkNode::MetaInfoMap meta_info;
   meta_info[kTabUuidKey] = tab_id.AsLowercaseString();
   const bookmarks::BookmarkNode* node =
@@ -330,8 +334,8 @@ bool TangentSavedTabBridge::MoveRow(const base::Uuid& space_id,
     }
   }
   const size_t child_count = target->children().size();
-  model_->Move(node, target, std::min(index.value_or(child_count),
-                                      child_count));
+  model_->Move(node, target,
+               std::min(index.value_or(child_count), child_count));
   return true;
 }
 
@@ -357,6 +361,32 @@ void TangentSavedTabBridge::CancelUnload(const base::Uuid& tab_id) {
   pending_unloads_.erase(tab_id);
 }
 
+bool TangentSavedTabBridge::BeginFavoriteTransactionProjectionSuppression() {
+  if (!ready() || favorite_projection_suppressed_) {
+    return false;
+  }
+  favorite_projection_suppressed_ = true;
+  favorite_projection_pending_ = false;
+  ++g_favorite_projection_suppression_count;
+  return true;
+}
+
+void TangentSavedTabBridge::EndFavoriteTransactionProjectionSuppression() {
+  CHECK(favorite_projection_suppressed_);
+  CHECK_GT(g_favorite_projection_suppression_count, 0);
+  favorite_projection_suppressed_ = false;
+  --g_favorite_projection_suppression_count;
+  if (favorite_projection_pending_) {
+    favorite_projection_pending_ = false;
+    NotifyChanged();
+  }
+}
+
+// static
+bool TangentSavedTabBridge::IsFavoriteTransactionProjectionSuppressed() {
+  return g_favorite_projection_suppression_count > 0;
+}
+
 void TangentSavedTabBridge::BookmarkModelChanged() {
   // Funnel for mutations without a scoped override (e.g. remove-all).
   NotifyChanged();
@@ -369,6 +399,12 @@ void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
 }
 
 void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
+  if (favorite_projection_suppressed_) {
+    favorite_projection_suppressed_ = false;
+    favorite_projection_pending_ = false;
+    CHECK_GT(g_favorite_projection_suppression_count, 0);
+    --g_favorite_projection_suppression_count;
+  }
   pending_unloads_.clear();
   model_observation_.Reset();
   model_ = nullptr;
@@ -441,8 +477,7 @@ TangentSavedTabBridge::FolderLookup TangentSavedTabBridge::LookupTaggedChild(
   }
   for (const auto& child : parent->children()) {
     std::string tag;
-    if (!child->is_folder() || !child->GetMetaInfo(key, &tag) ||
-        tag != value) {
+    if (!child->is_folder() || !child->GetMetaInfo(key, &tag) || tag != value) {
       continue;
     }
     // Duplicate tagged folders are corrupt input. Fail closed instead of
@@ -499,8 +534,8 @@ const bookmarks::BookmarkNode* TangentSavedTabBridge::EnsureRoot() {
   bookmarks::BookmarkNode::MetaInfoMap meta_info;
   meta_info[kRootKey] = kFlagValue;
   return model_->AddFolder(model_->other_node(),
-                           model_->other_node()->children().size(),
-                           u"Tangent", &meta_info);
+                           model_->other_node()->children().size(), u"Tangent",
+                           &meta_info);
 }
 
 const bookmarks::BookmarkNode* TangentSavedTabBridge::EnsureFavoritesFolder() {
@@ -696,8 +731,7 @@ void TangentSavedTabBridge::NormalizeSubtree() {
   NormalizeNode(root.node);
 }
 
-void TangentSavedTabBridge::NormalizeNode(
-    const bookmarks::BookmarkNode* node) {
+void TangentSavedTabBridge::NormalizeNode(const bookmarks::BookmarkNode* node) {
   if (!ready() || !model_ || !node) {
     return;
   }
@@ -706,9 +740,9 @@ void TangentSavedTabBridge::NormalizeNode(
     // identity is never rewritten; duplicates are surfaced by fail-closed
     // lookups, not silently repaired here.
     if (!TabUuidOf(node).has_value()) {
-      model_->SetNodeMetaInfo(node, kTabUuidKey,
-                              base::Uuid::GenerateRandomV4()
-                                  .AsLowercaseString());
+      model_->SetNodeMetaInfo(
+          node, kTabUuidKey,
+          base::Uuid::GenerateRandomV4().AsLowercaseString());
     }
     return;
   }
@@ -719,6 +753,10 @@ void TangentSavedTabBridge::NormalizeNode(
 
 void TangentSavedTabBridge::NotifyChanged() {
   if (!ready()) {
+    return;
+  }
+  if (favorite_projection_suppressed_) {
+    favorite_projection_pending_ = true;
     return;
   }
   for (Observer& observer : observers_) {

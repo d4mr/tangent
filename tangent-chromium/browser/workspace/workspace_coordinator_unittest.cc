@@ -2,6 +2,7 @@
 
 #include "tangent/browser/workspace/workspace_coordinator.h"
 
+#include <algorithm>
 #include <deque>
 #include <map>
 #include <optional>
@@ -9,12 +10,10 @@
 #include <utility>
 #include <vector>
 
-#include <algorithm>
-
 #include "base/check.h"
 #include "base/functional/bind.h"
-#include "base/memory/raw_ptr.h"
 #include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace tangent::workspace {
@@ -53,7 +52,9 @@ DisplayedPresentation FavoriteDisplay(int value) {
 
 // A two-pane split display: panes in host visual order, both space-host tabs
 // (splits are space-host-only).
-DisplayedPresentation SplitDisplay(int split, int first, int second,
+DisplayedPresentation SplitDisplay(int split,
+                                   int first,
+                                   int second,
                                    int active_pane) {
   return DisplayedSplit{SplitIdOf(split),
                         {DisplayedTab{Tab(first), /*is_favorite=*/false},
@@ -161,8 +162,8 @@ class FakePresentationBackend final : public PresentationBackend {
             if (!host_eligible((*tabs)[i])) {
               continue;
             }
-            const size_t distance = i > active_index ? i - active_index
-                                                     : active_index - i;
+            const size_t distance =
+                i > active_index ? i - active_index : active_index - i;
             const size_t best_distance =
                 best ? (*best > active_index ? *best - active_index
                                              : active_index - *best)
@@ -205,11 +206,12 @@ class FakePresentationBackend final : public PresentationBackend {
     }
     result.success = true;
     attached[viewport_id] = target_host;
-    displayed[viewport_id] = result.displayed_split
-                                 ? std::make_optional(
-                                       result.displayed_split->panes
-                                           [result.displayed_split->active_pane])
-                                 : result.displayed_tab;
+    displayed[viewport_id] =
+        result.displayed_split
+            ? std::make_optional(
+                  result.displayed_split
+                      ->panes[result.displayed_split->active_pane])
+            : result.displayed_tab;
     if (on_replace) {
       on_replace.Run();
     }
@@ -298,6 +300,111 @@ class FakeHostBackend final : public SpaceHostBackend {
   raw_ptr<FakePresentationBackend> presentation = nullptr;
 };
 
+class FakeFavoriteBackend final : public FavoriteBackend {
+ public:
+  FavoriteRowResolution ResolveRowAndLiveInstance(
+      const SpaceId& space_id,
+      const ProfileKey& profile_key,
+      const std::string& saved_id,
+      const TabId& tab_id) override {
+    calls.push_back("resolve");
+    if (!resolve_success || saved_id != row_saved_id || tab_id != row_tab_id) {
+      return {};
+    }
+    return {true, row_favorite, live};
+  }
+
+  FavoriteTargetPreparation PrepareTargetHost(const SpaceId& space_id,
+                                              const ProfileKey& profile_key,
+                                              bool favorite) override {
+    calls.push_back(favorite ? "prepare_favorites" : "prepare_space");
+    return {prepare_success, !favorite && prepare_success
+                                 ? std::make_optional(PreparedHost{
+                                       space_id, profile_key, HostHandle(1)})
+                                 : std::nullopt};
+  }
+
+  bool BeginProjectionSuppression(const ProfileKey& profile_key) override {
+    calls.push_back("begin_suppression");
+    if (!suppression_success) {
+      return false;
+    }
+    suppressed = true;
+    return true;
+  }
+
+  void EndProjectionSuppression(const ProfileKey& profile_key) override {
+    calls.push_back("end_suppression");
+    suppressed = false;
+  }
+
+  bool MoveLiveInstance(const SpaceId& space_id,
+                        const ProfileKey& profile_key,
+                        const TabId& tab_id,
+                        bool favorite) override {
+    calls.push_back(favorite ? "move_live_to_favorites" : "move_live_to_space");
+    if (!live_move_success) {
+      return false;
+    }
+    live_favorite = favorite;
+    return true;
+  }
+
+  bool UndoLiveInstanceMove(const SpaceId& space_id,
+                            const ProfileKey& profile_key,
+                            const TabId& tab_id,
+                            bool favorite) override {
+    calls.push_back("undo_live_move");
+    live_favorite = !favorite;
+    return true;
+  }
+
+  bool MoveBookmarkRow(const SpaceId& space_id,
+                       const ProfileKey& profile_key,
+                       const std::string& saved_id,
+                       bool favorite) override {
+    calls.push_back(favorite ? "move_row_to_favorites" : "move_row_to_space");
+    if (!durable_success) {
+      return false;
+    }
+    row_favorite = favorite;
+    return true;
+  }
+
+  bool RemoveBookmarkRow(const SpaceId& space_id,
+                         const ProfileKey& profile_key,
+                         const std::string& saved_id) override {
+    calls.push_back("remove_row");
+    if (!durable_success) {
+      return false;
+    }
+    row_removed = true;
+    return true;
+  }
+
+  void SyncSavedTabs(const ProfileKey& profile_key) override {
+    calls.push_back("sync_saved");
+    ++sync_count;
+  }
+
+  void ResetCalls() { calls.clear(); }
+
+  std::string row_saved_id = "saved-1";
+  TabId row_tab_id = Tab(1);
+  bool row_favorite = false;
+  bool live = true;
+  bool live_favorite = false;
+  bool row_removed = false;
+  bool resolve_success = true;
+  bool prepare_success = true;
+  bool suppression_success = true;
+  bool live_move_success = true;
+  bool durable_success = true;
+  bool suppressed = false;
+  int sync_count = 0;
+  std::vector<std::string> calls;
+};
+
 class FakeProjectionSink final : public WorkspaceProjectionSink {
  public:
   void Publish(const WorkspaceSnapshot& snapshot) override {
@@ -314,7 +421,11 @@ class FakeProjectionSink final : public WorkspaceProjectionSink {
 class WorkspaceCoordinatorTest : public testing::Test {
  protected:
   WorkspaceCoordinatorTest()
-      : coordinator(profile_loader, hosts, presentation, projections) {
+      : coordinator(profile_loader,
+                    hosts,
+                    favorites,
+                    presentation,
+                    projections) {
     hosts.presentation = &presentation;
   }
 
@@ -349,10 +460,195 @@ class WorkspaceCoordinatorTest : public testing::Test {
 
   FakeProfileLoader profile_loader;
   FakeHostBackend hosts;
+  FakeFavoriteBackend favorites;
   FakePresentationBackend presentation;
   FakeProjectionSink projections;
   WorkspaceCoordinator coordinator;
 };
+
+TEST_F(WorkspaceCoordinatorTest,
+       SetFavoritePromotesLiveBeforeDurableMoveAndPublishesOnce) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  favorites.ResetCalls();
+  projections.snapshots.clear();
+
+  std::optional<FavoriteMutationOutcome> outcome;
+  coordinator.SetFavorite(
+      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &outcome));
+
+  EXPECT_EQ(outcome, FavoriteMutationOutcome::kCommitted);
+  EXPECT_EQ(favorites.calls, (std::vector<std::string>{
+                                 "resolve", "prepare_favorites",
+                                 "begin_suppression", "move_live_to_favorites",
+                                 "move_row_to_favorites", "end_suppression"}));
+  EXPECT_TRUE(favorites.row_favorite);
+  EXPECT_TRUE(favorites.live_favorite);
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            FavoriteDisplay(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       SetFavoriteDemotesLiveBeforeDurableMoveAndRerecordsDisplay) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.favorites_tabs[Profile(1)] = {Tab(1)};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  profile_loader.CompleteNext(true);
+  hosts.CompleteNext(std::nullopt);
+  coordinator.SelectTab(Viewport(1), Tab(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            FavoriteDisplay(1));
+  favorites.row_favorite = true;
+  favorites.live_favorite = true;
+  favorites.ResetCalls();
+  projections.snapshots.clear();
+
+  std::optional<FavoriteMutationOutcome> outcome;
+  coordinator.SetFavorite(
+      Space(1), "saved-1", Tab(1), /*favorite=*/false,
+      base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &outcome));
+
+  EXPECT_EQ(outcome, FavoriteMutationOutcome::kCommitted);
+  EXPECT_EQ(favorites.calls,
+            (std::vector<std::string>{"resolve", "prepare_space",
+                                      "begin_suppression", "move_live_to_space",
+                                      "move_row_to_space", "end_suppression"}));
+  EXPECT_FALSE(favorites.row_favorite);
+  EXPECT_FALSE(favorites.live_favorite);
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       SetFavoriteLiveMoveFailureLeavesAuthoritiesAndPushesSnapback) {
+  Add(Space(1), Profile(1));
+  favorites.live_move_success = false;
+  projections.snapshots.clear();
+
+  std::optional<FavoriteMutationOutcome> outcome;
+  coordinator.SetFavorite(
+      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &outcome));
+
+  EXPECT_EQ(outcome, FavoriteMutationOutcome::kLiveMoveFailed);
+  EXPECT_EQ(favorites.calls,
+            (std::vector<std::string>{
+                "resolve", "prepare_favorites", "begin_suppression",
+                "move_live_to_favorites", "end_suppression", "sync_saved"}));
+  EXPECT_FALSE(favorites.row_favorite);
+  EXPECT_FALSE(favorites.live_favorite);
+  EXPECT_EQ(favorites.sync_count, 1);
+  EXPECT_TRUE(projections.snapshots.empty());
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       SetFavoriteDurableFailureUndoesLiveMoveBeforeSnapback) {
+  Add(Space(1), Profile(1));
+  favorites.durable_success = false;
+
+  std::optional<FavoriteMutationOutcome> outcome;
+  coordinator.SetFavorite(
+      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &outcome));
+
+  EXPECT_EQ(outcome, FavoriteMutationOutcome::kDurableMutationFailed);
+  EXPECT_EQ(favorites.calls,
+            (std::vector<std::string>{
+                "resolve", "prepare_favorites", "begin_suppression",
+                "move_live_to_favorites", "move_row_to_favorites",
+                "undo_live_move", "end_suppression", "sync_saved"}));
+  EXPECT_FALSE(favorites.row_favorite);
+  EXPECT_FALSE(favorites.live_favorite);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, RemoveFavoriteDemotesThenRemoves) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.favorites_tabs[Profile(1)] = {Tab(1)};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  profile_loader.CompleteNext(true);
+  hosts.CompleteNext(std::nullopt);
+  coordinator.SelectTab(Viewport(1), Tab(1));
+  favorites.row_favorite = true;
+  favorites.live_favorite = true;
+  favorites.ResetCalls();
+  projections.snapshots.clear();
+
+  std::optional<FavoriteMutationOutcome> outcome;
+  coordinator.RemoveSavedRow(
+      Space(1), "saved-1", Tab(1),
+      base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &outcome));
+
+  EXPECT_EQ(outcome, FavoriteMutationOutcome::kCommitted);
+  EXPECT_EQ(favorites.calls,
+            (std::vector<std::string>{"resolve", "prepare_space",
+                                      "begin_suppression", "move_live_to_space",
+                                      "remove_row", "end_suppression"}));
+  EXPECT_TRUE(favorites.row_removed);
+  EXPECT_FALSE(favorites.live_favorite);
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, DeterministicStressIncludesSetFavorite) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+
+  for (int step = 0; step < 64; ++step) {
+    const bool favorite = (step % 2) == 0;
+    favorites.ResetCalls();
+    std::optional<FavoriteMutationOutcome> outcome;
+    coordinator.SetFavorite(
+        Space(1), "saved-1", Tab(1), favorite,
+        base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                          FavoriteMutationOutcome value) { *out = value; },
+                       &outcome));
+    ASSERT_EQ(outcome, FavoriteMutationOutcome::kCommitted) << step;
+    ASSERT_EQ(favorites.calls.size(), 6u) << step;
+    EXPECT_EQ(favorites.calls[3],
+              favorite ? "move_live_to_favorites" : "move_live_to_space")
+        << step;
+    EXPECT_EQ(favorites.calls[4],
+              favorite ? "move_row_to_favorites" : "move_row_to_space")
+        << step;
+    const ViewportRecord* viewport =
+        coordinator.state().FindViewport(Viewport(1));
+    ASSERT_NE(viewport, nullptr);
+    ASSERT_NE(viewport->active_displayed_tab(), nullptr);
+    EXPECT_EQ(viewport->active_displayed_tab()->is_favorite, favorite) << step;
+    ExpectValid();
+  }
+}
 
 TEST_F(WorkspaceCoordinatorTest, DelayedHappyPathCommitsOnceReady) {
   Add(Space(1), Profile(1));
@@ -657,9 +953,9 @@ TEST_F(WorkspaceCoordinatorTest, FocusedRefreshFollowsHostActivation) {
 
   std::optional<RefreshOutcome> outcome;
   auto record = [&outcome] {
-    return base::BindOnce([](std::optional<RefreshOutcome>* out,
-                             RefreshOutcome o) { *out = o; },
-                          &outcome);
+    return base::BindOnce(
+        [](std::optional<RefreshOutcome>* out, RefreshOutcome o) { *out = o; },
+        &outcome);
   };
   coordinator.RefreshPresentation(Viewport(1), record());
   EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
@@ -709,9 +1005,9 @@ TEST_F(WorkspaceCoordinatorTest, RemoveSharedSpaceClearsEveryViewport) {
 
   std::optional<Status> status;
   coordinator.RemoveSpace(
-      Space(1), base::BindOnce([](std::optional<Status>* out,
-                                  Status s) { *out = s; },
-                               &status));
+      Space(1),
+      base::BindOnce([](std::optional<Status>* out, Status s) { *out = s; },
+                     &status));
   EXPECT_EQ(status, Status::kOk);
   EXPECT_EQ(hosts.retired, std::vector{HostHandle(1)});
   for (int viewport = 1; viewport <= 2; ++viewport) {
@@ -798,9 +1094,9 @@ TEST_F(WorkspaceCoordinatorTest, RemoveSpaceRetiresHostAndClearsPresentation) {
 
   std::optional<Status> status;
   coordinator.RemoveSpace(
-      Space(1), base::BindOnce([](std::optional<Status>* out,
-                                  Status s) { *out = s; },
-                               &status));
+      Space(1),
+      base::BindOnce([](std::optional<Status>* out, Status s) { *out = s; },
+                     &status));
 
   EXPECT_EQ(status, Status::kOk);
   EXPECT_EQ(hosts.retired, std::vector{HostHandle(5)});
@@ -872,9 +1168,9 @@ TEST_F(WorkspaceCoordinatorTest, RefreshSkipsWhilePendingAndFailsClosed) {
 
   std::optional<RefreshOutcome> outcome;
   auto record = [&outcome] {
-    return base::BindOnce([](std::optional<RefreshOutcome>* out,
-                             RefreshOutcome o) { *out = o; },
-                          &outcome);
+    return base::BindOnce(
+        [](std::optional<RefreshOutcome>* out, RefreshOutcome o) { *out = o; },
+        &outcome);
   };
   coordinator.RefreshPresentation(Viewport(1), record());
   EXPECT_EQ(outcome, RefreshOutcome::kNoCommittedSpace);
@@ -1067,9 +1363,9 @@ TEST_F(WorkspaceCoordinatorTest, FocusedRefreshKeepsDisplayedFavorite) {
 
   std::optional<RefreshOutcome> outcome;
   auto record = [&outcome] {
-    return base::BindOnce([](std::optional<RefreshOutcome>* out,
-                             RefreshOutcome o) { *out = o; },
-                          &outcome);
+    return base::BindOnce(
+        [](std::optional<RefreshOutcome>* out, RefreshOutcome o) { *out = o; },
+        &outcome);
   };
   coordinator.RefreshPresentation(Viewport(1), record());
   EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
@@ -1126,8 +1422,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabInsideSplitDisplaysWholeSplit) {
   AddViewport(Viewport(1));
   presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2), Tab(3)};
   presentation.host_active[HostHandle(1)] = Tab(1);
-  presentation.host_splits[HostHandle(1)] = {
-      {SplitIdOf(9), {Tab(2), Tab(3)}}};
+  presentation.host_splits[HostHandle(1)] = {{SplitIdOf(9), {Tab(2), Tab(3)}}};
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
@@ -1170,8 +1465,7 @@ TEST_F(WorkspaceCoordinatorTest, SplitCreatedWhileDisplayedResolvesOnRefresh) {
 
   // The host model gains the split fact; the presentation refresh projects
   // it.
-  presentation.host_splits[HostHandle(1)] = {
-      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  presentation.host_splits[HostHandle(1)] = {{SplitIdOf(4), {Tab(1), Tab(2)}}};
   std::optional<RefreshOutcome> outcome;
   coordinator.RefreshPresentation(
       Viewport(1), base::BindOnce([](std::optional<RefreshOutcome>* out,
@@ -1188,8 +1482,7 @@ TEST_F(WorkspaceCoordinatorTest, SplitDissolveRefreshCollapsesToSingle) {
   AddViewport(Viewport(1));
   presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
   presentation.host_active[HostHandle(1)] = Tab(1);
-  presentation.host_splits[HostHandle(1)] = {
-      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  presentation.host_splits[HostHandle(1)] = {{SplitIdOf(4), {Tab(1), Tab(2)}}};
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
@@ -1219,8 +1512,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabOnOtherPaneFlipsActivePane) {
   AddViewport(Viewport(1));
   presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
   presentation.host_active[HostHandle(1)] = Tab(1);
-  presentation.host_splits[HostHandle(1)] = {
-      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  presentation.host_splits[HostHandle(1)] = {{SplitIdOf(4), {Tab(1), Tab(2)}}};
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
   coordinator.SetFocusedViewport(Viewport(1));
@@ -1261,8 +1553,7 @@ TEST_F(WorkspaceCoordinatorTest, SplitPaneClaimedElsewhereFallsBackToSingle) {
             SpaceDisplay(2));
 
   // The host gains a split joining viewport 1's tab with viewport 2's tab.
-  presentation.host_splits[HostHandle(1)] = {
-      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  presentation.host_splits[HostHandle(1)] = {{SplitIdOf(4), {Tab(1), Tab(2)}}};
   std::optional<RefreshOutcome> outcome;
   coordinator.RefreshPresentation(
       Viewport(1), base::BindOnce([](std::optional<RefreshOutcome>* out,
@@ -1283,8 +1574,7 @@ TEST_F(WorkspaceCoordinatorTest, SplitPanesRejectSelectionFromOtherViewport) {
   AddViewport(Viewport(2));
   presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2), Tab(3)};
   presentation.host_active[HostHandle(1)] = Tab(1);
-  presentation.host_splits[HostHandle(1)] = {
-      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  presentation.host_splits[HostHandle(1)] = {{SplitIdOf(4), {Tab(1), Tab(2)}}};
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
@@ -1317,8 +1607,7 @@ TEST_F(WorkspaceCoordinatorTest, RememberedPaneReconstitutesSplitOnReturn) {
   AddViewport(Viewport(1));
   presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
   presentation.host_active[HostHandle(1)] = Tab(1);
-  presentation.host_splits[HostHandle(1)] = {
-      {SplitIdOf(4), {Tab(1), Tab(2)}}};
+  presentation.host_splits[HostHandle(1)] = {{SplitIdOf(4), {Tab(1), Tab(2)}}};
   presentation.host_tabs[HostHandle(2)] = {Tab(5)};
   presentation.host_active[HostHandle(2)] = Tab(5);
 

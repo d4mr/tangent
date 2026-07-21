@@ -61,6 +61,8 @@ class TangentWorkspaceService {
   using TabSelectionCallback =
       workspace::WorkspaceCoordinator::TabSelectionCallback;
   using RefreshCallback = workspace::WorkspaceCoordinator::RefreshCallback;
+  using FavoriteMutationCallback =
+      workspace::WorkspaceCoordinator::FavoriteMutationCallback;
   using StatusCallback = workspace::WorkspaceCoordinator::StatusCallback;
 
   static TangentWorkspaceService* GetInstance();
@@ -110,6 +112,16 @@ class TangentWorkspaceService {
   void RefreshPresentation(const std::string& viewport_id,
                            RefreshCallback callback = {});
 
+  void SetFavorite(const std::string& space_id,
+                   const std::string& saved_id,
+                   const std::string& tab_id,
+                   bool favorite,
+                   FavoriteMutationCallback callback = {});
+  void RemoveSavedRow(const std::string& space_id,
+                      const std::string& saved_id,
+                      const std::string& tab_id,
+                      FavoriteMutationCallback callback = {});
+
   // Read facades over the runtime authority. All fail closed (empty/null).
   std::string CommittedSpaceId(const std::string& viewport_id) const;
   std::string PendingTargetSpaceId(const std::string& viewport_id) const;
@@ -156,6 +168,7 @@ class TangentWorkspaceService {
 
   std::unique_ptr<workspace::ProfileLoader> profile_loader_;
   std::unique_ptr<workspace::SpaceHostBackend> host_backend_;
+  std::unique_ptr<workspace::FavoriteBackend> favorite_backend_;
   std::unique_ptr<workspace::PresentationBackend> presentation_backend_;
   std::unique_ptr<workspace::WorkspaceProjectionSink> projection_sink_;
   std::unique_ptr<workspace::WorkspaceCoordinator> coordinator_;

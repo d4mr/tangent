@@ -28,6 +28,25 @@ struct HostPreparationResult {
   std::optional<PreparedHost> host;
 };
 
+// Browser-free result of resolving the BookmarkModel row and its one legal
+// live-instance source. For promotion that source is the row's own space
+// host; for demotion/materialization it is the profile favorites host.
+// Production must never broaden this into a profile-wide scan.
+struct FavoriteRowResolution {
+  bool success = false;
+  bool is_favorite = false;
+  bool has_live_instance = false;
+};
+
+struct FavoriteTargetPreparation {
+  bool success = false;
+  // Demotion may lazily create a space host that is not yet bound in
+  // WorkspaceState. The coordinator validates it before effects and binds it
+  // only in the final commit. Promotion's per-profile favorites host has no
+  // WorkspaceState handle.
+  std::optional<PreparedHost> space_host;
+};
+
 class ProfileLoader {
  public:
   using Callback = base::OnceCallback<void(bool)>;
@@ -60,6 +79,56 @@ class SpaceHostBackend {
   // be resolved.
   virtual void ActivateFavorite(const ViewportId& viewport_id,
                                 const TabId& tab_id) = 0;
+};
+
+// Narrow checked-effect seam for favorite membership transactions. The
+// coordinator deliberately knows nothing about BookmarkModel, Browser,
+// TabStripModel, or WebContents. Implementations resolve those authorities
+// transiently for each call and retain no favorite facts here.
+class FavoriteBackend {
+ public:
+  virtual ~FavoriteBackend() = default;
+
+  virtual FavoriteRowResolution ResolveRowAndLiveInstance(
+      const SpaceId& space_id,
+      const ProfileKey& profile_key,
+      const std::string& saved_id,
+      const TabId& tab_id) = 0;
+  // Creates (when needed) and validates the destination host for a live
+  // instance. `favorite` names the destination kind.
+  virtual FavoriteTargetPreparation PrepareTargetHost(
+      const SpaceId& space_id,
+      const ProfileKey& profile_key,
+      bool favorite) = 0;
+
+  // Transaction-internal projection barrier. While held, BookmarkModel
+  // observer fan-out and hidden-host tab-strip reconciliation coalesce; it
+  // is not an authority and stores no product state.
+  virtual bool BeginProjectionSuppression(const ProfileKey& profile_key) = 0;
+  virtual void EndProjectionSuppression(const ProfileKey& profile_key) = 0;
+
+  // Checked live move and its bounded transaction-internal inverse.
+  virtual bool MoveLiveInstance(const SpaceId& space_id,
+                                const ProfileKey& profile_key,
+                                const TabId& tab_id,
+                                bool favorite) = 0;
+  virtual bool UndoLiveInstanceMove(const SpaceId& space_id,
+                                    const ProfileKey& profile_key,
+                                    const TabId& tab_id,
+                                    bool favorite) = 0;
+
+  // Durable BookmarkModel commit points.
+  virtual bool MoveBookmarkRow(const SpaceId& space_id,
+                               const ProfileKey& profile_key,
+                               const std::string& saved_id,
+                               bool favorite) = 0;
+  virtual bool RemoveBookmarkRow(const SpaceId& space_id,
+                                 const ProfileKey& profile_key,
+                                 const std::string& saved_id) = 0;
+
+  // Failure-to-UI contract: force the authoritative saved-row projection so
+  // an optimistic GPUI toggle snaps back.
+  virtual void SyncSavedTabs(const ProfileKey& profile_key) = 0;
 };
 
 // Result of a presentation replace. `displayed_tab` reports the tab the
@@ -157,6 +226,15 @@ enum class RefreshOutcome {
   kPresentationFailed,
 };
 
+enum class FavoriteMutationOutcome {
+  kCommitted,
+  kInvalidRequest,
+  kTargetPreparationFailed,
+  kProjectionSuppressionFailed,
+  kLiveMoveFailed,
+  kDurableMutationFailed,
+};
+
 // Serialized orchestration shell around WorkspaceState. Backend completions,
 // projection callbacks, and result callbacks may synchronously re-enter; all
 // such work joins `queue_` and runs only after the current transition reaches a
@@ -167,9 +245,12 @@ class WorkspaceCoordinator {
   using SelectionCallback = base::OnceCallback<void(SelectionOutcome)>;
   using TabSelectionCallback = base::OnceCallback<void(TabSelectionOutcome)>;
   using RefreshCallback = base::OnceCallback<void(RefreshOutcome)>;
+  using FavoriteMutationCallback =
+      base::OnceCallback<void(FavoriteMutationOutcome)>;
 
   WorkspaceCoordinator(ProfileLoader& profile_loader,
                        SpaceHostBackend& host_backend,
+                       FavoriteBackend& favorite_backend,
                        PresentationBackend& presentation_backend,
                        WorkspaceProjectionSink& projection_sink);
   ~WorkspaceCoordinator();
@@ -213,7 +294,23 @@ class WorkspaceCoordinator {
   // presentation (e.g. its active contents) changed underneath the viewport.
   // Serialized with selections on the same queue, so a refresh can never
   // interleave with an in-flight transition; it never focuses the target.
-  void RefreshPresentation(ViewportId viewport_id, RefreshCallback callback = {});
+  void RefreshPresentation(ViewportId viewport_id,
+                           RefreshCallback callback = {});
+  // Serialized favorite membership transaction: resolve -> prepare target ->
+  // suppress projections -> checked live move -> durable row move ->
+  // displayed-host-kind re-record -> one final publish. Failure leaves both
+  // authorities unchanged and re-syncs the saved-row projection.
+  void SetFavorite(SpaceId space_id,
+                   std::string saved_id,
+                   TabId tab_id,
+                   bool favorite,
+                   FavoriteMutationCallback callback = {});
+  // Saved-row deletion uses the same discipline. A favorite live instance is
+  // demoted to `space_id` first, then the row is removed.
+  void RemoveSavedRow(SpaceId space_id,
+                      std::string saved_id,
+                      TabId tab_id,
+                      FavoriteMutationCallback callback = {});
 
   const WorkspaceState& state() const { return state_; }
 
@@ -243,6 +340,15 @@ class WorkspaceCoordinator {
                        TabSelectionCallback callback);
   void ReduceRefreshPresentation(ViewportId viewport_id,
                                  RefreshCallback callback);
+  void ReduceSetFavorite(SpaceId space_id,
+                         std::string saved_id,
+                         TabId tab_id,
+                         bool favorite,
+                         FavoriteMutationCallback callback);
+  void ReduceRemoveSavedRow(SpaceId space_id,
+                            std::string saved_id,
+                            TabId tab_id,
+                            FavoriteMutationCallback callback);
   void OnProfileLoaded(SelectionToken token, bool success);
   void OnHostPrepared(SelectionToken token, HostPreparationResult result);
 
@@ -267,9 +373,11 @@ class WorkspaceCoordinator {
   // favorite still never activates in a SPACE host — that is exactly the
   // cross-space active-tab leak this design removes.
   void ActivateDisplayedTabIfFocused(const ViewportId& viewport_id);
+  void RecordDisplayedFavoriteHostKind(const TabId& tab_id, bool favorite);
 
   raw_ref<ProfileLoader> profile_loader_;
   raw_ref<SpaceHostBackend> host_backend_;
+  raw_ref<FavoriteBackend> favorite_backend_;
   raw_ref<PresentationBackend> presentation_backend_;
   raw_ref<WorkspaceProjectionSink> projection_sink_;
   WorkspaceState state_;

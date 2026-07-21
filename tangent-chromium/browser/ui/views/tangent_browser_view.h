@@ -20,9 +20,9 @@
 #include "build/build_config.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "components/zoom/zoom_observer.h"
+#include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/menus/simple_menu_model.h"
@@ -461,44 +461,10 @@ class TangentBrowserView : public BrowserView,
   // contents as the materialization so it leaves Today. FAVORITE rows branch
   // into MaterializeOrActivateFavorite.
   void MaterializeOrActivateSavedTab(const std::string& saved_guid);
-  // Favorite activation: resolves/materializes the row's live instance in
-  // the profile's per-profile FAVORITES host (creating the host lazily),
-  // migrates a legacy space-host materialization into it (the one sanctioned
-  // cross-host TabModel move), and presents it via the workspace SelectTab
-  // op — which never mutates any space host's active tab.
+  // Favorite activation resolves/materializes only in the profile's
+  // FAVORITES host, then presents via the workspace SelectTab op.
   void MaterializeOrActivateFavorite(const TangentSavedTabBridge::Row& row,
                                      Profile* profile);
-  // The one sanctioned cross-host TabModel move. Triggers: (a) first activation
-  // of a favorite whose live instance still lives in a SPACE host (legacy
-  // pre-favorites-host materializations), (b) favorite-state toggle of a
-  // live instance (favoriting moves space host -> favorites host;
-  // unfavoriting moves back into the current committed space's host).
-  // Returns the moved contents, or null when the move failed.
-  content::WebContents* MoveTabBetweenHostsForFavoriteChange(
-      Browser* source_host,
-      Browser* target_host,
-      const base::Uuid& tab_uuid);
-  // Profile-wide favorite-instance resolution: the favorites host FIRST, then EVERY space host of the
-  // profile. The first space-host hit (favorites host empty-handed) is
-  // adopted via the sanctioned move above; any FURTHER live instance
-  // carrying the same durable uuid is a legacy duplicate shadow — the
-  // pre-favorites-host model materialized one instance per space host and
-  // session restore resurrects them — and is closed here, restoring the
-  // one-live-instance-per-durable-uuid invariant that shared favorites
-  // depend on. Returns the favorites-host instance, or null when the row
-  // is not live anywhere.
-  content::WebContents* ResolveFavoriteInstanceProfileWide(
-      Profile* profile,
-      Browser* favorites_host,
-      const base::Uuid& tab_uuid);
-  // Post-favorite-toggle reconciliation: moves the row's LIVE instance (if
-  // any) into the host kind that now owns it — favoriting: space host ->
-  // profile favorites host; unfavoriting: favorites host -> the committed
-  // space's host — and re-records the displayed-tab claim of whichever
-  // viewport presents it (the recorded host kind changed).
-  void ReconcileFavoriteInstanceHost(Profile* profile,
-                                     const base::Uuid& tab_uuid,
-                                     bool favorite);
   // IDC_CLOSE_TAB (Cmd+W / menu Close Tab) interception: persistent tabs
   // UNLOAD instead of closing. A saved or favorite materialization unbinds
   // back to its durable row (HandleSavedTabUnloaded); the row persists in

@@ -181,6 +181,15 @@ class TangentSavedTabBridge final
   void CommitUnload(const base::Uuid& tab_id);
   void CancelUnload(const base::Uuid& tab_id);
 
+  // Phase-4 transaction-internal projection barrier. This coalesces
+  // BookmarkModel observer invalidations until the coordinator has moved the
+  // live TabModel, committed folder membership, re-recorded displayed host
+  // kind, and published its final WorkspaceSnapshot. It is deliberately not
+  // a favorite authority; membership remains folder ownership.
+  bool BeginFavoriteTransactionProjectionSuppression();
+  void EndFavoriteTransactionProjectionSuppression();
+  static bool IsFavoriteTransactionProjectionSuppressed();
+
   // bookmarks::BaseBookmarkModelObserver:
   void BookmarkModelChanged() override;
   void BookmarkModelLoaded(bool ids_reassigned) override;
@@ -269,6 +278,8 @@ class TangentSavedTabBridge final
     base::Uuid saved_id;
   };
   std::map<base::Uuid, PendingUnload> pending_unloads_;
+  bool favorite_projection_suppressed_ = false;
+  bool favorite_projection_pending_ = false;
 };
 
 }  // namespace tangent
