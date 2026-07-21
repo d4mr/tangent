@@ -378,9 +378,12 @@ TEST_F(TangentSavedTabBridgeTest, NormalizeMintsIdentityForSyncCreatedRows) {
   EXPECT_TRUE(base::Uuid::ParseLowercase(nested_minted).is_valid());
 
   // Existing identity is never rewritten by normalization passes.
+  // 4 entries: 3 URL rows + the nested user folder (RowsForSpace emits
+  // folder rows depth-first since the saved-folders feature; see
+  // RowsForSpaceEmitsFoldersDepthFirst).
   const std::vector<TangentSavedTabBridge::Row> rows =
       bridge()->RowsForSpace(space_id_);
-  ASSERT_EQ(3u, rows.size());
+  ASSERT_EQ(4u, rows.size());
   std::string after;
   ASSERT_TRUE(synced->GetMetaInfo(kTabUuidKey, &after));
   EXPECT_EQ(minted, after);
