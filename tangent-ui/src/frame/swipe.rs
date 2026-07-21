@@ -177,6 +177,93 @@ pub(crate) fn spring_done(progress: f32, target: f32) -> bool {
     (target - progress).abs() < SETTLE_EPSILON
 }
 
+// --- Pure input discipline --------------------------------------------------
+
+/// Everything the scroll handler needs to classify one event. Durations are
+/// supplied by the caller so the branch discipline stays independent of the
+/// clock and of side effects.
+#[derive(Clone, Copy)]
+struct SwipeDecisionInputs {
+    inert: bool,
+    momentum: bool,
+    phase: gpui::TouchPhase,
+    swipe_live: bool,
+    dragging: bool,
+    armed_age_ms: Option<u128>,
+    scroll_silence_ms: Option<u128>,
+    dx: f32,
+    dy: f32,
+}
+
+/// A pure classification of one sidebar scroll event. The variants preserve
+/// distinctions which matter to the effect layer: an inert-mode release does
+/// not disarm, while an `Ended` release does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SwipeAction {
+    Ignore,
+    Arm,
+    Resume,
+    Disarm,
+    BeginArmed,
+    BeginWheel,
+    Move,
+    Release { disarm: bool },
+}
+
+fn swipe_decision(inputs: SwipeDecisionInputs) -> SwipeAction {
+    // Inert release precedes the momentum guard in the production contract:
+    // opening an overlay during a drag must never leave the sheet stuck.
+    if inputs.inert {
+        return if inputs.dragging {
+            SwipeAction::Release { disarm: false }
+        } else {
+            SwipeAction::Ignore
+        };
+    }
+    if inputs.momentum {
+        return SwipeAction::Ignore;
+    }
+
+    match inputs.phase {
+        gpui::TouchPhase::Started => {
+            if inputs.swipe_live {
+                SwipeAction::Resume
+            } else {
+                SwipeAction::Arm
+            }
+        }
+        gpui::TouchPhase::Ended => {
+            if inputs.dragging {
+                SwipeAction::Release { disarm: true }
+            } else {
+                SwipeAction::Disarm
+            }
+        }
+        gpui::TouchPhase::Moved => {
+            let horizontal = inputs.dx.abs() > inputs.dy.abs() && inputs.dx != 0.0;
+            let armed = inputs
+                .armed_age_ms
+                .is_some_and(|age| age < SWIPE_ARM_TTL_MS);
+            let wheel_quiet = inputs
+                .scroll_silence_ms
+                .is_none_or(|silence| silence > WHEEL_QUIET_START_MS);
+            if inputs.dragging {
+                SwipeAction::Move
+            } else if armed && horizontal {
+                SwipeAction::BeginArmed
+            } else if wheel_quiet && horizontal {
+                SwipeAction::BeginWheel
+            } else {
+                SwipeAction::Ignore
+            }
+        }
+    }
+}
+
+fn wheel_silence_release_due(dragging: bool, wheel_driven: bool, silence_ms: u128) -> bool {
+    dragging && wheel_driven && silence_ms >= WHEEL_END_SILENCE_MS
+}
+
 /// The rail-order neighbor of `anchor` in the given direction (`sign > 0` =
 /// next/rightward), over the process-global space list.
 fn neighbor_space_id(anchor: Uuid, sign: f32) -> Option<Uuid> {
@@ -209,38 +296,33 @@ impl BrowserFrame {
         let now = Instant::now();
         // Wheel-quiet tracker: updated on EVERY sidebar scroll event (ignored
         // ones included) so the heuristic's ">350ms quiet" means true silence.
-        let was_quiet = self
+        let scroll_silence_ms = self
             .swipe_scroll_last
-            .map(|t| now.duration_since(t).as_millis() > WHEEL_QUIET_START_MS)
-            .unwrap_or(true);
+            .map(|t| now.duration_since(t).as_millis());
         self.swipe_scroll_last = Some(now);
-
-        if library_open || fullscreen {
-            // The swipe is inert under the library and in fullscreen — but a
-            // drag already in flight when one opened must still release, or
-            // the sheet (and its theme morph) sticks at the last progress.
-            if self.swipe_dragging() {
-                self.release_space_swipe();
-                self.swipe_clock
-                    .ensure_running(cx, |frame| frame.swipe_tick());
-                cx.notify();
-            }
-            return;
-        }
-        // Momentum never moves the sheet: the fling ticks arrive after the
-        // first Ended already released the drag; the stream's closing (second)
-        // Ended is a no-op below because no drag is in flight by then.
-        if momentum {
-            return;
-        }
 
         let (dx, dy) = match event.delta {
             gpui::ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
             gpui::ScrollDelta::Lines(l) => (l.x * 20.0, l.y * 20.0),
         };
 
-        match event.touch_phase {
-            gpui::TouchPhase::Started => {
+        let action = swipe_decision(SwipeDecisionInputs {
+            inert: library_open || fullscreen,
+            momentum,
+            phase: event.touch_phase,
+            swipe_live: self.swipe_ui.borrow().is_some(),
+            dragging: self.swipe_dragging(),
+            armed_age_ms: self
+                .swipe_armed
+                .map(|armed| now.duration_since(armed).as_millis()),
+            scroll_silence_ms,
+            dx,
+            dy,
+        });
+
+        match action {
+            SwipeAction::Ignore => {}
+            SwipeAction::Arm => {
                 // Fingers down. Do NOT create the gesture yet: MayBegin — folded into the Began kind — fires
                 // whenever fingers merely REST on the pad, including
                 // repeatedly during momentum, and a swipe_ui born with no
@@ -249,55 +331,52 @@ impl BrowserFrame {
                 // immediately (catching a settling sheet keeps its feel);
                 // otherwise ARM, and the first strong-horizontal Moved
                 // begins the gesture.
-                if self.swipe_ui.borrow().is_some() {
-                    if self.begin_space_swipe(false) {
-                        cx.notify();
-                    }
-                } else {
-                    self.swipe_armed = Some(now);
+                self.swipe_armed = Some(now);
+            }
+            SwipeAction::Resume => {
+                if self.begin_space_swipe(false) {
+                    cx.notify();
                 }
             }
-            gpui::TouchPhase::Ended => {
+            SwipeAction::Disarm => {
                 self.swipe_armed = None;
+            }
+            SwipeAction::Release { disarm } => {
+                if disarm {
+                    self.swipe_armed = None;
+                }
                 // First Ended releases the drag. An Ended with no drag in
                 // flight — the momentum stream's closer, or a stray — is a
                 // no-op by construction.
-                if self.swipe_dragging() {
-                    self.release_space_swipe();
+                self.release_space_swipe();
+                self.swipe_clock
+                    .ensure_running(cx, |frame| frame.swipe_tick());
+                cx.notify();
+            }
+            SwipeAction::Move => {
+                self.apply_swipe_move(dx, now);
+                cx.notify();
+            }
+            SwipeAction::BeginArmed => {
+                // The armed fingers-down gesture's first strong-horizontal
+                // move: begin for real (native-phase path).
+                self.swipe_armed = None;
+                if self.begin_space_swipe(false) {
+                    self.apply_swipe_move(dx, now);
                     self.swipe_clock
                         .ensure_running(cx, |frame| frame.swipe_tick());
                     cx.notify();
                 }
             }
-            gpui::TouchPhase::Moved => {
-                let armed = self
-                    .swipe_armed
-                    .map(|t| now.duration_since(t).as_millis() < SWIPE_ARM_TTL_MS)
-                    .unwrap_or(false);
-                if self.swipe_dragging() {
+            SwipeAction::BeginWheel => {
+                // Mouse-wheel fallback (no Started/Ended bracket): the first
+                // strong-horizontal move after real silence begins a wheel-
+                // driven gesture; the clock's silence check releases it.
+                if self.begin_space_swipe(true) {
                     self.apply_swipe_move(dx, now);
+                    self.swipe_clock
+                        .ensure_running(cx, |frame| frame.swipe_tick());
                     cx.notify();
-                } else if armed && dx.abs() > dy.abs() && dx != 0.0 {
-                    // The armed fingers-down gesture's first strong-
-                    // horizontal move: begin for real (native-phase path).
-                    self.swipe_armed = None;
-                    if self.begin_space_swipe(false) {
-                        self.apply_swipe_move(dx, now);
-                        self.swipe_clock
-                            .ensure_running(cx, |frame| frame.swipe_tick());
-                        cx.notify();
-                    }
-                } else if was_quiet && dx.abs() > dy.abs() && dx != 0.0 {
-                    // Mouse-wheel fallback (no Started/Ended bracket): the
-                    // first strong-horizontal move after real silence begins
-                    // a wheel-driven gesture; the clock's silence check
-                    // releases it.
-                    if self.begin_space_swipe(true) {
-                        self.apply_swipe_move(dx, now);
-                        self.swipe_clock
-                            .ensure_running(cx, |frame| frame.swipe_tick());
-                        cx.notify();
-                    }
                 }
             }
         }
@@ -471,10 +550,11 @@ impl BrowserFrame {
             } else {
                 match swipe.phase {
                     SwipePhase::Dragging => {
-                        if swipe.wheel_driven
-                            && now.duration_since(swipe.last_event).as_millis()
-                                >= WHEEL_END_SILENCE_MS
-                        {
+                        if wheel_silence_release_due(
+                            true,
+                            swipe.wheel_driven,
+                            now.duration_since(swipe.last_event).as_millis(),
+                        ) {
                             After::Release
                         } else {
                             After::Keep
@@ -596,6 +676,343 @@ impl BrowserFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TestRng(u64);
+
+    impl TestRng {
+        fn new(seed: u64) -> Self {
+            Self(seed.max(1))
+        }
+
+        fn next(&mut self) -> u64 {
+            // Deterministic xorshift64: tiny, dependency-free, and every
+            // failing stream is reproducible from the loop seed.
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            x
+        }
+
+        fn one_in(&mut self, denominator: u64) -> bool {
+            self.next().is_multiple_of(denominator)
+        }
+
+        fn phase(&mut self) -> gpui::TouchPhase {
+            match self.next() % 3 {
+                0 => gpui::TouchPhase::Started,
+                1 => gpui::TouchPhase::Moved,
+                _ => gpui::TouchPhase::Ended,
+            }
+        }
+
+        fn delta(&mut self) -> f32 {
+            (self.next() % 33) as f32 - 16.0
+        }
+    }
+
+    #[derive(Default)]
+    struct DisciplineModel {
+        now_ms: u128,
+        last_scroll_ms: Option<u128>,
+        armed_at_ms: Option<u128>,
+        live: bool,
+        dragging: bool,
+        wheel_driven: bool,
+        last_drag_ms: u128,
+        begins: usize,
+        releases: usize,
+    }
+
+    impl DisciplineModel {
+        fn scroll(
+            &mut self,
+            gap_ms: u128,
+            phase: gpui::TouchPhase,
+            momentum: bool,
+            inert: bool,
+            dx: f32,
+            dy: f32,
+        ) -> SwipeAction {
+            self.now_ms += gap_ms;
+            let action = swipe_decision(SwipeDecisionInputs {
+                inert,
+                momentum,
+                phase,
+                swipe_live: self.live,
+                dragging: self.dragging,
+                armed_age_ms: self.armed_at_ms.map(|armed| self.now_ms - armed),
+                scroll_silence_ms: self.last_scroll_ms.map(|last| self.now_ms - last),
+                dx,
+                dy,
+            });
+            // Production updates this for every event, including inert and
+            // momentum events, before applying the classified effect.
+            self.last_scroll_ms = Some(self.now_ms);
+            self.apply(action);
+            action
+        }
+
+        fn apply(&mut self, action: SwipeAction) {
+            match action {
+                SwipeAction::Ignore => {}
+                SwipeAction::Arm => self.armed_at_ms = Some(self.now_ms),
+                SwipeAction::Resume => {
+                    self.live = true;
+                    self.dragging = true;
+                    self.wheel_driven = false;
+                    self.last_drag_ms = self.now_ms;
+                }
+                SwipeAction::Disarm => self.armed_at_ms = None,
+                SwipeAction::BeginArmed => {
+                    self.armed_at_ms = None;
+                    self.live = true;
+                    self.dragging = true;
+                    self.wheel_driven = false;
+                    self.last_drag_ms = self.now_ms;
+                    self.begins += 1;
+                }
+                SwipeAction::BeginWheel => {
+                    // An expired arm deliberately remains stored, matching
+                    // the production branch; only BeginArmed consumes it.
+                    self.live = true;
+                    self.dragging = true;
+                    self.wheel_driven = true;
+                    self.last_drag_ms = self.now_ms;
+                    self.begins += 1;
+                }
+                SwipeAction::Move => self.last_drag_ms = self.now_ms,
+                SwipeAction::Release { disarm } => {
+                    if disarm {
+                        self.armed_at_ms = None;
+                    }
+                    self.dragging = false;
+                    self.releases += 1;
+                }
+            }
+        }
+
+        fn tick(&mut self, gap_ms: u128) -> Option<SwipeAction> {
+            self.now_ms += gap_ms;
+            if wheel_silence_release_due(
+                self.dragging,
+                self.wheel_driven,
+                self.now_ms - self.last_drag_ms,
+            ) {
+                let action = SwipeAction::Release { disarm: false };
+                self.apply(action);
+                Some(action)
+            } else {
+                None
+            }
+        }
+    }
+
+    fn is_begin(action: SwipeAction) -> bool {
+        matches!(action, SwipeAction::BeginArmed | SwipeAction::BeginWheel)
+    }
+
+    // --- phase discipline properties ---------------------------------------
+
+    #[test]
+    fn generated_begins_require_horizontal_nonzero_moved() {
+        for seed in 1..=64 {
+            let mut rng = TestRng::new(seed);
+            let mut model = DisciplineModel::default();
+            for event_index in 0..512 {
+                let phase = rng.phase();
+                let momentum = rng.one_in(4);
+                let inert = rng.one_in(16);
+                let dx = rng.delta();
+                let dy = rng.delta();
+                let action =
+                    model.scroll((rng.next() % 2_001) as u128, phase, momentum, inert, dx, dy);
+                if is_begin(action) {
+                    assert!(
+                        matches!(phase, gpui::TouchPhase::Moved)
+                            && !momentum
+                            && !inert
+                            && dx != 0.0
+                            && dx.abs() > dy.abs(),
+                        "seed={seed} event={event_index} action={action:?} phase={phase:?} momentum={momentum} inert={inert} dx={dx} dy={dy}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn generated_rest_only_streams_never_begin() {
+        for seed in 1..=64 {
+            let mut rng = TestRng::new(seed ^ 0xa11c_e5ed);
+            let mut model = DisciplineModel::default();
+            for event_index in 0..512 {
+                let momentum = rng.one_in(3);
+                let action = model.scroll(
+                    (rng.next() % 2_001) as u128,
+                    gpui::TouchPhase::Started,
+                    momentum,
+                    false,
+                    rng.delta(),
+                    rng.delta(),
+                );
+                assert!(
+                    !is_begin(action),
+                    "seed={seed} event={event_index} action={action:?}"
+                );
+            }
+            assert_eq!(model.begins, 0, "seed={seed}");
+            assert!(!model.live, "rest-only stream created a sheet, seed={seed}");
+        }
+    }
+
+    #[test]
+    fn generated_begun_streams_reach_release_on_ended_or_wheel_silence() {
+        for seed in 1..=64 {
+            let mut rng = TestRng::new(seed ^ 0xb0ed_ded0);
+            let mut model = DisciplineModel::default();
+
+            // Guarantee that every generated case exercises a real begin;
+            // the empty tracker makes this the wheel-quiet fallback.
+            assert_eq!(
+                model.scroll(0, gpui::TouchPhase::Moved, false, false, 8.0, 1.0),
+                SwipeAction::BeginWheel
+            );
+            for _ in 0..256 {
+                let phase = rng.phase();
+                let action = model.scroll(
+                    (rng.next() % 601) as u128,
+                    phase,
+                    rng.one_in(4),
+                    rng.one_in(20),
+                    rng.delta(),
+                    rng.delta(),
+                );
+                if matches!(action, SwipeAction::Release { .. }) {
+                    assert!(!model.dragging);
+                }
+            }
+
+            if model.dragging {
+                if model.wheel_driven {
+                    let silence = model.now_ms - model.last_drag_ms;
+                    if silence < WHEEL_END_SILENCE_MS {
+                        let before_due = WHEEL_END_SILENCE_MS - silence - 1;
+                        assert_eq!(model.tick(before_due), None, "seed={seed}");
+                    }
+                    let silence = model.now_ms - model.last_drag_ms;
+                    assert_eq!(
+                        model.tick(WHEEL_END_SILENCE_MS.saturating_sub(silence)),
+                        Some(SwipeAction::Release { disarm: false }),
+                        "seed={seed}"
+                    );
+                } else {
+                    assert_eq!(
+                        model.scroll(0, gpui::TouchPhase::Ended, false, false, 0.0, 0.0),
+                        SwipeAction::Release { disarm: true },
+                        "seed={seed}"
+                    );
+                }
+            }
+
+            assert!(model.begins > 0, "seed={seed}");
+            assert!(model.releases > 0, "seed={seed}");
+            assert!(!model.dragging, "unterminated drag, seed={seed}");
+        }
+    }
+
+    #[test]
+    fn generated_expired_arms_never_begin_armed() {
+        for seed in 1..=512 {
+            let mut rng = TestRng::new(seed ^ 0x7a11_e7e5);
+            let mut model = DisciplineModel::default();
+            assert_eq!(
+                model.scroll(0, gpui::TouchPhase::Started, false, false, 0.0, 0.0),
+                SwipeAction::Arm
+            );
+
+            let expired_age = SWIPE_ARM_TTL_MS + (rng.next() % 1_501) as u128;
+            let recent_ignored_event = rng.one_in(2);
+            let recent_gap = (rng.next() % (WHEEL_QUIET_START_MS as u64 + 1)) as u128;
+            if recent_ignored_event {
+                model.scroll(
+                    expired_age - recent_gap,
+                    gpui::TouchPhase::Moved,
+                    true,
+                    false,
+                    0.0,
+                    0.0,
+                );
+            }
+            let action = model.scroll(
+                if recent_ignored_event {
+                    recent_gap
+                } else {
+                    expired_age
+                },
+                gpui::TouchPhase::Moved,
+                false,
+                false,
+                9.0,
+                1.0,
+            );
+            assert_ne!(action, SwipeAction::BeginArmed, "seed={seed}");
+            assert_eq!(
+                action,
+                if recent_ignored_event {
+                    SwipeAction::Ignore
+                } else {
+                    SwipeAction::BeginWheel
+                },
+                "seed={seed}"
+            );
+        }
+    }
+
+    #[test]
+    fn generated_momentum_events_never_arm_begin_resume_or_move() {
+        for seed in 1..=64 {
+            let mut rng = TestRng::new(seed ^ 0xfeed_face);
+            let mut model = DisciplineModel::default();
+            for event_index in 0..512 {
+                let action = model.scroll(
+                    (rng.next() % 2_001) as u128,
+                    rng.phase(),
+                    true,
+                    rng.one_in(16),
+                    rng.delta(),
+                    rng.delta(),
+                );
+                assert!(
+                    matches!(action, SwipeAction::Ignore | SwipeAction::Release { .. }),
+                    "seed={seed} event={event_index} action={action:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn maybegin_rest_storm_only_rearms_and_never_begins() {
+        let mut model = DisciplineModel::default();
+        for event_index in 0..2_048 {
+            assert_eq!(
+                model.scroll(
+                    (event_index % 17) as u128,
+                    gpui::TouchPhase::Started,
+                    false,
+                    false,
+                    0.0,
+                    0.0,
+                ),
+                SwipeAction::Arm,
+                "event={event_index}"
+            );
+        }
+        assert_eq!(model.begins, 0);
+        assert!(!model.live);
+        assert!(!model.dragging);
+    }
 
     // --- band ---------------------------------------------------------------
 
