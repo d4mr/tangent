@@ -26,6 +26,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/referrer.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
+#include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/views/controls/native/native_view_host.h"
@@ -85,6 +86,16 @@ TransplantController::~TransplantController() {
   if (transplanted_contents_) {
     JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
         transplanted_contents_, /*transplanted=*/false);
+    // Teardown hide (plan 1.2): the closing viewport's own claim is still
+    // recorded here (Detach precedes UnregisterViewport) and by claim
+    // exclusivity it is the only possible claimant — so the hide is
+    // deliberately UNCONDITIONAL, the sole exception to the claims-aware
+    // rule. Without it a viewport close mid-display leaves a parentless
+    // VISIBLE contents with no AppKit callback to ever correct it.
+    if (!transplanted_contents_->IsBeingDestroyed()) {
+      transplanted_contents_->UpdateWebContentsVisibility(
+          content::Visibility::HIDDEN);
+    }
   }
   if (transplant_host_ && transplant_host_->native_view()) {
     transplant_host_->Detach();
@@ -126,11 +137,19 @@ void TransplantController::Attach(content::WebContents* contents,
   // Restore any previous transplant to its own home first.
   Detach();
 
-  // 1. Free the NSView from the home hidden Browser's WebView so the
-  //    ViewsHostable bookkeeping is consistent (a clean ViewsHostableDetach),
-  //    not orphaned by a second ViewsHostableAttach.
+  // 1. Post-seam invariant: an internal home's
+  //    BrowserView never binds contents (ShouldBindActiveContentsToBrowserView
+  //    suppresses every bind path), so there is nothing to free here. The
+  //    DCHECK turns the old assumption into a checked invariant. A
+  //    NON-internal home (move-to-window interplay) may legitimately hold a
+  //    binding; free it for clean ViewsHostable bookkeeping.
   BrowserView* home_view = BrowserView::GetBrowserViewForBrowser(home_browser);
-  if (home_view && home_view->contents_web_view()) {
+  if (IsInternalBrowser(home_browser)) {
+    DCHECK(!home_view || !home_view->contents_web_view() ||
+           !home_view->contents_web_view()->web_contents())
+        << "internal home BrowserView holds a contents binding — the "
+           "steal-prevention seam is being bypassed";
+  } else if (home_view && home_view->contents_web_view()) {
     home_view->contents_web_view()->SetWebContents(nullptr);
   }
 
@@ -147,16 +166,15 @@ void TransplantController::Attach(content::WebContents* contents,
   //     parented in an on-screen window (content/app_shim_remote_cocoa/
   //     web_contents_view_cocoa.mm). A model-INACTIVE tab attached to a
   //     visible island therefore renders, ticks rAF, keeps audio, and is
-  //     discard-protected exactly like an active one. Two reasons to assert
-  //     it anyway rather than rely on the notification: (a) the occlusion
-  //     checker's kOccluded path is coalesced/asynchronous (1s delay), so
-  //     ordering with a rapid steal/re-attach cycle is otherwise timing
-  //     dependent; (b) the ONE Chromium path that re-hides a transplanted
-  //     contents is the host's hidden BrowserView binding a newly
-  //     model-activated contents into its own ContentsWebView — its contents
-  //     container is unbound at this seam (step 1 above) but re-binds on
-  //     every host activation change; ReassertAttached() undoes that steal
-  //     and this call restores VISIBLE deterministically.
+  //     discard-protected exactly like an active one. Assert it explicitly
+  //     because the occlusion checker's kOccluded path is
+  //     coalesced/asynchronous (1s delay), so relying on the notification
+  //     is timing dependent. (Historical note: this comment once described
+  //     a second reason — the hidden BrowserView "steal" re-hiding the
+  //     contents. The steal is now prevented at the source
+  //, and
+  //     characterization showed the re-hide claim was wrong anyway: a
+  //     never-displayed bound contents stayed VISIBLE.)
   contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
   // 2c. Displayed ⇒ loaded. A discarded tab (TabLifecycleUnit::FinishDiscard)
   //     arrives as a freshly swapped WebContents with no renderer process and
@@ -283,15 +301,21 @@ void TransplantController::Detach() {
   Observe(nullptr);
   home_close_subscription_ = {};
 
-  // Detach from the visible window; ViewsHostableDetach restores the NSView as
-  // its home NSWindow's contentView.
+  // Detach from the visible window. ViewsHostableDetach parks the NSView
+  // PARENTLESS ([ns_view removeFromSuperview]; the contentView-restore path
+  // in NativeViewHostMac never applies to a WebContents NSView, which is a
+  // subview, not a contentView). Parentless + HIDDEN is the stock
+  // background-tab steady state.
   if (transplant_host_ && transplant_host_->native_view()) {
     transplant_host_->Detach();
   }
-  // Re-bind only when the tab is still ACTIVE in its CURRENT owning Browser.
-  // If a generic Chromium command moved it elsewhere or selected another tab,
-  // that Browser's normal tab-selection path owns the ContentsWebView binding.
-  if (owner && owner->tab_strip_model()->GetActiveWebContents() == contents) {
+  // Re-bind ONLY into a NON-internal owner whose active tab this still is
+  // (the move-tab-to-visible-window case: that Browser's normal
+  // tab-selection path owns its ContentsWebView binding). Internal owners
+  // never bind (steal-prevention seam) — they fall through to the explicit
+  // HIDDEN branch regardless of model-active state.
+  if (owner && !IsInternalBrowser(owner) &&
+      owner->tab_strip_model()->GetActiveWebContents() == contents) {
     BrowserView* owner_view = BrowserView::GetBrowserViewForBrowser(owner);
     if (owner_view && owner_view->contents_web_view()) {
       owner_view->contents_web_view()->SetWebContents(contents);
@@ -358,33 +382,20 @@ void TransplantController::ReassertAttached() {
     }
     return;
   }
-  VLOG(1) << "tangent-diag: reassert undoing NSView steal contents="
-          << transplanted_contents_
-          << " uuid=" << TabUuidForLog(transplanted_contents_)
-          << " stolen_window=" << (__bridge void*)[contents_view window]
-          << " vis="
-          << static_cast<int>(transplanted_contents_->GetVisibility());
-  // The host's hidden BrowserView bound this (newly model-activated)
-  // contents into its own ContentsWebView, re-parenting the NSView into the
-  // never-shown host window and re-hiding the contents via
-  // -viewDidMoveToWindow. Undo the steal: unbind the home container, then
-  // re-run the NativeViewHost attach cycle (NativeViewHost still records the
-  // native view, so detach first) and re-assert VISIBLE.
-  Browser* home = home_browser();
-  BrowserView* home_view =
-      home ? BrowserView::GetBrowserViewForBrowser(home) : nullptr;
-  if (home_view && home_view->contents_web_view() &&
-      home_view->contents_web_view()->web_contents() ==
-          transplanted_contents_) {
-    home_view->contents_web_view()->SetWebContents(nullptr);
-  }
-  if (transplant_host_->native_view()) {
-    transplant_host_->Detach();
-  }
-  transplant_host_->Attach(transplanted_contents_->GetNativeView());
-  transplanted_contents_->UpdateWebContentsVisibility(
-      content::Visibility::VISIBLE);
-  host_view_->InvalidateLayout();
+  // Post-seam invariant: native view attachment has
+  // ONE writer — this controller. The hidden-BrowserView steal this branch
+  // used to repair is prevented at the source
+  // (ShouldBindActiveContentsToBrowserView), so a foreign parent here is an
+  // authority violation to be fixed at its source, never repaired
+  //. LOG(DFATAL): fails DCHECK-enabled builds, loud in
+  // release logs.
+  LOG(DFATAL) << "tangent: displayed contents NSView reparented away from "
+                 "the island — steal-prevention invariant violated. contents="
+              << transplanted_contents_
+              << " uuid=" << TabUuidForLog(transplanted_contents_)
+              << " foreign_window=" << (__bridge void*)[contents_view window]
+              << " vis="
+              << static_cast<int>(transplanted_contents_->GetVisibility());
 }
 
 void TransplantController::WebContentsDestroyed() {

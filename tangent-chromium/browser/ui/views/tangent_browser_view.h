@@ -271,6 +271,20 @@ class TangentBrowserView : public BrowserView,
       const TabStripModelChange& change,
       const TabStripSelectionChange& selection) override;
 
+  // Steal-prevention seam (docs/tab-model.md): internal hidden hosts never bind
+  // contents into their contents views; the suppressed hook runs the
+  // claims-aware hider instead.
+  bool ShouldBindActiveContentsToBrowserView() override;
+  void OnActiveContentsBindSuppressed(
+      content::WebContents* new_contents) override;
+
+  // The deliberate hider: a contents in an internal host that no viewport
+  // claims is HIDDEN — asserted at activation and insert, never discovered by
+  // repair. Claimed contents are untouched: the viewport transplant is the sole
+  // writer that asserts VISIBLE. Without this, an activated-but-undisplayed
+  // contents stays VISIBLE (rendering, rAF, discard-protected) indefinitely.
+  void HideIfUndisplayedInternalContents(content::WebContents* contents);
+
   // Native split (Approach A): react to MultiContentsView split add/visuals/
   // contents/remove. Drives the stock views path, mirrors ratio/active into the
   // registry SpaceSplit, suppresses the native mini-toolbars, and re-pushes the

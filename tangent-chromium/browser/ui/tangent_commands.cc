@@ -150,8 +150,9 @@ bool ShouldKeepEmptyWindowOpen(Browser *browser) {
   // no empty surface and the window would be an invisible zombie; mirrors the
   // !gpui_handle_ bail in EnterGhostMode).
   // Headless per-profile home browsers (cross-profile view transplant) carry
-  // NO GPUI bridge by design (MarkHeadlessHomeBrowser tears it down), but a
-  // home whose strip empties must stay resident: the visible window may still
+  // NO GPUI bridge by design (never created: AddedToWidget early-returns for
+  // internal roles — the old MarkHeadlessHomeBrowser teardown is gone), but
+  // a home whose strip empties must stay resident: the visible window may still
   // display one of its profile's spaces (settling into that space's empty
   // Landing), and the next tab open / transplant reuses the home instead of
   // recreating it. It is deliberately invisible, so the zombie concern above

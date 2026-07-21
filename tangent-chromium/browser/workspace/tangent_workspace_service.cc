@@ -192,16 +192,14 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
     TabStripModel* model = browser->tab_strip_model();
     const int index = model->GetIndexOfWebContents(contents);
     if (index != TabStripModel::kNoTab && index != model->active_index()) {
-      // NOTE: activating a model-inactive tab makes the HOST's hidden
-      // BrowserView bind the newly active contents into its own (never
-      // shown) ContentsWebView — transiently re-parenting a contents that a
-      // viewport displays. The displaying viewport's deferred
-      // RefreshPresentation re-asserts the island attachment
-      // (TransplantController::ReplaceAttached detects the stolen NSView);
-      // see tangent_content_transplant.mm.
-      VLOG(1) << "tangent-diag: host ActivateTab (hidden BrowserView will "
-                 "steal the NSView; reassert must follow) tab="
-              << tab_id.value() << " contents=" << contents;
+      // Activation in a hidden host is side-effect-free at the view layer:
+      // the steal-prevention seam
+      // suppresses the hidden BrowserView's contents bind, and
+      // the claims-aware hider owns visibility for unclaimed tabs. The
+      // Browser-side activation machinery (command state, exclusive access)
+      // still runs — that is the point of activation-follows-focus.
+      VLOG(1) << "tangent-diag: host ActivateTab tab=" << tab_id.value()
+              << " contents=" << contents;
       model->ActivateTabAt(index);
     }
   }

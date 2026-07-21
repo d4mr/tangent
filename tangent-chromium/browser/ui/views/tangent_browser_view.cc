@@ -927,6 +927,45 @@ void TangentBrowserView::OnThemeChanged() {
 #endif
 }
 
+bool TangentBrowserView::ShouldBindActiveContentsToBrowserView() {
+  return !headless_home_browser_;
+}
+
+void TangentBrowserView::OnActiveContentsBindSuppressed(
+    content::WebContents* new_contents) {
+  HideIfUndisplayedInternalContents(new_contents);
+}
+
+void TangentBrowserView::HideIfUndisplayedInternalContents(
+    content::WebContents* contents) {
+  if (!headless_home_browser_ || !contents || contents->IsBeingDestroyed()) {
+    return;
+  }
+  // Mint-free identity resolution: a fresh or mid-replacement contents has
+  // no uuid, so no display claim can reference it — hide unconditionally
+  // (the eventual re-attach asserts VISIBLE; discard runtime check covers
+  // the transient).
+  if (const base::Uuid* tab_id = TangentTabId::Get(contents)) {
+    const std::string displaying =
+        TangentWorkspaceService::GetInstance()->DisplayingViewportId(
+            tab_id->AsLowercaseString());
+    if (!displaying.empty()) {
+      // Claimed: a viewport presents this contents (coordinator
+      // focus-following activates exactly such tabs — the commit records
+      // the claim BEFORE activation, so this read observes it). The
+      // viewport transplant owns VISIBLE; do not touch visibility.
+      return;
+    }
+  }
+  // WasHidden(), NOT UpdateWebContentsVisibility(HIDDEN): the latter DROPS
+  // hide requests before a contents has been VISIBLE "for real"
+  // (WebContentsImpl::did_first_set_visible_ gate) — and a foreground-created
+  // contents reports VISIBLE from construction without ever being shown.
+  // Session restore works around the same gate the same way
+  // (session_restore.cc, occlusion-state fixup).
+  contents->WasHidden();
+}
+
 void TangentBrowserView::OnTabStripModelChanged(
     TabStripModel* tab_strip_model,
     const TabStripModelChange& change,
@@ -994,6 +1033,18 @@ void TangentBrowserView::OnTabStripModelChanged(
     return;
   }
 #if BUILDFLAG(IS_MAC)
+  // Deliberate visibility at the insert birth point: restored hidden hosts'
+  // selected tabs are created un-hidden (browser_tabrestore.cc initially_hidden
+  // = !select) and foreground inserts arrive VISIBLE — with the bind suppressed
+  // nothing else ever hides them. Claims-aware like the activation hook: a live
+  // displayed favorite re-inserted during its host move keeps its VISIBLE
+  // claim.
+  if (headless_home_browser_ &&
+      change.type() == TabStripModelChange::kInserted) {
+    for (const auto& inserted : change.GetInsert()->contents) {
+      HideIfUndisplayedInternalContents(inserted.contents);
+    }
+  }
   // A routed Chromium command executes against the permanent hidden Browser
   // that owns the displayed space. Once its selection settles, reconcile each
   // viewport committed to that exact host from the host model itself. This is

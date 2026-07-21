@@ -2488,6 +2488,96 @@ EDITS = [
         '  static_library("webrtc_browser_tests_base") {\n',
         'test("tangent_browser_tests")',
     ),
+    # Phase 1 steal-prevention seam: internal (hidden) host BrowserViews never bind
+    # tab contents into their contents views. One virtual predicate guards
+    # the activation bind and all four split-state functions (each before
+    # its CHECK); a second hook lets TangentBrowserView own the suppressed
+    # contents' visibility (the claims-aware hider, plan 1.2).
+    (
+        "chrome/browser/ui/views/frame/browser_view.h",
+        "  void OnTabDetached(content::WebContents* contents, bool was_active) override;\n",
+        "  void OnTabDetached(content::WebContents* contents, bool was_active) override;\n"
+        "  // Tangent presentation seam: a window that never presents contents\n"
+        "  // (internal hidden hosts) returns false and receives the suppressed\n"
+        "  // hook instead of the ContentsWebView bind (docs/tab-model.md §3).\n"
+        "  virtual bool ShouldBindActiveContentsToBrowserView();\n"
+        "  virtual void OnActiveContentsBindSuppressed(\n"
+        "      content::WebContents* new_contents);\n",
+        "ShouldBindActiveContentsToBrowserView();",
+    ),
+    (
+        "chrome/browser/ui/views/frame/browser_view.cc",
+        "void BrowserView::OnTabDetached(content::WebContents* contents,\n",
+        "bool BrowserView::ShouldBindActiveContentsToBrowserView() {\n"
+        "  return true;\n"
+        "}\n"
+        "\n"
+        "void BrowserView::OnActiveContentsBindSuppressed(\n"
+        "    content::WebContents* new_contents) {}\n"
+        "\n"
+        "void BrowserView::OnTabDetached(content::WebContents* contents,\n",
+        "bool BrowserView::ShouldBindActiveContentsToBrowserView()",
+    ),
+    (
+        "chrome/browser/ui/views/frame/browser_view.cc",
+        "    const tabs::TabInterface* active_tab =\n"
+        "        tabs::TabInterface::GetFromContents(new_contents);\n"
+        "    if (active_tab->IsSplit()) {\n"
+        "      ShowSplitView(/*focus_active_view=*/false);\n"
+        "    } else {\n",
+        "    const tabs::TabInterface* active_tab =\n"
+        "        tabs::TabInterface::GetFromContents(new_contents);\n"
+        "    // Tangent: internal hidden hosts never bind contents into their\n"
+        "    // contents views; the suppressed hook owns visibility instead.\n"
+        "    if (!ShouldBindActiveContentsToBrowserView()) {\n"
+        "      OnActiveContentsBindSuppressed(new_contents);\n"
+        "    } else if (active_tab->IsSplit()) {\n"
+        "      ShowSplitView(/*focus_active_view=*/false);\n"
+        "    } else {\n",
+        "OnActiveContentsBindSuppressed(new_contents);",
+    ),
+    (
+        "chrome/browser/ui/views/frame/browser_view.cc",
+        "void BrowserView::ShowSplitView(bool focus_active_view) {\n",
+        "void BrowserView::ShowSplitView(bool focus_active_view) {\n"
+        "  if (!ShouldBindActiveContentsToBrowserView()) {\n"
+        "    // Tangent: a hidden host's MultiContentsView never enters split\n"
+        "    // state (docs/tab-model.md §4).\n"
+        "    return;\n"
+        "  }\n",
+        "never enters split",
+    ),
+    (
+        "chrome/browser/ui/views/frame/browser_view.cc",
+        "void BrowserView::UpdateActiveTabInSplitView() {\n"
+        "  CHECK(multi_contents_view_->IsInSplitView());\n",
+        "void BrowserView::UpdateActiveTabInSplitView() {\n"
+        "  if (!ShouldBindActiveContentsToBrowserView()) {\n"
+        "    return;  // Tangent: hidden hosts hold no split view state.\n"
+        "  }\n"
+        "  CHECK(multi_contents_view_->IsInSplitView());\n",
+        "hidden hosts hold no split view state.",
+    ),
+    (
+        "chrome/browser/ui/views/frame/browser_view.cc",
+        "    const std::vector<std::pair<tabs::TabInterface*, int>>& new_tabs) {\n"
+        "  CHECK(multi_contents_view_->IsInSplitView());\n",
+        "    const std::vector<std::pair<tabs::TabInterface*, int>>& new_tabs) {\n"
+        "  if (!ShouldBindActiveContentsToBrowserView()) {\n"
+        "    return;  // Tangent: hidden hosts never update split contents.\n"
+        "  }\n"
+        "  CHECK(multi_contents_view_->IsInSplitView());\n",
+        "hidden hosts never update split contents.",
+    ),
+    (
+        "chrome/browser/ui/views/frame/browser_view.cc",
+        "bool BrowserView::MaybeUpdateSplitView(content::WebContents* contents) {\n",
+        "bool BrowserView::MaybeUpdateSplitView(content::WebContents* contents) {\n"
+        "  if (!ShouldBindActiveContentsToBrowserView()) {\n"
+        "    return false;  // Tangent: hidden hosts never flip split state.\n"
+        "  }\n",
+        "hidden hosts never flip split state.",
+    ),
     # Permanent space hosts are real normal Browsers for Chromium ownership,
     # but they are not user-visible windows and must never leak into session
     # sync or stock recently-closed state.
