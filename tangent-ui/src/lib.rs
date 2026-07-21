@@ -1454,13 +1454,43 @@ ffi_window_setter! {
     }
 }
 
-ffi_window_setter! {
-    /// Set/clear this window's no-NTP empty (zero-tab) state. Stored only; no
-    /// rendering yet (a future empty-state surface reads `empty_state`).
-    fn tangent_gpui_window_set_empty(empty: bool) => |state| {
-        state.empty_state = empty;
-        true
-    }
+/// Set/clear this window's no-NTP empty (zero-tab) state. When Landing goes
+/// away, also release its inline input's keyboard claim. This is hand-written
+/// rather than using `ffi_window_setter!` because the entity update must happen
+/// only after the `WindowState` RefCell borrow is dropped and must obey
+/// `run_or_defer` at the host→GPUI boundary.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empty: bool) {
+    ffi_guard(
+        "tangent_gpui_window_set_empty",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            let changed = {
+                let mut state = handle.state.borrow_mut();
+                let changed = state.empty_state != empty;
+                state.empty_state = empty;
+                changed
+            };
+            if changed {
+                frame::notify_window(&handle);
+            }
+            if !empty {
+                let gpui_window = handle.gpui_window;
+                frame::run_or_defer(move || {
+                    frame::with_app(|cx| {
+                        gpui_window
+                            .update(cx, |frame, window, cx| {
+                                frame.release_landing_input(window, cx)
+                            })
+                            .ok();
+                    });
+                });
+            }
+        },
+    )
 }
 
 #[no_mangle]

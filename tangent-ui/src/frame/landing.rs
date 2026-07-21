@@ -2,8 +2,229 @@
 
 use super::*;
 use crate::host_event::HostEvent;
+use gpui_component::input::Input;
+
+/// The Landing page's first-class new-tab field. This deliberately does not
+/// reuse `PaletteView`: focusing it must never make the modal palette open (or
+/// suppress window-drag zones), but it does reuse the palette's established
+/// keyboard-claim events and the exact new-tab navigation event.
+pub(super) struct LandingInputView {
+    theme: Rc<RefCell<Theme>>,
+    bridge: HostBridge,
+    release_focus: FocusHandle,
+    input: String,
+    focused: bool,
+    input_state: Entity<InputState>,
+    _input_subscription: gpui::Subscription,
+}
+
+impl LandingInputView {
+    pub(super) fn new(
+        theme: Rc<RefCell<Theme>>,
+        bridge: HostBridge,
+        release_focus: FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input_state =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Enter URL or search…"));
+        let input_subscription = cx.subscribe_in(
+            &input_state,
+            window,
+            |this: &mut LandingInputView, input, event, window, cx| match event {
+                InputEvent::Change => {
+                    this.input = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.submit(window, cx),
+                InputEvent::Focus => {
+                    if !this.focused {
+                        this.focused = true;
+                        // Existing host lifecycle: claim keys/mouse routing,
+                        // without changing PaletteView::mode.
+                        this.bridge.emit(HostEvent::PaletteOpened);
+                    }
+                    cx.notify();
+                }
+                InputEvent::Blur => {
+                    this.release_keyboard_claim();
+                    cx.notify();
+                }
+            },
+        );
+        Self {
+            theme,
+            bridge,
+            release_focus,
+            input: String::new(),
+            focused: false,
+            input_state,
+            _input_subscription: input_subscription,
+        }
+    }
+
+    pub(super) fn input_text(&self) -> &str {
+        &self.input
+    }
+
+    pub(super) fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Cmd+T while Landing is visible focuses a fresh inline new-tab field.
+    pub(super) fn focus_fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.clear();
+        self.input_state.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    /// Escape, an outside click, or Landing disappearing moves focus back to
+    /// the root after the current entity/effect stack unwinds. Releasing the
+    /// host claim first makes this safe even if the eventual blur is skipped.
+    pub(super) fn release_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focused {
+            return;
+        }
+        self.release_keyboard_claim();
+        let release_focus = self.release_focus.clone();
+        window.defer(cx, move |window, cx| release_focus.focus(window, cx));
+        cx.notify();
+    }
+
+    fn release_keyboard_claim(&mut self) {
+        if self.focused {
+            self.focused = false;
+            self.bridge.emit(HostEvent::PaletteClosed);
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input.is_empty() {
+            return;
+        }
+        // Exact PaletteMode::NewTab submit contract. HostEvent delivery is
+        // deferred FIFO, so no RefCell/AppCell borrow spans OpenGpuiUrl.
+        self.bridge.emit(HostEvent::Navigate {
+            target: "new_tab",
+            input: self.input.clone(),
+        });
+        self.release_focus(window, cx);
+    }
+}
+
+impl Render for LandingInputView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme.borrow().clone();
+        let has_input = !self.input.is_empty();
+        components::menu_surface(&theme)
+            .id("landing-new-tab")
+            .w(px(560.0))
+            .rounded(theme.radius.lg)
+            .overflow_hidden()
+            // Keep clicks within the real-page affordance from bubbling to
+            // BrowserFrame's outside-click blur listener.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(48.0))
+                    .px(px(14.0))
+                    .text_size(theme.text.palette_input)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.0))
+                            .mr(theme.space.md)
+                            .child(crate::icons::icon(
+                                crate::icons::SEARCH,
+                                px(15.0),
+                                theme.text_muted,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id("landing-production-input")
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(theme.text_primary)
+                            .child(
+                                Input::new(&self.input_state)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_bordered(false)
+                                    .w_full(),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(28.0))
+                    .px(px(14.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_color(theme.text_muted)
+                    .child("New Tab")
+                    .child(
+                        div()
+                            .id("landing-new-tab-submit")
+                            .flex()
+                            .items_center()
+                            .gap(theme.space.xs)
+                            .px(theme.space.sm)
+                            .h(px(22.0))
+                            .rounded(theme.radius.sm)
+                            .cursor_pointer()
+                            .text_color(if has_input {
+                                theme.text_primary
+                            } else {
+                                theme.text_muted
+                            })
+                            .hover(|button| button.bg(theme.surface_hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if this.input.is_empty() {
+                                        this.input_state
+                                            .update(cx, |input, cx| input.focus(window, cx));
+                                    } else {
+                                        this.submit(window, cx);
+                                    }
+                                }),
+                            )
+                            .child(crate::icons::icon(
+                                crate::icons::CORNER_DOWN_LEFT,
+                                px(11.0),
+                                theme.text_muted,
+                            ))
+                            .child("Go"),
+                    ),
+            )
+    }
+}
 
 impl BrowserFrame {
+    /// The existing empty-state FFI setter calls this when Landing disappears,
+    /// covering non-submit transitions (favorite activation, space switch,
+    /// external tab creation) so a hidden input can never retain key routing.
+    pub(crate) fn release_landing_input(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.landing_input
+            .update(cx, |input, cx| input.release_focus(window, cx));
+    }
+
     pub(super) fn render_ghost(
         &self,
         tab_id: uuid::Uuid,
@@ -96,7 +317,7 @@ impl BrowserFrame {
         _tabs: &[crate::state::Tab],
         saved: &[crate::state::SavedTab],
         space_name: &str,
-        palette_input: &str,
+        input: &str,
         sidebar_width: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -107,12 +328,12 @@ impl BrowserFrame {
         let radius = theme.metrics.island_radius;
 
         // Focus frost: typing deepens the glass 0.55 → 0.72 across 8 chars.
-        let q = palette_input.chars().count().min(8) as f32;
+        let q = input.chars().count().min(8) as f32;
         let frost = crate::theme::FROST_REST
             + (crate::theme::FROST_FOCUS - crate::theme::FROST_REST) * (q / 8.0);
         // Launcher strata recede the moment intent is typed (results cover them);
         // the greeting never flinches.
-        let launcher_op = if palette_input.is_empty() { 1.0 } else { 0.0 };
+        let launcher_op = if input.is_empty() { 1.0 } else { 0.0 };
 
         // Arrival clocks.
         let elapsed_ms = self
@@ -206,6 +427,20 @@ impl BrowserFrame {
                         .line_height(px(26.0))
                         .child(greeting_for_hour(self.state.borrow().local_hour)),
                 ),
+        );
+
+        // First-class inline new-tab affordance. It occupies the same seat as
+        // the old auto-opened palette, but is part of the page: no overlay,
+        // scrim, palette mode, or drag-zone suppression.
+        frost_div = frost_div.child(
+            div()
+                .absolute()
+                .top(px(126.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(self.landing_input.clone()),
         );
 
         // Favorites grid (recedes while typing).

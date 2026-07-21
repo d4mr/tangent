@@ -445,8 +445,7 @@ pub fn create_window(
                                 palette::PaletteEvent::RunCommand(label) => {
                                     this.run_palette_command(label, cx)
                                 }
-                                // The root paints the landing frost (input
-                                // length) and the New Tab button's active
+                                // The root paints the New Tab button's active
                                 // state — a child notify alone doesn't dirty it.
                                 palette::PaletteEvent::Changed => cx.notify(),
                                 // A closing palette also releases its claim on
@@ -459,6 +458,18 @@ pub fn create_window(
                                 }
                             },
                         );
+                        // Landing is a real page, so its production new-tab
+                        // input is a separate child entity from the modal
+                        // palette. It shares only the host event contract.
+                        let landing_input = cx.new(|cx| {
+                            landing::LandingInputView::new(
+                                theme_shared.clone(),
+                                bridge.clone(),
+                                focus_handle.clone(),
+                                window,
+                                cx,
+                            )
+                        });
                         // Space identity search uses the same production input
                         // component as the command palette: native caret,
                         // selection, clipboard, cursor movement, and IME.
@@ -624,6 +635,7 @@ pub fn create_window(
                             theme_picker,
                             history_panel,
                             palette,
+                            landing_input,
                             icon_picker_input,
                             top_bar,
                             sidebar,
@@ -820,6 +832,9 @@ pub struct BrowserFrame {
     /// repaints on its `Closed`/`Changed` events, and executes its
     /// cross-region `RunCommand` events via `_subscriptions`.
     palette: Entity<palette::PaletteView>,
+    /// Landing's inline new-tab field. It is page content, not a palette
+    /// mode, so focusing it never participates in `zones_enabled`.
+    landing_input: Entity<landing::LandingInputView>,
     /// Production search input for the root-owned space identity picker.
     /// Query text is mirrored into `WindowState` by its subscription so the
     /// existing filter/render code never borrows the input entity at render.
@@ -1028,6 +1043,11 @@ impl BrowserFrame {
         if self.palette.read(cx).is_open() {
             self.palette
                 .update(cx, |palette, cx| palette.handle_key(event, cx));
+            return;
+        }
+        if self.landing_input.read(cx).is_focused() && event.keystroke.key.as_str() == "escape" {
+            self.landing_input
+                .update(cx, |input, cx| input.release_focus(window, cx));
         }
     }
 }
@@ -1195,10 +1215,9 @@ impl Render for BrowserFrame {
                 state.content_frame.clone(),
             )
         };
-        // Palette query text the root paints against (landing frost depth).
-        // Owned by the palette child entity; its `Changed`/`Closed` events
-        // repaint this root when it moves.
-        let palette_input = self.palette.read(cx).input_text().to_string();
+        // Inline Landing query text drives its frost depth/tile recession.
+        // The modal palette is deliberately independent from the page.
+        let landing_input = self.landing_input.read(cx).input_text().to_string();
         // Auto-hide: the sidebar is a floating overlay, shown only while the
         // left edge is peeked. Real width + flags read directly (effective
         // width is 0 in autohide, which would otherwise look "collapsed").
@@ -1507,6 +1526,17 @@ impl Render for BrowserFrame {
             .relative()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+            // Any click outside the inline Landing field blurs it and releases
+            // the host keyboard claim. The field surface stops propagation.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if this.landing_input.read(cx).is_focused() {
+                        this.landing_input
+                            .update(cx, |input, cx| input.release_focus(window, cx));
+                    }
+                }),
+            )
             // While the sidebar resize handle is dragged, track the pointer
             // at the window level: the root's hitbox spans the window, so
             // these fire for moves anywhere in it. up_out catches releases
@@ -1968,7 +1998,7 @@ impl Render for BrowserFrame {
                 &tabs,
                 &active_saved,
                 &space_name,
-                &palette_input,
+                &landing_input,
                 sidebar_width,
                 cx,
             ));

@@ -859,7 +859,8 @@ ui::Cursor TangentBrowserView::GetCursor(const ui::MouseEvent& event) {
 
 void TangentBrowserView::OnKeyEvent(ui::KeyEvent* event) {
 #if BUILDFLAG(IS_MAC)
-  // While the GPUI palette is open it owns the keyboard.
+  // While a GPUI text surface (modal palette or Landing's inline new-tab
+  // field) is focused it owns the keyboard.
   if (gpui_handle_ && gpui_wants_keys_) {
     if (ForwardKeyEventGpuiMac(gpui_handle_, *event)) {
       event->SetHandled();
@@ -1260,11 +1261,10 @@ void TangentBrowserView::UpdateGpuiMouseIntercept() {
   // Single recompute point: every reason to intercept ORs in here, so no
   // feature's "off" path can clobber another's intercept (the old direct
   // SetGpuiMouseInterceptMac(false) in palette_closed used to kill ghost
-  // clicks). AppKit-level capture is only needed while a native web view
-  // could swallow events over the content region: the palette overlay and
-  // sidebar-resize drags. Ghost mode has no web view; it rides the views
-  // tree via the ghost_active_ checks in OnMouseEvent/OnMouseMoved. (Empty
-  // state always has the palette open, so gpui_wants_keys_ already covers it.)
+  // clicks). AppKit-level capture is only needed while a native web view could
+  // swallow events over the content region: a focused GPUI text surface,
+  // transient overlay, or sidebar-resize drag. Ghost/empty mode has no web
+  // view and otherwise rides the views tree without claiming the whole island.
   SetGpuiMouseInterceptMac(gpui_handle_, gpui_wants_keys_ ||
                                              sidebar_resizing_ ||
                                              gpui_transient_ui_open_);
@@ -3161,7 +3161,6 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
                                  service->DisplayedContents(viewport_id_)));
 
   if (!space_has_live_contents) {
-    const bool entering = !empty_state_;
     empty_state_ = true;
     if (has_transplant) {
       transplant_controller_->Detach();
@@ -3176,9 +3175,6 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
       SetLocalHourGpuiMac(gpui_handle_, static_cast<uint8_t>(exploded.hour));
     }
     WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/true);
-    if (entering) {
-      WindowOpenPaletteGpuiMac(gpui_handle_, /*mode=*/1);  // NewTab
-    }
     return;
   }
 
@@ -3193,10 +3189,7 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
     contents_web->SetWebContents(nullptr);
   }
   WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
-  if (empty_state_) {
-    empty_state_ = false;
-    WindowClosePaletteGpuiMac(gpui_handle_);
-  }
+  empty_state_ = false;
   if (!presenter_ready) {
     return;
   }

@@ -565,8 +565,8 @@ pub struct WindowState {
     /// The frame renders a bring-back ghost in the content region.
     pub ghost: Option<(Uuid, String)>,
     /// True when this window has zero tabs under the no-NTP model (host pushes
-    /// it via `tangent_gpui_window_set_empty`). Stored only — NOT yet rendered;
-    /// a future empty-state surface reads it.
+    /// it via `tangent_gpui_window_set_empty`). The Landing page reads it;
+    /// the modal palette remains an independent transient surface.
     pub empty_state: bool,
     /// HTML5 fullscreen on the active/transplanted tab: the chrome hides
     /// and the content hole fills the whole window.

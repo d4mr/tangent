@@ -75,6 +75,18 @@ impl BrowserFrame {
     /// `tangent_gpui_window_open_palette` (lib.rs) and the chrome's URL-bar /
     /// New Tab click paths all call through the frame.
     pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        // Cmd+T on Landing focuses the page's inline affordance. The modal
+        // palette remains closed, preserving the window-drag zones.
+        if mode == PaletteMode::NewTab && self.state.borrow().empty_state {
+            if self.palette.read(cx).is_open() {
+                self.palette.update(cx, |palette, cx| palette.close(cx));
+                self.sync_content_glass(cx);
+            }
+            self.landing_input
+                .update(cx, |input, cx| input.focus_fresh(window, cx));
+            cx.notify();
+            return;
+        }
         self.palette
             .update(cx, |palette, cx| palette.open(mode, window, cx));
         // The palette floats over the transparent content hole: ask the host
@@ -82,14 +94,12 @@ impl BrowserFrame {
         // (`BrowserFrame::sync_content_glass`). On the empty-state landing
         // the host skips capture and the blur samples the frost instead.
         self.sync_content_glass(cx);
-        // The root paints the New Tab button's active state and the landing
-        // launcher — a child notify alone doesn't dirty it.
+        // The root paints the New Tab button's active state.
         cx.notify();
     }
 
-    /// Close the command palette. Delegate with the historical signature —
-    /// `tangent_gpui_window_close_palette` (lib.rs) and the landing page call
-    /// through the frame.
+    /// Close the command palette. Delegate with the historical signature used
+    /// by `tangent_gpui_window_close_palette` (lib.rs).
     pub fn close_palette(&mut self, cx: &mut Context<Self>) {
         self.palette.update(cx, |palette, cx| palette.close(cx));
         cx.notify();
@@ -192,12 +202,6 @@ impl PaletteView {
         self.mode
     }
 
-    /// The live query text (mirrored from the input component). The root
-    /// reads it for the landing page's focus frost.
-    pub(super) fn input_text(&self) -> &str {
-        &self.input
-    }
-
     pub(super) fn open(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = mode;
         self.selection = 0;
@@ -273,10 +277,7 @@ impl PaletteView {
     pub(super) fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
-            // The empty state has nothing behind the palette — it is the
-            // page. Escape must not strand the user on blank frost.
-            "escape" if !self.state.borrow().empty_state => self.close(cx),
-            "escape" => {}
+            "escape" => self.close(cx),
             // The reusable input emits PressEnter; handling it there avoids
             // submitting twice when its key binding also receives this event.
             "enter" | "return" => {}
@@ -418,12 +419,6 @@ impl PaletteView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        // Landing at rest renders the bare seat — stale host suggestions from
-        // a just-cleared query must not stretch the panel over the favorites
-        // grid (see `resting_landing_seat`; `arming_counts` matches).
-        if self.resting_landing_seat(&self.input) {
-            return None;
-        }
         let suggestions = self.state.borrow().palette_suggestions.clone();
         let new_tab_mode = self.mode == PaletteMode::NewTab;
         if suggestions.is_empty() {
@@ -604,27 +599,10 @@ impl PaletteView {
         commands
     }
 
-    /// On the empty-state Landing the palette is held open as the page's
-    /// launcher seat (the host opens it on entering the empty state and ⎋
-    /// will not close it). At REST — no typed intent — the seat must be just
-    /// the input row + footer: the full command list used to render under an
-    /// empty query, growing the translucent panel down over the favorites
-    /// tile grid (which only recedes once input is non-empty), so the tiles
-    /// peered through the glass. Resting inline = no command rows; they
-    /// appear the moment intent is typed, exactly when the landing strata
-    /// recede.
-    fn resting_landing_seat(&self, input: &str) -> bool {
-        self.state.borrow().empty_state && input.trim().is_empty()
-    }
-
     /// Command labels matching the query — the EXACT filter
     /// `render_palette_commands` renders, shared so the ↑↓ arming index and
-    /// the rendered rows can never disagree (including the resting-seat
-    /// suppression on the Landing page).
+    /// the rendered rows can never disagree.
     fn filtered_command_labels(&self, input: &str) -> Vec<String> {
-        if self.resting_landing_seat(input) {
-            return Vec::new();
-        }
         let q = input.trim().to_lowercase();
         self.palette_command_defs()
             .iter()
@@ -637,17 +615,11 @@ impl PaletteView {
 
     /// Per-section armable row counts in visual order:
     /// (open-tab matches, host autocomplete, commands). Mirrors the render
-    /// filters exactly — including the Landing resting-seat suppression — so
-    /// ↑↓ can never arm a row that is not on screen.
+    /// filters exactly so ↑↓ can never arm a row that is not on screen.
     fn arming_counts(&self) -> (usize, usize, usize) {
-        let autocomplete = if self.resting_landing_seat(&self.input) {
-            0
-        } else {
-            self.state.borrow().palette_suggestions.len()
-        };
         (
             self.palette_tab_suggestions(&self.input).len(),
-            autocomplete,
+            self.state.borrow().palette_suggestions.len(),
             self.filtered_command_labels(&self.input).len(),
         )
     }
@@ -658,13 +630,6 @@ impl PaletteView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        // Landing at rest: the seat carries no command rows (see
-        // `resting_landing_seat` — this is what kept favorites tiles from
-        // peering through the fixed palette). `filtered_command_labels`
-        // returns empty for the same condition, so arming stays consistent.
-        if self.resting_landing_seat(input) {
-            return None;
-        }
         let commands = self.palette_command_defs();
         let strong = self.strong_command_match(input);
         let q = input.trim().to_lowercase();
@@ -809,49 +774,26 @@ impl PaletteView {
         &self,
         mode: PaletteMode,
         input: &str,
-        inline_over_island: bool,
-        sidebar_width: gpui::Pixels,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let suggestions = self.palette_tab_suggestions(input);
         // §3.4 focus bloom: over 120ms the panel fades 0→1 and rises 6px, and
-        // (overlay mode) the scrim fades in on the same eased t. Base top is
-        // unified at 96px for both modes so the bloom masks any residual jump.
+        // the scrim fades in on the same eased t.
         let bloom_e = eased_out_cubic(self.bloom_clock.progress(120.0));
         let rise = px(-6.0 * (1.0 - bloom_e));
-        // Empty state: the palette floats over the ISLAND only — no dimming
-        // overlay, no outside-click dismiss; the sidebar stays interactive.
-        let mut overlay = if inline_over_island {
-            div()
-                .id("palette-overlay")
-                .absolute()
-                .left(sidebar_width)
-                .top_0()
-                .right_0()
-                .bottom_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                // Landing: seated below the greeting lockup, not at the
-                // overlay-mode 96 — the empty-state palette is a composed page
-                // element, not a popup. 170 (window-rel) clears the kicker +
-                // greeting group (island-y ~126).
-                .pt(px(170.0))
-        } else {
-            components::dismiss_backdrop("palette-overlay")
-                .bg(theme.overlay.alpha(theme.overlay.a * bloom_e))
-                .flex()
-                .flex_col()
-                .items_center()
-                .pt(px(96.0))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.close(cx);
-                    }),
-                )
-        };
+        let mut overlay = components::dismiss_backdrop("palette-overlay")
+            .bg(theme.overlay.alpha(theme.overlay.a * bloom_e))
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(96.0))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close(cx);
+                }),
+            );
         overlay = overlay.child(
             components::menu_surface(theme)
                 .id("palette")
@@ -998,20 +940,18 @@ impl PaletteView {
                                     .child(hint_icon(crate::icons::CORNER_DOWN_LEFT))
                                     .child("Go"),
                             );
-                            if !(suggestions.is_empty() && inline_over_island) {
-                                hints = hints.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(theme.space.sm)
-                                        .child(
-                                            div()
-                                                .text_size(theme.text.section_header)
-                                                .child("esc"),
-                                        )
-                                        .child("Close"),
-                                );
-                            }
+                            hints = hints.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(theme.space.sm)
+                                    .child(
+                                        div()
+                                            .text_size(theme.text.section_header)
+                                            .child("esc"),
+                                    )
+                                    .child("Close"),
+                            );
                             hints
                         }),
                 ),
@@ -1067,15 +1007,8 @@ impl Render for PaletteView {
         // Scoped borrows, cloned out: no RefCell borrow may live across the
         // listeners built below.
         let theme = self.theme.borrow().clone();
-        let (empty_state, sidebar_width) = {
-            let s = self.state.borrow();
-            (s.empty_state, s.effective_sidebar_width())
-        };
         let input = self.input.clone();
-        // Empty state: the palette is an INLINE element over the island — no
-        // dimming overlay, no outside-click dismiss, and the sidebar
-        // (favorites/saved) stays fully clickable.
-        self.render_command_palette(self.mode, &input, empty_state, sidebar_width, &theme, cx)
+        self.render_command_palette(self.mode, &input, &theme, cx)
             .into_any_element()
     }
 }
