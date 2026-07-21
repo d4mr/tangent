@@ -4,6 +4,7 @@
 #include "tangent/browser/extensions/extension_api_adapter.h"
 
 #include <algorithm>
+#include <map>
 #include <optional>
 #include <set>
 #include <tuple>
@@ -38,6 +39,7 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "ui/base/base_window.h"
+#include "ui/gfx/geometry/rect.h"
 
 namespace tangent {
 namespace {
@@ -282,65 +284,123 @@ std::optional<int32_t> SplitId(tabs::TabInterface* tab) {
   return ExtensionTabUtil::GetSplitId(*tab->GetSplit());
 }
 
-// The production ProjectionSource: viewport -> committed space
-// (TangentWorkspaceService, the workspace authority) -> host TabStripModel,
-// with DisplayContextRegistry as the pure viewport enumeration/focus lookup.
-// Nothing here is stored; every call re-derives from the authorities.
+// Viewports currently tearing down (~TangentBrowserView calls UnmountViewport
+// BEFORE its DisplayContext entry and workspace record unwind). Excluded from
+// every committed-viewport derivation so the unmount emit already projects
+// the world without the closing viewport.
+std::set<std::string>& UnmountingViewports() {
+  static base::NoDestructor<std::set<std::string>> viewports;
+  return *viewports;
+}
+
+bool IsUnmountingViewport(const std::string& viewport_id) {
+  return UnmountingViewports().contains(viewport_id);
+}
+
+bool WorkspaceFocusedViewport(const std::string& viewport_id) {
+  const workspace::ViewportRecord* record =
+      TangentWorkspaceService::GetInstance()->state().FindViewport(
+          workspace::ViewportId(viewport_id));
+  return record && record->focused;
+}
+
+bool IsLiveHost(Browser* host) {
+  return host && !host->IsDeleteScheduled() &&
+         !host->IsAttemptingToCloseBrowser();
+}
+
+// The space's live host, or null. Space windows derive from
+// TangentWorkspaceService::LiveSpaceHosts() — the same enumeration the
+// projection source uses, so lookup and enumeration cannot disagree.
+Browser* LiveSpaceHostById(const std::string& space_id) {
+  for (const auto& [id, host] :
+       TangentWorkspaceService::GetInstance()->LiveSpaceHosts()) {
+    if (id == space_id) {
+      return host;
+    }
+  }
+  return nullptr;
+}
+
+// The viewports committed to `space_id`, focused-most first: the OS-focused
+// viewport, then the workspace's focused-viewport record (the most recently
+// activated one), then registration order. This is the physical-proxy order
+// and the tiebreak for the appended displayed favorite.
+std::vector<DisplayContext> CommittedContextsForSpace(
+    const std::string& space_id) {
+  TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
+  std::vector<DisplayContext> result;
+  if (space_id.empty()) {
+    return result;
+  }
+  for (const DisplayContext& context :
+       DisplayContextRegistry::GetInstance()->All()) {
+    if (IsUnmountingViewport(context.viewport_id)) {
+      continue;
+    }
+    if (workspace->CommittedSpaceId(context.viewport_id) != space_id) {
+      continue;
+    }
+    result.push_back(context);
+  }
+  std::ranges::stable_sort(
+      result, [](const DisplayContext& left, const DisplayContext& right) {
+        if (left.focused != right.focused) {
+          return left.focused;
+        }
+        return WorkspaceFocusedViewport(left.viewport_id) &&
+               !WorkspaceFocusedViewport(right.viewport_id);
+      });
+  return result;
+}
+
+// The production ProjectionSource: every
+// live space host is one logical window under the space's profile —
+// committed by a viewport or not (inactive spaces are still real logical
+// windows; their hosts stay physically hidden). Nothing here is stored;
+// every call re-derives from the authorities.
 class ProductionProjectionSource final
     : public ExtensionTopology::ProjectionSource {
  public:
-  std::vector<ViewportId> Viewports() override {
-    std::vector<ViewportId> result;
-    for (const DisplayContext& context :
-         DisplayContextRegistry::GetInstance()->All()) {
-      if (std::optional<ViewportId> viewport =
-              ParseViewportId(context.viewport_id)) {
-        result.push_back(*viewport);
+  std::vector<SpaceUuid> Spaces() override {
+    std::vector<SpaceUuid> result;
+    for (const auto& [space_id, host] :
+         TangentWorkspaceService::GetInstance()->LiveSpaceHosts()) {
+      if (std::optional<SpaceUuid> space = ParseSpaceId(space_id)) {
+        result.push_back(*space);
       }
     }
     return result;
   }
 
   std::optional<ExtensionTopology::DerivedWindowState> Derive(
-      const ViewportId& viewport_id) override {
-    const std::string viewport = viewport_id.value().AsLowercaseString();
+      const SpaceUuid& space_id) override {
+    const std::string space = space_id.value().AsLowercaseString();
     TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
-    std::optional<SpaceUuid> space =
-        ParseSpaceId(workspace->CommittedSpaceId(viewport));
-    Browser* host = workspace->CommittedSpaceBrowser(viewport);
-    // A poisoned host (already attempting to close) is not a valid logical
-    // window owner; fail closed like every other resolver.
-    if (!space || !host || host->IsDeleteScheduled() ||
-        host->IsAttemptingToCloseBrowser()) {
+    // LiveSpaceHosts is already poison-checked; a closing host fails closed
+    // like every other resolver.
+    Browser* host = LiveSpaceHostById(space);
+    if (!host) {
       return std::nullopt;
     }
 
     ExtensionTopology::DerivedWindowState state;
-    state.space_id = *space;
     state.profile = host->profile();
-    Browser* viewport_browser =
-        DisplayContextRegistry::GetInstance()->ViewportBrowserById(viewport);
-    state.focused = viewport_browser && viewport_browser->IsActive();
+    // The committed viewports, focused-most first. `focused` = true iff any
+    // viewport committed to the space is OS-focused; at most one logical
+    // window is focused process-wide (viewport commitment is single-valued
+    // and OS focus is single-valued).
+    const std::vector<DisplayContext> committed =
+        CommittedContextsForSpace(space);
+    state.focused = !committed.empty() && committed.front().focused;
 
     TabStripModel* model = host->tab_strip_model();
-    // window.active for a viewport is that viewport's DISPLAYED tab
-    //: two logical windows may
-    // legitimately project the same space with different active tabs. The
-    // host model's active index (which follows the FOCUSED viewport) is only
-    // the fallback while the displayed tab is unset (fresh restore) or
-    // momentarily unresolvable.
-    int active_index = model->active_index();
-    const std::string displayed_tab_id =
-        workspace->DisplayedTabId(viewport);
-    if (!displayed_tab_id.empty()) {
-      const int displayed_index = model->GetIndexOfWebContents(
-          TangentTabId::FindInModel(model,
-                                    base::Uuid::ParseLowercase(
-                                        displayed_tab_id)));
-      if (displayed_index != TabStripModel::kNoTab) {
-        active_index = displayed_index;
-      }
-    }
+    // window.active is the HOST's active tab (window = Space): activation
+    // follows the focused viewport, and two viewports
+    // committed to one space share ONE logical window with ONE active tab —
+    // the accepted reduction of the ruling. There is no per-viewport active
+    // override anymore.
+    const int active_index = model->active_index();
     if (active_index != TabStripModel::kNoTab) {
       state.active_index = static_cast<size_t>(active_index);
     }
@@ -358,50 +418,59 @@ class ProductionProjectionSource final
       }
       state.tabs.push_back(std::move(facts));
     }
-    // Displayed FAVORITE instance: the viewport's logical window is
-    // the committed host's tabs PLUS — appended last — the favorite the
-    // viewport currently displays, active = it. The favorites host itself is
-    // never a physical extension window and its other (undisplayed) tabs are
-    // not projected anywhere.
-    if (workspace->DisplayedTabIsFavorite(viewport)) {
-      Browser* favorites_host = workspace->FavoritesHostBrowser(viewport);
+    // Displayed FAVORITE instance (docs/extension-model.md): while any viewport
+    // committed to this space displays a favorite, the space's logical window
+    // is the host's tabs PLUS that one instance — appended LAST, active = it.
+    // With several committed viewports the focused-most one displaying a
+    // favorite wins (claim exclusivity means a given instance is displayed by
+    // at most one viewport anyway). The favorites host itself is never a
+    // physical or logical extension window and its undisplayed tabs are not
+    // projected anywhere.
+    for (const DisplayContext& context : committed) {
+      if (!workspace->DisplayedTabIsFavorite(context.viewport_id)) {
+        continue;
+      }
+      const std::string displayed_tab_id =
+          workspace->DisplayedTabId(context.viewport_id);
+      Browser* favorites_host =
+          workspace->FavoritesHostBrowser(context.viewport_id);
       TabStripModel* favorites_model =
-          favorites_host && !favorites_host->IsDeleteScheduled() &&
-                  !favorites_host->IsAttemptingToCloseBrowser()
-              ? favorites_host->tab_strip_model()
-              : nullptr;
+          IsLiveHost(favorites_host) ? favorites_host->tab_strip_model()
+                                     : nullptr;
       content::WebContents* instance =
           favorites_model
               ? TangentTabId::FindInModel(
                     favorites_model,
                     base::Uuid::ParseLowercase(displayed_tab_id))
               : nullptr;
-      if (instance) {
-        const int favorites_index =
-            favorites_model->GetIndexOfWebContents(instance);
-        ExtensionTopology::DerivedTabFacts facts;
-        facts.contents = instance;
-        facts.pinned = false;
-        facts.highlighted = false;
-        facts.group_id = std::nullopt;
-        facts.split_id = std::nullopt;
-        if (favorites_index != TabStripModel::kNoTab) {
-          if (tabs::TabInterface* opener =
-                  favorites_model->GetOpenerOfTabAt(favorites_index)) {
-            facts.opener_contents = opener->GetContents();
-          }
-        }
-        state.active_index = state.tabs.size();
-        state.tabs.push_back(std::move(facts));
+      if (!instance) {
+        continue;
       }
+      const int favorites_index =
+          favorites_model->GetIndexOfWebContents(instance);
+      ExtensionTopology::DerivedTabFacts facts;
+      facts.contents = instance;
+      facts.pinned = false;
+      facts.highlighted = false;
+      facts.group_id = std::nullopt;
+      facts.split_id = std::nullopt;
+      if (favorites_index != TabStripModel::kNoTab) {
+        if (tabs::TabInterface* opener =
+                favorites_model->GetOpenerOfTabAt(favorites_index)) {
+          facts.opener_contents = opener->GetContents();
+        }
+      }
+      state.active_index = state.tabs.size();
+      state.tabs.push_back(std::move(facts));
+      break;
     }
     return state;
   }
 };
 
-// Observes every committed space host's TabStripModel and turns each
-// committed authoritative mutation into one derived-projection diff batch.
-// The observed set is reconciled at the presentation-commit seam
+// Observes every live space host's TabStripModel and turns each committed
+// authoritative mutation into one derived-projection diff batch. The
+// observed set is reconciled at the presentation-commit seam
 // (TangentExtensionApi::Present / UnmountViewport).
 class CommittedHostObserver final : public TabStripModelObserver {
  public:
@@ -413,20 +482,23 @@ class CommittedHostObserver final : public TabStripModelObserver {
   void Reconcile() {
     std::set<raw_ptr<TabStripModel>> desired;
     TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
+    // EVERY live space host (window = Space): inactive spaces are real
+    // logical windows, so their model mutations (e.g. a background-space
+    // tabs.create) must drive projection diffs too.
+    for (const auto& [space_id, host] : workspace->LiveSpaceHosts()) {
+      desired.insert(host->tab_strip_model());
+    }
     for (const DisplayContext& context :
          DisplayContextRegistry::GetInstance()->All()) {
-      Browser* host = workspace->CommittedSpaceBrowser(context.viewport_id);
-      if (host && !host->IsDeleteScheduled() &&
-          !host->IsAttemptingToCloseBrowser()) {
-        desired.insert(host->tab_strip_model());
+      if (IsUnmountingViewport(context.viewport_id)) {
+        continue;
       }
-      // The committed profile's FAVORITES host too: the viewport's logical window appends its displayed
-      // favorite instance, so that instance's strip mutations must also
-      // drive projection diffs.
+      // The committed profiles' FAVORITES hosts: a space's logical window
+      // appends the displayed favorite instance, so that instance's strip
+      // mutations must also drive projection diffs.
       Browser* favorites_host =
           workspace->FavoritesHostBrowser(context.viewport_id);
-      if (favorites_host && !favorites_host->IsDeleteScheduled() &&
-          !favorites_host->IsAttemptingToCloseBrowser()) {
+      if (IsLiveHost(favorites_host)) {
         desired.insert(favorites_host->tab_strip_model());
       }
     }
@@ -525,11 +597,17 @@ WindowController* ControllerForContents(content::WebContents* contents,
   return BrowserExtensionWindowController::From(browser);
 }
 
+// windows.getCurrent/getLastFocused (window = Space): the focused-most
+// viewport whose COMMITTED SPACE matches the requesting profile answers with
+// that space's logical window. A profile whose spaces are all background
+// (no committed viewport) has no current window and falls through to the
+// stock path — its space windows remain enumerable via getAll.
 std::optional<LogicalWindowSnapshot> CurrentWindowSnapshot(
     Profile* profile,
     bool include_incognito) {
   EnsureEventBridgeInstalled();
   ExtensionTopology* topology = ExtensionTopology::GetInstance();
+  TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
   std::vector<DisplayContext> contexts =
       DisplayContextRegistry::GetInstance()->All();
   std::ranges::stable_sort(
@@ -537,6 +615,9 @@ std::optional<LogicalWindowSnapshot> CurrentWindowSnapshot(
         return left.focused && !right.focused;
       });
   for (const DisplayContext& context : contexts) {
+    if (IsUnmountingViewport(context.viewport_id)) {
+      continue;
+    }
     const bool profile_matches =
         context.profile
             ? ProfileMatches(profile, context.profile, include_incognito)
@@ -545,49 +626,64 @@ std::optional<LogicalWindowSnapshot> CurrentWindowSnapshot(
     if (!profile_matches) {
       continue;
     }
-    std::optional<ViewportId> viewport = ParseViewportId(context.viewport_id);
-    if (!viewport) {
+    std::optional<SpaceUuid> space =
+        ParseSpaceId(workspace->CommittedSpaceId(context.viewport_id));
+    if (!space) {
       continue;
     }
     Profile* logical_profile =
         context.profile ? context.profile.get() : profile;
     if (auto window =
-            topology->WindowForViewportAndProfile(*viewport, logical_profile)) {
+            topology->WindowForSpaceAndProfile(*space, logical_profile)) {
       return window;
     }
   }
   return std::nullopt;
 }
 
+// The mutation executor for a space logical window is the space's live host
+// tabs.create({windowId}) creates in that space's host — committed by a
+// viewport or not — window-scoped tab operations command that model, and
+// cross-window tabs.move is the explicit host-to-host TabModel move (the
+// stock path resolves both windows through here; cross-profile fails in
+// windows_util's profile check). Hostless space windows fail closed.
 WindowController* ControllerForWindow(const LogicalWindowSnapshot& window) {
-  const std::string viewport = window.viewport_id.value().AsLowercaseString();
-  for (const DisplayContext& context :
-       DisplayContextRegistry::GetInstance()->All()) {
-    if (context.viewport_id != viewport ||
-        context.profile != window.profile.get()) {
-      continue;
-    }
-    Browser* owner = context.owner_browser;
-    if (owner && DisplayContextRegistry::GetInstance()->IsCommitted(context)) {
-      return BrowserExtensionWindowController::From(owner);
-    }
+  Browser* host =
+      LiveSpaceHostById(window.space_id.value().AsLowercaseString());
+  if (!host || host->profile() != window.profile.get()) {
+    return nullptr;
   }
-  // Ownerless logical windows fail closed. Picking an arbitrary physical tab
-  // owner conflates geometry/window operations with logical tab mutation and
-  // can create or update tabs in another space's host.
-  return nullptr;
+  return BrowserExtensionWindowController::From(host);
 }
 
-WindowController* ViewportControllerForWindow(
+// The PHYSICAL PROXY: window bounds/state answer through
+// the OS-focused viewport committed to the space, falling back to the most
+// recently focused committed one. Null when no viewport commits the space —
+// the caller then reports the cached last-proxy bounds with focused=false
+// (never the hidden host's geometry, and never another space's viewport).
+WindowController* ProxyControllerForWindow(
     const LogicalWindowSnapshot& window) {
-  const std::string viewport = window.viewport_id.value().AsLowercaseString();
-  for (const DisplayContext& context :
-       DisplayContextRegistry::GetInstance()->All()) {
-    if (context.viewport_id == viewport && context.viewport_browser) {
+  for (const DisplayContext& context : CommittedContextsForSpace(
+           window.space_id.value().AsLowercaseString())) {
+    if (context.viewport_browser) {
       return BrowserExtensionWindowController::From(context.viewport_browser);
     }
   }
-  return ControllerForWindow(window);
+  return nullptr;
+}
+
+// Last-proxy window metadata per space, so a committed-viewport-less
+// (background) space keeps reporting its last proxy's bounds/state. Presentation METADATA only —
+// never membership, order, or selection, which stay derived.
+struct CachedProxyMetadata {
+  bool always_on_top = false;
+  gfx::Rect bounds;
+  std::string state;
+};
+
+std::map<std::string, CachedProxyMetadata>& SpaceProxyMetadataCache() {
+  static base::NoDestructor<std::map<std::string, CachedProxyMetadata>> cache;
+  return *cache;
 }
 
 }  // namespace
@@ -610,8 +706,17 @@ void TangentExtensionApi::UnmountViewport(const std::string& viewport_id) {
     return;
   }
   EnsureEventBridgeInstalled();
-  ExtensionTopology::GetInstance()->RetireViewport(*viewport);
+  // Window = Space: a closing viewport retires NO logical window — the space
+  // and its host outlive every viewport. This runs from ~TangentBrowserView
+  // BEFORE the viewport's DisplayContext entry and workspace record unwind, so
+  // the world is re-derived with the closing viewport EXCLUDED: its focus
+  // contribution and any favorite it displayed drop out in one batch, and the
+  // space window survives (focused=false if this was its last OS-focused
+  // viewport).
+  UnmountingViewports().insert(viewport_id);
   CommittedHostObserver::GetInstance()->Reconcile();
+  ExtensionTopology::GetInstance()->EmitDiffs();
+  UnmountingViewports().erase(viewport_id);
 }
 
 // static
@@ -744,6 +849,30 @@ bool TangentExtensionApi::HasCurrentWindow(Profile* profile,
 }
 
 // static
+bool TangentExtensionApi::ShouldRejectWindowRemove(
+    Profile* profile,
+    int window_id,
+    bool include_incognito,
+    std::string* error) {
+  EnsureEventBridgeInstalled();
+  auto window = ExtensionTopology::GetInstance()->WindowById(
+      tangent::LogicalWindowId(window_id));
+  if (!window ||
+      !ProfileMatches(profile, window->profile.get(), include_incognito)) {
+    return false;
+  }
+  // Every Tangent logical window IS a space window (window = Space), and
+  // windows.remove on a space window is rejected: space lifecycle belongs to
+  // Tangent's UI, never to an extension call. Per-tab tabs.remove still works.
+  if (error) {
+    *error =
+        "Tangent spaces cannot be removed by extensions. Close tabs "
+        "individually with tabs.remove instead.";
+  }
+  return true;
+}
+
+// static
 int TangentExtensionApi::LogicalTabId(content::WebContents* contents) {
   EnsureEventBridgeInstalled();
   auto tab = ExtensionTopology::GetInstance()->TabForContents(contents);
@@ -768,28 +897,32 @@ int TangentExtensionApi::LogicalWindowId(WindowController* controller) {
     const InternalBrowserInfo* info =
         GetInternalBrowserInfo(browser->GetSessionID().id());
     if (info && info->role == InternalBrowserRole::kSpace) {
-      DisplayContext context = DisplayContextRegistry::GetInstance()->ForOwner(
-          browser->GetBrowserForMigrationOnly());
-      std::optional<ViewportId> viewport = ParseViewportId(context.viewport_id);
-      if (viewport) {
+      // A space host maps directly to its space's logical window (window =
+      // Space) — no viewport indirection.
+      if (std::optional<SpaceUuid> space = ParseSpaceId(info->space_id)) {
         if (auto window =
-                ExtensionTopology::GetInstance()->WindowForViewportAndProfile(
-                    *viewport, browser->GetProfile())) {
+                ExtensionTopology::GetInstance()->WindowForSpaceAndProfile(
+                    *space, browser->GetProfile())) {
           return window->id.value();
         }
       }
     }
+    // A visible viewport shell maps to its COMMITTED space's window.
     DisplayContext context = DisplayContextRegistry::GetInstance()->ForViewport(
         browser->GetBrowserForMigrationOnly());
-    std::optional<ViewportId> viewport = ParseViewportId(context.viewport_id);
-    if (viewport && context.profile) {
+    std::optional<SpaceUuid> space =
+        ParseSpaceId(TangentWorkspaceService::GetInstance()->CommittedSpaceId(
+            context.viewport_id));
+    if (space && context.profile) {
       if (auto window =
-              ExtensionTopology::GetInstance()->WindowForViewportAndProfile(
-                  *viewport, context.profile)) {
+              ExtensionTopology::GetInstance()->WindowForSpaceAndProfile(
+                  *space, context.profile)) {
         return window->id.value();
       }
     }
   }
+  // Per-tab fallback (covers the favorites host: a displayed favorite
+  // instance projects into the space window of the viewport displaying it).
   for (int i = 0; i < controller->GetTabCount(); ++i) {
     if (int window_id = LogicalWindowId(controller->GetWebContentsAt(i));
         window_id >= 0) {
@@ -860,20 +993,38 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
   }
 
   base::DictValue value;
-  if (WindowController* controller = ViewportControllerForWindow(*logical)) {
+  const std::string space_key = logical->space_id.value().AsLowercaseString();
+  if (WindowController* controller = ProxyControllerForWindow(*logical)) {
+    // Physical proxy: the focused-most viewport committed to the space.
     ui::BaseWindow* window = controller->window();
-    value.Set("alwaysOnTop",
-              window->GetZOrderLevel() == ui::ZOrderLevel::kFloatingWindow);
-    const gfx::Rect bounds = window->IsMinimized() ? window->GetRestoredBounds()
-                                                   : window->GetBounds();
-    value.Set("left", bounds.x());
-    value.Set("top", bounds.y());
-    value.Set("width", bounds.width());
-    value.Set("height", bounds.height());
-    value.Set("state", window->IsMinimized()    ? "minimized"
-                       : window->IsFullscreen() ? "fullscreen"
-                       : window->IsMaximized()  ? "maximized"
-                                                : "normal");
+    CachedProxyMetadata metadata;
+    metadata.always_on_top =
+        window->GetZOrderLevel() == ui::ZOrderLevel::kFloatingWindow;
+    metadata.bounds = window->IsMinimized() ? window->GetRestoredBounds()
+                                            : window->GetBounds();
+    metadata.state = window->IsMinimized()    ? "minimized"
+                     : window->IsFullscreen() ? "fullscreen"
+                     : window->IsMaximized()  ? "maximized"
+                                              : "normal";
+    value.Set("alwaysOnTop", metadata.always_on_top);
+    value.Set("left", metadata.bounds.x());
+    value.Set("top", metadata.bounds.y());
+    value.Set("width", metadata.bounds.width());
+    value.Set("height", metadata.bounds.height());
+    value.Set("state", metadata.state);
+    SpaceProxyMetadataCache()[space_key] = std::move(metadata);
+  } else if (auto cached = SpaceProxyMetadataCache().find(space_key);
+             cached != SpaceProxyMetadataCache().end()) {
+    // A committed-viewport-less (background) space reports its last proxy's
+    // bounds with focused=false. A space never yet
+    // presented by any viewport reports no bounds, like an ownerless window
+    // today.
+    value.Set("alwaysOnTop", cached->second.always_on_top);
+    value.Set("left", cached->second.bounds.x());
+    value.Set("top", cached->second.bounds.y());
+    value.Set("width", cached->second.bounds.width());
+    value.Set("height", cached->second.bounds.height());
+    value.Set("state", cached->second.state);
   }
   value.Set(extension_misc::kId, logical->id.value());
   value.Set("focused", logical->focused);

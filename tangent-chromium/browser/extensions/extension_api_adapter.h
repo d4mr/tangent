@@ -29,12 +29,13 @@ struct Tab;
 namespace tangent {
 
 // The sole adapter between Chromium's physical Browser/TabStripModel APIs and
-// Tangent's derived logical extension projection. Internal space hosts remain
-// valid mutation executors, but their SessionIDs and strip order never escape
-// through chrome.tabs/chrome.windows. The adapter owns the production
-// projection source (viewport -> committed space via TangentWorkspaceService
-// -> host TabStripModel) and the committed-host TabStripModel observer that
-// turns authoritative mutations into logical event batches.
+// Tangent's derived logical extension projection. Window = Space: one logical
+// window per live space host, under the space's profile. Internal space hosts
+// remain valid mutation executors, but their SessionIDs never escape through
+// chrome.tabs/chrome.windows. The adapter owns the production projection source
+// (space -> live host via TangentWorkspaceService -> host TabStripModel) and
+// the committed-host TabStripModel observer that turns authoritative mutations
+// into logical event batches.
 class TangentExtensionApi {
  public:
   TangentExtensionApi() = delete;
@@ -43,8 +44,10 @@ class TangentExtensionApi {
   // and emits one derived-projection diff batch. Idempotent: with no
   // authoritative change there is no batch.
   static bool Present(const std::string& viewport_id);
-  // Deterministic viewport retirement (viewport Browser teardown): emits
-  // removal events for the viewport's last emitted logical window.
+  // Viewport teardown seam. Window = Space: a closing viewport retires no
+  // logical window (the space host outlives it) — this re-derives with the
+  // closing viewport excluded, dropping its focus contribution and any
+  // appended displayed favorite in one batch.
   static void UnmountViewport(const std::string& viewport_id);
 
   // Logical lookup chokepoints used by ExtensionTabUtil/windows_util. On a
@@ -58,10 +61,11 @@ class TangentExtensionApi {
                          content::WebContents** out_contents,
                          int* out_physical_index);
   // Handles same-logical-window moves in workspace order by commanding the
-  // committed space host's TabStripModel; the observer/diff picks up the
-  // resulting projection change. `nullopt` means the id is not a Tangent
-  // logical tab and Chromium should use its stock path. Cross-logical-window
-  // moves return false and are left to viewport policy.
+  // space host's TabStripModel; the observer/diff picks up the resulting
+  // projection change. `nullopt` means the id is not a Tangent logical tab
+  // and Chromium should use its stock path. Cross-window moves fall to the
+  // stock path, which is the explicit host-to-host TabModel move between
+  // spaces.
   static std::optional<bool> MoveWithinLogicalWindow(
       int tab_id,
       content::BrowserContext* browser_context,
@@ -74,6 +78,17 @@ class TangentExtensionApi {
       Profile* profile,
       bool include_incognito);
   static bool HasCurrentWindow(Profile* profile, bool include_incognito);
+
+  // windows.remove on a Tangent space window is REJECTED with an error: space
+  // lifecycle belongs to Tangent's UI, never to an extension call. Returns true
+  // (filling `error`) when `window_id` resolves to a Tangent logical window for
+  // this profile; the WindowsRemoveFunction wiring hook consults this before
+  // closing anything. False means not a Tangent window — stock behavior
+  // applies.
+  static bool ShouldRejectWindowRemove(Profile* profile,
+                                       int window_id,
+                                       bool include_incognito,
+                                       std::string* error);
 
   static int LogicalTabId(content::WebContents* contents);
   static int LogicalWindowId(content::WebContents* contents);

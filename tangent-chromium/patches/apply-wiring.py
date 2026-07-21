@@ -2578,6 +2578,35 @@ EDITS = [
         "  }\n",
         "hidden hosts never flip split state.",
     ),
+    # Tangent: windows.remove on a logical SPACE window is rejected
+    # — space lifecycle belongs to
+    # Tangent's UI, never to an extension call. Without this guard the wired
+    # ResolveWindow hands WindowsRemoveFunction the hidden space host and
+    # Close() would tear it down.
+    (
+        "chrome/browser/extensions/api/tabs/tabs_api.cc",
+        "ExtensionFunction::ResponseAction WindowsRemoveFunction::Run() {\n"
+        "  std::optional<windows::Remove::Params> params =\n"
+        "      windows::Remove::Params::Create(args());\n"
+        "  EXTENSION_FUNCTION_VALIDATE(params);\n",
+        "ExtensionFunction::ResponseAction WindowsRemoveFunction::Run() {\n"
+        "  std::optional<windows::Remove::Params> params =\n"
+        "      windows::Remove::Params::Create(args());\n"
+        "  EXTENSION_FUNCTION_VALIDATE(params);\n"
+        "\n"
+        "  {\n"
+        "    // Tangent: a logical SPACE window may not be removed by an\n"
+        "    // extension (extension-model.md §4).\n"
+        "    std::string tangent_error;\n"
+        "    if (tangent::TangentExtensionApi::ShouldRejectWindowRemove(\n"
+        "            Profile::FromBrowserContext(browser_context()),\n"
+        "            params->window_id, include_incognito_information(),\n"
+        "            &tangent_error)) {\n"
+        "      return RespondNow(Error(std::move(tangent_error)));\n"
+        "    }\n"
+        "  }\n",
+        "ShouldRejectWindowRemove",
+    ),
     # Tangent: nil-hitTest draggable regions swallow scrollWheel too — AppKit
     # routes scrolls through the same hitTest that enables native drag, so the
     # space-switch swipe (a phase-encoded scroll stream forwarded to GPUI) died

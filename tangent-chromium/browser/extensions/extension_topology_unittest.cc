@@ -29,44 +29,43 @@ using DerivedTabFacts = ExtensionTopology::DerivedTabFacts;
 using DerivedWindowState = ExtensionTopology::DerivedWindowState;
 using Kind = ExtensionTopologyEvent::Kind;
 
-ViewportId NewViewportId() {
-  return ViewportId(base::Uuid::GenerateRandomV4());
-}
-
 SpaceUuid NewSpaceUuid() {
   return SpaceUuid(base::Uuid::GenerateRandomV4());
 }
 
-// Deterministic fake of the workspace-derived projection: each entry stands
-// in for "viewport -> committed space host TabStripModel".
+// Deterministic fake of the workspace-derived projection under window = Space:
+// each entry stands in for "space -> live space host TabStripModel". Viewports
+// do not exist at this seam — a viewport's only influence on the projection is
+// what the production source folds into the derived state (focused, the
+// appended displayed favorite), which tests set directly.
 class FakeProjectionSource final : public ExtensionTopology::ProjectionSource {
  public:
-  std::vector<ViewportId> Viewports() override {
-    std::vector<ViewportId> result;
-    for (const auto& [viewport_id, state] : windows_) {
-      result.push_back(viewport_id);
+  std::vector<SpaceUuid> Spaces() override {
+    std::vector<SpaceUuid> result;
+    for (const auto& [space_id, state] : windows_) {
+      result.push_back(space_id);
     }
     return result;
   }
 
   std::optional<DerivedWindowState> Derive(
-      const ViewportId& viewport_id) override {
-    auto it = windows_.find(viewport_id);
+      const SpaceUuid& space_id) override {
+    auto it = windows_.find(space_id);
     return it == windows_.end() ? std::nullopt
                                 : std::make_optional(it->second);
   }
 
   // std::map for reference stability: tests hold references across Upserts.
-  DerivedWindowState& Upsert(const ViewportId& viewport_id) {
-    return windows_[viewport_id];
+  DerivedWindowState& Upsert(const SpaceUuid& space_id) {
+    return windows_[space_id];
   }
 
-  void Remove(const ViewportId& viewport_id) { windows_.erase(viewport_id); }
+  void Remove(const SpaceUuid& space_id) { windows_.erase(space_id); }
 
   void Clear() { windows_.clear(); }
 
  private:
-  std::map<ViewportId, DerivedWindowState> windows_;
+  std::map<SpaceUuid, DerivedWindowState> windows_;
 };
 
 class ExtensionTopologyTest : public testing::Test {
@@ -100,10 +99,9 @@ class ExtensionTopologyTest : public testing::Test {
         profile ? profile : &profile_, nullptr);
   }
 
-  DerivedWindowState& AddViewport(const ViewportId& viewport_id,
-                                  Profile* profile = nullptr) {
-    DerivedWindowState& state = source_.Upsert(viewport_id);
-    state.space_id = NewSpaceUuid();
+  DerivedWindowState& AddSpace(const SpaceUuid& space_id,
+                               Profile* profile = nullptr) {
+    DerivedWindowState& state = source_.Upsert(space_id);
     state.profile = profile ? profile : &profile_;
     return state;
   }
@@ -121,6 +119,19 @@ class ExtensionTopologyTest : public testing::Test {
       result += static_cast<size_t>(std::ranges::count_if(
           batch, [kind](const ExtensionTopologyEvent& event) {
             return event.kind == kind;
+          }));
+    }
+    return result;
+  }
+
+  size_t CountTabEvents() const {
+    size_t result = 0;
+    for (const auto& batch : event_batches_) {
+      result += static_cast<size_t>(std::ranges::count_if(
+          batch, [](const ExtensionTopologyEvent& event) {
+            return event.kind != Kind::kWindowCreated &&
+                   event.kind != Kind::kWindowRemoved &&
+                   event.kind != Kind::kWindowPresentationChanged;
           }));
     }
     return result;
@@ -157,19 +168,20 @@ class ExtensionTopologyTest : public testing::Test {
 };
 
 TEST_F(ExtensionTopologyTest, WindowAndTabIdsAreStableAcrossEmitsAndReorders) {
-  const ViewportId viewport = NewViewportId();
+  const SpaceUuid space = NewSpaceUuid();
   content::WebContents* first = CreateWebContents();
   content::WebContents* second = CreateWebContents();
-  DerivedWindowState& state = AddViewport(viewport);
+  DerivedWindowState& state = AddSpace(space);
   AddTab(state, first);
   AddTab(state, second);
   state.active_index = 0;
   topology_->EmitDiffs();
 
   const std::optional<LogicalWindowSnapshot> window =
-      topology_->WindowForViewportAndProfile(viewport, &profile_);
+      topology_->WindowForSpaceAndProfile(space, &profile_);
   ASSERT_TRUE(window);
   ASSERT_EQ(window->tabs.size(), 2u);
+  EXPECT_EQ(window->space_id, space);
   const LogicalWindowId window_id = window->id;
   const ExtensionTabId first_id = window->tabs[0];
   const ExtensionTabId second_id = window->tabs[1];
@@ -179,13 +191,14 @@ TEST_F(ExtensionTopologyTest, WindowAndTabIdsAreStableAcrossEmitsAndReorders) {
   // Same durable identity through every lookup path.
   ASSERT_TRUE(topology_->TabForContents(first));
   EXPECT_EQ(topology_->TabForContents(first)->extension_tab_id, first_id);
+  EXPECT_EQ(topology_->TabForContents(first)->space_id, space);
   ASSERT_TRUE(topology_->TabByExtensionId(first_id));
   EXPECT_EQ(topology_->TabByExtensionId(first_id)->contents.get(), first);
   EXPECT_EQ(topology_->WindowsForProfile(&profile_).size(), 1u);
   EXPECT_TRUE(topology_->WindowsForProfile(&other_profile_).empty());
   ASSERT_TRUE(topology_->WindowById(window_id));
 
-  // Reorder in the authoritative (fake) model; ids must not change.
+  // Reorder in the authoritative (fake) host model; ids must not change.
   std::swap(state.tabs[0], state.tabs[1]);
   state.active_index = 1;  // Still `first`.
   topology_->EmitDiffs();
@@ -198,14 +211,14 @@ TEST_F(ExtensionTopologyTest, WindowAndTabIdsAreStableAcrossEmitsAndReorders) {
   EXPECT_EQ(tabs[0].index, 0u);
   EXPECT_EQ(tabs[1].index, 1u);
   EXPECT_TRUE(tabs[1].active);
-  EXPECT_EQ(topology_->WindowForViewportAndProfile(viewport, &profile_)->id,
+  EXPECT_EQ(topology_->WindowForSpaceAndProfile(space, &profile_)->id,
             window_id);
 }
 
 TEST_F(ExtensionTopologyTest, CommittedChangeEmitsOneLogicalBatch) {
-  const ViewportId viewport = NewViewportId();
+  const SpaceUuid space = NewSpaceUuid();
   content::WebContents* first = CreateWebContents();
-  DerivedWindowState& state = AddViewport(viewport);
+  DerivedWindowState& state = AddSpace(space);
   AddTab(state, first);
   state.active_index = 0;
   state.focused = true;
@@ -255,7 +268,8 @@ TEST_F(ExtensionTopologyTest, CommittedChangeEmitsOneLogicalBatch) {
   EXPECT_EQ(event_batches_[0][0].tab_changes,
             std::vector<LogicalTabChange>{LogicalTabChange::kPinned});
 
-  // Activate the other tab -> activation plus its highlight update.
+  // Activate the other tab (the host model's active follows the focused
+  // viewport) -> activation plus its highlight update.
   event_batches_.clear();
   state.active_index = 0;
   topology_->EmitDiffs();
@@ -275,34 +289,35 @@ TEST_F(ExtensionTopologyTest, CommittedChangeEmitsOneLogicalBatch) {
   EXPECT_FALSE(event_batches_[0][0].window->focused);
 }
 
-TEST_F(ExtensionTopologyTest, ProfileSwitchAllocatesFreshWindowId) {
-  const ViewportId viewport = NewViewportId();
+TEST_F(ExtensionTopologyTest, ProfileRebindAllocatesFreshWindowId) {
+  const SpaceUuid space = NewSpaceUuid();
   content::WebContents* contents = CreateWebContents();
-  DerivedWindowState& state = AddViewport(viewport);
+  DerivedWindowState& state = AddSpace(space);
   AddTab(state, contents);
   state.active_index = 0;
   topology_->EmitDiffs();
 
   const LogicalWindowId old_id =
-      topology_->WindowForViewportAndProfile(viewport, &profile_)->id;
+      topology_->WindowForSpaceAndProfile(space, &profile_)->id;
   event_batches_.clear();
 
-  // The viewport commits a space of another profile: derived window swaps
-  // profile and contents wholesale.
+  // The space rebinds to another profile (host retired and recreated under
+  // the new profile): the derived window swaps profile and contents
+  // wholesale, and no profile's event stream may observe one window id
+  // spanning two profiles.
   content::WebContents* other_contents = CreateWebContents(&other_profile_);
   state.profile = &other_profile_;
-  state.space_id = NewSpaceUuid();
   state.tabs.clear();
   AddTab(state, other_contents);
   state.active_index = 0;
   topology_->EmitDiffs();
 
   const std::optional<LogicalWindowSnapshot> new_window =
-      topology_->WindowForViewportAndProfile(viewport, &other_profile_);
+      topology_->WindowForSpaceAndProfile(space, &other_profile_);
   ASSERT_TRUE(new_window);
   EXPECT_NE(new_window->id, old_id);
   EXPECT_FALSE(topology_->WindowById(old_id));
-  EXPECT_FALSE(topology_->WindowForViewportAndProfile(viewport, &profile_));
+  EXPECT_FALSE(topology_->WindowForSpaceAndProfile(space, &profile_));
 
   // One batch: the old profile's window retires, the new one appears.
   ASSERT_EQ(event_batches_.size(), 1u);
@@ -321,15 +336,15 @@ TEST_F(ExtensionTopologyTest, ProfileSwitchAllocatesFreshWindowId) {
 }
 
 TEST_F(ExtensionTopologyTest, EventSinkMayQueryAndReenterEmit) {
-  const ViewportId viewport = NewViewportId();
+  const SpaceUuid space = NewSpaceUuid();
   content::WebContents* contents = CreateWebContents();
-  DerivedWindowState& state = AddViewport(viewport);
+  DerivedWindowState& state = AddSpace(space);
 
   bool queried_committed_tab = false;
   bool did_reenter = false;
   topology_->SetEventSink(base::BindRepeating(
       [](ExtensionTopology* topology, FakeProjectionSource* source,
-         const ViewportId* viewport,
+         const SpaceUuid* space,
          std::vector<ExtensionTopology::EventBatch>* batches,
          bool* queried_committed_tab, bool* did_reenter,
          ExtensionTopology::EventBatch batch) {
@@ -349,10 +364,10 @@ TEST_F(ExtensionTopologyTest, EventSinkMayQueryAndReenterEmit) {
         auto snapshot = topology->TabByExtensionId(*created_tab);
         *queried_committed_tab = snapshot && snapshot->contents;
         // Mutate the authority (fake host model) and re-enter the emitter.
-        source->Upsert(*viewport).tabs[0].pinned = true;
+        source->Upsert(*space).tabs[0].pinned = true;
         topology->EmitDiffs();
       },
-      topology_.get(), &source_, &viewport, &event_batches_,
+      topology_.get(), &source_, &space, &event_batches_,
       &queried_committed_tab, &did_reenter));
 
   AddTab(state, contents);
@@ -371,11 +386,11 @@ TEST_F(ExtensionTopologyTest, EventSinkMayQueryAndReenterEmit) {
 }
 
 TEST_F(ExtensionTopologyTest, DestroyedWebContentsRetiresIndexAndEmitsRemoval) {
-  const ViewportId viewport = NewViewportId();
+  const SpaceUuid space = NewSpaceUuid();
   std::unique_ptr<content::WebContents> doomed = CreateOwnedWebContents();
   content::WebContents* doomed_address = doomed.get();
   content::WebContents* survivor = CreateWebContents();
-  DerivedWindowState& state = AddViewport(viewport);
+  DerivedWindowState& state = AddSpace(space);
   AddTab(state, doomed.get());
   AddTab(state, survivor);
   state.active_index = 1;
@@ -408,20 +423,20 @@ TEST_F(ExtensionTopologyTest, DestroyedWebContentsRetiresIndexAndEmitsRemoval) {
 TEST_F(ExtensionTopologyTest, ProfileDestructionRetiresLogicalWindows) {
   auto profile = std::make_unique<TestingProfile>(
       base::CreateUniqueTempDirectoryScopedToTest());
-  const ViewportId viewport = NewViewportId();
-  AddViewport(viewport, profile.get());
+  const SpaceUuid space = NewSpaceUuid();
+  AddSpace(space, profile.get());
   topology_->EmitDiffs();
 
   const std::optional<LogicalWindowSnapshot> window =
-      topology_->WindowForViewportAndProfile(viewport, profile.get());
+      topology_->WindowForSpaceAndProfile(space, profile.get());
   ASSERT_TRUE(window);
   const LogicalWindowId window_id = window->id;
   event_batches_.clear();
 
-  // Mirror production teardown order: the viewport stops deriving the dying
-  // profile's space, then the profile is destroyed. Retirement must come
-  // from the profile observation, before keyed services shut down.
-  source_.Remove(viewport);
+  // Mirror production teardown order: the dying profile's space host stops
+  // deriving, then the profile is destroyed. Retirement must come from the
+  // profile observation, before keyed services shut down.
+  source_.Remove(space);
   profile.reset();
 
   ASSERT_EQ(event_batches_.size(), 1u);
@@ -432,20 +447,24 @@ TEST_F(ExtensionTopologyTest, ProfileDestructionRetiresLogicalWindows) {
   EXPECT_FALSE(topology_->WindowById(window_id));
 }
 
-TEST_F(ExtensionTopologyTest, RetireViewportEmitsRemovalFromCache) {
-  const ViewportId viewport = NewViewportId();
+TEST_F(ExtensionTopologyTest, SpaceHostRetirementEmitsWindowRemoval) {
+  const SpaceUuid space = NewSpaceUuid();
   content::WebContents* contents = CreateWebContents();
-  DerivedWindowState& state = AddViewport(viewport);
+  DerivedWindowState& state = AddSpace(space);
   AddTab(state, contents);
   state.active_index = 0;
   topology_->EmitDiffs();
   const LogicalWindowId window_id =
-      topology_->WindowForViewportAndProfile(viewport, &profile_)->id;
+      topology_->WindowForSpaceAndProfile(space, &profile_)->id;
+  const ExtensionTabId stable_tab_id =
+      topology_->TabForContents(contents)->extension_tab_id;
   event_batches_.clear();
 
-  // Viewport teardown retires from the emitted cache even though the source
-  // still derives (mid-teardown order independence).
-  topology_->RetireViewport(viewport);
+  // The space's host retires (space removal / rebind): the space leaves
+  // enumeration and the next emit retires the window. NOTE window = Space:
+  // viewport teardown never does this — only host lifetime does.
+  source_.Remove(space);
+  topology_->EmitDiffs();
 
   ASSERT_EQ(event_batches_.size(), 1u);
   ASSERT_EQ(event_batches_[0].size(), 2u);
@@ -453,35 +472,50 @@ TEST_F(ExtensionTopologyTest, RetireViewportEmitsRemovalFromCache) {
   EXPECT_TRUE(event_batches_[0][0].window_closing);
   EXPECT_EQ(event_batches_[0][1].kind, Kind::kWindowRemoved);
   EXPECT_FALSE(topology_->WindowById(window_id));
-  // The durable tab id survives retirement (the tab still lives in its host).
-  EXPECT_TRUE(topology_->TabForContents(contents));
+
+  // The durable extension tab id survives while its contents lives: host
+  // re-creation re-projects the SAME extension tab id under a fresh window
+  // id (windows.onCreated for the revived space).
+  DerivedWindowState& revived = AddSpace(space);
+  AddTab(revived, contents);
+  revived.active_index = 0;
+  topology_->EmitDiffs();
+  const std::optional<LogicalWindowSnapshot> new_window =
+      topology_->WindowForSpaceAndProfile(space, &profile_);
+  ASSERT_TRUE(new_window);
+  EXPECT_NE(new_window->id, window_id);
+  ASSERT_TRUE(topology_->TabForContents(contents));
+  EXPECT_EQ(topology_->TabForContents(contents)->window_id, new_window->id);
+  EXPECT_EQ(topology_->TabForContents(contents)->extension_tab_id,
+            stable_tab_id);
 }
 
-TEST_F(ExtensionTopologyTest, CrossViewportMoveEmitsDetachAttach) {
-  const ViewportId first_viewport = NewViewportId();
-  const ViewportId second_viewport = NewViewportId();
+TEST_F(ExtensionTopologyTest, CrossSpaceMoveEmitsDetachAttach) {
+  const SpaceUuid first_space = NewSpaceUuid();
+  const SpaceUuid second_space = NewSpaceUuid();
   content::WebContents* moved = CreateWebContents();
   content::WebContents* stays = CreateWebContents();
   content::WebContents* target_tab = CreateWebContents();
-  DerivedWindowState& first_state = AddViewport(first_viewport);
+  DerivedWindowState& first_state = AddSpace(first_space);
   AddTab(first_state, moved);
   AddTab(first_state, stays);
   first_state.active_index = 1;
-  DerivedWindowState& second_state = AddViewport(second_viewport);
+  DerivedWindowState& second_state = AddSpace(second_space);
   AddTab(second_state, target_tab);
   second_state.active_index = 0;
   topology_->EmitDiffs();
 
   const LogicalWindowId first_window =
-      topology_->WindowForViewportAndProfile(first_viewport, &profile_)->id;
+      topology_->WindowForSpaceAndProfile(first_space, &profile_)->id;
   const LogicalWindowId second_window =
-      topology_->WindowForViewportAndProfile(second_viewport, &profile_)->id;
+      topology_->WindowForSpaceAndProfile(second_space, &profile_)->id;
   const ExtensionTabId moved_id =
       topology_->TabForContents(moved)->extension_tab_id;
   event_batches_.clear();
 
-  // Explicit cross-space transaction lands the tab in the other committed
-  // host; one diff describes it as detach + attach with the stable id.
+  // The explicit cross-space host-to-host move (the ONLY way a tab changes
+  // windowId under window = Space) lands the tab in the other space's host; one
+  // diff describes it as detach + attach with the stable id.
   first_state.tabs.erase(first_state.tabs.begin());
   first_state.active_index = 0;
   AddTab(second_state, moved);
@@ -500,13 +534,14 @@ TEST_F(ExtensionTopologyTest, CrossViewportMoveEmitsDetachAttach) {
   EXPECT_EQ(attached->tab->window_id, second_window);
   EXPECT_EQ(attached->tab->index, 1u);
   EXPECT_EQ(topology_->TabForContents(moved)->window_id, second_window);
+  EXPECT_EQ(topology_->TabForContents(moved)->space_id, second_space);
 }
 
 TEST_F(ExtensionTopologyTest, OpenerResolvesInWindowAndClearsOnRemoval) {
-  const ViewportId viewport = NewViewportId();
+  const SpaceUuid space = NewSpaceUuid();
   content::WebContents* opener = CreateWebContents();
   content::WebContents* child = CreateWebContents();
-  DerivedWindowState& state = AddViewport(viewport);
+  DerivedWindowState& state = AddSpace(space);
   AddTab(state, opener);
   AddTab(state, child);
   state.tabs[1].opener_contents = opener;
@@ -536,73 +571,148 @@ TEST_F(ExtensionTopologyTest, OpenerResolvesInWindowAndClearsOnRemoval) {
   EXPECT_FALSE(topology_->TabForContents(child)->opener_tab_id);
 }
 
-TEST_F(ExtensionTopologyTest, SameSpaceViewportsProjectPerViewportActiveTabs) {
-  // Multi-window same-space: two viewports legitimately
-  // project the SAME host tabs — one logical window per viewport — while
-  // window.active differs per viewport (each viewport's displayed tab).
-  const ViewportId first_viewport = NewViewportId();
-  const ViewportId second_viewport = NewViewportId();
+TEST_F(ExtensionTopologyTest, SameSpaceViewportsProjectOneLogicalWindow) {
+  // Window = Space: two OS windows displaying one space are ONE logical
+  // extension window with ONE windowId and ONE active tab — the host's active,
+  // which follows the focused viewport. Viewports do not exist at the
+  // projection seam, so multi-viewport display cannot even be expressed as a
+  // second window: the space derives exactly once.
+  const SpaceUuid space = NewSpaceUuid();
   content::WebContents* first_tab = CreateWebContents();
   content::WebContents* second_tab = CreateWebContents();
 
-  DerivedWindowState& first_state = AddViewport(first_viewport);
-  AddTab(first_state, first_tab);
-  AddTab(first_state, second_tab);
-  first_state.active_index = 0;
-
-  DerivedWindowState& second_state = AddViewport(second_viewport);
-  second_state.space_id = first_state.space_id;
-  AddTab(second_state, first_tab);
-  AddTab(second_state, second_tab);
-  second_state.active_index = 1;
+  DerivedWindowState& state = AddSpace(space);
+  AddTab(state, first_tab);
+  AddTab(state, second_tab);
+  state.active_index = 0;
+  state.focused = true;  // Some viewport committed to the space is focused.
   topology_->EmitDiffs();
 
-  const std::optional<LogicalWindowSnapshot> first_window =
-      topology_->WindowForViewportAndProfile(first_viewport, &profile_);
-  const std::optional<LogicalWindowSnapshot> second_window =
-      topology_->WindowForViewportAndProfile(second_viewport, &profile_);
-  ASSERT_TRUE(first_window);
-  ASSERT_TRUE(second_window);
-  EXPECT_NE(first_window->id, second_window->id);
+  // Exactly one logical window exists for the profile — and it is the
+  // space's.
+  const std::vector<LogicalWindowSnapshot> windows =
+      topology_->WindowsForProfile(&profile_);
+  ASSERT_EQ(windows.size(), 1u);
+  EXPECT_EQ(windows[0].space_id, space);
+  EXPECT_EQ(CountEvents(Kind::kWindowCreated), 1u);
 
-  // A physical tab keeps ONE stable extension id across both projections.
-  ASSERT_EQ(first_window->tabs.size(), 2u);
-  ASSERT_EQ(second_window->tabs.size(), 2u);
-  EXPECT_EQ(first_window->tabs, second_window->tabs);
+  // Both tabs carry that single windowId; active is the host's active tab.
+  const std::optional<LogicalWindowSnapshot> window =
+      topology_->WindowForSpaceAndProfile(space, &profile_);
+  ASSERT_TRUE(window);
+  ASSERT_EQ(window->tabs.size(), 2u);
+  EXPECT_EQ(window->active_tab, window->tabs[0]);
+  EXPECT_EQ(topology_->TabForContents(first_tab)->window_id, window->id);
+  EXPECT_EQ(topology_->TabForContents(second_tab)->window_id, window->id);
+  const std::vector<LogicalTabSnapshot> tabs =
+      topology_->TabsForWindow(window->id);
+  ASSERT_EQ(tabs.size(), 2u);
+  EXPECT_TRUE(tabs[0].active);
+  EXPECT_FALSE(tabs[1].active);
+}
 
-  // Per-viewport active: each logical window reports its own displayed tab.
-  EXPECT_EQ(first_window->active_tab, first_window->tabs[0]);
-  EXPECT_EQ(second_window->active_tab, second_window->tabs[1]);
-  const std::vector<LogicalTabSnapshot> first_tabs =
-      topology_->TabsForWindow(first_window->id);
-  const std::vector<LogicalTabSnapshot> second_tabs =
-      topology_->TabsForWindow(second_window->id);
-  ASSERT_EQ(first_tabs.size(), 2u);
-  ASSERT_EQ(second_tabs.size(), 2u);
-  EXPECT_TRUE(first_tabs[0].active);
-  EXPECT_FALSE(first_tabs[1].active);
-  EXPECT_FALSE(second_tabs[0].active);
-  EXPECT_TRUE(second_tabs[1].active);
+TEST_F(ExtensionTopologyTest, FocusFlipBetweenSameSpaceViewportsEmitsNothing) {
+  // A focus flip between two viewports committed to the SAME space changes no
+  // projected fact: the window stays focused, tabs never move (focus NEVER
+  // moves tabs), and the host's active tab is untouched. The topology must emit
+  // NO batch at all.
+  const SpaceUuid space = NewSpaceUuid();
+  content::WebContents* contents = CreateWebContents();
+  DerivedWindowState& state = AddSpace(space);
+  AddTab(state, contents);
+  state.active_index = 0;
+  state.focused = true;
+  topology_->EmitDiffs();
+  event_batches_.clear();
+
+  // OS focus moves from one committed viewport of the space to another: the
+  // derived state is IDENTICAL (focused stays true; membership, order, and
+  // active are the host's). Re-deriving must be a no-op.
+  topology_->EmitDiffs();
+  EXPECT_TRUE(event_batches_.empty());
+}
+
+TEST_F(ExtensionTopologyTest, CrossSpaceFocusFlipEmitsOnlyWindowMetadata) {
+  // Focus moving between viewports committed to DIFFERENT spaces is window
+  // METADATA only: focus loss then gain, no tab events of any kind.
+  const SpaceUuid first_space = NewSpaceUuid();
+  const SpaceUuid second_space = NewSpaceUuid();
+  content::WebContents* first_tab = CreateWebContents();
+  content::WebContents* second_tab = CreateWebContents();
+  DerivedWindowState& first_state = AddSpace(first_space);
+  AddTab(first_state, first_tab);
+  first_state.active_index = 0;
+  first_state.focused = true;
+  DerivedWindowState& second_state = AddSpace(second_space);
+  AddTab(second_state, second_tab);
+  second_state.active_index = 0;
+  second_state.focused = false;
+  topology_->EmitDiffs();
+  event_batches_.clear();
+
+  first_state.focused = false;
+  second_state.focused = true;
+  topology_->EmitDiffs();
+
+  ASSERT_EQ(event_batches_.size(), 1u);
+  ASSERT_EQ(event_batches_[0].size(), 2u);
+  EXPECT_EQ(CountTabEvents(), 0u);
+  // Losses before gains: the visible sequence ends on the focused window.
+  EXPECT_EQ(event_batches_[0][0].kind, Kind::kWindowPresentationChanged);
+  EXPECT_FALSE(event_batches_[0][0].window->focused);
+  EXPECT_EQ(event_batches_[0][1].kind, Kind::kWindowPresentationChanged);
+  EXPECT_TRUE(event_batches_[0][1].window->focused);
+  EXPECT_EQ(event_batches_[0][1].window->space_id, second_space);
+}
+
+TEST_F(ExtensionTopologyTest, BackgroundSpaceStillEnumeratesUnfocused) {
+  // A space with no committed viewport is still a real logical window (its host
+  // and tabs exist; docs/tab-model.md): enumerable with focused=false,
+  // queryable by id, and its host-model mutations still emit logical events
+  // (e.g. a background-space tabs.create).
+  const SpaceUuid space = NewSpaceUuid();
+  content::WebContents* contents = CreateWebContents();
+  DerivedWindowState& state = AddSpace(space);
+  AddTab(state, contents);
+  state.active_index = 0;
+  state.focused = false;
+  topology_->EmitDiffs();
+
+  const std::vector<LogicalWindowSnapshot> windows =
+      topology_->WindowsForProfile(&profile_);
+  ASSERT_EQ(windows.size(), 1u);
+  EXPECT_FALSE(windows[0].focused);
+  ASSERT_TRUE(topology_->WindowById(windows[0].id));
+  EXPECT_EQ(CountEvents(Kind::kWindowPresentationChanged), 0u);
+
+  // Mutating the background host still projects.
+  event_batches_.clear();
+  content::WebContents* created = CreateWebContents();
+  AddTab(state, created);
+  topology_->EmitDiffs();
+  ASSERT_EQ(event_batches_.size(), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabCreated), 1u);
+  EXPECT_EQ(topology_->TabForContents(created)->window_id, windows[0].id);
 }
 
 TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
-  // Favorites-host spec, 2026-07-20 (extension-model.md "favorites host"):
-  // when a viewport displays a FAVORITE, the production adapter derives the
-  // logical window as the committed host's tabs PLUS the displayed favorite
-  // instance appended LAST, with active = it. This exercises the topology
-  // side of that contract: the appended tab gets a stable extension id, is
-  // the window's active tab, and deactivating it (space-tab selection
-  // removes the appended entry) diffs cleanly back.
-  const ViewportId viewport = NewViewportId();
+  // The displayed favorite, per space (docs/extension-model.md): while a
+  // viewport committed to the space displays a FAVORITE, the production adapter
+  // derives the space's logical window as the host's tabs PLUS the displayed
+  // instance appended LAST, with active = it. This exercises the topology side
+  // of that contract: the appended tab gets a stable extension id, is the
+  // window's active tab, and deactivating it (space-tab selection removes the
+  // appended entry) diffs cleanly back.
+  const SpaceUuid space = NewSpaceUuid();
   content::WebContents* host_tab = CreateWebContents();
   content::WebContents* favorite_instance = CreateWebContents();
 
-  DerivedWindowState& state = AddViewport(viewport);
+  DerivedWindowState& state = AddSpace(space);
   AddTab(state, host_tab);
   state.active_index = 0;
   topology_->EmitDiffs();
   const std::optional<LogicalWindowSnapshot> before =
-      topology_->WindowForViewportAndProfile(viewport, &profile_);
+      topology_->WindowForSpaceAndProfile(space, &profile_);
   ASSERT_TRUE(before);
   ASSERT_EQ(before->tabs.size(), 1u);
 
@@ -612,7 +722,7 @@ TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
   topology_->EmitDiffs();
 
   const std::optional<LogicalWindowSnapshot> with_favorite =
-      topology_->WindowForViewportAndProfile(viewport, &profile_);
+      topology_->WindowForSpaceAndProfile(space, &profile_);
   ASSERT_TRUE(with_favorite);
   ASSERT_EQ(with_favorite->tabs.size(), 2u);
   EXPECT_EQ(with_favorite->id, before->id);
@@ -633,7 +743,7 @@ TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
   topology_->EmitDiffs();
 
   const std::optional<LogicalWindowSnapshot> after =
-      topology_->WindowForViewportAndProfile(viewport, &profile_);
+      topology_->WindowForSpaceAndProfile(space, &profile_);
   ASSERT_TRUE(after);
   ASSERT_EQ(after->tabs.size(), 1u);
   EXPECT_EQ(after->active_tab, after->tabs[0]);

@@ -21,7 +21,7 @@ namespace tangent {
 
 namespace {
 
-bool IsValid(const ViewportId& id) {
+bool IsValid(const SpaceUuid& id) {
   return id.value().is_valid();
 }
 
@@ -117,22 +117,23 @@ void ExtensionTopology::EmitDiffs() {
     return;
   }
 
-  const std::vector<ViewportId> viewports = source_->Viewports();
+  const std::vector<SpaceUuid> spaces = source_->Spaces();
   std::map<LogicalWindowId, EmittedProjectionCache> current;
-  for (const ViewportId& viewport_id : viewports) {
+  for (const SpaceUuid& space_id : spaces) {
     if (std::optional<EmittedProjectionCache> projection =
-            ProjectViewport(viewport_id)) {
+            ProjectSpace(space_id)) {
       const LogicalWindowId window_id = projection->window.id;
       current.emplace(window_id, std::move(*projection));
     }
   }
 
-  // A viewport that disappeared from enumeration is gone for good (viewport
-  // UUIDs are process-unique); drop its logical window id with it.
-  const std::set<ViewportId> live_viewports(viewports.begin(),
-                                            viewports.end());
+  // A space that disappeared from enumeration lost its live host (retired,
+  // rebound, or closing). Its window id retires with it; a later host
+  // re-creation is a fresh logical window (windows.onCreated), mirroring the
+  // removal the diff below emits.
+  const std::set<SpaceUuid> live_spaces(spaces.begin(), spaces.end());
   for (auto it = window_index_.begin(); it != window_index_.end();) {
-    if (!live_viewports.contains(it->first)) {
+    if (!live_spaces.contains(it->first)) {
       it = window_index_.erase(it);
     } else {
       ++it;
@@ -147,34 +148,14 @@ void ExtensionTopology::EmitDiffs() {
   FlushBatch(std::move(batch));
 }
 
-void ExtensionTopology::RetireViewport(const ViewportId& viewport_id) {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!IsValid(viewport_id)) {
-    return;
-  }
-  EventBatch batch;
-  auto window_it = window_index_.find(viewport_id);
-  if (window_it != window_index_.end()) {
-    auto cache_it = emit_diff_cache_.find(window_it->second.id);
-    if (cache_it != emit_diff_cache_.end()) {
-      AppendRetirementEvents(cache_it->second, batch);
-      emit_diff_cache_.erase(cache_it);
-    }
-    window_index_.erase(window_it);
-  }
-  ReconcileLifetimeObservers();
-  FlushBatch(std::move(batch));
-}
-
 std::optional<LogicalWindowSnapshot> ExtensionTopology::WindowById(
     LogicalWindowId window_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  for (const auto& [viewport_id, record] : window_index_) {
+  for (const auto& [space_id, record] : window_index_) {
     if (record.id != window_id) {
       continue;
     }
-    std::optional<EmittedProjectionCache> projection =
-        ProjectViewport(viewport_id);
+    std::optional<EmittedProjectionCache> projection = ProjectSpace(space_id);
     // Deriving may have allocated a fresh id (profile changed); the requested
     // id is then stale and resolves to nothing.
     if (projection && projection->window.id == window_id) {
@@ -186,14 +167,13 @@ std::optional<LogicalWindowSnapshot> ExtensionTopology::WindowById(
 }
 
 std::optional<LogicalWindowSnapshot>
-ExtensionTopology::WindowForViewportAndProfile(const ViewportId& viewport_id,
-                                               Profile* profile) {
+ExtensionTopology::WindowForSpaceAndProfile(const SpaceUuid& space_id,
+                                            Profile* profile) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!IsValid(viewport_id) || !profile) {
+  if (!IsValid(space_id) || !profile) {
     return std::nullopt;
   }
-  std::optional<EmittedProjectionCache> projection =
-      ProjectViewport(viewport_id);
+  std::optional<EmittedProjectionCache> projection = ProjectSpace(space_id);
   if (projection && projection->window.profile.get() == profile) {
     return std::move(projection->window);
   }
@@ -207,9 +187,8 @@ std::vector<LogicalWindowSnapshot> ExtensionTopology::WindowsForProfile(
   if (!source_ || !profile) {
     return result;
   }
-  for (const ViewportId& viewport_id : source_->Viewports()) {
-    std::optional<EmittedProjectionCache> projection =
-        ProjectViewport(viewport_id);
+  for (const SpaceUuid& space_id : source_->Spaces()) {
+    std::optional<EmittedProjectionCache> projection = ProjectSpace(space_id);
     if (projection && projection->window.profile.get() == profile) {
       result.push_back(std::move(projection->window));
     }
@@ -223,9 +202,8 @@ std::optional<LogicalTabSnapshot> ExtensionTopology::TabByUuid(
   if (!source_) {
     return std::nullopt;
   }
-  for (const ViewportId& viewport_id : source_->Viewports()) {
-    std::optional<EmittedProjectionCache> projection =
-        ProjectViewport(viewport_id);
+  for (const SpaceUuid& space_id : source_->Spaces()) {
+    std::optional<EmittedProjectionCache> projection = ProjectSpace(space_id);
     if (!projection) {
       continue;
     }
@@ -254,9 +232,8 @@ std::optional<LogicalTabSnapshot> ExtensionTopology::TabForContents(
   if (!contents || !source_) {
     return std::nullopt;
   }
-  for (const ViewportId& viewport_id : source_->Viewports()) {
-    std::optional<EmittedProjectionCache> projection =
-        ProjectViewport(viewport_id);
+  for (const SpaceUuid& space_id : source_->Spaces()) {
+    std::optional<EmittedProjectionCache> projection = ProjectSpace(space_id);
     if (!projection) {
       continue;
     }
@@ -272,12 +249,11 @@ std::optional<LogicalTabSnapshot> ExtensionTopology::TabForContents(
 std::vector<LogicalTabSnapshot> ExtensionTopology::TabsForWindow(
     LogicalWindowId window_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  for (const auto& [viewport_id, record] : window_index_) {
+  for (const auto& [space_id, record] : window_index_) {
     if (record.id != window_id) {
       continue;
     }
-    std::optional<EmittedProjectionCache> projection =
-        ProjectViewport(viewport_id);
+    std::optional<EmittedProjectionCache> projection = ProjectSpace(space_id);
     if (projection && projection->window.id == window_id) {
       return std::move(projection->tabs);
     }
@@ -301,17 +277,17 @@ void ExtensionTopology::ResetForTesting() {
 }
 
 std::optional<ExtensionTopology::EmittedProjectionCache>
-ExtensionTopology::ProjectViewport(const ViewportId& viewport_id) {
-  if (!source_ || !IsValid(viewport_id)) {
+ExtensionTopology::ProjectSpace(const SpaceUuid& space_id) {
+  if (!source_ || !IsValid(space_id)) {
     return std::nullopt;
   }
-  std::optional<DerivedWindowState> derived = source_->Derive(viewport_id);
+  std::optional<DerivedWindowState> derived = source_->Derive(space_id);
   if (!derived || !derived->profile) {
     return std::nullopt;
   }
   Profile* profile = derived->profile;
 
-  WindowIndexRecord& window_record = window_index_[viewport_id];
+  WindowIndexRecord& window_record = window_index_[space_id];
   if (!IsValid(window_record.id) || window_record.profile.get() != profile) {
     window_record.id = LogicalWindowId(SessionID::NewUnique().id());
     window_record.profile = profile->GetWeakPtr();
@@ -338,9 +314,8 @@ ExtensionTopology::ProjectViewport(const ViewportId& viewport_id) {
   EmittedProjectionCache projection;
   LogicalWindowSnapshot& window = projection.window;
   window.id = window_record.id;
-  window.viewport_id = viewport_id;
+  window.space_id = space_id;
   window.profile = profile->GetWeakPtr();
-  window.mounted = true;
   window.focused = derived->focused;
 
   for (const DerivedTabFacts& facts : derived->tabs) {
@@ -356,8 +331,7 @@ ExtensionTopology::ProjectViewport(const ViewportId& viewport_id) {
     tab.tangent_tab_id = tab_uuid;
     tab.extension_tab_id = tab_record.extension_tab_id;
     tab.window_id = window.id;
-    tab.viewport_id = viewport_id;
-    tab.space_id = derived->space_id;
+    tab.space_id = space_id;
     tab.profile = profile->GetWeakPtr();
     tab.contents = contents->GetWeakPtr();
     tab.index = projection.tabs.size();
@@ -449,6 +423,10 @@ ExtensionTopology::EventBatch ExtensionTopology::DiffProjections(
     size_t index = 0;
     raw_ptr<const LogicalTabSnapshot> tab = nullptr;
   };
+  // By-tab-id keying is correct by construction under window = Space: a tab
+  // lives in exactly one space host, and a displayed favorite instance is
+  // claimed by at most one viewport, so no tab appears in two windows of one
+  // projection.
   auto index_tabs =
       [](const std::map<LogicalWindowId, EmittedProjectionCache>&
              projections) {

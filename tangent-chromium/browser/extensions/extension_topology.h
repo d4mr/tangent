@@ -36,28 +36,41 @@ namespace tangent {
 
 // Extension-facing IDs are process-lifetime identities. They deliberately do
 // not reuse the physical Browser/TabStripModel SessionIDs of internal space
-// hosts. Persistent workspace identity remains TangentTabUuid/ViewportId.
+// hosts. Persistent workspace identity remains TangentTabUuid/SpaceUuid.
 using LogicalWindowId = base::StrongAlias<class LogicalWindowIdTag, int32_t>;
 using ExtensionTabId = base::StrongAlias<class ExtensionTabIdTag, int32_t>;
-using ViewportId = base::StrongAlias<class ViewportIdTag, base::Uuid>;
+// Workspace viewport identity, used only at the adapter's viewport seams
+// (Present/UnmountViewport); viewports are not logical windows.
+// Tag deliberately NOT named ViewportIdTag: an elaborated-type-specifier in
+// a template argument REUSES a visible prior declaration instead of
+// declaring anew, so a tangent-level ViewportIdTag makes
+// workspace_state.h's `class ViewportIdTag` (namespace tangent::workspace)
+// silently bind to THIS tag in any TU that includes this header first —
+// an ODR/link mismatch against workspace_state.o.
+using ViewportId = base::StrongAlias<class TopologyViewportIdTag, base::Uuid>;
 using TangentTabUuid = base::StrongAlias<class TangentTabUuidTag, base::Uuid>;
 using SpaceUuid = base::StrongAlias<class SpaceUuidTag, base::Uuid>;
 
+// The logical extension window IS the space (docs/tab-model.md,
+// docs/extension-model.md): one logical window per space, under the space's
+// profile, whose tabs/order/active project from the space host's TabStripModel.
+// `focused` is true iff any viewport committed to the space is OS-focused; at
+// most one logical window is focused process-wide.
 struct LogicalWindowSnapshot {
   LogicalWindowId id{0};
-  ViewportId viewport_id{base::Uuid()};
+  SpaceUuid space_id{base::Uuid()};
   base::WeakPtr<Profile> profile;
-  bool mounted = false;
   bool focused = false;
   std::vector<ExtensionTabId> tabs;
   std::optional<ExtensionTabId> active_tab;
 };
 
+// A tab has exactly one windowId — its space — which changes only on an
+// explicit cross-space move. Focus never moves tabs between logical windows.
 struct LogicalTabSnapshot {
   TangentTabUuid tangent_tab_id{base::Uuid()};
   ExtensionTabId extension_tab_id{0};
   LogicalWindowId window_id{0};
-  ViewportId viewport_id{base::Uuid()};
   SpaceUuid space_id{base::Uuid()};
   base::WeakPtr<Profile> profile;
   base::WeakPtr<content::WebContents> contents;
@@ -79,7 +92,6 @@ enum class LogicalTabChange {
 };
 
 enum class LogicalWindowChange {
-  kMounted,
   kFocused,
 };
 
@@ -108,27 +120,29 @@ struct ExtensionTopologyEvent {
 };
 
 // Process-wide, UI-sequence READ-ONLY projection plus stable extension-integer
-// ID index over the workspace authorities.
+// ID index over the workspace authorities (docs/tab-model.md;
+// docs/extension-model.md). Window = Space: one TabStripModel ↔ one logical
+// window; there is no per-viewport window and no rehoming rule.
 //
 // Stored state is exactly:
 //   - the extension-integer-ID index (TangentTabId UUID <-> extension tab id,
-//     keyed also by WebContents), and per-viewport logical window ids;
+//     keyed also by WebContents), and per-space logical window ids;
 //   - an emit-diff cache of the last EMITTED projection, used only to compute
 //     event batches.
 //
 // Logical membership, order, selection, pinning, groups, splits, and openers
 // are never stored here. Every query derives them on demand through the
-// installed ProjectionSource: viewport -> committed space
-// (TangentWorkspaceService) -> host TabStripModel. There is no mutation API;
-// mutating extension calls command the authoritative host model and the
-// committed-host observer re-derives and diffs.
+// installed ProjectionSource: space -> live space host (TangentWorkspaceService)
+// -> host TabStripModel. There is no mutation API; mutating extension calls
+// command the authoritative host model and the committed-host observer
+// re-derives and diffs.
 class ExtensionTopology : public ProfileObserver {
  public:
   using EventBatch = std::vector<ExtensionTopologyEvent>;
   using EventSink = base::RepeatingCallback<void(EventBatch)>;
 
-  // Per-tab facts read straight off the committed space host's TabStripModel
-  // by the projection source. Transient call input; never stored.
+  // Per-tab facts read straight off the space host's TabStripModel by the
+  // projection source. Transient call input; never stored.
   struct DerivedTabFacts {
     raw_ptr<content::WebContents> contents = nullptr;
     bool pinned = false;
@@ -138,15 +152,18 @@ class ExtensionTopology : public ProfileObserver {
     raw_ptr<content::WebContents> opener_contents = nullptr;
   };
 
-  // One viewport's derived logical window: its committed space under that
-  // space's profile. Absent when the viewport has no committed, live host.
+  // One SPACE's derived logical window under that space's profile. Absent
+  // when the space has no live host. `tabs`/`active_index` are the host
+  // model's order and active tab, except that a displayed FAVORITE instance
+  // is appended LAST with active_index = it (the production source resolves
+  // it from the focused-most committed viewport displaying one). `focused`
+  // is true iff any viewport committed to the space is OS-focused.
   struct DerivedWindowState {
     DerivedWindowState();
     DerivedWindowState(const DerivedWindowState&);
     DerivedWindowState& operator=(const DerivedWindowState&);
     ~DerivedWindowState();
 
-    SpaceUuid space_id{base::Uuid()};
     raw_ptr<Profile> profile = nullptr;
     bool focused = false;
     std::optional<size_t> active_index;
@@ -154,16 +171,16 @@ class ExtensionTopology : public ProfileObserver {
   };
 
   // Pull seam to the workspace authorities. Production (installed by
-  // TangentExtensionApi) resolves viewport -> committed space via
-  // TangentWorkspaceService and reads the host TabStripModel; tests install a
-  // deterministic fake. The topology never retains what this returns beyond
-  // the emit-diff cache below.
+  // TangentExtensionApi) enumerates the live space hosts via
+  // TangentWorkspaceService and reads each host TabStripModel; tests install
+  // a deterministic fake. The topology never retains what this returns
+  // beyond the emit-diff cache below.
   class ProjectionSource {
    public:
     virtual ~ProjectionSource() = default;
-    virtual std::vector<ViewportId> Viewports() = 0;
+    virtual std::vector<SpaceUuid> Spaces() = 0;
     virtual std::optional<DerivedWindowState> Derive(
-        const ViewportId& viewport_id) = 0;
+        const SpaceUuid& space_id) = 0;
   };
 
   static ExtensionTopology* GetInstance();
@@ -171,23 +188,21 @@ class ExtensionTopology : public ProfileObserver {
   void SetEventSink(EventSink sink);
   void SetProjectionSource(ProjectionSource* source);
 
-  // Derives every viewport's projection from the source, diffs it against the
-  // last emitted projection, overwrites the emit-diff cache wholesale, and
-  // emits one logical event batch. Called from the presentation-commit seam
-  // and from the committed-host TabStripModel observer.
+  // Derives every live space's projection from the source, diffs it against
+  // the last emitted projection, overwrites the emit-diff cache wholesale,
+  // and emits one logical event batch. Called from the presentation-commit
+  // seam and from the committed-host TabStripModel observer. A space that
+  // stopped enumerating (host retired) has its window removal emitted here;
+  // viewport unmount does NOT retire a window — the space and its host
+  // outlive any viewport.
   void EmitDiffs();
-
-  // Deterministic retirement for a closing viewport: emits removal events for
-  // whatever was last emitted for it (independent of derivability mid-
-  // teardown) and drops its logical window id.
-  void RetireViewport(const ViewportId& viewport_id);
 
   // Queries — derived on demand. They may lazily allocate stable IDs into the
   // index for newly observed tabs/windows but never emit events and never
   // store derived facts.
   std::optional<LogicalWindowSnapshot> WindowById(LogicalWindowId window_id);
-  std::optional<LogicalWindowSnapshot> WindowForViewportAndProfile(
-      const ViewportId& viewport_id,
+  std::optional<LogicalWindowSnapshot> WindowForSpaceAndProfile(
+      const SpaceUuid& space_id,
       Profile* profile);
   std::vector<LogicalWindowSnapshot> WindowsForProfile(Profile* profile);
   std::optional<LogicalTabSnapshot> TabByUuid(const TangentTabUuid& tab_id);
@@ -213,9 +228,9 @@ class ExtensionTopology : public ProfileObserver {
   };
   struct WindowIndexRecord {
     LogicalWindowId id{0};
-    // The profile the id was allocated for. A viewport committing a space of
-    // a different profile gets a fresh logical window id, so no profile's
-    // event stream ever observes one id spanning two profiles.
+    // The profile the id was allocated for. A space rebound to a different
+    // profile gets a fresh logical window id, so no profile's event stream
+    // ever observes one id spanning two profiles.
     base::WeakPtr<Profile> profile;
   };
 
@@ -236,10 +251,9 @@ class ExtensionTopology : public ProfileObserver {
   ExtensionTopology();
   ~ExtensionTopology() override;
 
-  // Derives one viewport's projection through the source and maps it through
+  // Derives one space's projection through the source and maps it through
   // the ID index (allocating ids for newly observed windows/tabs).
-  std::optional<EmittedProjectionCache> ProjectViewport(
-      const ViewportId& viewport_id);
+  std::optional<EmittedProjectionCache> ProjectSpace(const SpaceUuid& space_id);
   TabIndexRecord& EnsureTabIndexed(const TangentTabUuid& tab_id,
                                    content::WebContents* contents,
                                    Profile* profile);
@@ -266,7 +280,9 @@ class ExtensionTopology : public ProfileObserver {
   std::map<TangentTabUuid, TabIndexRecord> tab_index_;
   std::map<ExtensionTabId, TangentTabUuid> tab_by_extension_id_;
   std::map<uintptr_t, TangentTabUuid> tab_by_contents_;
-  std::map<ViewportId, WindowIndexRecord> window_index_;
+  // Per-space logical window ids. Stable for the space host's lifetime; a
+  // profile rebind (which retires and recreates the host) allocates fresh.
+  std::map<SpaceUuid, WindowIndexRecord> window_index_;
 
   // See EmittedProjectionCache: diff input only, never an authority.
   std::map<LogicalWindowId, EmittedProjectionCache> emit_diff_cache_;
