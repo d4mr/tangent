@@ -1,0 +1,29 @@
+# Copyright 2026 The Tangent Authors
+
+# Real-BrowserView browser-test sources for the tangent_browser_tests
+# harness (docs/authority-restoration-plan.md Phase 1.0). These run
+# InProcessBrowserTest-class tests against the production TangentBrowserView
+# and internal-host code. The GPUI dylib is absent in the test environment;
+# InitGpuiBridgeMac returns 0 and every gpui-gated path no-ops by design.
+
+source_set("browser_tests") {
+  testonly = true
+  defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+
+  sources = [ "tangent_steal_characterization_browsertest.mm" ]
+
+  deps = [
+    "//base",
+    "//chrome/browser",
+    "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui",
+    "//chrome/test:test_support",
+    "//chrome/test:test_support_ui",
+    "//content/public/browser",
+    "//content/test:test_support",
+    "//testing/gtest",
+    "//url",
+  ]
+
+  frameworks = [ "AppKit.framework" ]
+}

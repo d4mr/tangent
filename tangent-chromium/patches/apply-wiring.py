@@ -2461,6 +2461,33 @@ EDITS = [
         '    "//tangent/browser/workspace:unit_tests",\n',
         "//tangent/browser/saved_tabs:unit_tests",
     ),
+    # Tangent's minimal real-BrowserView harness (authority-restoration-plan
+    # Phase 1.0): an InProcessBrowserTest-class binary over the production
+    # TangentBrowserView/internal-host code, without building the full
+    # browser_tests suite. The GPUI dylib is absent under the harness;
+    # InitGpuiBridgeMac returns 0 and gpui-gated paths no-op by design.
+    (
+        "chrome/test/BUILD.gn",
+        'if (!is_android) {\n  static_library("webrtc_browser_tests_base") {\n',
+        "if (!is_android) {\n"
+        '  test("tangent_browser_tests") {\n'
+        "    use_xvfb = use_xvfb_in_this_config\n"
+        '    configs += [ ":disable_thinlto_cache_flags" ]\n'
+        '    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]\n'
+        "    deps = [\n"
+        '      ":browser_tests_runner",\n'
+        '      ":test_support",\n'
+        '      ":test_support_ui",\n'
+        '      "//chrome:packed_resources",\n'
+        '      "//chrome:resources",\n'
+        '      "//chrome:strings",\n'
+        '      "//tangent/browser/test:browser_tests",\n'
+        "    ]\n"
+        "  }\n"
+        "\n"
+        '  static_library("webrtc_browser_tests_base") {\n',
+        'test("tangent_browser_tests")',
+    ),
     # Permanent space hosts are real normal Browsers for Chromium ownership,
     # but they are not user-visible windows and must never leak into session
     # sync or stock recently-closed state.
