@@ -43,11 +43,12 @@ struct Space {
   // Profile directory basename (e.g. "Default", "Profile 1").
   std::string profile_key;
   // Per-space theme (persisted). `theme_colors` holds up to 4 "#rrggbb" seed
-  // strings (empty = default dark), `theme_grain` is 0..1, `theme_appearance`
-  // is 0 (dark) or 1 (light).
+  // strings (empty = default dark), `theme_grain` and `theme_translucency`
+  // are 0..1, `theme_appearance` is 0 (dark) or 1 (light).
   std::vector<std::string> theme_colors;
   double theme_grain = 0.0;
   int theme_appearance = 0;
+  double theme_translucency = 0.0;
 };
 
 // Persistence adapter for the process-global space catalog stored outside any

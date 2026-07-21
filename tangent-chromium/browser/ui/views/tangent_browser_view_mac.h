@@ -142,6 +142,10 @@ void WindowClearGhostGpuiMac(uintptr_t handle);
 // (a future empty-state surface reads it).
 void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty);
 
+// Whole-frame native glass. The existing visual-effect backdrop stays visible
+// for Landing regardless; outside Landing it is active only above zero.
+void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency);
+
 void WindowToggleSidebarGpuiMac(uintptr_t handle);
 
 // NSWindow key-state changed: gpui gates caret blink, hover states, and focus
@@ -175,11 +179,12 @@ struct GpuiSpaceInfo {
   std::string profile_id;
   std::string profile_name;
   // Per-space theme: up to 4 seed colors packed 0xRRGGBBAA (0 = unset;
-  // all-unset falls back to the default dark theme), grain 0..1, and
-  // appearance (0 = dark, 1 = light).
+  // all-unset falls back to the default dark theme), grain/translucency 0..1,
+  // and appearance (0 = dark, 1 = light).
   std::array<uint32_t, 4> seed_colors{};
   float grain = 0.f;
   uint8_t appearance = 0;
+  float translucency = 0.f;
 };
 
 // A saved tab belonging to a space's SavedTabGroup.

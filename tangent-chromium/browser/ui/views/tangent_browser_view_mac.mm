@@ -45,11 +45,13 @@
 // the web-content NSView and a resize drag could never start there. Empty
 // while the sidebar is collapsed. Set via SetSidebarResizeZoneGpuiMac.
 @property(nonatomic, assign) NSRect resizeZoneTopDown;
-// Frosted-glass backdrop for the empty state. Lives at the BACK of the same
-// content view (below both this host view and the web-content NSView), so it
-// only ever shows through the transparent GPUI hole + transparent empty-state
-// content layer — never over live web content. Weak: the content view owns it.
+// Frosted-glass backdrop for Landing and whole-frame space glass. Lives at
+// the BACK of the same content view (below this host view and web content), so it
+// only ever shows through GPUI transparency (and Landing's transparent content
+// layer) — never over live web content. Weak: the content view owns it.
 @property(nonatomic, weak) NSVisualEffectView* backdropView;
+@property(nonatomic, assign) BOOL tangentEmpty;
+@property(nonatomic, assign) CGFloat themeTranslucency;
 @end
 
 namespace tangent {
@@ -67,6 +69,8 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
 @synthesize interceptEvents = _interceptEvents;
 @synthesize resizeZoneTopDown = _resizeZoneTopDown;
 @synthesize backdropView = _backdropView;
+@synthesize tangentEmpty = _tangentEmpty;
+@synthesize themeTranslucency = _themeTranslucency;
 
 // `local` is an UNFLIPPED view-local point (the view is not flipped —
 // flipping would mirror the hosted Metal layer); the zones are stored
@@ -241,6 +245,8 @@ struct FFISpaceInfo {
   uint32_t seed_colors[4];
   float grain;
   uint8_t appearance;
+  // Whole-frame glass strength; appended LAST (append-only ABI).
+  float translucency;
 };
 struct FFISavedTabInfo {
   uint8_t id[16];
@@ -1101,18 +1107,18 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
           << content_view_was_layer_backed
           << " after=" << [content_view wantsLayer];
 
-  // Frosted-glass backdrop for the empty state, inserted at the BACK of the
-  // content view (below the web-content NSView and the GPUI host view added
+  // Frosted-glass backdrop for Landing and themed window glass, inserted at
+  // the BACK of the content view (below web content and the GPUI host view added
   // below). behindWindow blending samples the desktop behind the whole window
   // and blurs it, so the empty island reads as frosted glass instead of a raw
   // transparent hole (the window is already setOpaque:NO / clear background
   // for the desktop show-through, which behindWindow blending requires).
   //
   // View-order invariant: this MUST stay at the bottom of the stack. It is
-  // only visible where everything above it is transparent — the GPUI hole and
-  // the empty-state content layer (SetBackgroundVisible(false)). When a real
-  // page shows, the opaque web-content layer fully occludes it AND we hide it
-  // (WindowSetEmptyGpuiMac(false)); it never sits over web content.
+  // only visible where everything above it is transparent — translucent GPUI
+  // chrome, or the GPUI hole + Landing content layer
+  // (SetBackgroundVisible(false)). Real web content is opaque above it, so the
+  // effect never sits over page pixels.
   NSVisualEffectView* backdrop_view =
       [[NSVisualEffectView alloc] initWithFrame:[content_view bounds]];
   [backdrop_view setMaterial:NSVisualEffectMaterialUnderWindowBackground];
@@ -1120,8 +1126,8 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   [backdrop_view setState:NSVisualEffectStateActive];
   [backdrop_view
       setAutoresizingMask:(NSViewWidthSizable | NSViewHeightSizable)];
-  // Hidden until the window enters the empty state; WindowSetEmptyGpuiMac
-  // toggles it. (Web content, not this view, backs the non-empty window.)
+  // Hidden until the window enters Landing or its active space enables glass;
+  // the corresponding setters toggle it. Web content remains opaque above it.
   [backdrop_view setHidden:YES];
   [content_view addSubview:backdrop_view
                 positioned:NSWindowBelow
@@ -1164,6 +1170,8 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   TangentGpuiHostView* host_view = static_cast<TangentGpuiHostView*>(gpui_view);
   host_view.tangentHandle = handle;
   host_view.backdropView = backdrop_view;
+  host_view.tangentEmpty = NO;
+  host_view.themeTranslucency = 0.0;
   if (!g_host_views) {
     g_host_views = [NSMutableDictionary dictionary];
   }
@@ -1220,11 +1228,29 @@ void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty) {
   if (handle && g_api.window_set_empty) {
     g_api.window_set_empty(reinterpret_cast<void*>(handle), empty);
   }
-  // Show the frosted-glass backdrop only while the window is empty; when a page
-  // shows it is hidden so the blur never runs behind opaque web content.
+  // Landing always shows the native material. A non-empty window keeps it only
+  // while its active space has nonzero translucency.
   TangentGpuiHostView* host_view =
       g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
-  [host_view.backdropView setHidden:!empty];
+  host_view.tangentEmpty = empty;
+  [host_view.backdropView
+      setHidden:!empty && host_view.themeTranslucency <= 0.0];
+}
+
+void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle,
+                                       double translucency) {
+  if (!handle) {
+    return;
+  }
+  TangentGpuiHostView* host_view =
+      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  if (!host_view) {
+    return;
+  }
+  const CGFloat clamped = std::clamp(translucency, 0.0, 1.0);
+  host_view.themeTranslucency = clamped;
+  [host_view.backdropView
+      setHidden:!host_view.tangentEmpty && clamped <= 0.0];
 }
 
 void WindowToggleSidebarGpuiMac(uintptr_t handle) {
@@ -1479,6 +1505,7 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
               ffi_space.seed_colors);
     ffi_space.grain = space.grain;
     ffi_space.appearance = space.appearance;
+    ffi_space.translucency = space.translucency;
     ffi_spaces.push_back(ffi_space);
   }
 

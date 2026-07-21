@@ -206,7 +206,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         break;
       case 18:
         state.SetSpaceTheme(space, {"#112233", (b & 1) ? "#abcdef" : "#445566"},
-                            static_cast<double>(a) / 255.0, b % 2);
+                            static_cast<double>(a) / 255.0, b % 2,
+                            static_cast<double>(b) / 255.0);
         break;
       case 19: {
         const WorkspaceSnapshot snapshot = state.Snapshot();

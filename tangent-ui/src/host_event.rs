@@ -229,6 +229,7 @@ pub enum HostEvent {
         grain: f32,
         #[serde(serialize_with = "appearance_code")]
         appearance: crate::theme::Appearance,
+        translucency: f32,
     },
 
     // --- Window ---
@@ -387,10 +388,11 @@ mod tests {
                 colors: vec!["#aabbcc".into()],
                 grain: 0.5,
                 appearance: crate::theme::Appearance::Dark,
+                translucency: 0.4,
             }
             .to_json()
             .unwrap(),
-            r##"{"type":"space_theme_changed","space_id":"s","colors":["#aabbcc"],"grain":0.5,"appearance":0}"##
+            r##"{"type":"space_theme_changed","space_id":"s","colors":["#aabbcc"],"grain":0.5,"appearance":0,"translucency":0.4}"##
         );
     }
 }

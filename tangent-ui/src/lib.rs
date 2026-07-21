@@ -272,6 +272,8 @@ pub struct SpaceInfo {
     pub grain: f32,
     /// Resolved appearance: 0 = dark, 1 = light.
     pub appearance: u8,
+    /// Whole-frame native-glass strength, 0..=1. Appended last for ABI.
+    pub translucency: f32,
 }
 
 /// A saved tab belonging to a space's SavedTabGroup. Pushed as a bitmap
@@ -394,7 +396,12 @@ pub struct PaletteSuggestionInfo {
 /// (`0`) words are dropped; an empty result yields the Midnight default via
 /// [`SpaceTheme::default_dark`]'s resolve path. Gradient stop offsets do not
 /// exist on the wire: they are always implicit (even spacing).
-fn space_theme_from_ffi(seed_colors: &[u32; 4], grain: f32, appearance: u8) -> SpaceTheme {
+fn space_theme_from_ffi(
+    seed_colors: &[u32; 4],
+    grain: f32,
+    appearance: u8,
+    translucency: f32,
+) -> SpaceTheme {
     let seeds: Vec<_> = seed_colors
         .iter()
         .filter_map(|word| hsla_from_rgba_u32(*word))
@@ -409,12 +416,14 @@ fn space_theme_from_ffi(seed_colors: &[u32; 4], grain: f32, appearance: u8) -> S
         let mut base = SpaceTheme::default_dark();
         base.grain = grain;
         base.appearance = appearance;
+        base.translucency = translucency.clamp(0.0, 1.0);
         return base;
     }
     SpaceTheme {
         seed_colors: seeds,
         grain,
         appearance,
+        translucency: translucency.clamp(0.0, 1.0),
     }
 }
 
@@ -500,7 +509,12 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
                     icon: c_str_to_string(space.icon),
                     profile_id: c_str_to_string(space.profile_id),
                     profile_name: c_str_to_string(space.profile_name),
-                    theme: space_theme_from_ffi(&space.seed_colors, space.grain, space.appearance),
+                    theme: space_theme_from_ffi(
+                        &space.seed_colors,
+                        space.grain,
+                        space.appearance,
+                        space.translucency,
+                    ),
                 })
                 .collect();
 

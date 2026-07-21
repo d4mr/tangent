@@ -397,6 +397,8 @@ pub enum PickerDrag {
     /// ring (pointer angle drives the value); otherwise vertical drag-to-
     /// rotate (1 degree per 1.2 px).
     Knob { angular: bool },
+    /// Whole-frame native glass slider (x -> translucency).
+    Translucency,
 }
 
 /// Where a drag gesture started; decides what dropping means.
@@ -1003,7 +1005,10 @@ mod saved_tree_tests {
         // Slot 0: before url 1 — root index 0.
         assert_eq!(
             saved_slot_target(&saved, space, &none, 0),
-            SavedDropTarget { parent_folder: None, index: 0 }
+            SavedDropTarget {
+                parent_folder: None,
+                index: 0
+            }
         );
         // Slot 2: directly under folder 2's header — its first child.
         assert_eq!(
@@ -1016,7 +1021,10 @@ mod saved_tree_tests {
         // Slot 5: before url 6 — root, after folder 2.
         assert_eq!(
             saved_slot_target(&saved, space, &none, 5),
-            SavedDropTarget { parent_folder: None, index: 2 }
+            SavedDropTarget {
+                parent_folder: None,
+                index: 2
+            }
         );
         // Slot past the end: append at the space root.
         assert_eq!(
@@ -1031,7 +1039,10 @@ mod saved_tree_tests {
         collapsed.insert(Uuid::from_u128(2));
         assert_eq!(
             saved_slot_target(&saved, space, &collapsed, 2),
-            SavedDropTarget { parent_folder: None, index: 2 }
+            SavedDropTarget {
+                parent_folder: None,
+                index: 2
+            }
         );
     }
 }
@@ -1092,7 +1103,10 @@ mod content_hole_rect_tests {
         for sidebar in [160.25, 220.5, 239.75, 300.9] {
             let (x, y, w, h) = content_hole_rect(w_win, h_win, sidebar);
             // Covers the island's left/top edges...
-            assert!(x as f32 <= sidebar, "sidebar {sidebar}: x {x} uncovers left");
+            assert!(
+                x as f32 <= sidebar,
+                "sidebar {sidebar}: x {x} uncovers left"
+            );
             assert_eq!(y, 44);
             // ...and reaches (at least) the frame gutters on the right and
             // bottom: right gutter starts at W - 8, bottom strip at H - 8.

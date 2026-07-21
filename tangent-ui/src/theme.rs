@@ -52,13 +52,15 @@ impl Appearance {
 /// seed = a flat frame; N seeds = a gradient through them at even offsets —
 /// gradient stop POSITIONS are always implicit, there is no user offset
 /// control. An empty vec falls back to the Midnight default. `grain` is the
-/// texture knob's detent value in 0..=1. Wire format unchanged: seed hex
-/// strings + grain + appearance through `SetSpaceTheme`.
+/// texture knob's detent value in 0..=1; `translucency` is the whole-frame
+/// native-glass strength in 0..=1. The wire carries all four values through
+/// `SetSpaceTheme`.
 #[derive(Clone, Debug)]
 pub struct SpaceTheme {
     pub seed_colors: Vec<Hsla>,
     pub grain: f32,
     pub appearance: Appearance,
+    pub translucency: f32,
 }
 
 impl Default for SpaceTheme {
@@ -137,13 +139,11 @@ impl SpaceTheme {
     /// A short ring of presets as space themes, in order. Index 0 is the
     /// default (Midnight).
     pub fn preset_ring() -> Vec<SpaceTheme> {
-        [
-            "Midnight", "Deep Sea", "Pine", "Merlot", "Slate", "Linen",
-        ]
-        .iter()
-        .filter_map(|name| PRESETS.iter().find(|preset| preset.name == *name))
-        .map(ThemePreset::space_theme)
-        .collect()
+        ["Midnight", "Deep Sea", "Pine", "Merlot", "Slate", "Linen"]
+            .iter()
+            .filter_map(|name| PRESETS.iter().find(|preset| preset.name == *name))
+            .map(ThemePreset::space_theme)
+            .collect()
     }
 
     /// The **Linen** light preset: warm paper, light ink.
@@ -162,17 +162,20 @@ impl SpaceTheme {
     pub fn next_preset(&self) -> SpaceTheme {
         let ring = Self::preset_ring();
         let current = ring.iter().position(|p| p.approx_eq(self));
-        match current {
+        let mut next = match current {
             Some(ix) => ring[(ix + 1) % ring.len()].clone(),
             None => ring[1].clone(),
-        }
+        };
+        next.translucency = self.translucency;
+        next
     }
 
     /// Cheap fuzzy equality for preset matching (the full seed list + grain +
-    /// appearance — the whole theme derives from those). The list lengths
-    /// must match: a multi-seed theme never equals a single-seed preset even
-    /// when the primaries coincide. Also used by the theme picker to
-    /// highlight the preset chip matching the active space.
+    /// appearance). Translucency is deliberately independent: changing the
+    /// window glass must not erase the selected color preset. The list
+    /// lengths must match: a multi-seed theme never equals a single-seed
+    /// preset even when the primaries coincide. Also used by the theme picker
+    /// to highlight the preset chip matching the active space.
     pub fn approx_eq(&self, other: &SpaceTheme) -> bool {
         if self.appearance != other.appearance || (self.grain - other.grain).abs() > 0.02 {
             return false;
@@ -183,9 +186,7 @@ impl SpaceTheme {
                 .iter()
                 .zip(&other.seed_colors)
                 .all(|(a, b)| {
-                    (a.h - b.h).abs() < 0.01
-                        && (a.s - b.s).abs() < 0.02
-                        && (a.l - b.l).abs() < 0.02
+                    (a.h - b.h).abs() < 0.01 && (a.s - b.s).abs() < 0.02 && (a.l - b.l).abs() < 0.02
                 })
     }
 }
@@ -222,6 +223,7 @@ impl ThemePreset {
             seed_colors: vec![self.seed().to_hsla()],
             grain: self.grain,
             appearance: self.appearance,
+            translucency: 0.0,
         }
     }
 }
@@ -231,18 +233,102 @@ impl ThemePreset {
 /// neutrals (Graphite, Fog) are cool-tinted, never grey-brown, which is what
 /// keeps them out of mud.
 pub const PRESETS: [ThemePreset; 12] = [
-    ThemePreset { name: "Midnight", l: 0.22, s: 0.70, h_deg: 288.0, grain: 0.00, appearance: Appearance::Dark },
-    ThemePreset { name: "Deep Sea", l: 0.27, s: 0.90, h_deg: 235.0, grain: 0.25, appearance: Appearance::Dark },
-    ThemePreset { name: "Pine", l: 0.28, s: 0.85, h_deg: 152.0, grain: 0.50, appearance: Appearance::Dark },
-    ThemePreset { name: "Merlot", l: 0.26, s: 0.85, h_deg: 15.0, grain: 0.25, appearance: Appearance::Dark },
-    ThemePreset { name: "Slate", l: 0.55, s: 0.80, h_deg: 265.0, grain: 0.25, appearance: Appearance::Dark },
-    ThemePreset { name: "Mauve", l: 0.58, s: 0.80, h_deg: 335.0, grain: 0.25, appearance: Appearance::Dark },
-    ThemePreset { name: "Sage", l: 0.62, s: 0.80, h_deg: 145.0, grain: 0.50, appearance: Appearance::Light },
-    ThemePreset { name: "Clay", l: 0.62, s: 0.85, h_deg: 45.0, grain: 0.50, appearance: Appearance::Light },
-    ThemePreset { name: "Linen", l: 0.90, s: 0.70, h_deg: 85.0, grain: 0.25, appearance: Appearance::Light },
-    ThemePreset { name: "Shell", l: 0.87, s: 0.80, h_deg: 15.0, grain: 0.25, appearance: Appearance::Light },
-    ThemePreset { name: "Graphite", l: 0.27, s: 0.28, h_deg: 265.0, grain: 0.25, appearance: Appearance::Dark },
-    ThemePreset { name: "Fog", l: 0.89, s: 0.25, h_deg: 250.0, grain: 0.00, appearance: Appearance::Light },
+    ThemePreset {
+        name: "Midnight",
+        l: 0.22,
+        s: 0.70,
+        h_deg: 288.0,
+        grain: 0.00,
+        appearance: Appearance::Dark,
+    },
+    ThemePreset {
+        name: "Deep Sea",
+        l: 0.27,
+        s: 0.90,
+        h_deg: 235.0,
+        grain: 0.25,
+        appearance: Appearance::Dark,
+    },
+    ThemePreset {
+        name: "Pine",
+        l: 0.28,
+        s: 0.85,
+        h_deg: 152.0,
+        grain: 0.50,
+        appearance: Appearance::Dark,
+    },
+    ThemePreset {
+        name: "Merlot",
+        l: 0.26,
+        s: 0.85,
+        h_deg: 15.0,
+        grain: 0.25,
+        appearance: Appearance::Dark,
+    },
+    ThemePreset {
+        name: "Slate",
+        l: 0.55,
+        s: 0.80,
+        h_deg: 265.0,
+        grain: 0.25,
+        appearance: Appearance::Dark,
+    },
+    ThemePreset {
+        name: "Mauve",
+        l: 0.58,
+        s: 0.80,
+        h_deg: 335.0,
+        grain: 0.25,
+        appearance: Appearance::Dark,
+    },
+    ThemePreset {
+        name: "Sage",
+        l: 0.62,
+        s: 0.80,
+        h_deg: 145.0,
+        grain: 0.50,
+        appearance: Appearance::Light,
+    },
+    ThemePreset {
+        name: "Clay",
+        l: 0.62,
+        s: 0.85,
+        h_deg: 45.0,
+        grain: 0.50,
+        appearance: Appearance::Light,
+    },
+    ThemePreset {
+        name: "Linen",
+        l: 0.90,
+        s: 0.70,
+        h_deg: 85.0,
+        grain: 0.25,
+        appearance: Appearance::Light,
+    },
+    ThemePreset {
+        name: "Shell",
+        l: 0.87,
+        s: 0.80,
+        h_deg: 15.0,
+        grain: 0.25,
+        appearance: Appearance::Light,
+    },
+    ThemePreset {
+        name: "Graphite",
+        l: 0.27,
+        s: 0.28,
+        h_deg: 265.0,
+        grain: 0.25,
+        appearance: Appearance::Dark,
+    },
+    ThemePreset {
+        name: "Fog",
+        l: 0.89,
+        s: 0.25,
+        h_deg: 250.0,
+        grain: 0.00,
+        appearance: Appearance::Light,
+    },
 ];
 
 /// Preset hues in degrees, deduplicated — the puck's hue snap set.
@@ -380,6 +466,8 @@ impl Default for FrameMetrics {
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub appearance: Appearance,
+    /// Stored whole-frame glass strength, clamped to 0..=1.
+    pub translucency: f32,
 
     // --- Frame surfaces -----------------------------------------------------
     /// Derived gradient stops, top to bottom (>= 1). One entry = solid frame.
@@ -478,6 +566,10 @@ impl Theme {
     /// ramp.
     pub fn resolve(input: &SpaceTheme) -> Self {
         let dark = input.appearance.is_dark();
+        let translucency = input.translucency.clamp(0.0, 1.0);
+        // Keep a deliberate space-color tint even at maximum glass. Zero is
+        // exactly alpha 1, preserving the pre-glass render byte-for-byte.
+        let frame_alpha = 1.0 - 0.82 * translucency;
 
         // 1) Stored seeds -> constrained manifold seeds (+ recovered dial `s`
         // each), already re-projected across the appearance bands: the seeds
@@ -486,7 +578,14 @@ impl Theme {
         // livable surface.
         let seeds = input.manifold_seeds();
         let (seed, _s) = seeds[0];
-        let frame_stops: Vec<Hsla> = seeds.iter().map(|(seed, _)| seed.to_hsla()).collect();
+        let accent = oklch::accent(seed, dark).to_hsla();
+        let accent_tint = 0.16 * translucency;
+        let frame_stops: Vec<Hsla> = seeds
+            .iter()
+            .map(|(seed, _)| {
+                lerp_hsla(seed.to_hsla(), accent, accent_tint).alpha(frame_alpha)
+            })
+            .collect();
         let frame_offsets = even_offsets(frame_stops.len());
         // The representative solid color: the seed itself for a flat theme,
         // the gradient's midpoint otherwise (the middle seed for odd counts,
@@ -529,7 +628,6 @@ impl Theme {
 
         // 5) Accent: the PRIMARY (first) seed's hue lifted into a legible
         //    band with a floored chroma boost (oklch::accent).
-        let accent = oklch::accent(seed, dark).to_hsla();
         // Soft accent: floor saturation, lift lightness — for ghost slots and
         // low-emphasis identity marks (review #3 P1-4).
         let accent_soft = hsla(
@@ -548,11 +646,12 @@ impl Theme {
 
         Self {
             appearance: input.appearance,
+            translucency,
             top_bar_bg: frame_stops[0],
             viewport_top_bg: if input.appearance == Appearance::Light {
-                hsla(0.0, 0.0, 1.0, 1.0)
+                hsla(0.0, 0.0, 1.0, frame_alpha)
             } else {
-                hsla(0.0, 0.0, 0.125, 1.0)
+                hsla(0.0, 0.0, 0.125, frame_alpha)
             },
             edge_bg: *frame_stops.last().expect("non-empty"),
             frame_stops,
@@ -644,7 +743,12 @@ impl Theme {
         // Appearance is binary; flip at the travel's midpoint. (Nothing
         // paints from it directly — glass keys off palette luminance — but
         // the mirror must not read "light" over a still-dark frame.)
-        out.appearance = if t < 0.5 { from.appearance } else { to.appearance };
+        out.appearance = if t < 0.5 {
+            from.appearance
+        } else {
+            to.appearance
+        };
+        out.translucency = from.translucency + (to.translucency - from.translucency) * t;
         // Surfaces.
         out.frame_base = lerp_hsla(from.frame_base, to.frame_base, t);
         out.top_bar_bg = lerp_hsla(from.top_bar_bg, to.top_bar_bg, t);
@@ -1259,6 +1363,7 @@ mod tests {
             ],
             grain: 0.0,
             appearance: Appearance::Dark,
+            translucency: 0.0,
         }
     }
 
@@ -1299,6 +1404,7 @@ mod tests {
             ],
             grain: 0.0,
             appearance: Appearance::Dark,
+            translucency: 0.0,
         });
         assert_eq!(two.frame_stops.len(), 2);
         assert_eq!(two.frame_offsets, vec![0.0, 1.0]);
@@ -1330,6 +1436,7 @@ mod tests {
             ],
             grain: 0.0,
             appearance: Appearance::Dark,
+            translucency: 0.0,
         });
         assert_eq!(four.frame_stops.len(), 4);
         assert_eq!(four.frame_offsets, even_offsets(4));
@@ -1386,7 +1493,13 @@ mod tests {
             // wobbles with hex quantization of low-chroma seeds (±1/255 per
             // channel moves C by ~0.002, i.e. s by up to ~0.06 where the
             // budget is small).
-            assert!((s - preset.s).abs() < 0.06, "{}: s {} != {}", preset.name, s, preset.s);
+            assert!(
+                (s - preset.s).abs() < 0.06,
+                "{}: s {} != {}",
+                preset.name,
+                s,
+                preset.s
+            );
         }
     }
 
@@ -1399,6 +1512,7 @@ mod tests {
             seed_colors: vec![hsla(255.0 / 360.0, 0.18, 0.14, 1.0)],
             grain: 0.0,
             appearance: Appearance::Dark,
+            translucency: 0.0,
         };
         // The in-memory constant re-hexes as #201d2a under f32 rounding; the
         // host-stored bytes are #211d2a. Both must upgrade.
@@ -1433,6 +1547,7 @@ mod tests {
             seed_colors: vec![hsla(0.33, 1.0, 0.5, 1.0)],
             grain: 0.0,
             appearance: Appearance::Dark,
+            translucency: 0.0,
         };
         let (seed, s) = neon.manifold_seed();
         assert!(seed.c <= oklch::c_max(seed.l, seed.h_deg) + 1e-5);
@@ -1476,8 +1591,14 @@ mod tests {
         let seeds = mixed.manifold_seeds();
         assert_eq!(seeds.len(), 3);
         assert!(seeds[1].0.c <= oklch::c_max(seeds[1].0.l, seeds[1].0.h_deg) + 1e-5);
-        assert_hexish(seeds[0].0.to_hsla(), &hsla_to_rgb_hex(stored.seed_colors[0]));
-        assert_hexish(seeds[2].0.to_hsla(), &hsla_to_rgb_hex(stored.seed_colors[2]));
+        assert_hexish(
+            seeds[0].0.to_hsla(),
+            &hsla_to_rgb_hex(stored.seed_colors[0]),
+        );
+        assert_hexish(
+            seeds[2].0.to_hsla(),
+            &hsla_to_rgb_hex(stored.seed_colors[2]),
+        );
     }
 
     /// A dark seed under Light appearance re-projects across the bands
@@ -1533,6 +1654,27 @@ mod tests {
     }
 
     #[test]
+    fn translucency_preserves_opaque_zero_and_keeps_a_tint_at_max() {
+        let opaque = Theme::resolve(&SpaceTheme::default_dark());
+        assert_eq!(opaque.translucency, 0.0);
+        assert_eq!(opaque.frame_base.a, 1.0);
+        assert_eq!(opaque.viewport_top_bg.a, 1.0);
+
+        let glass = Theme::resolve(&SpaceTheme {
+            translucency: 1.0,
+            ..SpaceTheme::default_dark()
+        });
+        assert_eq!(glass.translucency, 1.0);
+        assert!((glass.frame_base.a - 0.18).abs() < 1e-6);
+        assert!((glass.viewport_top_bg.a - 0.18).abs() < 1e-6);
+        assert_ne!(
+            hsla_to_rgb_hex(glass.frame_base),
+            hsla_to_rgb_hex(opaque.frame_base),
+            "glass surface must carry the derived accent tint"
+        );
+    }
+
+    #[test]
     fn preset_ring_cycles_the_spec_order() {
         let ring = SpaceTheme::preset_ring();
         assert_eq!(ring.len(), 6);
@@ -1546,6 +1688,7 @@ mod tests {
             seed_colors: vec![oklch::constrain(0.3, 0.5, 200.0).to_hsla()],
             grain: 0.0,
             appearance: Appearance::Dark,
+            translucency: 0.0,
         };
         assert!(custom.next_preset().approx_eq(&ring[1]));
         // A multi-seed theme NEVER matches a single-seed preset, even when
@@ -1600,6 +1743,7 @@ mod tests {
             seed_colors: vec![oklch::constrain(0.58, 1.0, 335.0).to_hsla()],
             grain: 0.0,
             appearance: Appearance::Dark,
+            translucency: 0.0,
         };
         check(&Theme::resolve(&mid_dark), "mid-L flat (dark ink)");
         // And the light-ink side of the mid band.
@@ -1607,6 +1751,7 @@ mod tests {
             seed_colors: vec![oklch::constrain(0.62, 1.0, 145.0).to_hsla()],
             grain: 0.0,
             appearance: Appearance::Light,
+            translucency: 0.0,
         };
         check(&Theme::resolve(&mid_light), "mid-L flat (light ink)");
     }
@@ -1742,6 +1887,7 @@ mod tests {
             ],
             grain: 0.0,
             appearance: Appearance::Dark,
+            translucency: 0.0,
         });
         let out = Theme::lerp(&from, &to, 1.0);
         assert_eq!(out.frame_stops.len(), 3, "max stop count wins");

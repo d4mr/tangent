@@ -3,6 +3,7 @@
 
 #include "tangent/browser/spaces/space_registry.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <set>
 #include <utility>
@@ -296,6 +297,9 @@ void SpaceRegistry::Load() {
       }
       space.theme_grain = theme->FindDouble("grain").value_or(0.0);
       space.theme_appearance = theme->FindInt("appearance").value_or(0);
+      space.theme_translucency =
+          std::clamp(theme->FindDouble("translucency").value_or(0.0), 0.0,
+                     1.0);
     }
     loaded_spaces_.push_back(std::move(space));
   }
@@ -322,6 +326,7 @@ void SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot) {
     theme.Set("colors", std::move(theme_colors));
     theme.Set("grain", space.theme_grain);
     theme.Set("appearance", space.theme_appearance);
+    theme.Set("translucency", space.theme_translucency);
     entry.Set("theme", std::move(theme));
     spaces.Append(std::move(entry));
   }

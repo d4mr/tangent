@@ -89,7 +89,7 @@ typedef struct {
  * one Chrome profile; profiles give full isolation and independent
  * per-profile sync. Switching a space's profile is a host-side operation
  * that re-pushes the space list.
- * Layout (64-bit): size 72, align 8. */
+ * Layout (64-bit): size 80, align 8. */
 typedef struct {
     uint8_t id[16];            /* space UUID bytes */
     const char* name;          /* null-terminated UTF-8 */
@@ -102,6 +102,8 @@ typedef struct {
                                 * to the default dark theme) */
     float grain;               /* film-noise amount, 0..1 */
     uint8_t appearance;        /* 0 = dark, 1 = light */
+    float translucency;        /* whole-frame glass strength, 0..1;
+                                * appended LAST (append-only ABI) */
 } TangentSpaceInfo;
 
 /* A saved tab belonging to a space's SavedTabGroup

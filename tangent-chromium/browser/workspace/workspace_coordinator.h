@@ -283,6 +283,7 @@ class WorkspaceCoordinator {
                      std::vector<std::string> colors,
                      double grain,
                      int appearance,
+                     double translucency,
                      StatusCallback callback = {});
   void ReorderSpace(SpaceId space_id,
                     size_t to_index,
@@ -364,6 +365,7 @@ class WorkspaceCoordinator {
                            std::vector<std::string> colors,
                            double grain,
                            int appearance,
+                           double translucency,
                            StatusCallback callback);
   void ReduceReorderSpace(SpaceId space_id,
                           size_t to_index,

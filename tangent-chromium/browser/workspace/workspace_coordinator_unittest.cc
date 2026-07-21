@@ -470,7 +470,8 @@ TEST_F(WorkspaceCoordinatorTest,
        InitializeCatalogPublishesOnceInSeedOrderAndRejectsReplay) {
   std::optional<Status> status;
   coordinator.InitializeCatalog(
-      {SpaceSeed{Space(2), Profile(1), "Two", "icon-2", {"#112233"}, 0.5, 1},
+      {SpaceSeed{Space(2), Profile(1), "Two", "icon-2", {"#112233"}, 0.5, 1,
+                 0.25},
        SpaceSeed{Space(1), Profile(2), "One", "icon-1"}},
       base::BindOnce(
           [](std::optional<Status>* out, Status value) { *out = value; },
@@ -486,6 +487,7 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(snapshot.spaces[0].name, "Two");
   EXPECT_EQ(snapshot.spaces[0].theme_colors,
             (std::vector<std::string>{"#112233"}));
+  EXPECT_EQ(snapshot.spaces[0].theme_translucency, 0.25);
 
   status.reset();
   coordinator.InitializeCatalog(
@@ -528,7 +530,8 @@ TEST_F(WorkspaceCoordinatorTest, CatalogMetadataAndOrderOpsPublishCoherently) {
 
   coordinator.RenameSpace(Space(1), "Renamed");
   coordinator.SetSpaceIcon(Space(1), "new-icon");
-  coordinator.SetSpaceTheme(Space(1), {"#abcdef", "#123456"}, 0.75, 1);
+  coordinator.SetSpaceTheme(Space(1), {"#abcdef", "#123456"}, 0.75, 1,
+                            0.6);
   coordinator.ReorderSpace(Space(2), 0);
 
   ASSERT_EQ(projections.snapshots.size(), 4u);
@@ -543,6 +546,7 @@ TEST_F(WorkspaceCoordinatorTest, CatalogMetadataAndOrderOpsPublishCoherently) {
             (std::vector<std::string>{"#abcdef", "#123456"}));
   EXPECT_EQ(snapshot.spaces[2].theme_grain, 0.75);
   EXPECT_EQ(snapshot.spaces[2].theme_appearance, 1);
+  EXPECT_EQ(snapshot.spaces[2].theme_translucency, 0.6);
   ExpectValid();
 }
 

@@ -77,10 +77,11 @@ void WorkspaceCoordinator::SetSpaceTheme(SpaceId space_id,
                                          std::vector<std::string> colors,
                                          double grain,
                                          int appearance,
+                                         double translucency,
                                          StatusCallback callback) {
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetSpaceTheme,
                          weak_factory_.GetWeakPtr(), std::move(space_id),
-                         std::move(colors), grain, appearance,
+                         std::move(colors), grain, appearance, translucency,
                          std::move(callback)));
 }
 
@@ -237,9 +238,11 @@ void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
                                                std::vector<std::string> colors,
                                                double grain,
                                                int appearance,
+                                               double translucency,
                                                StatusCallback callback) {
   const Status status =
-      state_.SetSpaceTheme(space_id, std::move(colors), grain, appearance);
+      state_.SetSpaceTheme(space_id, std::move(colors), grain, appearance,
+                           translucency);
   PublishIfChanged();
   if (callback) {
     std::move(callback).Run(status);

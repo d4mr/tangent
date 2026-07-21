@@ -1876,6 +1876,7 @@ void TangentBrowserView::HandleSpaceThemeChanged(const base::DictValue& event) {
   const base::ListValue* colors = event.FindList("colors");
   std::optional<double> grain = event.FindDouble("grain");
   std::optional<int> appearance = event.FindInt("appearance");
+  std::optional<double> translucency = event.FindDouble("translucency");
   if (!space_id) {
     return;
   }
@@ -1889,7 +1890,7 @@ void TangentBrowserView::HandleSpaceThemeChanged(const base::DictValue& event) {
   }
   TangentWorkspaceService::GetInstance()->SetSpaceTheme(
       *space_id, std::move(color_strings), grain.value_or(0.0),
-      appearance.value_or(0));
+      appearance.value_or(0), translucency.value_or(0.0));
 }
 
 void TangentBrowserView::OnEventSpaceRenamed(const base::DictValue& event) {
@@ -3268,6 +3269,7 @@ void TangentBrowserView::SyncSpacesToGpui() {
     }
     info.grain = static_cast<float>(space.theme_grain);
     info.appearance = static_cast<uint8_t>(space.theme_appearance);
+    info.translucency = static_cast<float>(space.theme_translucency);
     if (ProfileManager* pm = g_browser_process->profile_manager()) {
       base::FilePath user_data_dir;
       if (base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
@@ -3295,6 +3297,10 @@ void TangentBrowserView::SyncSpacesToGpui() {
     const std::array<uint8_t, 16> id =
         UuidBytesFromString(displayed_space->id.value());
     SetActiveSpaceGpuiMac(gpui_handle_, id.data());
+    WindowSetThemeTranslucencyGpuiMac(gpui_handle_,
+                                      displayed_space->theme_translucency);
+  } else {
+    WindowSetThemeTranslucencyGpuiMac(gpui_handle_, 0.0);
   }
 #endif
 }

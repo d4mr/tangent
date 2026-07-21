@@ -43,6 +43,10 @@ const HUE_SNAP_DEG: f32 = 7.0;
 const DIAL_W: f32 = 224.0;
 const DIAL_H: f32 = 28.0;
 const DIAL_THUMB: f32 = 16.0;
+/// Whole-frame glass slider geometry (kept aligned with the saturation dial).
+const GLASS_W: f32 = DIAL_W;
+const GLASS_H: f32 = 20.0;
+const GLASS_THUMB: f32 = DIAL_THUMB;
 /// Wave amplitude at s = 1 (`A(s) = 6px·s`).
 const WAVE_AMP: f32 = 6.0;
 /// Wavelength endpoints (`λ(s) = 30px − 10px·s`): denser AND taller right.
@@ -93,6 +97,8 @@ struct PickerBounds {
     dial: Option<Bounds<gpui::Pixels>>,
     /// The texture knob.
     knob: Option<Bounds<gpui::Pixels>>,
+    /// The whole-frame translucency slider.
+    translucency: Option<Bounds<gpui::Pixels>>,
 }
 
 /// One seed's manifold position.
@@ -131,6 +137,8 @@ struct Working {
     /// Texture value 0..=1 — continuous during a knob drag, always one of
     /// [`KNOB_DETENTS`] at rest.
     g: f32,
+    /// Whole-frame native glass strength 0..=1.
+    translucency: f32,
 }
 
 impl Working {
@@ -333,6 +341,7 @@ impl ThemePickerView {
                     .collect(),
                 active: 0,
                 g: nearest_detent(theme.grain),
+                translucency: theme.translucency.clamp(0.0, 1.0),
             }),
             _ => None,
         };
@@ -369,6 +378,7 @@ impl ThemePickerView {
                 .collect(),
             grain: theme.grain,
             appearance: theme.appearance,
+            translucency: theme.translucency,
         });
     }
 
@@ -413,7 +423,11 @@ impl ThemePickerView {
     /// Presets are single-seed one-tap themes: the tap replaces the WHOLE
     /// seed list, so the result is a flat frame in the preset's color.
     fn apply_preset(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
-        if let Some((id, theme)) = self.edit_active_space_theme(|t| *t = preset.space_theme()) {
+        if let Some((id, theme)) = self.edit_active_space_theme(|t| {
+            let translucency = t.translucency;
+            *t = preset.space_theme();
+            t.translucency = translucency;
+        }) {
             self.working = Some(Working {
                 space_id: id,
                 seeds: vec![SeedPos {
@@ -423,6 +437,7 @@ impl ThemePickerView {
                 }],
                 active: 0,
                 g: preset.grain,
+                translucency: theme.translucency,
             });
             self.emit_active_space_theme(id, &theme);
         }
@@ -684,6 +699,43 @@ impl ThemePickerView {
         cx.notify();
     }
 
+    // --- The whole-frame glass slider --------------------------------------
+
+    fn begin_translucency_drag(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        self.drag = Some(PickerDrag::Translucency);
+        self.update_translucency(position, cx);
+    }
+
+    fn update_translucency(&mut self, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let Some(bounds) = self.bounds.borrow().translucency else {
+            return;
+        };
+        let origin_x: f32 = bounds.origin.x.into();
+        let width: f32 = bounds.size.width.into();
+        if width <= GLASS_THUMB {
+            return;
+        }
+        let value = ((f32::from(position.x) - origin_x - GLASS_THUMB * 0.5)
+            / (width - GLASS_THUMB))
+            .clamp(0.0, 1.0);
+        if let Some(working) = self.working.as_mut() {
+            working.translucency = value;
+        }
+        if let Some((id, theme)) = self.edit_active_space_theme(|theme| theme.translucency = value)
+        {
+            // Native material visibility depends on the authoritative value,
+            // so glass edits publish live rather than exposing raw clear
+            // window pixels until mouse-up.
+            self.emit_active_space_theme(id, &theme);
+        }
+        cx.emit(ThemePickerEvent::Edited);
+        cx.notify();
+    }
+
     // --- Drag lifecycle ------------------------------------------------------
 
     /// Release a picker drag: settle per-control state (wave settle, knob
@@ -728,6 +780,7 @@ impl ThemePickerView {
                     self.edit_active_space_theme(|theme| theme.grain = g);
                 }
             }
+            PickerDrag::Translucency => {}
         }
         if let Some(theme) = self.active_space_theme() {
             // Bind BEFORE the if-let: an `if let ... = self.state.borrow()...`
@@ -758,6 +811,7 @@ impl ThemePickerView {
                         PickerDrag::ColorField => probes.field = Some(bounds),
                         PickerDrag::Saturation => probes.dial = Some(bounds),
                         PickerDrag::Knob { .. } => probes.knob = Some(bounds),
+                        PickerDrag::Translucency => probes.translucency = Some(bounds),
                     }
                 }
             },
@@ -783,6 +837,7 @@ impl ThemePickerView {
                     Some(PickerDrag::ColorField) => this.update_color_field(event.position, cx),
                     Some(PickerDrag::Saturation) => this.update_saturation(event.position, cx),
                     Some(PickerDrag::Knob { .. }) => this.update_knob(event.position, cx),
+                    Some(PickerDrag::Translucency) => this.update_translucency(event.position, cx),
                     None => {}
                 },
             ))
@@ -859,6 +914,7 @@ impl ThemePickerView {
                     .child(self.render_picker_preview(space_theme, theme))
                     .child(self.render_picker_presets(space_theme, theme, cx))
                     .child(self.render_picker_texture(working.g, theme, cx))
+                    .child(self.render_picker_translucency(working.translucency, theme, cx))
                     .with_animation(
                         "theme-picker-enter",
                         Animation::new(Duration::from_millis(170))
@@ -1006,9 +1062,7 @@ impl ThemePickerView {
                         if count > 1 {
                             chip = chip.child(
                                 div()
-                                    .id(ElementId::Name(
-                                        format!("picker-seed-remove-{ix}").into(),
-                                    ))
+                                    .id(ElementId::Name(format!("picker-seed-remove-{ix}").into()))
                                     .absolute()
                                     .top(px(-5.0))
                                     .right(px(-5.0))
@@ -1143,31 +1197,28 @@ impl ThemePickerView {
             .cursor_crosshair()
             .hover(|style| style.border_color(gpui::white()));
 
-        div()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .id("picker-color-field")
-                    .relative()
-                    .size(px(FIELD_SIZE))
-                    .rounded_full()
-                    .overflow_hidden()
-                    .cursor_crosshair()
-                    .bg(theme.input_bg.alpha(0.48))
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(dots)
-                    .child(self.picker_bounds_probe(PickerDrag::ColorField))
-                    .child(puck)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.begin_color_field_drag(event.position, cx);
-                        }),
-                    ),
-            )
+        div().flex().justify_center().child(
+            div()
+                .id("picker-color-field")
+                .relative()
+                .size(px(FIELD_SIZE))
+                .rounded_full()
+                .overflow_hidden()
+                .cursor_crosshair()
+                .bg(theme.input_bg.alpha(0.48))
+                .border_1()
+                .border_color(theme.border)
+                .child(dots)
+                .child(self.picker_bounds_probe(PickerDrag::ColorField))
+                .child(puck)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.begin_color_field_drag(event.position, cx);
+                    }),
+                ),
+        )
     }
 
     /// The saturation dial: a sine track whose amplitude encodes
@@ -1192,13 +1243,11 @@ impl ThemePickerView {
                 }
                 let origin_x: f32 = bounds.origin.x.into();
                 let width: f32 = bounds.size.width.into();
-                let mid_y: f32 =
-                    f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                let mid_y: f32 = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
                 let amplitude = WAVE_AMP * s;
                 let lambda = WAVE_LAMBDA_MAX - (WAVE_LAMBDA_MAX - WAVE_LAMBDA_MIN) * s;
-                let wave_y = |x: f32| {
-                    mid_y + amplitude * (std::f32::consts::TAU * x / lambda + phase).sin()
-                };
+                let wave_y =
+                    |x: f32| mid_y + amplitude * (std::f32::consts::TAU * x / lambda + phase).sin();
                 let thumb_x = DIAL_THUMB * 0.5 + s * (width - DIAL_THUMB);
 
                 // Two stroked polylines split at the thumb: accent to its
@@ -1565,6 +1614,90 @@ impl ThemePickerView {
                     ),
             )
     }
+
+    /// Continuous 0..1 whole-frame glass slider. The track previews the same
+    /// theme accent that remains as the tint over the native material.
+    fn render_picker_translucency(
+        &self,
+        translucency: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let value = translucency.clamp(0.0, 1.0);
+        let thumb_left = value * (GLASS_W - GLASS_THUMB);
+        div()
+            .flex()
+            .flex_col()
+            .gap(theme.space.sm)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(theme.text.section_header)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.text_secondary)
+                            .child("Window glass"),
+                    )
+                    .child(
+                        div()
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_muted)
+                            .child(format!("{}%", (value * 100.0).round() as i32)),
+                    ),
+            )
+            .child(
+                div().flex().justify_center().child(
+                    div()
+                        .id("picker-translucency-slider")
+                        .relative()
+                        .w(px(GLASS_W))
+                        .h(px(GLASS_H))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(px((GLASS_H - 4.0) * 0.5))
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(theme.border_strong),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(px((GLASS_H - 4.0) * 0.5))
+                                .w(px(GLASS_THUMB * 0.5 + thumb_left))
+                                .h(px(4.0))
+                                .rounded_full()
+                                .bg(theme.accent),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(thumb_left))
+                                .top(px((GLASS_H - GLASS_THUMB) * 0.5))
+                                .size(px(GLASS_THUMB))
+                                .rounded_full()
+                                .bg(theme.text_primary)
+                                .border_1()
+                                .border_color(theme.accent),
+                        )
+                        .child(self.picker_bounds_probe(PickerDrag::Translucency))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.begin_translucency_drag(event.position, cx);
+                            }),
+                        ),
+                ),
+            )
+    }
 }
 
 impl Render for ThemePickerView {
@@ -1580,8 +1713,7 @@ impl Render for ThemePickerView {
         if self.working.as_ref().map(|w| w.space_id) != active {
             self.sync_working();
         }
-        let (Some(space_theme), Some(working)) =
-            (self.active_space_theme(), self.working.clone())
+        let (Some(space_theme), Some(working)) = (self.active_space_theme(), self.working.clone())
         else {
             return gpui::Empty.into_any_element();
         };

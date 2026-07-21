@@ -188,10 +188,10 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentSpaceInfo
     assert_layout!(SpaceInfo {
-        size: 72, align: 8,
+        size: 80, align: 8,
         offsets: {
             id: 0, name: 16, icon: 24, profile_id: 32, profile_name: 40,
-            seed_colors: 48, grain: 64, appearance: 68,
+            seed_colors: 48, grain: 64, appearance: 68, translucency: 72,
         }
     });
 

@@ -84,12 +84,15 @@ Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
   }
 
   for (SpaceSeed& seed : seeds) {
+    seed.theme_translucency =
+        std::clamp(seed.theme_translucency, 0.0, 1.0);
     SpaceId id = seed.id;
     spaces_.emplace(id,
                     SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
                                 std::move(seed.name), std::move(seed.icon),
                                 std::move(seed.theme_colors), seed.theme_grain,
-                                seed.theme_appearance, std::nullopt});
+                                seed.theme_appearance, seed.theme_translucency,
+                                std::nullopt});
     space_order_.push_back(std::move(id));
   }
   catalog_initialized_ = true;
@@ -101,12 +104,14 @@ Status WorkspaceState::AddSpace(SpaceSeed seed) {
   if (IsEmpty(seed.id) || IsEmpty(seed.profile_key)) {
     return Status::kInvalidArgument;
   }
+  seed.theme_translucency = std::clamp(seed.theme_translucency, 0.0, 1.0);
   SpaceId id = seed.id;
   auto [it, inserted] = spaces_.emplace(
       id, SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
                       std::move(seed.name), std::move(seed.icon),
                       std::move(seed.theme_colors), seed.theme_grain,
-                      seed.theme_appearance, std::nullopt});
+                      seed.theme_appearance, seed.theme_translucency,
+                      std::nullopt});
   if (!inserted) {
     return Status::kAlreadyExists;
   }
@@ -212,18 +217,22 @@ Status WorkspaceState::SetSpaceIcon(const SpaceId& space_id, std::string icon) {
 Status WorkspaceState::SetSpaceTheme(const SpaceId& space_id,
                                      std::vector<std::string> colors,
                                      double grain,
-                                     int appearance) {
+                                     int appearance,
+                                     double translucency) {
   auto it = spaces_.find(space_id);
   if (it == spaces_.end()) {
     return Status::kNotFound;
   }
+  translucency = std::clamp(translucency, 0.0, 1.0);
   if (it->second.theme_colors == colors && it->second.theme_grain == grain &&
-      it->second.theme_appearance == appearance) {
+      it->second.theme_appearance == appearance &&
+      it->second.theme_translucency == translucency) {
     return Status::kOk;
   }
   it->second.theme_colors = std::move(colors);
   it->second.theme_grain = grain;
   it->second.theme_appearance = appearance;
+  it->second.theme_translucency = translucency;
   BumpRevision();
   return Status::kOk;
 }

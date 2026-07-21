@@ -228,6 +228,7 @@ impl SidebarView {
                                                 .collect(),
                                             grain: next.grain,
                                             appearance: next.appearance,
+                                            translucency: next.translucency,
                                         });
                                     } else {
                                         this.bridge.emit(HostEvent::SpaceSelected {
