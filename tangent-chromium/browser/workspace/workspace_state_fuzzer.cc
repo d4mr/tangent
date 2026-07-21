@@ -53,7 +53,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   size_t operations = 0;
   while (provider.remaining_bytes() && operations++ < 512) {
-    const uint8_t opcode = provider.ConsumeIntegral<uint8_t>() % 15;
+    const uint8_t opcode = provider.ConsumeIntegral<uint8_t>() % 16;
     const size_t a = provider.ConsumeIntegral<uint8_t>();
     const size_t b = provider.ConsumeIntegral<uint8_t>();
     const SpaceId space = SpaceFor(a);
@@ -158,6 +158,38 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                   status == Status::kInvalidStage ||
                   status == Status::kClaimedByOtherViewport);
           }
+        }
+        break;
+      }
+      case 15: {
+        // Split display: pane ids
+        // may collide (duplicate rejection) and active_pane may be out of
+        // range (bounds rejection). A granted split must claim BOTH panes
+        // and mirror the ACTIVE pane into the per-space memory.
+        DisplayedSplit split;
+        split.split_id = TabId("split-" + std::to_string(a % kPoolSize));
+        split.panes[0] = DisplayedTab{TabFor(a), /*is_favorite=*/(b & 4) != 0};
+        split.panes[1] =
+            DisplayedTab{TabFor(a + b), /*is_favorite=*/(b & 8) != 0};
+        split.active_pane =
+            static_cast<int>(provider.ConsumeIntegral<uint8_t>() % 3);
+        const Status status = state.SetDisplayedSplit(viewport, split);
+        if (status == Status::kOk) {
+          for (const DisplayedTab& pane : split.panes) {
+            const ViewportRecord* claimant =
+                state.DisplayingViewport(pane.tab_id);
+            CHECK(claimant && claimant->id == viewport);
+          }
+          const ViewportRecord* record = state.FindViewport(viewport);
+          CHECK(record && record->committed_space_id);
+          const DisplayedTab* memory = state.LastDisplayedForSpace(
+              viewport, *record->committed_space_id);
+          CHECK(memory && *memory == split.panes[split.active_pane]);
+        } else {
+          CHECK(status == Status::kNotFound ||
+                status == Status::kInvalidArgument ||
+                status == Status::kInvalidStage ||
+                status == Status::kClaimedByOtherViewport);
         }
         break;
       }

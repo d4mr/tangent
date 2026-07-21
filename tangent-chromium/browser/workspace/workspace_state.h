@@ -4,10 +4,12 @@
 #ifndef TANGENT_BROWSER_WORKSPACE_WORKSPACE_STATE_H_
 #define TANGENT_BROWSER_WORKSPACE_WORKSPACE_STATE_H_
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include "base/types/strong_alias.h"
@@ -80,15 +82,36 @@ struct DisplayedTab {
   friend bool operator==(const DisplayedTab&, const DisplayedTab&) = default;
 };
 
+// A two-pane split presentation.
+// The split FACT (which tabs are split, visual data) remains the host
+// TabStripModel's; this record carries only the identity needed to project
+// and claim it. BOTH panes hold display claims — display exclusivity spans
+// every pane Chromium considers visible together.
+struct DisplayedSplit {
+  // Opaque host-model split identity.
+  TabId split_id;
+  // Pane order = host visual order.
+  std::array<DisplayedTab, 2> panes;
+  // 0 or 1.
+  int active_pane = 0;
+
+  friend bool operator==(const DisplayedSplit&,
+                         const DisplayedSplit&) = default;
+};
+
+// What a viewport presents: a single tab, a two-pane split, or (as
+// std::nullopt at the ViewportRecord field) Landing.
+using DisplayedPresentation = std::variant<DisplayedTab, DisplayedSplit>;
+
 struct ViewportRecord {
   ViewportId id;
   std::optional<SpaceId> committed_space_id;
-  // The tab this viewport presents: a per-viewport product fact, distinct from the host
-  // TabStripModel's single active tab (which follows the FOCUSED viewport,
-  // and only for non-favorite displays). Valid only while committed_space_id
-  // is set; a tab is displayed by at most one viewport (a native contents
-  // view has one parent).
-  std::optional<DisplayedTab> displayed_tab;
+  // What this viewport presents: a per-viewport product fact, distinct from the
+  // host TabStripModel's single active tab (which follows the FOCUSED viewport,
+  // and only for non-favorite displays). std::nullopt = Landing. Valid only
+  // while committed_space_id is set; every pane tab is displayed by at most one
+  // viewport (a native contents view has one parent).
+  std::optional<DisplayedPresentation> displayed;
   // Per-(viewport, space) last-displayed memory: what this viewport last
   // presented for each space, written on every displayed-tab change and
   // consulted at space-commit resolution BEFORE the host-active fallback, so
@@ -99,6 +122,15 @@ struct ViewportRecord {
   std::map<SpaceId, DisplayedTab> last_displayed_by_space;
   std::optional<PendingSelection> pending;
   bool focused = false;
+
+  // The ACTIVE displayed tab: a Single's tab, or a Split's active pane.
+  // Null at Landing. This is what host activation, refresh preference, and
+  // memory semantics key on.
+  const DisplayedTab* active_displayed_tab() const;
+  // Every displayed tab: 1 entry for Single, 2 for Split, empty at Landing.
+  // EVERY claim derivation must iterate ALL panes — display exclusivity
+  // spans every pane Chromium considers visible together.
+  std::vector<const DisplayedTab*> all_displayed_tabs() const;
 
   friend bool operator==(const ViewportRecord&,
                          const ViewportRecord&) = default;
@@ -146,17 +178,30 @@ class WorkspaceState {
   Status UnregisterViewport(const ViewportId& viewport_id);
   Status SetFocusedViewport(const ViewportId& viewport_id);
 
-  // Sets (or clears) the viewport's displayed tab. Validated: the viewport
-  // must be registered, a non-null tab requires a committed space, and a tab
-  // displayed by another viewport is rejected with kClaimedByOtherViewport
-  // (since the multi-window same-space change, that status means TAB claimed
-  // — spaces are no longer exclusively claimed). Setting the current value
-  // is an Ok no-op without a revision bump. A successful non-null set also
-  // records the value in the viewport's per-space last-displayed memory for
-  // the committed space; a clear erases that space's memory entry (the
-  // presentation fell back to Landing, so there is nothing to return to).
+  // The Single/Landing setter: sets (or clears) the viewport's displayed
+  // presentation to a single tab (wrapped into DisplayedPresentation) or to
+  // Landing. Validated: the viewport must be registered, a non-null tab
+  // requires a committed space, and a tab displayed by another viewport —
+  // counting ALL panes of every other viewport — is rejected with
+  // kClaimedByOtherViewport (that status means the tab is claimed; spaces are
+  // never exclusively claimed). Setting the current value is an Ok no-op
+  // without a revision bump. A successful non-null set also records the value
+  // in the viewport's per-space last-displayed memory for the committed space;
+  // a clear erases that space's memory entry (the presentation fell back to
+  // Landing, so there is nothing to return to).
   Status SetDisplayedTab(const ViewportId& viewport_id,
                          std::optional<DisplayedTab> displayed);
+
+  // The Split setter. Validated:
+  // registered viewport, committed space, active_pane in {0, 1}, panes with
+  // distinct non-empty tab ids, and NEITHER pane displayed by another
+  // viewport (kClaimedByOtherViewport; the scan counts all panes of all
+  // other viewports). On success the ACTIVE pane is recorded in the
+  // per-space last-displayed memory (split-shaped memory is Phase 3.5
+  // scope). Setting the current value is an Ok no-op without a revision
+  // bump, like SetDisplayedTab.
+  Status SetDisplayedSplit(const ViewportId& viewport_id,
+                           DisplayedSplit split);
 
   // The viewport's remembered last-displayed tab for `space_id`, or null.
   // Remembered intent only — consumers must re-validate against the live
@@ -175,11 +220,12 @@ class WorkspaceState {
   const ViewportRecord* FindViewport(const ViewportId& viewport_id) const;
   const SpaceRecord* CommittedSpace(const ViewportId& viewport_id) const;
 
-  // Returns the viewport whose displayed_tab_id equals `tab_id`, or null.
-  // This derived scan is the exclusive presentation claim (a tab renders in
-  // at most one viewport); there is intentionally no reverse lease table.
-  // Spaces themselves are NOT exclusively claimed: any number of viewports
-  // may commit the same space.
+  // Returns the viewport displaying `tab_id` — scanning ALL panes of every
+  // viewport's presentation — or null. This derived scan is the exclusive
+  // presentation claim (a tab renders in at most one viewport); there is
+  // intentionally no reverse lease table. Spaces themselves are NOT
+  // exclusively claimed: any number of viewports may commit the same space
+
   const ViewportRecord* DisplayingViewport(const TabId& tab_id) const;
 
   WorkspaceSnapshot Snapshot() const;

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <random>
 #include <string>
+#include <utility>
 
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -29,6 +30,14 @@ DisplayedTab SpaceTab(const std::string& id) {
 
 DisplayedTab Favorite(const std::string& id) {
   return DisplayedTab{TabId(id), /*is_favorite=*/true};
+}
+
+DisplayedSplit Split(const std::string& split_id,
+                     DisplayedTab first,
+                     DisplayedTab second,
+                     int active_pane = 0) {
+  return DisplayedSplit{TabId(split_id),
+                        {std::move(first), std::move(second)}, active_pane};
 }
 
 void ExpectValid(const WorkspaceState& state) {
@@ -134,6 +143,217 @@ TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
   ExpectValid(state);
 }
 
+TEST(WorkspaceStateTest, DisplayedSplitClaimsBothPanes) {
+  // A Split presentation claims EVERY pane — display exclusivity spans every
+  // pane Chromium considers visible together.
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
+  ASSERT_EQ(state.CommitSelection(token), Status::kOk);
+
+  ASSERT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
+                      /*active_pane=*/1)),
+            Status::kOk);
+  // BOTH pane ids resolve to the displaying viewport.
+  ASSERT_NE(state.DisplayingViewport(TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(1));
+  ASSERT_NE(state.DisplayingViewport(TabId("tab-2")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2"))->id, Viewport(1));
+
+  // The member helpers: active pane and all panes.
+  const ViewportRecord* record = state.FindViewport(Viewport(1));
+  ASSERT_NE(record, nullptr);
+  ASSERT_NE(record->active_displayed_tab(), nullptr);
+  EXPECT_EQ(*record->active_displayed_tab(), SpaceTab("tab-2"));
+  EXPECT_EQ(record->all_displayed_tabs().size(), 2u);
+
+  // Per-space memory records the ACTIVE pane (never the shape of the split).
+  const DisplayedTab* memory =
+      state.LastDisplayedForSpace(Viewport(1), Space(1));
+  ASSERT_NE(memory, nullptr);
+  EXPECT_EQ(*memory, SpaceTab("tab-2"));
+  ExpectValid(state);
+
+  // Clearing via the Single/Landing setter releases both claims.
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), std::nullopt), Status::kOk);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2")), nullptr);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, DisplayedSplitPaneClaimsAreExclusiveBothDirections) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+  SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
+  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  SelectionToken second = BeginAndReady(state, Viewport(2), Space(1));
+  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+
+  // Split-then-single: a split claims both panes, so another viewport can
+  // display NEITHER pane — regardless of host kind.
+  ASSERT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
+            Status::kOk);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-1")),
+            Status::kClaimedByOtherViewport);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-2")),
+            Status::kClaimedByOtherViewport);
+  EXPECT_EQ(state.SetDisplayedTab(Viewport(2), Favorite("tab-2")),
+            Status::kClaimedByOtherViewport);
+  // Split-then-split: a foreign split may not take either claimed pane.
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(2),
+                Split("split-2", SpaceTab("tab-2"), SpaceTab("tab-3"))),
+            Status::kClaimedByOtherViewport);
+  // An unclaimed pair is fine.
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(2),
+                Split("split-2", SpaceTab("tab-3"), SpaceTab("tab-4"))),
+            Status::kOk);
+  ExpectValid(state);
+
+  // Single-then-split: a split may not take a pane displayed as another
+  // viewport's single tab. Reset both to set up the direction cleanly.
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), std::nullopt), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(2), std::nullopt), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-2")), Status::kOk);
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
+            Status::kClaimedByOtherViewport);
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split-1", SpaceTab("tab-2"), SpaceTab("tab-1"))),
+            Status::kClaimedByOtherViewport);
+  // The rejected split left no partial claim behind.
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, DisplayedSplitValidatesPanesAndActivePane) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+
+  // Unregistered viewport / no committed space fail like SetDisplayedTab.
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(9),
+                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
+            Status::kNotFound);
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
+            Status::kInvalidStage);
+
+  SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
+  ASSERT_EQ(state.CommitSelection(token), Status::kOk);
+
+  // Duplicate panes rejected — a split of a tab with itself is not a thing.
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-1"))),
+            Status::kInvalidArgument);
+  // Empty pane ids rejected.
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(1), Split("split-1", SpaceTab(""), SpaceTab("tab-2"))),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab(""))),
+            Status::kInvalidArgument);
+  // active_pane out of range rejected.
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
+                      /*active_pane=*/2)),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
+                      /*active_pane=*/-1)),
+            Status::kInvalidArgument);
+  // Nothing was claimed by the rejected sets.
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2")), nullptr);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, EqualDisplayedSplitReSetIsNoOpWithoutRevisionBump) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
+  ASSERT_EQ(state.CommitSelection(token), Status::kOk);
+
+  const DisplayedSplit split =
+      Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"), /*active_pane=*/0);
+  ASSERT_EQ(state.SetDisplayedSplit(Viewport(1), split), Status::kOk);
+  const uint64_t revision = state.revision();
+  EXPECT_EQ(state.SetDisplayedSplit(Viewport(1), split), Status::kOk);
+  EXPECT_EQ(state.revision(), revision);
+
+  // Any component change IS a change: flipping the active pane re-sets (and
+  // re-records the new active pane in the per-space memory).
+  EXPECT_EQ(state.SetDisplayedSplit(
+                Viewport(1), Split("split-1", SpaceTab("tab-1"),
+                                   SpaceTab("tab-2"), /*active_pane=*/1)),
+            Status::kOk);
+  EXPECT_GT(state.revision(), revision);
+  const DisplayedTab* memory =
+      state.LastDisplayedForSpace(Viewport(1), Space(1));
+  ASSERT_NE(memory, nullptr);
+  EXPECT_EQ(*memory, SpaceTab("tab-2"));
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
+  // CheckInvariants understands splits: per-pane exclusivity, distinct
+  // panes, bounded active_pane, memory agreement with the ACTIVE pane, and
+  // teardown paths (space removal / profile rebind) clear split
+  // presentations like single ones.
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+  SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
+  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  SelectionToken second = BeginAndReady(state, Viewport(2), Space(2));
+  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+
+  ASSERT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split-1", SpaceTab("tab-1"), Favorite("fav-1"))),
+            Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-2")), Status::kOk);
+  ExpectValid(state);
+
+  // Committing another space clears the split presentation (and releases
+  // both claims) exactly like a single display.
+  SelectionToken third = BeginAndReady(state, Viewport(1), Space(2));
+  ASSERT_EQ(state.CommitSelection(third), Status::kOk);
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(TabId("fav-1")), nullptr);
+  ExpectValid(state);
+
+  // Space removal retires a split presentation atomically.
+  ASSERT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split-2", SpaceTab("tab-3"), SpaceTab("tab-4"))),
+            Status::kOk);
+  ASSERT_EQ(state.RemoveSpace(Space(2)), Status::kOk);
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-3")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-4")), nullptr);
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest, PerSpaceMemoryFollowsDisplayedTab) {
   // Every displayed-tab set records the per-(viewport, space) memory entry; a
   // clear erases it; commits keep the OLD space's entry so returning to that
@@ -154,7 +374,7 @@ TEST(WorkspaceStateTest, PerSpaceMemoryFollowsDisplayedTab) {
   // Committing space 2 clears the displayed tab but keeps space 1's memory.
   SelectionToken second = BeginAndReady(state, Viewport(1), Space(2));
   ASSERT_EQ(state.CommitSelection(second), Status::kOk);
-  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab.has_value());
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
   memory = state.LastDisplayedForSpace(Viewport(1), Space(1));
   ASSERT_NE(memory, nullptr);
   EXPECT_EQ(*memory, Favorite("fav-1"));
@@ -191,7 +411,7 @@ TEST(WorkspaceStateTest, ProfileRebindPurgesSpaceMemory) {
   // Remembered tabs lived in the old profile's hosts; the rebind drops them.
   ASSERT_EQ(state.RebindSpaceProfile(Space(1), Profile(2)), Status::kOk);
   EXPECT_EQ(state.LastDisplayedForSpace(Viewport(1), Space(1)), nullptr);
-  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab.has_value());
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
   ExpectValid(state);
 }
 
@@ -209,11 +429,11 @@ TEST(WorkspaceStateTest, CommitAndSpaceTransactionsClearDisplayedTab) {
   // the coordinator records the freshly resolved one right after commit.
   SelectionToken second = BeginAndReady(state, Viewport(1), Space(2));
   ASSERT_EQ(state.CommitSelection(second), Status::kOk);
-  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab.has_value());
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
 
   ASSERT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-2")), Status::kOk);
   ASSERT_EQ(state.RebindSpaceProfile(Space(2), Profile(2)), Status::kOk);
-  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab.has_value());
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
   ExpectValid(state);
 }
 
@@ -305,7 +525,7 @@ TEST(WorkspaceStateTest, RemoveSpaceAtomicallyRetiresAllReferences) {
   ASSERT_EQ(state.RemoveSpace(Space(1)), Status::kOk);
   EXPECT_EQ(state.FindSpace(Space(1)), nullptr);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->committed_space_id.has_value());
-  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed_tab.has_value());
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
   EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
   EXPECT_TRUE(state.FindViewport(Viewport(2))->pending.has_value());
   EXPECT_EQ(state.BindHost(Space(2), Profile(1), HostHandle(1)), Status::kOk);
@@ -339,7 +559,7 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
     std::minstd_rand random(seed + 1);
     WorkspaceState state;
     for (int operation = 0; operation < kOperationsPerSeed; ++operation) {
-      const int opcode = random() % 15;
+      const int opcode = random() % 16;
       const int a = random() % 8;
       const int b = random() % 8;
       const SpaceId space = Space(a);
@@ -434,6 +654,41 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
                 viewport, *record->committed_space_id);
             ASSERT_TRUE(memory);
             EXPECT_EQ(*memory, tab);
+          }
+          break;
+        }
+        case 15: {
+          // Split displays: pane ids may collide (duplicate rejection) and
+          // active_pane may be out of range (bounds rejection); a granted split
+          // claims BOTH panes and mirrors the ACTIVE pane into the per-space
+          // memory.
+          DisplayedSplit split;
+          split.split_id = TabId("split-" + std::to_string(a));
+          split.panes[0] = DisplayedTab{TabId("tab-" + std::to_string(a)),
+                                        /*is_favorite=*/(b & 4) != 0};
+          split.panes[1] =
+              DisplayedTab{TabId("tab-" + std::to_string((a + b) % 8)),
+                           /*is_favorite=*/(b & 2) != 0};
+          split.active_pane = static_cast<int>(random() % 3);
+          const Status status = state.SetDisplayedSplit(viewport, split);
+          if (status == Status::kOk) {
+            for (const DisplayedTab& pane : split.panes) {
+              const ViewportRecord* claimant =
+                  state.DisplayingViewport(pane.tab_id);
+              ASSERT_TRUE(claimant);
+              EXPECT_EQ(claimant->id, viewport);
+            }
+            const ViewportRecord* record = state.FindViewport(viewport);
+            ASSERT_TRUE(record && record->committed_space_id);
+            const DisplayedTab* memory = state.LastDisplayedForSpace(
+                viewport, *record->committed_space_id);
+            ASSERT_TRUE(memory);
+            EXPECT_EQ(*memory, split.panes[split.active_pane]);
+          } else {
+            EXPECT_TRUE(status == Status::kNotFound ||
+                        status == Status::kInvalidArgument ||
+                        status == Status::kInvalidStage ||
+                        status == Status::kClaimedByOtherViewport);
           }
           break;
         }

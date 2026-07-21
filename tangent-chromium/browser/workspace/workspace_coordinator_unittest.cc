@@ -36,11 +36,14 @@ TabId Tab(int value) {
   return TabId("tab-" + std::to_string(value));
 }
 
-DisplayedTab SpaceDisplay(int value) {
+// Expected-value helpers for ViewportRecord::displayed comparisons: a
+// coordinator-recorded presentation is Single-shaped today (splits arrive
+// with the Phase-3.5 two-pane presenter), wrapped in DisplayedPresentation.
+DisplayedPresentation SpaceDisplay(int value) {
   return DisplayedTab{Tab(value), /*is_favorite=*/false};
 }
 
-DisplayedTab FavoriteDisplay(int value) {
+DisplayedPresentation FavoriteDisplay(int value) {
   return DisplayedTab{Tab(value), /*is_favorite=*/true};
 }
 
@@ -405,7 +408,7 @@ TEST_F(WorkspaceCoordinatorTest,
                      &first));
   CompleteSelectionWithHost(HostHandle(1));
   EXPECT_EQ(first, SelectionOutcome::kCommitted);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
 
   std::optional<SelectionOutcome> second;
@@ -419,9 +422,9 @@ TEST_F(WorkspaceCoordinatorTest,
 
   EXPECT_EQ(coordinator.state().CommittedSpace(Viewport(1))->id, Space(1));
   EXPECT_EQ(coordinator.state().CommittedSpace(Viewport(2))->id, Space(1));
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             SpaceDisplay(2));
   EXPECT_EQ(presentation.attached[Viewport(1)], HostHandle(1));
   EXPECT_EQ(presentation.attached[Viewport(2)], HostHandle(1));
@@ -438,7 +441,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabRejectsTabDisplayedElsewhere) {
   CompleteSelectionWithHost(HostHandle(1));
   coordinator.SelectSpace(Viewport(2), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
-  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
   const size_t replaces_before = presentation.calls.size();
 
@@ -452,7 +455,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabRejectsTabDisplayedElsewhere) {
                      &outcome));
   EXPECT_EQ(outcome, TabSelectionOutcome::kClaimedByOtherViewport);
   EXPECT_EQ(presentation.calls.size(), replaces_before);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             SpaceDisplay(2));
   ExpectValid();
 }
@@ -475,7 +478,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabAttachesRecordsAndFollowsFocus) {
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
   EXPECT_EQ(outcome, TabSelectionOutcome::kSelected);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(3));
   const FakePresentationBackend::ReplaceCall& call = presentation.calls.back();
   EXPECT_EQ(call.target_tab, Tab(3));
@@ -499,7 +502,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabAttachesRecordsAndFollowsFocus) {
                         TabSelectionOutcome result) { *out = result; },
                      &unfocused));
   EXPECT_EQ(unfocused, TabSelectionOutcome::kSelected);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             SpaceDisplay(2));
   EXPECT_EQ(hosts.activated.size(), activations_before);
   ExpectValid();
@@ -512,7 +515,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabFailsClosed) {
   presentation.host_active[HostHandle(1)] = Tab(1);
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
-  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
 
   const auto record = [](std::optional<TabSelectionOutcome>* out) {
@@ -535,7 +538,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabFailsClosed) {
   presentation.fail_next = true;
   coordinator.SelectTab(Viewport(1), Tab(2), record(&outcome));
   EXPECT_EQ(outcome, TabSelectionOutcome::kPresentationFailed);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
   ExpectValid();
 }
@@ -550,7 +553,7 @@ TEST_F(WorkspaceCoordinatorTest, RefreshFallsBackWhenDisplayedTabCloses) {
   CompleteSelectionWithHost(HostHandle(1));
   coordinator.SelectSpace(Viewport(2), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
-  ASSERT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed_tab,
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             SpaceDisplay(2));
 
   // Viewport 2's displayed tab closes; the host's active tab (Tab(1)) is
@@ -563,7 +566,7 @@ TEST_F(WorkspaceCoordinatorTest, RefreshFallsBackWhenDisplayedTabCloses) {
                                      RefreshOutcome o) { *out = o; },
                                   &outcome));
   EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             SpaceDisplay(3));
   ExpectValid();
 }
@@ -595,12 +598,12 @@ TEST_F(WorkspaceCoordinatorTest, FocusedRefreshFollowsHostActivation) {
   };
   coordinator.RefreshPresentation(Viewport(1), record());
   EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(3));
 
   coordinator.RefreshPresentation(Viewport(2), record());
   EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             SpaceDisplay(2));
   ExpectValid();
 }
@@ -651,7 +654,7 @@ TEST_F(WorkspaceCoordinatorTest, RemoveSharedSpaceClearsEveryViewport) {
         coordinator.state().FindViewport(Viewport(viewport));
     ASSERT_NE(record, nullptr);
     EXPECT_FALSE(record->committed_space_id.has_value());
-    EXPECT_FALSE(record->displayed_tab.has_value());
+    EXPECT_FALSE(record->displayed.has_value());
     EXPECT_EQ(presentation.attached[Viewport(viewport)], std::nullopt);
   }
   ExpectValid();
@@ -849,7 +852,7 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteSelectionNeverActivatesSpaceHost) {
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
   EXPECT_EQ(outcome, TabSelectionOutcome::kSelected);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
   // No host activation for a favorite display: the space host's active tab
   // is untouched, and a later focus change must not activate it either.
@@ -878,7 +881,7 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteSelectableOnHostlessSpace) {
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
   EXPECT_EQ(outcome, TabSelectionOutcome::kSelected);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
   const FakePresentationBackend::ReplaceCall& call = presentation.calls.back();
   EXPECT_EQ(call.profile_key, Profile(1));
@@ -901,17 +904,17 @@ TEST_F(WorkspaceCoordinatorTest, PerSpaceMemoryWinsOverHostActiveOnReturn) {
   CompleteSelectionWithHost(HostHandle(1));
   // The user selects the non-active tab, then leaves and returns.
   coordinator.SelectTab(Viewport(1), Tab(2));
-  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(2));
   coordinator.SelectSpace(Viewport(1), Space(2));
   CompleteSelectionWithHost(HostHandle(2));
-  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(5));
 
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
   // Memory (Tab(2)) beats the host's active tab (Tab(1)).
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(2));
 
   // A vanished remembered tab is re-validated by the backend and falls back.
@@ -920,7 +923,7 @@ TEST_F(WorkspaceCoordinatorTest, PerSpaceMemoryWinsOverHostActiveOnReturn) {
   presentation.host_tabs[HostHandle(1)] = {Tab(1)};
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
   ExpectValid();
 }
@@ -939,16 +942,16 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteDisplayIsRememberedPerSpace) {
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
   coordinator.SelectTab(Viewport(1), Tab(7));
-  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
 
   // Space 2: its own host-active display first, then the same favorite.
   coordinator.SelectSpace(Viewport(1), Space(2));
   CompleteSelectionWithHost(HostHandle(2));
-  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(5));
   coordinator.SelectTab(Viewport(1), Tab(7));
-  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
 
   // Neither space host's active tab moved at any point.
@@ -958,7 +961,7 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteDisplayIsRememberedPerSpace) {
   // Returning to space 1 restores ITS memory — the favorite.
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
   ExpectValid();
 }
@@ -977,7 +980,7 @@ TEST_F(WorkspaceCoordinatorTest, FocusedRefreshKeepsDisplayedFavorite) {
   CompleteSelectionWithHost(HostHandle(1));
   coordinator.SetFocusedViewport(Viewport(1));
   coordinator.SelectTab(Viewport(1), Tab(7));
-  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
 
   std::optional<RefreshOutcome> outcome;
@@ -988,7 +991,7 @@ TEST_F(WorkspaceCoordinatorTest, FocusedRefreshKeepsDisplayedFavorite) {
   };
   coordinator.RefreshPresentation(Viewport(1), record());
   EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
 
   // The favorite instance unloads: the refresh falls back to the space
@@ -996,7 +999,7 @@ TEST_F(WorkspaceCoordinatorTest, FocusedRefreshKeepsDisplayedFavorite) {
   presentation.favorites_tabs[Profile(1)] = {};
   coordinator.RefreshPresentation(Viewport(1), record());
   EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
   ExpectValid();
 }
@@ -1018,7 +1021,7 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteClaimIsExclusiveAcrossViewports) {
   coordinator.SelectSpace(Viewport(2), Space(2));
   CompleteSelectionWithHost(HostHandle(2));
   coordinator.SelectTab(Viewport(1), Tab(7));
-  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed_tab,
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
 
   std::optional<TabSelectionOutcome> outcome;
@@ -1028,7 +1031,7 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteClaimIsExclusiveAcrossViewports) {
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
   EXPECT_EQ(outcome, TabSelectionOutcome::kClaimedByOtherViewport);
-  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed_tab,
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             SpaceDisplay(5));
   ExpectValid();
 }

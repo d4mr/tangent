@@ -46,6 +46,7 @@ namespace tangent {
 
 namespace {
 
+using workspace::DisplayedPresentation;
 using workspace::DisplayedTab;
 using workspace::HostHandle;
 using workspace::HostPreparationResult;
@@ -456,11 +457,14 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
       const ViewportRecord* previous = FindViewport(last_snapshot_, viewport.id);
       const std::optional<SpaceId> old_committed =
           previous ? previous->committed_space_id : std::nullopt;
-      const std::optional<DisplayedTab> old_displayed =
-          previous ? previous->displayed_tab : std::nullopt;
+      // Change detection compares the whole DisplayedPresentation variant:
+      // any pane/active-pane movement of a split re-projects, same as a
+      // single-tab change.
+      const std::optional<DisplayedPresentation> old_displayed =
+          previous ? previous->displayed : std::nullopt;
       if (old_committed != viewport.committed_space_id) {
         ProjectCommittedChange(viewport);
-      } else if (old_displayed != viewport.displayed_tab) {
+      } else if (old_displayed != viewport.displayed) {
         // Displayed-tab-only revision (multi-window same-space): the
         // committed space is unchanged, but WHAT this viewport presents
         // moved. Re-run the per-viewport projections that depend on the
@@ -771,9 +775,11 @@ std::string TangentWorkspaceService::DisplayedTabId(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const ViewportRecord* viewport =
       coordinator_->state().FindViewport(ViewportId(viewport_id));
-  return viewport && viewport->displayed_tab
-             ? viewport->displayed_tab->tab_id.value()
-             : std::string();
+  // The ACTIVE displayed tab (a split's active pane; interim
+  // active-pane-only rendering until the Phase-3.5 two-pane presenter).
+  const DisplayedTab* displayed =
+      viewport ? viewport->active_displayed_tab() : nullptr;
+  return displayed ? displayed->tab_id.value() : std::string();
 }
 
 bool TangentWorkspaceService::DisplayedTabIsFavorite(
@@ -781,8 +787,9 @@ bool TangentWorkspaceService::DisplayedTabIsFavorite(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const ViewportRecord* viewport =
       coordinator_->state().FindViewport(ViewportId(viewport_id));
-  return viewport && viewport->displayed_tab &&
-         viewport->displayed_tab->is_favorite;
+  const DisplayedTab* displayed =
+      viewport ? viewport->active_displayed_tab() : nullptr;
+  return displayed && displayed->is_favorite;
 }
 
 Browser* TangentWorkspaceService::FavoritesHostBrowser(
@@ -805,23 +812,27 @@ content::WebContents* TangentWorkspaceService::DisplayedContents(
   if (!viewport) {
     return nullptr;
   }
-  if (viewport->displayed_tab && viewport->displayed_tab->is_favorite) {
+  // Contents resolution keys on the ACTIVE displayed tab (a split's active
+  // pane; interim active-pane-only rendering until the Phase-3.5 two-pane
+  // presenter).
+  const DisplayedTab* displayed = viewport->active_displayed_tab();
+  if (displayed && displayed->is_favorite) {
     // Favorite display: the instance lives in the profile's favorites host; the
     // committed space may legitimately be hostless. Fails closed like the
     // space-host path when the instance vanished (until the pending refresh
     // re-resolves).
     return ResolveTabInHost(FavoritesHostBrowser(viewport_id),
-                            viewport->displayed_tab->tab_id);
+                            displayed->tab_id);
   }
   Browser* host = CommittedSpaceBrowser(viewport_id);
   if (!host) {
     return nullptr;
   }
-  if (viewport->displayed_tab) {
+  if (displayed) {
     // A recorded-but-vanished displayed tab fails closed until the pending
     // RefreshPresentation re-resolves it; never silently substitute the
     // host's active tab for a viewport that claims a specific one.
-    return ResolveTabInHost(host, viewport->displayed_tab->tab_id);
+    return ResolveTabInHost(host, displayed->tab_id);
   }
   // Unset displayed tab (fresh restore): the host's active tab is the
   // documented fallback.

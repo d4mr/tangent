@@ -5,6 +5,8 @@
 
 #include <set>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace tangent::workspace {
 
@@ -26,15 +28,42 @@ bool IsEmpty(const TabId& id) {
   return id.value().empty();
 }
 
-// A viewport that loses its committed space also loses its displayed tab:
-// a displayed tab is only meaningful against the committed space's hosts
-// (space host or the profile's favorites host).
+// A viewport that loses its committed space also loses its displayed
+// presentation: displayed tabs are only meaningful against the committed
+// space's hosts (space host or the profile's favorites host).
 void ClearCommittedPresentation(ViewportRecord& viewport) {
   viewport.committed_space_id.reset();
-  viewport.displayed_tab.reset();
+  viewport.displayed.reset();
 }
 
 }  // namespace
+
+const DisplayedTab* ViewportRecord::active_displayed_tab() const {
+  if (!displayed) {
+    return nullptr;
+  }
+  if (const DisplayedTab* single = std::get_if<DisplayedTab>(&*displayed)) {
+    return single;
+  }
+  const DisplayedSplit& split = std::get<DisplayedSplit>(*displayed);
+  // active_pane is setter/invariant-validated; index defensively anyway.
+  return &split.panes[split.active_pane == 1 ? 1 : 0];
+}
+
+std::vector<const DisplayedTab*> ViewportRecord::all_displayed_tabs() const {
+  std::vector<const DisplayedTab*> tabs;
+  if (!displayed) {
+    return tabs;
+  }
+  if (const DisplayedTab* single = std::get_if<DisplayedTab>(&*displayed)) {
+    tabs.push_back(single);
+    return tabs;
+  }
+  const DisplayedSplit& split = std::get<DisplayedSplit>(*displayed);
+  tabs.push_back(&split.panes[0]);
+  tabs.push_back(&split.panes[1]);
+  return tabs;
+}
 
 WorkspaceState::WorkspaceState() = default;
 WorkspaceState::~WorkspaceState() = default;
@@ -239,12 +268,12 @@ Status WorkspaceState::CommitSelection(const SelectionToken& token) {
   if (viewport.pending->stage != SelectionStage::kReadyToAttach) {
     return Status::kInvalidStage;
   }
-  // The previous displayed tab belonged to the previous committed space's
-  // hosts; the committing transition records its freshly resolved tab via
-  // SetDisplayedTab immediately after this commit. The per-space memory is
-  // deliberately NOT touched: the entry written while the previous space was
-  // displayed is exactly what a later return to it consults.
-  viewport.displayed_tab.reset();
+  // The previous displayed presentation belonged to the previous committed
+  // space's hosts; the committing transition records its freshly resolved
+  // tab via SetDisplayedTab immediately after this commit. The per-space
+  // memory is deliberately NOT touched: the entry written while the previous
+  // space was displayed is exactly what a later return to it consults.
+  viewport.displayed.reset();
   viewport.committed_space_id = token.target_space_id;
   viewport.pending.reset();
   BumpRevision();
@@ -286,8 +315,11 @@ const ViewportRecord* WorkspaceState::DisplayingViewport(
     return nullptr;
   }
   for (const auto& [viewport_id, viewport] : viewports_) {
-    if (viewport.displayed_tab && viewport.displayed_tab->tab_id == tab_id) {
-      return &viewport;
+    // ALL panes: a split claims both tabs.
+    for (const DisplayedTab* tab : viewport.all_displayed_tabs()) {
+      if (tab->tab_id == tab_id) {
+        return &viewport;
+      }
     }
   }
   return nullptr;
@@ -302,8 +334,8 @@ Status WorkspaceState::SetDisplayedTab(const ViewportId& viewport_id,
   ViewportRecord& viewport = it->second;
   if (!displayed.has_value()) {
     bool changed = false;
-    if (viewport.displayed_tab.has_value()) {
-      viewport.displayed_tab.reset();
+    if (viewport.displayed.has_value()) {
+      viewport.displayed.reset();
       changed = true;
     }
     // The presentation resolved to Landing: nothing to return to for THIS
@@ -328,14 +360,54 @@ Status WorkspaceState::SetDisplayedTab(const ViewportId& viewport_id,
   if (claimant && claimant->id != viewport_id) {
     return Status::kClaimedByOtherViewport;
   }
-  if (viewport.displayed_tab == displayed) {
+  if (viewport.displayed == DisplayedPresentation(*displayed)) {
     return Status::kOk;
   }
-  viewport.displayed_tab = *displayed;
+  viewport.displayed = DisplayedPresentation(*displayed);
   // Per-(viewport, space) memory: the space-commit resolution consults this
   // BEFORE the host-active fallback.
   viewport.last_displayed_by_space.insert_or_assign(
       *viewport.committed_space_id, std::move(*displayed));
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::SetDisplayedSplit(const ViewportId& viewport_id,
+                                         DisplayedSplit split) {
+  auto it = viewports_.find(viewport_id);
+  if (it == viewports_.end()) {
+    return Status::kNotFound;
+  }
+  ViewportRecord& viewport = it->second;
+  if (split.active_pane != 0 && split.active_pane != 1) {
+    return Status::kInvalidArgument;
+  }
+  if (IsEmpty(split.panes[0].tab_id) || IsEmpty(split.panes[1].tab_id) ||
+      split.panes[0].tab_id == split.panes[1].tab_id) {
+    return Status::kInvalidArgument;
+  }
+  if (!viewport.committed_space_id) {
+    return Status::kInvalidStage;
+  }
+  // BOTH panes must be free of foreign claims — display exclusivity spans
+  // every pane Chromium considers visible together, and DisplayingViewport
+  // itself scans all panes of every other viewport.
+  for (const DisplayedTab& pane : split.panes) {
+    const ViewportRecord* claimant = DisplayingViewport(pane.tab_id);
+    if (claimant && claimant->id != viewport_id) {
+      return Status::kClaimedByOtherViewport;
+    }
+  }
+  if (viewport.displayed == DisplayedPresentation(split)) {
+    return Status::kOk;
+  }
+  // Per-(viewport, space) memory records the ACTIVE pane only: memory is a
+  // single remembered DisplayedTab today; the split-shaped memory upgrade is
+  // Phase 3.5 scope (two-pane island presenter).
+  const DisplayedTab active = split.panes[split.active_pane];
+  viewport.displayed = DisplayedPresentation(std::move(split));
+  viewport.last_displayed_by_space.insert_or_assign(
+      *viewport.committed_space_id, active);
   BumpRevision();
   return Status::kOk;
 }
@@ -407,17 +479,29 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
         !spaces_.contains(*viewport.committed_space_id)) {
       return fail("committed space missing from catalog");
     }
-    if (viewport.displayed_tab) {
-      if (IsEmpty(viewport.displayed_tab->tab_id)) {
-        return fail("empty displayed tab id");
-      }
+    if (viewport.displayed) {
       if (!viewport.committed_space_id) {
-        return fail("displayed tab without committed space");
+        return fail("displayed presentation without committed space");
       }
-      auto [it, inserted] = displayed_claims.emplace(
-          viewport.displayed_tab->tab_id, viewport_id);
-      if (!inserted) {
-        return fail("tab displayed by multiple viewports");
+      if (const DisplayedSplit* split =
+              std::get_if<DisplayedSplit>(&*viewport.displayed)) {
+        if (split->active_pane != 0 && split->active_pane != 1) {
+          return fail("split active pane out of range");
+        }
+        if (split->panes[0].tab_id == split->panes[1].tab_id) {
+          return fail("split panes not distinct");
+        }
+      }
+      // Exclusivity counts ALL panes: a split claims both tabs.
+      for (const DisplayedTab* tab : viewport.all_displayed_tabs()) {
+        if (IsEmpty(tab->tab_id)) {
+          return fail("empty displayed tab id");
+        }
+        auto [it, inserted] =
+            displayed_claims.emplace(tab->tab_id, viewport_id);
+        if (!inserted) {
+          return fail("tab displayed by multiple viewports");
+        }
       }
     }
     for (const auto& [space_id, remembered] :
@@ -429,13 +513,15 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
         return fail("empty last-displayed memory entry");
       }
     }
-    // A set displayed tab must agree with the committed space's memory entry
-    // (every non-null set writes it; a clear erases it).
-    if (viewport.displayed_tab && viewport.committed_space_id) {
+    // A set presentation must agree with the committed space's memory entry
+    // (every non-null set writes the ACTIVE displayed tab; a clear erases
+    // it).
+    if (const DisplayedTab* active = viewport.active_displayed_tab();
+        active && viewport.committed_space_id) {
       auto memory =
           viewport.last_displayed_by_space.find(*viewport.committed_space_id);
       if (memory == viewport.last_displayed_by_space.end() ||
-          memory->second != *viewport.displayed_tab) {
+          memory->second != *active) {
         return fail("displayed tab disagrees with per-space memory");
       }
     }

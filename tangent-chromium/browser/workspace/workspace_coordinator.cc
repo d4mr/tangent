@@ -153,7 +153,8 @@ void WorkspaceCoordinator::ReleaseSpacePresentationAndHost(
     if (viewport.committed_space_id == space_id) {
       // Detach the space's contents from the viewport (GPUI Landing owns the
       // island) while the host Browser is still alive. The state mutation
-      // that follows clears both committed_space_id and displayed_tab. The
+      // that follows clears both committed_space_id and the displayed
+      // presentation. The
       // profile's favorites host is NOT retired here — it is per-profile and
       // outlives any one space.
       presentation_backend_->Replace(viewport.id, host, std::nullopt,
@@ -481,12 +482,14 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
       committed ? committed->host : std::nullopt;
   const ProfileKey profile_key =
       committed ? committed->profile_key : ProfileKey();
+  // Refresh preference keys on the ACTIVE displayed tab (a split's active
+  // pane; interim active-pane-only rendering until the Phase-3.5 two-pane
+  // presenter).
+  const DisplayedTab* displayed = viewport->active_displayed_tab();
   const bool keep_displayed =
-      viewport->displayed_tab &&
-      (!viewport->focused || viewport->displayed_tab->is_favorite);
+      displayed && (!viewport->focused || displayed->is_favorite);
   const std::optional<TabId> preferred_tab =
-      keep_displayed ? std::make_optional(viewport->displayed_tab->tab_id)
-                     : std::nullopt;
+      keep_displayed ? std::make_optional(displayed->tab_id) : std::nullopt;
   const PresentationReplaceResult replaced = presentation_backend_->Replace(
       viewport_id, host, host, profile_key, preferred_tab,
       /*require_target=*/false,
@@ -535,8 +538,12 @@ std::vector<TabId> WorkspaceCoordinator::TabsDisplayedByOtherViewports(
     const ViewportId& viewport_id) const {
   std::vector<TabId> excluded;
   for (const ViewportRecord& viewport : state_.Snapshot().viewports) {
-    if (viewport.id != viewport_id && viewport.displayed_tab) {
-      excluded.push_back(viewport.displayed_tab->tab_id);
+    if (viewport.id == viewport_id) {
+      continue;
+    }
+    // ALL panes: a split display claims both tabs.
+    for (const DisplayedTab* tab : viewport.all_displayed_tabs()) {
+      excluded.push_back(tab->tab_id);
     }
   }
   return excluded;
@@ -545,19 +552,23 @@ std::vector<TabId> WorkspaceCoordinator::TabsDisplayedByOtherViewports(
 void WorkspaceCoordinator::ActivateDisplayedTabIfFocused(
     const ViewportId& viewport_id) {
   const ViewportRecord* viewport = state_.FindViewport(viewport_id);
-  if (!viewport || !viewport->focused || !viewport->displayed_tab) {
+  // Host activation follows the ACTIVE displayed tab (a split's active
+  // pane).
+  const DisplayedTab* displayed =
+      viewport ? viewport->active_displayed_tab() : nullptr;
+  if (!viewport || !viewport->focused || !displayed) {
     return;
   }
   // Favorites-host spec, 2026-07-20: a displayed FAVORITE never drives any
   // host activation. The favorites host's active tab is meaningless, and
   // activating the instance in a space host is the cross-space active-tab
   // leak this design removes.
-  if (viewport->displayed_tab->is_favorite) {
+  if (displayed->is_favorite) {
     return;
   }
   const std::optional<HostHandle> host = HostForCommittedViewport(viewport_id);
   if (host) {
-    host_backend_->ActivateTab(*host, viewport->displayed_tab->tab_id);
+    host_backend_->ActivateTab(*host, displayed->tab_id);
   }
 }
 
