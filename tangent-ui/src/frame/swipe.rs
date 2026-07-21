@@ -54,6 +54,10 @@ const COMMIT_HOLD_TIMEOUT_MS: u128 = 400;
 /// Mouse-wheel fallback: a strong-horizontal move only STARTS a gesture after
 /// this much scroll silence (so mid-scroll wheel noise can't begin one)…
 const WHEEL_QUIET_START_MS: u128 = 350;
+/// How long a fingers-down arm (TouchPhase::Started) stays valid waiting for
+/// its first strong-horizontal Moved before it expires (fingers can rest a
+/// beat before swiping; resting WITHOUT swiping must never make a gesture).
+const SWIPE_ARM_TTL_MS: u128 = 1500;
 /// …and this much silence releases it (checked on the swipe_clock tick).
 const WHEEL_END_SILENCE_MS: u128 = 90;
 /// Velocity EMA: `v = KEEP * v + (1 - KEEP) * sample`.
@@ -237,12 +241,24 @@ impl BrowserFrame {
 
         match event.touch_phase {
             gpui::TouchPhase::Started => {
-                // Fingers down: begin (or resume mid-settle) a drag.
-                if self.begin_space_swipe(false) {
-                    cx.notify();
+                // Fingers down. Do NOT create the gesture yet: MayBegin — folded into the Began kind — fires
+                // whenever fingers merely REST on the pad, including
+                // repeatedly during momentum, and a swipe_ui born with no
+                // movement thrashes the drag-zone gate (START/CLEAR storm in
+                // the debug log). Only a sheet already on screen resumes
+                // immediately (catching a settling sheet keeps its feel);
+                // otherwise ARM, and the first strong-horizontal Moved
+                // begins the gesture.
+                if self.swipe_ui.borrow().is_some() {
+                    if self.begin_space_swipe(false) {
+                        cx.notify();
+                    }
+                } else {
+                    self.swipe_armed = Some(now);
                 }
             }
             gpui::TouchPhase::Ended => {
+                self.swipe_armed = None;
                 // First Ended releases the drag. An Ended with no drag in
                 // flight — the momentum stream's closer, or a stray — is a
                 // no-op by construction.
@@ -254,9 +270,23 @@ impl BrowserFrame {
                 }
             }
             gpui::TouchPhase::Moved => {
+                let armed = self
+                    .swipe_armed
+                    .map(|t| now.duration_since(t).as_millis() < SWIPE_ARM_TTL_MS)
+                    .unwrap_or(false);
                 if self.swipe_dragging() {
                     self.apply_swipe_move(dx, now);
                     cx.notify();
+                } else if armed && dx.abs() > dy.abs() && dx != 0.0 {
+                    // The armed fingers-down gesture's first strong-
+                    // horizontal move: begin for real (native-phase path).
+                    self.swipe_armed = None;
+                    if self.begin_space_swipe(false) {
+                        self.apply_swipe_move(dx, now);
+                        self.swipe_clock
+                            .ensure_running(cx, |frame| frame.swipe_tick());
+                        cx.notify();
+                    }
                 } else if was_quiet && dx.abs() > dy.abs() && dx != 0.0 {
                     // Mouse-wheel fallback (no Started/Ended bracket): the
                     // first strong-horizontal move after real silence begins

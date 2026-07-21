@@ -648,6 +648,7 @@ pub fn create_window(
                             swipe_ui,
                             swipe_clock: AnimClock::new(),
                             swipe_scroll_last: None,
+                            swipe_armed: None,
                             landing_clock: AnimClock::new(),
                             prev_empty_state: false,
                             ghost_morph: None,
@@ -891,6 +892,11 @@ pub struct BrowserFrame {
     /// Started/Ended, so a gesture begins on the first strong-horizontal
     /// move after >350ms of scroll silence (frame/swipe.rs).
     swipe_scroll_last: Option<std::time::Instant>,
+    // Fingers-down arm: TouchPhase::Started only ARMS a swipe; the first
+    // strong-horizontal Moved begins it. MayBegin (folded into the Began kind)
+    // fires on every finger REST, and a gesture born there with no movement
+    // would thrash the drag-zone gate.
+    swipe_armed: Option<std::time::Instant>,
     /// Empty-state "Landing" arrival: stamped on the
     /// empty_state false→true edge; drives the frost/greeting/tile-stagger
     /// arrival. Stopped when it completes so a bounce back replays it.
