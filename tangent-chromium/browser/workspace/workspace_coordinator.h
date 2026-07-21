@@ -287,9 +287,21 @@ class WorkspaceCoordinator {
   void ReorderSpace(SpaceId space_id,
                     size_t to_index,
                     StatusCallback callback = {});
+  // Physical host lifecycle notifications enter through the same serialized
+  // reducer queue as selection. Bind is used after checked creation/restore;
+  // unbind is incarnation-safe via `expected_host`.
+  void BindHost(SpaceId space_id,
+                ProfileKey profile_key,
+                HostHandle host,
+                StatusCallback callback = {});
+  void UnbindHost(SpaceId space_id,
+                  HostHandle expected_host,
+                  StatusCallback callback = {});
   void RegisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void UnregisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void SetFocusedViewport(ViewportId viewport_id, StatusCallback callback = {});
+  void ClearFocusedViewport(ViewportId expected_viewport_id,
+                            StatusCallback callback = {});
   void SelectSpace(ViewportId viewport_id,
                    SpaceId target_space_id,
                    SelectionCallback callback = {});
@@ -356,6 +368,13 @@ class WorkspaceCoordinator {
   void ReduceReorderSpace(SpaceId space_id,
                           size_t to_index,
                           StatusCallback callback);
+  void ReduceBindHost(SpaceId space_id,
+                      ProfileKey profile_key,
+                      HostHandle host,
+                      StatusCallback callback);
+  void ReduceUnbindHost(SpaceId space_id,
+                        HostHandle expected_host,
+                        StatusCallback callback);
   // Shared teardown for remove/rebind: releases every viewport presentation
   // of `space_id` and retires its host. Must run BEFORE the state mutation
   // so the host is still resolvable.
@@ -365,6 +384,8 @@ class WorkspaceCoordinator {
                                 StatusCallback callback);
   void ReduceSetFocusedViewport(ViewportId viewport_id,
                                 StatusCallback callback);
+  void ReduceClearFocusedViewport(ViewportId expected_viewport_id,
+                                  StatusCallback callback);
   void ReduceSelectSpace(ViewportId viewport_id,
                          SpaceId target_space_id,
                          SelectionCallback callback);

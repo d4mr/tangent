@@ -13,6 +13,7 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
 
@@ -75,95 +76,81 @@ Browser* TangentPresenterManager::ResolveBrowser(
                                                              : nullptr;
 }
 
-workspace::HostHandle TangentPresenterManager::StableHandleForSpace(
-    const std::string& space_id) {
-  auto it = stable_handles_.find(space_id);
-  if (it != stable_handles_.end()) {
-    return it->second;
+std::optional<TangentPresenterManager::RegisteredSpaceHost>
+TangentPresenterManager::RegisterSpaceHost(const std::string& space_id,
+                                           Browser* browser) {
+  if (space_id.empty() || !browser || !browser->window() ||
+      browser->IsAttemptingToCloseBrowser() || browser->IsDeleteScheduled()) {
+    return std::nullopt;
+  }
+  const InternalBrowserInfo* info =
+      GetInternalBrowserInfo(browser->session_id().id());
+  if (!info || info->role != InternalBrowserRole::kSpace ||
+      info->space_id != space_id) {
+    return std::nullopt;
   }
   CHECK_NE(next_host_handle_, std::numeric_limits<uint64_t>::max());
   const workspace::HostHandle handle(++next_host_handle_);
-  stable_handles_.emplace(space_id, handle);
-  return handle;
+  HostEntry entry;
+  entry.browser = browser->GetWeakPtr();
+  entry.close_subscription = browser->RegisterBrowserDidClose(
+      base::BindRepeating(&TangentPresenterManager::OnSpaceHostDidClose,
+                          base::Unretained(this), space_id, handle));
+  const bool inserted = hosts_.emplace(handle, std::move(entry)).second;
+  CHECK(inserted);
+  return RegisteredSpaceHost{handle, browser};
 }
 
-void TangentPresenterManager::PruneStaleEntries() {
-  std::erase_if(hosts_, [this](const auto& entry) {
-    return !entry.second.profile || !ResolveBrowser(entry.second.browser);
-  });
+void TangentPresenterManager::OnSpaceHostDidClose(
+    const std::string& space_id,
+    workspace::HostHandle expected_handle,
+    BrowserWindowInterface* closed_browser) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  auto it = hosts_.find(expected_handle);
+  if (it == hosts_.end() || it->second.browser.get() != closed_browser) {
+    return;
+  }
+  hosts_.erase(it);
+  TangentWorkspaceService::GetInstance()->UnbindHost(space_id, expected_handle);
+}
+
+void TangentPresenterManager::PruneStaleFavoritesEntries() {
   std::erase_if(favorites_hosts_, [this](const auto& entry) {
     return !entry.second.profile || !ResolveBrowser(entry.second.browser);
   });
 }
 
-Browser* TangentPresenterManager::GetOrCreateSpaceBrowser(
-    const std::string& space_id,
-    Profile* profile) {
+std::optional<TangentPresenterManager::RegisteredSpaceHost>
+TangentPresenterManager::CreateSpaceBrowser(const std::string& space_id,
+                                            Profile* profile) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  PruneStaleEntries();
   if (space_id.empty() || !profile) {
-    return nullptr;
-  }
-  auto existing = hosts_.find(space_id);
-  if (existing != hosts_.end()) {
-    if (existing->second.profile.get() != profile) {
-      // A live host under another profile means a rebind skipped the
-      // workspace-service retirement transaction. Fail closed.
-      LOG(ERROR) << "Space host exists under a different profile for space "
-                 << space_id;
-      return nullptr;
-    }
-    if (Browser* browser = ResolveBrowser(existing->second.browser)) {
-      return browser;
-    }
-    hosts_.erase(existing);
+    return std::nullopt;
   }
 
   Browser* browser = browser_factory_.Run(profile, InternalBrowserRole::kSpace,
                                           std::string(), space_id);
-  if (!browser || browser->profile() != profile ||
-      GetInternalBrowserRole(browser->session_id().id()) !=
-          InternalBrowserRole::kSpace) {
-    return nullptr;
+  if (!browser || browser->profile() != profile) {
+    return std::nullopt;
   }
-  HostEntry entry;
-  entry.profile = profile->GetWeakPtr();
-  entry.browser = browser->GetWeakPtr();
-  entry.handle = StableHandleForSpace(space_id);
-  hosts_.insert_or_assign(space_id, std::move(entry));
-  return browser;
+  return RegisterSpaceHost(space_id, browser);
 }
 
-bool TangentPresenterManager::AdoptRestoredHost(const std::string& space_id,
-                                                Browser* browser) {
+std::optional<TangentPresenterManager::RegisteredSpaceHost>
+TangentPresenterManager::AdoptRestoredHost(const std::string& space_id,
+                                           Browser* browser) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  PruneStaleEntries();
   if (space_id.empty() || !browser || !browser->window() ||
-      browser->IsAttemptingToCloseBrowser() ||
-      browser->IsDeleteScheduled()) {
-    return false;
+      browser->IsAttemptingToCloseBrowser() || browser->IsDeleteScheduled()) {
+    return std::nullopt;
   }
-  if (GetInternalBrowserRole(browser->session_id().id()) !=
-      InternalBrowserRole::kSpace) {
-    return false;
-  }
-  if (hosts_.contains(space_id)) {
-    // A live host is already bound (duplicate restored record, or restore
-    // raced a lazily created host). The caller discards the candidate.
-    return false;
-  }
-  HostEntry entry;
-  entry.profile = browser->profile()->GetWeakPtr();
-  entry.browser = browser->GetWeakPtr();
-  entry.handle = StableHandleForSpace(space_id);
-  hosts_.insert_or_assign(space_id, std::move(entry));
-  return true;
+  return RegisterSpaceHost(space_id, browser);
 }
 
 Browser* TangentPresenterManager::GetOrCreateFavoritesBrowser(
     Profile* profile) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  PruneStaleEntries();
+  PruneStaleFavoritesEntries();
   if (!profile || profile->IsOffTheRecord()) {
     return nullptr;
   }
@@ -193,7 +180,7 @@ Browser* TangentPresenterManager::GetOrCreateFavoritesBrowser(
           InternalBrowserRole::kFavoritesHost) {
     return nullptr;
   }
-  HostEntry entry;
+  FavoritesHostEntry entry;
   entry.profile = profile->GetWeakPtr();
   entry.browser = browser->GetWeakPtr();
   favorites_hosts_.insert_or_assign(profile_key, std::move(entry));
@@ -227,7 +214,7 @@ Browser* TangentPresenterManager::GetFavoritesBrowserForProfileKey(
 
 bool TangentPresenterManager::AdoptRestoredFavoritesHost(Browser* browser) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  PruneStaleEntries();
+  PruneStaleFavoritesEntries();
   if (!browser || !browser->window() || !browser->profile() ||
       browser->profile()->IsOffTheRecord() ||
       browser->IsAttemptingToCloseBrowser() || browser->IsDeleteScheduled()) {
@@ -244,34 +231,11 @@ bool TangentPresenterManager::AdoptRestoredFavoritesHost(Browser* browser) {
     // The caller discards the candidate.
     return false;
   }
-  HostEntry entry;
+  FavoritesHostEntry entry;
   entry.profile = browser->profile()->GetWeakPtr();
   entry.browser = browser->GetWeakPtr();
   favorites_hosts_.insert_or_assign(profile_key, std::move(entry));
   return true;
-}
-
-Browser* TangentPresenterManager::GetSpaceBrowser(const std::string& space_id,
-                                                  Profile* profile) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!profile || space_id.empty()) {
-    return nullptr;
-  }
-  auto it = hosts_.find(space_id);
-  if (it == hosts_.end() || it->second.profile.get() != profile) {
-    return nullptr;
-  }
-  return ResolveBrowser(it->second.browser);
-}
-
-workspace::HostHandle TangentPresenterManager::HostHandleForSpace(
-    const std::string& space_id) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  auto it = hosts_.find(space_id);
-  if (it == hosts_.end() || !ResolveBrowser(it->second.browser)) {
-    return workspace::HostHandle(0);
-  }
-  return it->second.handle;
 }
 
 Browser* TangentPresenterManager::ResolveHostBrowser(
@@ -280,12 +244,8 @@ Browser* TangentPresenterManager::ResolveHostBrowser(
   if (handle.value() == 0) {
     return nullptr;
   }
-  for (const auto& [space_id, entry] : hosts_) {
-    if (entry.handle == handle) {
-      return ResolveBrowser(entry.browser);
-    }
-  }
-  return nullptr;
+  auto it = hosts_.find(handle);
+  return it == hosts_.end() ? nullptr : ResolveBrowser(it->second.browser);
 }
 
 void TangentPresenterManager::RetireHost(workspace::HostHandle handle) {
@@ -293,16 +253,17 @@ void TangentPresenterManager::RetireHost(workspace::HostHandle handle) {
   if (handle.value() == 0) {
     return;
   }
-  for (auto it = hosts_.begin(); it != hosts_.end(); ++it) {
-    if (it->second.handle != handle) {
-      continue;
-    }
-    Browser* browser = ResolveBrowser(it->second.browser);
-    hosts_.erase(it);
-    if (browser && browser->window()) {
-      browser->window()->Close();
-    }
+  auto it = hosts_.find(handle);
+  if (it == hosts_.end()) {
     return;
+  }
+  Browser* browser = ResolveBrowser(it->second.browser);
+  // Destroying the subscription distinguishes coordinator-requested retire
+  // from an external teardown. The coordinator has already cleared the
+  // binding in the former case, so no redundant close notification is sent.
+  hosts_.erase(it);
+  if (browser && browser->window()) {
+    browser->window()->Close();
   }
 }
 

@@ -890,8 +890,13 @@ void TangentBrowserView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
 void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
                                                    bool active) {
   BrowserView::OnWidgetActivationChanged(widget, active);
-  if (active && !viewport_id_.empty() && !headless_home_browser_) {
-    TangentWorkspaceService::GetInstance()->SetFocusedViewport(viewport_id_);
+  if (!viewport_id_.empty() && !headless_home_browser_) {
+    if (active) {
+      TangentWorkspaceService::GetInstance()->SetFocusedViewport(viewport_id_);
+    } else {
+      TangentWorkspaceService::GetInstance()->ClearFocusedViewport(
+          viewport_id_);
+    }
   }
 #if BUILDFLAG(IS_MAC)
   if (gpui_handle_) {
@@ -3378,8 +3383,7 @@ void TangentBrowserView::SyncTabsToGpui() {
     }
     const std::string space_id = space.id.value();
     Browser* space_host =
-        TangentPresenterManager::GetInstance()->GetSpaceBrowser(space_id,
-                                                                space_profile);
+        TangentWorkspaceService::GetInstance()->SpaceHostBrowser(space_id);
     if (!space_host) {
       continue;
     }
@@ -3873,8 +3877,8 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
       continue;
     }
     Browser* space_host =
-        TangentPresenterManager::GetInstance()->GetSpaceBrowser(
-            space.id.value(), space_profile);
+        TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+            space.id.value());
     TabStripModel* space_model =
         space_host ? space_host->tab_strip_model() : nullptr;
     // Favorite instances live in the profile's favorites host. Lookup only — never creates.
@@ -5054,8 +5058,8 @@ void TangentBrowserView::PollTestInput() {
                 : nullptr;
         Browser* space_host =
             space_profile
-                ? TangentPresenterManager::GetInstance()->GetSpaceBrowser(
-                      space_id, space_profile)
+                ? TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+                      space_id)
                 : nullptr;
         TabStripModel* space_model =
             space_host ? space_host->tab_strip_model() : nullptr;

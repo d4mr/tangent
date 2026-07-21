@@ -297,13 +297,6 @@ bool IsUnmountingViewport(const std::string& viewport_id) {
   return UnmountingViewports().contains(viewport_id);
 }
 
-bool WorkspaceFocusedViewport(const std::string& viewport_id) {
-  const workspace::ViewportRecord* record =
-      TangentWorkspaceService::GetInstance()->state().FindViewport(
-          workspace::ViewportId(viewport_id));
-  return record && record->focused;
-}
-
 bool IsLiveHost(Browser* host) {
   return host && !host->IsDeleteScheduled() &&
          !host->IsAttemptingToCloseBrowser();
@@ -322,10 +315,11 @@ Browser* LiveSpaceHostById(const std::string& space_id) {
   return nullptr;
 }
 
-// The viewports committed to `space_id`, focused-most first: the OS-focused
-// viewport, then the workspace's focused-viewport record (the most recently
-// activated one), then registration order. This is the physical-proxy order
-// and the tiebreak for the appended displayed favorite.
+// The viewports committed to `space_id`, workspace-focused first, then
+// registration order. WorkspaceState is the only focus writer/read source;
+// DisplayContext::focused is its projection, never a direct IsActive() read.
+// This is the physical-proxy order and the tiebreak for the appended displayed
+// favorite.
 std::vector<DisplayContext> CommittedContextsForSpace(
     const std::string& space_id) {
   TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
@@ -345,11 +339,7 @@ std::vector<DisplayContext> CommittedContextsForSpace(
   }
   std::ranges::stable_sort(
       result, [](const DisplayContext& left, const DisplayContext& right) {
-        if (left.focused != right.focused) {
-          return left.focused;
-        }
-        return WorkspaceFocusedViewport(left.viewport_id) &&
-               !WorkspaceFocusedViewport(right.viewport_id);
+        return left.focused && !right.focused;
       });
   return result;
 }
@@ -387,9 +377,9 @@ class ProductionProjectionSource final
     ExtensionTopology::DerivedWindowState state;
     state.profile = host->profile();
     // The committed viewports, focused-most first. `focused` = true iff any
-    // viewport committed to the space is OS-focused; at most one logical
-    // window is focused process-wide (viewport commitment is single-valued
-    // and OS focus is single-valued).
+    // viewport committed to the space is workspace-focused; at most one
+    // logical window is focused process-wide (viewport commitment and
+    // workspace focus are each single-valued).
     const std::vector<DisplayContext> committed =
         CommittedContextsForSpace(space);
     state.focused = !committed.empty() && committed.front().focused;
@@ -597,7 +587,7 @@ WindowController* ControllerForContents(content::WebContents* contents,
   return BrowserExtensionWindowController::From(browser);
 }
 
-// windows.getCurrent/getLastFocused (window = Space): the focused-most
+// windows.getCurrent/getLastFocused (window = Space): the workspace-focused
 // viewport whose COMMITTED SPACE matches the requesting profile answers with
 // that space's logical window. A profile whose spaces are all background
 // (no committed viewport) has no current window and falls through to the
@@ -656,9 +646,8 @@ WindowController* ControllerForWindow(const LogicalWindowSnapshot& window) {
   return BrowserExtensionWindowController::From(host);
 }
 
-// The PHYSICAL PROXY: window bounds/state answer through
-// the OS-focused viewport committed to the space, falling back to the most
-// recently focused committed one. Null when no viewport commits the space —
+// The PHYSICAL PROXY: window bounds/state answer through the workspace-focused
+// viewport committed to the space. Null when no viewport commits the space —
 // the caller then reports the cached last-proxy bounds with focused=false
 // (never the hidden host's geometry, and never another space's viewport).
 WindowController* ProxyControllerForWindow(

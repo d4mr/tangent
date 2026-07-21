@@ -103,7 +103,13 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   BrowserWindowInterface* viewport = entry.viewport.get();
   result.viewport_browser =
       viewport ? viewport->GetBrowserForMigrationOnly() : nullptr;
-  result.focused = viewport && viewport->IsActive();
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const workspace::ViewportRecord* viewport_record =
+      service->state().FindViewport(workspace::ViewportId(result.viewport_id));
+  // Focus is a workspace product fact, written on both activation and
+  // deactivation. BrowserWindowInterface::IsActive() is only the input event
+  // observed by TangentBrowserView; projections never read it directly.
+  result.focused = viewport_record && viewport_record->focused;
   if (!result.viewport_browser) {
     return result;
   }
@@ -111,14 +117,13 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   // Commitment is derived on demand: the coordinator's WorkspaceState is the
   // only presentation ledger — there is no published latch here. An uncommitted
   // viewport resolves with an empty space_id.
-  TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
-  result.space_id = workspace->CommittedSpaceId(result.viewport_id);
+  result.space_id = service->CommittedSpaceId(result.viewport_id);
   if (result.space_id.empty()) {
     return result;
   }
 
   const std::optional<tangent::workspace::SpaceRecord> space =
-      workspace->FindSpace(result.space_id);
+      service->FindSpace(result.space_id);
   if (!space) {
     result.space_id.clear();
     return result;
@@ -128,7 +133,7 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   // record, the old IsCommittedPresentation cross-check is tautological; a
   // hostless committed space (empty space, Landing pending its first tab)
   // fails closed with a null owner, as before.
-  result.owner_browser = workspace->CommittedSpaceBrowser(result.viewport_id);
+  result.owner_browser = service->CommittedSpaceBrowser(result.viewport_id);
   if (!result.owner_browser ||
       result.owner_browser->profile()->GetBaseName().AsUTF8Unsafe() !=
           result.profile_key) {
@@ -136,7 +141,7 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
     return result;
   }
   if (!AttachmentAgrees(result.viewport_browser, result.viewport_id,
-                        result.owner_browser, workspace)) {
+                        result.owner_browser, service)) {
     // The native attachment disagrees with the committed presentation
     // (selection gap, pending transplant, ghost, mid-teardown): fail closed.
     result.owner_browser = nullptr;
@@ -147,14 +152,14 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   // viewports may project the same owner with different tabs. The service
   // resolves the recorded displayed tab in the host model (falling back to
   // host active only when unset) and fails closed when it vanished.
-  result.contents = workspace->DisplayedContents(result.viewport_id);
+  result.contents = service->DisplayedContents(result.viewport_id);
   // The Browser whose TabStripModel physically holds the displayed contents:
   // the committed space host normally, the profile's FAVORITES host for a
   // displayed favorite. Generic tab/page commands route here.
   if (result.contents) {
     result.contents_host =
-        workspace->DisplayedTabIsFavorite(result.viewport_id)
-            ? workspace->FavoritesHostBrowser(result.viewport_id)
+        service->DisplayedTabIsFavorite(result.viewport_id)
+            ? service->FavoritesHostBrowser(result.viewport_id)
             : result.owner_browser.get();
   }
   return result;

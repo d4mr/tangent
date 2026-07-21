@@ -16,6 +16,7 @@
 #import <AppKit/AppKit.h>
 
 #include <array>
+#include <optional>
 
 #include "base/run_loop.h"
 #include "base/uuid.h"
@@ -54,9 +55,10 @@ class TangentSplitPresenterTest : public InProcessBrowserTest {
   Browser* CreateHiddenHostWithTwoTabs() {
     const std::string space_id =
         base::Uuid::GenerateRandomV4().AsLowercaseString();
-    Browser* host = TangentPresenterManager::GetInstance()
-                        ->GetOrCreateSpaceBrowser(space_id,
-                                                  browser()->profile());
+    std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
+        TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
+            space_id, browser()->profile());
+    Browser* host = registered ? registered->browser.get() : nullptr;
     EXPECT_NE(host, nullptr);
     EXPECT_EQ(GetInternalBrowserRole(host->session_id().id()),
               InternalBrowserRole::kSpace);

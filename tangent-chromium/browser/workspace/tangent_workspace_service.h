@@ -103,6 +103,17 @@ class TangentWorkspaceService {
                     size_t to_index,
                     StatusCallback callback = {});
 
+  // Internal physical-host lifecycle seams. The presenter creates/registers
+  // Browsers, but only these serialized coordinator operations may change
+  // SpaceRecord::host.
+  void BindHost(const std::string& space_id,
+                const std::string& profile_key,
+                workspace::HostHandle host,
+                StatusCallback callback = {});
+  void UnbindHost(const std::string& space_id,
+                  workspace::HostHandle expected_host,
+                  StatusCallback callback = {});
+
   // Viewport lifecycle.
   void RegisterViewport(const std::string& viewport_id,
                         StatusCallback callback = {});
@@ -110,6 +121,8 @@ class TangentWorkspaceService {
                           StatusCallback callback = {});
   void SetFocusedViewport(const std::string& viewport_id,
                           StatusCallback callback = {});
+  void ClearFocusedViewport(const std::string& expected_viewport_id,
+                            StatusCallback callback = {});
 
   // The one space-selection entry point. The one-shot catalog hydration has
   // already completed; selection runs only against coordinator state: load

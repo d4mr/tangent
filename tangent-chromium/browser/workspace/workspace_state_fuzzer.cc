@@ -53,7 +53,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   size_t operations = 0;
   while (provider.remaining_bytes() && operations++ < 512) {
-    const uint8_t opcode = provider.ConsumeIntegral<uint8_t>() % 21;
+    const uint8_t opcode = provider.ConsumeIntegral<uint8_t>() % 22;
     const size_t a = provider.ConsumeIntegral<uint8_t>();
     const size_t b = provider.ConsumeIntegral<uint8_t>();
     const SpaceId space = SpaceFor(a);
@@ -88,6 +88,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         break;
       case 7:
         state.SetFocusedViewport(viewport);
+        break;
+      case 21:
+        state.ClearFocusedViewport(viewport);
         break;
       case 8:
         state.BeginSelection(viewport, space);

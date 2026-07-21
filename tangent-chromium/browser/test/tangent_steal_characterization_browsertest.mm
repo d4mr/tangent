@@ -16,6 +16,8 @@
 
 #import <AppKit/AppKit.h>
 
+#include <optional>
+
 #include "base/run_loop.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
@@ -43,10 +45,17 @@ class TangentStealCharacterizationTest : public InProcessBrowserTest {
   Browser* CreateHiddenHostWithTwoTabs() {
     const std::string space_id =
         base::Uuid::GenerateRandomV4().AsLowercaseString();
-    Browser* host = TangentPresenterManager::GetInstance()
-                        ->GetOrCreateSpaceBrowser(space_id,
-                                                  browser()->profile());
+    std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
+        TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
+            space_id, browser()->profile());
+    Browser* host = registered ? registered->browser.get() : nullptr;
     EXPECT_NE(host, nullptr);
+    if (!registered) {
+      return nullptr;
+    }
+    EXPECT_EQ(TangentPresenterManager::GetInstance()->ResolveHostBrowser(
+                  registered->handle),
+              host);
     EXPECT_EQ(GetInternalBrowserRole(host->session_id().id()),
               InternalBrowserRole::kSpace);
     chrome::AddTabAt(host, GURL(url::kAboutBlankURL), -1,

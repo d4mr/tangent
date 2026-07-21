@@ -156,6 +156,30 @@ TEST(WorkspaceStateTest, HostBindingIsOneToOneAndProfileChecked) {
   ExpectValid(state);
 }
 
+TEST(WorkspaceStateTest, FocusActivationMovesAndExpectedDeactivationClears) {
+  WorkspaceState state;
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+
+  ASSERT_EQ(state.SetFocusedViewport(Viewport(1)), Status::kOk);
+  EXPECT_TRUE(state.FindViewport(Viewport(1))->focused);
+  EXPECT_FALSE(state.FindViewport(Viewport(2))->focused);
+  EXPECT_EQ(state.ClearFocusedViewport(Viewport(2)), Status::kStaleRequest);
+  EXPECT_TRUE(state.FindViewport(Viewport(1))->focused);
+
+  ASSERT_EQ(state.SetFocusedViewport(Viewport(2)), Status::kOk);
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->focused);
+  EXPECT_TRUE(state.FindViewport(Viewport(2))->focused);
+  // A delayed deactivation from viewport 1 cannot clear viewport 2.
+  EXPECT_EQ(state.ClearFocusedViewport(Viewport(1)), Status::kStaleRequest);
+  EXPECT_TRUE(state.FindViewport(Viewport(2))->focused);
+
+  ASSERT_EQ(state.ClearFocusedViewport(Viewport(2)), Status::kOk);
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->focused);
+  EXPECT_FALSE(state.FindViewport(Viewport(2))->focused);
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest, MultipleViewportsMayCommitTheSameSpace) {
   // Multi-window same-space: spaces are not exclusively claimed. Two viewports
   // commit the same space concurrently.
@@ -639,7 +663,7 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
     std::minstd_rand random(seed + 1);
     WorkspaceState state;
     for (int operation = 0; operation < kOperationsPerSeed; ++operation) {
-      const int opcode = random() % 16;
+      const int opcode = random() % 17;
       const int a = random() % 8;
       const int b = random() % 8;
       const SpaceId space = Space(a);
@@ -671,6 +695,9 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
           break;
         case 7:
           state.SetFocusedViewport(viewport);
+          break;
+        case 16:
+          state.ClearFocusedViewport(viewport);
           break;
         case 8:
           state.BeginSelection(viewport, space);

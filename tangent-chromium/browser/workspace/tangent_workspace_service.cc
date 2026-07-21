@@ -65,6 +65,7 @@ using workspace::ProfileKey;
 using workspace::SpaceId;
 using workspace::SpaceRecord;
 using workspace::SpaceSeed;
+using workspace::Status;
 using workspace::TabId;
 using workspace::ViewportId;
 using workspace::ViewportRecord;
@@ -356,14 +357,33 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
       return;
     }
     TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
-    Browser* host = hosts->GetOrCreateSpaceBrowser(space_id.value(), profile);
-    const HostHandle handle = hosts->HostHandleForSpace(space_id.value());
-    if (!host || handle.value() == 0) {
+    TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+    const std::optional<SpaceRecord> space =
+        service->FindSpace(space_id.value());
+    if (!space || space->profile_key != profile_key) {
+      std::move(callback).Run(HostPreparationResult{false, std::nullopt});
+      return;
+    }
+    if (space->host) {
+      Browser* host = hosts->ResolveHostBrowser(*space->host);
+      if (!host || host->profile() != profile ||
+          GetInternalBrowserRole(host->session_id().id()) !=
+              InternalBrowserRole::kSpace) {
+        std::move(callback).Run(HostPreparationResult{false, std::nullopt});
+        return;
+      }
+      std::move(callback).Run(HostPreparationResult{
+          true, PreparedHost{space_id, profile_key, *space->host}});
+      return;
+    }
+    std::optional<TangentPresenterManager::RegisteredSpaceHost> created =
+        hosts->CreateSpaceBrowser(space_id.value(), profile);
+    if (!created) {
       std::move(callback).Run(HostPreparationResult{false, std::nullopt});
       return;
     }
     std::move(callback).Run(HostPreparationResult{
-        true, PreparedHost{space_id, profile_key, handle}});
+        true, PreparedHost{space_id, profile_key, created->handle}});
   }
 
   // Profiles whose persisted session has been (or needs no) replay this
@@ -402,10 +422,12 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     // only in ITS space host; a favorite may resolve only in the profile's
     // favorites host. No BrowserList/SpaceRegistry profile-wide adoption or
     // shadow reaping is permitted.
-    TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
-    Browser* source = row->is_favorite
-                          ? hosts->GetFavoritesBrowser(profile)
-                          : hosts->GetSpaceBrowser(space_id.value(), profile);
+    Browser* source =
+        row->is_favorite
+            ? TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+                  profile)
+            : TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+                  space_id.value());
     return {true, row->is_favorite,
             ResolveTabInHost(source, tab_id) != nullptr};
   }
@@ -421,7 +443,21 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
     Browser* target =
         favorite ? hosts->GetOrCreateFavoritesBrowser(profile)
-                 : hosts->GetOrCreateSpaceBrowser(space_id.value(), profile);
+                 : TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+                       space_id.value());
+    std::optional<TangentPresenterManager::RegisteredSpaceHost> created;
+    if (!favorite && !target) {
+      const std::optional<SpaceRecord> space =
+          TangentWorkspaceService::GetInstance()->FindSpace(space_id.value());
+      // A coordinator binding that currently fails physical resolution stays
+      // failed closed until its teardown notification unbinds it. Never
+      // create a second host behind an existing binding.
+      if (!space || space->profile_key != profile_key || space->host) {
+        return {};
+      }
+      created = hosts->CreateSpaceBrowser(space_id.value(), profile);
+      target = created ? created->browser : nullptr;
+    }
     if (!target || target->profile() != profile) {
       return {};
     }
@@ -434,11 +470,15 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     if (favorite) {
       return {true, std::nullopt};
     }
-    const HostHandle handle = hosts->HostHandleForSpace(space_id.value());
-    if (handle.value() == 0) {
+    const std::optional<SpaceRecord> space =
+        TangentWorkspaceService::GetInstance()->FindSpace(space_id.value());
+    const std::optional<HostHandle> handle =
+        created ? std::make_optional(created->handle)
+                : (space ? space->host : std::nullopt);
+    if (!handle) {
       return {};
     }
-    return {true, PreparedHost{space_id, profile_key, handle}};
+    return {true, PreparedHost{space_id, profile_key, *handle}};
   }
 
   bool BeginProjectionSuppression(const ProfileKey& profile_key) override {
@@ -523,9 +563,11 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     if (!profile) {
       return false;
     }
-    TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
-    Browser* space_host = hosts->GetSpaceBrowser(space_id.value(), profile);
-    Browser* favorites_host = hosts->GetFavoritesBrowser(profile);
+    Browser* space_host =
+        TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+            space_id.value());
+    Browser* favorites_host =
+        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
     Browser* source = favorite ? space_host : favorites_host;
     Browser* target = favorite ? favorites_host : space_host;
     return MoveTabModelBetweenFavoriteHosts(source, target, tab_id);
@@ -897,10 +939,28 @@ void AdoptRestoredSpaceHost(const std::string& space_id, Browser* browser) {
     valid = space.has_value() &&
             space->profile_key.value() == profile->GetBaseName().AsUTF8Unsafe();
   }
-  if (valid && TangentPresenterManager::GetInstance()->AdoptRestoredHost(
-                   space_id, browser)) {
-    VLOG(1) << "Adopted restored space host for space " << space_id;
-    return;
+  if (valid) {
+    TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
+    std::optional<TangentPresenterManager::RegisteredSpaceHost> adopted =
+        hosts->AdoptRestoredHost(space_id, browser);
+    if (adopted) {
+      TangentWorkspaceService::GetInstance()->BindHost(
+          space_id, profile->GetBaseName().AsUTF8Unsafe(), adopted->handle,
+          base::BindOnce(
+              [](std::string space_id, HostHandle handle, Status status) {
+                if (status == Status::kOk) {
+                  VLOG(1) << "Adopted restored space host for space "
+                          << space_id;
+                  return;
+                }
+                VLOG(1) << "Discarding restored space host after binding "
+                           "rejection for space "
+                        << space_id;
+                TangentPresenterManager::GetInstance()->RetireHost(handle);
+              },
+              space_id, adopted->handle));
+      return;
+    }
   }
   VLOG(1) << "Discarding restored space host (catalog mismatch, duplicate, or "
              "malformed record) for space "
@@ -1045,6 +1105,23 @@ void TangentWorkspaceService::ReorderSpace(const std::string& space_id,
   coordinator_->ReorderSpace(SpaceId(space_id), to_index, std::move(callback));
 }
 
+void TangentWorkspaceService::BindHost(const std::string& space_id,
+                                       const std::string& profile_key,
+                                       HostHandle host,
+                                       StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->BindHost(SpaceId(space_id), ProfileKey(profile_key), host,
+                         std::move(callback));
+}
+
+void TangentWorkspaceService::UnbindHost(const std::string& space_id,
+                                         HostHandle expected_host,
+                                         StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->UnbindHost(SpaceId(space_id), expected_host,
+                           std::move(callback));
+}
+
 void TangentWorkspaceService::RemoveSpace(const std::string& space_id,
                                           StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -1083,6 +1160,14 @@ void TangentWorkspaceService::SetFocusedViewport(const std::string& viewport_id,
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->SetFocusedViewport(ViewportId(viewport_id),
                                    std::move(callback));
+}
+
+void TangentWorkspaceService::ClearFocusedViewport(
+    const std::string& expected_viewport_id,
+    StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->ClearFocusedViewport(ViewportId(expected_viewport_id),
+                                     std::move(callback));
 }
 
 void TangentWorkspaceService::SelectSpace(const std::string& viewport_id,
@@ -1323,16 +1408,12 @@ TangentWorkspaceService::LiveSpaceHosts() const {
     return host && !host->IsDeleteScheduled() &&
            !host->IsAttemptingToCloseBrowser();
   };
-  // The fully hydrated runtime catalog, with a bound host or a restore-time
-  // identity probe for a host adopted before its first selection.
+  // The fully hydrated runtime catalog. SpaceRecord::host is the only
+  // binding fact; the presenter is consulted solely to resolve that handle.
   const WorkspaceSnapshot snapshot = coordinator_->state().Snapshot();
   for (const SpaceRecord& space : snapshot.spaces) {
     Browser* host =
         space.host ? hosts->ResolveHostBrowser(*space.host) : nullptr;
-    if (!host) {
-      host = hosts->GetSpaceBrowser(
-          space.id.value(), LoadedProfileForKey(space.profile_key.value()));
-    }
     if (is_live(host)) {
       result.emplace_back(space.id.value(), host);
     }

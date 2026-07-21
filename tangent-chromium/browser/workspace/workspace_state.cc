@@ -327,6 +327,20 @@ Status WorkspaceState::SetFocusedViewport(const ViewportId& viewport_id) {
   return Status::kOk;
 }
 
+Status WorkspaceState::ClearFocusedViewport(
+    const ViewportId& expected_viewport_id) {
+  auto it = viewports_.find(expected_viewport_id);
+  if (it == viewports_.end()) {
+    return Status::kNotFound;
+  }
+  if (!it->second.focused) {
+    return Status::kStaleRequest;
+  }
+  it->second.focused = false;
+  BumpRevision();
+  return Status::kOk;
+}
+
 BeginSelectionResult WorkspaceState::BeginSelection(
     const ViewportId& viewport_id,
     const SpaceId& target_space_id) {

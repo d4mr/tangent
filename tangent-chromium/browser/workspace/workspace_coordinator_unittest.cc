@@ -754,6 +754,36 @@ TEST_F(WorkspaceCoordinatorTest, DelayedHappyPathCommitsOnceReady) {
   ExpectValid();
 }
 
+TEST_F(WorkspaceCoordinatorTest, HostTeardownUnbindIsIncarnationSafe) {
+  Add(Space(1), Profile(1));
+
+  std::optional<Status> status;
+  auto record = [&status] {
+    status.reset();
+    return base::BindOnce(
+        [](std::optional<Status>* out, Status value) { *out = value; },
+        &status);
+  };
+  coordinator.BindHost(Space(1), Profile(1), HostHandle(1), record());
+  ASSERT_EQ(status, Status::kOk);
+  ASSERT_EQ(coordinator.state().FindSpace(Space(1))->host, HostHandle(1));
+
+  coordinator.UnbindHost(Space(1), HostHandle(2), record());
+  EXPECT_EQ(status, Status::kStaleRequest);
+  EXPECT_EQ(coordinator.state().FindSpace(Space(1))->host, HostHandle(1));
+
+  coordinator.UnbindHost(Space(1), HostHandle(1), record());
+  ASSERT_EQ(status, Status::kOk);
+  EXPECT_FALSE(coordinator.state().FindSpace(Space(1))->host.has_value());
+
+  coordinator.BindHost(Space(1), Profile(1), HostHandle(2), record());
+  ASSERT_EQ(status, Status::kOk);
+  coordinator.UnbindHost(Space(1), HostHandle(1), record());
+  EXPECT_EQ(status, Status::kStaleRequest);
+  EXPECT_EQ(coordinator.state().FindSpace(Space(1))->host, HostHandle(2));
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, SupersededProfileCompletionIsHarmless) {
   Add(Space(1), Profile(1));
   Add(Space(2), Profile(1));
@@ -1069,6 +1099,41 @@ TEST_F(WorkspaceCoordinatorTest, FocusChangeActivatesDisplayedTab) {
   coordinator.SetFocusedViewport(Viewport(1));
   EXPECT_EQ(hosts.activated.back(),
             (std::pair<HostHandle, TabId>{HostHandle(1), Tab(1)}));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       FocusActivationMovesAndExpectedDeactivationClearsProjection) {
+  AddViewport(Viewport(1));
+  AddViewport(Viewport(2));
+
+  coordinator.SetFocusedViewport(Viewport(1));
+  ASSERT_TRUE(coordinator.state().FindViewport(Viewport(1))->focused);
+  EXPECT_FALSE(coordinator.state().FindViewport(Viewport(2))->focused);
+
+  coordinator.SetFocusedViewport(Viewport(2));
+  EXPECT_FALSE(coordinator.state().FindViewport(Viewport(1))->focused);
+  ASSERT_TRUE(coordinator.state().FindViewport(Viewport(2))->focused);
+
+  std::optional<Status> status;
+  coordinator.ClearFocusedViewport(
+      Viewport(1), base::BindOnce([](std::optional<Status>* out,
+                                     Status value) { *out = value; },
+                                  &status));
+  EXPECT_EQ(status, Status::kStaleRequest);
+  EXPECT_TRUE(coordinator.state().FindViewport(Viewport(2))->focused);
+
+  coordinator.ClearFocusedViewport(
+      Viewport(2), base::BindOnce([](std::optional<Status>* out,
+                                     Status value) { *out = value; },
+                                  &status));
+  EXPECT_EQ(status, Status::kOk);
+  EXPECT_FALSE(coordinator.state().FindViewport(Viewport(1))->focused);
+  EXPECT_FALSE(coordinator.state().FindViewport(Viewport(2))->focused);
+  ASSERT_FALSE(projections.snapshots.empty());
+  EXPECT_FALSE(std::ranges::any_of(
+      projections.snapshots.back().viewports,
+      [](const ViewportRecord& viewport) { return viewport.focused; }));
   ExpectValid();
 }
 

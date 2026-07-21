@@ -92,6 +92,23 @@ void WorkspaceCoordinator::ReorderSpace(SpaceId space_id,
                          to_index, std::move(callback)));
 }
 
+void WorkspaceCoordinator::BindHost(SpaceId space_id,
+                                    ProfileKey profile_key,
+                                    HostHandle host,
+                                    StatusCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceBindHost,
+                         weak_factory_.GetWeakPtr(), std::move(space_id),
+                         std::move(profile_key), host, std::move(callback)));
+}
+
+void WorkspaceCoordinator::UnbindHost(SpaceId space_id,
+                                      HostHandle expected_host,
+                                      StatusCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceUnbindHost,
+                         weak_factory_.GetWeakPtr(), std::move(space_id),
+                         expected_host, std::move(callback)));
+}
+
 void WorkspaceCoordinator::RegisterViewport(ViewportId viewport_id,
                                             StatusCallback callback) {
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRegisterViewport,
@@ -111,6 +128,13 @@ void WorkspaceCoordinator::SetFocusedViewport(ViewportId viewport_id,
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetFocusedViewport,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(callback)));
+}
+
+void WorkspaceCoordinator::ClearFocusedViewport(ViewportId expected_viewport_id,
+                                                StatusCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceClearFocusedViewport,
+                         weak_factory_.GetWeakPtr(),
+                         std::move(expected_viewport_id), std::move(callback)));
 }
 
 void WorkspaceCoordinator::SelectSpace(ViewportId viewport_id,
@@ -297,6 +321,27 @@ void WorkspaceCoordinator::ReduceRegisterViewport(ViewportId viewport_id,
   }
 }
 
+void WorkspaceCoordinator::ReduceBindHost(SpaceId space_id,
+                                          ProfileKey profile_key,
+                                          HostHandle host,
+                                          StatusCallback callback) {
+  const Status status = state_.BindHost(space_id, profile_key, host);
+  PublishIfChanged();
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReduceUnbindHost(SpaceId space_id,
+                                            HostHandle expected_host,
+                                            StatusCallback callback) {
+  const Status status = state_.UnbindHost(space_id, expected_host);
+  PublishIfChanged();
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
 void WorkspaceCoordinator::ReduceUnregisterViewport(ViewportId viewport_id,
                                                     StatusCallback callback) {
   const ViewportRecord* viewport = state_.FindViewport(viewport_id);
@@ -321,6 +366,16 @@ void WorkspaceCoordinator::ReduceSetFocusedViewport(ViewportId viewport_id,
     // already active.
     ActivateDisplayedTabIfFocused(viewport_id);
   }
+  PublishIfChanged();
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReduceClearFocusedViewport(
+    ViewportId expected_viewport_id,
+    StatusCallback callback) {
+  const Status status = state_.ClearFocusedViewport(expected_viewport_id);
   PublishIfChanged();
   if (callback) {
     std::move(callback).Run(status);

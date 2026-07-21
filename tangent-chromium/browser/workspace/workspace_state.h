@@ -210,6 +210,10 @@ class WorkspaceState {
   Status RegisterViewport(ViewportId viewport_id);
   Status UnregisterViewport(const ViewportId& viewport_id);
   Status SetFocusedViewport(const ViewportId& viewport_id);
+  // Clears focus only when `expected_viewport_id` is still the focused
+  // viewport. A delayed deactivation from an older OS activation therefore
+  // cannot clear a newer holder.
+  Status ClearFocusedViewport(const ViewportId& expected_viewport_id);
 
   // The Single/Landing setter: sets (or clears) the viewport's displayed
   // presentation to a single tab (wrapped into DisplayedPresentation) or to
