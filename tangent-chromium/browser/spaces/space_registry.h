@@ -49,6 +49,9 @@ struct Space {
   double theme_grain = 0.0;
   int theme_appearance = 0;
   double theme_translucency = 0.0;
+  // Per-surface material knobs, 0..1 (persisted with the theme).
+  double theme_sidebar_glass = 0.0;
+  double theme_palette_glass = 0.0;
 };
 
 // Persistence adapter for the process-global space catalog stored outside any

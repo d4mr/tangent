@@ -70,6 +70,9 @@ struct SpaceRecord {
   double theme_grain = 0.0;
   int theme_appearance = 0;
   double theme_translucency = 0.0;
+  // Per-surface material knobs, 0..1 (0 = surface baseline).
+  double theme_sidebar_glass = 0.0;
+  double theme_palette_glass = 0.0;
   std::optional<HostHandle> host;
 
   friend bool operator==(const SpaceRecord&, const SpaceRecord&) = default;
@@ -86,6 +89,8 @@ struct SpaceSeed {
   double theme_grain = 0.0;
   int theme_appearance = 0;
   double theme_translucency = 0.0;
+  double theme_sidebar_glass = 0.0;
+  double theme_palette_glass = 0.0;
 
   friend bool operator==(const SpaceSeed&, const SpaceSeed&) = default;
 };
@@ -199,7 +204,9 @@ class WorkspaceState {
                        std::vector<std::string> colors,
                        double grain,
                        int appearance,
-                       double translucency);
+                       double translucency,
+                       double sidebar_glass,
+                       double palette_glass);
   Status ReorderSpace(const SpaceId& space_id, size_t to_index);
 
   Status BindHost(const SpaceId& space_id,

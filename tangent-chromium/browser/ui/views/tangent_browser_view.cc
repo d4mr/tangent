@@ -90,9 +90,11 @@
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/reload_type.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/page_zoom.h"
 #include "content/public/common/url_constants.h"
 #include "extensions/browser/disable_reason.h"
@@ -397,6 +399,62 @@ class TangentBrowserView::ModalDialogHost
   base::ObserverList<web_modal::ModalDialogHostObserver> observers_;
 };
 
+// Per-viewport loading watch. Unlike a space-host TabStripModel observer, it
+// follows the workspace presentation fact, so a favorite in the profile's
+// favorites host drives the same top-bar projection as an ordinary tab.
+class TangentBrowserView::DisplayedLoadingObserver
+    : public content::WebContentsObserver {
+ public:
+  explicit DisplayedLoadingObserver(TangentBrowserView* view) : view_(view) {}
+
+  void ObserveDisplayedContents(content::WebContents* contents) {
+    pending_main_frame_navigation_ = nullptr;
+    next_load_is_reload_ = false;
+    Observe(contents);
+  }
+
+  void DidStartNavigation(
+      content::NavigationHandle* navigation_handle) override {
+    if (!navigation_handle->IsInPrimaryMainFrame()) {
+      return;
+    }
+    pending_main_frame_navigation_ = navigation_handle;
+    next_load_is_reload_ =
+        navigation_handle->GetReloadType() != content::ReloadType::NONE;
+  }
+
+  void DidStartLoading() override {
+    const bool is_reload = next_load_is_reload_;
+    pending_main_frame_navigation_ = nullptr;
+    next_load_is_reload_ = false;
+    view_->OnDisplayedLoadingChanged(true, is_reload);
+  }
+
+  void DidFinishNavigation(
+      content::NavigationHandle* navigation_handle) override {
+    // Same-document, aborted, 204, and download navigations may never produce
+    // DidStartLoading. Do not let their cause leak into a later sub-frame load.
+    if (pending_main_frame_navigation_ == navigation_handle) {
+      pending_main_frame_navigation_ = nullptr;
+      next_load_is_reload_ = false;
+    }
+  }
+
+  void DidStopLoading() override {
+    view_->OnDisplayedLoadingChanged(false, false);
+  }
+
+  void WebContentsDestroyed() override {
+    ObserveDisplayedContents(nullptr);
+    view_->OnDisplayedLoadingChanged(false, false);
+  }
+
+ private:
+  raw_ptr<TangentBrowserView> view_;
+  raw_ptr<content::NavigationHandle> pending_main_frame_navigation_ = nullptr;
+  bool next_load_is_reload_ = false;
+};
+
 BEGIN_METADATA(TangentBrowserView)
 END_METADATA
 
@@ -414,6 +472,7 @@ TangentBrowserView::~TangentBrowserView() {
   // UnregisterViewport fails a pending selection synchronously, and its
   // completion must not run projections on a half-destroyed view.
   weak_factory_.InvalidateWeakPtrs();
+  displayed_loading_observer_.reset();
   if (transplant_controller_) {
     transplant_controller_->Detach();
   }
@@ -1877,6 +1936,8 @@ void TangentBrowserView::HandleSpaceThemeChanged(const base::DictValue& event) {
   std::optional<double> grain = event.FindDouble("grain");
   std::optional<int> appearance = event.FindInt("appearance");
   std::optional<double> translucency = event.FindDouble("translucency");
+  std::optional<double> sidebar_glass = event.FindDouble("sidebar_glass");
+  std::optional<double> palette_glass = event.FindDouble("palette_glass");
   if (!space_id) {
     return;
   }
@@ -1890,7 +1951,8 @@ void TangentBrowserView::HandleSpaceThemeChanged(const base::DictValue& event) {
   }
   TangentWorkspaceService::GetInstance()->SetSpaceTheme(
       *space_id, std::move(color_strings), grain.value_or(0.0),
-      appearance.value_or(0), translucency.value_or(0.0));
+      appearance.value_or(0), translucency.value_or(0.0),
+      sidebar_glass.value_or(0.0), palette_glass.value_or(0.0));
 }
 
 void TangentBrowserView::OnEventSpaceRenamed(const base::DictValue& event) {
@@ -1987,6 +2049,11 @@ void TangentBrowserView::OnEventSiteMenuGlass(const base::DictValue& event) {
   } else {
     StopContentFrameCapture();
   }
+  // Keep the native material available beneath the overlay independent of
+  // the space's theme translucency: the panel's residual transparency must
+  // composite over frost, never over raw desktop (e.g. the frames before
+  // the first capture arrives).
+  WindowSetOverlayGlassGpuiMac(gpui_handle_, visible);
 #endif
 }
 
@@ -3270,6 +3337,8 @@ void TangentBrowserView::SyncSpacesToGpui() {
     info.grain = static_cast<float>(space.theme_grain);
     info.appearance = static_cast<uint8_t>(space.theme_appearance);
     info.translucency = static_cast<float>(space.theme_translucency);
+    info.sidebar_glass = static_cast<float>(space.theme_sidebar_glass);
+    info.palette_glass = static_cast<float>(space.theme_palette_glass);
     if (ProfileManager* pm = g_browser_process->profile_manager()) {
       base::FilePath user_data_dir;
       if (base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
@@ -3298,9 +3367,11 @@ void TangentBrowserView::SyncSpacesToGpui() {
         UuidBytesFromString(displayed_space->id.value());
     SetActiveSpaceGpuiMac(gpui_handle_, id.data());
     WindowSetThemeTranslucencyGpuiMac(gpui_handle_,
-                                      displayed_space->theme_translucency);
+                                      displayed_space->theme_translucency,
+                                      displayed_space->theme_appearance != 1);
   } else {
-    WindowSetThemeTranslucencyGpuiMac(gpui_handle_, 0.0);
+    WindowSetThemeTranslucencyGpuiMac(gpui_handle_, 0.0,
+                                      /*dark_appearance=*/true);
   }
 #endif
 }
@@ -3591,7 +3662,40 @@ void TangentBrowserView::SyncTabsToGpui() {
   }
   // Per-site zoom indicator: (re)bind the active tab's ZoomController and push
   // its current percent so the URL strip shows a pill when zoom != 100%.
+  SyncDisplayedLoadingToGpui();
   SyncZoomToGpui();
+#endif
+}
+
+void TangentBrowserView::SyncDisplayedLoadingToGpui() {
+#if BUILDFLAG(IS_MAC)
+  if (!gpui_handle_ || !displayed_loading_observer_) {
+    return;
+  }
+  // Use the product's per-viewport presentation authority directly. A
+  // displayed favorite is resolved in the favorites host; no Today-row or
+  // space-host active-tab fallback is involved.
+  content::WebContents* displayed =
+      viewport_id_.empty()
+          ? GetActiveWebContents()
+          : TangentWorkspaceService::GetInstance()->DisplayedContents(
+                viewport_id_);
+  if (displayed && displayed->IsBeingDestroyed()) {
+    displayed = nullptr;
+  }
+  if (displayed_loading_observer_->web_contents() == displayed) {
+    return;
+  }
+  displayed_loading_observer_->ObserveDisplayedContents(displayed);
+  OnDisplayedLoadingChanged(displayed && displayed->IsLoading(), false);
+#endif
+}
+
+void TangentBrowserView::OnDisplayedLoadingChanged(bool loading,
+                                                   bool is_reload) {
+#if BUILDFLAG(IS_MAC)
+  last_loading_ = loading;
+  WindowSetDisplayedLoadingGpuiMac(gpui_handle_, loading, is_reload);
 #endif
 }
 
@@ -4974,15 +5078,16 @@ void TangentBrowserView::OnFrameTick() {
       last_fullscreen_ = fs;
       WindowSetFullscreenGpuiMac(gpui_handle_, fs);
     }
-    // A tab-strip UI invalidation is not guaranteed at the exact loading edge
-    // (and is especially unreliable for transplanted contents). Sample the
-    // cheap WebContents flag on the cadence we already own and only serialize
-    // tabs when it changes. Set the latch first because the fan-out can tick
-    // another window synchronously.
-    bool loading = active && active->IsLoading();
+    // DidStart/DidStop on the displayed-contents observer preserves fast load
+    // edges. Keep a cheap sample as a lifecycle-safe fallback, but project the
+    // scalar directly instead of reserializing every space-host tab row.
+    content::WebContents* loading_contents =
+        displayed_loading_observer_
+            ? displayed_loading_observer_->web_contents()
+            : nullptr;
+    bool loading = loading_contents && loading_contents->IsLoading();
     if (loading != last_loading_) {
-      last_loading_ = loading;
-      SyncTabsToAllWindows();
+      OnDisplayedLoadingChanged(loading, false);
     }
     if (!FrameTickGpuiMac(gpui_handle_)) {
       // The GPUI window is dead (a draw panicked and gpui dropped it).
@@ -5314,6 +5419,8 @@ void TangentBrowserView::InitGpuiBridge() {
     // ~120Hz tick; GPUI internally skips frames with no dirty state.
     frame_timer_.Start(FROM_HERE, base::Hertz(120), this,
                        &TangentBrowserView::OnFrameTick);
+    displayed_loading_observer_ =
+        std::make_unique<DisplayedLoadingObserver>(this);
     // Hi-res favicons (controller shape, like the feature controllers below,
     // but created before the first pushes so the initial tab/saved syncs
     // already schedule their per-host lookups; landed icons re-push).

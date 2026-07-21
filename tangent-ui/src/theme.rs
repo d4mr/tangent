@@ -53,7 +53,10 @@ impl Appearance {
 /// gradient stop POSITIONS are always implicit, there is no user offset
 /// control. An empty vec falls back to the Midnight default. `grain` is the
 /// texture knob's detent value in 0..=1; `translucency` is the whole-frame
-/// native-glass strength in 0..=1. The wire carries all four values through
+/// native-glass strength in 0..=1. `sidebar_glass` / `palette_glass` are the
+/// per-surface material knobs (0 = that surface's baseline material; the
+/// sidebar rides the frame glass and can only go glassier, the palette is
+/// fully independent of the frame). The wire carries all six values through
 /// `SetSpaceTheme`.
 #[derive(Clone, Debug)]
 pub struct SpaceTheme {
@@ -61,6 +64,8 @@ pub struct SpaceTheme {
     pub grain: f32,
     pub appearance: Appearance,
     pub translucency: f32,
+    pub sidebar_glass: f32,
+    pub palette_glass: f32,
 }
 
 impl Default for SpaceTheme {
@@ -167,6 +172,8 @@ impl SpaceTheme {
             None => ring[1].clone(),
         };
         next.translucency = self.translucency;
+        next.sidebar_glass = self.sidebar_glass;
+        next.palette_glass = self.palette_glass;
         next
     }
 
@@ -224,6 +231,8 @@ impl ThemePreset {
             grain: self.grain,
             appearance: self.appearance,
             translucency: 0.0,
+            sidebar_glass: 0.0,
+            palette_glass: 0.0,
         }
     }
 }
@@ -468,6 +477,38 @@ pub struct Theme {
     pub appearance: Appearance,
     /// Stored whole-frame glass strength, clamped to 0..=1.
     pub translucency: f32,
+    /// Stored sidebar-glass knob value (0 = follow the frame), 0..=1.
+    pub sidebar_glass: f32,
+    /// Stored palette-glass knob value (0 = the baseline menu material),
+    /// 0..=1.
+    pub palette_glass: f32,
+    /// Contrast-derived opacity floor for the frame surface: the minimum
+    /// alpha at which the chrome ink keeps APCA-equivalent Lc 60 over EVERY
+    /// backdrop (oklch::min_alpha_for_contrast across all gradient stops).
+    /// The frame's own alpha is already clamped by it; exposed so sibling
+    /// glass surfaces over the raw desktop (the Landing frost) can clamp
+    /// their own alphas by the same guarantee.
+    pub frame_alpha_floor: f32,
+    /// The sidebar column's surface alpha. Equal to the frame's clamped
+    /// alpha unless the sidebar-glass knob pushes past the frame; then it
+    /// may drop BELOW `frame_alpha_floor`, with `row_scrim` restoring the
+    /// floor locally behind text rows.
+    pub sidebar_alpha: f32,
+    /// Per-row text scrim for the sidebar (frame-colored; alpha 0 = no scrim
+    /// needed). Painted as each text row's base plate so row ink meets the
+    /// contrast floor even when the sidebar surface itself is glassier than
+    /// the floor allows.
+    pub row_scrim: Hsla,
+    /// `surface_hover` pre-composited OVER `row_scrim` — GPUI hover styles
+    /// REPLACE the base background, so a hovered scrimmed row needs the
+    /// combined fill as one color or the scrim vanishes under the pointer.
+    pub row_scrim_hover: Hsla,
+    /// `surface_active` pre-composited OVER `row_scrim` (selected rows).
+    pub row_scrim_active: Hsla,
+    /// The command-palette / menu glass tint alpha (components::menu_glass):
+    /// the baseline recipe alpha eased down by `palette_glass`, clamped up
+    /// by the palette surface's own contrast floor.
+    pub palette_tint_alpha: f32,
 
     // --- Frame surfaces -----------------------------------------------------
     /// Derived gradient stops, top to bottom (>= 1). One entry = solid frame.
@@ -567,9 +608,8 @@ impl Theme {
     pub fn resolve(input: &SpaceTheme) -> Self {
         let dark = input.appearance.is_dark();
         let translucency = input.translucency.clamp(0.0, 1.0);
-        // Keep a deliberate space-color tint even at maximum glass. Zero is
-        // exactly alpha 1, preserving the pre-glass render byte-for-byte.
-        let frame_alpha = 1.0 - 0.82 * translucency;
+        let sidebar_glass = input.sidebar_glass.clamp(0.0, 1.0);
+        let palette_glass = input.palette_glass.clamp(0.0, 1.0);
 
         // 1) Stored seeds -> constrained manifold seeds (+ recovered dial `s`
         // each), already re-projected across the appearance bands: the seeds
@@ -578,13 +618,83 @@ impl Theme {
         // livable surface.
         let seeds = input.manifold_seeds();
         let (seed, _s) = seeds[0];
-        let accent = oklch::accent(seed, dark).to_hsla();
+
+        // 1b) Ink polarity, derived from the EFFECTIVE surface — never from
+        //     appearance alone. The stored appearance is the PRIOR (it is
+        //     the designed polarity for every preset, including the mid-band
+        //     ones where APCA scores text between the UI-component and
+        //     normal-text bars); the polarity FLIPS only when the measured
+        //     opaque contrast of the appearance ink is genuinely broken
+        //     (below the Lc-30 UI-components bar — e.g. a near-white seed
+        //     stored under Dark appearance) and the opposite ink measures
+        //     better. Measured on the worst gradient stop.
+        let ink_light_l = oklch::l_of_srgb_grey(0.95);
+        let ink_dark_l = oklch::l_of_srgb_grey(0.10);
+        let opaque_lc = |ink_l: f32| -> f32 {
+            seeds
+                .iter()
+                .map(|(stop, _)| oklch::worst_case_lc(stop.l, 1.0, ink_l))
+                .fold(f32::INFINITY, f32::min)
+        };
+        let app_ink_light = dark;
+        let (app_ink_l, flip_ink_l) = if app_ink_light {
+            (ink_light_l, ink_dark_l)
+        } else {
+            (ink_dark_l, ink_light_l)
+        };
+        let lc_app = opaque_lc(app_ink_l);
+        let lc_flip = opaque_lc(flip_ink_l);
+        let ink_light = if lc_app < oklch::LC_UI_MIN && lc_flip > lc_app {
+            !app_ink_light
+        } else {
+            app_ink_light
+        };
+
+        // The painted surface is the ACCENT-TINTED stop, not the raw seed
+        // (glass mixes 16%·translucency of accent in), so the authoritative
+        // floor is recomputed on the tinted colors with the chosen ink.
+        // (Polarity was decided on the raw seeds — the tint is far too small
+        // to flip it — because the accent itself depends on the polarity.)
+        let accent = oklch::accent(seed, ink_light).to_hsla();
         let accent_tint = 0.16 * translucency;
-        let frame_stops: Vec<Hsla> = seeds
+        let tinted_stops: Vec<Hsla> = seeds
             .iter()
-            .map(|(seed, _)| {
-                lerp_hsla(seed.to_hsla(), accent, accent_tint).alpha(frame_alpha)
+            .map(|(seed, _)| lerp_hsla(seed.to_hsla(), accent, accent_tint))
+            .collect();
+        let ink_l = if ink_light { ink_light_l } else { ink_dark_l };
+        let frame_alpha_floor = tinted_stops
+            .iter()
+            .map(|stop| {
+                oklch::min_alpha_for_contrast(
+                    Oklch::from_hsla(*stop).l,
+                    ink_l,
+                    oklch::LC_NORMAL_TEXT,
+                )
             })
+            .fold(0.0_f32, f32::max);
+
+        // 1c) Frame glass, clamped by the floor. Zero translucency is
+        //     exactly alpha 1, preserving the pre-glass render
+        //     byte-for-byte; the slider's full range maps to alpha
+        //     1 -> 0.18, but the floor wins — a surface may never go
+        //     glassier than its ink can survive.
+        let frame_alpha = (1.0 - 0.82 * translucency).max(frame_alpha_floor).min(1.0);
+        // Sidebar surface: identical to the frame by default (knob at or
+        // below the frame glass); past the frame value the knob ramps the
+        // sidebar CONTINUOUSLY from the frame's (floor-clamped) alpha down
+        // to max glass (0.18) — below the floor even — because its text
+        // rows carry the row scrim (below) instead of a whole-surface
+        // clamp.
+        let sidebar_alpha = if sidebar_glass > translucency && translucency < 1.0 {
+            let reach = (sidebar_glass - translucency) / (1.0 - translucency);
+            frame_alpha + (0.18 - frame_alpha) * reach
+        } else {
+            frame_alpha
+        };
+
+        let frame_stops: Vec<Hsla> = tinted_stops
+            .iter()
+            .map(|stop| stop.alpha(frame_alpha))
             .collect();
         let frame_offsets = even_offsets(frame_stops.len());
         // The representative solid color: the seed itself for a flat theme,
@@ -592,17 +702,20 @@ impl Theme {
         // the 50/50 mix of the middle pair for even).
         let frame_base = sample_stops(&frame_stops, 0.5);
 
-        // 2) Interaction overlays: white on dark surfaces, black on light —
-        //    translucent so they sit on either solid or gradient.
-        let (hover, active, input_a, border_a, border_strong_a) = if dark {
+        // 2) Interaction overlays: white ink under the light ramp, black
+        //    under the dark — translucent so they sit on either solid or
+        //    gradient. Keyed off the DERIVED polarity (1b), which equals the
+        //    stored appearance for every in-band theme.
+        let (hover, active, input_a, border_a, border_strong_a) = if ink_light {
             (0.06, 0.14, 0.08, 0.10, 0.18)
         } else {
             (0.05, 0.09, 0.06, 0.08, 0.14)
         };
-        let ink = if dark { white() } else { black() };
+        let ink = if ink_light { white() } else { black() };
 
-        // 3) Contrast-aware text ramp against the resolved frame base.
-        let (text_primary, text_secondary, text_muted, text_disabled) = if dark {
+        // 3) Contrast-aware text ramp against the resolved EFFECTIVE frame
+        //    surface (polarity from 1b).
+        let (text_primary, text_secondary, text_muted, text_disabled) = if ink_light {
             (
                 hsla(0.0, 0.0, 0.95, 1.0),
                 hsla(0.0, 0.0, 0.78, 1.0),
@@ -618,13 +731,47 @@ impl Theme {
             )
         };
 
+        // 3b) The sidebar row scrim: when the sidebar surface runs glassier
+        //     than the contrast floor, each text row backs itself with the
+        //     frame color at exactly the alpha that restores the floor
+        //     (scrim-over-surface coverage s + a - s*a = floor). Zero when
+        //     the surface already meets the floor — the token is inert for
+        //     every opaque/default theme.
+        let scrim_alpha = if sidebar_alpha < frame_alpha_floor && sidebar_alpha < 1.0 {
+            ((frame_alpha_floor - sidebar_alpha) / (1.0 - sidebar_alpha)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let surface_hover = ink.alpha(hover);
+        let surface_active = ink.alpha(active);
+        let row_scrim = frame_base.alpha(scrim_alpha);
+        let row_scrim_hover = composite_over(surface_hover, row_scrim);
+        let row_scrim_active = composite_over(surface_active, row_scrim);
+
         // 4) Panels: the palette keeps the frame's hue but flattens toward a
-        //    calm near-neutral.
-        let palette_bg = if dark {
+        //    calm near-neutral on the DERIVED ink's side, so panel plate and
+        //    ramp can never disagree.
+        let palette_bg = if ink_light {
             hsla(frame_base.h, frame_base.s * 0.78, 0.13, 1.0)
         } else {
             hsla(frame_base.h, frame_base.s * 0.35, 0.97, 1.0)
         };
+        // 4b) Palette material: the menu-glass tint starts at the baseline
+        //     recipe alpha (0.62 dark / 0.55 light — the contrast-tested
+        //     values) and the palette knob eases it toward more glass, but
+        //     never below the palette surface's own contrast floor. The
+        //     floor is computed against a fully transparent blur input (the
+        //     worst case: the panel over translucent chrome or the content
+        //     hole before a capture frame arrives) — with opaque blur input
+        //     the recipe's luminance clamp already guarantees the ink.
+        let palette_l = Oklch::from_hsla(palette_bg).l;
+        let panel_ink_l = if ink_light { ink_light_l } else { ink_dark_l };
+        let palette_floor =
+            oklch::min_alpha_for_contrast(palette_l, panel_ink_l, oklch::LC_NORMAL_TEXT);
+        let palette_tint_base = if ink_light { 0.62 } else { 0.55 };
+        let palette_tint_alpha = (palette_tint_base * (1.0 - palette_glass))
+            .max(palette_floor)
+            .min(1.0);
 
         // 5) Accent: the PRIMARY (first) seed's hue lifted into a legible
         //    band with a floored chroma boost (oklch::accent).
@@ -647,6 +794,14 @@ impl Theme {
         Self {
             appearance: input.appearance,
             translucency,
+            sidebar_glass,
+            palette_glass,
+            frame_alpha_floor,
+            sidebar_alpha,
+            row_scrim,
+            row_scrim_hover,
+            row_scrim_active,
+            palette_tint_alpha,
             top_bar_bg: frame_stops[0],
             viewport_top_bg: if input.appearance == Appearance::Light {
                 hsla(0.0, 0.0, 1.0, frame_alpha)
@@ -661,16 +816,16 @@ impl Theme {
             palette_bg,
             input_bg: ink.alpha(input_a),
             url_pill_bg: ink.alpha(input_a),
-            surface_hover: ink.alpha(hover),
-            surface_active: ink.alpha(active),
+            surface_hover,
+            surface_active,
             text_primary,
             text_secondary,
             text_muted,
             text_disabled,
             border: ink.alpha(border_a),
             border_strong: ink.alpha(border_strong_a),
-            overlay: black().alpha(if dark { 0.45 } else { 0.25 }),
-            shadow_color: black().alpha(if dark { 0.40 } else { 0.22 }),
+            overlay: black().alpha(if ink_light { 0.45 } else { 0.25 }),
+            shadow_color: black().alpha(if ink_light { 0.40 } else { 0.22 }),
             accent,
             accent_hover: hsla(accent.h, accent.s, (accent.l + 0.06).min(0.8), 1.0),
             accent_soft,
@@ -680,7 +835,7 @@ impl Theme {
             tile_bg: hsla(
                 frame_base.h,
                 frame_base.s,
-                if dark { 0.20 } else { 0.90 },
+                if ink_light { 0.20 } else { 0.90 },
                 0.55,
             ),
             // Badge red — fixed across appearances (hsla(4/360, 0.72, 0.50)).
@@ -749,6 +904,18 @@ impl Theme {
             to.appearance
         };
         out.translucency = from.translucency + (to.translucency - from.translucency) * t;
+        // Material scalars travel linearly; the scrim tokens travel as
+        // colors so a scrimmed and an unscrimmed space blend without a pop.
+        out.sidebar_glass = from.sidebar_glass + (to.sidebar_glass - from.sidebar_glass) * t;
+        out.palette_glass = from.palette_glass + (to.palette_glass - from.palette_glass) * t;
+        out.frame_alpha_floor =
+            from.frame_alpha_floor + (to.frame_alpha_floor - from.frame_alpha_floor) * t;
+        out.sidebar_alpha = from.sidebar_alpha + (to.sidebar_alpha - from.sidebar_alpha) * t;
+        out.row_scrim = lerp_hsla(from.row_scrim, to.row_scrim, t);
+        out.row_scrim_hover = lerp_hsla(from.row_scrim_hover, to.row_scrim_hover, t);
+        out.row_scrim_active = lerp_hsla(from.row_scrim_active, to.row_scrim_active, t);
+        out.palette_tint_alpha =
+            from.palette_tint_alpha + (to.palette_tint_alpha - from.palette_tint_alpha) * t;
         // Surfaces.
         out.frame_base = lerp_hsla(from.frame_base, to.frame_base, t);
         out.top_bar_bg = lerp_hsla(from.top_bar_bg, to.top_bar_bg, t);
@@ -811,8 +978,12 @@ impl Theme {
     /// seed[i] -> seed[i+1] with weight `offset[i+1] - offset[i]`. Returns one
     /// full-weight solid entry for a single stop.
     pub fn sidebar_segments(&self) -> Vec<(Background, f32)> {
+        // The sidebar paints the same stop COLORS as the frame but at its
+        // own surface alpha (the sidebar-glass knob can push past the frame;
+        // equal by default, where this is a no-op).
+        let stop = |color: Hsla| color.alpha(self.sidebar_alpha);
         if self.frame_stops.len() < 2 {
-            return vec![(self.frame_base.into(), 1.0)];
+            return vec![(stop(self.frame_base).into(), 1.0)];
         }
         self.frame_stops
             .windows(2)
@@ -822,8 +993,8 @@ impl Theme {
                 (
                     linear_gradient(
                         180.0,
-                        linear_color_stop(pair[0], 0.0),
-                        linear_color_stop(pair[1], 1.0),
+                        linear_color_stop(stop(pair[0]), 0.0),
+                        linear_color_stop(stop(pair[1]), 1.0),
                     ),
                     weight,
                 )
@@ -1111,6 +1282,26 @@ pub fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
     out
 }
 
+/// Source-over composite of `top` on `bottom` in non-linear sRGB (the
+/// renderer's blend), returned as one flattened Hsla. Used to pre-compose the
+/// sidebar row hover/selected fills over the row scrim: GPUI hover styles
+/// REPLACE the base background, so the combined fill must ship as a single
+/// color. With a fully transparent `bottom` this returns `top` exactly.
+pub(crate) fn composite_over(top: Hsla, bottom: Hsla) -> Hsla {
+    if bottom.a <= f32::EPSILON {
+        return top;
+    }
+    let a = top.a + bottom.a * (1.0 - top.a);
+    if a <= f32::EPSILON {
+        return Hsla { a: 0.0, ..top };
+    }
+    let (tr, tg, tb) = hsl_to_rgb(top.h, top.s, top.l);
+    let (br, bg, bb) = hsl_to_rgb(bottom.h, bottom.s, bottom.l);
+    let mix = |t: f32, b: f32| (t * top.a + b * bottom.a * (1.0 - top.a)) / a;
+    let (h, s, l) = rgb_to_hsl(mix(tr, br), mix(tg, bg), mix(tb, bb));
+    Hsla { h, s, l, a }
+}
+
 /// Index `i` of the gradient segment `[offsets[i], offsets[i + 1]]`
 /// containing window fraction `t` (ties resolve to the later segment;
 /// out-of-range clamps to the end segments). `offsets` is ascending with at
@@ -1200,10 +1391,17 @@ pub struct StripInk {
 }
 
 impl Theme {
-    /// Resolve strip ink from the strip's background. Light bg -> black-based
-    /// ink; dark bg -> the space's default (white-based) tokens.
+    /// Resolve strip ink from the strip's background — the EFFECTIVE
+    /// background: a translucent strip (glass themes) is judged by its
+    /// worst-case composite over the unknown backdrop, in oklch L (the
+    /// effective-background principle), not by its own color alone. For an
+    /// opaque bg this reduces to the old luminance split: the polarity whose
+    /// worst-case APCA-approximate contrast is higher wins.
     pub fn strip_ink(&self, bg: Hsla) -> StripInk {
-        if relative_luminance(bg) > 0.5 {
+        let bg_l = Oklch::from_hsla(bg).l;
+        let light_ink_lc = oklch::worst_case_lc(bg_l, bg.a, oklch::l_of_srgb_grey(0.95));
+        let dark_ink_lc = oklch::worst_case_lc(bg_l, bg.a, oklch::l_of_srgb_grey(0.10));
+        if dark_ink_lc >= light_ink_lc {
             StripInk {
                 text: gpui::hsla(0.0, 0.0, 0.28, 1.0),
                 muted: gpui::hsla(0.0, 0.0, 0.45, 1.0),
@@ -1364,6 +1562,8 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
+            sidebar_glass: 0.0,
+            palette_glass: 0.0,
         }
     }
 
@@ -1405,6 +1605,8 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
+            sidebar_glass: 0.0,
+            palette_glass: 0.0,
         });
         assert_eq!(two.frame_stops.len(), 2);
         assert_eq!(two.frame_offsets, vec![0.0, 1.0]);
@@ -1437,6 +1639,8 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
+            sidebar_glass: 0.0,
+            palette_glass: 0.0,
         });
         assert_eq!(four.frame_stops.len(), 4);
         assert_eq!(four.frame_offsets, even_offsets(4));
@@ -1513,6 +1717,8 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
+            sidebar_glass: 0.0,
+            palette_glass: 0.0,
         };
         // The in-memory constant re-hexes as #201d2a under f32 rounding; the
         // host-stored bytes are #211d2a. Both must upgrade.
@@ -1548,6 +1754,8 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
+            sidebar_glass: 0.0,
+            palette_glass: 0.0,
         };
         let (seed, s) = neon.manifold_seed();
         assert!(seed.c <= oklch::c_max(seed.l, seed.h_deg) + 1e-5);
@@ -1654,23 +1862,126 @@ mod tests {
     }
 
     #[test]
-    fn translucency_preserves_opaque_zero_and_keeps_a_tint_at_max() {
+    fn translucency_preserves_opaque_zero_and_clamps_to_the_contrast_floor() {
         let opaque = Theme::resolve(&SpaceTheme::default_dark());
         assert_eq!(opaque.translucency, 0.0);
         assert_eq!(opaque.frame_base.a, 1.0);
         assert_eq!(opaque.viewport_top_bg.a, 1.0);
+        assert_eq!(opaque.sidebar_alpha, 1.0);
+        assert_eq!(opaque.row_scrim.a, 0.0, "no scrim on an opaque frame");
+        assert_eq!(
+            opaque.row_scrim_hover, opaque.surface_hover,
+            "scrimless hover fill is exactly surface_hover"
+        );
 
         let glass = Theme::resolve(&SpaceTheme {
             translucency: 1.0,
             ..SpaceTheme::default_dark()
         });
         assert_eq!(glass.translucency, 1.0);
-        assert!((glass.frame_base.a - 0.18).abs() < 1e-6);
-        assert!((glass.viewport_top_bg.a - 0.18).abs() < 1e-6);
+        // Max glass no longer reaches the raw 0.18 surface: the frame alpha
+        // clamps at the contrast-derived floor (the minimum alpha keeping
+        // the light ink at APCA-approx Lc 60 over ANY backdrop). For the
+        // Midnight seed that floor sits around 0.5.
+        assert!((glass.frame_base.a - glass.frame_alpha_floor).abs() < 1e-6);
+        assert!(
+            glass.frame_alpha_floor > 0.18 && glass.frame_alpha_floor < 1.0,
+            "floor {} out of range",
+            glass.frame_alpha_floor
+        );
+        assert!(
+            crate::oklch::worst_case_lc(
+                Oklch::from_hsla(glass.frame_base).l,
+                glass.frame_base.a,
+                crate::oklch::l_of_srgb_grey(0.95),
+            ) >= crate::oklch::LC_NORMAL_TEXT - 0.5,
+            "clamped frame must keep the ink floor over any backdrop"
+        );
         assert_ne!(
             hsla_to_rgb_hex(glass.frame_base),
             hsla_to_rgb_hex(opaque.frame_base),
             "glass surface must carry the derived accent tint"
+        );
+    }
+
+    /// The sidebar-glass knob decouples the sidebar from the frame: past the
+    /// frame's translucency it lowers the sidebar surface alpha BELOW the
+    /// contrast floor, and the row scrim restores the floor locally
+    /// (scrim-over-surface coverage == floor).
+    #[test]
+    fn sidebar_glass_goes_past_the_floor_with_a_row_scrim() {
+        let theme = Theme::resolve(&SpaceTheme {
+            translucency: 0.0,
+            sidebar_glass: 1.0,
+            ..SpaceTheme::default_dark()
+        });
+        // The frame itself stays opaque (translucency 0)…
+        assert_eq!(theme.frame_base.a, 1.0);
+        // …while the sidebar surface goes to max glass, unclamped.
+        assert!((theme.sidebar_alpha - 0.18).abs() < 1e-6);
+        assert!(theme.sidebar_alpha < theme.frame_alpha_floor);
+        // The scrim restores the floor exactly where text sits.
+        let a = theme.sidebar_alpha;
+        let s = theme.row_scrim.a;
+        let coverage = s + a - s * a;
+        assert!(
+            (coverage - theme.frame_alpha_floor).abs() < 1e-3,
+            "coverage {coverage} != floor {}",
+            theme.frame_alpha_floor
+        );
+        // Hover/selected fills carry the scrim (they REPLACE the base bg).
+        assert!(theme.row_scrim_hover.a > theme.surface_hover.a);
+        assert!(theme.row_scrim_active.a > theme.surface_active.a);
+    }
+
+    /// The palette knob eases the menu tint toward more glass but the tint
+    /// never drops below the palette surface's own contrast floor; knob zero
+    /// keeps the baseline recipe alpha for the dark ramp (0.62).
+    #[test]
+    fn palette_glass_clamps_at_the_palette_floor() {
+        let base = Theme::resolve(&SpaceTheme::default_dark());
+        assert!((base.palette_tint_alpha - 0.62).abs() < 1e-6);
+        let glassy = Theme::resolve(&SpaceTheme {
+            palette_glass: 1.0,
+            ..SpaceTheme::default_dark()
+        });
+        assert!(glassy.palette_tint_alpha < base.palette_tint_alpha);
+        assert!(
+            crate::oklch::worst_case_lc(
+                Oklch::from_hsla(glassy.palette_bg).l,
+                glassy.palette_tint_alpha,
+                Oklch::from_hsla(glassy.text_primary).l,
+            ) >= crate::oklch::LC_NORMAL_TEXT - 0.5,
+            "palette tint below its contrast floor"
+        );
+        // Light themes: the floor exceeds the legacy 0.55 baseline — the
+        // clamp RAISES the resting tint so dark ink survives a black desktop
+        // behind a translucent panel.
+        let linen = Theme::resolve(&SpaceTheme::preset_sand());
+        assert!(
+            linen.palette_tint_alpha > 0.55,
+            "light palette tint {} must clamp above the old baseline",
+            linen.palette_tint_alpha
+        );
+    }
+
+    /// Mid-band seeds (Slate-like L) cannot guarantee Lc 60 at ANY alpha
+    /// under the approximation, so their glass clamps to (near) opaque —
+    /// the slider degrades gracefully instead of shipping illegible chrome.
+    #[test]
+    fn mid_band_seeds_get_no_unsafe_glass() {
+        let slate = PRESETS
+            .iter()
+            .find(|preset| preset.name == "Slate")
+            .expect("Slate preset exists");
+        let glass = Theme::resolve(&SpaceTheme {
+            translucency: 1.0,
+            ..slate.space_theme()
+        });
+        assert!(
+            glass.frame_base.a >= 0.8,
+            "mid-band surface alpha {} under its floor",
+            glass.frame_base.a
         );
     }
 
@@ -1689,6 +2000,8 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
+            sidebar_glass: 0.0,
+            palette_glass: 0.0,
         };
         assert!(custom.next_preset().approx_eq(&ring[1]));
         // A multi-seed theme NEVER matches a single-seed preset, even when
@@ -1744,6 +2057,8 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
+            sidebar_glass: 0.0,
+            palette_glass: 0.0,
         };
         check(&Theme::resolve(&mid_dark), "mid-L flat (dark ink)");
         // And the light-ink side of the mid band.
@@ -1752,6 +2067,8 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Light,
             translucency: 0.0,
+            sidebar_glass: 0.0,
+            palette_glass: 0.0,
         };
         check(&Theme::resolve(&mid_light), "mid-L flat (light ink)");
     }
@@ -1888,6 +2205,8 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
+            sidebar_glass: 0.0,
+            palette_glass: 0.0,
         });
         let out = Theme::lerp(&from, &to, 1.0);
         assert_eq!(out.frame_stops.len(), 3, "max stop count wins");

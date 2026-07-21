@@ -328,9 +328,16 @@ impl BrowserFrame {
         let radius = theme.metrics.island_radius;
 
         // Focus frost: typing deepens the glass 0.55 → 0.72 across 8 chars.
+        // Clamped up by the theme's contrast-derived alpha floor: the frost
+        // sits over the RAW desktop (native material behind the hole), and a
+        // light frame at 0.55 over a black desktop drops the effective
+        // background into the ink's dead zone — the floor is the minimum
+        // alpha keeping the greeting/tiles' ink at APCA-approx Lc 60 over
+        // any backdrop (dark themes: floor < 0.55, nothing changes).
         let q = input.chars().count().min(8) as f32;
-        let frost = crate::theme::FROST_REST
-            + (crate::theme::FROST_FOCUS - crate::theme::FROST_REST) * (q / 8.0);
+        let frost = (crate::theme::FROST_REST
+            + (crate::theme::FROST_FOCUS - crate::theme::FROST_REST) * (q / 8.0))
+            .max(theme.frame_alpha_floor);
         // Launcher strata recede the moment intent is typed (results cover them);
         // the greeting never flinches.
         let launcher_op = if input.is_empty() { 1.0 } else { 0.0 };

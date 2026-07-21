@@ -86,13 +86,18 @@ Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
   for (SpaceSeed& seed : seeds) {
     seed.theme_translucency =
         std::clamp(seed.theme_translucency, 0.0, 1.0);
+    seed.theme_sidebar_glass =
+        std::clamp(seed.theme_sidebar_glass, 0.0, 1.0);
+    seed.theme_palette_glass =
+        std::clamp(seed.theme_palette_glass, 0.0, 1.0);
     SpaceId id = seed.id;
     spaces_.emplace(id,
                     SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
                                 std::move(seed.name), std::move(seed.icon),
                                 std::move(seed.theme_colors), seed.theme_grain,
                                 seed.theme_appearance, seed.theme_translucency,
-                                std::nullopt});
+                                seed.theme_sidebar_glass,
+                                seed.theme_palette_glass, std::nullopt});
     space_order_.push_back(std::move(id));
   }
   catalog_initialized_ = true;
@@ -105,12 +110,15 @@ Status WorkspaceState::AddSpace(SpaceSeed seed) {
     return Status::kInvalidArgument;
   }
   seed.theme_translucency = std::clamp(seed.theme_translucency, 0.0, 1.0);
+  seed.theme_sidebar_glass = std::clamp(seed.theme_sidebar_glass, 0.0, 1.0);
+  seed.theme_palette_glass = std::clamp(seed.theme_palette_glass, 0.0, 1.0);
   SpaceId id = seed.id;
   auto [it, inserted] = spaces_.emplace(
       id, SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
                       std::move(seed.name), std::move(seed.icon),
                       std::move(seed.theme_colors), seed.theme_grain,
                       seed.theme_appearance, seed.theme_translucency,
+                      seed.theme_sidebar_glass, seed.theme_palette_glass,
                       std::nullopt});
   if (!inserted) {
     return Status::kAlreadyExists;
@@ -218,21 +226,29 @@ Status WorkspaceState::SetSpaceTheme(const SpaceId& space_id,
                                      std::vector<std::string> colors,
                                      double grain,
                                      int appearance,
-                                     double translucency) {
+                                     double translucency,
+                                     double sidebar_glass,
+                                     double palette_glass) {
   auto it = spaces_.find(space_id);
   if (it == spaces_.end()) {
     return Status::kNotFound;
   }
   translucency = std::clamp(translucency, 0.0, 1.0);
+  sidebar_glass = std::clamp(sidebar_glass, 0.0, 1.0);
+  palette_glass = std::clamp(palette_glass, 0.0, 1.0);
   if (it->second.theme_colors == colors && it->second.theme_grain == grain &&
       it->second.theme_appearance == appearance &&
-      it->second.theme_translucency == translucency) {
+      it->second.theme_translucency == translucency &&
+      it->second.theme_sidebar_glass == sidebar_glass &&
+      it->second.theme_palette_glass == palette_glass) {
     return Status::kOk;
   }
   it->second.theme_colors = std::move(colors);
   it->second.theme_grain = grain;
   it->second.theme_appearance = appearance;
   it->second.theme_translucency = translucency;
+  it->second.theme_sidebar_glass = sidebar_glass;
+  it->second.theme_palette_glass = palette_glass;
   BumpRevision();
   return Status::kOk;
 }

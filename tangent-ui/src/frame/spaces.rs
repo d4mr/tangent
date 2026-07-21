@@ -229,6 +229,8 @@ impl SidebarView {
                                             grain: next.grain,
                                             appearance: next.appearance,
                                             translucency: next.translucency,
+                                            sidebar_glass: next.sidebar_glass,
+                                            palette_glass: next.palette_glass,
                                         });
                                     } else {
                                         this.bridge.emit(HostEvent::SpaceSelected {

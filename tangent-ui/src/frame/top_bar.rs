@@ -4,8 +4,9 @@
 //! owns the loading-pill clock/fade state that used to live on
 //! [`BrowserFrame`] and renders the gutter, nav cluster, stealth URL, zoom
 //! chip, reader toggle, and site-menu button. Everything it displays
-//! (url_text, url_bar_color, can_go_back/forward, zoom, the active tab's
-//! loading/reader flags, empty_state) is host-pushed [`WindowState`] data read
+//! (url_text, url_bar_color, can_go_back/forward, zoom, the displayed
+//! contents' loading flag, the active tab's reader flag, empty_state) is
+//! host-pushed [`WindowState`] data read
 //! through the shared state Rc. Nav/zoom/reader clicks go straight to the
 //! host via the bridge; the palette and the root-owned site-menu overlay are
 //! reached through [`TopBarEvent`]s the parent routes. The parent positions
@@ -58,13 +59,14 @@ pub(super) struct TopBar {
     copied_at: Option<std::time::Instant>,
     /// Notify loop behind the copy feedback (morph + toast).
     copy_clock: AnimClock,
-    /// Reload spin: press timestamp while the reload button is held (the
-    /// icon eases toward ~90° over the hold).
-    reload_pressed: Option<std::time::Instant>,
-    /// Reload spin tail: release timestamp plus the angle (degrees) the icon
-    /// had at release — it overshoots a touch, then settles back to 0.
-    reload_release: Option<(std::time::Instant, f32)>,
-    /// Notify loop behind the reload spin.
+    /// Last host load-start epoch consumed by the breathing pill.
+    seen_loading_generation: u64,
+    /// Last host reload-start epoch consumed by the reload twirl.
+    seen_reload_generation: u64,
+    /// Number of complete 360° turns latched onto the current spin. New reload
+    /// starts append turns, so rapid reloads cannot truncate an earlier one.
+    reload_cycles: u64,
+    /// Notify loop and timestamp behind the reload spin.
     reload_clock: AnimClock,
     /// The window-drag dead-zone probe cell (frame/drag_regions.rs), shared
     /// with the root. This bar's paint probes record the gutter, strip, and
@@ -90,8 +92,9 @@ impl TopBar {
             site_menu_held: false,
             copied_at: None,
             copy_clock: AnimClock::new(),
-            reload_pressed: None,
-            reload_release: None,
+            seen_loading_generation: 0,
+            seen_reload_generation: 0,
+            reload_cycles: 0,
             reload_clock: AnimClock::new(),
         }
     }
@@ -111,8 +114,13 @@ impl TopBar {
     fn pill_frame(
         &mut self,
         active_is_loading: bool,
+        load_started: bool,
         cx: &mut Context<Self>,
     ) -> Option<(f32, f32)> {
+        if load_started {
+            self.pill_clock.stamp();
+            self.pill_fade_out = None;
+        }
         if active_is_loading {
             self.pill_fade_out = None;
             if self.pill_clock.started().is_none() {
@@ -185,48 +193,43 @@ impl TopBar {
         (glyph, Some((opacity, rise)))
     }
 
-    fn held_angle(pressed: std::time::Instant) -> f32 {
-        90.0 * eased_out_cubic(pressed.elapsed().as_secs_f32() / 0.5)
-    }
-
-    /// Reload-spin state machine. Held: wind toward 90°. Released: continue
-    /// ~18° past the release angle (140ms), then settle back to 0 (420ms).
-    /// Returns the current angle in degrees and keeps the clock alive while
-    /// any phase is active.
-    fn reload_frame(&mut self, cx: &mut Context<Self>) -> f32 {
-        if let Some((released, from)) = self.reload_release {
-            let r = released.elapsed().as_secs_f32();
-            if r >= 0.56 {
-                self.reload_release = None;
+    /// Reload-spin state machine driven solely by host reload-start epochs.
+    /// Every epoch adds one 560ms / 360° cycle; completion is time-latched,
+    /// so an immediate load-stop cannot truncate the turn.
+    fn reload_frame(
+        &mut self,
+        new_cycles: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<f32> {
+        const CYCLE_S: f32 = 0.56;
+        if new_cycles > 0 {
+            let expired = self
+                .reload_clock
+                .started()
+                .map(|at| {
+                    at.elapsed().as_secs_f32() >= self.reload_cycles as f32 * CYCLE_S
+                })
+                .unwrap_or(true);
+            if expired {
+                self.reload_clock.stamp();
+                self.reload_cycles = new_cycles;
             } else {
-                self.reload_clock.ensure_running(cx, |view| {
-                    view.reload_pressed.is_some() || view.reload_release.is_some()
-                });
-                return if r < 0.14 {
-                    from + 18.0 * eased_out_cubic(r / 0.14)
-                } else {
-                    (from + 18.0) * (1.0 - eased_out_cubic((r - 0.14) / 0.42))
-                };
+                self.reload_cycles = self.reload_cycles.saturating_add(new_cycles);
             }
         }
-        if let Some(pressed) = self.reload_pressed {
-            self.reload_clock.ensure_running(cx, |view| {
-                view.reload_pressed.is_some() || view.reload_release.is_some()
-            });
-            return Self::held_angle(pressed);
+        let Some(started) = self.reload_clock.started() else {
+            self.reload_clock.stop();
+            return None;
+        };
+        let elapsed = started.elapsed().as_secs_f32();
+        if elapsed >= self.reload_cycles as f32 * CYCLE_S {
+            self.reload_cycles = 0;
+            self.reload_clock.stop();
+            return None;
         }
-        self.reload_clock.stop();
-        0.0
-    }
-
-    /// Shared release path for the reload button (`on_mouse_up` inside the
-    /// button and `on_mouse_up_out` for drags that leave it): hand the held
-    /// angle to the overshoot-and-settle tail.
-    fn end_reload_press(&mut self, cx: &mut Context<Self>) {
-        if let Some(pressed) = self.reload_pressed.take() {
-            self.reload_release = Some((std::time::Instant::now(), Self::held_angle(pressed)));
-            cx.notify();
-        }
+        self.reload_clock
+            .ensure_running(cx, |view| view.reload_cycles > 0);
+        Some((elapsed % CYCLE_S) / CYCLE_S * 360.0)
     }
 }
 
@@ -245,6 +248,8 @@ impl Render for TopBar {
             can_go_forward,
             zoom,
             active_is_loading,
+            loading_generation,
+            reload_generation,
             reader_active,
             empty_state,
             sidebar_collapsed,
@@ -259,7 +264,9 @@ impl Render for TopBar {
                 s.can_go_back,
                 s.can_go_forward,
                 s.zoom_percent,
-                active_tab.map(|tab| tab.is_loading).unwrap_or(false),
+                s.displayed_is_loading,
+                s.displayed_loading_generation,
+                s.displayed_reload_generation,
                 active_tab.map(|tab| tab.is_reader).unwrap_or(false),
                 s.empty_state,
                 // The collapse FLAG, not a zero width: collapsed now reserves
@@ -282,10 +289,16 @@ impl Render for TopBar {
 
         // Loading pill: while the ACTIVE tab loads, a thin pill floats in the
         // top frame gutter — fades in, oscillates its length, fades out.
-        let pill = self.pill_frame(active_is_loading, cx);
+        let new_load_cycles =
+            loading_generation.wrapping_sub(self.seen_loading_generation);
+        self.seen_loading_generation = loading_generation;
+        let new_reload_cycles =
+            reload_generation.wrapping_sub(self.seen_reload_generation);
+        self.seen_reload_generation = reload_generation;
+        let pill = self.pill_frame(active_is_loading, new_load_cycles > 0, cx);
         // Copy-link feedback (glyph morph + toast) and the reload spin angle.
         let (copy_glyph, copy_toast) = self.copy_frame(cx);
-        let reload_angle = self.reload_frame(cx);
+        let reload_angle = self.reload_frame(new_reload_cycles, cx);
 
         let edge = theme.metrics.edge_padding;
         let bar_height = theme.metrics.top_bar_height;
@@ -396,7 +409,11 @@ impl Render for TopBar {
                         cx.listener(|this, _, _, _| this.bridge.emit(HostEvent::NavForward)),
                     );
                 }
-                let spin_active = self.reload_pressed.is_some() || self.reload_release.is_some();
+                // Reload: X (stop) while the page loads, except while a
+                // host-driven full-turn latch owns the reload glyph. The
+                // epoch comes from a primary-main-frame DidStartNavigation
+                // reload classification carried through DidStartLoading.
+                let spin_active = reload_angle.is_some();
                 let group = "icon-btn";
                 let mut glyph = crate::icons::icon(
                     if active_is_loading && !spin_active {
@@ -408,7 +425,9 @@ impl Render for TopBar {
                     ink.text.alpha(0.78),
                 )
                 .group_hover(group, move |style| style.text_color(ink.text));
-                if spin_active && reload_angle != 0.0 {
+                if let Some(reload_angle) =
+                    reload_angle.filter(|angle| *angle != 0.0)
+                {
                     glyph = glyph.with_transformation(Transformation::rotate(percentage(
                         reload_angle / 360.0,
                     )));
@@ -426,21 +445,9 @@ impl Render for TopBar {
                     .child(glyph)
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, _, _| {
                             this.bridge.emit(HostEvent::NavReload);
-                            if !active_is_loading {
-                                this.reload_pressed = Some(std::time::Instant::now());
-                                cx.notify();
-                            }
                         }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.end_reload_press(cx)),
-                    )
-                    .on_mouse_up_out(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| this.end_reload_press(cx)),
                     );
                 div()
                     .flex()

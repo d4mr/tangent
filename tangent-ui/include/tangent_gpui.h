@@ -89,7 +89,7 @@ typedef struct {
  * one Chrome profile; profiles give full isolation and independent
  * per-profile sync. Switching a space's profile is a host-side operation
  * that re-pushes the space list.
- * Layout (64-bit): size 80, align 8. */
+ * Layout (64-bit): size 88, align 8. */
 typedef struct {
     uint8_t id[16];            /* space UUID bytes */
     const char* name;          /* null-terminated UTF-8 */
@@ -103,7 +103,12 @@ typedef struct {
     float grain;               /* film-noise amount, 0..1 */
     uint8_t appearance;        /* 0 = dark, 1 = light */
     float translucency;        /* whole-frame glass strength, 0..1;
-                                * appended LAST (append-only ABI) */
+                                * appended (append-only ABI) */
+    float sidebar_glass;       /* sidebar material knob, 0..1 (0 = follow the
+                                * frame glass); appended after translucency */
+    float palette_glass;       /* palette material knob, 0..1 (0 = baseline
+                                * menu material); appended LAST (append-only
+                                * ABI) */
 } TangentSpaceInfo;
 
 /* A saved tab belonging to a space's SavedTabGroup
@@ -422,6 +427,12 @@ void tangent_gpui_window_set_account(void* window,
 void tangent_gpui_window_set_nav_state(void* window,
                                        bool can_go_back,
                                        bool can_go_forward);
+
+/* Loading state of the WebContents actually displayed by this viewport, plus
+ * the authoritative primary-main-frame reload cause for a loading start. */
+void tangent_gpui_window_set_displayed_loading(void* window,
+                                               bool loading,
+                                               bool is_reload);
 
 /* Toggle HTML5 fullscreen: the chrome hides and the content hole fills
  * the window; clearing restores the normal frame. */

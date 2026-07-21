@@ -300,6 +300,12 @@ void SpaceRegistry::Load() {
       space.theme_translucency =
           std::clamp(theme->FindDouble("translucency").value_or(0.0), 0.0,
                      1.0);
+      space.theme_sidebar_glass =
+          std::clamp(theme->FindDouble("sidebar_glass").value_or(0.0), 0.0,
+                     1.0);
+      space.theme_palette_glass =
+          std::clamp(theme->FindDouble("palette_glass").value_or(0.0), 0.0,
+                     1.0);
     }
     loaded_spaces_.push_back(std::move(space));
   }
@@ -327,6 +333,8 @@ void SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot) {
     theme.Set("grain", space.theme_grain);
     theme.Set("appearance", space.theme_appearance);
     theme.Set("translucency", space.theme_translucency);
+    theme.Set("sidebar_glass", space.theme_sidebar_glass);
+    theme.Set("palette_glass", space.theme_palette_glass);
     entry.Set("theme", std::move(theme));
     spaces.Append(std::move(entry));
   }

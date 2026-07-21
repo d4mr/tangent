@@ -51,7 +51,9 @@ SpaceSeed Seed(int value,
                    {"#112233", "#445566"},
                    0.25,
                    1,
-                   0.4};
+                   0.4,
+                   0.6,
+                   0.3};
 }
 
 void ExpectValid(const WorkspaceState& state) {
@@ -92,6 +94,8 @@ TEST(WorkspaceStateTest, InitializeCatalogIsAtomicOrderedAndOneShot) {
   EXPECT_EQ(snapshot.spaces[0].theme_grain, 0.25);
   EXPECT_EQ(snapshot.spaces[0].theme_appearance, 1);
   EXPECT_EQ(snapshot.spaces[0].theme_translucency, 0.4);
+  EXPECT_EQ(snapshot.spaces[0].theme_sidebar_glass, 0.6);
+  EXPECT_EQ(snapshot.spaces[0].theme_palette_glass, 0.3);
   EXPECT_FALSE(snapshot.spaces[0].host.has_value());
 
   EXPECT_EQ(state.InitializeCatalog({}), Status::kAlreadyExists);
@@ -115,7 +119,7 @@ TEST(WorkspaceStateTest, CatalogMutationsPreserveExplicitRailOrder) {
 
   EXPECT_EQ(state.RenameSpace(Space(1), "Renamed"), Status::kOk);
   EXPECT_EQ(state.SetSpaceIcon(Space(1), "icon"), Status::kOk);
-  EXPECT_EQ(state.SetSpaceTheme(Space(1), {"#abcdef"}, 0.75, 0, 1.8),
+  EXPECT_EQ(state.SetSpaceTheme(Space(1), {"#abcdef"}, 0.75, 0, 1.8, -0.5, 2.0),
             Status::kOk);
   EXPECT_EQ(state.ReorderSpace(Space(2), 0), Status::kOk);
 
@@ -131,6 +135,8 @@ TEST(WorkspaceStateTest, CatalogMutationsPreserveExplicitRailOrder) {
   EXPECT_EQ(snapshot.spaces[2].theme_grain, 0.75);
   EXPECT_EQ(snapshot.spaces[2].theme_appearance, 0);
   EXPECT_EQ(snapshot.spaces[2].theme_translucency, 1.0);
+  EXPECT_EQ(snapshot.spaces[2].theme_sidebar_glass, 0.0);
+  EXPECT_EQ(snapshot.spaces[2].theme_palette_glass, 1.0);
 
   const uint64_t revision = state.revision();
   EXPECT_EQ(state.ReorderSpace(Space(2), 0), Status::kOk);

@@ -52,6 +52,9 @@
 @property(nonatomic, weak) NSVisualEffectView* backdropView;
 @property(nonatomic, assign) BOOL tangentEmpty;
 @property(nonatomic, assign) CGFloat themeTranslucency;
+// A GPUI glass overlay (palette / site menu) is up: the material stays
+// available beneath it even at zero theme translucency.
+@property(nonatomic, assign) BOOL tangentOverlayGlass;
 @end
 
 namespace tangent {
@@ -71,6 +74,7 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
 @synthesize backdropView = _backdropView;
 @synthesize tangentEmpty = _tangentEmpty;
 @synthesize themeTranslucency = _themeTranslucency;
+@synthesize tangentOverlayGlass = _tangentOverlayGlass;
 
 // `local` is an UNFLIPPED view-local point (the view is not flipped —
 // flipping would mirror the hosted Metal layer); the zones are stored
@@ -245,8 +249,11 @@ struct FFISpaceInfo {
   uint32_t seed_colors[4];
   float grain;
   uint8_t appearance;
-  // Whole-frame glass strength; appended LAST (append-only ABI).
+  // Whole-frame glass strength; appended (append-only ABI).
   float translucency;
+  // Per-surface material knobs; appended LAST (append-only ABI).
+  float sidebar_glass;
+  float palette_glass;
 };
 struct FFISavedTabInfo {
   uint8_t id[16];
@@ -383,6 +390,9 @@ using WindowSetFullscreenFn = void (*)(void* window, bool fullscreen);
 using WindowSetNavStateFn = void (*)(void* window,
                                      bool can_go_back,
                                      bool can_go_forward);
+using WindowSetDisplayedLoadingFn = void (*)(void* window,
+                                             bool loading,
+                                             bool is_reload);
 using WindowSetZoomFn = void (*)(void* window, int32_t percent);
 using WindowSetLocalHourFn = void (*)(void* window, uint8_t hour);
 using WindowSetDownloadFn = void (*)(void* window,
@@ -489,6 +499,7 @@ struct TangentGpuiApi {
   WindowSetActiveSpaceFn window_set_active_space = nullptr;
   WindowSetSidebarWidthFn window_set_sidebar_width = nullptr;
   WindowSetNavStateFn window_set_nav_state = nullptr;
+  WindowSetDisplayedLoadingFn window_set_displayed_loading = nullptr;
   WindowSetZoomFn window_set_zoom = nullptr;
   WindowSetLocalHourFn window_set_local_hour = nullptr;
   WindowSetUrlBarColorFn window_set_url_bar_color = nullptr;
@@ -682,6 +693,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_active_space, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_sidebar_width, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_nav_state, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_set_displayed_loading,
+                          /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_zoom, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_local_hour, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_url_bar_color, /*is_required=*/false),
@@ -1172,6 +1185,7 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   host_view.backdropView = backdrop_view;
   host_view.tangentEmpty = NO;
   host_view.themeTranslucency = 0.0;
+  host_view.tangentOverlayGlass = NO;
   if (!g_host_views) {
     g_host_views = [NSMutableDictionary dictionary];
   }
@@ -1224,21 +1238,37 @@ void WindowClearGhostGpuiMac(uintptr_t handle) {
   }
 }
 
+namespace {
+
+// One visibility law for the native material: Landing always shows it; a
+// non-empty window keeps it while the space theme has glass OR a GPUI glass
+// overlay is up (the palette/site-menu material must never be gated behind
+// the frame's translucency).
+void UpdateBackdropVisibility(TangentGpuiHostView* host_view) {
+  if (!host_view) {
+    return;
+  }
+  const bool wanted = host_view.tangentEmpty ||
+                      host_view.themeTranslucency > 0.0 ||
+                      host_view.tangentOverlayGlass;
+  [host_view.backdropView setHidden:!wanted];
+}
+
+}  // namespace
+
 void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty) {
   if (handle && g_api.window_set_empty) {
     g_api.window_set_empty(reinterpret_cast<void*>(handle), empty);
   }
-  // Landing always shows the native material. A non-empty window keeps it only
-  // while its active space has nonzero translucency.
   TangentGpuiHostView* host_view =
       g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
   host_view.tangentEmpty = empty;
-  [host_view.backdropView
-      setHidden:!empty && host_view.themeTranslucency <= 0.0];
+  UpdateBackdropVisibility(host_view);
 }
 
 void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle,
-                                       double translucency) {
+                                       double translucency,
+                                       bool dark_appearance) {
   if (!handle) {
     return;
   }
@@ -1249,8 +1279,30 @@ void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle,
   }
   const CGFloat clamped = std::clamp(translucency, 0.0, 1.0);
   host_view.themeTranslucency = clamped;
+  // Pin the material's appearance to the SPACE theme, not the OS. Without
+  // this the NSVisualEffectView inherits the window's effectiveAppearance:
+  // a light space under a dark OS blurred a DARK frost beneath light chrome,
+  // and under a light OS the light-appearance material is so opaque the
+  // glass slider read as a no-op in light themes.
   [host_view.backdropView
-      setHidden:!host_view.tangentEmpty && clamped <= 0.0];
+      setAppearance:[NSAppearance
+                        appearanceNamed:(dark_appearance
+                                             ? NSAppearanceNameDarkAqua
+                                             : NSAppearanceNameAqua)]];
+  UpdateBackdropVisibility(host_view);
+}
+
+void WindowSetOverlayGlassGpuiMac(uintptr_t handle, bool visible) {
+  if (!handle) {
+    return;
+  }
+  TangentGpuiHostView* host_view =
+      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  if (!host_view) {
+    return;
+  }
+  host_view.tangentOverlayGlass = visible;
+  UpdateBackdropVisibility(host_view);
 }
 
 void WindowToggleSidebarGpuiMac(uintptr_t handle) {
@@ -1506,6 +1558,8 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
     ffi_space.grain = space.grain;
     ffi_space.appearance = space.appearance;
     ffi_space.translucency = space.translucency;
+    ffi_space.sidebar_glass = space.sidebar_glass;
+    ffi_space.palette_glass = space.palette_glass;
     ffi_spaces.push_back(ffi_space);
   }
 
@@ -1653,6 +1707,15 @@ void SetNavStateGpuiMac(uintptr_t handle,
   if (handle && g_api.window_set_nav_state) {
     g_api.window_set_nav_state(reinterpret_cast<void*>(handle), can_go_back,
                                can_go_forward);
+  }
+}
+
+void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
+                                      bool loading,
+                                      bool is_reload) {
+  if (handle && g_api.window_set_displayed_loading) {
+    g_api.window_set_displayed_loading(reinterpret_cast<void*>(handle),
+                                       loading, is_reload);
   }
 }
 

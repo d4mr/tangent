@@ -84,6 +84,8 @@ class TangentWorkspaceService {
                 double theme_grain = 0.0,
                 int theme_appearance = 0,
                 double theme_translucency = 0.0,
+                double theme_sidebar_glass = 0.0,
+                double theme_palette_glass = 0.0,
                 StatusCallback callback = {});
   void RemoveSpace(const std::string& space_id, StatusCallback callback = {});
   void RebindSpaceProfile(const std::string& space_id,
@@ -100,6 +102,8 @@ class TangentWorkspaceService {
                      double grain,
                      int appearance,
                      double translucency,
+                     double sidebar_glass,
+                     double palette_glass,
                      StatusCallback callback = {});
   void ReorderSpace(const std::string& space_id,
                     size_t to_index,

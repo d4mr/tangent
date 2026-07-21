@@ -399,6 +399,10 @@ pub enum PickerDrag {
     Knob { angular: bool },
     /// Whole-frame native glass slider (x -> translucency).
     Translucency,
+    /// Advanced-materials sidebar glass slider (x -> sidebar_glass).
+    SidebarGlass,
+    /// Advanced-materials palette glass slider (x -> palette_glass).
+    PaletteGlass,
 }
 
 /// Where a drag gesture started; decides what dropping means.
@@ -487,6 +491,17 @@ pub struct WindowState {
     /// gesture that wrote it.
     pub suppress_space_slide_for: Option<Uuid>,
     pub active_tab_id: Option<Uuid>,
+    /// Loading state of the WebContents this viewport actually displays.
+    /// This is intentionally independent of `tabs`: a displayed favorite
+    /// lives in the profile favorites host and has no Today-row projection.
+    pub displayed_is_loading: bool,
+    /// Monotonic load-start epoch. Unlike the boolean, this preserves a
+    /// start+finish pair that arrives between two paints so animations still
+    /// run once for every displayed load.
+    pub displayed_loading_generation: u64,
+    /// Monotonic epoch for loading starts whose primary-main-frame navigation
+    /// was authoritatively classified as a reload by Chromium.
+    pub displayed_reload_generation: u64,
     pub url_text: String,
     /// Whether the active tab can navigate back/forward (host-pushed; the
     /// nav cluster dims and ignores clicks when false).
@@ -614,6 +629,9 @@ impl WindowState {
             space_slide: None,
             suppress_space_slide_for: None,
             active_tab_id: None,
+            displayed_is_loading: false,
+            displayed_loading_generation: 0,
+            displayed_reload_generation: 0,
             url_text: String::new(),
             can_go_back: false,
             can_go_forward: false,

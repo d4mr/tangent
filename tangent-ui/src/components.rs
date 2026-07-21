@@ -148,10 +148,16 @@ pub(crate) const MENU_GLASS_BLUR: f32 = 40.0;
 /// palette tint's luminance, as the old recipe was). Values are documented
 /// on [`menu_surface`].
 pub(crate) fn menu_glass(theme: &Theme) -> MenuGlass {
+    // The tint alpha is theme-resolved (`Theme::palette_tint_alpha`): the
+    // baseline recipe values (0.62 dark / 0.55 light) eased toward more
+    // glass by the palette knob and clamped up by the palette surface's
+    // contrast floor — so the panel's worst case (fully transparent blur
+    // input over translucent chrome or an uncaptured content hole) still
+    // carries the ink at APCA-approx Lc 60.
     let light = crate::theme::relative_luminance(theme.palette_bg) >= 0.5;
     if light {
         MenuGlass {
-            tint: theme.palette_bg.alpha(0.55),
+            tint: theme.palette_bg.alpha(theme.palette_tint_alpha),
             saturation: 1.6,
             luma_min: 0.35,
             luma_max: 0.90,
@@ -159,7 +165,7 @@ pub(crate) fn menu_glass(theme: &Theme) -> MenuGlass {
         }
     } else {
         MenuGlass {
-            tint: theme.palette_bg.alpha(0.62),
+            tint: theme.palette_bg.alpha(theme.palette_tint_alpha),
             saturation: 1.8,
             luma_min: 0.02,
             luma_max: 0.25,
@@ -183,7 +189,10 @@ pub(crate) fn menu_glass(theme: &Theme) -> MenuGlass {
 /// tint composites source-over on top.
 ///
 /// The recipe (guarantees text_primary ≥ 4.5:1 on the composite in the
-/// worst case — see `menu_glass_survives_hostile_backdrops`):
+/// worst case — see `menu_glass_survives_hostile_backdrops`). The tint
+/// alphas below are the BASELINE values; the actual alpha ships as
+/// `Theme::palette_tint_alpha` — the baseline eased toward more glass by
+/// the palette knob and clamped up by the panel's contrast floor:
 /// - **dark**: `palette_bg` tint @ **0.62α**, blur **40px**, saturation
 ///   **1.8**, luma range **[0.02, 0.25]** (linear) — a white page shows
 ///   through as a dim ~0.28-gray glow, a black page floors just above
@@ -494,6 +503,19 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
         .rounded(theme.radius.sm)
         .text_size(theme.text.sidebar_row)
         .cursor_pointer();
+    // Contrast scrim UNDER the state plates: when the sidebar surface runs
+    // glassier than the ink's contrast floor, every text row backs itself
+    // with the frame color at exactly the alpha restoring the floor
+    // (Theme::row_scrim; alpha 0 — no child at all — on opaque/default
+    // themes). The hover/selected plates below use the PRE-COMPOSITED
+    // scrim variants because their fills replace what they cover.
+    if theme.row_scrim.a > 0.0 {
+        row = row.child(crate::squircle::plate(
+            theme.radius.sm,
+            Some(theme.row_scrim),
+            None,
+        ));
+    }
     if selected {
         row = row
             .child(crate::squircle::plate(

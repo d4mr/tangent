@@ -222,6 +222,76 @@ pub fn window_entry(handle: u64) -> Option<WindowEntry> {
     WINDOWS.with(|windows| windows.borrow().get(handle))
 }
 
+/// The ONE shared keymap fixup for every tangent text field ("Input" keymap
+/// context: palette, Landing inline new-tab, space create/rename, icon-picker
+/// search — anything built on gpui-component's `InputState`).
+///
+/// Why this exists: keystrokes reach GPUI via Chromium's views tree
+/// (`OnKeyEvent` -> `ForwardKeyEventGpuiMac`), and on macOS Chromium's
+/// `BridgedContentView` runs every keyDown through AppKit's
+/// `interpretKeyEvents:` first. Standard editing chords come out the other
+/// side as SYNTHESIZED key events carrying toolkit-views (Windows/Linux)
+/// conventions, not the physical modifiers
+/// (chromium/src/components/remote_cocoa/app_shim/bridged_content_view.mm):
+///
+///   physical chord        selector                        arrives in GPUI as
+///   Opt+Left/Right        moveWordLeft:/Right:            ctrl-left/right
+///   Opt+Shift+Left/Right  moveWord*AndModifySelection:    ctrl-shift-left/right
+///   Opt+Backspace         deleteWordBackward:             ctrl-backspace
+///   Opt+Fn+Delete         deleteWordForward:              ctrl-delete
+///   Cmd+Backspace         deleteToBeginningOfLine:        ctrl-shift-backspace
+///   Cmd+Fn+Delete         deleteToEndOfLine:              ctrl-shift-delete
+///   Cmd+A (Edit menu)     selectAll:                      ctrl-a
+///   Cmd+C/X/V (Edit menu) copy:/cut:/paste:               ctrl-c/x/v
+///   Cmd+Shift+V           pasteAndMatchStyle:             ctrl-shift-v
+///   Cmd+Z / Cmd+Shift+Z   undo:/redo:                     ctrl-z / ctrl-shift-z
+///
+/// (Cmd+Left/Right and Shift+arrows survive because their selectors happen to
+/// re-synthesize the same chord gpui-component already binds on mac:
+/// moveToBeginningOfLine: emits cmd-left, move*AndModifySelection: emits
+/// shift-<arrow>/shift-home/shift-end.)
+///
+/// gpui-component's mac keymap binds the PHYSICAL chords (alt-left,
+/// cmd-backspace, ...) which never arrive here, so those keys did nothing.
+/// This binds the translated chords to the same actions. Registered AFTER
+/// `gpui_component::init` so these win on the two collisions (its mac
+/// ctrl-backspace -> Backspace and emacs ctrl-a -> MoveHome; both physical
+/// chords are unreachable through the views translation anyway — physical
+/// ctrl-a becomes moveToBeginningOfParagraph:/VKEY_UNKNOWN, which
+/// GpuiKeyName drops).
+///
+/// Keep this table in sync with bridged_content_view.mm if Chromium changes
+/// the selector flags. Embedding-specific by design: do NOT move it into the
+/// gpui-component fork, where native (untranslated) key events would make
+/// ctrl-chords mean something else.
+fn bind_host_translated_input_keys(cx: &mut App) {
+    use gpui::KeyBinding;
+    use gpui_component::input::{
+        Copy, Cut, DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToNextWordEnd,
+        DeleteToPreviousWordStart, MoveToNextWord, MoveToPreviousWord, Paste, Redo, SelectAll,
+        SelectToNextWordEnd, SelectToPreviousWordStart, Undo,
+    };
+
+    const CONTEXT: Option<&str> = Some("Input");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-left", MoveToPreviousWord, CONTEXT),
+        KeyBinding::new("ctrl-right", MoveToNextWord, CONTEXT),
+        KeyBinding::new("ctrl-shift-left", SelectToPreviousWordStart, CONTEXT),
+        KeyBinding::new("ctrl-shift-right", SelectToNextWordEnd, CONTEXT),
+        KeyBinding::new("ctrl-backspace", DeleteToPreviousWordStart, CONTEXT),
+        KeyBinding::new("ctrl-delete", DeleteToNextWordEnd, CONTEXT),
+        KeyBinding::new("ctrl-shift-backspace", DeleteToBeginningOfLine, CONTEXT),
+        KeyBinding::new("ctrl-shift-delete", DeleteToEndOfLine, CONTEXT),
+        KeyBinding::new("ctrl-a", SelectAll, CONTEXT),
+        KeyBinding::new("ctrl-c", Copy, CONTEXT),
+        KeyBinding::new("ctrl-x", Cut, CONTEXT),
+        KeyBinding::new("ctrl-v", Paste, CONTEXT),
+        KeyBinding::new("ctrl-shift-v", Paste, CONTEXT),
+        KeyBinding::new("ctrl-z", Undo, CONTEXT),
+        KeyBinding::new("ctrl-shift-z", Redo, CONTEXT),
+    ]);
+}
+
 /// Synchronously dispatch a host key-down as a full keystroke. This MUST go
 /// through gpui's `Window::dispatch_keystroke` (not a raw `KeyDown` platform
 /// event): the embedded window has no AppKit IME, and `dispatch_keystroke`'s
@@ -349,6 +419,7 @@ pub fn create_window(
                 .with_assets(crate::icons::IconAssets)
                 .run_embedded(|cx| {
                     gpui_component::init(cx);
+                    bind_host_translated_input_keys(cx);
                     // init defaults the component theme to LIGHT; our chrome
                     // is dark — without this the Input caret/selection render
                     // near-black on the dark palette.
@@ -1633,19 +1704,32 @@ impl Render for BrowserFrame {
             // corners, so the four corner notches would otherwise show the
             // desktop through the transparent window. A border ring inflated
             // by the radius has its inner edge exactly on the island's rounded
-            // outline and paints those notches frame-color. It must paint
-            // BELOW the sidebar/top bar: its borders overlap their inner
-            // `radius` px, and painting it above clipped every rounded hover
-            // background near the island edge (the "cut off corners" bug).
+            // outline and paints those notches frame-color.
+            //
+            // The ring is CLIPPED TO THE ISLAND RECT: its border bands
+            // extend `radius` px past the island on every side, under the
+            // gutter/sidebar/edge strips that repaint the same color there.
+            // With an opaque frame that overlap was invisible; with window
+            // glass (frame alpha < 1) the same translucent color composited
+            // TWICE reads as a denser band hugging the island — the
+            // continuity-frame seam. Clipping keeps
+            // exactly the corner-notch wedges inside the island rect, which
+            // nothing else paints, so every frame pixel is painted once at
+            // every translucency. It still paints BELOW the sidebar/top bar
+            // (the "cut off corners" hover-clip bug stays fixed).
             .child({
                 let r: f32 = radius.into();
-                let ring_height = viewport_height - (edge - radius) * 2.0;
                 let make_ring = |color: gpui::Hsla| {
+                    // Island-local coordinates: the clip container IS the
+                    // island rect; the ring's outer rect overhangs it by
+                    // `radius` on every side so only the notch wedges
+                    // survive the clip.
                     let mut ring = div()
                         .absolute()
-                        .left(sidebar_width - radius)
-                        .right(edge - radius)
-                        .h(ring_height)
+                        .left(-radius)
+                        .right(-radius)
+                        .top(-radius)
+                        .bottom(-radius)
                         .rounded(px(r * 2.0))
                         .border_color(color);
                     let border_width: gpui::AbsoluteLength = radius.into();
@@ -1656,51 +1740,50 @@ impl Render for BrowserFrame {
                     style.border_widths.right = Some(border_width);
                     ring
                 };
+                // The island rect: x from the sidebar's right edge to the
+                // right frame gutter, y from the top frame gutter to the
+                // bottom one (the URL strip + content cutout surface).
+                let island_clip = || {
+                    div()
+                        .absolute()
+                        .left(sidebar_width)
+                        .right(edge)
+                        .top(edge)
+                        .bottom(edge)
+                        .overflow_hidden()
+                };
                 if theme.has_gradient() {
                     // Gradient frame: the top and bottom notches sit at
                     // opposite ends of the window-space gradient, so one
                     // border color would seam against the adjacent strips.
-                    // Two half-window clips of the same ring, each colored
+                    // Two half-height clips of the island rect, each colored
                     // by the gradient sampled at its island edge (top
                     // notches at y = edge, bottom at y = H - edge) — exact
-                    // along the gutter/bottom-strip seams; the residual
-                    // along the sidebar/right-strip seams is the gradient's
-                    // change across one 10px notch (sub-quantization). The
-                    // mid-height clip seam only crosses the ring's long
-                    // borders, which the sidebar/right strip paint over.
+                    // along the gutter/bottom-strip seams. The mid-height
+                    // clip seam only crosses the island interior, where the
+                    // ring paints nothing.
                     let h = f32::from(viewport_height).max(1.0);
                     let top_color = theme.frame_color_at(f32::from(edge) / h);
                     let bottom_color = theme.frame_color_at((h - f32::from(edge)) / h);
-                    let half = viewport_height * 0.5;
+                    let island_height = viewport_height - edge - edge;
+                    let half = island_height * 0.5;
                     div()
                         .absolute()
                         .inset_0()
                         .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .top_0()
-                                .h(half)
-                                .overflow_hidden()
-                                .child(make_ring(top_color).top(edge - radius)),
+                            island_clip()
+                                .bottom(edge + (island_height - half))
+                                .child(make_ring(top_color).bottom(-(radius + (island_height - half)))),
                         )
                         .child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .bottom_0()
-                                .h(viewport_height - half)
-                                .overflow_hidden()
-                                .child(make_ring(bottom_color).bottom(edge - radius)),
+                            island_clip()
+                                .top(edge + half)
+                                .child(make_ring(bottom_color).top(-(radius + half))),
                         )
                         .into_any_element()
                 } else {
                     // Solid frame: the single ring, exactly as always.
-                    make_ring(theme.frame_base)
-                        .top(edge - radius)
-                        .into_any_element()
+                    island_clip().child(make_ring(theme.frame_base)).into_any_element()
                 }
             })
             // Collapsed left frame edge: with symmetric island insets the

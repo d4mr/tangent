@@ -143,8 +143,21 @@ void WindowClearGhostGpuiMac(uintptr_t handle);
 void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty);
 
 // Whole-frame native glass. The existing visual-effect backdrop stays visible
-// for Landing regardless; outside Landing it is active only above zero.
-void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency);
+// for Landing regardless; outside Landing it is active while the theme glass
+// is above zero or a GPUI glass overlay is up. `dark_appearance` forces the
+// material's NSAppearance to the SPACE theme's side — the effect view must
+// never follow the OS appearance (a light space under a dark OS sampled a
+// dark frost under light chrome, and light-appearance materials are the
+// milky-opaque ones the light themes were stuck with).
+void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle,
+                                       double translucency,
+                                       bool dark_appearance);
+
+// A GPUI glass overlay (command palette / site menu) is visible: keep the
+// native material available beneath it regardless of the space's theme
+// translucency, so the overlay's residual transparency composites over frost
+// instead of raw desktop (e.g. before the first content-capture frame).
+void WindowSetOverlayGlassGpuiMac(uintptr_t handle, bool visible);
 
 void WindowToggleSidebarGpuiMac(uintptr_t handle);
 
@@ -185,6 +198,10 @@ struct GpuiSpaceInfo {
   float grain = 0.f;
   uint8_t appearance = 0;
   float translucency = 0.f;
+  // Per-surface material knobs (0..1): sidebar rides the frame glass and can
+  // go further; palette is independent of the frame.
+  float sidebar_glass = 0.f;
+  float palette_glass = 0.f;
 };
 
 // A saved tab belonging to a space's SavedTabGroup.
@@ -332,6 +349,11 @@ void SetSidebarWidthGpuiMac(uintptr_t handle, double width);
 void SetNavStateGpuiMac(uintptr_t handle,
                         bool can_go_back,
                         bool can_go_forward);
+// Loading state of the WebContents this viewport actually displays, plus the
+// primary-main-frame navigation cause for a load start.
+void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
+                                      bool loading,
+                                      bool is_reload);
 // Per-site zoom indicator: the active tab's current zoom percent (100 = no
 // indicator). GPUI shows a small pill when percent != 100.
 void SetZoomGpuiMac(uintptr_t handle, int percent);

@@ -272,8 +272,14 @@ pub struct SpaceInfo {
     pub grain: f32,
     /// Resolved appearance: 0 = dark, 1 = light.
     pub appearance: u8,
-    /// Whole-frame native-glass strength, 0..=1. Appended last for ABI.
+    /// Whole-frame native-glass strength, 0..=1. Appended for ABI.
     pub translucency: f32,
+    /// Sidebar material knob, 0..=1 (0 = follow the frame glass). Appended
+    /// after `translucency` (append-only ABI).
+    pub sidebar_glass: f32,
+    /// Palette material knob, 0..=1 (0 = baseline menu material). Appended
+    /// LAST (append-only ABI).
+    pub palette_glass: f32,
 }
 
 /// A saved tab belonging to a space's SavedTabGroup. Pushed as a bitmap
@@ -401,6 +407,8 @@ fn space_theme_from_ffi(
     grain: f32,
     appearance: u8,
     translucency: f32,
+    sidebar_glass: f32,
+    palette_glass: f32,
 ) -> SpaceTheme {
     let seeds: Vec<_> = seed_colors
         .iter()
@@ -417,6 +425,8 @@ fn space_theme_from_ffi(
         base.grain = grain;
         base.appearance = appearance;
         base.translucency = translucency.clamp(0.0, 1.0);
+        base.sidebar_glass = sidebar_glass.clamp(0.0, 1.0);
+        base.palette_glass = palette_glass.clamp(0.0, 1.0);
         return base;
     }
     SpaceTheme {
@@ -424,6 +434,8 @@ fn space_theme_from_ffi(
         grain,
         appearance,
         translucency: translucency.clamp(0.0, 1.0),
+        sidebar_glass: sidebar_glass.clamp(0.0, 1.0),
+        palette_glass: palette_glass.clamp(0.0, 1.0),
     }
 }
 
@@ -514,6 +526,8 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
                         space.grain,
                         space.appearance,
                         space.translucency,
+                        space.sidebar_glass,
+                        space.palette_glass,
                     ),
                 })
                 .collect();
@@ -812,6 +826,30 @@ ffi_window_setter! {
         state.can_go_back = can_go_back;
         state.can_go_forward = can_go_forward;
         changed
+    }
+}
+
+ffi_window_setter! {
+    /// Project loading from the WebContents this viewport actually displays.
+    /// The load generation records each false→true edge for the breathing pill.
+    /// The reload generation records only host-classified reload starts,
+    /// preserving a twirl even if loading stops before the next paint.
+    fn tangent_gpui_window_set_displayed_loading(
+        loading: bool,
+        is_reload: bool,
+    ) => |state| {
+        let changed = state.displayed_is_loading != loading;
+        let started = loading && !state.displayed_is_loading;
+        state.displayed_is_loading = loading;
+        if started {
+            state.displayed_loading_generation =
+                state.displayed_loading_generation.wrapping_add(1);
+        }
+        if loading && is_reload {
+            state.displayed_reload_generation =
+                state.displayed_reload_generation.wrapping_add(1);
+        }
+        changed || (loading && is_reload)
     }
 }
 

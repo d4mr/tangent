@@ -381,6 +381,96 @@ pub fn lerp(a: Oklch, b: Oklch, t: f32) -> Oklch {
     Oklch { l, c, h_deg }
 }
 
+// --- Glass contrast (APCA-approximate, all in oklch L) -----------------------
+//
+// The glass-material system needs one question answered without knowing what
+// is behind the window: "how opaque must a tinted surface be so its ink stays
+// legible over ANY backdrop?" All of it runs in oklch lightness. For pure
+// greys Oklab's L is EXACTLY Y^(1/3) (the LMS matrix rows each sum to 1), so
+// an achromatic APCA approximation maps cleanly onto L — and per the color
+// system's contrast rule, chroma has negligible contrast effect, so treating
+// ink/surface pairs by their L alone is the sanctioned approximation.
+
+/// APCA "normal text" pass threshold (|Lc| >= 60).
+pub const LC_NORMAL_TEXT: f32 = 60.0;
+
+/// APCA "UI components" pass threshold (|Lc| >= 30) — the bar below which an
+/// ink polarity is considered BROKEN on its surface (used as the flip
+/// trigger; mid-band surfaces legitimately sit between 30 and 60 for text
+/// and keep their designed polarity).
+pub const LC_UI_MIN: f32 = 30.0;
+
+/// oklch L of a pure sRGB grey with channel value `v` (0..=1). Used to place
+/// the theme's ink ramp (defined in HSL greys) on the oklch L axis.
+pub fn l_of_srgb_grey(v: f32) -> f32 {
+    srgb_to_linear(v.clamp(0.0, 1.0)).cbrt()
+}
+
+/// Signed APCA-approximate lightness contrast between ink and background, both
+/// given as oklch L. Positive = dark ink on a lighter background, negative =
+/// light ink on a darker one (APCA's sign convention). Uses the achromatic
+/// identity Y = L^3 and APCA's published exponent pairs (0.56/0.57 normal
+/// polarity, 0.65/0.62 reverse) with the 1.14 scale; the soft black-level clamp
+/// is dropped, a conservative simplification (it only ever REDUCES reported
+/// contrast near black). For scale: bg 0.85 / ink 0.45 -> ~+58, bg 0.25 / ink
+/// 0.75 -> ~-59.
+pub fn lc_approx(l_ink: f32, l_bg: f32) -> f32 {
+    let y_ink = l_ink.clamp(0.0, 1.0).powi(3);
+    let y_bg = l_bg.clamp(0.0, 1.0).powi(3);
+    if y_bg >= y_ink {
+        1.14 * (y_bg.powf(0.56) - y_ink.powf(0.57)) * 100.0
+    } else {
+        1.14 * (y_bg.powf(0.65) - y_ink.powf(0.62)) * 100.0
+    }
+}
+
+/// The effective background L of a surface (L `surface_l`, opacity `alpha`)
+/// composited over a backdrop of L `backdrop_l` — the linear blend in oklch
+/// L space. This is the "effective background" every glass ink decision must
+/// be made against; the surface's own color alone lies once alpha < 1.
+pub fn effective_l(surface_l: f32, alpha: f32, backdrop_l: f32) -> f32 {
+    let alpha = alpha.clamp(0.0, 1.0);
+    alpha * surface_l + (1.0 - alpha) * backdrop_l
+}
+
+/// Worst-case |Lc| of `ink_l` over the surface across EVERY backdrop
+/// (backdrop L sweeps the full 0..=1 — the desktop behind the window is
+/// unknowable). The effective background sweeps the interval
+/// [alpha*surface_l, alpha*surface_l + (1-alpha)]; |lc_approx| over that
+/// interval is minimized either at an endpoint or where the effective L
+/// crosses the ink (contrast ~0), so those three probes bound it.
+pub fn worst_case_lc(surface_l: f32, alpha: f32, ink_l: f32) -> f32 {
+    let lo = effective_l(surface_l, alpha, 0.0);
+    let hi = effective_l(surface_l, alpha, 1.0);
+    let mut worst = lc_approx(ink_l, lo).abs().min(lc_approx(ink_l, hi).abs());
+    if (lo..=hi).contains(&ink_l) {
+        worst = 0.0;
+    }
+    worst
+}
+
+/// Minimum surface opacity that keeps `ink_l` at |Lc| >= `lc_required` over
+/// EVERY backdrop — the contrast-derived alpha floor for a glass surface.
+/// Returns 1.0 when even the opaque surface fails (the caller must then keep
+/// the surface opaque; no amount of glass is safe under this ink). Monotone
+/// bisection: raising alpha pins the effective background to the surface, so
+/// worst-case contrast is non-decreasing in alpha.
+pub fn min_alpha_for_contrast(surface_l: f32, ink_l: f32, lc_required: f32) -> f32 {
+    if worst_case_lc(surface_l, 1.0, ink_l) < lc_required {
+        return 1.0;
+    }
+    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5;
+        if worst_case_lc(surface_l, mid, ink_l) >= lc_required {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
 // --- Accent ------------------------------------------------------------------
 
 /// The space's identity color for focus rings / active dot / Save button: the
@@ -687,6 +777,54 @@ mod tests {
         let mid = lerp(grey, grey2, 0.5);
         assert!(mid.h_deg.is_finite() && mid.c < ACHROMATIC_EPS);
         assert!((mid.l - 0.60).abs() < 1e-6);
+    }
+
+    // --- glass contrast (the alpha-floor math) --------------------------------
+
+    /// The APCA approximation reproduces two reference pairs at (about) the
+    /// Lc-60 line, with the correct polarity signs.
+    #[test]
+    fn lc_approx_matches_quick_guide_anchors() {
+        // Light background, dark ink: positive, about a pass.
+        let light = lc_approx(0.45, 0.85);
+        assert!(light > 0.0);
+        assert!((light - 58.0).abs() < 4.0, "light-bg anchor Lc {light}");
+        // Dark background, light ink: negative, about a pass.
+        let dark = lc_approx(0.75, 0.25);
+        assert!(dark < 0.0);
+        assert!((dark.abs() - 59.0).abs() < 4.0, "dark-bg anchor Lc {dark}");
+        // Extremes: black-on-white far above any threshold.
+        assert!(lc_approx(0.0, 1.0) > 100.0);
+        assert!(lc_approx(1.0, 0.0) < -95.0);
+    }
+
+    /// The floor is exactly the alpha where the worst backdrop stops
+    /// breaking the ink, it is monotone in the demanded contrast, and a
+    /// surface whose OWN color fails the ink returns 1.0 (no safe glass).
+    #[test]
+    fn min_alpha_floor_bounds_worst_case() {
+        let ink_light = l_of_srgb_grey(0.95); // theme text_primary, dark ramp
+        let ink_dark = l_of_srgb_grey(0.10); // theme text_primary, light ramp
+
+        // Midnight-like dark surface under light ink: a real floor in (0, 1).
+        let floor = min_alpha_for_contrast(0.22, ink_light, LC_NORMAL_TEXT);
+        assert!(floor > 0.05 && floor < 1.0, "floor {floor}");
+        // At the floor the worst case passes; just below it fails.
+        assert!(worst_case_lc(0.22, floor, ink_light) >= LC_NORMAL_TEXT - 0.1);
+        assert!(worst_case_lc(0.22, floor - 0.02, ink_light) < LC_NORMAL_TEXT);
+        // Asking for more contrast can only raise the floor.
+        assert!(min_alpha_for_contrast(0.22, ink_light, 75.0) >= floor);
+
+        // Light-paper surface under dark ink: floors high — light glass is
+        // intrinsically bounded by a black desktop behind it.
+        let light_floor = min_alpha_for_contrast(0.90, ink_dark, LC_NORMAL_TEXT);
+        assert!(light_floor > floor, "light {light_floor} <= dark {floor}");
+
+        // Dark ink over a dark surface can never pass: floor pegs at 1.
+        assert_eq!(min_alpha_for_contrast(0.22, ink_dark, LC_NORMAL_TEXT), 1.0);
+
+        // Ink inside the effective range zeroes the worst case.
+        assert_eq!(worst_case_lc(0.5, 0.2, 0.55), 0.0);
     }
 
     /// k(H) wraps across 0 degrees (355 -> 25 segment).

@@ -758,6 +758,22 @@ impl SidebarView {
             )
             .text_size(theme.text.space_title)
             .text_color(theme.text_primary)
+            // Contrast scrim beneath the header content: the space title is
+            // load-bearing text, so when the sidebar surface runs glassier
+            // than the ink floor it gets the same frame-colored row scrim
+            // the tab rows carry (alpha 0 — skipped — on opaque themes).
+            .when(theme.row_scrim.a > 0.0, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(components::sidebar_gutter_inset(&theme))
+                        .right(components::sidebar_gutter_inset(&theme))
+                        .rounded(theme.radius.md)
+                        .bg(theme.row_scrim),
+                )
+            })
             // Hover plate as an INSET layer (first child paints beneath the
             // content): its edges sit on the shared sidebar gutter line
             // (components::sidebar_gutter_inset), not the full row.

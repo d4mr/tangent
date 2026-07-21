@@ -340,6 +340,12 @@ class TangentBrowserView : public BrowserView,
   // Drives one GPUI frame; called by frame_timer_ at display cadence.
   void OnFrameTick();
 
+  // Rebinds loading observation to the workspace service's DISPLAYED
+  // WebContents (space or favorites host), mirroring SyncZoomToGpui's
+  // effective-tab observer seam, and pushes load edges to GPUI.
+  void SyncDisplayedLoadingToGpui();
+  void OnDisplayedLoadingChanged(bool loading, bool is_reload);
+
   // The COMMITTED space this viewport presents — a pure read of the
   // workspace service's presentation map (empty until the first selection
   // commits; callers fail closed) — and that space's profile (may differ
@@ -716,12 +722,13 @@ class TangentBrowserView : public BrowserView,
   int32_t url_strip_color_session_id_ = -1;
   uint32_t url_strip_color_packed_ = 0;
 
-  // Loading is sampled on that existing frame tick. Tab-strip invalidations
-  // can lag/coalesce the exact IsLoading() edge, while WebContents observer
-  // callbacks can fire during BrowserView startup before the GPUI state is
-  // ready. Edge sampling is both lifecycle-safe and works for transplanted
-  // foreign-profile contents.
+  // Loading observation is re-pointed to DisplayedContents on every coherent
+  // presentation/tab sync. The frame tick remains a cheap fallback sampler,
+  // while DidStartNavigation authoritatively classifies primary-main-frame
+  // reloads before DidStartLoading pushes the matching load edge.
   bool last_loading_ = false;
+  class DisplayedLoadingObserver;
+  std::unique_ptr<DisplayedLoadingObserver> displayed_loading_observer_;
 
   // A viewport observes the displayed profile's single saved-state bridge.
   // The bridge, not each window, owns the service lifecycle and normalization.
