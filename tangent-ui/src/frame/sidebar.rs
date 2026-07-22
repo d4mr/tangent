@@ -1554,7 +1554,7 @@ impl SidebarView {
             .map(|tile| {
                 let radius = px(components::FAVORITE_TILE_RADIUS);
                 let tile = if is_active {
-                    tile.child(crate::squircle::plate(radius, Some(style.fill_hover), None))
+                    tile.child(crate::squircle::plate(radius, Some(style.fill_active), None))
                 } else {
                     tile.child(crate::squircle::rest_plate(
                         "favorite-tile",

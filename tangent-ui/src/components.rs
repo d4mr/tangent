@@ -1174,11 +1174,12 @@ pub fn favorites_grid_rows(count: usize, available_width: f32, gap: f32) -> Vec<
 /// eventually; it lives here because components.rs is the shared-component
 /// home and theme.rs is owned elsewhere right now.
 pub struct FavoriteTileStyle {
-    /// Tile plate at rest.
+    /// Tile plate at rest: the NEUTRAL overlay, identical across the grid.
     pub fill: Hsla,
-    /// Tile plate under the pointer (one legible alpha step up).
+    /// Tile plate under the pointer (neutral, one legible alpha step up).
     pub fill_hover: Hsla,
-    /// Tile plate while pressed (a further step; also the active tab's rest).
+    /// The ACTIVE tile's plate: the favicon wash — the only tinted fill,
+    /// matching the outline rule (identity color marks the active tile).
     pub fill_active: Hsla,
     /// Strong favicon colors for the ACTIVE tile's multi-stop outline (the
     /// only outline a tile ever wears — inactive tiles are strokeless).
@@ -1197,7 +1198,8 @@ pub struct FavoriteTileStyle {
 ///   near-white on a dark backdrop, near-black on a light one — so tiles read
 ///   on any gradient (the old fixed `tile_bg` washed out on some seeds).
 /// - The most populous palette color supplies a low-chroma OKLCH wash whose
-///   lightness opposes the backdrop; it stays quiet under both appearances.
+///   lightness opposes the backdrop; it paints the ACTIVE plate only —
+///   rest/hover stay neutral so the resting grid reads as one surface.
 /// - Every usable palette color is projected to a stronger, surface-legible
 ///   OKLCH border stop; the stroke built from them paints on the ACTIVE tile
 ///   only, with `ring` as the achromatic-favicon fallback stop.
@@ -1208,7 +1210,11 @@ pub fn favorite_tile_style(theme: &Theme, backdrop: Hsla, palette: &[Hsla]) -> F
     } else {
         (0.32, 0.46, 0.11, 0.16, 0.22)
     };
-    let fill = match palette.first().copied() {
+    // Rest/hover are the NEUTRAL overlay — identical across every tile, so
+    // the grid reads as one calm surface. The favicon wash is active-
+    // only, matching the outline rule: identity color marks THE active tile.
+    let neutral = gpui::hsla(backdrop.h, 0.0, if dark { 0.92 } else { 0.16 }, 1.0);
+    let wash = match palette.first().copied() {
         Some(color) => {
             let raw = crate::oklch::Oklch::from_hsla(color);
             crate::oklch::Oklch {
@@ -1217,10 +1223,10 @@ pub fn favorite_tile_style(theme: &Theme, backdrop: Hsla, palette: &[Hsla]) -> F
                 h_deg: raw.h_deg,
             }
             .to_hsla()
-            .alpha(rest_a)
         }
-        None => gpui::hsla(backdrop.h, 0.0, if dark { 0.92 } else { 0.16 }, rest_a),
+        None => neutral,
     };
+    let fill = neutral.alpha(rest_a);
     let border_colors: Vec<Hsla> = palette
         .iter()
         .map(|color| crate::oklch::Oklch::from_hsla(*color))
@@ -1243,7 +1249,7 @@ pub fn favorite_tile_style(theme: &Theme, backdrop: Hsla, palette: &[Hsla]) -> F
     FavoriteTileStyle {
         fill,
         fill_hover: fill.alpha(hover_a),
-        fill_active: fill.alpha(active_a),
+        fill_active: wash.alpha(active_a),
         border_colors,
         ring,
     }
@@ -1554,8 +1560,12 @@ mod tests {
         let style = favorite_tile_style(&theme, theme.frame_base, &palette);
         assert_eq!(style.border_colors.len(), 4);
         assert!(style.fill.a < style.border_colors[0].a);
-        let wash = crate::oklch::Oklch::from_hsla(style.fill);
+        // Rest fill is neutral (no favicon tint — active-only rule); the
+        // active plate carries the low-chroma favicon wash.
+        assert_eq!(style.fill.s, 0.0);
+        let wash = crate::oklch::Oklch::from_hsla(style.fill_active);
         assert!(wash.c <= 0.029, "wash chroma {}", wash.c);
+        assert!(wash.c > 0.0, "active plate must carry the favicon wash");
     }
 
     // --- menu_surface worst-case composite contrast -------------------------
