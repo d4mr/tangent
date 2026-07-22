@@ -2323,11 +2323,20 @@ void TangentBrowserView::OnEventSiteMenuGlass(const base::DictValue& event) {
   const double corner_radius =
       event.FindDouble("corner_radius").value_or(0.0);
 
-  // The old path painted a captured page frame into GPUI, which would be an
-  // opaque layer above the new native backdrop and hide it. Keep the GPUI
-  // hole transparent; the AppKit sibling now samples window content itself.
-  StopContentFrameCapture();
-  WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
+  // HYBRID backdrop: the AppKit panel cannot sample
+  // Chromium's remote-CAContext web content, so overlays over a page showed
+  // the page SHARP through their tint. Captured page frames streamed into
+  // GPUI supply the in-window page blur (the shader path predating the
+  // panel); they paint only over the web-content region, so the panel keeps
+  // supplying glass everywhere the GPUI layer stays transparent (sidebar
+  // slack, desktop show-through). Frame clear on hide only — clearing while
+  // visible would flash the sharp page before the first capture arrives.
+  if (visible) {
+    StartContentFrameCapture();
+  } else {
+    StopContentFrameCapture();
+    WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
+  }
   WindowSetOverlayGlassGpuiMac(gpui_handle_, visible, rect, corner_radius);
 #endif
 }
