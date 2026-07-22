@@ -110,12 +110,12 @@ pub(super) struct SidebarView {
     /// Content-keyed favicon/thumbnail decode cache, shared with the root
     /// (`BrowserFrame::cached_image` serves menus.rs from the same cache).
     favicon_cache: FaviconCache,
-    /// Favorites-tile dominant-color cache, keyed by the decoded gpui
+    /// Favorites-tile palette cache, keyed by the decoded gpui
     /// `Image`'s content id (stable across host favicon re-pushes with
-    /// identical bytes). `None` entries are favicons with no usable pixels
-    /// (fully transparent) — cached so they aren't rescanned every frame.
+    /// identical bytes). Empty entries are favicons with no usable chromatic
+    /// pixels — cached so they aren't rescanned every frame.
     /// Bounded the same way [`FaviconCache`] is.
-    tile_tints: std::collections::HashMap<u64, Option<gpui::Hsla>>,
+    tile_palettes: std::collections::HashMap<u64, Vec<gpui::Hsla>>,
     /// Last window-local pointer position, written by the ROOT's mouse-move
     /// tap (the root hitbox spans the window; this view only covers the
     /// sidebar). The downloads hover pump reads it to EVICT the sheet when
@@ -345,7 +345,7 @@ impl SidebarView {
             bridge,
             drag_ui,
             favicon_cache,
-            tile_tints: std::collections::HashMap::new(),
+            tile_palettes: std::collections::HashMap::new(),
             last_mouse,
             blink_on: true,
             blink_clock: AnimClock::new(),
@@ -1506,7 +1506,7 @@ impl SidebarView {
     fn render_favorite_tab(
         &self,
         favorite: &FavoriteItem,
-        tint: Option<gpui::Hsla>,
+        palette: &[gpui::Hsla],
         // Reorder-preview placeholder: this cell shows where the dragged
         // tile lands; it renders dimmed under the tile ghost.
         preview: bool,
@@ -1523,7 +1523,7 @@ impl SidebarView {
             .first()
             .copied()
             .unwrap_or(theme.frame_base);
-        let style = components::favorite_tile_style(&theme, backdrop, tint);
+        let style = components::favorite_tile_style(&theme, backdrop, palette);
         let identity = favorite.identity;
         let live_tab_id = match identity {
             FavoriteIdentity::Live(id) => Some(id.to_string()),
@@ -1552,7 +1552,7 @@ impl SidebarView {
             // the rest fill (visibility swap), never stacks on it.
             .map(|tile| {
                 let radius = px(components::FAVORITE_TILE_RADIUS);
-                if is_active {
+                let tile = if is_active {
                     tile.child(crate::squircle::plate(radius, Some(style.fill_hover), None))
                 } else {
                     tile.child(crate::squircle::rest_plate(
@@ -1566,6 +1566,15 @@ impl SidebarView {
                         radius,
                         Some(style.fill_hover),
                         None,
+                    ))
+                };
+                if style.border_colors.is_empty() {
+                    tile
+                } else {
+                    tile.child(crate::squircle::palette_stroke(
+                        radius,
+                        px(components::FAVORITE_TILE_BORDER_WIDTH),
+                        style.border_colors.clone(),
                     ))
                 }
             })
@@ -1896,33 +1905,33 @@ impl SidebarView {
                 favorite_preview_ix = Some(at);
             }
         }
-        // Favorite-tile tint pass: resolve each pinned favicon's dominant
-        // color once, cached by decoded-image content id (the cache is
-        // shared across columns — identical favicons resolve once).
+        // Favorite-tile palette pass: resolve each pinned favicon's 1..=4
+        // dominant colors once, cached by decoded-image content id (the cache
+        // is shared across columns — identical favicons resolve once).
         // `use_render_image` rides the same asset decode the tiles' img()
-        // elements use; a favicon still decoding contributes no tint THIS
+        // elements use; a favicon still decoding contributes no palette THIS
         // frame — use_asset notifies this view when the decode lands, and
         // the next render picks the color up.
-        let tile_tints: Vec<Option<gpui::Hsla>> = {
-            let mut tints = Vec::with_capacity(favorites.len());
+        let tile_palettes: Vec<Vec<gpui::Hsla>> = {
+            let mut palettes = Vec::with_capacity(favorites.len());
             for favorite in &favorites {
-                let mut tint = None;
+                let mut palette = Vec::new();
                 if let Some(png) = favorite.favicon_png.as_ref() {
                     let image = self.favicon_cache.get_or_insert(png);
                     let image_id = image.id();
-                    if let Some(cached) = self.tile_tints.get(&image_id) {
-                        tint = *cached;
+                    if let Some(cached) = self.tile_palettes.get(&image_id) {
+                        palette.clone_from(cached);
                     } else if let Some(decoded) = image.use_render_image(window, cx) {
-                        tint = components::favicon_dominant_color(&decoded);
-                        if self.tile_tints.len() > 256 {
-                            self.tile_tints.clear();
+                        palette = components::favicon_palette(&decoded);
+                        if self.tile_palettes.len() > 256 {
+                            self.tile_palettes.clear();
                         }
-                        self.tile_tints.insert(image_id, tint);
+                        self.tile_palettes.insert(image_id, palette.clone());
                     }
                 }
-                tints.push(tint);
+                palettes.push(palette);
             }
-            tints
+            palettes
         };
         let favorites_card =
             favorites.is_empty() && (!favorites_hint_dismissed || dragging_regular);
@@ -1961,7 +1970,7 @@ impl SidebarView {
                         - 2.0 * f32::from(inset);
                     let row_sizes =
                         components::favorites_grid_rows(favorites.len(), available, gap);
-                    let mut tiles = favorites.iter().zip(tile_tints.iter()).enumerate();
+                    let mut tiles = favorites.iter().zip(tile_palettes.iter()).enumerate();
                     let mut grid = div()
                         .flex()
                         .flex_col()
@@ -1970,10 +1979,10 @@ impl SidebarView {
                         .rounded(theme.radius.md)
                         .children(row_sizes.into_iter().map(|row_len| {
                             div().flex().gap(theme.space.xs).children(
-                                tiles.by_ref().take(row_len).map(|(ix, (favorite, tint))| {
+                                tiles.by_ref().take(row_len).map(|(ix, (favorite, palette))| {
                                     self.render_favorite_tab(
                                         favorite,
-                                        *tint,
+                                        palette,
                                         favorite_preview_ix == Some(ix),
                                         cx,
                                     )

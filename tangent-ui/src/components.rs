@@ -332,7 +332,7 @@ pub const MENU_ROW_GROUP: &str = "menu-row";
 /// of [`menu_tile_base`] (tooltip-labeled, icon-only) and
 /// [`menu_action_tile`] (visibly labeled).
 fn menu_tile_plate(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
-    let style = favorite_tile_style(theme, theme.palette_bg, None);
+    let style = favorite_tile_style(theme, theme.palette_bg, &[]);
     let (fill, fill_hover) = (style.fill, style.fill_hover);
     div()
         .id(id)
@@ -432,7 +432,7 @@ pub fn menu_action_tile(
 /// placeholder rows (the extensions empty state) share the exact geometry;
 /// `ink` is `text_secondary` on interactive rows, `text_muted` on inert ones.
 pub fn menu_row_chip(glyph: &'static str, ink: Hsla, theme: &Theme) -> Div {
-    let chip_fill = favorite_tile_style(theme, theme.palette_bg, None).fill;
+    let chip_fill = favorite_tile_style(theme, theme.palette_bg, &[]).fill;
     div()
         .size(px(22.0))
         .flex_none()
@@ -1125,6 +1125,9 @@ pub const FAVORITE_TILE_HEIGHT: f32 = 40.0;
 /// still reads as a rounded rectangle, not a pill (GPUI corners are circular;
 /// this is as squircle as tasteful radius allows).
 pub const FAVORITE_TILE_RADIUS: f32 = 9.0;
+/// The favicon-identity stroke inside every tinted favorite tile. It is
+/// deliberately finer than the active ring, which remains a separate state.
+pub const FAVORITE_TILE_BORDER_WIDTH: f32 = 1.25;
 
 /// Active-ring geometry: the ring is OUTSET from the tile face — a clear gap,
 /// then the stroke — with a concentric outer radius (face + gap + stroke) so
@@ -1177,90 +1180,160 @@ pub struct FavoriteTileStyle {
     pub fill_hover: Hsla,
     /// Tile plate while pressed (a further step; also the active tab's rest).
     pub fill_active: Hsla,
+    /// Strong favicon colors for the tile's solid or multi-stop border.
+    /// Empty when the favicon has no usable chromatic pixels.
+    pub border_colors: Vec<Hsla>,
     /// Active-tab outline ring: the favicon's own color normalized into a
     /// legible band, or the space accent when no usable tint exists.
     pub ring: Hsla,
 }
 
 /// Derive tile colors from the backdrop's luminance and the favicon's
-/// dominant color:
+/// extracted palette:
 ///
 /// - The fill is ALWAYS a translucent overlay opposing the surface —
 ///   near-white on a dark backdrop, near-black on a light one — so tiles read
 ///   on any gradient (the old fixed `tile_bg` washed out on some seeds).
-/// - `tint` (the favicon's dominant color, [`favicon_dominant_color`]) pulls
-///   the overlay's hue toward the site's identity at reduced saturation:
-///   present but subordinate to the favicon itself.
-/// - The ring keeps the tint's hue at full strength (saturation floored,
-///   lightness pinned legible against the backdrop); a near-gray tint has no
-///   meaningful hue, so it falls back to the space accent.
-pub fn favorite_tile_style(theme: &Theme, backdrop: Hsla, tint: Option<Hsla>) -> FavoriteTileStyle {
+/// - The most populous palette color supplies a low-chroma OKLCH wash whose
+///   lightness opposes the backdrop; it stays quiet under both appearances.
+/// - Every usable palette color is projected to a stronger, surface-legible
+///   OKLCH border stop. The active ring remains a separate interaction state.
+pub fn favorite_tile_style(theme: &Theme, backdrop: Hsla, palette: &[Hsla]) -> FavoriteTileStyle {
     let dark = crate::theme::relative_luminance(backdrop) < 0.5;
-    let (overlay_l, tint_s_scale, rest_a, hover_a, active_a) = if dark {
-        (0.92, 0.45, 0.14, 0.21, 0.28)
+    let (wash_l, border_l, rest_a, hover_a, active_a) = if dark {
+        (0.82, 0.70, 0.16, 0.23, 0.30)
     } else {
-        (0.16, 0.35, 0.10, 0.15, 0.21)
+        (0.32, 0.46, 0.11, 0.16, 0.22)
     };
-    let (h, s) = match tint {
-        Some(t) => (t.h, (t.s * tint_s_scale).min(0.40)),
-        None => (backdrop.h, 0.0),
-    };
-    let ring = match tint {
-        Some(t) if t.s >= 0.15 => {
-            gpui::hsla(t.h, t.s.max(0.45), if dark { 0.62 } else { 0.44 }, 1.0)
+    let fill = match palette.first().copied() {
+        Some(color) => {
+            let raw = crate::oklch::Oklch::from_hsla(color);
+            crate::oklch::Oklch {
+                l: wash_l,
+                c: raw.c.min(0.028),
+                h_deg: raw.h_deg,
+            }
+            .to_hsla()
+            .alpha(rest_a)
         }
-        _ => theme.accent,
+        None => gpui::hsla(backdrop.h, 0.0, if dark { 0.92 } else { 0.16 }, rest_a),
     };
+    let border_colors: Vec<Hsla> = palette
+        .iter()
+        .map(|color| crate::oklch::Oklch::from_hsla(*color))
+        .filter(|color| color.c >= 0.025)
+        .map(|color| {
+            let c = color
+                .c
+                .clamp(0.055, 0.14)
+                .min(crate::oklch::gamut_max_chroma(border_l, color.h_deg) * 0.92);
+            crate::oklch::Oklch {
+                l: border_l,
+                c,
+                h_deg: color.h_deg,
+            }
+            .to_hsla()
+            .alpha(if dark { 0.92 } else { 0.86 })
+        })
+        .collect();
+    let ring = border_colors.first().copied().unwrap_or(theme.accent);
     FavoriteTileStyle {
-        fill: gpui::hsla(h, s, overlay_l, rest_a),
-        fill_hover: gpui::hsla(h, s, overlay_l, hover_a),
-        fill_active: gpui::hsla(h, s, overlay_l, active_a),
+        fill,
+        fill_hover: fill.alpha(hover_a),
+        fill_active: fill.alpha(active_a),
+        border_colors,
         ring,
     }
 }
 
-/// The dominant color of a decoded favicon: an alpha- and chroma-weighted
-/// average of its first frame's pixels. `None` when the frame is missing or
-/// effectively empty (all transparent).
-pub fn favicon_dominant_color(image: &gpui::RenderImage) -> Option<Hsla> {
-    dominant_from_bgra(image.as_bytes(0)?)
+/// One to four dominant chromatic colors from a decoded favicon's first
+/// frame. Extraction samples at most roughly 32×32 pixels, then quantizes by
+/// hue and ranks buckets by population weighted by OKLCH chroma.
+pub fn favicon_palette(image: &gpui::RenderImage) -> Vec<Hsla> {
+    let size = image.size(0);
+    palette_from_bgra(
+        image.as_bytes(0).unwrap_or_default(),
+        usize::from(size.width),
+        usize::from(size.height),
+    )
 }
 
-/// Weighted average over BGRA pixels (the [`gpui::RenderImage`] layout).
-/// Transparent padding (alpha < ~12%) is skipped outright; remaining pixels
-/// weigh in by `alpha × (chroma + 0.05)` so the colorful part of a
-/// mostly-white/black glyph dominates — that colored area is what "the
-/// icon's color" means perceptually, and the +0.05 floor keeps genuinely
-/// monochrome icons converging on their true gray instead of `None`.
-fn dominant_from_bgra(bytes: &[u8]) -> Option<Hsla> {
-    let mut rgb_acc = [0.0f32; 3];
-    let mut weight_sum = 0.0f32;
-    for pixel in bytes.chunks_exact(4) {
-        let alpha = pixel[3] as f32 / 255.0;
-        if alpha < 0.125 {
-            continue;
+fn palette_from_bgra(bytes: &[u8], width: usize, height: usize) -> Vec<Hsla> {
+    const BUCKETS: usize = 24;
+    #[derive(Clone, Copy, Default)]
+    struct Bucket {
+        score: f32,
+        color_weight: f32,
+        rgb: [f32; 3],
+    }
+
+    if width == 0 || height == 0 || bytes.len() < width.saturating_mul(height).saturating_mul(4) {
+        return Vec::new();
+    }
+    let step = width.max(height).div_ceil(32).max(1);
+    let mut buckets = [Bucket::default(); BUCKETS];
+    for y in (0..height).step_by(step) {
+        for x in (0..width).step_by(step) {
+            let offset = (y * width + x) * 4;
+            let pixel = &bytes[offset..offset + 4];
+            let alpha = pixel[3] as f32 / 255.0;
+            if alpha < 0.20 {
+                continue;
+            }
+            let (r, g, b) = (
+                pixel[2] as f32 / 255.0,
+                pixel[1] as f32 / 255.0,
+                pixel[0] as f32 / 255.0,
+            );
+            let color = crate::oklch::Oklch::from_srgb(r, g, b);
+            if !(0.12..=0.94).contains(&color.l) || color.c < 0.025 {
+                continue;
+            }
+            let index = ((color.h_deg / 360.0 * BUCKETS as f32).floor() as usize) % BUCKETS;
+            let score = alpha * (0.25 + color.c * 4.0);
+            let bucket = &mut buckets[index];
+            bucket.score += score;
+            bucket.color_weight += score;
+            bucket.rgb[0] += r * score;
+            bucket.rgb[1] += g * score;
+            bucket.rgb[2] += b * score;
         }
-        let b = pixel[0] as f32 / 255.0;
-        let g = pixel[1] as f32 / 255.0;
-        let r = pixel[2] as f32 / 255.0;
-        let chroma = r.max(g).max(b) - r.min(g).min(b);
-        let weight = alpha * (chroma + 0.05);
-        rgb_acc[0] += r * weight;
-        rgb_acc[1] += g * weight;
-        rgb_acc[2] += b * weight;
-        weight_sum += weight;
     }
-    if weight_sum <= f32::EPSILON {
-        return None;
+
+    let mut ranked: Vec<(f32, crate::oklch::Oklch)> = buckets
+        .into_iter()
+        .filter(|bucket| bucket.score > f32::EPSILON)
+        .map(|bucket| {
+            let color = crate::oklch::Oklch::from_srgb(
+                bucket.rgb[0] / bucket.color_weight,
+                bucket.rgb[1] / bucket.color_weight,
+                bucket.rgb[2] / bucket.color_weight,
+            );
+            (bucket.score, color)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let Some(top_score) = ranked.first().map(|candidate| candidate.0) else {
+        return Vec::new();
+    };
+
+    let mut palette: Vec<crate::oklch::Oklch> = Vec::with_capacity(4);
+    for (score, color) in ranked {
+        if score < top_score * 0.035 {
+            break;
+        }
+        let distinct = palette.iter().all(|chosen| {
+            let distance = (chosen.h_deg - color.h_deg).abs();
+            distance.min(360.0 - distance) >= 24.0
+        });
+        if distinct {
+            palette.push(color);
+            if palette.len() == 4 {
+                break;
+            }
+        }
     }
-    let to_byte = |c: f32| ((c / weight_sum).clamp(0.0, 1.0) * 255.0).round() as u32;
-    // Pack 0xRRGGBBAA (alpha forced opaque, so the word is never the zero
-    // sentinel) and reuse the theme's RGB->HSL conversion.
-    let packed = (to_byte(rgb_acc[0]) << 24)
-        | (to_byte(rgb_acc[1]) << 16)
-        | (to_byte(rgb_acc[2]) << 8)
-        | 0xFF;
-    crate::theme::hsla_from_rgba_u32(packed)
+    palette.into_iter().map(|color| color.to_hsla()).collect()
 }
 
 
@@ -1373,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn dominant_color_prefers_chromatic_pixels() {
+    fn palette_prefers_chromatic_pixels() {
         // BGRA: two grays, one pure red, one fully transparent green.
         let bytes: Vec<u8> = [
             [128u8, 128, 128, 255],
@@ -1382,29 +1455,62 @@ mod tests {
             [0, 255, 0, 0],
         ]
         .concat();
-        let color = dominant_from_bgra(&bytes).expect("has opaque pixels");
+        let palette = palette_from_bgra(&bytes, 4, 1);
+        assert_eq!(palette.len(), 1);
+        let color = palette[0];
         // Red dominates the gray despite being outnumbered.
         assert!(color.h < 0.02 || color.h > 0.98, "hue {}", color.h);
         assert!(color.s > 0.5, "saturation {}", color.s);
     }
 
     #[test]
-    fn dominant_color_of_transparent_icon_is_none() {
+    fn transparent_icon_has_no_palette() {
         let bytes = vec![255u8, 0, 0, 0, 0, 255, 0, 8];
-        assert_eq!(dominant_from_bgra(&bytes), None);
+        assert!(palette_from_bgra(&bytes, 2, 1).is_empty());
     }
 
     #[test]
-    fn dominant_color_of_monochrome_icon_is_achromatic() {
+    fn monochrome_icon_has_no_palette() {
         let bytes: Vec<u8> = [[30u8, 30, 30, 255]; 4].concat();
-        let color = dominant_from_bgra(&bytes).expect("opaque");
-        assert!(color.s < 0.05, "saturation {}", color.s);
+        assert!(palette_from_bgra(&bytes, 4, 1).is_empty());
+    }
+
+    #[test]
+    fn gmail_palette_keeps_red_blue_green_and_yellow() {
+        // Google's four brand colors in BGRA, with red intentionally more
+        // populous. Smaller accents must survive instead of being averaged.
+        let mut pixels = Vec::new();
+        for (bgra, count) in [
+            ([0x35, 0x43, 0xea, 0xff], 8),
+            ([0xf4, 0x85, 0x42, 0xff], 4),
+            ([0x53, 0xa8, 0x34, 0xff], 3),
+            ([0x04, 0xbc, 0xfb, 0xff], 2),
+        ] {
+            pixels.extend(std::iter::repeat_n(bgra, count).flatten());
+        }
+        let palette = palette_from_bgra(&pixels, 17, 1);
+        assert_eq!(palette.len(), 4, "palette {palette:?}");
+        let hues: Vec<f32> = palette
+            .iter()
+            .map(|color| crate::oklch::Oklch::from_hsla(*color).h_deg)
+            .collect();
+        for expected in [28.0_f32, 264.0, 145.0, 85.0] {
+            assert!(
+                hues.iter().any(|hue| {
+                    let distance = (*hue - expected).abs();
+                    distance.min(360.0 - distance) < 22.0
+                }),
+                "missing hue {expected} from {hues:?}"
+            );
+        }
+        let first = crate::oklch::Oklch::from_hsla(palette[0]);
+        assert!(first.h_deg < 50.0 || first.h_deg > 340.0, "top hue {}", first.h_deg);
     }
 
     #[test]
     fn tile_fill_opposes_backdrop_luminance() {
         let dark_theme = Theme::default_dark();
-        let dark_style = favorite_tile_style(&dark_theme, dark_theme.frame_base, None);
+        let dark_style = favorite_tile_style(&dark_theme, dark_theme.frame_base, &[]);
         // Lighten overlay on a dark backdrop, with enough alpha to read.
         assert!(dark_style.fill.l > 0.5);
         assert!(dark_style.fill.a >= 0.10);
@@ -1412,7 +1518,7 @@ mod tests {
         assert!(dark_style.fill_active.a > dark_style.fill_hover.a);
 
         let light_theme = Theme::resolve(&crate::theme::SpaceTheme::preset_sand());
-        let light_style = favorite_tile_style(&light_theme, light_theme.frame_base, None);
+        let light_style = favorite_tile_style(&light_theme, light_theme.frame_base, &[]);
         // Darken overlay on a light backdrop.
         assert!(light_style.fill.l < 0.5);
         assert!(light_style.fill.a >= 0.08);
@@ -1423,19 +1529,30 @@ mod tests {
         let theme = Theme::default_dark();
         let backdrop = theme.frame_base;
         let red = gpui::hsla(0.0, 0.8, 0.5, 1.0);
-        let ring = favorite_tile_style(&theme, backdrop, Some(red)).ring;
+        let ring = favorite_tile_style(&theme, backdrop, &[red]).ring;
         assert!(ring.h < 0.02 || ring.h > 0.98);
         assert!(ring.s >= 0.45);
         // Near-gray favicon or none: the space accent carries the ring.
         let gray = gpui::hsla(0.3, 0.05, 0.4, 1.0);
         assert_eq!(
-            favorite_tile_style(&theme, backdrop, Some(gray)).ring,
+            favorite_tile_style(&theme, backdrop, &[gray]).ring,
             theme.accent
         );
         assert_eq!(
-            favorite_tile_style(&theme, backdrop, None).ring,
+            favorite_tile_style(&theme, backdrop, &[]).ring,
             theme.accent
         );
+    }
+
+    #[test]
+    fn tile_border_preserves_every_palette_stop() {
+        let theme = Theme::default_dark();
+        let palette = [gpui::red(), gpui::blue(), gpui::green(), gpui::yellow()];
+        let style = favorite_tile_style(&theme, theme.frame_base, &palette);
+        assert_eq!(style.border_colors.len(), 4);
+        assert!(style.fill.a < style.border_colors[0].a);
+        let wash = crate::oklch::Oklch::from_hsla(style.fill);
+        assert!(wash.c <= 0.029, "wash chroma {}", wash.c);
     }
 
     // --- menu_surface worst-case composite contrast -------------------------

@@ -22,8 +22,9 @@
 //! plates that are actually visible.
 
 use gpui::{
-    canvas, div, point, px, Bounds, Div, Hsla, InteractiveElement, IntoElement, ParentElement,
-    Path, PathBuilder, Pixels, Point, SharedString, Styled,
+    canvas, div, linear_color_stop, linear_gradient, point, px, Bounds, ContentMask, Div, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Path, PathBuilder, Pixels, Point,
+    SharedString, Styled,
 };
 
 /// One corner-smoothing constant for the whole chrome. 0 is a plain rounded
@@ -208,6 +209,65 @@ pub fn plate(radius: Pixels, fill: Option<Hsla>, stroke: Option<(Pixels, Hsla)>)
         .absolute()
         .inset_0()
         .child(plate_canvas(radius, fill, stroke))
+}
+
+/// A squircle outline swept left-to-right through `colors`. GPUI path
+/// backgrounds expose two color stops, so a multi-color sweep paints one
+/// full-outline gradient per adjacent pair and clips it to that pair's
+/// horizontal interval. The clips meet at the exact shared color, producing
+/// one continuous 1..=N-stop border without flattening the palette to an
+/// average. One color takes the cheaper solid-stroke path.
+pub fn palette_stroke(radius: Pixels, width: Pixels, colors: Vec<Hsla>) -> Div {
+    div().absolute().inset_0().child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| {
+                let stroke_width = f32::from(width);
+                if stroke_width <= 0.0 || colors.is_empty() {
+                    return;
+                }
+                let inner = Bounds {
+                    origin: point(
+                        bounds.origin.x + px(stroke_width / 2.0),
+                        bounds.origin.y + px(stroke_width / 2.0),
+                    ),
+                    size: gpui::size(bounds.size.width - width, bounds.size.height - width),
+                };
+                let inner_radius = px((f32::from(radius) - stroke_width / 2.0).max(0.0));
+                let Some(path) = build_path(inner, inner_radius, PathBuilder::stroke(width)) else {
+                    return;
+                };
+                if colors.len() == 1 {
+                    window.paint_path(path, colors[0]);
+                    return;
+                }
+
+                let segment_count = colors.len() - 1;
+                for (index, pair) in colors.windows(2).enumerate() {
+                    let from = index as f32 / segment_count as f32;
+                    let to = (index + 1) as f32 / segment_count as f32;
+                    let clip = Bounds {
+                        origin: point(
+                            bounds.origin.x + bounds.size.width * from,
+                            bounds.origin.y,
+                        ),
+                        size: gpui::size(bounds.size.width * (to - from), bounds.size.height),
+                    };
+                    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+                        window.paint_path(
+                            path.clone(),
+                            linear_gradient(
+                                90.0,
+                                linear_color_stop(pair[0], from),
+                                linear_color_stop(pair[1], to),
+                            ),
+                        );
+                    });
+                }
+            },
+        )
+        .size_full(),
+    )
 }
 
 /// [`plate`] that is only painted while `group` is hovered — the squircle
