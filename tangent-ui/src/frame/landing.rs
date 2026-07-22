@@ -229,6 +229,7 @@ impl BrowserFrame {
         &self,
         tab_id: uuid::Uuid,
         title: &str,
+        favicon_png: Option<&std::sync::Arc<Vec<u8>>>,
         sidebar_width: gpui::Pixels,
         content_top: gpui::Pixels,
         cx: &mut Context<Self>,
@@ -240,9 +241,9 @@ impl BrowserFrame {
         } else {
             title.to_string()
         };
-        // Covers the (empty) content region. TODO(tangent): render the tab's
-        // last snapshot blurred behind this once snapshot capture lands; a
-        // solid frame tone stands in until then.
+        let favicon = favicon_png.map(|png| self.cached_image(png));
+        // Covers the empty content island. The card is pure GPUI; no native
+        // contents view remains attached in RemoteActive.
         div()
             .id("ghost-viewport")
             .absolute()
@@ -255,54 +256,77 @@ impl BrowserFrame {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(10.0))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(theme.text_primary)
-                    .child(display_title),
-            )
-            .child(
-                div()
-                    .text_color(theme.text_muted)
-                    .child("Open in another window"),
-            )
-            .child(
-                div()
-                    .id("ghost-bring-back")
-                    .group("ghost-bring-back")
-                    .mt(px(6.0))
-                    .px(px(14.0))
-                    .py(px(6.0))
-                    .rounded(theme.radius.md)
-                    // Squircle plates (visibility-swapped on hover) instead
-                    // of quad fills — crate::squircle.
-                    .child(crate::squircle::rest_plate(
-                        "ghost-bring-back",
-                        theme.radius.md,
-                        Some(theme.surface_active),
-                        None,
-                    ))
-                    .child(crate::squircle::hover_plate(
-                        "ghost-bring-back",
-                        theme.radius.md,
-                        Some(theme.input_bg),
-                        None,
-                    ))
-                    .cursor_pointer()
-                    .text_color(theme.text_primary)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, _cx| {
-                            // Selecting the tab is the bring-back: the host
-                            // activates it in its owning space host and the
-                            // ghost clears via the model observer.
-                            this.emit(HostEvent::TabSelected {
-                                tab_id: tab_id_string.clone(),
-                            });
-                        }),
+                    .w(px(320.0))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(10.0))
+                    .p(px(24.0))
+                    .rounded(theme.radius.lg)
+                    .bg(theme.input_bg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                crate::components::FaviconSlot::new(
+                                    theme,
+                                    ElementId::Name(
+                                        format!("remote-active-favicon-{tab_id}").into(),
+                                    ),
+                                )
+                                .image(favicon),
+                            )
+                            .text_sm()
+                            .text_color(theme.text_primary)
+                            .child(display_title),
                     )
-                    .child("Bring it back"),
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .child("Active in another window"),
+                    )
+                    .child(
+                        div()
+                            .id("ghost-bring-back")
+                            .group("ghost-bring-back")
+                            .mt(px(6.0))
+                            .px(px(14.0))
+                            .py(px(6.0))
+                            .rounded(theme.radius.md)
+                            // Squircle plates (visibility-swapped on hover)
+                            // instead of quad fills — crate::squircle.
+                            .child(crate::squircle::rest_plate(
+                                "ghost-bring-back",
+                                theme.radius.md,
+                                Some(theme.surface_active),
+                                None,
+                            ))
+                            .child(crate::squircle::hover_plate(
+                                "ghost-bring-back",
+                                theme.radius.md,
+                                Some(theme.input_bg),
+                                None,
+                            ))
+                            .cursor_pointer()
+                            .text_color(theme.text_primary)
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, _cx| {
+                                    // Ordinary tab selection is the transfer op. The
+                                    // committed projection clears this overlay.
+                                    this.emit(HostEvent::TabSelected {
+                                        tab_id: tab_id_string.clone(),
+                                    });
+                                }),
+                            )
+                            .child("Bring it here"),
+                    ),
             )
     }
 

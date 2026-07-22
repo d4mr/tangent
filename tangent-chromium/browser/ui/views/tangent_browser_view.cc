@@ -2911,18 +2911,11 @@ void TangentBrowserView::OnTabSelectionFinished(
       // The projection sink already ran the displayed-tab fan-out.
       return;
     case workspace::TabSelectionOutcome::kClaimedByOtherViewport: {
-      // v1 policy: the coordinator rejects (no steal). Product nicety: bring
-      // the window already displaying the tab to the front instead.
-      VLOG(1) << "Tangent: tab " << tab_id
-              << " is displayed by another viewport; focusing it";
-      const std::string displaying =
-          TangentWorkspaceService::GetInstance()->DisplayingViewportId(tab_id);
-      Browser* displaying_browser =
-          DisplayContextRegistry::GetInstance()->ViewportBrowserById(
-              displaying);
-      if (displaying_browser && displaying_browser->window()) {
-        displaying_browser->window()->Activate();
-      }
+      // The transfer reducer consumes claimed selections. Retain the enum
+      // value as a defensive outcome, but never turn a claim race into a
+      // focus-the-other-window policy again.
+      LOG(ERROR) << "Tangent: transfer unexpectedly left tab claimed "
+                 << tab_id;
       return;
     }
     case workspace::TabSelectionOutcome::kInvalidRequest:
@@ -3127,8 +3120,10 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
   SyncSavedTabsToAllWindows();
 }
 
-void TangentBrowserView::EnterGhostMode(const std::string& tab_uuid,
-                                        const std::string& title) {
+void TangentBrowserView::EnterGhostMode(
+    const std::string& tab_uuid,
+    const std::string& title,
+    const std::vector<uint8_t>& favicon_png) {
 #if BUILDFLAG(IS_MAC)
   // Without a live GPUI bridge there is no ghost UI and no bring-back button;
   // keeping the empty window open would strand an invisible zombie that
@@ -3137,7 +3132,7 @@ void TangentBrowserView::EnterGhostMode(const std::string& tab_uuid,
     return;
   }
   ghost_active_ = true;
-  WindowSetGhostGpuiMac(gpui_handle_, tab_uuid, title);
+  WindowSetRemoteActiveGpuiMac(gpui_handle_, tab_uuid, title, favicon_png);
   // The ghost's bring-back button lives in the (otherwise empty) content
   // region. Its input rides the views tree, NOT AppKit interception: with
   // the tab detached there is no web-content NSView to swallow events, and
@@ -3149,6 +3144,58 @@ void TangentBrowserView::EnterGhostMode(const std::string& tab_uuid,
     contents_container()->SetCanProcessEventsWithinSubtree(false);
   }
   UpdateGpuiMouseIntercept();
+#endif
+}
+
+void TangentBrowserView::SyncRemoteActiveOverlay() {
+#if BUILDFLAG(IS_MAC)
+  if (!gpui_handle_ || viewport_id_.empty()) {
+    return;
+  }
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const workspace::ViewportRecord* viewport =
+      service->state().FindViewport(workspace::ViewportId(viewport_id_));
+  const workspace::DisplayedTab* remote =
+      viewport ? viewport->remote_active_tab() : nullptr;
+  if (!remote) {
+    ClearGhostMode();
+    return;
+  }
+
+  Browser* owner = remote->is_favorite
+                       ? service->FavoritesHostBrowser(viewport_id_)
+                       : service->CommittedSpaceBrowser(viewport_id_);
+  content::WebContents* contents = owner ? TangentTabId::FindInModel(
+                                               owner->tab_strip_model(),
+                                               base::Uuid::ParseLowercase(
+                                                   remote->tab_id.value()))
+                                         : nullptr;
+  std::string title = contents ? base::UTF16ToUTF8(contents->GetTitle())
+                               : std::string();
+  if (title.empty()) {
+    title = "This tab";
+  }
+  std::vector<uint8_t> favicon_png;
+  if (contents && favicon_controller_) {
+    const std::optional<workspace::SpaceRecord> space =
+        service->FindSpace(ActiveSpaceIdString());
+    const bool dark_background =
+        !space || space->theme_appearance == 0;
+    favicon_png = favicon_controller_->HiResFaviconPngFor(
+        Profile::FromBrowserContext(contents->GetBrowserContext()),
+        contents->GetLastCommittedURL(), contents, dark_background);
+    if (favicon_png.empty()) {
+      if (content::NavigationEntry* entry =
+              contents->GetController().GetVisibleEntry()) {
+        const content::FaviconStatus& favicon = entry->GetFavicon();
+        if (favicon.valid && !favicon.image.IsEmpty()) {
+          favicon_png =
+              FaviconPngForAppearance(favicon.image, dark_background);
+        }
+      }
+    }
+  }
+  EnterGhostMode(remote->tab_id.value(), title, favicon_png);
 #endif
 }
 

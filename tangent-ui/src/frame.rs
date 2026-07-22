@@ -2042,10 +2042,11 @@ impl Render for BrowserFrame {
                 )
             });
 
-        if let Some((ghost_tab_id, ghost_title)) = ghost {
+        if let Some(ghost) = ghost {
             root = root.child(self.render_ghost(
-                ghost_tab_id,
-                &ghost_title,
+                ghost.tab_id,
+                &ghost.title,
+                ghost.favicon_png.as_ref(),
                 sidebar_width,
                 bar_height,
                 cx,

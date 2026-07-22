@@ -377,6 +377,15 @@ pub struct MediaStatus {
     pub artwork_png: Option<Arc<Vec<u8>>>,
 }
 
+/// Projection for a RemoteActive presentation. The tab's live contents is
+/// attached to another viewport; the chrome owns this window's empty island.
+#[derive(Clone, Debug)]
+pub struct RemoteActiveOverlay {
+    pub tab_id: Uuid,
+    pub title: String,
+    pub favicon_png: Option<Arc<Vec<u8>>>,
+}
+
 /// The global browser model shared by all windows: the space list (all
 /// profiles) and cross-window UI flags. Tabs, saved tabs, and the active space
 /// are PER-WINDOW (see [`WindowState`]): windows can host different profiles.
@@ -589,9 +598,9 @@ pub struct WindowState {
     /// scroll dispatch its value is the last scroll's phase and means
     /// nothing.
     pub scroll_is_momentum: bool,
-    /// Set when another window took this window's last tab: (tab id, title).
-    /// The frame renders a bring-back ghost in the content region.
-    pub ghost: Option<(Uuid, String)>,
+    /// Set when this viewport's committed presentation is RemoteActive. The
+    /// frame renders a bring-it-here card over the empty content island.
+    pub ghost: Option<RemoteActiveOverlay>,
     /// True when this window has zero tabs under the no-NTP model (host pushes
     /// it via `tangent_gpui_window_set_empty`). The Landing page reads it;
     /// the modal palette remains an independent transient surface.

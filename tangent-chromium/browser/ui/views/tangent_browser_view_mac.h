@@ -130,11 +130,15 @@ void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept);
 void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
                                  const gfx::Rect& zone_top_down);
 
-// Ghost viewport: this window's last tab was taken by another window; GPUI
-// renders "open in another window" + bring-back in the content region.
+// Legacy title-only overlay push plus the RemoteActive projection with its
+// favicon bitmap. GPUI renders the card in the empty content island.
 void WindowSetGhostGpuiMac(uintptr_t handle,
                            const std::string& tab_uuid,
                            const std::string& title);
+void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
+                                  const std::string& tab_uuid,
+                                  const std::string& title,
+                                  const std::vector<uint8_t>& favicon_png);
 void WindowClearGhostGpuiMac(uintptr_t handle);
 
 // No-NTP empty viewport: this window has zero tabs under

@@ -50,6 +50,10 @@ DisplayedPresentation FavoriteDisplay(int value) {
   return DisplayedTab{Tab(value), /*is_favorite=*/true};
 }
 
+DisplayedPresentation RemoteDisplay(int value, bool favorite = false) {
+  return RemoteActive{DisplayedTab{Tab(value), favorite}};
+}
+
 // A two-pane split display: panes in host visual order, both space-host tabs
 // (splits are space-host-only).
 DisplayedPresentation SplitDisplay(int split,
@@ -94,6 +98,17 @@ class FakePresentationBackend final : public PresentationBackend {
     bool require_target = false;
     std::vector<TabId> excluded_tabs;
   };
+
+  bool Detach(const ViewportId& viewport_id) override {
+    detach_calls.push_back(viewport_id);
+    if (fail_detach || !attached.contains(viewport_id)) {
+      fail_detach = false;
+      return false;
+    }
+    attached[viewport_id] = std::nullopt;
+    displayed[viewport_id] = std::nullopt;
+    return true;
+  }
 
   PresentationReplaceResult Replace(
       const ViewportId& viewport_id,
@@ -231,6 +246,7 @@ class FakePresentationBackend final : public PresentationBackend {
   };
 
   std::vector<ReplaceCall> calls;
+  std::vector<ViewportId> detach_calls;
   std::map<ViewportId, std::optional<HostHandle>> attached;
   std::map<ViewportId, std::optional<DisplayedTab>> displayed;
   // The stand-in for each host's authoritative TabStripModel.
@@ -245,6 +261,7 @@ class FakePresentationBackend final : public PresentationBackend {
   std::vector<ViewportId> focused;
   base::RepeatingClosure on_replace;
   bool fail_next = false;
+  bool fail_detach = false;
 };
 
 class FakeHostBackend final : public SpaceHostBackend {
@@ -910,7 +927,8 @@ TEST_F(WorkspaceCoordinatorTest,
   ExpectValid();
 }
 
-TEST_F(WorkspaceCoordinatorTest, SelectTabRejectsTabDisplayedElsewhere) {
+TEST_F(WorkspaceCoordinatorTest,
+       SelectTabTransfersClaimAndPublishesBothRecordsOnce) {
   Add(Space(1), Profile(1));
   AddViewport(Viewport(1));
   AddViewport(Viewport(2));
@@ -922,20 +940,106 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabRejectsTabDisplayedElsewhere) {
   CompleteSelectionWithHost(HostHandle(1));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
-  const size_t replaces_before = presentation.calls.size();
-
-  // v1 policy: no steal — reject and change nothing (the GPUI layer may
-  // focus the displaying window as a nicety).
+  projections.snapshots.clear();
+  const uint64_t revision_before = coordinator.state().revision();
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
       Viewport(2), Tab(1),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
-  EXPECT_EQ(outcome, TabSelectionOutcome::kClaimedByOtherViewport);
-  EXPECT_EQ(presentation.calls.size(), replaces_before);
+  EXPECT_EQ(outcome, TabSelectionOutcome::kSelected);
+  EXPECT_EQ(presentation.detach_calls.back(), Viewport(1));
+  EXPECT_EQ(coordinator.state().revision(), revision_before + 1);
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            RemoteDisplay(1));
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
-            SpaceDisplay(2));
+            SpaceDisplay(1));
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(1))->id, Viewport(2));
+  // RemoteActive is presentation only: it carries no claim.
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))
+                ->all_displayed_tabs()
+                .size(),
+            0u);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       TransferAttachFailureRestoresLoserWholeAndChangesNoState) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  AddViewport(Viewport(2));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.host_splits[HostHandle(1)] =
+      {{SplitIdOf(4), {Tab(1), Tab(2)}}};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  // With the whole split claimed, viewport 2 commits to Landing.
+  coordinator.SelectSpace(Viewport(2), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SplitDisplay(4, 1, 2, /*active_pane=*/0));
+  const WorkspaceSnapshot before = coordinator.state().Snapshot();
+  projections.snapshots.clear();
+
+  presentation.fail_next = true;
+  std::optional<TabSelectionOutcome> outcome;
+  coordinator.SelectTab(
+      Viewport(2), Tab(2),
+      base::BindOnce([](std::optional<TabSelectionOutcome>* out,
+                        TabSelectionOutcome result) { *out = result; },
+                     &outcome));
+
+  EXPECT_EQ(outcome, TabSelectionOutcome::kPresentationFailed);
+  EXPECT_EQ(coordinator.state().Snapshot(), before);
+  EXPECT_TRUE(projections.snapshots.empty());
+  EXPECT_EQ(presentation.attached[Viewport(1)], HostHandle(1));
+  ASSERT_GE(presentation.calls.size(), 2u);
+  const auto& restore = presentation.calls.back();
+  EXPECT_EQ(restore.viewport_id, Viewport(1));
+  EXPECT_EQ(restore.target_tab, Tab(2));
+  EXPECT_TRUE(restore.require_target);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       RemoteActiveOnwardTransferChainAndBringItHereRoundTrip) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  AddViewport(Viewport(2));
+  AddViewport(Viewport(3));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2), Tab(3)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SelectSpace(Viewport(2), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SelectSpace(Viewport(3), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+
+  coordinator.SelectTab(Viewport(2), Tab(1));  // A -> B
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            RemoteDisplay(1));
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(1))->id, Viewport(2));
+
+  coordinator.SelectTab(Viewport(3), Tab(1));  // B -> C
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
+            RemoteDisplay(1));
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(1))->id, Viewport(3));
+  // A's older overlay remains valid because C now owns the claim.
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            RemoteDisplay(1));
+
+  // The overlay's existing tab-select event is an ordinary SelectTab, so
+  // clicking "Bring it here" in A transfers C -> A.
+  coordinator.SelectTab(Viewport(1), Tab(1));
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(3))->displayed,
+            RemoteDisplay(1));
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(1))->id, Viewport(1));
   ExpectValid();
 }
 
@@ -1535,7 +1639,7 @@ TEST_F(WorkspaceCoordinatorTest, FocusedRefreshKeepsDisplayedFavorite) {
   ExpectValid();
 }
 
-TEST_F(WorkspaceCoordinatorTest, FavoriteClaimIsExclusiveAcrossViewports) {
+TEST_F(WorkspaceCoordinatorTest, FavoriteClaimTransfersAcrossViewports) {
   // Two windows on same-profile spaces: the shared favorite instance can be
   // displayed by only one of them (a native contents view has one parent).
   Add(Space(1), Profile(1));
@@ -1561,9 +1665,12 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteClaimIsExclusiveAcrossViewports) {
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
-  EXPECT_EQ(outcome, TabSelectionOutcome::kClaimedByOtherViewport);
+  EXPECT_EQ(outcome, TabSelectionOutcome::kSelected);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            RemoteDisplay(7, /*favorite=*/true));
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
-            SpaceDisplay(5));
+            FavoriteDisplay(7));
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(7))->id, Viewport(2));
   ExpectValid();
 }
 
@@ -1719,9 +1826,9 @@ TEST_F(WorkspaceCoordinatorTest, SplitPaneClaimedElsewhereFallsBackToSingle) {
   ExpectValid();
 }
 
-TEST_F(WorkspaceCoordinatorTest, SplitPanesRejectSelectionFromOtherViewport) {
-  // Both panes of a displayed split are exclusive claims: another viewport's
-  // SelectTab onto EITHER pane rejects (v1: no steal).
+TEST_F(WorkspaceCoordinatorTest, SelectingClaimedSplitPaneTransfersWholeSplit) {
+  // Selecting either pane transfers the whole displayed split as one claim
+  // unit; the loser overlay names the selected pane.
   Add(Space(1), Profile(1));
   AddViewport(Viewport(1));
   AddViewport(Viewport(2));
@@ -1737,17 +1844,19 @@ TEST_F(WorkspaceCoordinatorTest, SplitPanesRejectSelectionFromOtherViewport) {
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             SpaceDisplay(3));
 
-  for (int pane_tab : {1, 2}) {
-    std::optional<TabSelectionOutcome> outcome;
-    coordinator.SelectTab(
-        Viewport(2), Tab(pane_tab),
-        base::BindOnce([](std::optional<TabSelectionOutcome>* out,
-                          TabSelectionOutcome result) { *out = result; },
-                       &outcome));
-    EXPECT_EQ(outcome, TabSelectionOutcome::kClaimedByOtherViewport);
-  }
+  std::optional<TabSelectionOutcome> outcome;
+  coordinator.SelectTab(
+      Viewport(2), Tab(2),
+      base::BindOnce([](std::optional<TabSelectionOutcome>* out,
+                        TabSelectionOutcome result) { *out = result; },
+                     &outcome));
+  EXPECT_EQ(outcome, TabSelectionOutcome::kSelected);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            RemoteDisplay(2));
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
-            SpaceDisplay(3));
+            SplitDisplay(4, 1, 2, /*active_pane=*/1));
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(1))->id, Viewport(2));
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(2))->id, Viewport(2));
   ExpectValid();
 }
 

@@ -490,6 +490,14 @@ void tangent_gpui_window_set_ghost(void* window,
                                    const char* tab_uuid,
                                    const char* title);
 
+/* Project DisplayedPresentation::RemoteActive on the empty island. The
+ * favicon bytes are copied during the call. */
+void tangent_gpui_window_set_remote_active(void* window,
+                                           const char* tab_uuid,
+                                           const char* title,
+                                           const uint8_t* favicon_png,
+                                           size_t favicon_png_len);
+
 /* Hide the ghost viewport (a tab is active in this window again). */
 void tangent_gpui_window_clear_ghost(void* window);
 

@@ -140,9 +140,9 @@ class TangentWorkspaceService {
 
   // Per-viewport tab selection:
   // checked native attach of the tab to this viewport's island, recorded as
-  // the viewport's displayed tab. A tab displayed by another viewport is
-  // rejected (kClaimedByOtherViewport — no steal in v1). When the viewport
-  // is focused, the host model activates the tab (activation follows focus).
+  // the viewport's displayed tab. A tab displayed by another viewport
+  // transfers to this one and leaves RemoteActive at the loser. When the
+  // viewport is focused, the host model activates the tab.
   void SelectTab(const std::string& viewport_id,
                  const std::string& tab_id,
                  TabSelectionCallback callback = {});

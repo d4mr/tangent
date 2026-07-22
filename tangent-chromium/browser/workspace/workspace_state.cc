@@ -46,9 +46,20 @@ const DisplayedTab* ViewportRecord::active_displayed_tab() const {
   if (const DisplayedTab* single = std::get_if<DisplayedTab>(&*displayed)) {
     return single;
   }
-  const DisplayedSplit& split = std::get<DisplayedSplit>(*displayed);
+  const DisplayedSplit* split = std::get_if<DisplayedSplit>(&*displayed);
+  if (!split) {
+    return nullptr;
+  }
   // active_pane is setter/invariant-validated; index defensively anyway.
-  return &split.panes[split.active_pane == 1 ? 1 : 0];
+  return &split->panes[split->active_pane == 1 ? 1 : 0];
+}
+
+const DisplayedTab* ViewportRecord::remote_active_tab() const {
+  if (!displayed) {
+    return nullptr;
+  }
+  const RemoteActive* remote = std::get_if<RemoteActive>(&*displayed);
+  return remote ? &remote->tab : nullptr;
 }
 
 std::vector<const DisplayedTab*> ViewportRecord::all_displayed_tabs() const {
@@ -60,9 +71,11 @@ std::vector<const DisplayedTab*> ViewportRecord::all_displayed_tabs() const {
     tabs.push_back(single);
     return tabs;
   }
-  const DisplayedSplit& split = std::get<DisplayedSplit>(*displayed);
-  tabs.push_back(&split.panes[0]);
-  tabs.push_back(&split.panes[1]);
+  if (const DisplayedSplit* split =
+          std::get_if<DisplayedSplit>(&*displayed)) {
+    tabs.push_back(&split->panes[0]);
+    tabs.push_back(&split->panes[1]);
+  }
   return tabs;
 }
 
@@ -155,6 +168,7 @@ Status WorkspaceState::RemoveSpace(const SpaceId& space_id) {
   }
   spaces_.erase(space_it);
   std::erase(space_order_, space_id);
+  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -192,6 +206,7 @@ Status WorkspaceState::RebindSpaceProfile(const SpaceId& space_id,
     viewport.last_displayed_by_space.erase(space_id);
   }
   it->second.profile_key = std::move(profile_key);
+  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -331,6 +346,7 @@ Status WorkspaceState::UnregisterViewport(const ViewportId& viewport_id) {
     return Status::kNotFound;
   }
   viewports_.erase(it);
+  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -418,6 +434,7 @@ Status WorkspaceState::CommitSelection(const SelectionToken& token) {
   viewport.displayed.reset();
   viewport.committed_space_id = token.target_space_id;
   viewport.pending.reset();
+  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -486,6 +503,7 @@ Status WorkspaceState::SetDisplayedTab(const ViewportId& viewport_id,
                                            *viewport.committed_space_id) > 0) {
       changed = true;
     }
+    changed |= ClearOrphanedRemoteActive();
     if (changed) {
       BumpRevision();
     }
@@ -509,6 +527,7 @@ Status WorkspaceState::SetDisplayedTab(const ViewportId& viewport_id,
   // BEFORE the host-active fallback.
   viewport.last_displayed_by_space.insert_or_assign(
       *viewport.committed_space_id, std::move(*displayed));
+  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -550,6 +569,84 @@ Status WorkspaceState::SetDisplayedSplit(const ViewportId& viewport_id,
   viewport.displayed = DisplayedPresentation(std::move(split));
   viewport.last_displayed_by_space.insert_or_assign(
       *viewport.committed_space_id, active);
+  ClearOrphanedRemoteActive();
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::TransferDisplayedPresentation(
+    const ViewportId& winner_viewport_id,
+    const ViewportId& loser_viewport_id,
+    const DisplayedTab& selected_tab,
+    DisplayedPresentation winner_presentation) {
+  if (winner_viewport_id == loser_viewport_id ||
+      IsEmpty(selected_tab.tab_id)) {
+    return Status::kInvalidArgument;
+  }
+  auto winner_it = viewports_.find(winner_viewport_id);
+  auto loser_it = viewports_.find(loser_viewport_id);
+  if (winner_it == viewports_.end() || loser_it == viewports_.end()) {
+    return Status::kNotFound;
+  }
+  ViewportRecord& winner = winner_it->second;
+  ViewportRecord& loser = loser_it->second;
+  if (!winner.committed_space_id || !loser.committed_space_id) {
+    return Status::kInvalidStage;
+  }
+  const ViewportRecord* claimant = DisplayingViewport(selected_tab.tab_id);
+  if (!claimant || claimant->id != loser_viewport_id) {
+    return Status::kStaleRequest;
+  }
+
+  const DisplayedTab* resolved_active = nullptr;
+  std::vector<const DisplayedTab*> resolved_claims;
+  if (DisplayedTab* single = std::get_if<DisplayedTab>(&winner_presentation)) {
+    resolved_active = single;
+    resolved_claims.push_back(single);
+  } else if (DisplayedSplit* split =
+                 std::get_if<DisplayedSplit>(&winner_presentation)) {
+    if ((split->active_pane != 0 && split->active_pane != 1) ||
+        IsEmpty(split->panes[0].tab_id) || IsEmpty(split->panes[1].tab_id) ||
+        split->panes[0].tab_id == split->panes[1].tab_id) {
+      return Status::kInvalidArgument;
+    }
+    resolved_active = &split->panes[split->active_pane];
+    resolved_claims = {&split->panes[0], &split->panes[1]};
+  } else {
+    return Status::kInvalidArgument;
+  }
+  if (!resolved_active || *resolved_active != selected_tab) {
+    return Status::kInvalidArgument;
+  }
+  for (const DisplayedTab* tab : resolved_claims) {
+    const ViewportRecord* existing = DisplayingViewport(tab->tab_id);
+    if (existing && existing->id != winner_viewport_id &&
+        existing->id != loser_viewport_id) {
+      return Status::kClaimedByOtherViewport;
+    }
+  }
+
+  // Selecting either pane of a displayed split transfers the WHOLE split.
+  if (const DisplayedSplit* losing_split =
+          loser.displayed
+              ? std::get_if<DisplayedSplit>(&*loser.displayed)
+              : nullptr) {
+    const DisplayedSplit* winning_split =
+        std::get_if<DisplayedSplit>(&winner_presentation);
+    if (!winning_split || winning_split->split_id != losing_split->split_id ||
+        winning_split->panes != losing_split->panes) {
+      return Status::kInvalidArgument;
+    }
+  }
+
+  const DisplayedTab winner_active = *resolved_active;
+  winner.displayed = std::move(winner_presentation);
+  winner.last_displayed_by_space.insert_or_assign(
+      *winner.committed_space_id, winner_active);
+  // Transfer does not rewrite the losing viewport's per-space memory. Its
+  // last real display remains remembered exactly as before the transfer.
+  loser.displayed = DisplayedPresentation(RemoteActive{selected_tab});
+  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -643,6 +740,22 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
         if (split->panes[0].tab_id == split->panes[1].tab_id) {
           return fail("split panes not distinct");
         }
+      } else if (const RemoteActive* remote =
+                     std::get_if<RemoteActive>(&*viewport.displayed)) {
+        if (IsEmpty(remote->tab.tab_id)) {
+          return fail("empty remote-active tab id");
+        }
+        const ViewportRecord* displaying =
+            DisplayingViewport(remote->tab.tab_id);
+        const bool same_displayed_tab =
+            displaying && std::ranges::any_of(
+                              displaying->all_displayed_tabs(),
+                              [&remote](const DisplayedTab* tab) {
+                                return *tab == remote->tab;
+                              });
+        if (!same_displayed_tab || displaying->id == viewport_id) {
+          return fail("remote-active tab has no other displaying viewport");
+        }
       }
       // Exclusivity counts ALL panes: a split claims both tabs.
       for (const DisplayedTab* tab : viewport.all_displayed_tabs()) {
@@ -695,6 +808,32 @@ bool WorkspaceState::TokenIsCurrent(const SelectionToken& token) const {
   auto it = viewports_.find(token.viewport_id);
   return it != viewports_.end() && it->second.pending &&
          it->second.pending->token == token;
+}
+
+bool WorkspaceState::ClearOrphanedRemoteActive() {
+  bool changed = false;
+  for (auto& [viewport_id, viewport] : viewports_) {
+    const DisplayedTab* remote = viewport.remote_active_tab();
+    if (!remote) {
+      continue;
+    }
+    const ViewportRecord* displaying = DisplayingViewport(remote->tab_id);
+    const bool same_displayed_tab =
+        displaying && std::ranges::any_of(
+                          displaying->all_displayed_tabs(),
+                          [remote](const DisplayedTab* tab) {
+                            return *tab == *remote;
+                          });
+    if (same_displayed_tab && displaying->id != viewport_id) {
+      continue;
+    }
+    viewport.displayed.reset();
+    if (viewport.committed_space_id) {
+      viewport.last_displayed_by_space.erase(*viewport.committed_space_id);
+    }
+    changed = true;
+  }
+  return changed;
 }
 
 void WorkspaceState::BumpRevision() {

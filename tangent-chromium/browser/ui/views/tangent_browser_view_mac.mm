@@ -505,6 +505,11 @@ using WindowCloseTransientUiFn = void (*)(void* window);
 using WindowSetGhostFn = void (*)(void* window,
                                   const char* tab_uuid,
                                   const char* title);
+using WindowSetRemoteActiveFn = void (*)(void* window,
+                                         const char* tab_uuid,
+                                         const char* title,
+                                         const uint8_t* favicon_png,
+                                         size_t favicon_png_len);
 using WindowClearGhostFn = void (*)(void* window);
 using WindowSetEmptyFn = void (*)(void* window, bool empty);
 using WindowSetContentFrameFn = void (*)(void* window, void* io_surface);
@@ -589,6 +594,7 @@ struct TangentGpuiApi {
   WindowClosePaletteFn window_close_palette = nullptr;
   WindowCloseTransientUiFn window_close_transient_ui = nullptr;
   WindowSetGhostFn window_set_ghost = nullptr;
+  WindowSetRemoteActiveFn window_set_remote_active = nullptr;
   WindowClearGhostFn window_clear_ghost = nullptr;
   WindowSetEmptyFn window_set_empty = nullptr;
   WindowSetContentFrameFn window_set_content_frame = nullptr;
@@ -788,6 +794,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_close_palette, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_close_transient_ui, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_ghost, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_set_remote_active, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_clear_ghost, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_empty, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_content_frame, /*is_required=*/false),
@@ -1298,6 +1305,21 @@ void WindowSetGhostGpuiMac(uintptr_t handle,
   if (handle && g_api.window_set_ghost) {
     g_api.window_set_ghost(reinterpret_cast<void*>(handle), tab_uuid.c_str(),
                            title.c_str());
+  }
+}
+
+void WindowSetRemoteActiveGpuiMac(
+    uintptr_t handle,
+    const std::string& tab_uuid,
+    const std::string& title,
+    const std::vector<uint8_t>& favicon_png) {
+  if (handle && g_api.window_set_remote_active) {
+    g_api.window_set_remote_active(
+        reinterpret_cast<void*>(handle), tab_uuid.c_str(), title.c_str(),
+        favicon_png.empty() ? nullptr : favicon_png.data(), favicon_png.size());
+  } else {
+    // Older optional dylibs still get the overlay identity/title.
+    WindowSetGhostGpuiMac(handle, tab_uuid, title);
   }
 }
 

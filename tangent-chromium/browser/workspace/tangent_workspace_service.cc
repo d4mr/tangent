@@ -584,6 +584,17 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
 // host-active / nearest-by-index fallbacks.
 class ProductionPresentationBackend : public workspace::PresentationBackend {
  public:
+  bool Detach(const ViewportId& viewport_id) override {
+    TangentBrowserView* view = ResolveViewportView(viewport_id.value());
+    TransplantController* transplant =
+        view ? view->transplant_controller() : nullptr;
+    if (!transplant) {
+      return false;
+    }
+    transplant->Detach();
+    return !transplant->has_transplant();
+  }
+
   PresentationReplaceResult Replace(
       const ViewportId& viewport_id,
       std::optional<HostHandle> old_host,
@@ -827,6 +838,7 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
         // diff for window.active), and saved-row active highlight.
         if (TangentBrowserView* view =
                 ResolveViewportView(viewport.id.value())) {
+          view->SyncRemoteActiveOverlay();
           view->UpdateSpaceEmptyState();
           view->SyncTabsToGpui();
           view->SyncSavedTabsToGpui();
@@ -889,6 +901,7 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
     // and attachment agreement from this same authority on every query
     // (authority-restoration plan 3.1), so command routing and the syncs
     // below observe the committed presentation by construction.
+    view->SyncRemoteActiveOverlay();
     view->UpdateSpaceEmptyState();
     view->SyncSpacesToGpui();
     view->SyncTabsToGpui();
@@ -1367,6 +1380,9 @@ content::WebContents* TangentWorkspaceService::DisplayedContents(
   const ViewportRecord* viewport =
       coordinator_->state().FindViewport(ViewportId(viewport_id));
   if (!viewport) {
+    return nullptr;
+  }
+  if (viewport->remote_active_tab()) {
     return nullptr;
   }
   // Contents resolution keys on the ACTIVE displayed tab (a split's active pane

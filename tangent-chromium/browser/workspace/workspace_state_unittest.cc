@@ -466,6 +466,47 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
   ExpectValid(state);
 }
 
+TEST(WorkspaceStateTest,
+     RemoteActiveHasNoClaimAndTransferPreservesLoserMemory) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(1), Space(1))),
+            Status::kOk);
+  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(2), Space(1))),
+            Status::kOk);
+  const DisplayedSplit split =
+      Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
+            /*active_pane=*/0);
+  ASSERT_EQ(state.SetDisplayedSplit(Viewport(1), split), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-3")), Status::kOk);
+  const DisplayedTab loser_memory =
+      *state.LastDisplayedForSpace(Viewport(1), Space(1));
+  const uint64_t revision = state.revision();
+
+  DisplayedSplit transferred = split;
+  transferred.active_pane = 1;
+  ASSERT_EQ(state.TransferDisplayedPresentation(
+                Viewport(2), Viewport(1), SpaceTab("tab-2"), transferred),
+            Status::kOk);
+
+  EXPECT_EQ(state.revision(), revision + 1);
+  EXPECT_EQ(state.FindViewport(Viewport(1))->displayed,
+            DisplayedPresentation(RemoteActive{SpaceTab("tab-2")}));
+  EXPECT_TRUE(state.FindViewport(Viewport(1))->all_displayed_tabs().empty());
+  EXPECT_EQ(*state.LastDisplayedForSpace(Viewport(1), Space(1)), loser_memory);
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(2));
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2"))->id, Viewport(2));
+  ExpectValid(state);
+
+  // When the sole claimant leaves, RemoteActive can no longer satisfy its
+  // invariant and resolves to Landing inside that same mutation.
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-3")), Status::kOk);
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest, PerSpaceMemoryFollowsDisplayedTab) {
   // Every displayed-tab set records the per-(viewport, space) memory entry; a
   // clear erases it; commits keep the OLD space's entry so returning to that

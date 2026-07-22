@@ -155,6 +155,12 @@ class PresentationBackend {
  public:
   virtual ~PresentationBackend() = default;
 
+  // Checked detach of another viewport's current native presentation. Used
+  // only by SelectTab claim transfer, before the winner's checked Replace.
+  // Returns false without changing logical state when the viewport cannot be
+  // resolved. Production resolves the loser's view/transplant fresh.
+  virtual bool Detach(const ViewportId& viewport_id) = 0;
+
   // Strong guarantee: success leaves a tab of `target_host`, a favorite
   // instance of `profile_key`'s favorites host, or Landing attached; failure
   // restores the previous attachment before returning. Hosts may be null for
@@ -205,10 +211,6 @@ enum class SelectionOutcome {
   kPresentationFailed,
 };
 
-// Outcome of a per-viewport tab selection (SelectTab). v1 policy for a tab
-// displayed by another viewport is REJECT (no steal); the GPUI layer may
-// focus the displaying window as a product nicety, but the coordinator
-// rejects.
 enum class TabSelectionOutcome {
   kSelected,
   kInvalidRequest,
@@ -312,14 +314,16 @@ class WorkspaceCoordinator {
   // attaches `tab_id` to the viewport's island (checked native effect) and
   // records it as the viewport's displayed tab. The backend resolves the tab
   // in the committed space host OR the profile's favorites host
-  //. Rejects with kClaimedByOtherViewport
-  // when another viewport displays it. When the selecting viewport is
-  // focused, the resolved tab additionally activates in its OWNING host —
+  //. When another viewport displays it,
+  // selection transfers that claim. When the selecting viewport is focused,
+  // the resolved tab additionally activates in its OWNING host —
   // the space host for a space-host tab, the profile's favorites host for a
-  // favorite. A
-  // favorite display NEVER mutates any SPACE host's active tab. Fails
-  // closed: on any failure the previous logical and native presentation is
-  // unchanged.
+  // favorite. A tab
+  // claimed by another viewport transfers atomically: loser detach, checked
+  // winner attach, then one state commit setting winner Single/Split and
+  // loser RemoteActive. A favorite display NEVER mutates any SPACE host's
+  // active tab. Fails closed: on any failure the previous logical and native
+  // presentation is restored and logical state is unchanged.
   void SelectTab(ViewportId viewport_id,
                  TabId tab_id,
                  TabSelectionCallback callback = {});
@@ -425,7 +429,8 @@ class WorkspaceCoordinator {
   // Tabs displayed by viewports OTHER than `viewport_id` — the exclusion set
   // the presentation backend must skip during displayed-tab resolution.
   std::vector<TabId> TabsDisplayedByOtherViewports(
-      const ViewportId& viewport_id) const;
+      const ViewportId& viewport_id,
+      std::optional<ViewportId> also_ignore = std::nullopt) const;
   // Host activation follows focus: activates `viewport_id`'s displayed tab in
   // its OWNING host when the viewport is focused — the committed space host for
   // a space-host display, the profile's favorites host for a favorite display

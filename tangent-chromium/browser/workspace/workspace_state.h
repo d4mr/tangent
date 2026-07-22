@@ -125,9 +125,19 @@ struct DisplayedSplit {
                          const DisplayedSplit&) = default;
 };
 
-// What a viewport presents: a single tab, a two-pane split, or (as
-// std::nullopt at the ViewportRecord field) Landing.
-using DisplayedPresentation = std::variant<DisplayedTab, DisplayedSplit>;
+// The selected tab is attached to another viewport. This is a committed UI
+// presentation, but deliberately NOT a display claim: the losing viewport's
+// native island is empty and GPUI renders the bring-it-here overlay there.
+struct RemoteActive {
+  DisplayedTab tab;
+
+  friend bool operator==(const RemoteActive&, const RemoteActive&) = default;
+};
+
+// What a viewport presents: a single tab, a two-pane split, RemoteActive, or
+// (as std::nullopt at the ViewportRecord field) Landing.
+using DisplayedPresentation =
+    std::variant<DisplayedTab, DisplayedSplit, RemoteActive>;
 
 struct ViewportRecord {
   ViewportId id;
@@ -150,10 +160,13 @@ struct ViewportRecord {
   bool focused = false;
 
   // The ACTIVE displayed tab: a Single's tab, or a Split's active pane.
-  // Null at Landing. This is what host activation, refresh preference, and
-  // memory semantics key on.
+  // Null at Landing and RemoteActive (which has no native attachment or
+  // claim). This is what host activation, refresh preference, and memory
+  // semantics key on.
   const DisplayedTab* active_displayed_tab() const;
-  // Every displayed tab: 1 entry for Single, 2 for Split, empty at Landing.
+  const DisplayedTab* remote_active_tab() const;
+  // Every CLAIMED displayed tab: 1 entry for Single, 2 for Split, empty at
+  // Landing and RemoteActive.
   // EVERY claim derivation must iterate ALL panes — display exclusivity
   // spans every pane Chromium considers visible together.
   std::vector<const DisplayedTab*> all_displayed_tabs() const;
@@ -251,6 +264,18 @@ class WorkspaceState {
   // SetDisplayedTab.
   Status SetDisplayedSplit(const ViewportId& viewport_id, DisplayedSplit split);
 
+  // Atomically transfers an existing claim from `loser_viewport_id` to
+  // `winner_viewport_id`. `winner_presentation` is the checked backend's
+  // resolved Single/Split result and must contain `selected_tab`; when the
+  // loser displays a Split it must be that same whole split. The winner gets
+  // the claim(s), the loser becomes RemoteActive{selected_tab}, both records
+  // change in one revision, and the loser's per-space memory is untouched.
+  Status TransferDisplayedPresentation(
+      const ViewportId& winner_viewport_id,
+      const ViewportId& loser_viewport_id,
+      const DisplayedTab& selected_tab,
+      DisplayedPresentation winner_presentation);
+
   // The viewport's remembered last-displayed tab for `space_id`, or null.
   // Remembered intent only — consumers must re-validate against the live
   // backend before presenting it.
@@ -283,6 +308,10 @@ class WorkspaceState {
 
  private:
   bool TokenIsCurrent(const SelectionToken& token) const;
+  // RemoteActive is valid only while another viewport holds the referenced
+  // claim. Presentation/teardown mutations clear orphan overlays to Landing
+  // (and apply Landing's existing memory erase) inside the same revision.
+  bool ClearOrphanedRemoteActive();
   void BumpRevision();
 
   std::map<SpaceId, SpaceRecord> spaces_;

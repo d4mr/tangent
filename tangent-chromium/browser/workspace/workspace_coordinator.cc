@@ -592,9 +592,56 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
   }
   const ViewportRecord* claimant = state_.DisplayingViewport(tab_id);
   if (claimant && claimant->id != viewport_id) {
-    // v1 policy: reject, never steal. The GPUI layer may focus the
-    // displaying window as a nicety.
-    finish(TabSelectionOutcome::kClaimedByOtherViewport);
+    // Claim transfer: resolve/copy every loser fact before effects, detach the
+    // loser, attach the winner while ignoring the loser's claims, then write
+    // BOTH viewport records in one state revision. Selecting either pane of a
+    // Split resolves the whole host split in Replace, so both claims travel as
+    // one unit.
+    const ViewportRecord loser = *claimant;
+    const DisplayedTab* selected = nullptr;
+    for (const DisplayedTab* displayed : loser.all_displayed_tabs()) {
+      if (displayed->tab_id == tab_id) {
+        selected = displayed;
+        break;
+      }
+    }
+    const SpaceRecord* winner_space = state_.CommittedSpace(viewport_id);
+    const SpaceRecord* loser_space = state_.CommittedSpace(loser.id);
+    if (!selected || !winner_space || !loser_space ||
+        !presentation_backend_->Detach(loser.id)) {
+      finish(TabSelectionOutcome::kPresentationFailed);
+      return;
+    }
+
+    const PresentationReplaceResult replaced = presentation_backend_->Replace(
+        viewport_id, winner_space->host, winner_space->host,
+        winner_space->profile_key, tab_id, /*require_target=*/true,
+        TabsDisplayedByOtherViewports(viewport_id, loser.id));
+    if (!replaced.success) {
+      // The winner's Replace has already restored its old presentation whole.
+      // Re-resolving the selected pane at the loser restores a losing Split
+      // whole through the same both-or-nothing machinery.
+      const PresentationReplaceResult restored =
+          presentation_backend_->Replace(
+              loser.id, loser_space->host, loser_space->host,
+              loser_space->profile_key, tab_id, /*require_target=*/true,
+              TabsDisplayedByOtherViewports(loser.id));
+      CHECK(restored.success);
+      finish(TabSelectionOutcome::kPresentationFailed);
+      return;
+    }
+
+    CHECK(replaced.displayed_split || replaced.displayed_tab);
+    const DisplayedPresentation winner_presentation =
+        replaced.displayed_split
+            ? DisplayedPresentation(*replaced.displayed_split)
+            : DisplayedPresentation(*replaced.displayed_tab);
+    CHECK_EQ(state_.TransferDisplayedPresentation(
+                 viewport_id, loser.id, *selected, winner_presentation),
+             Status::kOk);
+    ActivateDisplayedTabIfFocused(viewport_id);
+    PublishIfChanged();
+    finish(TabSelectionOutcome::kSelected);
     return;
   }
   // A hostless (empty) committed space is still selectable INTO for a
@@ -646,6 +693,17 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
   }
   if (!viewport->committed_space_id) {
     finish(RefreshOutcome::kNoCommittedSpace);
+    return;
+  }
+  if (const DisplayedTab* remote = viewport->remote_active_tab()) {
+    // RemoteActive has no native effect to reassert. As long as the state
+    // invariant's other claimant exists, preserve the overlay; when that
+    // claimant changes/vanishes, the same state mutation clears orphan
+    // RemoteActive records and its projection resolves to Landing.
+    const ViewportRecord* displaying =
+        state_.DisplayingViewport(remote->tab_id);
+    CHECK(displaying && displaying->id != viewport_id);
+    finish(RefreshOutcome::kRefreshed);
     return;
   }
   // Re-derivation of the committed presentation effect, never focus. The
@@ -903,10 +961,12 @@ std::optional<HostHandle> WorkspaceCoordinator::HostForCommittedViewport(
 }
 
 std::vector<TabId> WorkspaceCoordinator::TabsDisplayedByOtherViewports(
-    const ViewportId& viewport_id) const {
+    const ViewportId& viewport_id,
+    std::optional<ViewportId> also_ignore) const {
   std::vector<TabId> excluded;
   for (const ViewportRecord& viewport : state_.Snapshot().viewports) {
-    if (viewport.id == viewport_id) {
+    if (viewport.id == viewport_id ||
+        (also_ignore && viewport.id == *also_ignore)) {
       continue;
     }
     // ALL panes: a split display claims both tabs.

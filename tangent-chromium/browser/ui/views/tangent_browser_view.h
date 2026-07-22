@@ -122,6 +122,11 @@ class TangentBrowserView : public BrowserView,
   // because the workspace projection sink runs it in the committed fan-out.
   void UpdateSpaceEmptyState();
 
+  // Project DisplayedPresentation::RemoteActive into the pure-GPUI overlay
+  // (or clear it for every other presentation). Runs before empty-state
+  // reconciliation so the detached island remains GPUI-owned.
+  void SyncRemoteActiveOverlay();
+
   // Push the displayed space profile's reading list (Chromium's per-profile
   // synced ReadingListModel) to GPUI, newest-first. Driven by the per-window
   // ReadingListBridge on model load and on every entry change.
@@ -165,9 +170,8 @@ class TangentBrowserView : public BrowserView,
 
   TangentBrowserViewLayout* GetTangentLayout() { return tangent_layout_; }
 
-  // Ghost viewport: shown when another window took this window's last tab.
-  // The window stays open (Browser::TabStripEmpty checks ghost_active())
-  // rendering a bring-back UI in GPUI instead of web content.
+  // RemoteActive overlay: GPUI owns the empty island after another viewport
+  // takes this presentation's claim.
   bool ghost_active() const { return ghost_active_; }
   // True only across the synchronous detach/insert that transfers a tab to
   // another Tangent viewport. Browser::TabStripEmpty consults this so the
@@ -182,7 +186,9 @@ class TangentBrowserView : public BrowserView,
   // bridge is live. Exposed for the per-feature controllers this view owns
   // (downloads / history / palette / account), which push their own state.
   uintptr_t gpui_handle() const { return gpui_handle_; }
-  void EnterGhostMode(const std::string& tab_uuid, const std::string& title);
+  void EnterGhostMode(const std::string& tab_uuid,
+                      const std::string& title,
+                      const std::vector<uint8_t>& favicon_png);
   void ClearGhostMode();
 
   // The WebContents whose URL bar / nav state this window reflects: the
@@ -367,8 +373,8 @@ class TangentBrowserView : public BrowserView,
   // writes the persisted catalog default on commit.
   void OnSpaceSelectionFinished(const std::string& space_id,
                                 workspace::SelectionOutcome outcome);
-  // Tab-selection completion (SelectTab). kClaimedByOtherViewport focuses
-  // the window already displaying the tab (v1: reject, no steal).
+  // Tab-selection completion (SelectTab); claimed selections are consumed by
+  // the coordinator's transfer transaction.
   void OnTabSelectionFinished(const std::string& tab_id,
                               workspace::TabSelectionOutcome outcome);
   void OnPresentationRefreshed(workspace::RefreshOutcome outcome);

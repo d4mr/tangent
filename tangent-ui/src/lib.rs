@@ -1556,7 +1556,40 @@ ffi_window_setter! {
         } else {
             c_str_to_string(title)
         };
-        state.ghost = Some((tab_id, title));
+        state.ghost = Some(crate::state::RemoteActiveOverlay {
+            tab_id,
+            title,
+            favicon_png: None,
+        });
+        true
+    }
+}
+
+ffi_window_setter! {
+    /// Project DisplayedPresentation::RemoteActive, including the bitmap used
+    /// by the chrome-drawn overlay card.
+    fn tangent_gpui_window_set_remote_active(
+        tab_uuid: *const c_char,
+        title: *const c_char,
+        favicon_png: *const u8,
+        favicon_png_len: usize
+    ) => |state| {
+        if tab_uuid.is_null() {
+            return;
+        }
+        let Ok(tab_id) = c_str_to_string(tab_uuid).parse::<uuid::Uuid>() else {
+            return;
+        };
+        let title = if title.is_null() {
+            String::new()
+        } else {
+            c_str_to_string(title)
+        };
+        state.ghost = Some(crate::state::RemoteActiveOverlay {
+            tab_id,
+            title,
+            favicon_png: copy_png(favicon_png, favicon_png_len),
+        });
         true
     }
 }
