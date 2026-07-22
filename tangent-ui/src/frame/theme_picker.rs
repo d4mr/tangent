@@ -18,6 +18,9 @@ use std::time::Instant;
 /// Events the picker emits to its parent frame (`cx.subscribe` in
 /// `create_window`; the subscription lives in `BrowserFrame::_subscriptions`).
 pub(super) enum ThemePickerEvent {
+    /// Open/closed changed. The root owns native overlay-glass z selection,
+    /// so it must re-render even though this entity paints itself.
+    VisibilityChanged,
     /// The active space's theme just changed (live drag or discrete edit).
     /// The frame re-resolves its chrome tokens from the space theme on
     /// render, so it must repaint now — a child notify alone would not
@@ -306,6 +309,7 @@ pub(super) struct ThemePickerView {
     theme: Rc<RefCell<Theme>>,
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
+    overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
     /// Whether the popover is open. Closed renders as `gpui::Empty`.
     open: bool,
     /// Space named by the menu that opened the picker. Kept separate from the
@@ -343,11 +347,13 @@ impl ThemePickerView {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
+        overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
     ) -> Self {
         ThemePickerView {
             state,
             theme,
             bridge,
+            overlay_glass,
             open: false,
             target_space_id: None,
             drag: None,
@@ -374,6 +380,7 @@ impl ThemePickerView {
         if self.open {
             self.open = false;
             self.reset_transients();
+            cx.emit(ThemePickerEvent::VisibilityChanged);
         } else {
             let active_space_id = self.state.borrow().active_space_id;
             if let Some(space_id) = active_space_id {
@@ -395,6 +402,7 @@ impl ThemePickerView {
         self.appearance_overridden = false;
         self.reset_transients();
         self.sync_working();
+        cx.emit(ThemePickerEvent::VisibilityChanged);
         cx.notify();
     }
 
@@ -405,6 +413,7 @@ impl ThemePickerView {
         self.open = false;
         self.target_space_id = None;
         self.reset_transients();
+        cx.emit(ThemePickerEvent::VisibilityChanged);
         cx.notify();
     }
 
@@ -1022,6 +1031,11 @@ impl ThemePickerView {
                     .border_color(theme.border)
                     // Clicks inside the popover must not reach the catcher.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(overlay_glass::panel_probe(
+                        self.overlay_glass.clone(),
+                        overlay_glass::OverlayGlassSurface::ThemePicker,
+                        theme.radius.lg,
+                    ))
                     .child(
                         div()
                             .flex()

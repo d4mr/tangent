@@ -206,8 +206,16 @@ pub enum HostEvent {
     RenameEnded,
     SidebarResizeEnded,
     SidebarResizeStarted,
+    /// The frontmost floating glass panel. Geometry is window-local logical
+    /// points with a TOP-LEFT origin, matching [`DragZone`] and the host's
+    /// sidebar resize-zone convention. A hidden push carries zeros.
     SiteMenuGlass {
         visible: bool,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        corner_radius: f32,
     },
     SiteSettingsRequested,
     TransientUiClosed,
@@ -393,6 +401,19 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"window_drag_zones","zones":[{"x":110.0,"y":0.0,"w":84.0,"h":36.0}]}"#
+        );
+        assert_eq!(
+            HostEvent::SiteMenuGlass {
+                visible: true,
+                x: 400.0,
+                y: 96.0,
+                w: 560.0,
+                h: 320.0,
+                corner_radius: 16.0,
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"site_menu_glass","visible":true,"x":400.0,"y":96.0,"w":560.0,"h":320.0,"corner_radius":16.0}"#
         );
         assert_eq!(
             HostEvent::SpaceThemeChanged {

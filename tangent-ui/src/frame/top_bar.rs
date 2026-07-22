@@ -735,17 +735,11 @@ impl Render for TopBar {
         // label, MENU_ROW_HEIGHT pill) — the toast is a focal confirmation,
         // not chrome furniture.
         //
-        // Glass: the pill sits OVER the transparent content hole, where
-        // menu_surface's dual-kawase backdrop blur has no page pixels of its
-        // own to sample unless the host's live capture runs (sync_content_
-        // glass / SiteMenuGlass). Deliberately NOT registered as a glass
-        // surface: spinning up the IOSurface capture pipeline for a 1.9s
-        // toast costs more than it shows, so the blur samples whatever
-        // chrome/overlays exist in GPUI's framebuffer and otherwise lands on
-        // the luma-clamped scrim fallback — the tint + luminance grade alone
-        // keep the pill legible over any page (menu_glass's worst-case
-        // contrast guarantee). If the palette/site menu is open the capture
-        // is already live and the toast gets real page blur for free.
+        // Glass: the pill sits over the transparent content hole but is not a
+        // registered native overlay-glass surface. A dedicated AppKit panel
+        // for a 1.9s toast costs more than it shows, so its GPUI blur samples
+        // only GPUI pixels and otherwise lands on the luma-clamped scrim
+        // fallback; menu_glass's tint/grade keeps it legible over any page.
         let toast = copy_toast.map(|(opacity, rise)| {
             div()
                 .absolute()

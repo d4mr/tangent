@@ -9,6 +9,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string_view>
 #include <utility>
 
@@ -88,6 +89,49 @@ static void StripBlurLayerColor(CALayer* layer) {
 
 @end
 
+// Pre-macOS-26 within-window fallback for floating panels. HUD Window is a
+// full gaussian material; Selection is intentionally not used because it is
+// a near-zero-blur highlight recipe (see TangentBlurredView above).
+@interface TangentOverlayBlurredView : NSVisualEffectView
+@end
+
+@implementation TangentOverlayBlurredView
+
+- (instancetype)initWithFrame:(NSRect)frame {
+  self = [super initWithFrame:frame];
+  if (self) {
+    [self setMaterial:NSVisualEffectMaterialHUDWindow];
+    [self setBlendingMode:NSVisualEffectBlendingModeWithinWindow];
+    [self setState:NSVisualEffectStateActive];
+  }
+  return self;
+}
+
+- (void)updateLayer {
+  [super updateLayer];
+  StripBlurLayerColor([self layer]);
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  (void)point;
+  return nil;
+}
+
+@end
+
+API_AVAILABLE(macos(26.0))
+@interface TangentOverlayGlassEffectView : NSGlassEffectView
+@end
+
+@implementation TangentOverlayGlassEffectView
+
+- (NSView*)hitTest:(NSPoint)point {
+  (void)point;
+  return nil;
+}
+
+@end
+
 // Hosts GPUI's CAMetalLayer at the FRONT of the window's content view, above
 // Chrome's compositor and the web-content NSView. All chrome pixels are drawn
 // by GPUI; the web-content region is a transparent hole.
@@ -113,11 +157,12 @@ static void StripBlurLayerColor(CALayer* layer) {
 // it only ever shows through GPUI transparency (and Landing's transparent
 // content layer) — never over live web content. Weak: the content view owns it.
 @property(nonatomic, weak) NSVisualEffectView* backdropView;
+// Colorless, click-through backdrop for the frontmost floating GPUI overlay.
+// It is a sibling immediately below this Metal host and above web content.
+@property(nonatomic, weak) NSView* overlayGlassPanel;
+@property(nonatomic, assign) BOOL overlayUsesGlassEffect;
 @property(nonatomic, assign) BOOL tangentEmpty;
 @property(nonatomic, assign) CGFloat themeTranslucency;
-// A GPUI glass overlay (palette / site menu) is up: the material stays
-// available beneath it even at zero theme translucency.
-@property(nonatomic, assign) BOOL tangentOverlayGlass;
 @end
 
 namespace tangent {
@@ -135,9 +180,10 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
 @synthesize interceptEvents = _interceptEvents;
 @synthesize resizeZoneTopDown = _resizeZoneTopDown;
 @synthesize backdropView = _backdropView;
+@synthesize overlayGlassPanel = _overlayGlassPanel;
+@synthesize overlayUsesGlassEffect = _overlayUsesGlassEffect;
 @synthesize tangentEmpty = _tangentEmpty;
 @synthesize themeTranslucency = _themeTranslucency;
-@synthesize tangentOverlayGlass = _tangentOverlayGlass;
 
 // `local` is an UNFLIPPED view-local point (the view is not flipped —
 // flipping would mirror the hosted Metal layer); the zones are stored
@@ -1241,12 +1287,35 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   [content_view addSubview:gpui_view positioned:NSWindowAbove relativeTo:nil];
   VLOG(1) << "GPUI host view inserted at FRONT of content view";
 
+  // One native overlay backdrop per window, directly below GPUI (which draws
+  // the panel tint/content) and above Chromium's web-content NSView. Hidden
+  // until Rust publishes the frontmost panel's real laid-out bounds.
+  NSView* overlay_glass_panel = nil;
+  BOOL overlay_uses_glass_effect = NO;
+  if (@available(macOS 26.0, *)) {
+    TangentOverlayGlassEffectView* glass =
+        [[TangentOverlayGlassEffectView alloc] initWithFrame:NSZeroRect];
+    // Deliberately do not set tintColor: GPUI is the sole color authority.
+    overlay_glass_panel = glass;
+    overlay_uses_glass_effect = YES;
+  } else {
+    overlay_glass_panel =
+        [[TangentOverlayBlurredView alloc] initWithFrame:NSZeroRect];
+  }
+  [overlay_glass_panel setWantsLayer:YES];
+  [[overlay_glass_panel layer] setMasksToBounds:YES];
+  [overlay_glass_panel setHidden:YES];
+  [content_view addSubview:overlay_glass_panel
+                positioned:NSWindowBelow
+                relativeTo:gpui_view];
+
   void* handle =
       g_api.create_window((__bridge void*)gpui_view, frame.size.width,
                           frame.size.height, [ns_window backingScaleFactor],
                           browser_view, OnGpuiEvent, OnContentBoundsChanged);
   if (!handle) {
     LOG(ERROR) << "Failed to create GPUI window";
+    [overlay_glass_panel removeFromSuperview];
     [gpui_view removeFromSuperview];
     return 0;
   }
@@ -1265,9 +1334,10 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   TangentGpuiHostView* host_view = static_cast<TangentGpuiHostView*>(gpui_view);
   host_view.tangentHandle = handle;
   host_view.backdropView = backdrop_view;
+  host_view.overlayGlassPanel = overlay_glass_panel;
+  host_view.overlayUsesGlassEffect = overlay_uses_glass_effect;
   host_view.tangentEmpty = NO;
   host_view.themeTranslucency = 0.0;
-  host_view.tangentOverlayGlass = NO;
   if (!g_host_views) {
     g_host_views = [NSMutableDictionary dictionary];
   }
@@ -1297,6 +1367,8 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
   RemoveTrafficLightPositioner(reinterpret_cast<void*>(handle));
   TangentGpuiHostView* host_view = g_host_views[key];
   if (host_view) {
+    [host_view.overlayGlassPanel removeFromSuperview];
+    host_view.overlayGlassPanel = nil;
     host_view.tangentHandle = nullptr;
     [g_host_views removeObjectForKey:key];
   }
@@ -1337,17 +1409,16 @@ void WindowClearGhostGpuiMac(uintptr_t handle) {
 
 namespace {
 
-// One visibility law for the native material: Landing always shows it; a
-// non-empty window keeps it while the space theme has glass OR a GPUI glass
-// overlay is up (the palette/site-menu material must never be gated behind
-// the frame's translucency).
+// One visibility law for the behind-window material: Landing always shows it;
+// a non-empty window keeps it only while the space theme has glass. Floating
+// overlays have their own within-window panel and never rely on this desktop
+// backdrop.
 void UpdateBackdropVisibility(TangentGpuiHostView* host_view) {
   if (!host_view) {
     return;
   }
-  const bool wanted = host_view.tangentEmpty ||
-                      host_view.themeTranslucency > 0.0 ||
-                      host_view.tangentOverlayGlass;
+  const bool wanted =
+      host_view.tangentEmpty || host_view.themeTranslucency > 0.0;
   [host_view.backdropView setHidden:!wanted];
 }
 
@@ -1377,7 +1448,10 @@ void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency) {
   UpdateBackdropVisibility(host_view);
 }
 
-void WindowSetOverlayGlassGpuiMac(uintptr_t handle, bool visible) {
+void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
+                                  bool visible,
+                                  const gfx::RectF& rect_top_down,
+                                  double corner_radius) {
   if (!handle) {
     return;
   }
@@ -1386,8 +1460,48 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle, bool visible) {
   if (!host_view) {
     return;
   }
-  host_view.tangentOverlayGlass = visible;
-  UpdateBackdropVisibility(host_view);
+  NSView* panel = host_view.overlayGlassPanel;
+  if (!panel) {
+    return;
+  }
+  const bool valid_geometry =
+      std::isfinite(rect_top_down.x()) &&
+      std::isfinite(rect_top_down.y()) &&
+      std::isfinite(rect_top_down.width()) &&
+      std::isfinite(rect_top_down.height()) &&
+      std::isfinite(corner_radius) && rect_top_down.width() > 0.0f &&
+      rect_top_down.height() > 0.0f;
+  if (!visible || !valid_geometry) {
+    [panel setHidden:YES];
+    return;
+  }
+
+  const NSRect host_bounds = [host_view bounds];
+  const CGFloat x = NSMinX(host_bounds) + rect_top_down.x();
+  const CGFloat y = NSMaxY(host_bounds) - rect_top_down.y() -
+                    rect_top_down.height();
+  const NSRect frame = NSMakeRect(x, y, rect_top_down.width(),
+                                  rect_top_down.height());
+  const CGFloat radius = std::max(0.0, corner_radius);
+  [panel setFrame:frame];
+  [[panel layer] setCornerRadius:radius];
+  [[panel layer] setMasksToBounds:YES];
+  if (@available(macOS 26.0, *)) {
+    if (host_view.overlayUsesGlassEffect) {
+      [(NSGlassEffectView*)panel setCornerRadius:radius];
+    }
+  }
+  [panel setHidden:NO];
+
+  // Chromium's renderer is hosted through a remote CAContext/CALayerHost.
+  // AppKit may decline to sample that remote layer; keep this diagnostic so
+  // live QA can distinguish a platform sampling failure from bad geometry.
+  VLOG(1) << "Overlay glass show path="
+          << (host_view.overlayUsesGlassEffect ? "glassEffect"
+                                               : "withinWindow fallback")
+          << " rect_top_down=(" << rect_top_down.x() << ","
+          << rect_top_down.y() << " " << rect_top_down.width() << "x"
+          << rect_top_down.height() << ") radius=" << radius;
 }
 
 void WindowToggleSidebarGpuiMac(uintptr_t handle) {

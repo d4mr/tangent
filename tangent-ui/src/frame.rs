@@ -38,6 +38,7 @@ mod history;
 mod landing;
 mod library;
 mod menus;
+mod overlay_glass;
 mod palette;
 mod sections;
 mod sidebar;
@@ -454,6 +455,8 @@ pub fn create_window(
                             state: state_for_view.clone(),
                         };
                         let theme_shared = Rc::new(RefCell::new(Theme::default_dark()));
+                        let overlay_glass =
+                            Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
                         // Child entities get the shared window state, the
                         // shared theme cell, and a bridge clone — never the
                         // root entity handle (root→child updates only).
@@ -462,6 +465,7 @@ pub fn create_window(
                                 state_for_view.clone(),
                                 theme_shared.clone(),
                                 bridge.clone(),
+                                overlay_glass.clone(),
                             )
                         });
                         // Live picker edits mutate the active space's theme
@@ -501,6 +505,7 @@ pub fn create_window(
                                 state_for_view.clone(),
                                 theme_shared.clone(),
                                 bridge.clone(),
+                                overlay_glass.clone(),
                                 window,
                                 cx,
                             )
@@ -519,14 +524,7 @@ pub fn create_window(
                                 // The root paints the New Tab button's active
                                 // state — a child notify alone doesn't dirty it.
                                 palette::PaletteEvent::Changed => cx.notify(),
-                                // A closing palette also releases its claim on
-                                // the host's live content capture (the glass
-                                // blur input) — reconciled, not blanket-
-                                // stopped, in case the site menu still needs it.
-                                palette::PaletteEvent::Closed => {
-                                    this.sync_content_glass(cx);
-                                    cx.notify()
-                                }
+                                palette::PaletteEvent::Closed => cx.notify(),
                             },
                         );
                         // Landing is a real page, so its production new-tab
@@ -700,6 +698,7 @@ pub fn create_window(
                             state: state_for_view.clone(),
                             drag_ui,
                             drag_regions,
+                            overlay_glass,
                             bridge,
                             focus_handle,
                             theme: Theme::default_dark(),
@@ -738,7 +737,6 @@ pub fn create_window(
                             ghost_morph: None,
                             prev_as_tile: false,
                             site_menu_open: false,
-                            content_glass_on: false,
                             extension_pending_id: None,
                             space_menu_pos: None,
                         }
@@ -874,6 +872,9 @@ pub struct BrowserFrame {
     /// host on change (`HostEvent::WindowDragZones`). The host NSView claims
     /// the rects in hitTest and starts the native window drag on mouse-down.
     drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
+    /// Paint-probed geometry of the frontmost supported floating surface.
+    /// The root's last child emits the native backdrop event only on change.
+    overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
     /// Cloneable chrome→host event pipe; [`BrowserFrame::emit`] delegates
     /// here, and child entities split out of this view get their own clone.
     bridge: HostBridge,
@@ -997,13 +998,6 @@ pub struct BrowserFrame {
     /// The ghost's tile-ness last frame, to detect the favorites-zone flip.
     prev_as_tile: bool,
     site_menu_open: bool,
-    /// Whether the chrome last asked the host to stream live content frames
-    /// for a glass overlay (`HostEvent::SiteMenuGlass`). The site menu and
-    /// the command palette both float over the transparent content hole, so
-    /// their backdrop blur only has real page pixels to sample while the
-    /// host's capture is running; [`BrowserFrame::sync_content_glass`] dedups
-    /// against this so overlapping consumers can't stop each other's capture.
-    content_glass_on: bool,
     /// Extension whose native popup is still loading. Keeping the source menu
     /// visible during this phase preserves a stable visual anchor.
     extension_pending_id: Option<String>,
@@ -1045,30 +1039,8 @@ impl BrowserFrame {
             // the top bar's site-menu held mirror needs a `false` write.
             self.top_bar
                 .update(cx, |bar, cx| bar.set_site_menu_held(false, cx));
-            // Reconcile (not blanket-stop) the content capture: the command
-            // palette may still be up and needing its blur input.
-            self.sync_content_glass(cx);
             self.emit(HostEvent::TransientUiClosed);
             cx.notify();
-        }
-    }
-
-    /// Reconcile the host's live content-frame capture with the set of open
-    /// glass overlays. The site menu and the command palette both float over
-    /// the transparent content hole, where GPUI's backdrop blur has nothing
-    /// of its own to sample — the page lives in a native layer BEHIND the
-    /// GPUI surface. While either is open the host streams the active tab's
-    /// composited frames (`SiteMenuGlass` → TangentContentFrameCapturer →
-    /// IOSurface → `WindowState::content_frame`), which `render` paints into
-    /// the hole underneath the overlay so dual-kawase blur gets real page
-    /// pixels. Deduped against `content_glass_on` so one surface closing can
-    /// never stop the capture out from under the other, and so capture cost
-    /// exists only while some glass is actually visible.
-    pub(super) fn sync_content_glass(&mut self, cx: &Context<Self>) {
-        let visible = self.site_menu_open || self.palette.read(cx).is_open();
-        if visible != self.content_glass_on {
-            self.content_glass_on = visible;
-            self.emit(HostEvent::SiteMenuGlass { visible });
         }
     }
 
@@ -1238,6 +1210,23 @@ impl Render for BrowserFrame {
         // the island-shadow surface/band geometry below.
         let viewport_size = window.viewport_size();
         let viewport_height = viewport_size.height;
+        // Native overlay glass follows the topmost supported surface in the
+        // same order those children are appended below. Reset the probe slot
+        // once per render; paint repopulates it with real laid-out bounds.
+        let frontmost_glass = if self.space_menu_pos.is_some() {
+            Some(overlay_glass::OverlayGlassSurface::SpaceMenu)
+        } else if self.site_menu_open {
+            Some(overlay_glass::OverlayGlassSurface::SiteMenu)
+        } else if self.theme_picker.read(cx).is_open() {
+            Some(overlay_glass::OverlayGlassSurface::ThemePicker)
+        } else if self.palette.read(cx).is_open() {
+            Some(overlay_glass::OverlayGlassSurface::Palette)
+        } else {
+            None
+        };
+        self.overlay_glass
+            .borrow_mut()
+            .begin_frame(frontmost_glass);
         // Library exit-slide drain FIRST, before any other state borrow this
         // frame: at t>=1 the library is gone and this very frame paints the
         // plain sidebar at the snapped-back width. This stays ROOT-side even
@@ -2210,13 +2199,17 @@ impl Render for BrowserFrame {
             self.prev_as_tile = false;
         }
 
-        // Window-drag dead zones: the assembler MUST be the last child so its
-        // paint runs after every probe of the frame has recorded this frame's
-        // bounds. It computes the zones, dedups, and pushes
+        // Window-drag dead zones: keep the assembler after every drag probe so
+        // it sees this frame's bounds. It computes the zones, dedups, and pushes
         // `HostEvent::WindowDragZones` (deferred-FIFO) on change.
         root = root.child(drag_regions::drag_zone_assembler(
             self.drag_regions.clone(),
             self.drag_ui.clone(),
+            self.bridge.clone(),
+        ));
+        // Must remain the last child, after every supported panel's probe.
+        root = root.child(overlay_glass::assembler(
+            self.overlay_glass.clone(),
             self.bridge.clone(),
         ));
 

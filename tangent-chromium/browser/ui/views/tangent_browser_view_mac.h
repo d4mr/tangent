@@ -152,11 +152,14 @@ void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty);
 // dependent tint; GPUI owns all color.
 void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency);
 
-// A GPUI glass overlay (command palette / site menu) is visible: keep the
-// native material available beneath it regardless of the space's theme
-// translucency, so the overlay's residual transparency composites over frost
-// instead of raw desktop (e.g. before the first content-capture frame).
-void WindowSetOverlayGlassGpuiMac(uintptr_t handle, bool visible);
+// The frontmost floating GPUI overlay. `rect_top_down` uses window-local
+// logical points with a top-left origin, exactly like the sidebar resize zone.
+// AppKit positions one colorless within-window backdrop panel below GPUI and
+// above the web-content view; GPUI remains the tint/color authority.
+void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
+                                  bool visible,
+                                  const gfx::RectF& rect_top_down,
+                                  double corner_radius);
 
 void WindowToggleSidebarGpuiMac(uintptr_t handle);
 

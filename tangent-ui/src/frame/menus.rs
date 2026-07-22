@@ -19,9 +19,6 @@ impl BrowserFrame {
         }
         self.close_transient_ui(cx);
         self.site_menu_open = true;
-        // Through the root's reconciler (not a direct emit): if the palette
-        // already holds the capture open, this must not restart the stream.
-        self.sync_content_glass(cx);
         self.emit(HostEvent::TransientUiOpened);
         cx.notify();
     }
@@ -174,6 +171,11 @@ impl BrowserFrame {
                 .flex_col()
                 .gap(theme.space.sm)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(overlay_glass::panel_probe(
+                    self.overlay_glass.clone(),
+                    overlay_glass::OverlayGlassSurface::SiteMenu,
+                    theme.radius.lg,
+                ))
                 .child(
                     div()
                         .flex()
@@ -353,6 +355,11 @@ impl BrowserFrame {
                     .flex_col()
                     .gap(theme.space.xs)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(overlay_glass::panel_probe(
+                        self.overlay_glass.clone(),
+                        overlay_glass::OverlayGlassSurface::SpaceMenu,
+                        theme.radius.lg,
+                    ))
                     .child(
                         row("space-menu-theme", "Appearance", crate::icons::PALETTE).on_mouse_down(
                             MouseButton::Left,

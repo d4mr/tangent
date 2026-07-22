@@ -2315,20 +2315,20 @@ void TangentBrowserView::OnEventTransientUiClosed(const base::DictValue&) {
 void TangentBrowserView::OnEventSiteMenuGlass(const base::DictValue& event) {
 #if BUILDFLAG(IS_MAC)
   const bool visible = event.FindBool("visible").value_or(false);
-  // Stream the active tab's composited frames into GPUI while the glass
-  // panel is up: GPUI paints them under the panel so its backdrop blur
-  // samples real page pixels (they are otherwise invisible to its
-  // renderer — the web view composites behind the GPUI Metal layer).
-  if (visible) {
-    StartContentFrameCapture();
-  } else {
-    StopContentFrameCapture();
-  }
-  // Keep the native material available beneath the overlay independent of
-  // the space's theme translucency: the panel's residual transparency must
-  // composite over frost, never over raw desktop (e.g. the frames before
-  // the first capture arrives).
-  WindowSetOverlayGlassGpuiMac(gpui_handle_, visible);
+  const gfx::RectF rect(
+      event.FindDouble("x").value_or(0.0),
+      event.FindDouble("y").value_or(0.0),
+      event.FindDouble("w").value_or(0.0),
+      event.FindDouble("h").value_or(0.0));
+  const double corner_radius =
+      event.FindDouble("corner_radius").value_or(0.0);
+
+  // The old path painted a captured page frame into GPUI, which would be an
+  // opaque layer above the new native backdrop and hide it. Keep the GPUI
+  // hole transparent; the AppKit sibling now samples window content itself.
+  StopContentFrameCapture();
+  WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
+  WindowSetOverlayGlassGpuiMac(gpui_handle_, visible, rect, corner_radius);
 #endif
 }
 

@@ -47,6 +47,7 @@ pub(super) struct PaletteView {
     theme: Rc<RefCell<Theme>>,
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
+    overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
     /// Which palette (if any) is open. `Closed` renders as `gpui::Empty`.
     mode: PaletteMode,
     /// Mirror of the input component's text, kept in sync by the
@@ -80,7 +81,6 @@ impl BrowserFrame {
         if mode == PaletteMode::NewTab && self.state.borrow().empty_state {
             if self.palette.read(cx).is_open() {
                 self.palette.update(cx, |palette, cx| palette.close(cx));
-                self.sync_content_glass(cx);
             }
             self.landing_input
                 .update(cx, |input, cx| input.focus_fresh(window, cx));
@@ -89,11 +89,6 @@ impl BrowserFrame {
         }
         self.palette
             .update(cx, |palette, cx| palette.open(mode, window, cx));
-        // The palette floats over the transparent content hole: ask the host
-        // to stream live content frames so its glass has blur input
-        // (`BrowserFrame::sync_content_glass`). On the empty-state landing
-        // the host skips capture and the blur samples the frost instead.
-        self.sync_content_glass(cx);
         // The root paints the New Tab button's active state.
         cx.notify();
     }
@@ -157,6 +152,7 @@ impl PaletteView {
         state: Rc<RefCell<WindowState>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
+        overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -184,6 +180,7 @@ impl PaletteView {
             state,
             theme,
             bridge,
+            overlay_glass,
             mode: PaletteMode::Closed,
             input: String::new(),
             selection: 0,
@@ -817,6 +814,11 @@ impl PaletteView {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
+                .child(overlay_glass::panel_probe(
+                    self.overlay_glass.clone(),
+                    overlay_glass::OverlayGlassSurface::Palette,
+                    theme.radius.lg,
+                ))
                 .child(self.render_palette_input_row(theme))
                 .when(!suggestions.is_empty(), |palette| {
                     let selection = self.selection;
