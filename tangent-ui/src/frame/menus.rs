@@ -124,6 +124,37 @@ impl BrowserFrame {
                             .child(action.badge),
                     );
                 }
+                let pin_id = action.id.clone();
+                let pin_color = if action.pinned {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                };
+                tile = tile.child(
+                    div()
+                        .id(ElementId::Name(
+                            format!("menu-ext-pin-{}", action.id).into(),
+                        ))
+                        .absolute()
+                        .top(px(4.0))
+                        .right(px(4.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.0))
+                        .rounded(theme.radius.xs)
+                        .cursor_pointer()
+                        .when(action.pinned, |el| el.bg(theme.surface_active))
+                        .hover(|el| el.bg(theme.surface_hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.emit(HostEvent::ExtensionPinToggled { id: pin_id.clone() });
+                            }),
+                        )
+                        .child(crate::icons::icon(crate::icons::PIN, px(11.0), pin_color)),
+                );
                 tile.into_any_element()
             })
             .collect();

@@ -59,6 +59,7 @@ impl gpui::EventEmitter<SidebarEvent> for SidebarView {}
 /// The spaces rail's fixed height: it renders as an absolute bottom footer
 /// (outside the swipe sheet) and the sheet's clip region ends exactly on it.
 pub(super) const SPACES_RAIL_HEIGHT: f32 = 36.0;
+pub(super) const MEDIA_CHIP_HEIGHT: f32 = 42.0;
 
 /// Which part a space column plays in the swipe sheet ([`SidebarView`]'s
 /// render): the anchor column keeps every behavior; the neighbor sliding in
@@ -2591,6 +2592,13 @@ impl Render for SidebarView {
         // Cloned out (not borrowed inline): the chain below takes `&mut
         // self` for the column renders, so no state Ref may span it.
         let library = self.state.borrow().library.clone();
+        let media = self.state.borrow().media.clone();
+        let fixed_footer_height = SPACES_RAIL_HEIGHT
+            + if media.is_some() {
+                MEDIA_CHIP_HEIGHT
+            } else {
+                0.0
+            };
         let mut root = div()
             .id("sidebar-view")
             .relative()
@@ -2658,7 +2666,7 @@ impl Render for SidebarView {
                     .left_0()
                     .right_0()
                     .top_0()
-                    .bottom(px(SPACES_RAIL_HEIGHT))
+                    .bottom(px(fixed_footer_height))
                     .overflow_hidden();
                 let swipe_columns = sheet_swipe.and_then(|(anchor_id, p)| {
                     let pos = spaces.iter().position(|space| space.id == anchor_id)?;
@@ -2824,7 +2832,7 @@ impl Render for SidebarView {
                         ))
                     })
                     .child(sheet)
-                    // The spaces rail: a FIXED footer outside the sheet —
+                    // Media chip + spaces rail: a FIXED footer outside the sheet —
                     // the columns slide, navigation holds still. Its active
                     // indicator blends with the swipe's progress
                     // (render_spaces_rail reads the same cell).
@@ -2835,6 +2843,11 @@ impl Render for SidebarView {
                             .right_0()
                             .bottom_0()
                             .px(theme.space.md)
+                            .children(
+                                media
+                                    .as_ref()
+                                    .map(|media| self.render_media_chip(media, cx)),
+                            )
                             .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
                     )
             })

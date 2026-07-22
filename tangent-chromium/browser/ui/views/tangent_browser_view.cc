@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 
 #include <algorithm>
+#include <set>
 #include <string_view>
 
 #include "base/auto_reset.h"
@@ -105,6 +106,8 @@
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_set.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "services/media_session/public/mojom/media_session.mojom.h"
 #include "tangent/browser/boosts/boost_registry.h"
 #include "tangent/browser/boosts/boost_tab_helper.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
@@ -363,6 +366,268 @@ enum SpaceMenuCommand {
 };
 
 }  // namespace
+
+// Per-visible-window read-only projection of Chromium MediaSession state.
+// Each tracked WebContents remains owned by its permanent kSpace or
+// kFavoritesHost TabStripModel; this controller stores observers and a
+// recency counter only, never a second tab catalog/order.
+class TangentMediaController {
+ public:
+  explicit TangentMediaController(TangentBrowserView* owner) : owner_(owner) {}
+  TangentMediaController(const TangentMediaController&) = delete;
+  TangentMediaController& operator=(const TangentMediaController&) = delete;
+  ~TangentMediaController() = default;
+
+  void RefreshTabs();
+  void Control(const std::string& tab_id, const std::string& control);
+
+ private:
+  class SessionObserver : public content::WebContentsObserver,
+                          public media_session::mojom::MediaSessionObserver {
+   public:
+    SessionObserver(TangentMediaController* controller,
+                    content::WebContents* contents)
+        : content::WebContentsObserver(contents), controller_(controller) {
+      tab_id_ = TangentTabId::GetOrCreate(contents).AsLowercaseString();
+      title_ = base::UTF16ToUTF8(contents->GetTitle());
+      if (content::MediaSession* session =
+              content::MediaSession::GetIfExists(contents)) {
+        Bind(session);
+      }
+    }
+    ~SessionObserver() override = default;
+
+    void MediaSessionCreated(content::MediaSession* session) override {
+      Bind(session);
+    }
+    void TitleWasSet(content::NavigationEntry*) override {
+      if (web_contents()) {
+        title_ = base::UTF16ToUTF8(web_contents()->GetTitle());
+        controller_->Recompute();
+      }
+    }
+    void WebContentsDestroyed() override {
+      available_ = false;
+      playing_ = false;
+      receiver_.reset();
+      Observe(nullptr);
+      controller_->Recompute();
+    }
+
+    void MediaSessionInfoChanged(
+        media_session::mojom::MediaSessionInfoPtr info) override {
+      const bool was_playing = playing_;
+      available_ =
+          info && info->is_controllable &&
+          info->state !=
+              media_session::mojom::MediaSessionInfo::SessionState::kInactive;
+      playing_ =
+          available_ && info->playback_state ==
+                            media_session::mojom::MediaPlaybackState::kPlaying;
+      if (playing_ && (!was_playing || recency_ == 0)) {
+        recency_ = ++controller_->next_recency_;
+      }
+      controller_->Recompute();
+    }
+    void MediaSessionMetadataChanged(
+        const std::optional<media_session::MediaMetadata>& metadata) override {
+      metadata_title_ = metadata ? base::UTF16ToUTF8(metadata->title) : "";
+      controller_->Recompute();
+    }
+    void MediaSessionActionsChanged(
+        const std::vector<media_session::mojom::MediaSessionAction>& actions)
+        override {
+      can_previous_ =
+          std::ranges::find(
+              actions,
+              media_session::mojom::MediaSessionAction::kPreviousTrack) !=
+          actions.end();
+      can_next_ =
+          std::ranges::find(
+              actions, media_session::mojom::MediaSessionAction::kNextTrack) !=
+          actions.end();
+      controller_->Recompute();
+    }
+    void MediaSessionImagesChanged(
+        const base::flat_map<media_session::mojom::MediaSessionImageType,
+                             std::vector<media_session::MediaImage>>& images)
+        override {
+      const uint64_t request = ++artwork_request_;
+      auto it =
+          images.find(media_session::mojom::MediaSessionImageType::kArtwork);
+      content::MediaSession* session =
+          web_contents() ? content::MediaSession::GetIfExists(web_contents())
+                         : nullptr;
+      if (!session || it == images.end() || it->second.empty()) {
+        artwork_png_.clear();
+        controller_->Recompute();
+        return;
+      }
+      session->GetMediaImageBitmap(
+          it->second.front(), 0, 96,
+          base::BindOnce(&SessionObserver::OnArtwork,
+                         weak_factory_.GetWeakPtr(), request));
+    }
+    void MediaSessionPositionChanged(
+        const std::optional<media_session::MediaPosition>&) override {}
+
+    bool available() const { return available_ && recency_ > 0; }
+    bool playing() const { return playing_; }
+    bool can_previous() const { return can_previous_; }
+    bool can_next() const { return can_next_; }
+    uint64_t recency() const { return recency_; }
+    const std::string& tab_id() const { return tab_id_; }
+    std::string display_title() const {
+      return metadata_title_.empty() ? title_ : metadata_title_;
+    }
+    content::MediaSession* session() const {
+      return web_contents() ? content::MediaSession::GetIfExists(web_contents())
+                            : nullptr;
+    }
+    std::vector<uint8_t> artwork_or_favicon() const {
+      if (!artwork_png_.empty()) {
+        return artwork_png_;
+      }
+      if (!web_contents()) {
+        return {};
+      }
+      content::NavigationEntry* entry =
+          web_contents()->GetController().GetVisibleEntry();
+      if (!entry || !entry->GetFavicon().valid ||
+          entry->GetFavicon().image.IsEmpty()) {
+        return {};
+      }
+      scoped_refptr<base::RefCountedMemory> png =
+          entry->GetFavicon().image.As1xPNGBytes();
+      return png ? std::vector<uint8_t>(png->begin(), png->end())
+                 : std::vector<uint8_t>();
+    }
+
+   private:
+    void Bind(content::MediaSession* session) {
+      receiver_.reset();
+      session->AddObserver(receiver_.BindNewPipeAndPassRemote());
+    }
+    void OnArtwork(uint64_t request, const SkBitmap& bitmap) {
+      if (request != artwork_request_) {
+        return;
+      }
+      artwork_png_.clear();
+      if (!bitmap.empty()) {
+        scoped_refptr<base::RefCountedMemory> png =
+            gfx::Image::CreateFrom1xBitmap(bitmap).As1xPNGBytes();
+        if (png) {
+          artwork_png_.assign(png->begin(), png->end());
+        }
+      }
+      controller_->Recompute();
+    }
+
+    raw_ptr<TangentMediaController> controller_;
+    mojo::Receiver<media_session::mojom::MediaSessionObserver> receiver_{this};
+    std::string tab_id_;
+    std::string title_;
+    std::string metadata_title_;
+    std::vector<uint8_t> artwork_png_;
+    bool available_ = false;
+    bool playing_ = false;
+    bool can_previous_ = false;
+    bool can_next_ = false;
+    uint64_t recency_ = 0;
+    uint64_t artwork_request_ = 0;
+    base::WeakPtrFactory<SessionObserver> weak_factory_{this};
+  };
+
+  void Recompute() {
+    SessionObserver* latest = nullptr;
+    for (const auto& [contents, observer] : observers_) {
+      if (observer->available() &&
+          (!latest || (observer->playing() && !latest->playing()) ||
+           (observer->playing() == latest->playing() &&
+            observer->recency() > latest->recency()))) {
+        latest = observer.get();
+      }
+    }
+#if BUILDFLAG(IS_MAC)
+    if (!owner_->gpui_handle_) {
+      return;
+    }
+    if (!latest) {
+      WindowSetMediaGpuiMac(owner_->gpui_handle_, nullptr, "", false, false,
+                            false, {});
+      return;
+    }
+    const base::Uuid uuid = ParseTabUuid(latest->tab_id());
+    if (!uuid.is_valid()) {
+      return;
+    }
+    const std::array<uint8_t, 16> bytes = TangentTabId::ToBytes(uuid);
+    WindowSetMediaGpuiMac(owner_->gpui_handle_, &bytes, latest->display_title(),
+                          latest->playing(), latest->can_previous(),
+                          latest->can_next(), latest->artwork_or_favicon());
+#endif
+  }
+
+  raw_ptr<TangentBrowserView> owner_;
+  std::map<raw_ptr<content::WebContents>, std::unique_ptr<SessionObserver>>
+      observers_;
+  uint64_t next_recency_ = 0;
+};
+
+void TangentMediaController::RefreshTabs() {
+  std::set<content::WebContents*> live;
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    const InternalBrowserRole role =
+        GetInternalBrowserRole(window->GetSessionID().id());
+    if (role != InternalBrowserRole::kSpace &&
+        role != InternalBrowserRole::kFavoritesHost) {
+      continue;
+    }
+    Browser* browser = window->GetBrowserForMigrationOnly();
+    TabStripModel* model = browser ? browser->tab_strip_model() : nullptr;
+    if (!model) {
+      continue;
+    }
+    for (int index = 0; index < model->count(); ++index) {
+      content::WebContents* contents = model->GetWebContentsAt(index);
+      if (!contents || contents->IsBeingDestroyed()) {
+        continue;
+      }
+      live.insert(contents);
+      if (!observers_.contains(contents)) {
+        observers_.emplace(contents,
+                           std::make_unique<SessionObserver>(this, contents));
+      }
+    }
+  }
+  std::erase_if(observers_, [&live](const auto& item) {
+    return !live.contains(item.first.get());
+  });
+  Recompute();
+}
+
+void TangentMediaController::Control(const std::string& tab_id,
+                                     const std::string& control) {
+  for (const auto& [contents, observer] : observers_) {
+    if (observer->tab_id() != tab_id) {
+      continue;
+    }
+    content::MediaSession* session = observer->session();
+    if (!session) {
+      return;
+    }
+    if (control == "play") {
+      session->Resume(content::MediaSession::SuspendType::kUI);
+    } else if (control == "pause") {
+      session->Suspend(content::MediaSession::SuspendType::kUI);
+    } else if (control == "previous" && observer->can_previous()) {
+      session->PreviousTrack();
+    } else if (control == "next" && observer->can_next()) {
+      session->NextTrack();
+    }
+    return;
+  }
+}
 
 // Positions web-modal dialogs and native sheets against the GPUI content
 // bounds. BrowserView's implementation static_casts the layout manager to
@@ -1711,6 +1976,8 @@ void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
       {events::kZoomReset, &TangentBrowserView::OnEventZoomReset},
       {events::kReaderToggle, &TangentBrowserView::OnEventReaderToggle},
       {events::kHaptic, &TangentBrowserView::OnEventHaptic},
+      {events::kMediaControl, &TangentBrowserView::OnEventMediaControl},
+      {events::kMediaTabSelected, &TangentBrowserView::OnEventMediaTabSelected},
       {events::kTabReordered, &TangentBrowserView::OnEventTabReordered},
       {events::kTabPinToggled, &TangentBrowserView::OnEventTabPinToggled},
       {events::kTabContextRequested,
@@ -1726,6 +1993,8 @@ void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
        &TangentBrowserView::HandleExtensionActionClicked},
       {events::kExtensionContextRequested,
        &TangentBrowserView::OnEventExtensionContextRequested},
+      {events::kExtensionPinToggled,
+       &TangentBrowserView::OnEventExtensionPinToggled},
       {events::kBoostEditorRequested,
        &TangentBrowserView::HandleBoostEditorRequested},
       {events::kBoostSaved, &TangentBrowserView::HandleBoostSaved},
@@ -2242,6 +2511,21 @@ void TangentBrowserView::OnEventExtensionContextRequested(
   }
 }
 
+void TangentBrowserView::OnEventExtensionPinToggled(
+    const base::DictValue& event) {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  const std::string* id = event.FindString("id");
+  Profile* profile = DisplayedProfile();
+  ToolbarActionsModel* model =
+      profile ? ToolbarActionsModel::Get(profile) : nullptr;
+  if (!id || !model || !model->HasAction(*id) ||
+      model->IsActionForcePinned(*id)) {
+    return;
+  }
+  model->SetActionVisibility(*id, !model->IsActionPinned(*id));
+#endif
+}
+
 void TangentBrowserView::HandleBoostEditorRequested(const base::DictValue&) {
   // GPUI 'Boost this site': open the CSS editor seeded with the active
   // origin's current boost (empty css / enabled=true when none exists).
@@ -2502,6 +2786,82 @@ void TangentBrowserView::OnEventPipToggle(const base::DictValue&) {
   // media_session_impl.cc:1299) and works with the native chrome
   // suppressed — VideoOverlayWindowViews is its own top-level Widget.
   HandlePipToggle();
+}
+
+void TangentBrowserView::OnEventMediaControl(const base::DictValue& event) {
+  const std::string* tab_id = event.FindString("tab_id");
+  const std::string* control = event.FindString("control");
+  if (tab_id && control && media_controller_) {
+    media_controller_->Control(*tab_id, *control);
+  }
+}
+
+void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
+  const std::string* tab_id = event.FindString("tab_id");
+  const base::Uuid uuid = tab_id ? ParseTabUuid(*tab_id) : base::Uuid();
+  if (!tab_id || !uuid.is_valid() || viewport_id_.empty()) {
+    return;
+  }
+
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  std::string target_space;
+  for (const auto& [space_id, host] : service->LiveSpaceHosts()) {
+    if (TangentTabId::FindInModel(host->tab_strip_model(), uuid)) {
+      target_space = space_id;
+      break;
+    }
+  }
+
+  // Favorite instances live in a per-profile favorites host rather than a
+  // space host. Prefer the current space when it has that profile, otherwise
+  // the first catalog space bound to it; the final tab selection still goes
+  // through HandleTabSelected/workspace authority.
+  if (target_space.empty()) {
+    Profile* favorite_profile = nullptr;
+    for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+      if (GetInternalBrowserRole(window->GetSessionID().id()) !=
+          InternalBrowserRole::kFavoritesHost) {
+        continue;
+      }
+      Browser* host = window->GetBrowserForMigrationOnly();
+      if (host && TangentTabId::FindInModel(host->tab_strip_model(), uuid)) {
+        favorite_profile = host->profile();
+        break;
+      }
+    }
+    if (favorite_profile) {
+      const std::string profile_key =
+          favorite_profile->GetBaseName().AsUTF8Unsafe();
+      const std::optional<workspace::SpaceRecord> current =
+          service->FindSpace(ActiveSpaceIdString());
+      if (current && current->profile_key.value() == profile_key) {
+        target_space = current->id.value();
+      } else {
+        for (const workspace::SpaceRecord& space :
+             service->CatalogSnapshot().spaces) {
+          if (space.profile_key.value() == profile_key) {
+            target_space = space.id.value();
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  if (target_space.empty() || target_space == ActiveSpaceIdString()) {
+    HandleTabSelected(*tab_id);
+    return;
+  }
+  service->SelectSpace(
+      viewport_id_, target_space,
+      base::BindOnce(
+          [](base::WeakPtr<TangentBrowserView> view, std::string tab_id,
+             workspace::SelectionOutcome outcome) {
+            if (view && outcome == workspace::SelectionOutcome::kCommitted) {
+              view->HandleTabSelected(tab_id);
+            }
+          },
+          weak_factory_.GetWeakPtr(), *tab_id));
 }
 
 void TangentBrowserView::SelectVisibleTabAtIndex(int visible_index) {
@@ -3425,6 +3785,9 @@ void TangentBrowserView::SyncTabsToGpui() {
   if (!gpui_handle_) {
     return;
   }
+  if (media_controller_) {
+    media_controller_->RefreshTabs();
+  }
 
   // Re-run the extension projection seam: Present derives from the committed
   // authority and diffs against the last emitted projection, so this is a
@@ -3789,9 +4152,16 @@ void TangentBrowserView::SyncExtensionActionsToGpui() {
   }
 
   std::vector<GpuiExtensionActionInfo> actions;
-  // action_ids() is a flat_set (sorted by id) — stable order is fine for Phase
-  // 1; pinning/ordering is deferred.
+  // Preserve Chromium's explicit pinned order, then append every unpinned
+  // action in the model's stable id order for the complete extensions menu.
+  std::vector<ToolbarActionsModel::ActionId> ordered_ids(
+      model->pinned_action_ids().begin(), model->pinned_action_ids().end());
   for (const ToolbarActionsModel::ActionId& action_id : model->action_ids()) {
+    if (!model->IsActionPinned(action_id)) {
+      ordered_ids.push_back(action_id);
+    }
+  }
+  for (const ToolbarActionsModel::ActionId& action_id : ordered_ids) {
     const extensions::Extension* extension =
         registry->enabled_extensions().GetByID(action_id);
     if (!extension) {
@@ -3810,6 +4180,7 @@ void TangentBrowserView::SyncExtensionActionsToGpui() {
     }
     info.badge = action->GetDisplayBadgeText(tab_id);
     info.has_popup = action->HasPopup(tab_id);
+    info.pinned = model->IsActionPinned(action_id);
     // Icon precedence mirrors ExtensionActionIconFactory::GetIcon: an
     // explicitly set per-tab icon, then a declarative icon, then the manifest
     // default (which falls back to the puzzle placeholder). GetDefaultIconImage
@@ -5439,6 +5810,7 @@ void TangentBrowserView::InitGpuiBridge() {
     // but created before the first pushes so the initial tab/saved syncs
     // already schedule their per-host lookups; landed icons re-push).
     favicon_controller_ = std::make_unique<TangentFaviconController>(this);
+    media_controller_ = std::make_unique<TangentMediaController>(this);
     SyncSpacesToGpui();
     // Tab/saved serialization and the presenter-only empty-state reduction
     // begin in FinishStartupInitialization. Running them here would reconcile

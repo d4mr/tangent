@@ -103,9 +103,9 @@ static void StripBlurLayerColor(CALayer* layer) {
 // while the sidebar is collapsed. Set via SetSidebarResizeZoneGpuiMac.
 @property(nonatomic, assign) NSRect resizeZoneTopDown;
 // Colorless blur backdrop for Landing and whole-frame space glass. Lives at
-// the BACK of the same content view (below this host view and web content), so it
-// only ever shows through GPUI transparency (and Landing's transparent content
-// layer) — never over live web content. Weak: the content view owns it.
+// the BACK of the same content view (below this host view and web content), so
+// it only ever shows through GPUI transparency (and Landing's transparent
+// content layer) — never over live web content. Weak: the content view owns it.
 @property(nonatomic, weak) NSVisualEffectView* backdropView;
 @property(nonatomic, assign) BOOL tangentEmpty;
 @property(nonatomic, assign) CGFloat themeTranslucency;
@@ -145,7 +145,6 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
   return local.x >= NSMinX(zone) && local.x <= NSMaxX(zone) &&
          y_from_top >= NSMinY(zone) && y_from_top <= NSMaxY(zone);
 }
-
 
 - (NSView*)hitTest:(NSPoint)point {
   if (self.interceptEvents) {
@@ -364,6 +363,7 @@ struct FFIExtensionActionInfo {
   size_t icon_png_len;
   const char* badge;
   bool has_popup;
+  bool pinned;
 };
 // Matches tangent-ui's HistoryEntry FFI row. Natural alignment (three pointers
 // then an i64) — NOT packed; Rust's #[repr(C)] is not packed either.
@@ -513,6 +513,14 @@ using WindowSetPaletteSuggestionsFn =
     void (*)(void* window, const FFIPaletteSuggestion* items, size_t count);
 using WindowSetExtensionActionsFn =
     void (*)(void* window, const FFIExtensionActionInfo* actions, size_t count);
+using WindowSetMediaFn = void (*)(void* window,
+                                  const uint8_t* tab_id,
+                                  const char* title,
+                                  bool playing,
+                                  bool can_previous,
+                                  bool can_next,
+                                  const uint8_t* artwork_png,
+                                  size_t artwork_png_len);
 // History browse panel: flat result array + two local-time scalars (start of
 // today, local, unix secs; today's civil date packed yyyymmdd) so GPUI buckets
 // by day without any timezone logic (the greeting's host-owns-local-time rule).
@@ -587,6 +595,7 @@ struct TangentGpuiApi {
   WindowToggleSidebarFn window_toggle_sidebar = nullptr;
   WindowSetPaletteSuggestionsFn window_set_palette_suggestions = nullptr;
   WindowSetExtensionActionsFn window_set_extension_actions = nullptr;
+  WindowSetMediaFn window_set_media = nullptr;
   WindowSetHistoryFn window_set_history = nullptr;
   WindowSetDownloadsListFn window_set_downloads = nullptr;
   WindowSetBoostsListFn window_set_boosts = nullptr;
@@ -786,6 +795,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_palette_suggestions,
                           /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_extension_actions, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_set_media, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_history, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_downloads, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_boosts, /*is_required=*/false),
@@ -851,7 +861,7 @@ bool LoadGpuiBridgeDylib() {
         {sizeof(FFIBoostRow), alignof(FFIBoostRow)},
     };
     uint64_t expected = 0xcbf29ce484222325ull;
-    constexpr uint64_t kAbiSchemaRevision = 1;
+    constexpr uint64_t kAbiSchemaRevision = 2;
     expected ^= kAbiSchemaRevision;
     expected *= 0x00000100000001b3ull;
     for (const auto& [size, align] : kLayout) {
@@ -1181,11 +1191,12 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
           << " after=" << [content_view wantsLayer];
 
   // Colorless blur backdrop for Landing and themed window glass, inserted at
-  // the BACK of the content view (below web content and the GPUI host view added
-  // below). behindWindow blending samples the desktop behind the whole window
-  // and blurs it, so the empty island reads as frosted glass instead of a raw
-  // transparent hole (the window is already setOpaque:NO / clear background
-  // for the desktop show-through, which behindWindow blending requires).
+  // the BACK of the content view (below web content and the GPUI host view
+  // added below). behindWindow blending samples the desktop behind the whole
+  // window and blurs it, so the empty island reads as frosted glass instead of
+  // a raw transparent hole (the window is already setOpaque:NO / clear
+  // background for the desktop show-through, which behindWindow blending
+  // requires).
   //
   // View-order invariant: this MUST stay at the bottom of the stack. It is
   // only visible where everything above it is transparent — translucent GPUI
@@ -1324,8 +1335,7 @@ void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty) {
   UpdateBackdropVisibility(host_view);
 }
 
-void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle,
-                                       double translucency) {
+void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency) {
   if (!handle) {
     return;
   }
@@ -1761,8 +1771,8 @@ void WindowSetDisplayedLoadingGpuiMac(uintptr_t handle,
                                       bool loading,
                                       bool is_reload) {
   if (handle && g_api.window_set_displayed_loading) {
-    g_api.window_set_displayed_loading(reinterpret_cast<void*>(handle),
-                                       loading, is_reload);
+    g_api.window_set_displayed_loading(reinterpret_cast<void*>(handle), loading,
+                                       is_reload);
   }
 }
 
@@ -1799,6 +1809,22 @@ void WindowSetDownloadGpuiMac(uintptr_t handle,
     g_api.window_set_download(reinterpret_cast<void*>(handle), filename.c_str(),
                               progress, state);
   }
+}
+
+void WindowSetMediaGpuiMac(uintptr_t handle,
+                           const std::array<uint8_t, 16>* tab_id,
+                           const std::string& title,
+                           bool playing,
+                           bool can_previous,
+                           bool can_next,
+                           const std::vector<uint8_t>& artwork_png) {
+  if (!handle || !g_api.window_set_media) {
+    return;
+  }
+  g_api.window_set_media(
+      reinterpret_cast<void*>(handle), tab_id ? tab_id->data() : nullptr,
+      title.c_str(), playing, can_previous, can_next,
+      artwork_png.empty() ? nullptr : artwork_png.data(), artwork_png.size());
 }
 
 void WindowSetActiveTabGpuiMac(uintptr_t handle, const uint8_t* tab_id) {
@@ -2062,6 +2088,7 @@ void SetExtensionActionsGpuiMac(
     ffi_action.icon_png_len = actions[i].icon_png.size();
     ffi_action.badge = badges[i].c_str();
     ffi_action.has_popup = actions[i].has_popup;
+    ffi_action.pinned = actions[i].pinned;
     ffi_actions.push_back(ffi_action);
   }
 

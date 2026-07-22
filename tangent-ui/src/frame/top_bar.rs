@@ -73,6 +73,8 @@ pub(super) struct TopBar {
     /// cluster bounds; the strip's dead space between them becomes window
     /// drag handles.
     drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
+    /// Shared content-keyed decode cache for host-pushed extension icons.
+    favicon_cache: FaviconCache,
 }
 
 impl TopBar {
@@ -81,12 +83,14 @@ impl TopBar {
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
+        favicon_cache: FaviconCache,
     ) -> Self {
         TopBar {
             state,
             theme,
             bridge,
             drag_regions,
+            favicon_cache,
             pill_clock: AnimClock::new(),
             pill_fade_out: None,
             site_menu_held: false,
@@ -196,19 +200,13 @@ impl TopBar {
     /// Reload-spin state machine driven solely by host reload-start epochs.
     /// Every epoch adds one 560ms / 360° cycle; completion is time-latched,
     /// so an immediate load-stop cannot truncate the turn.
-    fn reload_frame(
-        &mut self,
-        new_cycles: u64,
-        cx: &mut Context<Self>,
-    ) -> Option<f32> {
+    fn reload_frame(&mut self, new_cycles: u64, cx: &mut Context<Self>) -> Option<f32> {
         const CYCLE_S: f32 = 0.56;
         if new_cycles > 0 {
             let expired = self
                 .reload_clock
                 .started()
-                .map(|at| {
-                    at.elapsed().as_secs_f32() >= self.reload_cycles as f32 * CYCLE_S
-                })
+                .map(|at| at.elapsed().as_secs_f32() >= self.reload_cycles as f32 * CYCLE_S)
                 .unwrap_or(true);
             if expired {
                 self.reload_clock.stamp();
@@ -253,6 +251,7 @@ impl Render for TopBar {
             reader_active,
             empty_state,
             sidebar_collapsed,
+            pinned_actions,
         ) = {
             let s = self.state.borrow();
             let active_tab = s
@@ -273,6 +272,11 @@ impl Render for TopBar {
                 // the 8px frame edge (symmetric island insets), so width no
                 // longer identifies the state.
                 s.sidebar_collapsed,
+                s.extension_actions
+                    .iter()
+                    .filter(|action| action.pinned)
+                    .cloned()
+                    .collect::<Vec<_>>(),
             )
         };
         // No tab, no address: the empty state's URL bar shows the quiet
@@ -289,11 +293,9 @@ impl Render for TopBar {
 
         // Loading pill: while the ACTIVE tab loads, a thin pill floats in the
         // top frame gutter — fades in, oscillates its length, fades out.
-        let new_load_cycles =
-            loading_generation.wrapping_sub(self.seen_loading_generation);
+        let new_load_cycles = loading_generation.wrapping_sub(self.seen_loading_generation);
         self.seen_loading_generation = loading_generation;
-        let new_reload_cycles =
-            reload_generation.wrapping_sub(self.seen_reload_generation);
+        let new_reload_cycles = reload_generation.wrapping_sub(self.seen_reload_generation);
         self.seen_reload_generation = reload_generation;
         let pill = self.pill_frame(active_is_loading, new_load_cycles > 0, cx);
         // Copy-link feedback (glyph morph + toast) and the reload spin angle.
@@ -425,9 +427,7 @@ impl Render for TopBar {
                     ink.text.alpha(0.78),
                 )
                 .group_hover(group, move |style| style.text_color(ink.text));
-                if let Some(reload_angle) =
-                    reload_angle.filter(|angle| *angle != 0.0)
-                {
+                if let Some(reload_angle) = reload_angle.filter(|angle| *angle != 0.0) {
                     glyph = glyph.with_transformation(Transformation::rotate(percentage(
                         reload_angle / 360.0,
                     )));
@@ -640,6 +640,72 @@ impl Render for TopBar {
                             btn
                         }
                     })
+                    // Chromium-pinned extension actions sit immediately left
+                    // of the page-controls menu. The click rect uses the same
+                    // top-down window coordinates as menu-invoked actions, so
+                    // the host's existing movable Views anchor positions both.
+                    .children(pinned_actions.into_iter().map(|action| {
+                        let id = action.id.clone();
+                        let button_size = 28.0;
+                        let mut button = div()
+                            .id(ElementId::Name(format!("pinned-ext-{}", action.id).into()))
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(button_size))
+                            .rounded(theme.radius.sm)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(ink.hover_fill))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.bridge.emit(HostEvent::ExtensionActionClicked {
+                                        id: id.clone(),
+                                        x: (f32::from(event.position.x) - button_size / 2.0)
+                                            .round(),
+                                        y: (f32::from(event.position.y) - button_size / 2.0)
+                                            .round(),
+                                        w: button_size,
+                                        h: button_size,
+                                    });
+                                }),
+                            );
+                        button = if let Some(png) = &action.icon_png {
+                            button.child(
+                                img(self.favicon_cache.get_or_insert(png))
+                                    .size(px(17.0))
+                                    .rounded(theme.radius.xs),
+                            )
+                        } else {
+                            button.child(crate::icons::icon(
+                                crate::icons::PUZZLE,
+                                px(15.0),
+                                ink.text.alpha(0.78),
+                            ))
+                        };
+                        if !action.badge.is_empty() {
+                            button = button.child(
+                                div()
+                                    .absolute()
+                                    .right(px(0.0))
+                                    .bottom(px(1.0))
+                                    .min_w(px(12.0))
+                                    .h(px(12.0))
+                                    .px(px(2.0))
+                                    .rounded_full()
+                                    .bg(theme.badge_bg)
+                                    .text_size(px(7.0))
+                                    .text_color(theme.badge_text)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(action.badge),
+                            );
+                        }
+                        button
+                    }))
                     .child({
                         let mut button = components::icon_button_ink(
                             "site-menu",

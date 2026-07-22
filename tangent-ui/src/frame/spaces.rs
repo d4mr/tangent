@@ -117,6 +117,151 @@ impl BrowserFrame {
 }
 
 impl SidebarView {
+    pub(super) fn render_media_chip(
+        &self,
+        media: &crate::state::MediaStatus,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme.borrow().clone();
+        let tab_id = media.tab_id.to_string();
+        let image = media.artwork_png.as_ref().map(|png| self.cached_image(png));
+        let control_button = |id: String,
+                              glyph: &'static str,
+                              control: &'static str,
+                              enabled: bool,
+                              cx: &mut Context<Self>| {
+            let tab_id = tab_id.clone();
+            let mut button = div()
+                .id(ElementId::Name(id.into()))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(22.0))
+                .rounded(theme.radius.sm)
+                .child(crate::icons::icon(
+                    glyph,
+                    px(12.0),
+                    if enabled {
+                        theme.text_secondary
+                    } else {
+                        theme.text_muted.alpha(0.32)
+                    },
+                ));
+            if enabled {
+                button = button
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.surface_hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.bridge.emit(HostEvent::MediaControl {
+                                tab_id: tab_id.clone(),
+                                control,
+                            });
+                        }),
+                    );
+            }
+            button
+        };
+
+        div()
+            .h(px(super::sidebar::MEDIA_CHIP_HEIGHT))
+            .px(theme.space.xs)
+            .pb(theme.space.xs)
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .h(px(36.0))
+                    .px(theme.space.sm)
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .rounded(theme.radius.md)
+                    .bg(theme.surface_active)
+                    .child(
+                        div()
+                            .id("media-tab-select")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(25.0))
+                            .rounded(theme.radius.sm)
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener({
+                                    let tab_id = tab_id.clone();
+                                    move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.bridge.emit(HostEvent::MediaTabSelected {
+                                            tab_id: tab_id.clone(),
+                                        });
+                                    }
+                                }),
+                            )
+                            .child(if let Some(image) = image {
+                                img(image).size(px(25.0)).into_any_element()
+                            } else {
+                                crate::icons::icon(
+                                    crate::icons::VOLUME_2,
+                                    px(14.0),
+                                    theme.text_secondary,
+                                )
+                                .into_any_element()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.text_secondary)
+                            .child(if media.title.is_empty() {
+                                "Playing media".to_string()
+                            } else {
+                                media.title.clone()
+                            }),
+                    )
+                    .children(media.can_previous.then(|| {
+                        control_button(
+                            format!("media-prev-{}", media.tab_id),
+                            crate::icons::SKIP_BACK,
+                            "previous",
+                            true,
+                            cx,
+                        )
+                    }))
+                    .child(control_button(
+                        format!("media-play-{}", media.tab_id),
+                        if media.playing {
+                            crate::icons::PAUSE
+                        } else {
+                            crate::icons::PLAY
+                        },
+                        if media.playing { "pause" } else { "play" },
+                        true,
+                        cx,
+                    ))
+                    .children(media.can_next.then(|| {
+                        control_button(
+                            format!("media-next-{}", media.tab_id),
+                            crate::icons::SKIP_FORWARD,
+                            "next",
+                            true,
+                            cx,
+                        )
+                    })),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_spaces_rail(
         &self,
         spaces: &[crate::state::Space],

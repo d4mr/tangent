@@ -244,7 +244,7 @@ fn repr_c_struct_layouts_are_frozen() {
         size: 48, align: 8,
         offsets: {
             id: 0, title: 8, icon_png: 16, icon_png_len: 24, badge: 32,
-            has_popup: 40,
+            has_popup: 40, pinned: 41,
         }
     });
 

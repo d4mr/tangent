@@ -94,6 +94,14 @@ pub const EXTERNAL: &str = "app-window";
 pub const VOLUME_2: &str = "volume-2";
 /// 🔇 — tab is muted (click to unmute).
 pub const VOLUME_X: &str = "volume-x";
+/// Media mini-player play.
+pub const PLAY: &str = "play";
+/// Media mini-player pause.
+pub const PAUSE: &str = "pause";
+/// Media mini-player previous track.
+pub const SKIP_BACK: &str = "skip-back";
+/// Media mini-player next track.
+pub const SKIP_FORWARD: &str = "skip-forward";
 
 /// ⬇ — active download indicator (pill above the spaces rail).
 pub const DOWNLOAD: &str = "download";
@@ -230,6 +238,16 @@ fn markup(name: &str) -> Option<&'static str> {
         ),
         VOLUME_X => lucide!(
             r#"<path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z"/><line x1="22" x2="16" y1="9" y2="15"/><line x1="16" x2="22" y1="9" y2="15"/>"#
+        ),
+        PLAY => lucide!(r#"<polygon points="6 3 20 12 6 21 6 3"/>"#),
+        PAUSE => lucide!(
+            r#"<rect width="4" height="16" x="6" y="4"/><rect width="4" height="16" x="14" y="4"/>"#
+        ),
+        SKIP_BACK => lucide!(
+            r#"<polygon points="19 20 9 12 19 4 19 20"/><line x1="5" x2="5" y1="19" y2="5"/>"#
+        ),
+        SKIP_FORWARD => lucide!(
+            r#"<polygon points="5 4 15 12 5 20 5 4"/><line x1="19" x2="19" y1="5" y2="19"/>"#
         ),
         MINUS => lucide!(r#"<path d="M5 12h14"/>"#),
         DOWNLOAD => lucide!(

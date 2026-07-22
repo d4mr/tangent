@@ -379,6 +379,7 @@ pub struct ExtensionActionInfo {
     pub icon_png_len: usize,
     pub badge: *const c_char,
     pub has_popup: bool,
+    pub pinned: bool,
 }
 
 /// One command-palette omnibox autocomplete row from the host. Field order and
@@ -703,6 +704,7 @@ ffi_window_list_setter! {
             icon_png: copy_png(a.icon_png, a.icon_png_len),
             badge: c_str_to_string(a.badge),
             has_popup: a.has_popup,
+            pinned: a.pinned,
         },
         assign |state, list| {
             state.extension_actions = list;
@@ -1267,6 +1269,36 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
+    /// Set or clear the latest controllable media session. All borrowed bytes
+    /// are copied before returning; null `tab_id` clears the chip.
+    fn tangent_gpui_window_set_media(
+        tab_id: *const u8,
+        title: *const c_char,
+        playing: bool,
+        can_previous: bool,
+        can_next: bool,
+        artwork_png: *const u8,
+        artwork_png_len: usize,
+    ) => |state| {
+        if tab_id.is_null() {
+            state.media = None;
+            return;
+        }
+        let id_bytes = unsafe { std::slice::from_raw_parts(tab_id, 16) };
+        let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+        state.media = Some(crate::state::MediaStatus {
+            tab_id: bytes_to_uuid(id),
+            title: c_str_to_string(title),
+            playing,
+            can_previous,
+            can_next,
+            artwork_png: copy_png(artwork_png, artwork_png_len),
+        });
+        true
+    }
+}
+
+ffi_window_setter! {
     /// Set the URL bar text for this window (e.g. during navigation).
     fn tangent_gpui_window_set_url_text(url: *const c_char) => |state| {
         if url.is_null() {
@@ -1630,7 +1662,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 pair::<BoostRowInfo>(),
             ];
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            const ABI_SCHEMA_REVISION: u64 = 1;
+            const ABI_SCHEMA_REVISION: u64 = 2;
             hash ^= ABI_SCHEMA_REVISION;
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
             for (size, align) in layout {

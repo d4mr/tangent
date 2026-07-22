@@ -146,8 +146,7 @@ void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty);
 // for Landing regardless; outside Landing it is active while the theme glass
 // is above zero or a GPUI glass overlay is up. The blur has no appearance-
 // dependent tint; GPUI owns all color.
-void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle,
-                                       double translucency);
+void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle, double translucency);
 
 // A GPUI glass overlay (command palette / site menu) is visible: keep the
 // native material available beneath it regardless of the space's theme
@@ -266,6 +265,7 @@ struct GpuiExtensionActionInfo {
   std::vector<uint8_t> icon_png;  // empty when none
   std::string badge;              // display badge text ("" when none)
   bool has_popup = false;
+  bool pinned = false;  // ToolbarActionsModel pin state
 };
 
 // One command-palette autocomplete row: omnibox history / search-suggestion /
@@ -364,6 +364,13 @@ void WindowSetDownloadGpuiMac(uintptr_t handle,
                               const std::string& filename,
                               float progress,
                               uint8_t state);
+void WindowSetMediaGpuiMac(uintptr_t handle,
+                           const std::array<uint8_t, 16>* tab_id,
+                           const std::string& title,
+                           bool playing,
+                           bool can_previous,
+                           bool can_next,
+                           const std::vector<uint8_t>& artwork_png);
 void WindowSetActiveTabGpuiMac(uintptr_t handle, const uint8_t* tab_id);
 void WindowSetUrlTextGpuiMac(uintptr_t handle, const std::string& url);
 // Start the GPUI inline rename editor for the given space (host-driven; GPUI

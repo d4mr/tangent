@@ -188,7 +188,7 @@ typedef struct {
 } TangentBoostRowInfo;
 
 /* An extension toolbar action (Rust: ExtensionActionInfo). Layout (64-bit):
- * size 48, align 8. */
+ * size 48, align 8. Fields are append-only. */
 typedef struct {
     const char* id;             /* extension id, null-terminated UTF-8 */
     const char* title;          /* action title, null-terminated UTF-8 */
@@ -197,6 +197,7 @@ typedef struct {
     size_t icon_png_len;        /* 0 when NULL */
     const char* badge;          /* badge text, null-terminated UTF-8 */
     bool has_popup;             /* action opens a popup when clicked */
+    bool pinned;                /* pinned in Chromium ToolbarActionsModel */
 } TangentExtensionActionInfo;
 
 /* One command-palette omnibox autocomplete row (Rust: PaletteSuggestionInfo):
@@ -461,6 +462,17 @@ void tangent_gpui_window_set_download(void* window,
                                       const char* filename,
                                       float progress,
                                       uint8_t state);
+
+/* Set or clear the latest controllable media session. tab_id is a 16-byte
+ * Tangent UUID; NULL clears the chip. Strings/image bytes are copied. */
+void tangent_gpui_window_set_media(void* window,
+                                   const uint8_t* tab_id,
+                                   const char* title,
+                                   bool playing,
+                                   bool can_previous,
+                                   bool can_next,
+                                   const uint8_t* artwork_png,
+                                   size_t artwork_png_len);
 
 /* Set/clear this window's no-NTP empty (zero-tab) state. */
 void tangent_gpui_window_set_empty(void* window, bool empty);

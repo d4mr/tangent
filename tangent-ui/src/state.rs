@@ -168,6 +168,9 @@ pub struct ExtensionAction {
     pub icon_png: Option<Arc<Vec<u8>>>,
     pub badge: String,
     pub has_popup: bool,
+    /// Chromium ToolbarActionsModel pin state. Pinned actions also render in
+    /// the URL strip; the extensions menu remains the complete action list.
+    pub pinned: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -360,6 +363,18 @@ pub struct DownloadStatus {
     /// 0 in-progress, 1 complete, 2 cancelled. (State 3 clears to `None` and
     /// never reaches here.)
     pub state: u8,
+}
+
+/// Latest controllable media session across Tangent's permanent tab hosts.
+/// Chromium remains authoritative; this is a per-window read-only projection.
+#[derive(Clone, Debug)]
+pub struct MediaStatus {
+    pub tab_id: Uuid,
+    pub title: String,
+    pub playing: bool,
+    pub can_previous: bool,
+    pub can_next: bool,
+    pub artwork_png: Option<Arc<Vec<u8>>>,
 }
 
 /// The global browser model shared by all windows: the space list (all
@@ -585,6 +600,8 @@ pub struct WindowState {
     /// and the content hole fills the whole window.
     pub fullscreen: bool,
     pub download: Option<DownloadStatus>,
+    /// Mini-player directly above the fixed spaces rail.
+    pub media: Option<MediaStatus>,
     pub download_history: Vec<DownloadStatus>,
     pub width: f64,
     pub height: f64,
@@ -654,6 +671,7 @@ impl WindowState {
             empty_state: false,
             fullscreen: false,
             download: None,
+            media: None,
             download_history: Vec::new(),
             width,
             height,

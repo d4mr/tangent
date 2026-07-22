@@ -570,6 +570,8 @@ pub fn create_window(
                         // the root's last paint probe assembles and pushes.
                         let drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
                             Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
+                        let favicon_cache =
+                            FaviconCache(Rc::new(RefCell::new(std::collections::HashMap::new())));
                         // The top bar owns the loading-pill clock and renders
                         // the gutter + URL strip; the root keeps only the
                         // positioned wrapper.
@@ -579,6 +581,7 @@ pub fn create_window(
                                 theme_shared.clone(),
                                 bridge.clone(),
                                 drag_regions.clone(),
+                                favicon_cache.clone(),
                             )
                         });
                         // Window-aware subscription: opening the palette moves
@@ -616,8 +619,6 @@ pub fn create_window(
                         // icons through `cached_image`) and reads the root's
                         // window-wide pointer tap through a shared cell (its
                         // own hitbox only covers the sidebar).
-                        let favicon_cache =
-                            FaviconCache(Rc::new(RefCell::new(std::collections::HashMap::new())));
                         let last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>> =
                             Rc::new(std::cell::Cell::new(None));
                         // The tab-drag machine's shared cell (E5b): the root

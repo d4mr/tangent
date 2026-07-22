@@ -85,6 +85,9 @@ pub enum HostEvent {
     ExtensionContextRequested {
         id: String,
     },
+    ExtensionPinToggled {
+        id: String,
+    },
     ExtensionsManage,
 
     // --- General ---
@@ -93,6 +96,13 @@ pub enum HostEvent {
     },
     Haptic {
         pattern: HapticPattern,
+    },
+    MediaControl {
+        tab_id: String,
+        control: &'static str,
+    },
+    MediaTabSelected {
+        tab_id: String,
     },
     PipToggle,
     ReaderToggle,

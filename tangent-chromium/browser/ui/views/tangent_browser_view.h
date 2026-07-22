@@ -61,6 +61,7 @@ class TangentBrowserViewLayout;
 class TangentDownloadsController;
 class TangentFaviconController;
 class TangentHistoryController;
+class TangentMediaController;
 class TangentPaletteAutocompleteController;
 class TransplantController;
 class ReadingListBridge;
@@ -315,6 +316,7 @@ class TangentBrowserView : public BrowserView,
   void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override;
 
  private:
+  friend class TangentMediaController;
   void InitGpuiBridge();
   // Runs after Chromium has finished constructing the Browser window and its
   // synchronous session-restore pass. AddedToWidget is too early for Browser
@@ -536,6 +538,8 @@ class TangentBrowserView : public BrowserView,
   void OnEventZoomReset(const base::DictValue& event);
   void OnEventReaderToggle(const base::DictValue& event);
   void OnEventHaptic(const base::DictValue& event);
+  void OnEventMediaControl(const base::DictValue& event);
+  void OnEventMediaTabSelected(const base::DictValue& event);
   void OnEventTabReordered(const base::DictValue& event);
   void OnEventTabPinToggled(const base::DictValue& event);
   void OnEventTabContextRequested(const base::DictValue& event);
@@ -546,6 +550,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventExtensionsManage(const base::DictValue& event);
   void OnEventSiteSettingsRequested(const base::DictValue& event);
   void OnEventExtensionContextRequested(const base::DictValue& event);
+  void OnEventExtensionPinToggled(const base::DictValue& event);
   void OnEventAccountSignin(const base::DictValue& event);
   void OnEventAccountSettings(const base::DictValue& event);
   void OnEventHistoryOpened(const base::DictValue& event);
@@ -783,6 +788,7 @@ class TangentBrowserView : public BrowserView,
   // the first syncs so they schedule lookups immediately.
   std::unique_ptr<TangentFaviconController> favicon_controller_;
   std::unique_ptr<TangentHistoryController> history_controller_;
+  std::unique_ptr<TangentMediaController> media_controller_;
   std::unique_ptr<TangentPaletteAutocompleteController> palette_controller_;
 
   // Last mouse event was over the GPUI frame regions (not the content
