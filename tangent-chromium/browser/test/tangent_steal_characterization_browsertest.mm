@@ -20,6 +20,8 @@
 
 #include "base/run_loop.h"
 #include "base/uuid.h"
+#include "chrome/browser/devtools/devtools_window.h"
+#include "chrome/browser/devtools/devtools_window_testing.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
@@ -116,6 +118,24 @@ IN_PROC_BROWSER_TEST_F(TangentStealCharacterizationTest,
   // claims-aware hide drives it HIDDEN.
   EXPECT_EQ([active_view window], nil);
   EXPECT_EQ(active->GetVisibility(), content::Visibility::HIDDEN);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentStealCharacterizationTest,
+                       HiddenHostDevToolsIsAlwaysUndocked) {
+  Browser* host = CreateHiddenHostWithTwoTabs();
+  ASSERT_NE(host, nullptr);
+
+  // Request the saved/default docked state explicitly. Internal space and
+  // favorites hosts have no bound ContentsWebView, so task #21 requires an
+  // independent visible DevTools Browser until docked-in-island presentation
+  // is implemented.
+  DevToolsWindow* devtools =
+      DevToolsWindowTesting::OpenDevToolsWindowSync(host, /*is_docked=*/true);
+  ASSERT_NE(devtools, nullptr);
+  EXPECT_FALSE(devtools->IsDocked());
+  EXPECT_NE(DevToolsWindowTesting::Get(devtools)->browser(), nullptr);
+
+  DevToolsWindowTesting::CloseDevToolsWindowSync(devtools);
 }
 
 }  // namespace

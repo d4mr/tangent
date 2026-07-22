@@ -2206,6 +2206,14 @@ void TangentBrowserView::OnEventGeneralCommand(const base::DictValue& event) {
       if (Browser* owner = EffectiveCommandBrowser()) {
         chrome::ExecuteCommand(owner, IDC_FIND);
       }
+    } else if (*command == "devtools") {
+      if (Browser* owner = EffectiveCommandBrowser()) {
+        // Use Chromium's regular command funnel, identical to Cmd+Option+I.
+        // BrowserForUnhandledCommand keeps this on the displayed tab's
+        // physical owner (space or favorites host); the DevTools controller
+        // forces that internal owner into an independent undocked window.
+        chrome::ExecuteCommand(owner, IDC_DEV_TOOLS);
+      }
     } else if (*command == "print") {
       if (Browser* owner = EffectiveCommandBrowser()) {
         chrome::ExecuteCommand(owner, IDC_PRINT);

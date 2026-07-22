@@ -2578,6 +2578,31 @@ EDITS = [
         "  }\n",
         "hidden hosts never flip split state.",
     ),
+    # Displayed Tangent tabs remain owned by hidden internal Browsers. Their
+    # BrowserViews deliberately never bind the inspected WebContents, so a
+    # docked DevTools frontend has no visible contents container to attach to.
+    # Advertise those owners as undockable at the controller capability seam;
+    # DevToolsWindow::Create then initializes an independent visible window
+    # regardless of the profile's last dock preference.
+    (
+        "chrome/browser/devtools/devtools_ui_controller.cc",
+        '#include "chrome/browser/ui/views/frame/scrim_view.h"\n',
+        '#include "chrome/browser/ui/views/frame/scrim_view.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        "tangent/browser/tangent_headless_registry.h",
+    ),
+    (
+        "chrome/browser/devtools/devtools_ui_controller.cc",
+        "    : can_dock_devtools_(browser->GetType() ==\n"
+        "                         BrowserWindowInterface::Type::TYPE_NORMAL),\n",
+        "    : can_dock_devtools_(\n"
+        "          // TODO(tangent#21): replace forced undocking with docked\n"
+        "          // DevTools presentation inside the visible content island.\n"
+        "          browser->GetType() ==\n"
+        "              BrowserWindowInterface::Type::TYPE_NORMAL &&\n"
+        "          !tangent::IsInternalBrowser(browser)),\n",
+        "!tangent::IsInternalBrowser(browser)",
+    ),
     # Tangent: windows.remove on a logical SPACE window is rejected
     # — space lifecycle belongs to
     # Tangent's UI, never to an extension call. Without this guard the wired

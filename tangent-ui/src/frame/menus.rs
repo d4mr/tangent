@@ -246,6 +246,23 @@ impl BrowserFrame {
                         )
                         .into_any_element()
                 })
+                .child(
+                    menu_row(
+                        "menu-developer-tools",
+                        "Developer Tools",
+                        crate::icons::SETTINGS,
+                        theme,
+                    )
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.close_transient_ui(cx);
+                            this.emit(HostEvent::GeneralCommand {
+                                command: "devtools",
+                            });
+                        }),
+                    ),
+                )
                 .child(components::menu_section_header(theme, "Settings").mt(theme.space.sm))
                 .child(
                     menu_row(
