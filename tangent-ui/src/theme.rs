@@ -474,13 +474,14 @@ impl Default for FrameMetrics {
 pub struct Theme {
     pub appearance: Appearance,
     /// Stored glass strength (the ONE material knob), clamped to 0..=1.
-    /// Every material derives from it: the frame paints its tint at
-    /// `1 − 0.82·strength`, the sidebar rides the frame exactly, and the
-    /// palette follows `palette_tint_alpha`'s slightly-less-glassy curve.
+    /// The WINDOW derives from it: the frame paints its tint at
+    /// `1 − 0.82·strength` and the sidebar rides the frame exactly. Floating
+    /// overlays (palette / menus / picker) are PINNED and do not ride it —
+    /// see resolve step 4b.
     pub translucency: f32,
     /// The command-palette / menu glass tint alpha (components::menu_glass):
-    /// the baseline recipe alpha eased toward glass by the SAME knob as the
-    /// frame, ~17% less far (see resolve step 4b).
+    /// the fixed contrast-tested recipe alpha (0.62 dark / 0.55 light),
+    /// independent of the glass knob (see resolve step 4b).
     pub palette_tint_alpha: f32,
 
     // --- Frame surfaces -----------------------------------------------------
@@ -692,36 +693,17 @@ impl Theme {
         } else {
             hsla(frame_base.h, frame_base.s * 0.35, 0.97, 1.0)
         };
-        // 4b) Palette material: rides the SAME knob as the frame, on a fixed
-        //     slightly-less-glassy curve. The frame sheds 82% of its paint at
-        //     full strength; the palette sheds 68% — ~17% less far, the
-        //     middle of the ratified 15–20% band — easing linearly from the
-        //     baseline recipe alpha (0.62 dark / 0.55 light, the
-        //     contrast-tested values) so knob-zero keeps the baseline
-        //     byte-for-byte. The curve's ENDPOINT (not a live clamp) is
-        //     raised to the minimum alpha keeping the panel ink legible over
-        //     the menu-glass shader's LUMA-CLAMPED pole: `menu_surface`
-        //     compresses the blurred backdrop's linear luminance into
-        //     [luma_min, luma_max] before the tint composites, so the worst
-        //     backdrop the panel ink can ever meet is that clamped pole on
-        //     the ink's dangerous side (dark themes: luma_max; light:
-        //     luma_min) — never the raw 0..1 worst case.
-        let palette_l = Oklch::from_hsla(palette_bg).l;
-        let panel_ink_l = if ink_light { ink_light_l } else { ink_dark_l };
-        // Y = L^3 on greys, so the pole converts to oklch L by cube root.
-        let pole_l = if ink_light {
-            crate::components::MENU_GLASS_LUMA_DARK.1.cbrt()
-        } else {
-            crate::components::MENU_GLASS_LUMA_LIGHT.0.cbrt()
-        };
-        let palette_floor =
-            min_alpha_over_backdrop(palette_l, panel_ink_l, pole_l, oklch::LC_NORMAL_TEXT);
-        let palette_tint_base: f32 = if ink_light { 0.62 } else { 0.55 };
-        let palette_end = (palette_tint_base * (1.0 - 0.68))
-            .max(palette_floor)
-            .min(palette_tint_base);
-        let palette_tint_alpha =
-            palette_tint_base + (palette_end - palette_tint_base) * translucency;
+        // 4b) Palette material: PINNED — overlays do not ride the glass knob.
+        //     The knob styles the WINDOW; a palette/menu/picker is a floating
+        //     surface whose backing must not depend on what it happens to
+        //     hover over. Over the sidebar the under-stack at high glass is
+        //     nearly all window transparency, so an eased overlay tint reads
+        //     as a hole straight to the desktop
+        // — the
+        //     glass feel over overlays comes from the blur backdrop, not from
+        //     shedding paint. 0.62 dark / 0.55 light are the contrast-tested
+        //     baseline recipe alphas.
+        let palette_tint_alpha: f32 = if ink_light { 0.62 } else { 0.55 };
 
         // 5) Accent: the PRIMARY (first) seed's hue lifted into a legible
         //    band with a floored chroma boost (oklch::accent).
@@ -1212,37 +1194,6 @@ pub fn lerp_hsla(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let mut out = oklch::lerp(Oklch::from_hsla(a), Oklch::from_hsla(b), t).to_hsla();
     out.a = a.a + (b.a - a.a) * t;
     out
-}
-
-/// Minimum surface opacity keeping `ink_l` at |Lc| >= `lc_required` over ONE
-/// known backdrop lightness — the palette curve's endpoint minimum, computed
-/// against the menu-glass shader's luma-clamped pole rather than the raw
-/// 0..1 backdrop sweep (`oklch::min_alpha_for_contrast`'s worst case, which
-/// the shader's luminance compression makes unreachable). Returns 1.0 when
-/// even the opaque surface fails. Monotone bisection: raising alpha moves
-/// the effective background from the pole toward the surface, and for a
-/// panel whose own plate carries the ink, contrast is non-decreasing along
-/// that path.
-fn min_alpha_over_backdrop(surface_l: f32, ink_l: f32, backdrop_l: f32, lc_required: f32) -> f32 {
-    let lc_at = |alpha: f32| {
-        oklch::lc_approx(ink_l, oklch::effective_l(surface_l, alpha, backdrop_l)).abs()
-    };
-    if lc_at(1.0) < lc_required {
-        return 1.0;
-    }
-    if lc_at(0.0) >= lc_required {
-        return 0.0;
-    }
-    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
-    for _ in 0..24 {
-        let mid = (lo + hi) * 0.5;
-        if lc_at(mid) >= lc_required {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    hi
 }
 
 /// Index `i` of the gradient segment `[offsets[i], offsets[i + 1]]`
@@ -1844,22 +1795,18 @@ mod tests {
     }
 
     #[test]
-    fn palette_uses_the_one_knob_and_a_pole_tested_curve_endpoint() {
+    fn overlay_tint_is_pinned_and_never_rides_the_glass_knob() {
+        // Overlays float over unknowable backing (over the sidebar at high
+        // glass the under-stack is nearly pure window transparency), so their
+        // tint must be knob-independent — the glass knob styles the window,
+        // never the surfaces above it.
         let base = Theme::resolve(&SpaceTheme::default_dark());
         assert!((base.palette_tint_alpha - 0.62).abs() < 1e-6);
         let glassy = Theme::resolve(&SpaceTheme {
             translucency: 1.0,
             ..SpaceTheme::default_dark()
         });
-        assert!(glassy.palette_tint_alpha < base.palette_tint_alpha);
-        let expected_dark_floor = min_alpha_over_backdrop(
-            Oklch::from_hsla(glassy.palette_bg).l,
-            Oklch::from_hsla(glassy.text_primary).l,
-            crate::components::MENU_GLASS_LUMA_DARK.1.cbrt(),
-            crate::oklch::LC_NORMAL_TEXT,
-        );
-        let expected_dark_end = (0.62_f32 * 0.32).max(expected_dark_floor).min(0.62);
-        assert!((glassy.palette_tint_alpha - expected_dark_end).abs() < 1e-6);
+        assert_eq!(glassy.palette_tint_alpha, base.palette_tint_alpha);
 
         let linen = Theme::resolve(&SpaceTheme::preset_sand());
         assert!((linen.palette_tint_alpha - 0.55).abs() < 1e-6);
@@ -1867,7 +1814,7 @@ mod tests {
             translucency: 1.0,
             ..SpaceTheme::preset_sand()
         });
-        assert!(linen_glass.palette_tint_alpha <= linen.palette_tint_alpha);
+        assert_eq!(linen_glass.palette_tint_alpha, linen.palette_tint_alpha);
     }
 
     #[test]

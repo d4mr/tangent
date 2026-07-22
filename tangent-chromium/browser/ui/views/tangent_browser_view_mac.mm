@@ -67,9 +67,15 @@ static void StripBlurLayerColor(CALayer* layer) {
 - (instancetype)initWithFrame:(NSRect)frame {
   self = [super initWithFrame:frame];
   if (self) {
-    // Selection is GPUI's colorless semantic material. Its non-blur color
-    // machinery is removed in updateLayer below.
-    [self setMaterial:NSVisualEffectMaterialSelection];
+    // The material picks the backdrop RECIPE, and only its blur survives
+    // updateLayer's strip — so it must be one that carries the full gaussian.
+    // GPUI's Selection choice is a within-window highlight material with a
+    // near-zero blur radius: behind-window it produced translucency with no
+    // frosting, so other windows stayed crisply legible through the frame
+    //. UnderWindowBackground is the
+    // AppKit material designed for behind-window sampling and carries the
+    // standard heavy blur.
+    [self setMaterial:NSVisualEffectMaterialUnderWindowBackground];
     [self setState:NSVisualEffectStateActive];
   }
   return self;
