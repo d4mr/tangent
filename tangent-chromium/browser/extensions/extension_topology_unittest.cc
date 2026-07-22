@@ -289,6 +289,72 @@ TEST_F(ExtensionTopologyTest, CommittedChangeEmitsOneLogicalBatch) {
   EXPECT_FALSE(event_batches_[0][0].window->focused);
 }
 
+TEST_F(ExtensionTopologyTest,
+       FavoriteTransactionSuppressesIntermediateAndEmitsOneNetDiff) {
+  const SpaceUuid space = NewSpaceUuid();
+  content::WebContents* promoted = CreateWebContents();
+  content::WebContents* other = CreateWebContents();
+  DerivedWindowState& state = AddSpace(space);
+  AddTab(state, promoted);
+  AddTab(state, other);
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  event_batches_.clear();
+
+  topology_->BeginEmitSuppression();
+  topology_->BeginEmitSuppression();
+  // Live promotion first removes the instance from the space host. The
+  // committed favorite projection then appends that same instance last and
+  // keeps it active. Neither half-applied shape may escape.
+  state.tabs.erase(state.tabs.begin());
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  EXPECT_TRUE(event_batches_.empty());
+
+  AddTab(state, promoted);
+  state.active_index = 1;
+  topology_->EmitDiffs();
+  topology_->EndEmitSuppression();
+  EXPECT_TRUE(event_batches_.empty());
+  topology_->EndEmitSuppression();
+
+  // One terminal batch, diffed directly from the pre-transaction order to
+  // the committed order. No removal/recreation churn from the intermediate
+  // host move is visible.
+  ASSERT_EQ(event_batches_.size(), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabRemoved), 0u);
+  EXPECT_EQ(CountEvents(Kind::kTabCreated), 0u);
+  EXPECT_GE(CountEvents(Kind::kTabMoved), 1u);
+}
+
+TEST_F(ExtensionTopologyTest,
+       FavoriteTransactionRollbackEmitsNoExtensionEvents) {
+  const SpaceUuid space = NewSpaceUuid();
+  content::WebContents* promoted = CreateWebContents();
+  content::WebContents* other = CreateWebContents();
+  DerivedWindowState& state = AddSpace(space);
+  AddTab(state, promoted);
+  AddTab(state, other);
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  event_batches_.clear();
+
+  topology_->BeginEmitSuppression();
+  // The live move succeeds, then MoveBookmarkRow fails and the coordinator
+  // reverses the live move before ending the barrier.
+  state.tabs.erase(state.tabs.begin());
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  DerivedTabFacts restored;
+  restored.contents = promoted;
+  state.tabs.insert(state.tabs.begin(), std::move(restored));
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  topology_->EndEmitSuppression();
+
+  EXPECT_TRUE(event_batches_.empty());
+}
+
 TEST_F(ExtensionTopologyTest, ProfileRebindAllocatesFreshWindowId) {
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* contents = CreateWebContents();

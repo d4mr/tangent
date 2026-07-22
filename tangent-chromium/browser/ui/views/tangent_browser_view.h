@@ -99,6 +99,20 @@ class TangentBrowserView : public BrowserView,
   // internal space-host Browsers).
   const std::string& viewport_id() const { return viewport_id_; }
 
+  // Browser tests normally take AddedToWidget's caller-owned-Browser
+  // early-out. The production-path integration harness calls this once to
+  // execute the exact shared viewport registration/layout/transplant init.
+  void InitializeWorkspaceViewportForTesting();
+
+  // Production-path harness entries for the split lifecycle: the same
+  // private handlers the GPUI `split_create`/`split_close` events dispatch
+  // to, exposed like InitializeWorkspaceViewportForTesting above (the test
+  // classes live in anonymous namespaces, so friendship cannot name them).
+  void HandleSplitCreateForTesting(const std::string& other_tab_id) {
+    HandleSplitCreate(other_tab_id);
+  }
+  void HandleSplitCloseForTesting() { HandleSplitClose(); }
+
   // Called from the FFI callback when GPUI reports where web content goes.
   void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
   const gfx::Rect& GetGpuiContentBounds() const { return gpui_content_bounds_; }
@@ -323,6 +337,7 @@ class TangentBrowserView : public BrowserView,
 
  private:
   friend class TangentMediaController;
+  void InitializeWorkspaceViewport();
   void InitGpuiBridge();
   // Runs after Chromium has finished constructing the Browser window and its
   // synchronous session-restore pass. AddedToWidget is too early for Browser
@@ -400,7 +415,11 @@ class TangentBrowserView : public BrowserView,
   // stick — UpdateContentsBorderAndOverlay re-shows them on theme/active
   // change).
   void SuppressNativeSplitChrome();
-  void HandleSpaceSelected(const std::string& space_id);
+  // `startup_default` routes through the workspace service's YIELDING
+  // startup entry: fills an untouched viewport, never stomps a committed or
+  // in-flight selection.
+  void HandleSpaceSelected(const std::string& space_id,
+                           bool startup_default = false);
 
   // Re-derives the committed presentation from the committed space host via
   // the workspace service's RefreshPresentation (the coordinator queue

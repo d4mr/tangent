@@ -47,7 +47,12 @@ using ExtensionTabId = base::StrongAlias<class ExtensionTabIdTag, int32_t>;
 // workspace_state.h's `class ViewportIdTag` (namespace tangent::workspace)
 // silently bind to THIS tag in any TU that includes this header first —
 // an ODR/link mismatch against workspace_state.o.
-using ViewportId = base::StrongAlias<class TopologyViewportIdTag, base::Uuid>;
+// The ALIAS is likewise not named ViewportId: TUs that see both this header
+// and a `using workspace::ViewportId` (e.g. tangent_workspace_service.cc via
+// the transaction-barrier wiring) would make every unqualified ViewportId
+// ambiguous at tangent-namespace scope.
+using TopologyViewportId =
+    base::StrongAlias<class TopologyViewportIdTag, base::Uuid>;
 using TangentTabUuid = base::StrongAlias<class TangentTabUuidTag, base::Uuid>;
 using SpaceUuid = base::StrongAlias<class SpaceUuidTag, base::Uuid>;
 
@@ -197,6 +202,14 @@ class ExtensionTopology : public ProfileObserver {
   // outlive any viewport.
   void EmitDiffs();
 
+  // Nestable transaction barrier for projection effects. While suppressed,
+  // EmitDiffs records only that the authoritative projection changed. The
+  // outermost End re-derives once against the last-emitted cache, so
+  // observers receive the transaction's net diff (and a fully rolled-back
+  // transaction emits nothing).
+  void BeginEmitSuppression();
+  void EndEmitSuppression();
+
   // Queries — derived on demand. They may lazily allocate stable IDs into the
   // index for newly observed tabs/windows but never emit events and never
   // store derived facts.
@@ -286,6 +299,8 @@ class ExtensionTopology : public ProfileObserver {
 
   // See EmittedProjectionCache: diff input only, never an authority.
   std::map<LogicalWindowId, EmittedProjectionCache> emit_diff_cache_;
+  size_t emit_suppression_depth_ = 0;
+  bool emit_dirty_ = false;
 
   // Lifetime is observation, not periodic cleanup: WebContents destruction
   // retires an index entry synchronously, and a scoped profile observation

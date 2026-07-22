@@ -4,6 +4,7 @@
 #ifndef TANGENT_BROWSER_WORKSPACE_TANGENT_WORKSPACE_SERVICE_H_
 #define TANGENT_BROWSER_WORKSPACE_TANGENT_WORKSPACE_SERVICE_H_
 
+#include <array>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -138,6 +139,13 @@ class TangentWorkspaceService {
                    const std::string& space_id,
                    SelectionCallback callback = {});
 
+  // Startup-default selection: fills an untouched viewport only, yielding
+  // (kSuperseded, no state change) when a selection already committed or is
+  // in flight. See WorkspaceCoordinator::SelectStartupSpace.
+  void SelectStartupSpace(const std::string& viewport_id,
+                          const std::string& space_id,
+                          SelectionCallback callback = {});
+
   // Per-viewport tab selection:
   // checked native attach of the tab to this viewport's island, recorded as
   // the viewport's displayed tab. A tab displayed by another viewport
@@ -191,6 +199,11 @@ class TangentWorkspaceService {
   std::string DisplayedTabId(const std::string& viewport_id) const;
   bool DisplayedTabIsFavorite(const std::string& viewport_id) const;
   content::WebContents* DisplayedContents(const std::string& viewport_id) const;
+  // Resolves BOTH panes of a logically displayed Split in visual order.
+  // Null when the viewport is not Split-shaped or either recorded pane no
+  // longer resolves in its authoritative host.
+  std::optional<std::array<content::WebContents*, 2>> DisplayedSplitContents(
+      const std::string& viewport_id) const;
   std::string DisplayingViewportId(const std::string& tab_id) const;
 
   // The per-profile favorites host backing the viewport's committed space's

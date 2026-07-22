@@ -310,6 +310,13 @@ class WorkspaceCoordinator {
   void SelectSpace(ViewportId viewport_id,
                    SpaceId target_space_id,
                    SelectionCallback callback = {});
+  // Startup-default variant: fills an UNTOUCHED viewport only. Yields with
+  // kSuperseded (no state change) when the viewport already committed a space
+  // or has a selection in flight — a persisted default must never stomp a real
+  // selection (the deferred startup init can land after an explicit selection).
+  void SelectStartupSpace(ViewportId viewport_id,
+                          SpaceId target_space_id,
+                          SelectionCallback callback = {});
   // Per-viewport tab selection:
   // attaches `tab_id` to the viewport's island (checked native effect) and
   // records it as the viewport's displayed tab. The backend resolves the tab
@@ -396,6 +403,9 @@ class WorkspaceCoordinator {
                                 StatusCallback callback);
   void ReduceClearFocusedViewport(ViewportId expected_viewport_id,
                                   StatusCallback callback);
+  void ReduceSelectStartupSpace(ViewportId viewport_id,
+                                SpaceId target_space_id,
+                                SelectionCallback callback);
   void ReduceSelectSpace(ViewportId viewport_id,
                          SpaceId target_space_id,
                          SelectionCallback callback);
@@ -416,11 +426,10 @@ class WorkspaceCoordinator {
   void OnProfileLoaded(SelectionToken token, bool success);
   void OnHostPrepared(SelectionToken token, HostPreparationResult result);
 
-  // Records a successful Replace's resolution in the state: a split result
-  // commits via SetDisplayedSplit (claiming BOTH panes), a single/Landing
-  // result via SetDisplayedTab (Phase 3.5).
-  void CommitReplacedPresentation(const ViewportId& viewport_id,
-                                  const PresentationReplaceResult& replaced);
+  // Records a successful Replace's complete resolution through the unified
+  // validate-then-mutate state entry (Split claims BOTH panes).
+  Status CommitReplacedPresentation(const ViewportId& viewport_id,
+                                    const PresentationReplaceResult& replaced);
   void PublishIfChanged();
   void FinishSelection(const SelectionToken& token, SelectionOutcome outcome);
   bool IsCurrent(const SelectionToken& token) const;

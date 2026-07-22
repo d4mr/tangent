@@ -16,6 +16,7 @@
 #include "base/logging.h"
 #include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
@@ -38,6 +39,7 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
+#include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tabs/display_context.h"
@@ -341,6 +343,16 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
       if (!browser || !browser->window()) {
         continue;
       }
+      // ONLY restore-materialized windows are stale shell state. The replay
+      // can run for a profile that already owns the live viewport driving
+      // this very selection (first selection on a profile with no restored
+      // session — e.g. a fresh profile, or the browser-test harness), and
+      // an unfiltered sweep closed that live viewport mid-selection
+      //. A live shell is never CreationSource::kSessionRestore.
+      if (browser->creation_source() !=
+          Browser::CreationSource::kSessionRestore) {
+        continue;
+      }
       VLOG(1) << "Closing stale restored visible window of lazily restored "
                  "profile "
               << profile->GetBaseName().AsUTF8Unsafe();
@@ -364,8 +376,16 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
       std::move(callback).Run(HostPreparationResult{false, std::nullopt});
       return;
     }
+    Browser* bound_host =
+        space->host ? hosts->ResolveHostBrowser(*space->host) : nullptr;
+    VLOG(1) << "tangent-diag: host prepare space=" << space_id.value()
+            << " bound="
+            << (space->host ? base::NumberToString(space->host->value())
+                            : std::string("none"))
+            << " resolved=" << bound_host << " profile_match="
+            << (bound_host && bound_host->profile() == profile);
     if (space->host) {
-      Browser* host = hosts->ResolveHostBrowser(*space->host);
+      Browser* host = bound_host;
       if (!host || host->profile() != profile ||
           GetInternalBrowserRole(host->session_id().id()) !=
               InternalBrowserRole::kSpace) {
@@ -485,7 +505,12 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     Profile* profile = LoadedProfileForKey(profile_key.value());
     TangentSavedTabBridge* bridge =
         TangentSavedTabBridge::GetForProfile(profile);
-    return bridge && bridge->BeginFavoriteTransactionProjectionSuppression();
+    if (!bridge ||
+        !bridge->BeginFavoriteTransactionProjectionSuppression()) {
+      return false;
+    }
+    ExtensionTopology::GetInstance()->BeginEmitSuppression();
+    return true;
   }
 
   void EndProjectionSuppression(const ProfileKey& profile_key) override {
@@ -494,6 +519,10 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
         TangentSavedTabBridge::GetForProfile(profile);
     CHECK(bridge);
     bridge->EndFavoriteTransactionProjectionSuppression();
+    // End extension suppression last: ending the Saved/GPUI barrier may
+    // synchronously fan out observers. Their EmitDiffs calls remain dirty-only
+    // until this outer barrier derives the completed transaction once.
+    ExtensionTopology::GetInstance()->EndEmitSuppression();
   }
 
   bool MoveLiveInstance(const SpaceId& space_id,
@@ -703,7 +732,10 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
             << (target_tab ? target_tab->value() : std::string("none"))
             << " require_target=" << require_target
             << " resolved_contents=" << contents
-            << " resolved_favorite=" << resolved_favorite << " host_active="
+            << " resolved_favorite=" << resolved_favorite << " target_session="
+            << (target ? target->session_id().id() : -1) << " host_tabs="
+            << (target ? target->tab_strip_model()->count() : -1)
+            << " host_active="
             << (target ? target->tab_strip_model()->GetActiveWebContents()
                        : nullptr)
             << " fallback_used="
@@ -1208,6 +1240,21 @@ void TangentWorkspaceService::SelectSpace(const std::string& viewport_id,
                             std::move(callback));
 }
 
+void TangentWorkspaceService::SelectStartupSpace(
+    const std::string& viewport_id,
+    const std::string& space_id,
+    SelectionCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!coordinator_->state().FindSpace(SpaceId(space_id))) {
+    if (callback) {
+      std::move(callback).Run(workspace::SelectionOutcome::kInvalidRequest);
+    }
+    return;
+  }
+  coordinator_->SelectStartupSpace(ViewportId(viewport_id), SpaceId(space_id),
+                                   std::move(callback));
+}
+
 std::optional<SpaceRecord> TangentWorkspaceService::FindSpace(
     const std::string& space_id) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -1411,6 +1458,34 @@ content::WebContents* TangentWorkspaceService::DisplayedContents(
   content::WebContents* active =
       host->tab_strip_model()->GetActiveWebContents();
   return IsPresentableContents(active) ? active : nullptr;
+}
+
+std::optional<std::array<content::WebContents*, 2>>
+TangentWorkspaceService::DisplayedSplitContents(
+    const std::string& viewport_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const ViewportRecord* viewport =
+      coordinator_->state().FindViewport(ViewportId(viewport_id));
+  const DisplayedSplit* split =
+      viewport && viewport->displayed
+          ? std::get_if<DisplayedSplit>(&*viewport->displayed)
+          : nullptr;
+  if (!split) {
+    return std::nullopt;
+  }
+  Browser* space_host = CommittedSpaceBrowser(viewport_id);
+  Browser* favorites_host = FavoritesHostBrowser(viewport_id);
+  std::array<content::WebContents*, 2> contents;
+  for (size_t pane = 0; pane < contents.size(); ++pane) {
+    const DisplayedTab& displayed = split->panes[pane];
+    contents[pane] = ResolveTabInHost(
+        displayed.is_favorite ? favorites_host : space_host,
+        displayed.tab_id);
+    if (!contents[pane]) {
+      return std::nullopt;
+    }
+  }
+  return contents;
 }
 
 std::string TangentWorkspaceService::DisplayingViewportId(

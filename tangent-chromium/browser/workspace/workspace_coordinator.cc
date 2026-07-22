@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/logging.h"
 
 namespace tangent::workspace {
 
@@ -138,6 +139,14 @@ void WorkspaceCoordinator::ClearFocusedViewport(ViewportId expected_viewport_id,
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceClearFocusedViewport,
                          weak_factory_.GetWeakPtr(),
                          std::move(expected_viewport_id), std::move(callback)));
+}
+
+void WorkspaceCoordinator::SelectStartupSpace(ViewportId viewport_id,
+                                              SpaceId target_space_id,
+                                              SelectionCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSelectStartupSpace,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(target_space_id), std::move(callback)));
 }
 
 void WorkspaceCoordinator::SelectSpace(ViewportId viewport_id,
@@ -351,6 +360,7 @@ void WorkspaceCoordinator::ReduceUnbindHost(SpaceId space_id,
 
 void WorkspaceCoordinator::ReduceUnregisterViewport(ViewportId viewport_id,
                                                     StatusCallback callback) {
+  VLOG(1) << "tangent-diag: unregister viewport " << viewport_id.value();
   const ViewportRecord* viewport = state_.FindViewport(viewport_id);
   if (viewport && viewport->pending) {
     FinishSelection(viewport->pending->token,
@@ -387,6 +397,27 @@ void WorkspaceCoordinator::ReduceClearFocusedViewport(
   if (callback) {
     std::move(callback).Run(status);
   }
+}
+
+void WorkspaceCoordinator::ReduceSelectStartupSpace(
+    ViewportId viewport_id,
+    SpaceId target_space_id,
+    SelectionCallback callback) {
+  // A startup DEFAULT is not a user intent: it fills an untouched viewport and
+  // must never stomp a selection that already committed or is in flight. (The
+  // deferred startup init can land after an explicit selection.) Evaluated
+  // HERE, inside the serialized reducer, because an earlier-enqueued user
+  // selection only becomes visible as the pending token once its own reduce has
+  // run.
+  if (const ViewportRecord* viewport = state_.FindViewport(viewport_id);
+      viewport && (viewport->committed_space_id || viewport->pending)) {
+    if (callback) {
+      std::move(callback).Run(SelectionOutcome::kSuperseded);
+    }
+    return;
+  }
+  ReduceSelectSpace(std::move(viewport_id), std::move(target_space_id),
+                    std::move(callback));
 }
 
 void WorkspaceCoordinator::ReduceSelectSpace(ViewportId viewport_id,
@@ -553,13 +584,20 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
     FinishSelection(token, SelectionOutcome::kPresentationFailed);
     return;
   }
-  if (state_.CommitSelection(token) != Status::kOk) {
-    return;
+  CHECK(!(replaced.displayed_split && replaced.displayed_tab));
+  std::optional<DisplayedPresentation> presentation;
+  if (replaced.displayed_split) {
+    presentation = *replaced.displayed_split;
+  } else if (replaced.displayed_tab) {
+    presentation = *replaced.displayed_tab;
   }
-  // Record the backend-resolved presentation (Single or Split) in the same
-  // commit; the single PublishIfChanged below emits one coherent snapshot
-  // for both facts.
-  CommitReplacedPresentation(token.viewport_id, replaced);
+  // Replace already succeeded. The serialized reducer made the token, stage,
+  // presentation, and claims the backend validated unreachable to races; a
+  // rejection here is a broken backend contract and native/logical divergence
+  // must crash fast rather than silently strand the selection callback.
+  CHECK_EQ(state_.CommitSelectionWithPresentation(token,
+                                                   std::move(presentation)),
+           Status::kOk);
   ActivateDisplayedTabIfFocused(token.viewport_id);
   presentation_backend_->Focus(token.viewport_id);
   PublishIfChanged();
@@ -669,7 +707,7 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
   // currently displayed split is therefore a pure active-pane flip — same
   // split value with a moved active_pane, no native re-attach beyond the
   // focus/activation below.
-  CommitReplacedPresentation(viewport_id, replaced);
+  CHECK_EQ(CommitReplacedPresentation(viewport_id, replaced), Status::kOk);
   ActivateDisplayedTabIfFocused(viewport_id);
   PublishIfChanged();
   finish(TabSelectionOutcome::kSelected);
@@ -745,7 +783,7 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
     finish(RefreshOutcome::kPresentationFailed);
     return;
   }
-  CommitReplacedPresentation(viewport_id, replaced);
+  CHECK_EQ(CommitReplacedPresentation(viewport_id, replaced), Status::kOk);
   PublishIfChanged();
   finish(RefreshOutcome::kRefreshed);
 }
@@ -915,18 +953,24 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
   finish(FavoriteMutationOutcome::kCommitted);
 }
 
-void WorkspaceCoordinator::CommitReplacedPresentation(
+Status WorkspaceCoordinator::CommitReplacedPresentation(
     const ViewportId& viewport_id,
     const PresentationReplaceResult& replaced) {
+  CHECK(!(replaced.displayed_split && replaced.displayed_tab));
   if (replaced.displayed_split) {
     // Split commit claims BOTH panes; the
     // per-space memory records the active pane — the split FACT lives in the
     // host model, so remembering the active pane alone reconstitutes the
     // split on return.
-    state_.SetDisplayedSplit(viewport_id, *replaced.displayed_split);
-  } else {
-    state_.SetDisplayedTab(viewport_id, replaced.displayed_tab);
+    return state_.SetDisplayedPresentation(
+        viewport_id, DisplayedPresentation(*replaced.displayed_split));
   }
+  std::optional<DisplayedPresentation> presentation;
+  if (replaced.displayed_tab) {
+    presentation = DisplayedPresentation(*replaced.displayed_tab);
+  }
+  return state_.SetDisplayedPresentation(viewport_id,
+                                         std::move(presentation));
 }
 
 void WorkspaceCoordinator::PublishIfChanged() {
@@ -940,6 +984,10 @@ void WorkspaceCoordinator::PublishIfChanged() {
 
 void WorkspaceCoordinator::FinishSelection(const SelectionToken& token,
                                            SelectionOutcome outcome) {
+  VLOG(1) << "tangent-diag: finish selection space="
+          << token.target_space_id.value()
+          << " generation=" << token.generation
+          << " outcome=" << static_cast<int>(outcome);
   auto callback = selection_callbacks_.find(token.generation);
   if (callback == selection_callbacks_.end()) {
     return;

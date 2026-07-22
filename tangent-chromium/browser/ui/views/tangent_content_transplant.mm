@@ -123,6 +123,21 @@ content::WebContents* TransplantController::pane_contents(int pane) const {
   return pane == 0 || pane == 1 ? panes_[pane].contents.get() : nullptr;
 }
 
+bool TransplantController::pane_is_attached(int pane) const {
+  if ((pane != 0 && pane != 1) || !host_view_ || !host_view_->GetWidget() ||
+      !panes_[pane].contents) {
+    return false;
+  }
+  NSWindow* island_window =
+      host_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  const gfx::NativeView native_view = panes_[pane].contents->GetNativeView();
+  NSView* contents_view = native_view.GetNativeNSView();
+  return panes_[pane].host &&
+         panes_[pane].host->native_view() == native_view && island_window &&
+         contents_view &&
+         [contents_view window] == island_window;
+}
+
 // static
 Browser* TransplantController::OwningBrowserOf(content::WebContents* contents) {
   // The tab's own Chromium ownership relationship: TabInterface ->

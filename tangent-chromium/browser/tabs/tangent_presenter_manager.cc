@@ -91,6 +91,9 @@ TangentPresenterManager::RegisterSpaceHost(const std::string& space_id,
   }
   CHECK_NE(next_host_handle_, std::numeric_limits<uint64_t>::max());
   const workspace::HostHandle handle(++next_host_handle_);
+  VLOG(1) << "tangent-diag: register space host space=" << space_id
+          << " session=" << browser->session_id().id()
+          << " handle=" << handle.value();
   HostEntry entry;
   entry.browser = browser->GetWeakPtr();
   entry.close_subscription = browser->RegisterBrowserDidClose(

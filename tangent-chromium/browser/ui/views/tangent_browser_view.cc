@@ -815,6 +815,19 @@ void TangentBrowserView::AddedToWidget() {
     return;
   }
 
+  InitializeWorkspaceViewport();
+}
+
+void TangentBrowserView::InitializeWorkspaceViewportForTesting() {
+  CHECK_IS_TEST();
+  CHECK(base::internal::get_is_test_impl());
+  CHECK(!headless_home_browser_);
+  CHECK(viewport_id_.empty());
+  CHECK(GetWidget());
+  InitializeWorkspaceViewport();
+}
+
+void TangentBrowserView::InitializeWorkspaceViewport() {
   viewport_id_ =
       DisplayContextRegistry::GetInstance()->RegisterViewport(browser());
   TangentWorkspaceService::GetInstance()->RegisterViewport(viewport_id_);
@@ -984,10 +997,12 @@ void TangentBrowserView::FinishStartupInitialization() {
   SyncSavedTabsToGpui();
   UpdateSpaceEmptyState();
 
-  // Startup follows the same selection path as a user click. The persisted
-  // catalog default is read ONCE here; from the first commit on, the
-  // workspace service's presentation map is the only runtime authority.
-  HandleSpaceSelected(StartupDefaultSpaceId());
+  // Startup rides the same selection pipeline as a user click, but through
+  // the YIELDING entry: the persisted catalog default is read ONCE here and
+  // fills an untouched viewport only — it never stomps a selection the user
+  // already made. From the first commit on, the workspace service's
+  // presentation map is the only runtime authority.
+  HandleSpaceSelected(StartupDefaultSpaceId(), /*startup_default=*/true);
   InvalidateLayout();
 }
 
@@ -3564,7 +3579,8 @@ Profile* TangentBrowserView::ActiveSpaceProfile() {
   return nullptr;
 }
 
-void TangentBrowserView::HandleSpaceSelected(const std::string& space_id) {
+void TangentBrowserView::HandleSpaceSelected(const std::string& space_id,
+                                             bool startup_default) {
   if (viewport_id_.empty() || headless_home_browser_ ||
       !transplant_controller_) {
     return;
@@ -3584,10 +3600,17 @@ void TangentBrowserView::HandleSpaceSelected(const std::string& space_id) {
   // remains presented (logically and natively) until the new attachment
   // succeeds; the pending-identity paint is the projection sink's
   // SyncSpacesToGpui on the pending revision.
-  service->SelectSpace(
-      viewport_id_, space_id,
-      base::BindOnce(&TangentBrowserView::OnSpaceSelectionFinished,
-                     weak_factory_.GetWeakPtr(), space_id));
+  //
+  // The startup default rides the same pipeline through the YIELDING entry:
+  // it fills an untouched viewport but must never stomp a selection the
+  // user already made or has in flight.
+  auto callback = base::BindOnce(&TangentBrowserView::OnSpaceSelectionFinished,
+                                 weak_factory_.GetWeakPtr(), space_id);
+  if (startup_default) {
+    service->SelectStartupSpace(viewport_id_, space_id, std::move(callback));
+  } else {
+    service->SelectSpace(viewport_id_, space_id, std::move(callback));
+  }
 }
 
 void TangentBrowserView::OnSpaceSelectionFinished(

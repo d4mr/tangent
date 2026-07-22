@@ -419,6 +419,12 @@ Status WorkspaceState::AdvanceSelection(const SelectionToken& token,
 }
 
 Status WorkspaceState::CommitSelection(const SelectionToken& token) {
+  return CommitSelectionWithPresentation(token, std::nullopt);
+}
+
+Status WorkspaceState::CommitSelectionWithPresentation(
+    const SelectionToken& token,
+    std::optional<DisplayedPresentation> presentation) {
   if (!TokenIsCurrent(token)) {
     return Status::kStaleRequest;
   }
@@ -426,13 +432,23 @@ Status WorkspaceState::CommitSelection(const SelectionToken& token) {
   if (viewport.pending->stage != SelectionStage::kReadyToAttach) {
     return Status::kInvalidStage;
   }
-  // The previous displayed presentation belonged to the previous committed
-  // space's hosts; the committing transition records its freshly resolved
-  // tab via SetDisplayedTab immediately after this commit. The per-space
-  // memory is deliberately NOT touched: the entry written while the previous
-  // space was displayed is exactly what a later return to it consults.
-  viewport.displayed.reset();
+  const Status presentation_status = ValidateDisplayedPresentation(
+      token.viewport_id, token.target_space_id, presentation);
+  if (presentation_status != Status::kOk) {
+    return presentation_status;
+  }
+
+  // Validation is complete. The previous space's memory remains untouched;
+  // this one mutation lands the new committed space, complete presentation,
+  // target-space memory, and pending-token retirement in one revision.
   viewport.committed_space_id = token.target_space_id;
+  viewport.displayed = std::move(presentation);
+  if (const DisplayedTab* active = viewport.active_displayed_tab()) {
+    viewport.last_displayed_by_space.insert_or_assign(token.target_space_id,
+                                                       *active);
+  } else {
+    viewport.last_displayed_by_space.erase(token.target_space_id);
+  }
   viewport.pending.reset();
   ClearOrphanedRemoteActive();
   BumpRevision();
@@ -486,91 +502,92 @@ const ViewportRecord* WorkspaceState::DisplayingViewport(
 
 Status WorkspaceState::SetDisplayedTab(const ViewportId& viewport_id,
                                        std::optional<DisplayedTab> displayed) {
+  std::optional<DisplayedPresentation> presentation;
+  if (displayed) {
+    presentation = DisplayedPresentation(std::move(*displayed));
+  }
+  return SetDisplayedPresentation(viewport_id, std::move(presentation));
+}
+
+Status WorkspaceState::SetDisplayedSplit(const ViewportId& viewport_id,
+                                         DisplayedSplit split) {
+  return SetDisplayedPresentation(
+      viewport_id, DisplayedPresentation(std::move(split)));
+}
+
+Status WorkspaceState::SetDisplayedPresentation(
+    const ViewportId& viewport_id,
+    std::optional<DisplayedPresentation> presentation) {
   auto it = viewports_.find(viewport_id);
   if (it == viewports_.end()) {
     return Status::kNotFound;
   }
   ViewportRecord& viewport = it->second;
-  if (!displayed.has_value()) {
-    bool changed = false;
-    if (viewport.displayed.has_value()) {
-      viewport.displayed.reset();
-      changed = true;
-    }
-    // The presentation resolved to Landing: nothing to return to for THIS
-    // space (a remembered-but-gone tab would only fail validation later).
-    if (viewport.committed_space_id && viewport.last_displayed_by_space.erase(
-                                           *viewport.committed_space_id) > 0) {
-      changed = true;
-    }
-    changed |= ClearOrphanedRemoteActive();
-    if (changed) {
-      BumpRevision();
-    }
+  const Status status = ValidateDisplayedPresentation(
+      viewport_id, viewport.committed_space_id, presentation);
+  if (status != Status::kOk) {
+    return status;
+  }
+  if (viewport.displayed == presentation) {
     return Status::kOk;
   }
-  if (IsEmpty(displayed->tab_id)) {
-    return Status::kInvalidArgument;
+  viewport.displayed = std::move(presentation);
+  if (const DisplayedTab* active = viewport.active_displayed_tab()) {
+    viewport.last_displayed_by_space.insert_or_assign(
+        *viewport.committed_space_id, *active);
+  } else if (viewport.committed_space_id) {
+    // Landing has no remembered target for this space.
+    viewport.last_displayed_by_space.erase(*viewport.committed_space_id);
   }
-  if (!viewport.committed_space_id) {
-    return Status::kInvalidStage;
-  }
-  const ViewportRecord* claimant = DisplayingViewport(displayed->tab_id);
-  if (claimant && claimant->id != viewport_id) {
-    return Status::kClaimedByOtherViewport;
-  }
-  if (viewport.displayed == DisplayedPresentation(*displayed)) {
-    return Status::kOk;
-  }
-  viewport.displayed = DisplayedPresentation(*displayed);
-  // Per-(viewport, space) memory: the space-commit resolution consults this
-  // BEFORE the host-active fallback.
-  viewport.last_displayed_by_space.insert_or_assign(
-      *viewport.committed_space_id, std::move(*displayed));
   ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
 
-Status WorkspaceState::SetDisplayedSplit(const ViewportId& viewport_id,
-                                         DisplayedSplit split) {
-  auto it = viewports_.find(viewport_id);
-  if (it == viewports_.end()) {
+Status WorkspaceState::ValidateDisplayedPresentation(
+    const ViewportId& viewport_id,
+    const std::optional<SpaceId>& committed_space_id,
+    const std::optional<DisplayedPresentation>& presentation) const {
+  if (!viewports_.contains(viewport_id)) {
     return Status::kNotFound;
   }
-  ViewportRecord& viewport = it->second;
-  if (split.active_pane != 0 && split.active_pane != 1) {
+  if (!presentation) {
+    return Status::kOk;
+  }
+  // Shape before stage: a malformed request is kInvalidArgument regardless
+  // of the viewport's commitment state (argument validity is
+  // state-independent, and callers/tests rely on that precedence).
+  std::vector<const DisplayedTab*> claims;
+  if (const DisplayedTab* single =
+          std::get_if<DisplayedTab>(&*presentation)) {
+    if (IsEmpty(single->tab_id)) {
+      return Status::kInvalidArgument;
+    }
+    claims.push_back(single);
+  } else if (const DisplayedSplit* split =
+                 std::get_if<DisplayedSplit>(&*presentation)) {
+    if (IsEmpty(split->split_id) ||
+        (split->active_pane != 0 && split->active_pane != 1) ||
+        IsEmpty(split->panes[0].tab_id) ||
+        IsEmpty(split->panes[1].tab_id) ||
+        split->panes[0].tab_id == split->panes[1].tab_id) {
+      return Status::kInvalidArgument;
+    }
+    claims = {&split->panes[0], &split->panes[1]};
+  } else {
+    // RemoteActive is created only by the two-viewport transfer operation.
     return Status::kInvalidArgument;
   }
-  if (IsEmpty(split.panes[0].tab_id) || IsEmpty(split.panes[1].tab_id) ||
-      split.panes[0].tab_id == split.panes[1].tab_id) {
-    return Status::kInvalidArgument;
-  }
-  if (!viewport.committed_space_id) {
+
+  if (!committed_space_id) {
     return Status::kInvalidStage;
   }
-  // BOTH panes must be free of foreign claims — display exclusivity spans
-  // every pane Chromium considers visible together, and DisplayingViewport
-  // itself scans all panes of every other viewport.
-  for (const DisplayedTab& pane : split.panes) {
-    const ViewportRecord* claimant = DisplayingViewport(pane.tab_id);
+  for (const DisplayedTab* tab : claims) {
+    const ViewportRecord* claimant = DisplayingViewport(tab->tab_id);
     if (claimant && claimant->id != viewport_id) {
       return Status::kClaimedByOtherViewport;
     }
   }
-  if (viewport.displayed == DisplayedPresentation(split)) {
-    return Status::kOk;
-  }
-  // Per-(viewport, space) memory records the ACTIVE pane only — not a
-  // split-shaped entry: the split FACT lives in the host TabStripModel, so a
-  // remembered pane tab re-resolves the whole split at commit time (the
-  // presentation backend's split resolution, Phase 3.5).
-  const DisplayedTab active = split.panes[split.active_pane];
-  viewport.displayed = DisplayedPresentation(std::move(split));
-  viewport.last_displayed_by_space.insert_or_assign(
-      *viewport.committed_space_id, active);
-  ClearOrphanedRemoteActive();
-  BumpRevision();
   return Status::kOk;
 }
 
@@ -605,7 +622,8 @@ Status WorkspaceState::TransferDisplayedPresentation(
     resolved_claims.push_back(single);
   } else if (DisplayedSplit* split =
                  std::get_if<DisplayedSplit>(&winner_presentation)) {
-    if ((split->active_pane != 0 && split->active_pane != 1) ||
+    if (IsEmpty(split->split_id) ||
+        (split->active_pane != 0 && split->active_pane != 1) ||
         IsEmpty(split->panes[0].tab_id) || IsEmpty(split->panes[1].tab_id) ||
         split->panes[0].tab_id == split->panes[1].tab_id) {
       return Status::kInvalidArgument;
@@ -734,6 +752,9 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
       }
       if (const DisplayedSplit* split =
               std::get_if<DisplayedSplit>(&*viewport.displayed)) {
+        if (IsEmpty(split->split_id)) {
+          return fail("empty split identity");
+        }
         if (split->active_pane != 0 && split->active_pane != 1) {
           return fail("split active pane out of range");
         }

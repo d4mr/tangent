@@ -209,6 +209,72 @@ TEST(WorkspaceStateTest, MultipleViewportsMayCommitTheSameSpace) {
   ExpectValid(state);
 }
 
+TEST(WorkspaceStateTest,
+     AtomicSelectionRejectsInvalidSplitAndForeignClaimWithoutMutation) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+
+  SelectionToken claimant = BeginAndReady(state, Viewport(2), Space(1));
+  ASSERT_EQ(state.CommitSelectionWithPresentation(
+                claimant, DisplayedPresentation(SpaceTab("claimed"))),
+            Status::kOk);
+  SelectionToken token = BeginAndReady(state, Viewport(1), Space(2));
+
+  const WorkspaceSnapshot before_invalid = state.Snapshot();
+  EXPECT_EQ(state.CommitSelectionWithPresentation(
+                token, DisplayedPresentation(Split(
+                           "split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
+                           /*active_pane=*/2))),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.Snapshot(), before_invalid);
+
+  const WorkspaceSnapshot before_claim = state.Snapshot();
+  EXPECT_EQ(state.CommitSelectionWithPresentation(
+                token, DisplayedPresentation(Split(
+                           "split-1", SpaceTab("tab-1"),
+                           SpaceTab("claimed"), /*active_pane=*/0))),
+            Status::kClaimedByOtherViewport);
+  EXPECT_EQ(state.Snapshot(), before_claim);
+  // The token survives both rejections unchanged; the caller may fail it or
+  // retry only after repairing the backend contract.
+  ASSERT_TRUE(state.FindViewport(Viewport(1))->pending);
+  EXPECT_EQ(state.FindViewport(Viewport(1))->pending->token, token);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest,
+     AtomicSelectionCommitsSpaceAndPresentationInOneRevision) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
+  const uint64_t before_revision = state.revision();
+  const DisplayedSplit split =
+      Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
+            /*active_pane=*/1);
+
+  ASSERT_EQ(state.CommitSelectionWithPresentation(
+                token, DisplayedPresentation(split)),
+            Status::kOk);
+
+  EXPECT_EQ(state.revision(), before_revision + 1);
+  const ViewportRecord* viewport = state.FindViewport(Viewport(1));
+  ASSERT_NE(viewport, nullptr);
+  EXPECT_EQ(viewport->committed_space_id, Space(1));
+  EXPECT_EQ(viewport->displayed, DisplayedPresentation(split));
+  EXPECT_FALSE(viewport->pending);
+  const DisplayedTab* remembered =
+      state.LastDisplayedForSpace(Viewport(1), Space(1));
+  ASSERT_NE(remembered, nullptr);
+  EXPECT_EQ(*remembered, SpaceTab("tab-2"));
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(1));
+  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2"))->id, Viewport(1));
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
   WorkspaceState state;
   ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
@@ -366,6 +432,11 @@ TEST(WorkspaceStateTest, DisplayedSplitValidatesPanesAndActivePane) {
   SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
   ASSERT_EQ(state.CommitSelection(token), Status::kOk);
 
+  // Empty host split identity rejected.
+  EXPECT_EQ(
+      state.SetDisplayedSplit(
+          Viewport(1), Split("", SpaceTab("tab-1"), SpaceTab("tab-2"))),
+      Status::kInvalidArgument);
   // Duplicate panes rejected — a split of a tab with itself is not a thing.
   EXPECT_EQ(
       state.SetDisplayedSplit(

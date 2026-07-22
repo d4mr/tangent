@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTENT_TRANSPLANT_H_
 
 #include <array>
+#include <cstddef>
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
@@ -103,6 +104,10 @@ class TransplantController {
 
   bool has_transplant() const { return pane_contents(0) || pane_contents(1); }
   bool is_split() const { return pane_contents(0) && pane_contents(1); }
+  size_t pane_count() const {
+    return static_cast<size_t>(pane_contents(0) != nullptr) +
+           static_cast<size_t>(pane_contents(1) != nullptr);
+  }
   int active_pane() const { return active_pane_; }
   double split_ratio() const { return split_ratio_; }
 
@@ -111,6 +116,10 @@ class TransplantController {
   // pane. Null when nothing is attached.
   content::WebContents* transplanted_contents() const;
   content::WebContents* pane_contents(int pane) const;
+  // True only when the pane's recorded contents NSView is actually parented
+  // in this viewport's native window. A stale slot whose view was reparented
+  // elsewhere therefore fails attachment agreement.
+  bool pane_is_attached(int pane) const;
 
   // The Browser that owns `contents` NOW, derived via
   // TabInterface::GetBrowserWindowInterface (tab-model.md — never a BrowserList

@@ -260,9 +260,10 @@ void DispatchTopologyEvents(ExtensionTopology::EventBatch batch) {
   }
 }
 
-std::optional<ViewportId> ParseViewportId(const std::string& value) {
+std::optional<TopologyViewportId> ParseViewportId(const std::string& value) {
   base::Uuid uuid = base::Uuid::ParseLowercase(value);
-  return uuid.is_valid() ? std::make_optional(ViewportId(uuid)) : std::nullopt;
+  return uuid.is_valid() ? std::make_optional(TopologyViewportId(uuid))
+                         : std::nullopt;
 }
 
 std::optional<SpaceUuid> ParseSpaceId(const std::string& value) {
@@ -690,7 +691,7 @@ bool TangentExtensionApi::Present(const std::string& viewport_id) {
 
 // static
 void TangentExtensionApi::UnmountViewport(const std::string& viewport_id) {
-  std::optional<ViewportId> viewport = ParseViewportId(viewport_id);
+  std::optional<TopologyViewportId> viewport = ParseViewportId(viewport_id);
   if (!viewport) {
     return;
   }

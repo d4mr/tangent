@@ -253,8 +253,9 @@ class WorkspaceState {
                          std::optional<DisplayedTab> displayed);
 
   // The Split setter. Validated:
-  // registered viewport, committed space, active_pane in {0, 1}, panes with
-  // distinct non-empty tab ids, and NEITHER pane displayed by another
+  // registered viewport, committed space, non-empty split identity,
+  // active_pane in {0, 1}, panes with distinct non-empty tab ids, and NEITHER
+  // pane displayed by another
   // viewport (kClaimedByOtherViewport; the scan counts all panes of all
   // other viewports). On success the ACTIVE pane is recorded in the
   // per-space last-displayed memory — deliberately not a split-shaped entry:
@@ -263,6 +264,14 @@ class WorkspaceState {
   // current value is an Ok no-op without a revision bump, like
   // SetDisplayedTab.
   Status SetDisplayedSplit(const ViewportId& viewport_id, DisplayedSplit split);
+
+  // Unified validate-then-mutate entry for checked native replacement
+  // results. Accepts Landing (null), Single, or Split; RemoteActive is only
+  // produced by TransferDisplayedPresentation. Validation of the complete
+  // value and every foreign claim finishes before any record is changed.
+  Status SetDisplayedPresentation(
+      const ViewportId& viewport_id,
+      std::optional<DisplayedPresentation> presentation);
 
   // Atomically transfers an existing claim from `loser_viewport_id` to
   // `winner_viewport_id`. `winner_presentation` is the checked backend's
@@ -286,6 +295,13 @@ class WorkspaceState {
                                       const SpaceId& target_space_id);
   Status AdvanceSelection(const SelectionToken& token,
                           SelectionStage next_stage);
+  // Commits the selected space AND the checked backend's complete
+  // presentation in one revision. Token/stage, presentation integrity, and
+  // claim availability are all validated before mutation; rejection leaves
+  // the full state byte-for-value unchanged.
+  Status CommitSelectionWithPresentation(
+      const SelectionToken& token,
+      std::optional<DisplayedPresentation> presentation);
   Status CommitSelection(const SelectionToken& token);
   Status FailSelection(const SelectionToken& token);
 
@@ -308,6 +324,10 @@ class WorkspaceState {
 
  private:
   bool TokenIsCurrent(const SelectionToken& token) const;
+  Status ValidateDisplayedPresentation(
+      const ViewportId& viewport_id,
+      const std::optional<SpaceId>& committed_space_id,
+      const std::optional<DisplayedPresentation>& presentation) const;
   // RemoteActive is valid only while another viewport holds the referenced
   // claim. Presentation/teardown mutations clear orphan overlays to Landing
   // (and apply Landing's existing memory erase) inside the same revision.

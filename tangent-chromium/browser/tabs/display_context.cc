@@ -4,6 +4,8 @@
 #include "tangent/browser/tabs/display_context.h"
 
 #include <algorithm>
+#include <array>
+#include <variant>
 
 #include "base/check.h"
 #include "base/logging.h"
@@ -12,7 +14,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -32,7 +33,6 @@ namespace {
 // ui/views seam, and it must never write anything.
 bool AttachmentAgrees(Browser* viewport_browser,
                       const std::string& viewport_id,
-                      Browser* owner_browser,
                       TangentWorkspaceService* service) {
   BrowserView* view = BrowserView::GetBrowserViewForBrowser(viewport_browser);
   TangentBrowserView* tangent_view =
@@ -42,24 +42,39 @@ bool AttachmentAgrees(Browser* viewport_browser,
   if (!transplant) {
     return false;
   }
-  if (owner_browser->tab_strip_model()->empty() &&
-      !service->DisplayedTabIsFavorite(viewport_id)) {
-    // An empty space presents Landing — unless this viewport displays a
-    // FAVORITE (whose instance lives in the profile's favorites host, so
-    // the empty space host proves nothing); that case falls through to the
-    // displayed-tab agreement check below.
-    return !transplant->has_transplant();
-  }
-  if (tangent_view->ghost_active() || !transplant->has_transplant()) {
+  const workspace::ViewportRecord* viewport =
+      service->state().FindViewport(workspace::ViewportId(viewport_id));
+  if (!viewport || !viewport->committed_space_id) {
     return false;
   }
-  // The native attachment must agree with this viewport's DISPLAYED tab —
-  // not the host's active tab, which follows the focused viewport and may
-  // be presented by another window sharing this space. DisplayedContents resolves the recorded
-  // tab in the correct host (space or favorites) and fails closed while it
-  // is gone (pending refresh), which is the entire agreement check.
-  content::WebContents* expected = service->DisplayedContents(viewport_id);
-  return expected && transplant->transplanted_contents() == expected;
+  if (!viewport->displayed) {
+    // Landing is a presentation fact, not an inference from host emptiness:
+    // a non-empty space can land when every presentable tab is claimed.
+    return transplant->pane_count() == 0;
+  }
+  if (tangent_view->ghost_active() || viewport->remote_active_tab()) {
+    return false;
+  }
+  if (std::holds_alternative<workspace::DisplayedTab>(*viewport->displayed)) {
+    content::WebContents* expected = service->DisplayedContents(viewport_id);
+    return expected && transplant->pane_count() == 1 &&
+           transplant->active_pane() == 0 &&
+           transplant->pane_is_attached(0) &&
+           transplant->pane_contents(0) == expected &&
+           transplant->transplanted_contents() == expected;
+  }
+  const workspace::DisplayedSplit* split =
+      std::get_if<workspace::DisplayedSplit>(&*viewport->displayed);
+  const std::optional<std::array<content::WebContents*, 2>> expected =
+      service->DisplayedSplitContents(viewport_id);
+  return split && expected && transplant->pane_count() == 2 &&
+         transplant->pane_is_attached(0) &&
+         transplant->pane_is_attached(1) &&
+         transplant->pane_contents(0) == (*expected)[0] &&
+         transplant->pane_contents(1) == (*expected)[1] &&
+         transplant->active_pane() == split->active_pane &&
+         transplant->transplanted_contents() ==
+             (*expected)[split->active_pane];
 }
 
 }  // namespace
@@ -141,7 +156,7 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
     return result;
   }
   if (!AttachmentAgrees(result.viewport_browser, result.viewport_id,
-                        result.owner_browser, service)) {
+                        service)) {
     // The native attachment disagrees with the committed presentation
     // (selection gap, pending transplant, ghost, mid-teardown): fail closed.
     result.owner_browser = nullptr;
@@ -228,9 +243,10 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
     return false;
   }
   if (!context.contents) {
-    // The Landing-agreement case: an empty committed space displaying
-    // nothing (a favorite-less empty host with no transplant).
-    return context.owner_browser->tab_strip_model()->empty();
+    // Resolve admitted this only through the logical Landing branch with no
+    // native panes. Host emptiness is not the presentation fact: a non-empty
+    // space may legitimately land when every tab is claimed elsewhere.
+    return true;
   }
   return !context.contents->IsBeingDestroyed() && context.contents_host;
 }

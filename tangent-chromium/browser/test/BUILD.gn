@@ -14,10 +14,12 @@ source_set("browser_tests") {
     "tangent_discard_identity_browsertest.mm",
     "tangent_split_presenter_browsertest.mm",
     "tangent_steal_characterization_browsertest.mm",
+    "tangent_workspace_presentation_browsertest.mm",
   ]
 
   deps = [
     "//base",
+    "//base/test:test_support",
     "//chrome/browser",
     "//chrome/browser/devtools:test_support",
     "//chrome/browser/profiles:profile",

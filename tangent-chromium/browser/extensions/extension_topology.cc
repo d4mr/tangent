@@ -113,6 +113,10 @@ void ExtensionTopology::SetProjectionSource(ProjectionSource* source) {
 
 void ExtensionTopology::EmitDiffs() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (emit_suppression_depth_ > 0) {
+    emit_dirty_ = true;
+    return;
+  }
   if (!source_) {
     return;
   }
@@ -146,6 +150,20 @@ void ExtensionTopology::EmitDiffs() {
   emit_diff_cache_ = std::move(current);
   ReconcileLifetimeObservers();
   FlushBatch(std::move(batch));
+}
+
+void ExtensionTopology::BeginEmitSuppression() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  ++emit_suppression_depth_;
+}
+
+void ExtensionTopology::EndEmitSuppression() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK_GT(emit_suppression_depth_, 0u);
+  --emit_suppression_depth_;
+  if (emit_suppression_depth_ == 0 && std::exchange(emit_dirty_, false)) {
+    EmitDiffs();
+  }
 }
 
 std::optional<LogicalWindowSnapshot> ExtensionTopology::WindowById(
@@ -274,6 +292,8 @@ void ExtensionTopology::ResetForTesting() {
   tab_by_contents_.clear();
   window_index_.clear();
   emit_diff_cache_.clear();
+  emit_suppression_depth_ = 0;
+  emit_dirty_ = false;
 }
 
 std::optional<ExtensionTopology::EmittedProjectionCache>
