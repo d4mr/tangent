@@ -31,22 +31,23 @@ impl gpui::EventEmitter<ThemePickerEvent> for ThemePickerView {}
 
 /// Diameter of the circular manifold field.
 const FIELD_SIZE: f32 = 260.0;
-/// Diameter of the primary puck.
-const FIELD_PUCK: f32 = 44.0;
+/// Diameter of a seed puck in the manifold field.
+const FIELD_PUCK: f32 = 38.0;
 /// Inset of the puck's travel radius from the field edge (keeps the large
 /// puck from clipping against the circular boundary).
 const FIELD_INSET: f32 = 24.0;
 /// Hue snap half-band around preset hues, degrees.
 const HUE_SNAP_DEG: f32 = 7.0;
 
-/// Saturation dial track size and thumb diameter.
+/// Saturation dial track size and vertically stable pill-thumb geometry.
 const DIAL_W: f32 = 224.0;
 const DIAL_H: f32 = 28.0;
-const DIAL_THUMB: f32 = 16.0;
+const DIAL_THUMB_W: f32 = 8.0;
+const DIAL_THUMB_H: f32 = 20.0;
 /// Whole-frame glass slider geometry (kept aligned with the saturation dial).
 const GLASS_W: f32 = DIAL_W;
 const GLASS_H: f32 = 20.0;
-const GLASS_THUMB: f32 = DIAL_THUMB;
+const GLASS_THUMB: f32 = 16.0;
 /// Wave amplitude at s = 1 (`A(s) = 6px·s`).
 const WAVE_AMP: f32 = 6.0;
 /// Wavelength endpoints (`λ(s) = 30px − 10px·s`): denser AND taller right.
@@ -74,16 +75,13 @@ const KNOB_RING_GRAB: f32 = 13.0;
 /// Live preview strip height.
 const PREVIEW_H: f32 = 44.0;
 
-/// Seed swatch chip side length.
-const SWATCH_SIZE: f32 = 24.0;
-/// Initial hue rotation of a seed appended by the "+" chip, degrees. Chosen
-/// against the perceptual hue-drift threshold (~10° of spread reads as a
-/// visibly different hue): comfortably above it so the new chip is
-/// unmistakably distinct from its parent, small enough that the resulting
-/// gradient still reads as one controlled sweep rather than a clash. (A
-/// gradient WANTS deliberate drift — the no-drift rule applies to tint ramps
-/// of one hue, not to multi-seed sweeps.)
-const NEW_SEED_HUE_ROTATION: f32 = 24.0;
+/// Product cap for the picker. The catalog/FFI deliberately continue to
+/// support four legacy seeds; opening a four-seed theme projects its first
+/// three into this UI and the next edit persists that visible arrangement.
+const UI_MAX_SEEDS: usize = 3;
+/// One-to-two color derivation uses an analogous interval: distinct enough to
+/// read as a gradient while staying calmer than a complementary jump.
+const NEW_SEED_ANALOGOUS_DEG: f32 = 36.0;
 
 /// Window-space bounds of the picker's drag surfaces, captured each paint by
 /// [`ThemePickerView::picker_bounds_probe`]. Behind an `Rc<RefCell<..>>`
@@ -129,11 +127,14 @@ impl SeedPos {
 #[derive(Clone)]
 struct Working {
     space_id: uuid::Uuid,
-    /// The seed list, in gradient order (1..=[`SpaceTheme::MAX_SEEDS`]).
+    /// The visible seed list, in gradient order (1..=[`UI_MAX_SEEDS`]).
     seeds: Vec<SeedPos>,
     /// Index of the ACTIVE seed — the one the manifold field and saturation
-    /// dial edit, and the one the swatch row highlights. Always in bounds.
+    /// dial edit, and the one whose puck carries the stronger ring.
     active: usize,
+    /// Linked pucks translate together in OKLCH, preserving pairwise delta-L
+    /// and shortest-arc delta-H. This is picker-local and defaults on.
+    linked: bool,
     /// Texture value 0..=1 — continuous during a knob drag, always one of
     /// [`KNOB_DETENTS`] at rest.
     g: f32,
@@ -156,6 +157,67 @@ impl Working {
 /// Shortest circular distance from hue `a` to hue `b`, degrees in [-180, 180).
 fn hue_delta(a: f32, b: f32) -> f32 {
     (a - b + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// Translate a linked seed arrangement toward one dragged pointer position.
+/// One group-wide L delta is bounded by the first seed that reaches the puck
+/// band, preserving every pairwise delta-L; one circular H delta rotates all
+/// hues exactly. Chroma is intentionally re-derived by [`SeedPos::seed`]
+/// through Tangent's gamut-aware constraint.
+fn translate_linked_seeds(
+    seeds: &mut [SeedPos],
+    active: usize,
+    requested_l: f32,
+    requested_h: f32,
+) {
+    let Some(anchor) = seeds.get(active).copied() else {
+        return;
+    };
+    let min_delta = seeds
+        .iter()
+        .map(|seed| oklch::PUCK_L_MIN - seed.l)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_delta = seeds
+        .iter()
+        .map(|seed| oklch::PUCK_L_MAX - seed.l)
+        .fold(f32::INFINITY, f32::min);
+    let l_delta = (requested_l - anchor.l).clamp(min_delta, max_delta);
+    let h_delta = hue_delta(requested_h, anchor.h_deg);
+    for seed in seeds {
+        seed.l = (seed.l + l_delta).clamp(oklch::PUCK_L_MIN, oklch::PUCK_L_MAX);
+        seed.h_deg = (seed.h_deg + h_delta).rem_euclid(360.0);
+    }
+}
+
+/// Color-theory derivation for the + control. Mean L and mean chroma
+/// percentage (`s`) keep the new hue perceptually level with its peers.
+fn derive_new_seed(seeds: &[SeedPos]) -> Option<SeedPos> {
+    if seeds.is_empty() || seeds.len() >= UI_MAX_SEEDS {
+        return None;
+    }
+    let count = seeds.len() as f32;
+    let l = seeds.iter().map(|seed| seed.l).sum::<f32>() / count;
+    let s = seeds.iter().map(|seed| seed.s).sum::<f32>() / count;
+    let h_deg = if seeds.len() == 1 {
+        seeds[0].h_deg + NEW_SEED_ANALOGOUS_DEG
+    } else {
+        let a = seeds[seeds.len() - 2].h_deg;
+        let b = seeds[seeds.len() - 1].h_deg;
+        let delta = hue_delta(b, a);
+        let step = if (18.0..=120.0).contains(&delta.abs()) {
+            delta
+        } else if delta < 0.0 {
+            -60.0
+        } else {
+            60.0
+        };
+        b + step
+    };
+    Some(SeedPos {
+        l: l.clamp(oklch::PUCK_L_MIN, oklch::PUCK_L_MAX),
+        s: s.clamp(0.0, 1.0),
+        h_deg: h_deg.rem_euclid(360.0),
+    })
 }
 
 /// The nearest knob detent to a continuous grain value.
@@ -207,6 +269,18 @@ impl BrowserFrame {
         self.theme_picker.update(cx, |picker, cx| picker.toggle(cx));
     }
 
+    /// Host-driven space-menu entry point. It names the menu's target space, so
+    /// an inactive rail item can be themed without changing viewport
+    /// presentation.
+    pub(crate) fn open_theme_picker_for_space(
+        &mut self,
+        space_id: uuid::Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        self.theme_picker
+            .update(cx, |picker, cx| picker.open_for_space(space_id, cx));
+    }
+
     /// The active space's theme (a clone), or `None` when no space is active.
     pub(super) fn active_space_theme(&self) -> Option<SpaceTheme> {
         active_space_theme_in(&self.state)
@@ -234,6 +308,9 @@ pub(super) struct ThemePickerView {
     bridge: HostBridge,
     /// Whether the popover is open. Closed renders as `gpui::Empty`.
     open: bool,
+    /// Space named by the menu that opened the picker. Kept separate from the
+    /// viewport's active space so editing an inactive rail item is coherent.
+    target_space_id: Option<uuid::Uuid>,
     /// Which picker control is being dragged, if any. `Some` renders the
     /// view's full-window capture layer so the drag can travel over the
     /// web-content hole.
@@ -272,6 +349,7 @@ impl ThemePickerView {
             theme,
             bridge,
             open: false,
+            target_space_id: None,
             drag: None,
             bounds: Rc::new(RefCell::new(PickerBounds::default())),
             working: None,
@@ -293,13 +371,30 @@ impl ThemePickerView {
 
     /// Toggle the picker popover.
     pub(super) fn toggle(&mut self, cx: &mut Context<Self>) {
-        self.open = !self.open;
         if self.open {
-            self.appearance_overridden = false;
-            self.sync_working();
-        } else {
+            self.open = false;
             self.reset_transients();
+        } else {
+            let active_space_id = self.state.borrow().active_space_id;
+            if let Some(space_id) = active_space_id {
+                self.open_for_space(space_id, cx);
+                return;
+            }
         }
+        cx.notify();
+    }
+
+    pub(super) fn open_for_space(&mut self, space_id: uuid::Uuid, cx: &mut Context<Self>) {
+        let exists =
+            BROWSER.with(|browser| browser.borrow().spaces.iter().any(|s| s.id == space_id));
+        if !exists {
+            return;
+        }
+        self.open = true;
+        self.target_space_id = Some(space_id);
+        self.appearance_overridden = false;
+        self.reset_transients();
+        self.sync_working();
         cx.notify();
     }
 
@@ -308,6 +403,7 @@ impl ThemePickerView {
             return;
         }
         self.open = false;
+        self.target_space_id = None;
         self.reset_transients();
         cx.notify();
     }
@@ -326,13 +422,14 @@ impl ThemePickerView {
     /// on the nearest detent). The first seed starts active. `None` when no
     /// space is active.
     fn sync_working(&mut self) {
-        let active = self.state.borrow().active_space_id;
-        self.working = match (active, self.active_space_theme()) {
+        let target = self.target_space_id;
+        self.working = match (target, self.target_space_theme()) {
             (Some(space_id), Some(theme)) => Some(Working {
                 space_id,
                 seeds: theme
                     .manifold_seeds()
                     .into_iter()
+                    .take(UI_MAX_SEEDS)
                     .map(|(seed, s)| SeedPos {
                         l: seed.l,
                         s,
@@ -340,6 +437,7 @@ impl ThemePickerView {
                     })
                     .collect(),
                 active: 0,
+                linked: true,
                 g: nearest_detent(theme.grain),
                 translucency: theme.translucency.clamp(0.0, 1.0),
             }),
@@ -350,14 +448,18 @@ impl ThemePickerView {
     /// Mutate the active space's theme in place; returns the space id and the
     /// resulting theme so callers can serialize a `space_theme_changed` event.
     /// `None` when there is no active space.
-    fn edit_active_space_theme(
+    fn edit_target_space_theme(
         &self,
         edit: impl FnOnce(&mut SpaceTheme),
     ) -> Option<(uuid::Uuid, SpaceTheme)> {
-        let active = self.state.borrow().active_space_id?;
+        let target = self
+            .working
+            .as_ref()
+            .map(|w| w.space_id)
+            .or(self.target_space_id)?;
         BROWSER.with(|browser| {
             let mut browser = browser.borrow_mut();
-            let space = browser.spaces.iter_mut().find(|space| space.id == active)?;
+            let space = browser.spaces.iter_mut().find(|space| space.id == target)?;
             edit(&mut space.theme);
             // sidebar_glass / palette_glass stay on the append-only wire and
             // in persistence, but glass v2 gives them no independent state.
@@ -365,13 +467,21 @@ impl ThemePickerView {
             space.theme.translucency = glass;
             space.theme.sidebar_glass = glass;
             space.theme.palette_glass = glass;
-            Some((active, space.theme.clone()))
+            Some((target, space.theme.clone()))
         })
     }
 
-    /// The active space's theme (a clone), or `None` when no space is active.
-    fn active_space_theme(&self) -> Option<SpaceTheme> {
-        active_space_theme_in(&self.state)
+    /// The menu-target space's theme (a clone).
+    fn target_space_theme(&self) -> Option<SpaceTheme> {
+        let target = self.target_space_id?;
+        BROWSER.with(|browser| {
+            browser
+                .borrow()
+                .spaces
+                .iter()
+                .find(|space| space.id == target)
+                .map(|space| space.theme.clone())
+        })
     }
 
     fn emit_active_space_theme(&self, id: uuid::Uuid, theme: &SpaceTheme) {
@@ -403,7 +513,7 @@ impl ThemePickerView {
             .iter()
             .map(|pos| pos.seed().to_hsla())
             .collect();
-        self.edit_active_space_theme(|theme| theme.seed_colors = seeds)
+        self.edit_target_space_theme(|theme| theme.seed_colors = seeds)
     }
 
     /// Appearance segmented control — updates and persists immediately.
@@ -420,7 +530,7 @@ impl ThemePickerView {
             }
         }
         self.write_working_seeds();
-        if let Some((id, theme)) = self.edit_active_space_theme(|t| t.appearance = appearance) {
+        if let Some((id, theme)) = self.edit_target_space_theme(|t| t.appearance = appearance) {
             self.emit_active_space_theme(id, &theme);
         }
         cx.emit(ThemePickerEvent::Edited);
@@ -431,7 +541,7 @@ impl ThemePickerView {
     /// Presets are single-seed one-tap themes: the tap replaces the WHOLE
     /// seed list, so the result is a flat frame in the preset's color.
     fn apply_preset(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
-        if let Some((id, theme)) = self.edit_active_space_theme(|t| {
+        if let Some((id, theme)) = self.edit_target_space_theme(|t| {
             // Presets replace the COLOR; the one material strength survives.
             let translucency = t.translucency;
             *t = preset.space_theme();
@@ -445,6 +555,7 @@ impl ThemePickerView {
                     h_deg: preset.h_deg,
                 }],
                 active: 0,
+                linked: true,
                 g: preset.grain,
                 translucency: theme.translucency,
             });
@@ -454,38 +565,31 @@ impl ThemePickerView {
         cx.notify();
     }
 
-    // --- The seed swatch row -------------------------------------------------
+    // --- Seed controls -------------------------------------------------------
 
-    /// Select a swatch chip: the manifold field's puck and the saturation
-    /// dial re-sync to that seed on the next render. Pure picker state — the
-    /// theme itself is unchanged, so nothing persists or emits.
-    fn select_seed(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn toggle_seed_link(&mut self, cx: &mut Context<Self>) {
         if let Some(working) = self.working.as_mut() {
-            if ix < working.seeds.len() && working.active != ix {
-                working.active = ix;
-                cx.notify();
-            }
+            working.linked = !working.linked;
+            cx.notify();
         }
     }
 
-    /// Append a new seed via the "+" chip (capped at
-    /// [`SpaceTheme::MAX_SEEDS`]): initialized from the ACTIVE seed, hue
-    /// rotated by [`NEW_SEED_HUE_ROTATION`] so it is visibly distinct, and
-    /// constrained like any other manifold position. Inheriting the parent's
-    /// `s` (a fraction of each hue's own chroma ceiling) keeps the new seed's
-    /// perceived vividness equal to its parent's even at the rotated hue.
-    /// The new seed becomes active. Persists and emits immediately (a
-    /// discrete edit, like a preset tap).
+    /// Append a color-theory-derived seed, capped at three. A pair starts as
+    /// an analogous 36° relationship. A third continues an existing pleasant
+    /// hue step (18°..=120°), falling back to a 60° step for near-duplicates or
+    /// a harsh interval. L and `s` are averaged so the new hue has equal
+    /// perceived brightness and equal vividness relative to its own gamut.
     fn add_seed(&mut self, cx: &mut Context<Self>) {
         {
             let Some(working) = self.working.as_mut() else {
                 return;
             };
-            if working.seeds.len() >= SpaceTheme::MAX_SEEDS {
+            if working.seeds.len() >= UI_MAX_SEEDS {
                 return;
             }
-            let mut pos = working.active_pos();
-            pos.h_deg = (pos.h_deg + NEW_SEED_HUE_ROTATION).rem_euclid(360.0);
+            let Some(pos) = derive_new_seed(&working.seeds) else {
+                return;
+            };
             working.seeds.push(pos);
             working.active = working.seeds.len() - 1;
         }
@@ -496,23 +600,17 @@ impl ThemePickerView {
         cx.notify();
     }
 
-    /// Remove one seed chip (min 1 seed — the affordance is hidden at one).
-    /// The active index follows the surviving list. Persists and emits
-    /// immediately.
-    fn remove_seed(&mut self, ix: usize, cx: &mut Context<Self>) {
+    /// Remove the last seed (minimum one), matching the compact +/- control.
+    fn remove_last_seed(&mut self, cx: &mut Context<Self>) {
         {
             let Some(working) = self.working.as_mut() else {
                 return;
             };
-            if working.seeds.len() <= 1 || ix >= working.seeds.len() {
+            if working.seeds.len() <= 1 {
                 return;
             }
-            working.seeds.remove(ix);
-            if working.active > ix {
-                working.active -= 1;
-            } else {
-                working.active = working.active.min(working.seeds.len() - 1);
-            }
+            working.seeds.pop();
+            working.active = working.active.min(working.seeds.len() - 1);
         }
         if let Some((id, theme)) = self.write_working_seeds() {
             self.emit_active_space_theme(id, &theme);
@@ -525,9 +623,15 @@ impl ThemePickerView {
 
     fn begin_color_field_drag(
         &mut self,
+        seed_index: Option<usize>,
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
+        if let (Some(ix), Some(working)) = (seed_index, self.working.as_mut()) {
+            if ix < working.seeds.len() {
+                working.active = ix;
+            }
+        }
         self.drag = Some(PickerDrag::ColorField);
         self.update_color_field(position, cx);
     }
@@ -576,9 +680,19 @@ impl ThemePickerView {
         }
 
         if let Some(working) = self.working.as_mut() {
-            let pos = working.active_pos_mut();
-            pos.l = oklch::puck_lightness(rho);
-            pos.h_deg = hue;
+            let requested_l = oklch::puck_lightness(rho);
+            if working.linked && working.seeds.len() > 1 {
+                // Translate the whole arrangement by one bounded L delta so
+                // every pairwise delta-L survives. Hue is circular, so one
+                // shared shortest-arc rotation preserves every delta-H with
+                // no boundary loss. Each seed's own `s` then re-enters through
+                // `constrain`, which clamps chroma to that new L/H gamut.
+                translate_linked_seeds(&mut working.seeds, working.active, requested_l, hue);
+            } else {
+                let pos = working.active_pos_mut();
+                pos.l = requested_l;
+                pos.h_deg = hue;
+            }
         }
         self.write_working_seeds();
         cx.emit(ThemePickerEvent::Edited);
@@ -607,7 +721,7 @@ impl ThemePickerView {
         };
         let origin_x: f32 = bounds.origin.x.into();
         let width: f32 = bounds.size.width.into();
-        if width <= DIAL_THUMB {
+        if width <= DIAL_THUMB_W {
             return;
         }
         let px_x: f32 = position.x.into();
@@ -615,7 +729,7 @@ impl ThemePickerView {
             return;
         };
         working.active_pos_mut().s =
-            ((px_x - origin_x - DIAL_THUMB * 0.5) / (width - DIAL_THUMB)).clamp(0.0, 1.0);
+            ((px_x - origin_x - DIAL_THUMB_W * 0.5) / (width - DIAL_THUMB_W)).clamp(0.0, 1.0);
         self.write_working_seeds();
         cx.emit(ThemePickerEvent::Edited);
         cx.notify();
@@ -703,7 +817,7 @@ impl ThemePickerView {
         if let Some(working) = self.working.as_mut() {
             working.g = g;
         }
-        self.edit_active_space_theme(|theme| theme.grain = g);
+        self.edit_target_space_theme(|theme| theme.grain = g);
         cx.emit(ThemePickerEvent::Edited);
         cx.notify();
     }
@@ -752,7 +866,7 @@ impl ThemePickerView {
                 working.translucency = value;
             }
         }
-        if let Some((id, theme)) = self.edit_active_space_theme(|theme| {
+        if let Some((id, theme)) = self.edit_target_space_theme(|theme| {
             if target == PickerDrag::Translucency {
                 theme.translucency = value;
             }
@@ -789,7 +903,7 @@ impl ThemePickerView {
                         } else {
                             Appearance::Dark
                         };
-                        self.edit_active_space_theme(|theme| theme.appearance = suggested);
+                        self.edit_target_space_theme(|theme| theme.appearance = suggested);
                     }
                 }
             }
@@ -807,21 +921,16 @@ impl ThemePickerView {
                 }
                 self.knob_capture = None;
                 if let Some(g) = snapped {
-                    self.edit_active_space_theme(|theme| theme.grain = g);
+                    self.edit_target_space_theme(|theme| theme.grain = g);
                 }
             }
             PickerDrag::Translucency => {}
         }
-        if let Some(theme) = self.active_space_theme() {
-            // Bind BEFORE the if-let: an `if let ... = self.state.borrow()...`
-            // scrutinee temporary keeps the borrow alive for the whole block,
-            // and emit reads this same state (the bridge wraps it) — a live
-            // borrow across it is the BorrowError crash class we already
-            // fixed once (crashed 00:39/01:06 as abort).
-            let id = self.state.borrow().active_space_id;
-            if let Some(id) = id {
-                self.emit_active_space_theme(id, &theme);
-            }
+        if let (Some(theme), Some(id)) = (
+            self.target_space_theme(),
+            self.working.as_ref().map(|working| working.space_id),
+        ) {
+            self.emit_active_space_theme(id, &theme);
         }
         cx.notify();
     }
@@ -883,7 +992,7 @@ impl ThemePickerView {
             )
     }
 
-    /// The popover, top to bottom: header, appearance, the seed swatch row,
+    /// The popover, top to bottom: header, appearance, seed relationship row,
     /// the manifold field, the saturation dial, the live preview strip,
     /// presets, texture. Field and dial edit the ACTIVE swatch.
     fn render_picker(
@@ -905,12 +1014,12 @@ impl ThemePickerView {
                     .left(theme.space.md)
                     .bottom(px(48.0))
                     .w(px(288.0))
-                    .p(px(14.0))
+                    .p(theme.space.lg)
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    .rounded(px(14.0))
-                    .border_color(theme.border_strong)
+                    .gap(theme.space.lg)
+                    .rounded(theme.radius.lg)
+                    .border_color(theme.border)
                     // Clicks inside the popover must not reach the catcher.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
@@ -940,8 +1049,8 @@ impl ThemePickerView {
                             ),
                     )
                     .child(self.render_picker_appearance(space_theme, theme, cx))
-                    .child(self.render_picker_swatches(working, theme, cx))
-                    .child(self.render_picker_field(working.active_pos(), theme, cx))
+                    .child(self.render_picker_seed_controls(working, theme, cx))
+                    .child(self.render_picker_field(working, theme, cx))
                     .child(self.render_picker_dial(working.active_pos(), theme, cx))
                     .child(self.render_picker_preview(space_theme, theme))
                     .child(self.render_picker_presets(space_theme, theme, cx))
@@ -967,8 +1076,10 @@ impl ThemePickerView {
             .flex()
             .gap(theme.space.xs)
             .p(px(3.0))
-            .rounded(px(9.0))
+            .rounded(theme.radius.md)
             .bg(theme.input_bg)
+            .border_1()
+            .border_color(theme.border)
             .child(self.render_appearance_segment(
                 "picker-appearance-dark",
                 "Dark",
@@ -1003,7 +1114,7 @@ impl ThemePickerView {
             .items_center()
             .justify_center()
             .h(px(28.0))
-            .rounded(px(7.0))
+            .rounded(theme.radius.sm)
             .cursor_pointer()
             .text_size(theme.text.section_header)
             .font_weight(gpui::FontWeight::MEDIUM)
@@ -1015,7 +1126,9 @@ impl ThemePickerView {
         if active {
             segment = segment
                 .bg(theme.surface_active)
-                .text_color(theme.text_primary);
+                .text_color(theme.text_primary)
+                .border_1()
+                .border_color(theme.border);
         } else {
             segment = segment
                 .text_color(theme.text_secondary)
@@ -1024,22 +1137,57 @@ impl ThemePickerView {
         segment
     }
 
-    fn render_picker_swatches(
+    /// Compact seed controls. The colors themselves live directly in the
+    /// field; this row only exposes the relationship mode and count.
+    fn render_picker_seed_controls(
         &self,
         working: &Working,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let count = working.seeds.len();
+        let control = |id: &'static str, glyph: &'static str, enabled: bool| {
+            let mut button = div()
+                .id(id)
+                .size(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius.sm)
+                .border_1()
+                .border_color(theme.border)
+                .text_color(if enabled {
+                    theme.text_secondary
+                } else {
+                    theme.text_muted.alpha(0.45)
+                })
+                .child(crate::icons::icon(
+                    glyph,
+                    px(12.0),
+                    if enabled {
+                        theme.text_secondary
+                    } else {
+                        theme.text_muted.alpha(0.45)
+                    },
+                ));
+            if enabled {
+                button = button.cursor_pointer().hover(|style| {
+                    style
+                        .bg(theme.surface_hover)
+                        .border_color(theme.border_strong)
+                });
+            }
+            button
+        };
         div()
             .flex()
-            .flex_col()
-            .gap(theme.space.sm)
+            .items_center()
+            .justify_between()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(theme.space.sm)
                     .child(
                         div()
                             .text_size(theme.text.section_header)
@@ -1051,109 +1199,53 @@ impl ThemePickerView {
                         div()
                             .text_size(theme.text.section_header)
                             .text_color(theme.text_muted)
-                            .child(if count == 1 {
-                                "Flat".to_string()
-                            } else {
-                                format!("{count}-color gradient")
-                            }),
+                            .child(if working.linked { "Linked" } else { "Unlinked" }),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    // Top padding keeps the outset "×" badges inside the
-                    // popover's clip.
-                    .pt(px(4.0))
-                    .children(working.seeds.iter().enumerate().map(|(ix, pos)| {
-                        let active = ix == working.active;
-                        let group = format!("picker-swatch-{ix}");
-                        let mut chip = div()
-                            .id(ElementId::Name(format!("picker-seed-{ix}").into()))
-                            .group(group.clone())
-                            .relative()
-                            .size(px(SWATCH_SIZE))
-                            .rounded(px(8.0))
-                            .cursor_pointer()
-                            .bg(pos.seed().to_hsla())
-                            .border_2();
-                        if active {
-                            chip = chip
-                                .border_color(theme.text_primary)
-                                .shadow(theme.island_shadow());
-                        } else {
-                            chip = chip
-                                .border_color(theme.border)
-                                .hover(|style| style.border_color(theme.text_secondary));
-                        }
-                        chip = chip.on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| this.select_seed(ix, cx)),
-                        );
-                        if count > 1 {
-                            chip = chip.child(
-                                div()
-                                    .id(ElementId::Name(format!("picker-seed-remove-{ix}").into()))
-                                    .absolute()
-                                    .top(px(-5.0))
-                                    .right(px(-5.0))
-                                    .size(px(13.0))
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(theme.palette_bg)
-                                    .border_1()
-                                    .border_color(theme.border_strong)
-                                    .cursor_pointer()
-                                    .invisible()
-                                    .group_hover(group, |style| style.visible())
-                                    .child(crate::icons::icon(
-                                        crate::icons::X,
-                                        px(8.0),
-                                        theme.text_secondary,
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.remove_seed(ix, cx);
-                                        }),
-                                    ),
-                            );
-                        }
-                        chip
-                    }))
-                    .when(count < SpaceTheme::MAX_SEEDS, |row| {
-                        row.child(
-                            div()
-                                .id("picker-seed-add")
-                                .size(px(SWATCH_SIZE))
-                                .rounded(px(8.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .border_1()
-                                .border_color(theme.border_strong)
-                                .text_color(theme.text_secondary)
-                                .hover(|style| {
-                                    style
-                                        .bg(theme.surface_hover)
-                                        .border_color(theme.text_secondary)
-                                })
-                                .child(crate::icons::icon(
-                                    crate::icons::PLUS,
-                                    px(12.0),
-                                    theme.text_secondary,
-                                ))
-                                .on_mouse_down(
+                    .gap(theme.space.xs)
+                    .child(
+                        control("picker-colors-link", crate::icons::LINK, true)
+                            .bg(if working.linked {
+                                theme.surface_active
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .border_color(if working.linked {
+                                theme.border_strong
+                            } else {
+                                theme.border
+                            })
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| this.toggle_seed_link(cx)),
+                            ),
+                    )
+                    .child(
+                        control("picker-seed-remove", crate::icons::MINUS, count > 1).when(
+                            count > 1,
+                            |button| {
+                                button.on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| this.remove_last_seed(cx)),
+                                )
+                            },
+                        ),
+                    )
+                    .child(
+                        control("picker-seed-add", crate::icons::PLUS, count < UI_MAX_SEEDS).when(
+                            count < UI_MAX_SEEDS,
+                            |button| {
+                                button.on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|this, _, _, cx| this.add_seed(cx)),
-                                ),
-                        )
-                    }),
+                                )
+                            },
+                        ),
+                    ),
             )
     }
 
@@ -1161,14 +1253,15 @@ impl ThemePickerView {
     /// colors — each dot at (angle θ, radius ρ) is tinted with the constrained
     /// color `OKLCH(L(ρ), s·C_max, θ)` at the ACTIVE seed's `s`, so moving the
     /// saturation dial visibly re-tints the whole field, and the field always
-    /// shows exactly and only what is reachable. One 44px puck showing the
-    /// exact current color of the active seed.
+    /// shows exactly and only what is reachable. Every visible seed is a
+    /// draggable puck; the active one carries the stronger ring.
     fn render_picker_field(
         &self,
-        active: SeedPos,
+        working: &Working,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let active = working.active_pos();
         let s = active.s;
         let dots = gpui::canvas(
             |_, _, _| {},
@@ -1209,25 +1302,61 @@ impl ThemePickerView {
         )
         .size_full();
 
-        // The puck: exact current color, white ring, crosshair.
-        let radial = oklch::puck_radius(active.l);
-        let angle = active.h_deg.to_radians();
         let travel_radius = FIELD_SIZE * 0.5 - FIELD_INSET;
-        let x = FIELD_SIZE * 0.5 + angle.cos() * radial * travel_radius;
-        let y = FIELD_SIZE * 0.5 + angle.sin() * radial * travel_radius;
-        let puck = div()
-            .id("picker-puck")
-            .absolute()
-            .left(px(x - FIELD_PUCK * 0.5))
-            .top(px(y - FIELD_PUCK * 0.5))
-            .size(px(FIELD_PUCK))
-            .rounded_full()
-            .bg(active.seed().to_hsla())
-            .border_2()
-            .border_color(gpui::white().alpha(0.94))
-            .shadow(theme.island_shadow())
-            .cursor_crosshair()
-            .hover(|style| style.border_color(gpui::white()));
+        // Paint inactive pucks first and the active puck last so the selected
+        // color always remains grab-able when nearby seeds overlap.
+        let puck_order = (0..working.seeds.len())
+            .filter(|ix| *ix != working.active)
+            .chain(std::iter::once(working.active));
+        let pucks = puck_order.map(|ix| {
+            let seed = working.seeds[ix];
+            let selected = ix == working.active;
+            let radial = oklch::puck_radius(seed.l);
+            let angle = seed.h_deg.to_radians();
+            let x = FIELD_SIZE * 0.5 + angle.cos() * radial * travel_radius;
+            let y = FIELD_SIZE * 0.5 + angle.sin() * radial * travel_radius;
+            let mut puck = div()
+                .id(ElementId::Name(format!("picker-puck-{ix}").into()))
+                .absolute()
+                .left(px(x - FIELD_PUCK * 0.5))
+                .top(px(y - FIELD_PUCK * 0.5))
+                .size(px(FIELD_PUCK))
+                .rounded_full()
+                .bg(seed.seed().to_hsla())
+                .border_2()
+                .border_color(if selected {
+                    gpui::white().alpha(0.94)
+                } else {
+                    gpui::white().alpha(0.58)
+                })
+                .cursor_crosshair()
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(2.0))
+                        .right(px(2.0))
+                        .bottom(px(2.0))
+                        .left(px(2.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(gpui::black().alpha(0.12)),
+                )
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.begin_color_field_drag(Some(ix), event.position, cx);
+                    }),
+                );
+            if selected {
+                puck = puck
+                    .shadow(theme.island_shadow())
+                    .hover(|style| style.border_color(gpui::white()));
+            } else {
+                puck = puck.hover(|style| style.border_color(gpui::white().alpha(0.82)));
+            }
+            puck
+        });
 
         div().flex().justify_center().child(
             div()
@@ -1241,21 +1370,29 @@ impl ThemePickerView {
                 .border_1()
                 .border_color(theme.border)
                 .child(dots)
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(1.0))
+                        .right(px(1.0))
+                        .bottom(px(1.0))
+                        .left(px(1.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(gpui::white().alpha(0.08)),
+                )
                 .child(self.picker_bounds_probe(PickerDrag::ColorField))
-                .child(puck)
+                .children(pucks)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.begin_color_field_drag(event.position, cx);
+                        this.begin_color_field_drag(None, event.position, cx);
                     }),
                 ),
         )
     }
 
-    /// The saturation dial: a sine track whose amplitude encodes
-    /// the ACTIVE seed's `s` — dead flat at 0, a lively wave at 1 — swimming
-    /// while dragged, settling to rest on release. The thumb rides the path.
     fn render_picker_dial(
         &self,
         active: SeedPos,
@@ -1280,7 +1417,7 @@ impl ThemePickerView {
                 let lambda = WAVE_LAMBDA_MAX - (WAVE_LAMBDA_MAX - WAVE_LAMBDA_MIN) * s;
                 let wave_y =
                     |x: f32| mid_y + amplitude * (std::f32::consts::TAU * x / lambda + phase).sin();
-                let thumb_x = DIAL_THUMB * 0.5 + s * (width - DIAL_THUMB);
+                let thumb_x = DIAL_THUMB_W * 0.5 + s * (width - DIAL_THUMB_W);
 
                 // Two stroked polylines split at the thumb: accent to its
                 // left, quiet line to its right. Sampled every 2 px.
@@ -1323,17 +1460,17 @@ impl ThemePickerView {
                     }
                 }
 
-                // The thumb rides the path.
-                let ty = wave_y(thumb_x);
+                // Fixed vertical extent: only x follows saturation. The wave
+                // continues swimming independently behind this pill.
                 window.paint_quad(gpui::quad(
                     gpui::Bounds::new(
                         gpui::point(
-                            px(origin_x + thumb_x - DIAL_THUMB * 0.5),
-                            px(ty - DIAL_THUMB * 0.5),
+                            px(origin_x + thumb_x - DIAL_THUMB_W * 0.5),
+                            px(mid_y - DIAL_THUMB_H * 0.5),
                         ),
-                        gpui::size(px(DIAL_THUMB), px(DIAL_THUMB)),
+                        gpui::size(px(DIAL_THUMB_W), px(DIAL_THUMB_H)),
                     ),
-                    px(DIAL_THUMB * 0.5),
+                    px(DIAL_THUMB_W * 0.5),
                     thumb_fill,
                     1.0,
                     rest,
@@ -1497,14 +1634,12 @@ impl ThemePickerView {
                             ))
                             .w(px(36.0))
                             .h(px(24.0))
-                            .rounded(px(7.0))
+                            .rounded(theme.radius.md)
                             .cursor_pointer()
                             .bg(chip_bg)
                             .border_2();
                         if active {
-                            chip = chip
-                                .border_color(theme.text_primary)
-                                .shadow(theme.island_shadow());
+                            chip = chip.border_color(theme.text_primary).shadow_sm();
                         } else {
                             chip = chip
                                 .border_color(theme.border)
@@ -1770,15 +1905,13 @@ impl Render for ThemePickerView {
         if !self.open {
             return gpui::Empty.into_any_element();
         }
-        // Re-sync the working position when the active space changed under
-        // the open popover (space switch). External same-space theme pushes
-        // do NOT resync: the local working values are higher fidelity than
-        // their hex projection.
-        let active = self.state.borrow().active_space_id;
-        if self.working.as_ref().map(|w| w.space_id) != active {
+        // Keep the menu-target stable even when it is an inactive rail item.
+        // External same-space pushes do not resync: local positions carry more
+        // fidelity than their persisted hex projection.
+        if self.working.as_ref().map(|w| w.space_id) != self.target_space_id {
             self.sync_working();
         }
-        let (Some(space_theme), Some(working)) = (self.active_space_theme(), self.working.clone())
+        let (Some(space_theme), Some(working)) = (self.target_space_theme(), self.working.clone())
         else {
             return gpui::Empty.into_any_element();
         };
@@ -1790,5 +1923,64 @@ impl Render for ThemePickerView {
             layer = layer.child(self.render_drag_capture(cx));
         }
         layer.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: f32, b: f32) {
+        assert!((a - b).abs() < 1e-5, "{a} != {b}");
+    }
+
+    #[test]
+    fn linked_translation_preserves_oklch_relationships() {
+        let mut seeds = vec![
+            SeedPos { l: 0.28, s: 0.7, h_deg: 350.0 },
+            SeedPos { l: 0.38, s: 0.6, h_deg: 15.0 },
+            SeedPos { l: 0.48, s: 0.8, h_deg: 55.0 },
+        ];
+        let before = seeds.clone();
+        translate_linked_seeds(&mut seeds, 1, 0.58, 85.0);
+
+        for ix in 1..seeds.len() {
+            close(seeds[ix].l - seeds[0].l, before[ix].l - before[0].l);
+            close(
+                hue_delta(seeds[ix].h_deg, seeds[0].h_deg),
+                hue_delta(before[ix].h_deg, before[0].h_deg),
+            );
+            close(seeds[ix].s, before[ix].s);
+            let color = seeds[ix].seed();
+            assert!(color.c <= oklch::gamut_max_chroma(color.l, color.h_deg) + 1e-5);
+        }
+        close(seeds[1].l, 0.58);
+        close(seeds[1].h_deg, 85.0);
+    }
+
+    #[test]
+    fn linked_translation_clamps_as_a_group_at_the_puck_band() {
+        let mut seeds = vec![
+            SeedPos { l: 0.40, s: 0.5, h_deg: 10.0 },
+            SeedPos { l: 0.88, s: 0.5, h_deg: 70.0 },
+        ];
+        translate_linked_seeds(&mut seeds, 0, 0.90, 40.0);
+        close(seeds[1].l, oklch::PUCK_L_MAX);
+        close(seeds[1].l - seeds[0].l, 0.48);
+        close(hue_delta(seeds[1].h_deg, seeds[0].h_deg), 60.0);
+    }
+
+    #[test]
+    fn added_seed_extends_a_pleasant_hue_step_at_mean_l_and_s() {
+        let first = SeedPos { l: 0.30, s: 0.60, h_deg: 350.0 };
+        let second = derive_new_seed(&[first]).expect("second seed");
+        close(hue_delta(second.h_deg, first.h_deg), NEW_SEED_ANALOGOUS_DEG);
+
+        let adjusted_second = SeedPos { l: 0.50, s: 0.80, ..second };
+        let third = derive_new_seed(&[first, adjusted_second]).expect("third seed");
+        close(hue_delta(third.h_deg, adjusted_second.h_deg), NEW_SEED_ANALOGOUS_DEG);
+        close(third.l, 0.40);
+        close(third.s, 0.70);
+        assert!(derive_new_seed(&[first, adjusted_second, third]).is_none());
     }
 }

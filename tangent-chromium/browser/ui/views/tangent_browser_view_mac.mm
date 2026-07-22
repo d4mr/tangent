@@ -491,6 +491,7 @@ using WindowSetUrlTextFn = void (*)(void* window, const char* url);
 using WindowBeginSpaceRenameFn = void (*)(void* window, const char* space_id);
 using WindowBeginSpaceIconPickerFn = void (*)(void* window,
                                               const char* space_id);
+using WindowOpenThemePickerFn = void (*)(void* window, const char* space_id);
 using WindowBeginTabRenameFn = void (*)(void* window, const char* tab_id);
 using WindowBeginSavedFolderRenameFn = void (*)(void* window,
                                                 const char* folder_id);
@@ -572,6 +573,7 @@ struct TangentGpuiApi {
   WindowSetUrlTextFn window_set_url_text = nullptr;
   WindowBeginSpaceRenameFn window_begin_space_rename = nullptr;
   WindowBeginSpaceIconPickerFn window_begin_space_icon_picker = nullptr;
+  WindowOpenThemePickerFn window_open_theme_picker = nullptr;
   WindowBeginTabRenameFn window_begin_tab_rename = nullptr;
   WindowBeginSavedFolderRenameFn window_begin_saved_folder_rename = nullptr;
   WindowOpenBoostEditorFn window_open_boost_editor = nullptr;
@@ -768,6 +770,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_space_rename, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_begin_space_icon_picker,
                           /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_open_theme_picker, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_begin_tab_rename, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_rename,
                           /*is_required=*/false),
@@ -1866,6 +1869,13 @@ void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
   if (handle && g_api.window_begin_space_icon_picker) {
     g_api.window_begin_space_icon_picker(reinterpret_cast<void*>(handle),
                                          space_id.c_str());
+  }
+}
+
+void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id) {
+  if (handle && g_api.window_open_theme_picker) {
+    g_api.window_open_theme_picker(reinterpret_cast<void*>(handle),
+                                   space_id.c_str());
   }
 }
 

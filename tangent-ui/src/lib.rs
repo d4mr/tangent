@@ -1436,6 +1436,38 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_space_icon_picker(
     )
 }
 
+/// Open the theme picker for the space named by a native Space menu. The host
+/// call is deferred through the same panic and re-entrancy firewall as the
+/// palette and icon picker.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_open_theme_picker(
+    handle: *mut c_void,
+    space_id: *const c_char,
+) {
+    ffi_guard(
+        "tangent_gpui_window_open_theme_picker",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
+                return;
+            };
+            let gpui_window = handle.gpui_window;
+            frame::run_or_defer(move || {
+                frame::with_app(|cx| {
+                    gpui_window
+                        .update(cx, |frame, _, cx| {
+                            frame.open_theme_picker_for_space(space_id, cx)
+                        })
+                        .ok();
+                });
+            });
+        },
+    )
+}
+
 ffi_window_setter! {
     /// Start the inline tab-rename editor for `tab_id` (host-driven, in response to
     /// the GPUI tab menu's Rename). Seeds the buffer with the tab's current title;

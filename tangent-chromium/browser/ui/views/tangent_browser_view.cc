@@ -349,6 +349,7 @@ GURL TangentNavigationUrl(const std::string& input) {
 enum SpaceMenuCommand {
   kSpaceMenuRename = 1,
   kSpaceMenuChangeIcon,
+  kSpaceMenuAppearance,
   kSpaceMenuChangeProfile,
   kSpaceMenuNewFolder,
   kSpaceMenuDelete,
@@ -4603,6 +4604,7 @@ void TangentBrowserView::ShowSpaceContextMenu(const std::string& space_id) {
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
   model->AddItem(kSpaceMenuRename, u"Rename");
   model->AddItem(kSpaceMenuChangeIcon, u"Change Icon…");
+  model->AddItem(kSpaceMenuAppearance, u"Appearance…");
 
   auto profile_submenu = std::make_unique<ui::SimpleMenuModel>(this);
   if (ProfileManager* pm = g_browser_process->profile_manager()) {
@@ -4738,6 +4740,9 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
     case kSpaceMenuChangeIcon:
       BeginSpaceIconPickerGpuiMac(gpui_handle_, menu_target_space_id_);
       GrabKeyboardForGpui();
+      return;
+    case kSpaceMenuAppearance:
+      OpenThemePickerGpuiMac(gpui_handle_, menu_target_space_id_);
       return;
     case kSpaceMenuNewFolder:
       HandleSavedFolderCreate(menu_target_space_id_);

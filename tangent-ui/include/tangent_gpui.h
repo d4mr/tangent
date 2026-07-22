@@ -504,6 +504,10 @@ void tangent_gpui_window_begin_space_rename(void* window,
 void tangent_gpui_window_begin_space_icon_picker(void* window,
                                                  const char* space_id);
 
+/* Open the space theme picker for a native Space-menu target (UUID string). */
+void tangent_gpui_window_open_theme_picker(void* window,
+                                           const char* space_id);
+
 /* Start the inline tab-rename editor for tab_id (a UUID string; in response
  * to the tab menu's Rename). The chrome seeds the buffer with the tab's
  * current title and routes keys until it emits tab_renamed / rename_ended. */

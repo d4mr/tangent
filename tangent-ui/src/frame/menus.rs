@@ -265,21 +265,6 @@ impl BrowserFrame {
                 )
                 .child(components::menu_section_header(theme, "Settings").mt(theme.space.sm))
                 .child(
-                    menu_row(
-                        "menu-appearance",
-                        "Appearance",
-                        crate::icons::PALETTE,
-                        theme,
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.close_transient_ui(cx);
-                            this.toggle_theme_picker(cx);
-                        }),
-                    ),
-                )
-                .child(
                     menu_row("menu-find", "Find in Page", crate::icons::SEARCH, theme)
                         .on_mouse_down(
                             MouseButton::Left,
