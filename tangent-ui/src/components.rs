@@ -1180,11 +1180,13 @@ pub struct FavoriteTileStyle {
     pub fill_hover: Hsla,
     /// Tile plate while pressed (a further step; also the active tab's rest).
     pub fill_active: Hsla,
-    /// Strong favicon colors for the tile's solid or multi-stop border.
+    /// Strong favicon colors for the ACTIVE tile's multi-stop outline (the
+    /// only outline a tile ever wears — inactive tiles are strokeless).
     /// Empty when the favicon has no usable chromatic pixels.
     pub border_colors: Vec<Hsla>,
-    /// Active-tab outline ring: the favicon's own color normalized into a
-    /// legible band, or the space accent when no usable tint exists.
+    /// Active-outline fallback when `border_colors` is empty: the favicon's
+    /// own color normalized into a legible band, or the space accent when no
+    /// usable tint exists.
     pub ring: Hsla,
 }
 
@@ -1197,7 +1199,8 @@ pub struct FavoriteTileStyle {
 /// - The most populous palette color supplies a low-chroma OKLCH wash whose
 ///   lightness opposes the backdrop; it stays quiet under both appearances.
 /// - Every usable palette color is projected to a stronger, surface-legible
-///   OKLCH border stop. The active ring remains a separate interaction state.
+///   OKLCH border stop; the stroke built from them paints on the ACTIVE tile
+///   only, with `ring` as the achromatic-favicon fallback stop.
 pub fn favorite_tile_style(theme: &Theme, backdrop: Hsla, palette: &[Hsla]) -> FavoriteTileStyle {
     let dark = crate::theme::relative_luminance(backdrop) < 0.5;
     let (wash_l, border_l, rest_a, hover_a, active_a) = if dark {

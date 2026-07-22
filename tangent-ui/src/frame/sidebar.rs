@@ -1569,8 +1569,19 @@ impl SidebarView {
                         None,
                     ))
                 };
-                if style.border_colors.is_empty() {
+                // The favicon-derived stroke is the ACTIVE indicator, and the
+                // only outline a tile ever wears. Achromatic favicons have no
+                // usable border stops, so active falls back to the ring
+                // color (favicon-normalized, else accent): an active tile is
+                // never outline-less.
+                if !is_active {
                     tile
+                } else if style.border_colors.is_empty() {
+                    tile.child(crate::squircle::palette_stroke(
+                        radius,
+                        px(components::FAVORITE_TILE_BORDER_WIDTH),
+                        vec![style.ring],
+                    ))
                 } else {
                     tile.child(crate::squircle::palette_stroke(
                         radius,
@@ -1646,21 +1657,19 @@ impl SidebarView {
                 .loading(favorite.is_loading)
                 .gutter(false)
             });
-        // Ring wrapper: every tile (active or not) wears the same gap +
-        // stroke geometry so the ring lighting up never reflows the grid;
-        // inactive tiles just stroke transparent. `flex_1` is what stretches
-        // each cell to fill its row (the grid fill contract).
+        // Wrapper: spacing-only. It keeps the historical gap + border
+        // GEOMETRY (so the cell metrics never changed) but the border no
+        // longer paints for any state — the active indicator is the tile's
+        // own favicon stroke above, and painting here too was the doubled
+        // outline. `flex_1` is what stretches each cell to fill its row (the
+        // grid fill contract).
         div()
             .flex_1()
             .min_w(px(0.0))
             .p(px(components::FAVORITE_RING_GAP))
             .border(px(components::FAVORITE_RING_WIDTH))
             .rounded(px(components::FAVORITE_RING_RADIUS))
-            .border_color(if is_active {
-                style.ring
-            } else {
-                gpui::transparent_black()
-            })
+            .border_color(gpui::transparent_black())
             .when(preview, |cell| cell.opacity(0.35))
             .child(tile)
     }
