@@ -11,6 +11,7 @@ source_set("browser_tests") {
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
 
   sources = [
+    "tangent_discard_identity_browsertest.mm",
     "tangent_split_presenter_browsertest.mm",
     "tangent_steal_characterization_browsertest.mm",
   ]

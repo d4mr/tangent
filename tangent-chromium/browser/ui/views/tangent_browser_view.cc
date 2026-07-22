@@ -2822,29 +2822,29 @@ void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
   // the first catalog space bound to it; the final tab selection still goes
   // through HandleTabSelected/workspace authority.
   if (target_space.empty()) {
-    Profile* favorite_profile = nullptr;
-    for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-      if (GetInternalBrowserRole(window->GetSessionID().id()) !=
-          InternalBrowserRole::kFavoritesHost) {
+    std::string favorite_profile_key;
+    const workspace::WorkspaceSnapshot snapshot = service->CatalogSnapshot();
+    std::set<std::string> checked_profiles;
+    for (const workspace::SpaceRecord& space : snapshot.spaces) {
+      const std::string& profile_key = space.profile_key.value();
+      if (!checked_profiles.insert(profile_key).second) {
         continue;
       }
-      Browser* host = window->GetBrowserForMigrationOnly();
+      Browser* host = TangentPresenterManager::GetInstance()
+                          ->GetFavoritesBrowserForProfileKey(profile_key);
       if (host && TangentTabId::FindInModel(host->tab_strip_model(), uuid)) {
-        favorite_profile = host->profile();
+        favorite_profile_key = profile_key;
         break;
       }
     }
-    if (favorite_profile) {
-      const std::string profile_key =
-          favorite_profile->GetBaseName().AsUTF8Unsafe();
+    if (!favorite_profile_key.empty()) {
       const std::optional<workspace::SpaceRecord> current =
           service->FindSpace(ActiveSpaceIdString());
-      if (current && current->profile_key.value() == profile_key) {
+      if (current && current->profile_key.value() == favorite_profile_key) {
         target_space = current->id.value();
       } else {
-        for (const workspace::SpaceRecord& space :
-             service->CatalogSnapshot().spaces) {
-          if (space.profile_key.value() == profile_key) {
+        for (const workspace::SpaceRecord& space : snapshot.spaces) {
+          if (space.profile_key.value() == favorite_profile_key) {
             target_space = space.id.value();
             break;
           }
@@ -5726,6 +5726,7 @@ void TangentBrowserView::PollTestInput() {
            workspace_snapshot.viewports) {
         base::DictValue viewport_dict;
         viewport_dict.Set("id", viewport.id.value());
+        viewport_dict.Set("focused", viewport.focused);
         viewport_dict.Set(
             "committed_space",
             viewport.committed_space_id ? viewport.committed_space_id->value()

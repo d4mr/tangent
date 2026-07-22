@@ -4,9 +4,11 @@
 Drives a REAL running Tangent instance through the --tangent-test-input
 harness (file-polling; no UI automation): randomized, seeded sequences of
 host events (space select/create/profile-change, tab close/select/pin,
-navigations, swipe scroll bursts, Cmd+W) aimed at real ids read back via the
-harness's `dump` op. Fails on: process death, any new Chromium crash report,
-or invariant violations (visible-window growth).
+favorite toggle, split create/dissolve, navigations, swipe scroll bursts,
+Cmd+W) aimed at real ids read back via the harness's `dump` op. Fails on:
+process death, any new Chromium crash report, or invariant violations
+(visible-window growth, saved-row folder/instance-host disagreement, or split
+panes not claimed by one viewport).
 
 With --gestures a Tier C layer joins the mix: REAL input posted at the
 on-screen window via pyobjc/Quartz CGEvents — phase-encoded trackpad-like
@@ -172,11 +174,103 @@ class Fuzzer:
     def __init__(self, rng, state):
         self.rng = rng
         self.baseline_visible = state["visible_browser_count"]
+        self.pending_oracle = None
+        self.semantic_counts = {
+            "favorite-toggle": 0,
+            "split-create": 0,
+            "split-dissolve": 0,
+        }
 
     def batch(self, state):
         """Generate one randomized action batch against current state."""
         rng = self.rng
         spaces = state.get("spaces", [])
+        self.pending_oracle = None
+
+        # Authority probes are single-op batches. Keeping them alone
+        # means the immediately following dump observes THEIR postcondition;
+        # a later close/select cannot mask a bad intermediate state. Six
+        # percent each keeps them woven through ordinary navigation pressure
+        # without dominating the UI/input mix.
+        semantic_roll = rng.random()
+        active_space_id = state.get("active_space")
+        active_space = next(
+            (space for space in spaces if space["id"] == active_space_id),
+            None,
+        )
+        if semantic_roll < 0.06 and active_space:
+            candidates = [
+                row for row in active_space.get("saved_tabs", [])
+                if not row.get("is_folder", False) and row.get("tab_id")
+            ]
+            if candidates:
+                row = rng.choice(candidates)
+                favorite = not row.get("favorite", False)
+                self.pending_oracle = {
+                    "kind": "favorite-toggle",
+                    "space_id": active_space_id,
+                    "saved_id": row["saved_id"],
+                    "favorite": favorite,
+                    "was_loaded": row.get("loaded", False),
+                }
+                self.semantic_counts["favorite-toggle"] += 1
+                return [
+                    f"favorite-toggle {row['saved_id']} "
+                    f"{1 if favorite else 0}"
+                ]
+
+        if semantic_roll < 0.12 and active_space:
+            details = active_space.get("tab_details", [])
+            active_tab = active_space.get("active_tab")
+            active_detail = next(
+                (tab for tab in details if tab.get("id") == active_tab), None
+            )
+            focused_viewport = next(
+                (
+                    viewport for viewport in state.get("viewports", [])
+                    if viewport.get("focused")
+                    and viewport.get("committed_space") == active_space_id
+                ),
+                None,
+            )
+            if active_detail and active_detail.get("split_id"):
+                split_id = active_detail["split_id"]
+                panes = [
+                    tab["id"] for tab in details
+                    if tab.get("split_id") == split_id
+                ]
+                if len(panes) == 2:
+                    self.pending_oracle = {
+                        "kind": "split-dissolve",
+                        "space_id": active_space_id,
+                        "split_id": split_id,
+                        "panes": panes,
+                    }
+                    self.semantic_counts["split-dissolve"] += 1
+                    return ["split-dissolve"]
+            elif (
+                active_detail
+                and focused_viewport
+                and focused_viewport.get("presentation") == "single"
+                and focused_viewport.get("displayed_tabs")
+                and focused_viewport["displayed_tabs"][0].get("id")
+                == active_tab
+                and not focused_viewport["displayed_tabs"][0].get("favorite")
+            ):
+                candidates = [
+                    tab for tab in details
+                    if tab.get("id") != active_tab and not tab.get("split_id")
+                ]
+                if candidates:
+                    other = rng.choice(candidates)["id"]
+                    self.pending_oracle = {
+                        "kind": "split-create",
+                        "space_id": active_space_id,
+                        "panes": [active_tab, other],
+                    }
+                    self.semantic_counts["split-create"] += 1
+                    return [f"split-create {other}"]
+
         actions = []
         n = rng.randint(1, 6)
         for _ in range(n):
@@ -244,6 +338,137 @@ class Fuzzer:
             problems.append(
                 f"visible windows grew: {state['visible_browser_count']} > "
                 f"baseline {self.baseline_visible}")
+
+        # Folder membership is the favorite fact; a materialized row must live
+        # in the corresponding authoritative host and never in both hosts.
+        for space in state.get("spaces", []):
+            for row in space.get("saved_tabs", []):
+                if row.get("is_folder", False):
+                    continue
+                expected_folder = (
+                    "favorites" if row.get("favorite", False) else "space"
+                )
+                if row.get("folder_membership") != expected_folder:
+                    problems.append(
+                        f"saved {row.get('saved_id')} favorite="
+                        f"{row.get('favorite')} but folder="
+                        f"{row.get('folder_membership')}"
+                    )
+                host = row.get("instance_host")
+                if host == "conflict":
+                    problems.append(
+                        f"saved {row.get('saved_id')} has instances in both "
+                        "space and favorites hosts"
+                    )
+                elif row.get("loaded", False) and host != expected_folder:
+                    problems.append(
+                        f"saved {row.get('saved_id')} folder={expected_folder} "
+                        f"but live instance host={host}"
+                    )
+
+        # Every projected split is a two-pane claim owned by that one viewport.
+        for viewport in state.get("viewports", []):
+            if viewport.get("presentation") != "split":
+                continue
+            panes = viewport.get("displayed_tabs", [])
+            if len(panes) != 2:
+                problems.append(
+                    f"viewport {viewport.get('id')} split has {len(panes)} "
+                    "claimed panes"
+                )
+                continue
+            claimants = {pane.get("claimed_viewport") for pane in panes}
+            if claimants != {viewport.get("id")}:
+                problems.append(
+                    f"viewport {viewport.get('id')} split pane claims are "
+                    f"{sorted(str(value) for value in claimants)}"
+                )
+
+        oracle = self.pending_oracle
+        self.pending_oracle = None
+        if not oracle:
+            return problems
+
+        space = next(
+            (
+                candidate for candidate in state.get("spaces", [])
+                if candidate.get("id") == oracle["space_id"]
+            ),
+            None,
+        )
+        if not space:
+            problems.append(
+                f"{oracle['kind']} target space {oracle['space_id']} vanished"
+            )
+            return problems
+
+        if oracle["kind"] == "favorite-toggle":
+            row = next(
+                (
+                    candidate for candidate in space.get("saved_tabs", [])
+                    if candidate.get("saved_id") == oracle["saved_id"]
+                ),
+                None,
+            )
+            if not row:
+                problems.append(
+                    f"favorite-toggle target {oracle['saved_id']} vanished"
+                )
+            else:
+                expected_host = "favorites" if oracle["favorite"] else "space"
+                if row.get("favorite") != oracle["favorite"]:
+                    problems.append(
+                        f"favorite-toggle {oracle['saved_id']} did not reach "
+                        f"favorite={oracle['favorite']}"
+                    )
+                if oracle["was_loaded"] and (
+                    not row.get("loaded")
+                    or row.get("instance_host") != expected_host
+                ):
+                    problems.append(
+                        f"favorite-toggle {oracle['saved_id']} lost/misplaced "
+                        f"live instance: expected {expected_host}, got "
+                        f"{row.get('instance_host')}"
+                    )
+            return problems
+
+        details = space.get("tab_details", [])
+        if oracle["kind"] == "split-dissolve":
+            remaining = [
+                tab.get("id") for tab in details
+                if tab.get("id") in oracle["panes"] and tab.get("split_id")
+            ]
+            if remaining:
+                problems.append(
+                    f"split-dissolve {oracle['split_id']} left split panes "
+                    f"{remaining}"
+                )
+            return problems
+
+        expected_panes = set(oracle["panes"])
+        matching = []
+        for viewport in state.get("viewports", []):
+            panes = viewport.get("displayed_tabs", [])
+            if (
+                viewport.get("presentation") == "split"
+                and {pane.get("id") for pane in panes} == expected_panes
+            ):
+                matching.append(viewport)
+        if len(matching) != 1:
+            problems.append(
+                f"split-create panes {sorted(expected_panes)} projected by "
+                f"{len(matching)} viewports"
+            )
+        else:
+            viewport = matching[0]
+            if any(
+                pane.get("claimed_viewport") != viewport.get("id")
+                for pane in viewport.get("displayed_tabs", [])
+            ):
+                problems.append(
+                    f"split-create panes {sorted(expected_panes)} are not both "
+                    f"claimed by viewport {viewport.get('id')}"
+                )
         return problems
 
 
@@ -630,8 +855,13 @@ def main():
         gesture_summary = "  gestures: " + (", ".join(
             f"{name}={count}"
             for name, count in sorted(gestures.counts.items())) or "none")
+    semantic_summary = ", ".join(
+        f"{name}={count}"
+        for name, count in sorted(fuzzer.semantic_counts.items())
+    )
     print(f"\nPASS: {batches} batches, seed {args.seed}, no crashes, "
-          f"invariants held.{gesture_summary}")
+          f"invariants held. semantic ops: {semantic_summary}."
+          f"{gesture_summary}")
 
 
 if __name__ == "__main__":

@@ -57,6 +57,7 @@ bool TangentTabId::Migrate(content::WebContents* old_contents,
   const base::Uuid value = *old_id;
   if (const base::Uuid* existing = Get(new_contents)) {
     if (*existing == value) {
+      old_contents->RemoveUserData(UserDataKey());
       return true;
     }
     // An interleaved GetOrCreate stamped a fresh identity on the replacement
@@ -64,6 +65,11 @@ bool TangentTabId::Migrate(content::WebContents* old_contents,
     new_contents->RemoveUserData(UserDataKey());
   }
   CreateForWebContents(new_contents, value);
+  // The replacement is now the sole live carrier. DiscardWebContentsAt keeps
+  // the removed WebContents alive in a unique_ptr until its caller finishes,
+  // so leaving the identity attached here would briefly create two live
+  // carriers for one durable UUID and make replacement-order tests lie.
+  old_contents->RemoveUserData(UserDataKey());
   return true;
 }
 

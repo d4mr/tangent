@@ -50,7 +50,9 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId> {
   // already stamped a fresh uuid on the replacement (GetOrCreate racing the
   // kReplaced notification order), the fresh uuid is discarded in favor of
   // the old contents' identity. Returns false when the old contents carries
-  // no identity (nothing to migrate).
+  // no identity (nothing to migrate). A successful migration removes the
+  // identity from `old_contents`; the replacement is the sole live carrier
+  // even while Chromium's discard caller still owns the old WebContents.
   static bool Migrate(content::WebContents* old_contents,
                       content::WebContents* new_contents);
 
