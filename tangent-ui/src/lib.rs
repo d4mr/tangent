@@ -272,13 +272,11 @@ pub struct SpaceInfo {
     pub grain: f32,
     /// Resolved appearance: 0 = dark, 1 = light.
     pub appearance: u8,
-    /// Whole-frame native-glass strength, 0..=1. Appended for ABI.
+    /// The one Glass strength, 0..=1. Appended for ABI.
     pub translucency: f32,
-    /// Sidebar material knob, 0..=1 (0 = follow the frame glass). Appended
-    /// after `translucency` (append-only ABI).
+    /// ABI/persistence mirror of `translucency`. Appended after it.
     pub sidebar_glass: f32,
-    /// Palette material knob, 0..=1 (0 = baseline menu material). Appended
-    /// LAST (append-only ABI).
+    /// ABI/persistence mirror of `translucency`. Appended LAST.
     pub palette_glass: f32,
 }
 
@@ -407,8 +405,8 @@ fn space_theme_from_ffi(
     grain: f32,
     appearance: u8,
     translucency: f32,
-    sidebar_glass: f32,
-    palette_glass: f32,
+    _sidebar_glass: f32,
+    _palette_glass: f32,
 ) -> SpaceTheme {
     let seeds: Vec<_> = seed_colors
         .iter()
@@ -419,23 +417,24 @@ fn space_theme_from_ffi(
     } else {
         Appearance::Dark
     };
+    let glass = translucency.clamp(0.0, 1.0);
     if seeds.is_empty() {
         // Preserve appearance/grain even when no seeds were supplied.
         let mut base = SpaceTheme::default_dark();
         base.grain = grain;
         base.appearance = appearance;
-        base.translucency = translucency.clamp(0.0, 1.0);
-        base.sidebar_glass = sidebar_glass.clamp(0.0, 1.0);
-        base.palette_glass = palette_glass.clamp(0.0, 1.0);
+        base.translucency = glass;
+        base.sidebar_glass = glass;
+        base.palette_glass = glass;
         return base;
     }
     SpaceTheme {
         seed_colors: seeds,
         grain,
         appearance,
-        translucency: translucency.clamp(0.0, 1.0),
-        sidebar_glass: sidebar_glass.clamp(0.0, 1.0),
-        palette_glass: palette_glass.clamp(0.0, 1.0),
+        translucency: glass,
+        sidebar_glass: glass,
+        palette_glass: glass,
     }
 }
 

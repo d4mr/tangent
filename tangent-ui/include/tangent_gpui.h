@@ -102,13 +102,12 @@ typedef struct {
                                 * to the default dark theme) */
     float grain;               /* film-noise amount, 0..1 */
     uint8_t appearance;        /* 0 = dark, 1 = light */
-    float translucency;        /* whole-frame glass strength, 0..1;
+    float translucency;        /* the one Glass strength, 0..1;
                                 * appended (append-only ABI) */
-    float sidebar_glass;       /* sidebar material knob, 0..1 (0 = follow the
-                                * frame glass); appended after translucency */
-    float palette_glass;       /* palette material knob, 0..1 (0 = baseline
-                                * menu material); appended LAST (append-only
-                                * ABI) */
+    float sidebar_glass;       /* ABI/persistence mirror of translucency;
+                                * appended after translucency */
+    float palette_glass;       /* ABI/persistence mirror of translucency;
+                                * appended LAST (append-only ABI) */
 } TangentSpaceInfo;
 
 /* A saved tab belonging to a space's SavedTabGroup

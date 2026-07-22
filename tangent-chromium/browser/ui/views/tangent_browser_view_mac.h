@@ -142,16 +142,12 @@ void WindowClearGhostGpuiMac(uintptr_t handle);
 // (a future empty-state surface reads it).
 void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty);
 
-// Whole-frame native glass. The existing visual-effect backdrop stays visible
+// Whole-frame native glass. The colorless visual-effect blur stays visible
 // for Landing regardless; outside Landing it is active while the theme glass
-// is above zero or a GPUI glass overlay is up. `dark_appearance` forces the
-// material's NSAppearance to the SPACE theme's side — the effect view must
-// never follow the OS appearance (a light space under a dark OS sampled a
-// dark frost under light chrome, and light-appearance materials are the
-// milky-opaque ones the light themes were stuck with).
+// is above zero or a GPUI glass overlay is up. The blur has no appearance-
+// dependent tint; GPUI owns all color.
 void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle,
-                                       double translucency,
-                                       bool dark_appearance);
+                                       double translucency);
 
 // A GPUI glass overlay (command palette / site menu) is visible: keep the
 // native material available beneath it regardless of the space's theme
@@ -198,8 +194,7 @@ struct GpuiSpaceInfo {
   float grain = 0.f;
   uint8_t appearance = 0;
   float translucency = 0.f;
-  // Per-surface material knobs (0..1): sidebar rides the frame glass and can
-  // go further; palette is independent of the frame.
+  // Append-only ABI mirrors of the one Glass value.
   float sidebar_glass = 0.f;
   float palette_glass = 0.f;
 };

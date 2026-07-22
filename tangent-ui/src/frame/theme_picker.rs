@@ -97,12 +97,8 @@ struct PickerBounds {
     dial: Option<Bounds<gpui::Pixels>>,
     /// The texture knob.
     knob: Option<Bounds<gpui::Pixels>>,
-    /// The whole-frame translucency slider.
+    /// The single Glass slider.
     translucency: Option<Bounds<gpui::Pixels>>,
-    /// The advanced-materials sidebar glass slider.
-    sidebar_glass: Option<Bounds<gpui::Pixels>>,
-    /// The advanced-materials palette glass slider.
-    palette_glass: Option<Bounds<gpui::Pixels>>,
 }
 
 /// One seed's manifold position.
@@ -141,12 +137,8 @@ struct Working {
     /// Texture value 0..=1 — continuous during a knob drag, always one of
     /// [`KNOB_DETENTS`] at rest.
     g: f32,
-    /// Whole-frame native glass strength 0..=1.
+    /// The one material strength 0..=1.
     translucency: f32,
-    /// Sidebar material knob 0..=1 (0 = follow the frame glass).
-    sidebar_glass: f32,
-    /// Palette material knob 0..=1 (0 = the baseline menu material).
-    palette_glass: f32,
 }
 
 impl Working {
@@ -350,8 +342,6 @@ impl ThemePickerView {
                 active: 0,
                 g: nearest_detent(theme.grain),
                 translucency: theme.translucency.clamp(0.0, 1.0),
-                sidebar_glass: theme.sidebar_glass.clamp(0.0, 1.0),
-                palette_glass: theme.palette_glass.clamp(0.0, 1.0),
             }),
             _ => None,
         };
@@ -369,6 +359,12 @@ impl ThemePickerView {
             let mut browser = browser.borrow_mut();
             let space = browser.spaces.iter_mut().find(|space| space.id == active)?;
             edit(&mut space.theme);
+            // sidebar_glass / palette_glass stay on the append-only wire and
+            // in persistence, but glass v2 gives them no independent state.
+            let glass = space.theme.translucency.clamp(0.0, 1.0);
+            space.theme.translucency = glass;
+            space.theme.sidebar_glass = glass;
+            space.theme.palette_glass = glass;
             Some((active, space.theme.clone()))
         })
     }
@@ -389,8 +385,8 @@ impl ThemePickerView {
             grain: theme.grain,
             appearance: theme.appearance,
             translucency: theme.translucency,
-            sidebar_glass: theme.sidebar_glass,
-            palette_glass: theme.palette_glass,
+            sidebar_glass: theme.translucency,
+            palette_glass: theme.translucency,
         });
     }
 
@@ -436,15 +432,10 @@ impl ThemePickerView {
     /// seed list, so the result is a flat frame in the preset's color.
     fn apply_preset(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
         if let Some((id, theme)) = self.edit_active_space_theme(|t| {
-            // Presets replace the COLOR; the material knobs are independent
-            // and survive a preset tap.
+            // Presets replace the COLOR; the one material strength survives.
             let translucency = t.translucency;
-            let sidebar_glass = t.sidebar_glass;
-            let palette_glass = t.palette_glass;
             *t = preset.space_theme();
             t.translucency = translucency;
-            t.sidebar_glass = sidebar_glass;
-            t.palette_glass = palette_glass;
         }) {
             self.working = Some(Working {
                 space_id: id,
@@ -456,8 +447,6 @@ impl ThemePickerView {
                 active: 0,
                 g: preset.grain,
                 translucency: theme.translucency,
-                sidebar_glass: theme.sidebar_glass,
-                palette_glass: theme.palette_glass,
             });
             self.emit_active_space_theme(id, &theme);
         }
@@ -721,11 +710,8 @@ impl ThemePickerView {
 
     // --- The material (glass) sliders ---------------------------------------
     //
-    // Three sliders share one x -> 0..1 machinery: the whole-frame glass
-    // (the original translucency), and the advanced-materials sidebar /
-    // palette knobs. Each stores through the same catalog wire; the theme
-    // resolve clamps every value by its contrast floor at render time, so a
-    // raw knob position can never ship illegible chrome.
+    // One slider drives frame, sidebar, and palette derivation. The two legacy
+    // ABI/persistence fields mirror it but have no surfaced control.
 
     fn begin_glass_drag(
         &mut self,
@@ -747,8 +733,6 @@ impl ThemePickerView {
             let probes = self.bounds.borrow();
             match target {
                 PickerDrag::Translucency => probes.translucency,
-                PickerDrag::SidebarGlass => probes.sidebar_glass,
-                PickerDrag::PaletteGlass => probes.palette_glass,
                 _ => None,
             }
         };
@@ -764,18 +748,14 @@ impl ThemePickerView {
             / (width - GLASS_THUMB))
             .clamp(0.0, 1.0);
         if let Some(working) = self.working.as_mut() {
-            match target {
-                PickerDrag::Translucency => working.translucency = value,
-                PickerDrag::SidebarGlass => working.sidebar_glass = value,
-                PickerDrag::PaletteGlass => working.palette_glass = value,
-                _ => {}
+            if target == PickerDrag::Translucency {
+                working.translucency = value;
             }
         }
-        if let Some((id, theme)) = self.edit_active_space_theme(|theme| match target {
-            PickerDrag::Translucency => theme.translucency = value,
-            PickerDrag::SidebarGlass => theme.sidebar_glass = value,
-            PickerDrag::PaletteGlass => theme.palette_glass = value,
-            _ => {}
+        if let Some((id, theme)) = self.edit_active_space_theme(|theme| {
+            if target == PickerDrag::Translucency {
+                theme.translucency = value;
+            }
         }) {
             // Native material visibility depends on the authoritative value,
             // so glass edits publish live rather than exposing raw clear
@@ -830,7 +810,7 @@ impl ThemePickerView {
                     self.edit_active_space_theme(|theme| theme.grain = g);
                 }
             }
-            PickerDrag::Translucency | PickerDrag::SidebarGlass | PickerDrag::PaletteGlass => {}
+            PickerDrag::Translucency => {}
         }
         if let Some(theme) = self.active_space_theme() {
             // Bind BEFORE the if-let: an `if let ... = self.state.borrow()...`
@@ -862,8 +842,6 @@ impl ThemePickerView {
                         PickerDrag::Saturation => probes.dial = Some(bounds),
                         PickerDrag::Knob { .. } => probes.knob = Some(bounds),
                         PickerDrag::Translucency => probes.translucency = Some(bounds),
-                        PickerDrag::SidebarGlass => probes.sidebar_glass = Some(bounds),
-                        PickerDrag::PaletteGlass => probes.palette_glass = Some(bounds),
                     }
                 }
             },
@@ -889,11 +867,9 @@ impl ThemePickerView {
                     Some(PickerDrag::ColorField) => this.update_color_field(event.position, cx),
                     Some(PickerDrag::Saturation) => this.update_saturation(event.position, cx),
                     Some(PickerDrag::Knob { .. }) => this.update_knob(event.position, cx),
-                    Some(
-                        target @ (PickerDrag::Translucency
-                        | PickerDrag::SidebarGlass
-                        | PickerDrag::PaletteGlass),
-                    ) => this.update_glass_slider(target, event.position, cx),
+                    Some(target @ PickerDrag::Translucency) => {
+                        this.update_glass_slider(target, event.position, cx)
+                    }
                     None => {}
                 },
             ))
@@ -1671,12 +1647,9 @@ impl ThemePickerView {
             )
     }
 
-    /// One continuous 0..1 glass slider (frame / sidebar / palette). The
-    /// track previews the same theme accent that remains as the tint over
-    /// the native material. The knob shows its RAW stored value; the theme
-    /// resolve clamps the painted surface by its contrast floor, so the top
-    /// of a slider's travel may saturate visually — the stored value still
-    /// round-trips.
+    /// The continuous 0..1 Glass slider. The track previews the same theme
+    /// accent that remains as the tint over the colorless native blur; frame,
+    /// sidebar, and palette derive their fixed curves from this value.
     fn render_glass_slider(
         &self,
         id: &'static str,
@@ -1762,11 +1735,8 @@ impl ThemePickerView {
             )
     }
 
-    /// The "advanced materials" group: per-surface glass. Frame glass is the
-    /// original translucency slider (relabeled); sidebar and palette get
-    /// their own knobs, decoupled from the frame (deliverable of the
-    /// glass-material redesign: overlay materials must never be gated behind
-    /// frame translucency).
+    /// One material control. Frame and sidebar share its tint curve; palettes
+    /// derive their fixed, slightly-less-glassy curve from the same value.
     fn render_picker_materials(
         &self,
         working: &Working,
@@ -1786,25 +1756,9 @@ impl ThemePickerView {
             )
             .child(self.render_glass_slider(
                 "picker-translucency-slider",
-                "Frame glass",
+                "Glass",
                 working.translucency,
                 PickerDrag::Translucency,
-                theme,
-                cx,
-            ))
-            .child(self.render_glass_slider(
-                "picker-sidebar-glass-slider",
-                "Sidebar glass",
-                working.sidebar_glass,
-                PickerDrag::SidebarGlass,
-                theme,
-                cx,
-            ))
-            .child(self.render_glass_slider(
-                "picker-palette-glass-slider",
-                "Palette glass",
-                working.palette_glass,
-                PickerDrag::PaletteGlass,
                 theme,
                 cx,
             ))

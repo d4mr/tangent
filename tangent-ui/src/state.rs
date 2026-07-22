@@ -397,12 +397,8 @@ pub enum PickerDrag {
     /// ring (pointer angle drives the value); otherwise vertical drag-to-
     /// rotate (1 degree per 1.2 px).
     Knob { angular: bool },
-    /// Whole-frame native glass slider (x -> translucency).
+    /// The single Glass slider (x -> translucency; ABI mirror fields follow).
     Translucency,
-    /// Advanced-materials sidebar glass slider (x -> sidebar_glass).
-    SidebarGlass,
-    /// Advanced-materials palette glass slider (x -> palette_glass).
-    PaletteGlass,
 }
 
 /// Where a drag gesture started; decides what dropping means.

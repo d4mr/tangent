@@ -3337,8 +3337,11 @@ void TangentBrowserView::SyncSpacesToGpui() {
     info.grain = static_cast<float>(space.theme_grain);
     info.appearance = static_cast<uint8_t>(space.theme_appearance);
     info.translucency = static_cast<float>(space.theme_translucency);
-    info.sidebar_glass = static_cast<float>(space.theme_sidebar_glass);
-    info.palette_glass = static_cast<float>(space.theme_palette_glass);
+    // Append-only ABI fields retained at their golden offsets. Glass v2 has
+    // one material value, so old independently persisted values are never
+    // projected back into GPUI as additional knobs.
+    info.sidebar_glass = info.translucency;
+    info.palette_glass = info.translucency;
     if (ProfileManager* pm = g_browser_process->profile_manager()) {
       base::FilePath user_data_dir;
       if (base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
@@ -3367,11 +3370,9 @@ void TangentBrowserView::SyncSpacesToGpui() {
         UuidBytesFromString(displayed_space->id.value());
     SetActiveSpaceGpuiMac(gpui_handle_, id.data());
     WindowSetThemeTranslucencyGpuiMac(gpui_handle_,
-                                      displayed_space->theme_translucency,
-                                      displayed_space->theme_appearance != 1);
+                                      displayed_space->theme_translucency);
   } else {
-    WindowSetThemeTranslucencyGpuiMac(gpui_handle_, 0.0,
-                                      /*dark_appearance=*/true);
+    WindowSetThemeTranslucencyGpuiMac(gpui_handle_, 0.0);
   }
 #endif
 }

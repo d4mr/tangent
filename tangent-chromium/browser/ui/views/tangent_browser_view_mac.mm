@@ -4,6 +4,7 @@
 #include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <dlfcn.h>
 
@@ -25,6 +26,62 @@
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/views/widget/widget.h"
 
+// GPUI's macOS BlurredView, ported here because Chromium owns this window's
+// AppKit view stack. NSVisualEffectView normally adds a material tint,
+// desktop-color chameleon layer, and saturation filter around its blur. Strip
+// those layers after every AppKit update so Tangent has exactly one colorless
+// gaussian backdrop; GPUI alone paints the space tint.
+static void StripBlurLayerColor(CALayer* layer) {
+  if (!layer) {
+    return;
+  }
+
+  [layer setBackgroundColor:nil];
+  if ([[layer className] isEqualToString:@"CAChameleonLayer"]) {
+    [layer setHidden:YES];
+    return;
+  }
+
+  NSArray* filters = [layer filters];
+  for (NSUInteger index = 0; index < [filters count]; ++index) {
+    if (![[[filters objectAtIndex:index] description]
+            containsString:@"Saturat"]) {
+      continue;
+    }
+    NSMutableArray* remaining = [NSMutableArray arrayWithArray:filters];
+    [remaining removeObjectAtIndex:index];
+    [layer setFilters:remaining];
+    break;
+  }
+
+  for (CALayer* sublayer in [layer sublayers]) {
+    StripBlurLayerColor(sublayer);
+  }
+}
+
+@interface TangentBlurredView : NSVisualEffectView
+@end
+
+@implementation TangentBlurredView
+
+- (instancetype)initWithFrame:(NSRect)frame {
+  self = [super initWithFrame:frame];
+  if (self) {
+    // Selection is GPUI's colorless semantic material. Its non-blur color
+    // machinery is removed in updateLayer below.
+    [self setMaterial:NSVisualEffectMaterialSelection];
+    [self setState:NSVisualEffectStateActive];
+  }
+  return self;
+}
+
+- (void)updateLayer {
+  [super updateLayer];
+  StripBlurLayerColor([self layer]);
+}
+
+@end
+
 // Hosts GPUI's CAMetalLayer at the FRONT of the window's content view, above
 // Chrome's compositor and the web-content NSView. All chrome pixels are drawn
 // by GPUI; the web-content region is a transparent hole.
@@ -45,7 +102,7 @@
 // the web-content NSView and a resize drag could never start there. Empty
 // while the sidebar is collapsed. Set via SetSidebarResizeZoneGpuiMac.
 @property(nonatomic, assign) NSRect resizeZoneTopDown;
-// Frosted-glass backdrop for Landing and whole-frame space glass. Lives at
+// Colorless blur backdrop for Landing and whole-frame space glass. Lives at
 // the BACK of the same content view (below this host view and web content), so it
 // only ever shows through GPUI transparency (and Landing's transparent content
 // layer) — never over live web content. Weak: the content view owns it.
@@ -1120,7 +1177,7 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
           << content_view_was_layer_backed
           << " after=" << [content_view wantsLayer];
 
-  // Frosted-glass backdrop for Landing and themed window glass, inserted at
+  // Colorless blur backdrop for Landing and themed window glass, inserted at
   // the BACK of the content view (below web content and the GPUI host view added
   // below). behindWindow blending samples the desktop behind the whole window
   // and blurs it, so the empty island reads as frosted glass instead of a raw
@@ -1133,10 +1190,8 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   // (SetBackgroundVisible(false)). Real web content is opaque above it, so the
   // effect never sits over page pixels.
   NSVisualEffectView* backdrop_view =
-      [[NSVisualEffectView alloc] initWithFrame:[content_view bounds]];
-  [backdrop_view setMaterial:NSVisualEffectMaterialUnderWindowBackground];
+      [[TangentBlurredView alloc] initWithFrame:[content_view bounds]];
   [backdrop_view setBlendingMode:NSVisualEffectBlendingModeBehindWindow];
-  [backdrop_view setState:NSVisualEffectStateActive];
   [backdrop_view
       setAutoresizingMask:(NSViewWidthSizable | NSViewHeightSizable)];
   // Hidden until the window enters Landing or its active space enables glass;
@@ -1267,8 +1322,7 @@ void WindowSetEmptyGpuiMac(uintptr_t handle, bool empty) {
 }
 
 void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle,
-                                       double translucency,
-                                       bool dark_appearance) {
+                                       double translucency) {
   if (!handle) {
     return;
   }
@@ -1279,16 +1333,6 @@ void WindowSetThemeTranslucencyGpuiMac(uintptr_t handle,
   }
   const CGFloat clamped = std::clamp(translucency, 0.0, 1.0);
   host_view.themeTranslucency = clamped;
-  // Pin the material's appearance to the SPACE theme, not the OS. Without
-  // this the NSVisualEffectView inherits the window's effectiveAppearance:
-  // a light space under a dark OS blurred a DARK frost beneath light chrome,
-  // and under a light OS the light-appearance material is so opaque the
-  // glass slider read as a no-op in light themes.
-  [host_view.backdropView
-      setAppearance:[NSAppearance
-                        appearanceNamed:(dark_appearance
-                                             ? NSAppearanceNameDarkAqua
-                                             : NSAppearanceNameAqua)]];
   UpdateBackdropVisibility(host_view);
 }
 
