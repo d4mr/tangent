@@ -43,6 +43,9 @@ source_set("tangent_browser_ui") {
     "browser/ui/views/tangent_browser_view_layout.h",
     "browser/ui/views/tangent_downloads_controller.cc",
     "browser/ui/views/tangent_downloads_controller.h",
+    "browser/ui/views/tangent_devtools_dock_coordinator.cc",
+    "browser/ui/views/tangent_devtools_dock_coordinator.h",
+    "browser/ui/views/tangent_devtools_dock_presenter.h",
     "browser/ui/views/tangent_favicon_controller.cc",
     "browser/ui/views/tangent_favicon_controller.h",
     "browser/ui/views/tangent_history_controller.cc",
@@ -57,6 +60,7 @@ source_set("tangent_browser_ui") {
     "//base",
     "//chrome/browser/dom_distiller",
     "//chrome/browser/ui",
+    "//tangent/browser/ui/views:gpui_boundary",
     "//components/dom_distiller/core",
     "//components/favicon/core",
     "//components/favicon_base",
@@ -79,6 +83,7 @@ source_set("tangent_browser_ui") {
       "browser/ui/views/tangent_content_frame_capturer.h",
       "browser/ui/views/tangent_content_transplant.h",
       "browser/ui/views/tangent_content_transplant.mm",
+      "browser/ui/views/tangent_devtools_dock_presenter.mm",
     ]
     deps += [
       "//components/viz/host",

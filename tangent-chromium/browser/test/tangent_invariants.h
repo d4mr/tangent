@@ -27,6 +27,16 @@ class TangentInvariants {
   static TangentInvariantResult Check();
 };
 
+// Separate checked-effect invariant for DevTools. DevTools frontend contents
+// intentionally remain outside WorkspaceState, claims, TangentTabId, and the
+// core TangentInvariants domain.
+class TangentDevToolsDockInvariants {
+ public:
+  TangentDevToolsDockInvariants() = delete;
+
+  static TangentInvariantResult Check();
+};
+
 }  // namespace tangent
 
 #endif  // TANGENT_BROWSER_TEST_TANGENT_INVARIANTS_H_

@@ -30,6 +30,28 @@ namespace tangent {
 
 struct LogicalTabSnapshot;
 
+// Audit-3 routing classification for chrome.tabs operations. Delegation is
+// permitted only when the physical owner and logical Space semantics are
+// identical; translated operations enter a Tangent authority gateway; an
+// explicit failure must return an extension error without mutating either
+// physical host.
+enum class ExtensionTabOperation {
+  kDuplicate,
+  kMove,
+  kGroup,
+  kUngroup,
+  kReload,
+  kExecuteScriptEligibility,
+  kPin,
+  kHighlight,
+};
+
+enum class ExtensionOperationDisposition {
+  kDelegate,
+  kTranslate,
+  kExplicitFailure,
+};
+
 // The sole adapter between Chromium's physical Browser/TabStripModel APIs and
 // Tangent's derived logical extension projection. Window = Space: one logical
 // window per live space host, under the space's profile. Internal space hosts
@@ -84,6 +106,9 @@ class TangentExtensionApi {
       std::string* error);
   // Pure classification seam used by the production lookup above and
   // topology tests. It performs no projection installation or mutation.
+  static ExtensionOperationDisposition ClassifyTabOperation(
+      const LogicalTabSnapshot& tab,
+      ExtensionTabOperation operation);
   static bool IsUnsupportedFavoriteTopologyMutation(
       const LogicalTabSnapshot& tab,
       const std::string& operation,

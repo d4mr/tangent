@@ -66,6 +66,12 @@ class SpaceHostBackend {
                             Callback callback) = 0;
   virtual void OnProfileRestoreComplete(const ProfileKey& profile_key,
                                         bool success) = 0;
+  // Read-only browser-test receipt for the production restore gate. Fakes may
+  // retain the default false result when they do not model profile restore.
+  virtual bool IsProfileRestoreCompleteForTesting(
+      const ProfileKey& profile_key) const {
+    return false;
+  }
   virtual void RetireHost(HostHandle host) = 0;
   // Activates `tab_id` in `host`'s model. Host activation is a Chromium
   // mechanism that FOLLOWS the focused viewport: the coordinator issues this

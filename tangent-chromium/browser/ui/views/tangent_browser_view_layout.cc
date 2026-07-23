@@ -11,6 +11,7 @@
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
+#include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/view.h"
@@ -79,22 +80,37 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   TransplantController* transplant = browser_view_->transplant_controller();
   views::View* pane0 = transplant ? transplant->pane_host_view(0) : nullptr;
   views::View* pane1 = transplant ? transplant->pane_host_view(1) : nullptr;
+  TangentDevToolsDockPresenter* devtools =
+      browser_view_->devtools_dock_presenter();
   if (pane0) {
     if (transplant->is_split() && pane1) {
       constexpr int kPaneGap = 8;  // MultiContentsView::kSplitViewContentInset
       const double ratio = std::clamp(transplant->split_ratio(), 0.1, 0.9);
       const int available = std::max(0, content_rect.width() - kPaneGap);
       const int first_width = base::ClampRound(available * ratio);
-      pane0->SetBoundsRect(gfx::Rect(content_rect.x(), content_rect.y(),
-                                     first_width, content_rect.height()));
-      pane1->SetBoundsRect(gfx::Rect(content_rect.x() + first_width + kPaneGap,
-                                     content_rect.y(),
-                                     available - first_width,
-                                     content_rect.height()));
+      const gfx::Rect pane0_bounds(content_rect.x(), content_rect.y(),
+                                   first_width, content_rect.height());
+      const gfx::Rect pane1_bounds(content_rect.x() + first_width + kPaneGap,
+                                   content_rect.y(), available - first_width,
+                                   content_rect.height());
+      if (devtools) {
+        devtools->LayoutPane(0, pane0_bounds, pane0);
+        devtools->LayoutPane(1, pane1_bounds, pane1);
+      } else {
+        pane0->SetBoundsRect(pane0_bounds);
+        pane1->SetBoundsRect(pane1_bounds);
+      }
     } else {
-      pane0->SetBoundsRect(content_rect);
+      if (devtools) {
+        devtools->LayoutPane(0, content_rect, pane0);
+      } else {
+        pane0->SetBoundsRect(content_rect);
+      }
       if (pane1) {
         pane1->SetBounds(0, 0, 0, 0);
+      }
+      if (devtools) {
+        devtools->LayoutPane(1, gfx::Rect(), pane1);
       }
     }
   }
@@ -125,7 +141,7 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   for (views::View* child : host->children()) {
     if (child == gpui_host_view || child == extension_popup_anchor ||
         child == contents_container_view || child == pane0 ||
-        child == pane1) {
+        child == pane1 || (devtools && devtools->IsManagedView(child))) {
       continue;
     }
     // Infobars included: Chrome's popup surfaces (API-keys warning, session

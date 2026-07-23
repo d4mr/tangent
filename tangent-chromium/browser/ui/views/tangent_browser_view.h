@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -23,6 +24,7 @@
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "components/zoom/zoom_observer.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/menus/simple_menu_model.h"
@@ -59,6 +61,7 @@ enum class TabSelectionOutcome;
 class TangentAccountController;
 class TangentBrowserViewLayout;
 class TangentDownloadsController;
+class TangentDevToolsDockPresenter;
 class TangentFaviconController;
 class TangentHistoryController;
 class TangentMediaController;
@@ -73,6 +76,7 @@ class TangentContentFrameCapturer;
 class TangentBrowserView : public BrowserView,
                            public ui::SimpleMenuModel::Delegate,
                            public TangentSavedTabBridge::Observer,
+                           public GpuiEventSink,
                            public zoom::ZoomObserver,
                            public ToolbarActionsModel::Observer {
   METADATA_HEADER(TangentBrowserView, BrowserView)
@@ -94,6 +98,12 @@ class TangentBrowserView : public BrowserView,
   TransplantController* transplant_controller() {
     return transplant_controller_.get();
   }
+  TangentDevToolsDockPresenter* devtools_dock_presenter() {
+    return devtools_dock_presenter_.get();
+  }
+  const TangentDevToolsDockPresenter* devtools_dock_presenter() const {
+    return devtools_dock_presenter_.get();
+  }
 
   // Stable process-lifetime identity of this physical viewport (empty for
   // internal space-host Browsers).
@@ -112,6 +122,19 @@ class TangentBrowserView : public BrowserView,
     HandleSplitCreate(other_tab_id);
   }
   void HandleSplitCloseForTesting() { HandleSplitClose(); }
+  // The unhandled-key funnel (F12 / Cmd+Alt+I -> IDC_DEV_TOOLS*): synthetic
+  // OS key events are interactive_ui_tests-only, so the dock harness drives
+  // the production routing directly.
+  bool HandleKeyboardEventForTesting(
+      const input::NativeWebKeyboardEvent& event) {
+    return HandleKeyboardEvent(event);
+  }
+  // Production saved-row activation (focus-or-materialize) for the restore
+  // harness: lazily materializes the favorites host when Chromium's session
+  // restore did not rematerialize it.
+  void HandleSavedTabActivatedForTesting(const std::string& saved_id) {
+    HandleSavedTabActivated(saved_id);
+  }
 
   // Called from the FFI callback when GPUI reports where web content goes.
   void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
@@ -326,6 +349,7 @@ class TangentBrowserView : public BrowserView,
   void ShowInactive() override;
   void Activate() override;
   bool CanActivate() const override;
+  void GetAccessiblePanes(std::vector<views::View*>* panes) override;
 
   // BrowserView's version casts the layout manager to BrowserViewLayout —
   // undefined behavior with our custom layout (a crash on opening any native
@@ -535,6 +559,8 @@ class TangentBrowserView : public BrowserView,
   // OnGpuiEvent dispatch-table targets, one per GPUI event type (uniform
   // `const base::DictValue&` signature). Thin: extract fields, then
   // delegate to the Handle* methods above (one-liners stay inline).
+  void DispatchGpuiEvent(std::string_view type,
+                         const base::DictValue& event) override;
   void OnEventPaletteOpened(const base::DictValue& event);
   void OnEventPaletteClosed(const base::DictValue& event);
   void OnEventPaletteQuery(const base::DictValue& event);
@@ -811,6 +837,11 @@ class TangentBrowserView : public BrowserView,
   // View-transplant: reparents a hidden foreign-profile Browser's active-tab
   // NSView into this window on a cross-profile space switch.
   std::unique_ptr<TransplantController> transplant_controller_;
+
+  // Two disposable DevTools dock-effect endpoints. They never decide which
+  // inspected contents/frontend belongs here; the process coordinator derives
+  // that from DisplayContext and owns every mutation.
+  std::unique_ptr<TangentDevToolsDockPresenter> devtools_dock_presenter_;
 
   // Observes this window's profile ReadingListModel and re-pushes the reading
   // list to GPUI on load / change. Owned here so its observation ends with the

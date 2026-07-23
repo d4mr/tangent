@@ -17,7 +17,6 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted_memory.h"
@@ -129,8 +128,12 @@
 #include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_downloads_controller.h"
+#include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
+#include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
+#include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 #include "tangent/browser/ui/views/tangent_history_controller.h"
+#include "tangent/browser/ui/views/tangent_image_ingest.h"
 #include "tangent/browser/ui/views/tangent_palette_autocomplete_controller.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_projection.h"
@@ -622,19 +625,10 @@ class TangentMediaController {
       if (request != artwork_request_) {
         return;
       }
-      artwork_png_.clear();
-      // MediaSession delivers an EMPTY or pixel-less bitmap when the artwork
-      // download fails, and can hand back non-N32 color types.
-      // ImageSkiaRep CHECKs on both:
-      // empty() only tests dimensions — drawsNothing() also catches a
-      // dimensioned bitmap with no pixel data.
-      if (!bitmap.drawsNothing() && bitmap.colorType() == kN32_SkColorType) {
-        scoped_refptr<base::RefCountedMemory> png =
-            gfx::Image::CreateFrom1xBitmap(bitmap).As1xPNGBytes();
-        if (png) {
-          artwork_png_.assign(png->begin(), png->end());
-        }
-      }
+      // The shared hostile-input seam rejects empty/pixel-less, non-N32, and
+      // oversized bitmaps before gfx/Skia encoding can reach a CHECK.
+      artwork_png_ =
+          EncodeBitmapForIngest(bitmap, ImageIngestKind::kMediaArtwork);
       controller_->Recompute();
     }
 
@@ -854,6 +848,10 @@ TangentBrowserView::~TangentBrowserView() {
   // completion must not run projections on a half-destroyed view.
   weak_factory_.InvalidateWeakPtrs();
   displayed_loading_observer_.reset();
+  if (devtools_dock_presenter_) {
+    TangentDevToolsDockCoordinator::GetInstance()->DetachViewport(this);
+    devtools_dock_presenter_.reset();
+  }
   if (transplant_controller_) {
     transplant_controller_->Detach();
   }
@@ -1023,6 +1021,10 @@ void TangentBrowserView::InitializeWorkspaceViewport(
   // Create the view-transplant controller (adds its NativeViewHost as a child
   // of this view; the layout positions it at the island rect).
   transplant_controller_ = std::make_unique<TransplantController>(this);
+  // Dock endpoints are created after the transplant hosts so their sibling
+  // order can mirror Chromium's inspected/devtools container stacking.
+  devtools_dock_presenter_ =
+      std::make_unique<TangentDevToolsDockPresenter>(this);
 
   // BrowserView::AddedToWidget runs before BrowserWindowFeatures finishes
   // InitPostWindowConstruction and before StartupBrowserCreator completes its
@@ -1732,6 +1734,14 @@ void TangentBrowserView::SetFocusToLocationBar(bool is_user_initiated) {
   BrowserView::SetFocusToLocationBar(is_user_initiated);
 }
 
+void TangentBrowserView::GetAccessiblePanes(
+    std::vector<views::View*>* panes) {
+  BrowserView::GetAccessiblePanes(panes);
+  if (devtools_dock_presenter_) {
+    devtools_dock_presenter_->AppendAccessiblePanes(panes);
+  }
+}
+
 void TangentBrowserView::InstallCustomLayoutManager() {
   auto layout = std::make_unique<TangentBrowserViewLayout>(this);
   tangent_layout_ = layout.get();
@@ -2057,19 +2067,17 @@ void TangentBrowserView::ReleaseKeyboardFromGpui() {
 }
 
 void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
-  std::optional<base::Value> parsed =
-      base::JSONReader::Read(event_json, base::JSON_PARSE_RFC);
-  if (!parsed || !parsed->is_dict()) {
-    LOG(WARNING) << "TangentBrowserView: unparseable GPUI event: "
-                 << event_json;
-    return;
+  const GpuiEventRouteResult result =
+      ParseAndRouteGpuiEvent(event_json, this);
+  if (result != GpuiEventRouteResult::kDispatched) {
+    VLOG(1) << "TangentBrowserView: rejected GPUI event result="
+            << static_cast<int>(result) << " bytes=" << event_json.size();
   }
-  const base::DictValue& event = parsed->GetDict();
-  const std::string* type = event.FindString("type");
-  if (!type) {
-    return;
-  }
+}
 
+void TangentBrowserView::DispatchGpuiEvent(
+    std::string_view type,
+    const base::DictValue& event) {
   using EventHandler = void (TangentBrowserView::*)(const base::DictValue&);
   using EventHandlerMap = base::flat_map<std::string_view, EventHandler>;
   // Built once; the sorted flat_map makes each dispatch a binary search.
@@ -2180,9 +2188,10 @@ void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
       {events::kWindowDragZones, &TangentBrowserView::OnEventWindowDragZones},
   }));
 
-  auto it = handlers->find(*type);
+  auto it = handlers->find(type);
   if (it == handlers->end()) {
-    VLOG(1) << "TangentBrowserView: unhandled GPUI event: " << event_json;
+    LOG(ERROR) << "TangentBrowserView: generated GPUI event lacks handler: "
+               << type;
     return;
   }
   (this->*it->second)(event);
@@ -3784,6 +3793,10 @@ void TangentBrowserView::OnSpaceSelectionFinished(
 
 void TangentBrowserView::UpdateSpaceEmptyState() {
 #if BUILDFLAG(IS_MAC)
+  // Presentation commits and refreshes only report the new authority facts.
+  // The dock coordinator consumes them on a posted UI task, after any GPUI
+  // dispatch and workspace transaction has unwound.
+  TangentDevToolsDockCoordinator::GetInstance()->RequestRefresh();
   if (!gpui_handle_ || !kTangentNewTabPageDisabled || ghost_active_) {
     return;
   }

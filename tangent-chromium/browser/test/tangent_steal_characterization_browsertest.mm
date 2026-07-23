@@ -121,14 +121,14 @@ IN_PROC_BROWSER_TEST_F(TangentStealCharacterizationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentStealCharacterizationTest,
-                       HiddenHostDevToolsIsAlwaysUndocked) {
+                       UndisplayedHiddenHostDevToolsIsUndocked) {
   Browser* host = CreateHiddenHostWithTwoTabs();
   ASSERT_NE(host, nullptr);
 
   // Request the saved/default docked state explicitly. Internal space and
   // favorites hosts have no bound ContentsWebView, so task #21 requires an
-  // independent visible DevTools Browser until docked-in-island presentation
-  // is implemented.
+  // independent visible DevTools Browser. The content-aware Create decision
+  // enables docking only after DisplayContext proves a viewport presentation.
   DevToolsWindow* devtools =
       DevToolsWindowTesting::OpenDevToolsWindowSync(host, /*is_docked=*/true);
   ASSERT_NE(devtools, nullptr);

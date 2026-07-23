@@ -24,6 +24,128 @@ PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
 # BookmarkModel meta_info, retiring the saved-tab-local-metadata fork patch.)
 PATCHES = []
 
+# Optional one-way replacements for superseded wiring. Unlike EDITS, a
+# transition is also valid on a fresh checkout where the old text never
+# existed. This is the factory-tuple pattern: migrate an already-wired tree
+# first, then let the current minimal tuple below apply uniformly.
+TRANSITIONS = [
+    (
+        "chrome/browser/devtools/devtools_ui_controller.cc",
+        '#include "chrome/browser/ui/views/frame/scrim_view.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        '#include "chrome/browser/ui/views/frame/scrim_view.h"\n',
+    ),
+    (
+        "chrome/browser/devtools/devtools_ui_controller.cc",
+        "    : can_dock_devtools_(\n"
+        "          // TODO(tangent#21): replace forced undocking with docked\n"
+        "          // DevTools presentation inside the visible content island.\n"
+        "          browser->GetType() ==\n"
+        "              BrowserWindowInterface::Type::TYPE_NORMAL &&\n"
+        "          !tangent::IsInternalBrowser(browser)),\n",
+        "    : can_dock_devtools_(browser->GetType() ==\n"
+        "                         BrowserWindowInterface::Type::TYPE_NORMAL),\n",
+    ),
+    (
+        "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc",
+        '#include "content/public/browser/web_contents.h"\n'
+        '#include "tangent/browser/ui/views/'
+        'tangent_devtools_dock_coordinator.h"\n',
+        '#include "content/public/browser/web_contents.h"\n',
+    ),
+    (
+        "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.cc",
+        "  if (index == TabStripModel::kNoTab) {\n"
+        "    // A Tangent dock endpoint is not in the viewport TabStripModel;\n"
+        "    // route its modal scrim through the one presentation gateway.\n"
+        "    if (tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "            ->SetScrimVisibility(web_contents, blocked)) {\n"
+        "      return;\n"
+        "    }\n"
+        "    // The WebContents may no longer exist in the TabStripModel.\n",
+        "  if (index == TabStripModel::kNoTab) {\n"
+        "    // The WebContents may no longer exist in the TabStripModel.\n",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "    BrowserWindowInterface* inspected_owner =\n"
+        "        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
+        "            inspected_web_contents);\n"
+        "    BrowserWindowInterface* presenting_browser =\n"
+        "        tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "            ->PresentationBrowserForContents(inspected_web_contents);\n"
+        "    DCHECK(inspected_owner);\n"
+        "    DCHECK(presenting_browser);\n"
+        "\n"
+        "    RegisterModalDialogManager(presenting_browser);\n"
+        "\n"
+        "    // Model activation stays on the owner; visible show/focus and modal\n"
+        "    // parenting use the presenting viewport.\n"
+        "    ui::BaseWindow* inspected_window = presenting_browser->GetWindow();\n",
+        "    BrowserWindowInterface* inspected_browser =\n"
+        "        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
+        "            inspected_web_contents);\n"
+        "    DCHECK(inspected_browser);\n"
+        "\n"
+        "    RegisterModalDialogManager(inspected_browser);\n"
+        "\n"
+        "    // Tell inspected browser to update splitter and switch to inspected panel.\n"
+        "    ui::BaseWindow* inspected_window = inspected_browser->GetWindow();\n",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "    tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "        ->RequestRefresh();\n",
+        "    if (auto* devtools_ui_controller =\n"
+        "            DevtoolsUIController::From(inspected_browser)) {\n"
+        "      devtools_ui_controller->UpdateDevtools(inspected_web_contents);\n"
+        "    }\n",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "    if (inspected_tab) {\n"
+        "      // Preserve stock model activation on the owning hidden host,\n"
+        "      // then focus the physical Tangent viewport independently.\n"
+        "      inspected_tab->GetDelegate()->ActivateContents(inspected_tab);\n"
+        "      tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "          ->ActivatePresentingViewport(inspected_tab);\n"
+        "    }\n",
+        "    if (inspected_tab) {\n"
+        "      inspected_tab->GetDelegate()->ActivateContents(inspected_tab);\n"
+        "    }\n",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window_views.cc",
+        "void DevToolsWindow::UpdateBrowserWindow() {\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "      ->RequestRefresh();\n"
+        "}\n",
+        "void DevToolsWindow::UpdateBrowserWindow() {\n"
+        "  content::WebContents* inspected_web_contents = GetInspectedWebContents();\n"
+        "  if (!inspected_web_contents) {\n"
+        "    return;\n"
+        "  }\n"
+        "  BrowserWindowInterface* inspected_browser =\n"
+        "      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
+        "          inspected_web_contents);\n"
+        "  if (!inspected_browser) {\n"
+        "    return;\n"
+        "  }\n"
+        "  if (auto* devtools_ui_controller =\n"
+        "          DevtoolsUIController::From(inspected_browser)) {\n"
+        "    devtools_ui_controller->UpdateDevtools(inspected_web_contents);\n"
+        "  }\n"
+        "}\n",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        '#include "ui/events/keycodes/keyboard_codes.h"\n'
+        '#include "tangent/browser/ui/views/'
+        'tangent_devtools_dock_coordinator.h"\n',
+        '#include "ui/events/keycodes/keyboard_codes.h"\n',
+    ),
+]
+
 EDITS = [
     # (file, anchor, insertion, marker-that-means-already-applied)
     (
@@ -828,6 +950,9 @@ EDITS = [
         '      "//tangent/browser/ui/views/tangent_browser_view.h",\n'
         '      "//tangent/browser/ui/views/tangent_browser_view_layout.cc",\n'
         '      "//tangent/browser/ui/views/tangent_browser_view_layout.h",\n'
+        '      "//tangent/browser/ui/views/tangent_devtools_dock_coordinator.cc",\n'
+        '      "//tangent/browser/ui/views/tangent_devtools_dock_coordinator.h",\n'
+        '      "//tangent/browser/ui/views/tangent_devtools_dock_presenter.h",\n'
         '      "//tangent/browser/ui/views/tangent_browser_view_mac.h",\n'
         '      "//tangent/browser/ui/views/tangent_browser_view_mac.mm",\n'
         '      "//tangent/browser/spaces/space_registry.cc",\n'
@@ -853,6 +978,7 @@ EDITS = [
         '      "//tangent/browser/ui/views/tangent_content_frame_capturer.h",\n'
         '      "//tangent/browser/ui/views/tangent_content_transplant.h",\n'
         '      "//tangent/browser/ui/views/tangent_content_transplant.mm",\n'
+        '      "//tangent/browser/ui/views/tangent_devtools_dock_presenter.mm",\n'
         '      "//tangent/browser/boosts/boost_registry.cc",\n'
         '      "//tangent/browser/boosts/boost_registry.h",\n'
         '      "//tangent/browser/boosts/boost_tab_helper.cc",\n'
@@ -861,6 +987,25 @@ EDITS = [
         '      "//tangent/browser/reading_list/reading_list_bridge.h",\n'
         '      "//tangent/browser/tangent_features.h",\n',
         "tangent_content_frame_capturer.cc",
+    ),
+    # Dock coordinator/presenter arrived after the main source tuple. Separate
+    # markers update an already-wired checkout; a fresh checkout skips these
+    # because the main tuple above already contains the files.
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/ui/views/tangent_browser_view_layout.h",\n',
+        '      "//tangent/browser/ui/views/tangent_browser_view_layout.h",\n'
+        '      "//tangent/browser/ui/views/tangent_devtools_dock_coordinator.cc",\n'
+        '      "//tangent/browser/ui/views/tangent_devtools_dock_coordinator.h",\n'
+        '      "//tangent/browser/ui/views/tangent_devtools_dock_presenter.h",\n',
+        "tangent_devtools_dock_coordinator.cc",
+    ),
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/ui/views/tangent_content_transplant.mm",\n',
+        '      "//tangent/browser/ui/views/tangent_content_transplant.mm",\n'
+        '      "//tangent/browser/ui/views/tangent_devtools_dock_presenter.mm",\n',
+        "tangent_devtools_dock_presenter.mm",
     ),
     (
         "chrome/browser/ui/BUILD.gn",
@@ -987,8 +1132,9 @@ EDITS = [
         "chrome/browser/ui/BUILD.gn",
         '    ":url_identity",\n',
         '    ":url_identity",\n'
+        '    "//tangent/browser/ui/views:gpui_boundary",\n'
         '    "//tangent/browser/workspace:workspace_core",\n',
-        "tangent/browser/workspace:workspace_core",
+        "tangent/browser/ui/views:gpui_boundary",
     ),
     # Tangent: tagged pool identity (headless home window-id registry). A tiny
     # dependency-free id set the anchored extension-API gates below can query
@@ -2560,6 +2706,7 @@ EDITS = [
         '    "//tangent/browser/extensions:unit_tests",\n'
         '    "//tangent/browser/saved_tabs:unit_tests",\n'
         '    "//tangent/browser/spaces:unit_tests",\n'
+        '    "//tangent/browser/ui/views:unit_tests",\n'
         '    "//tangent/browser/workspace:unit_tests",\n',
         "//tangent/browser/spaces:unit_tests",
     ),
@@ -2680,30 +2827,273 @@ EDITS = [
         "  }\n",
         "hidden hosts never flip split state.",
     ),
-    # Displayed Tangent tabs remain owned by hidden internal Browsers. Their
-    # BrowserViews deliberately never bind the inspected WebContents, so a
-    # docked DevTools frontend has no visible contents container to attach to.
-    # Advertise those owners as undockable at the controller capability seam;
-    # DevToolsWindow::Create then initializes an independent visible window
-    # regardless of the profile's last dock preference.
+    # Dock capability is content-aware and immutable for the DevToolsWindow
+    # lifetime. The superseded blanket CanDockDevtools=false tuple is removed
+    # by TRANSITIONS above; this decision runs once at Create through the
+    # process presentation gateway.
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        '#include "services/metrics/public/cpp/ukm_source_id.h"\n',
+        '#include "services/metrics/public/cpp/ukm_source_id.h"\n'
+        '#include "tangent/browser/ui/views/'
+        'tangent_devtools_dock_coordinator.h"\n',
+        "tangent_devtools_dock_coordinator.h",
+    ),
     (
         "chrome/browser/devtools/devtools_ui_controller.cc",
         '#include "chrome/browser/ui/views/frame/scrim_view.h"\n',
         '#include "chrome/browser/ui/views/frame/scrim_view.h"\n'
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
-        "tangent/browser/tangent_headless_registry.h",
+        '#include "tangent/browser/ui/views/'
+        'tangent_devtools_dock_coordinator.h"\n',
+        "tangent_devtools_dock_coordinator.h",
     ),
     (
         "chrome/browser/devtools/devtools_ui_controller.cc",
-        "    : can_dock_devtools_(browser->GetType() ==\n"
-        "                         BrowserWindowInterface::Type::TYPE_NORMAL),\n",
-        "    : can_dock_devtools_(\n"
-        "          // TODO(tangent#21): replace forced undocking with docked\n"
-        "          // DevTools presentation inside the visible content island.\n"
-        "          browser->GetType() ==\n"
-        "              BrowserWindowInterface::Type::TYPE_NORMAL &&\n"
-        "          !tangent::IsInternalBrowser(browser)),\n",
-        "!tangent::IsInternalBrowser(browser)",
+        "  if (it != devtools_web_view_controllers_.end()) {\n"
+        "    ContentsContainerView* container_view = it->first;\n"
+        "    container_view->devtools_scrim_view()->SetVisible(visible);\n"
+        "  }\n"
+        "}\n"
+        "\n"
+        "DevtoolsUIController::DevtoolsWebViewController::DevtoolsWebViewController(\n",
+        "  if (it != devtools_web_view_controllers_.end()) {\n"
+        "    ContentsContainerView* container_view = it->first;\n"
+        "    container_view->devtools_scrim_view()->SetVisible(visible);\n"
+        "    return;\n"
+        "  }\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "      ->SetScrimVisibility(web_contents, visible);\n"
+        "}\n"
+        "\n"
+        "DevtoolsUIController::DevtoolsWebViewController::DevtoolsWebViewController(\n",
+        "->SetScrimVisibility(web_contents, visible)",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "    DevtoolsUIController* devtools_ui_controller =\n"
+        "        browser ? DevtoolsUIController::From(browser) : nullptr;\n"
+        "    if (!devtools_ui_controller || !devtools_ui_controller->CanDockDevtools()) {\n"
+        "      can_dock = false;\n"
+        "    }\n",
+        "    DevtoolsUIController* devtools_ui_controller =\n"
+        "        browser ? DevtoolsUIController::From(browser) : nullptr;\n"
+        "    if (!devtools_ui_controller ||\n"
+        "        !devtools_ui_controller->CanDockDevtools() ||\n"
+        "        !tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "             ->CanDock(inspected_web_contents)) {\n"
+        "      can_dock = false;\n"
+        "    }\n",
+        "->CanDock(inspected_web_contents)",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "#if BUILDFLAG(IS_MAC)\n"
+        "    if (browser) {\n"
+        "      inspected_browser_session_id = browser->GetSessionID();\n"
+        "    }\n"
+        "#endif  // BUILDFLAG(IS_MAC)\n",
+        "#if BUILDFLAG(IS_MAC)\n"
+        "    BrowserWindowInterface* presentation_browser =\n"
+        "        tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "            ->PresentationBrowserForContents(inspected_web_contents);\n"
+        "    if (presentation_browser) {\n"
+        "      inspected_browser_session_id = presentation_browser->GetSessionID();\n"
+        "    }\n"
+        "#endif  // BUILDFLAG(IS_MAC)\n",
+        "presentation_browser->GetSessionID()",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "    BrowserWindowInterface* inspected_browser =\n"
+        "        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
+        "            inspected_web_contents);\n"
+        "    DCHECK(inspected_browser);\n"
+        "\n"
+        "    RegisterModalDialogManager(inspected_browser);\n"
+        "\n"
+        "    // Tell inspected browser to update splitter and switch to inspected panel.\n"
+        "    ui::BaseWindow* inspected_window = inspected_browser->GetWindow();\n",
+        "    BrowserWindowInterface* inspected_owner =\n"
+        "        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
+        "            inspected_web_contents);\n"
+        "    BrowserWindowInterface* presenting_browser =\n"
+        "        tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "            ->PresentationBrowserForContents(inspected_web_contents);\n"
+        "    DCHECK(inspected_owner);\n"
+        "    if (!presenting_browser || !presenting_browser->GetWindow()) {\n"
+        "      // A still-docked frontend with no presenting viewport remains\n"
+        "      // hidden; never synthesize an undocked browser as recovery.\n"
+        "      tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "          ->RequestRefresh(inspected_web_contents);\n"
+        "      return;\n"
+        "    }\n"
+        "\n"
+        "    RegisterModalDialogManager(presenting_browser);\n"
+        "\n"
+        "    // Model activation stays on the owner; visible show/focus and modal\n"
+        "    // parenting use the presenting viewport.\n"
+        "    ui::BaseWindow* inspected_window = presenting_browser->GetWindow();\n",
+        "Model activation stays on the owner",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "    if (auto* devtools_ui_controller =\n"
+        "            DevtoolsUIController::From(inspected_browser)) {\n"
+        "      devtools_ui_controller->UpdateDevtools(inspected_web_contents);\n"
+        "    }\n",
+        "    tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "        ->RequestRefresh(inspected_web_contents);\n",
+        "TangentDevToolsDockCoordinator::GetInstance()\n"
+        "        ->RequestRefresh(inspected_web_contents);",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "  if (!is_docked_ && inspected_browser_session_id_.is_valid()) {\n"
+        "    BrowserWindowInterface* const browser =\n"
+        "        GlobalBrowserCollection::GetInstance()->FindBrowserWithID(\n"
+        "            inspected_browser_session_id_);\n"
+        "    if (browser && browser->GetWindow()) {\n"
+        "      browser->GetWindow()->Activate();\n"
+        "    }\n"
+        "  }\n",
+        "  if (!is_docked_) {\n"
+        "    BrowserWindowInterface* browser =\n"
+        "        tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "            ->PresentationBrowserForContents(GetInspectedWebContents());\n"
+        "    if (!browser && inspected_browser_session_id_.is_valid()) {\n"
+        "      browser = GlobalBrowserCollection::GetInstance()->FindBrowserWithID(\n"
+        "          inspected_browser_session_id_);\n"
+        "    }\n"
+        "    if (browser && browser->GetWindow()) {\n"
+        "      browser->GetWindow()->Activate();\n"
+        "    }\n"
+        "  }\n",
+        "PresentationBrowserForContents(GetInspectedWebContents())",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "    if (inspected_tab) {\n"
+        "      inspected_tab->GetDelegate()->ActivateContents(inspected_tab);\n"
+        "    }\n",
+        "    if (inspected_tab) {\n"
+        "      // Activate only the owning model; Browser::ActivateContents would\n"
+        "      // also focus the hidden owner window before the viewport.\n"
+        "      ActivateInspectedTab();\n"
+        "      tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "          ->ActivatePresentingViewport(inspected_tab);\n"
+        "    }\n",
+        "ActivatePresentingViewport(inspected_tab)",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "  BrowserWindowInterface* browser =\n"
+        "      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
+        "          inspected_contents);\n",
+        "  BrowserWindowInterface* browser =\n"
+        "      tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "          ->PresentationBrowserForContents(inspected_contents);\n",
+        "->PresentationBrowserForContents(inspected_contents)",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window_views.cc",
+        '#include "content/public/browser/render_process_host.h"\n',
+        '#include "content/public/browser/render_process_host.h"\n'
+        '#include "tangent/browser/ui/views/'
+        'tangent_devtools_dock_coordinator.h"\n',
+        "tangent_devtools_dock_coordinator.h",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window.cc",
+        "BrowserWindow* DevToolsToolboxDelegate::GetInspectedBrowserWindow() {\n"
+        "  if (!inspected_web_contents_) {\n"
+        "    return nullptr;\n"
+        "  }\n"
+        "  BrowserWindowInterface* browser =\n"
+        "      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
+        "          inspected_web_contents_.get());\n"
+        "  return browser ? browser->GetBrowserForMigrationOnly()->window() : nullptr;\n"
+        "}\n",
+        "BrowserWindow* DevToolsToolboxDelegate::GetInspectedBrowserWindow() {\n"
+        "  if (!inspected_web_contents_) {\n"
+        "    return nullptr;\n"
+        "  }\n"
+        "  BrowserWindowInterface* browser =\n"
+        "      tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "          ->PresentationBrowserForContents(inspected_web_contents_.get());\n"
+        "  return browser ? browser->GetBrowserForMigrationOnly()->window() : nullptr;\n"
+        "}\n",
+        "PresentationBrowserForContents(inspected_web_contents_.get())",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window_views.cc",
+        "BrowserWindow* DevToolsWindow::GetInspectedBrowserWindow() {\n"
+        "  content::WebContents* inspected_web_contents = GetInspectedWebContents();\n"
+        "  if (!inspected_web_contents) {\n"
+        "    return nullptr;\n"
+        "  }\n"
+        "  BrowserWindowInterface* browser =\n"
+        "      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
+        "          inspected_web_contents);\n"
+        "  return browser ? browser->GetBrowserForMigrationOnly()->window() : nullptr;\n"
+        "}\n",
+        "BrowserWindow* DevToolsWindow::GetInspectedBrowserWindow() {\n"
+        "  content::WebContents* inspected_web_contents = GetInspectedWebContents();\n"
+        "  if (!inspected_web_contents) {\n"
+        "    return nullptr;\n"
+        "  }\n"
+        "  BrowserWindowInterface* browser =\n"
+        "      tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "          ->PresentationBrowserForContents(inspected_web_contents);\n"
+        "  return browser ? browser->GetBrowserForMigrationOnly()->window() : nullptr;\n"
+        "}\n",
+        "PresentationBrowserForContents(inspected_web_contents);",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window_views.cc",
+        "void DevToolsWindow::UpdateBrowserWindow() {\n"
+        "  content::WebContents* inspected_web_contents = GetInspectedWebContents();\n"
+        "  if (!inspected_web_contents) {\n"
+        "    return;\n"
+        "  }\n"
+        "  BrowserWindowInterface* inspected_browser =\n"
+        "      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(\n"
+        "          inspected_web_contents);\n"
+        "  if (!inspected_browser) {\n"
+        "    return;\n"
+        "  }\n"
+        "  if (auto* devtools_ui_controller =\n"
+        "          DevtoolsUIController::From(inspected_browser)) {\n"
+        "    devtools_ui_controller->UpdateDevtools(inspected_web_contents);\n"
+        "  }\n"
+        "}\n",
+        "void DevToolsWindow::UpdateBrowserWindow() {\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "      ->RequestRefresh(GetInspectedWebContents());\n"
+        "}\n",
+        "void DevToolsWindow::UpdateBrowserWindow() {\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "      ->RequestRefresh(GetInspectedWebContents());",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window_testing.h",
+        "  void SetInspectedPageBounds(const gfx::Rect& bounds);\n",
+        "  void SetInspectedPageBounds(const gfx::Rect& bounds);\n"
+        "  void SetIsDocked(bool is_docked);\n",
+        "void SetIsDocked(bool is_docked);",
+    ),
+    (
+        "chrome/browser/devtools/devtools_window_testing.cc",
+        "void DevToolsWindowTesting::SetInspectedPageBounds(const gfx::Rect& bounds) {\n"
+        "  devtools_window_->SetInspectedPageBounds(bounds);\n"
+        "}\n",
+        "void DevToolsWindowTesting::SetInspectedPageBounds(const gfx::Rect& bounds) {\n"
+        "  devtools_window_->SetInspectedPageBounds(bounds);\n"
+        "}\n"
+        "\n"
+        "void DevToolsWindowTesting::SetIsDocked(bool is_docked) {\n"
+        "  devtools_window_->SetIsDocked(is_docked);\n"
+        "}\n",
+        "void DevToolsWindowTesting::SetIsDocked(bool is_docked)",
     ),
     # Tangent: windows.remove on a logical SPACE window is rejected
     # — space lifecycle belongs to
@@ -2972,6 +3362,15 @@ def main() -> int:
             print("Upstream changed; refresh the tracked patch.")
             return 1
         print(f"patched: {patch_name}")
+
+    for rel_path, old_text, new_text in TRANSITIONS:
+        path = src / rel_path
+        text = path.read_text()
+        if old_text not in text:
+            print(f"transition not needed: {rel_path}")
+            continue
+        path.write_text(text.replace(old_text, new_text, 1))
+        print(f"transitioned: {rel_path}")
 
     for rel_path, anchor, insertion, applied_marker in EDITS:
         path = src / rel_path

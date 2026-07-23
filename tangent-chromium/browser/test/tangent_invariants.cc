@@ -18,6 +18,8 @@
 #include "base/strings/strcat.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
+#include "chrome/browser/devtools/devtools_window.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser.h"
@@ -31,8 +33,10 @@
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
+#include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
+#include "ui/views/controls/webview/webview.h"
 #include "ui/views/view_utils.h"
 
 namespace tangent {
@@ -296,6 +300,77 @@ TangentInvariantResult TangentInvariants::Check() {
     }
   }
 
+  return result;
+}
+
+// static
+TangentInvariantResult TangentDevToolsDockInvariants::Check() {
+  TangentInvariantResult result;
+  for (const DisplayContext& context :
+       DisplayContextRegistry::GetInstance()->All()) {
+    TangentBrowserView* view =
+        context.viewport_id.empty() ? nullptr
+                                    : ViewForViewport(context.viewport_id);
+    TangentDevToolsDockPresenter* presenter =
+        view ? view->devtools_dock_presenter() : nullptr;
+    TransplantController* transplant =
+        view ? view->transplant_controller() : nullptr;
+    if (!presenter) {
+      continue;
+    }
+    for (int pane = 0; pane < 2; ++pane) {
+      content::WebContents* frontend =
+          presenter->BoundFrontendContents(pane);
+      if (!frontend) {
+        views::WebView* endpoint = presenter->web_view_for_testing(pane);
+        if (endpoint && endpoint->GetVisible()) {
+          AddError(&result,
+                   base::StrCat({"viewport ", context.viewport_id,
+                                 " empty dock endpoint remains visible pane=",
+                                 base::NumberToString(pane)}));
+        }
+        continue;
+      }
+      content::WebContents* inspected =
+          presenter->BoundInspectedContents(pane);
+      const DevToolsDockAttachmentReceipt receipt =
+          presenter->VerifyPane(pane);
+      if (!receipt.verified()) {
+        AddError(&result,
+                 base::StrCat({"viewport ", context.viewport_id,
+                               " dock receipt failed pane=",
+                               base::NumberToString(pane)}));
+      }
+      if (!transplant || transplant->pane_contents(pane) != inspected) {
+        AddError(&result,
+                 base::StrCat({"viewport ", context.viewport_id,
+                               " dock inspected pane mismatch pane=",
+                               base::NumberToString(pane)}));
+        continue;
+      }
+      const DisplayContext presenting =
+          DisplayContextRegistry::GetInstance()->ForContents(inspected);
+      if (presenting.viewport_browser != context.viewport_browser ||
+          presenting.contents != inspected) {
+        AddError(&result,
+                 base::StrCat({"viewport ", context.viewport_id,
+                               " dock inspected contents not displayed by pane=",
+                               base::NumberToString(pane)}));
+      }
+      DevToolsWindow* window =
+          DevToolsWindow::GetInstanceForInspectedWebContents(inspected);
+      DevToolsContentsResizingStrategy strategy;
+      if (!window ||
+          DevToolsWindow::GetInTabWebContents(inspected, &strategy) !=
+              frontend) {
+        AddError(&result,
+                 base::StrCat({"viewport ", context.viewport_id,
+                               " dock frontend has no matching live "
+                               "DevToolsWindow pane=",
+                               base::NumberToString(pane)}));
+      }
+    }
+  }
   return result;
 }
 

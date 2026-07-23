@@ -315,6 +315,12 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
     }
   }
 
+  bool IsProfileRestoreCompleteForTesting(
+      const ProfileKey& profile_key) const override {
+    return restore_gate_.state(profile_key) ==
+           workspace::ProfileRestoreGate::State::kCompleted;
+  }
+
   void RetireHost(HostHandle host) override {
     TangentPresenterManager::GetInstance()->RetireHost(host);
   }
@@ -1297,6 +1303,13 @@ void TangentWorkspaceService::OnProfileRestoreComplete(
     bool success) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   host_backend_->OnProfileRestoreComplete(ProfileKey(profile_key), success);
+}
+
+bool TangentWorkspaceService::IsProfileRestoreCompleteForTesting(
+    const std::string& profile_key) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return host_backend_->IsProfileRestoreCompleteForTesting(
+      ProfileKey(profile_key));
 }
 
 void TangentWorkspaceService::EnsureCatalogInitialized(

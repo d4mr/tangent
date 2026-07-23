@@ -14,6 +14,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
+#include "base/notreached.h"
 #include "base/uuid.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
@@ -776,7 +777,19 @@ bool TangentExtensionApi::IsUnsupportedFavoriteTopologyMutation(
     const LogicalTabSnapshot& tab,
     const std::string& operation,
     std::string* error) {
-  if (!tab.is_favorite) {
+  std::optional<ExtensionTabOperation> classified_operation;
+  if (operation == "duplicate") {
+    classified_operation = ExtensionTabOperation::kDuplicate;
+  } else if (operation == "move") {
+    classified_operation = ExtensionTabOperation::kMove;
+  } else if (operation == "group") {
+    classified_operation = ExtensionTabOperation::kGroup;
+  } else if (operation == "ungroup") {
+    classified_operation = ExtensionTabOperation::kUngroup;
+  }
+  if (!classified_operation ||
+      ClassifyTabOperation(tab, *classified_operation) !=
+          ExtensionOperationDisposition::kExplicitFailure) {
     return false;
   }
   if (error) {
@@ -784,6 +797,30 @@ bool TangentExtensionApi::IsUnsupportedFavoriteTopologyMutation(
              "; the logical favorite was not modified.";
   }
   return true;
+}
+
+// static
+ExtensionOperationDisposition TangentExtensionApi::ClassifyTabOperation(
+    const LogicalTabSnapshot& tab,
+    ExtensionTabOperation operation) {
+  switch (operation) {
+    case ExtensionTabOperation::kMove:
+      return tab.is_favorite
+                 ? ExtensionOperationDisposition::kExplicitFailure
+                 : ExtensionOperationDisposition::kTranslate;
+    case ExtensionTabOperation::kDuplicate:
+    case ExtensionTabOperation::kGroup:
+    case ExtensionTabOperation::kUngroup:
+    case ExtensionTabOperation::kPin:
+    case ExtensionTabOperation::kHighlight:
+      return tab.is_favorite
+                 ? ExtensionOperationDisposition::kExplicitFailure
+                 : ExtensionOperationDisposition::kDelegate;
+    case ExtensionTabOperation::kReload:
+    case ExtensionTabOperation::kExecuteScriptEligibility:
+      return ExtensionOperationDisposition::kDelegate;
+  }
+  NOTREACHED();
 }
 
 // static
