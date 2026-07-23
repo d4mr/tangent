@@ -312,6 +312,9 @@ pub struct SavedTabInfo {
     /// flat depth-first push order this encodes the whole tree. Appended
     /// after `is_folder`.
     pub depth: u8,
+    /// BookmarkNode `tangent.icon` value for folder rows (emoji or
+    /// `phosphor:*`). Appended LAST; copied during the call.
+    pub icon: *const c_char,
 }
 
 #[repr(C)]
@@ -552,6 +555,7 @@ ffi_window_list_setter! {
             is_active: tab.is_active,
             is_favorite: tab.is_favorite,
             favorite_index: tab.favorite_index,
+            icon: c_str_to_string(tab.icon),
             is_folder: tab.is_folder,
             depth: tab.depth,
         },
@@ -1459,7 +1463,45 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_space_icon_picker(
                 frame::with_app(|cx| {
                     gpui_window
                         .update(cx, |frame, window, cx| {
-                            frame.open_icon_picker(space_id, window, cx)
+                            frame.open_icon_picker(
+                                crate::state::IconPickerTarget::Space(space_id),
+                                window,
+                                cx,
+                            )
+                        })
+                        .ok();
+                });
+            });
+        },
+    )
+}
+
+/// Open the shared searchable emoji/Phosphor picker for a saved folder.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
+    handle: *mut c_void,
+    folder_id: *const c_char,
+) {
+    ffi_guard(
+        "tangent_gpui_window_begin_saved_folder_icon_picker",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            let Ok(folder_id) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
+                return;
+            };
+            let gpui_window = handle.gpui_window;
+            frame::run_or_defer(move || {
+                frame::with_app(|cx| {
+                    gpui_window
+                        .update(cx, |frame, window, cx| {
+                            frame.open_icon_picker(
+                                crate::state::IconPickerTarget::SavedFolder(folder_id),
+                                window,
+                                cx,
+                            )
                         })
                         .ok();
                 });
@@ -1695,7 +1737,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 pair::<BoostRowInfo>(),
             ];
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            const ABI_SCHEMA_REVISION: u64 = 2;
+            const ABI_SCHEMA_REVISION: u64 = 3;
             hash ^= ABI_SCHEMA_REVISION;
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
             for (size, align) in layout {

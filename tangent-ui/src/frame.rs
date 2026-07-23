@@ -555,7 +555,7 @@ pub fn create_window(
                                 }
                                 InputEvent::PressEnter { .. } => {
                                     if let Some(value) = this.first_filtered_space_icon() {
-                                        this.choose_space_icon(&value, cx);
+                                        this.choose_icon(&value, cx);
                                     }
                                 }
                                 InputEvent::Focus | InputEvent::Blur => {}
@@ -1060,7 +1060,7 @@ impl BrowserFrame {
                 .update(cx, |sidebar, cx| sidebar.handle_rename_key(event, cx));
             return;
         }
-        if self.state.borrow().icon_picker_space.is_some() {
+        if self.state.borrow().icon_picker_target.is_some() {
             self.handle_icon_picker_key(event, window, cx);
             return;
         }
@@ -1465,7 +1465,7 @@ impl Render for BrowserFrame {
                 let s = self.state.borrow();
                 (
                     s.tab_menu.is_none()
-                        && s.icon_picker_space.is_none()
+                        && s.icon_picker_target.is_none()
                         && s.boost_editor.is_none()
                         && s.rename_space.is_none()
                         && s.rename_tab.is_none()
@@ -2105,7 +2105,7 @@ impl Render for BrowserFrame {
         // so it is unconditionally mounted at the picker's z-position.
         root = root.child(self.theme_picker.clone());
 
-        if self.state.borrow().icon_picker_space.is_some() {
+        if self.state.borrow().icon_picker_target.is_some() {
             root = root.child(self.render_space_icon_picker(cx));
         }
 

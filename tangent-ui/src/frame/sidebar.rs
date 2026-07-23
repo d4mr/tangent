@@ -1168,6 +1168,15 @@ impl SidebarView {
                 cx.notify();
             }),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.bridge.emit(HostEvent::SavedFolderContextRequested {
+                    folder_id: folder_id.to_string(),
+                });
+            }),
+        )
         // Leading slot: chevron on the row-favicon axis (16px + md gutter),
         // pointing right when collapsed — the "there's more here" tell.
         .child(
@@ -1187,6 +1196,21 @@ impl SidebarView {
                     theme.text_muted,
                 )),
         );
+        if !folder.icon.is_empty() {
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(16.0))
+                    .mr(theme.space.md)
+                    .child(crate::space_icon::render(
+                        &folder.icon,
+                        px(16.0),
+                        theme.text_secondary,
+                    )),
+            );
+        }
         // Name, or the inline rename editor (buffer + caret) when this
         // folder is the rename target — the same machinery as tab renames,
         // seeded host-side by begin_saved_folder_rename after New Folder.

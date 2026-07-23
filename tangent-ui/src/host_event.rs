@@ -169,6 +169,17 @@ pub enum HostEvent {
     SavedFolderCreate {
         space_id: String,
     },
+    /// Open the host-owned native context menu for a BookmarkModel folder.
+    /// ID-only by design: the host resolves the authoritative node and anchors
+    /// the menu at the live native cursor after the deferred dispatch.
+    SavedFolderContextRequested {
+        folder_id: String,
+    },
+    /// Commit a folder icon chosen from the shared emoji/Phosphor picker.
+    SavedFolderIconChanged {
+        folder_id: String,
+        value: String,
+    },
     /// Commit of the inline saved-folder rename (`folder_id` is the folder
     /// node's uuid — the same id its projection row carries).
     SavedFolderRenamed {
@@ -369,6 +380,23 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"saved_folder_create","space_id":"sp"}"#
+        );
+        assert_eq!(
+            HostEvent::SavedFolderContextRequested {
+                folder_id: "f1".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"saved_folder_context_requested","folder_id":"f1"}"#
+        );
+        assert_eq!(
+            HostEvent::SavedFolderIconChanged {
+                folder_id: "f1".into(),
+                value: "phosphor:folder".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"saved_folder_icon_changed","folder_id":"f1","value":"phosphor:folder"}"#
         );
         assert_eq!(
             HostEvent::SavedFolderRenamed {

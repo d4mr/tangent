@@ -14,22 +14,32 @@ use gpui_component::scroll::ScrollableElement;
 impl BrowserFrame {
     pub fn open_icon_picker(
         &mut self,
-        space_id: uuid::Uuid,
+        target: crate::state::IconPickerTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_transient_ui(cx);
-        let current_icon = BROWSER.with(|browser| {
-            browser
+        let current_icon = match target {
+            crate::state::IconPickerTarget::Space(space_id) => BROWSER.with(|browser| {
+                browser
+                    .borrow()
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == space_id)
+                    .map(|space| space.icon.clone())
+                    .unwrap_or_default()
+            }),
+            crate::state::IconPickerTarget::SavedFolder(folder_id) => self
+                .state
                 .borrow()
-                .spaces
+                .saved_tabs
                 .iter()
-                .find(|space| space.id == space_id)
-                .map(|space| space.icon.clone())
-                .unwrap_or_default()
-        });
+                .find(|row| row.is_folder && row.id == folder_id)
+                .map(|row| row.icon.clone())
+                .unwrap_or_default(),
+        };
         let mut state = self.state.borrow_mut();
-        state.icon_picker_space = Some(space_id);
+        state.icon_picker_target = Some(target);
         state.icon_picker_query.clear();
         state.icon_picker_tab = match crate::space_icon::parse(&current_icon) {
             crate::space_icon::SpaceIconValue::Emoji(_) => crate::state::IconPickerTab::Emoji,
@@ -47,7 +57,12 @@ impl BrowserFrame {
     }
 
     pub(super) fn close_icon_picker(&mut self, cx: &mut Context<Self>) {
-        let was_open = self.state.borrow_mut().icon_picker_space.take().is_some();
+        let was_open = self
+            .state
+            .borrow_mut()
+            .icon_picker_target
+            .take()
+            .is_some();
         self.state.borrow_mut().icon_picker_query.clear();
         if was_open {
             self.emit(HostEvent::RenameEnded);
@@ -55,13 +70,22 @@ impl BrowserFrame {
         }
     }
 
-    pub(super) fn choose_space_icon(&mut self, value: &str, cx: &mut Context<Self>) {
-        let space_id = self.state.borrow().icon_picker_space;
-        if let Some(space_id) = space_id {
-            self.emit(HostEvent::SpaceIconChanged {
-                space_id: space_id.to_string(),
-                value: value.to_string(),
-            });
+    pub(super) fn choose_icon(&mut self, value: &str, cx: &mut Context<Self>) {
+        let target = self.state.borrow().icon_picker_target;
+        match target {
+            Some(crate::state::IconPickerTarget::Space(space_id)) => {
+                self.emit(HostEvent::SpaceIconChanged {
+                    space_id: space_id.to_string(),
+                    value: value.to_string(),
+                });
+            }
+            Some(crate::state::IconPickerTarget::SavedFolder(folder_id)) => {
+                self.emit(HostEvent::SavedFolderIconChanged {
+                    folder_id: folder_id.to_string(),
+                    value: value.to_string(),
+                });
+            }
+            None => {}
         }
         self.close_icon_picker(cx);
     }
@@ -626,27 +650,47 @@ impl BrowserFrame {
 
     pub(super) fn render_space_icon_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &self.theme;
-        let (query, tab, emoji_group, picker_space, sidebar_width) = {
+        let (query, tab, emoji_group, picker_target, sidebar_width) = {
             let state = self.state.borrow();
             (
                 state.icon_picker_query.clone(),
                 state.icon_picker_tab,
                 state.icon_picker_emoji_group,
-                state.icon_picker_space,
+                state.icon_picker_target,
                 f32::from(state.effective_sidebar_width()),
             )
         };
-        let (selected, rail_position, rail_count) = BROWSER.with(|browser| {
-            let browser = browser.borrow();
-            let position = picker_space
-                .and_then(|id| browser.spaces.iter().position(|space| space.id == id))
-                .unwrap_or(0);
-            let selected = picker_space
-                .and_then(|id| browser.spaces.iter().find(|space| space.id == id))
-                .map(|space| space.icon.clone())
-                .unwrap_or_default();
-            (selected, position, browser.spaces.len().max(1))
-        });
+        let (selected, rail_position, rail_count) = match picker_target {
+            Some(crate::state::IconPickerTarget::Space(space_id)) => {
+                BROWSER.with(|browser| {
+                    let browser = browser.borrow();
+                    let position = browser
+                        .spaces
+                        .iter()
+                        .position(|space| space.id == space_id)
+                        .unwrap_or(0);
+                    let selected = browser
+                        .spaces
+                        .iter()
+                        .find(|space| space.id == space_id)
+                        .map(|space| space.icon.clone())
+                        .unwrap_or_default();
+                    (selected, position, browser.spaces.len().max(1))
+                })
+            }
+            Some(crate::state::IconPickerTarget::SavedFolder(folder_id)) => {
+                let selected = self
+                    .state
+                    .borrow()
+                    .saved_tabs
+                    .iter()
+                    .find(|row| row.is_folder && row.id == folder_id)
+                    .map(|row| row.icon.clone())
+                    .unwrap_or_default();
+                (selected, 0, 1)
+            }
+            None => (String::new(), 0, 1),
+        };
 
         // The rail's icon run is centered and uses 28px items + the theme's
         // small gap. Reconstruct that anchor so the popover pointer follows
@@ -702,7 +746,7 @@ impl BrowserFrame {
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.choose_space_icon(&stored_value, cx);
+                                        this.choose_icon(&stored_value, cx);
                                     }),
                                 )
                                 .child(crate::icons::space_icon(
@@ -757,7 +801,7 @@ impl BrowserFrame {
                                     MouseButton::Left,
                                     cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        this.choose_space_icon(value, cx);
+                                        this.choose_icon(value, cx);
                                     }),
                                 )
                                 .child(value)
@@ -892,7 +936,7 @@ impl BrowserFrame {
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.choose_space_icon("", cx);
+                                            this.choose_icon("", cx);
                                         }),
                                     )
                                     .child(crate::icons::icon(

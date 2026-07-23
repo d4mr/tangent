@@ -12,6 +12,7 @@
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/bookmarks/browser/scoped_group_bookmark_actions.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 
 namespace tangent {
@@ -24,6 +25,7 @@ const char kRootKey[] = "tangent.root";
 const char kFavoritesKey[] = "tangent.favorites";
 const char kSpaceUuidKey[] = "tangent.space_uuid";
 const char kTabUuidKey[] = "tangent.tab_uuid";
+const char kIconKey[] = "tangent.icon";
 const char kFlagValue[] = "1";
 
 // UI-sequence-only count used by view-layer projection/reconcile gates. The
@@ -38,6 +40,17 @@ std::optional<base::Uuid> TabUuidOf(const bookmarks::BookmarkNode* node) {
   }
   base::Uuid uuid = base::Uuid::ParseLowercase(value);
   return uuid.is_valid() ? std::optional<base::Uuid>(uuid) : std::nullopt;
+}
+
+size_t DescendantCount(const bookmarks::BookmarkNode* folder) {
+  size_t count = 0;
+  for (const auto& child : folder->children()) {
+    ++count;
+    if (child->is_folder()) {
+      count += DescendantCount(child.get());
+    }
+  }
+  return count;
 }
 
 }  // namespace
@@ -302,6 +315,81 @@ bool TangentSavedTabBridge::RenameFolder(const base::Uuid& space_id,
   return true;
 }
 
+std::optional<TangentSavedTabBridge::FolderInfo>
+TangentSavedTabBridge::GetFolderInfo(const base::Uuid& space_id,
+                                     const base::Uuid& folder_id) const {
+  const bookmarks::BookmarkNode* node =
+      NodeInSpaceTree(space_id, folder_id);
+  if (!node || !node->is_folder()) {
+    return std::nullopt;
+  }
+  FolderInfo info;
+  info.title = node->GetTitle();
+  node->GetMetaInfo(kIconKey, &info.icon);
+  info.descendant_count = DescendantCount(node);
+  return info;
+}
+
+bool TangentSavedTabBridge::SetFolderIcon(const base::Uuid& space_id,
+                                          const base::Uuid& folder_id,
+                                          const std::string& icon) {
+  const bookmarks::BookmarkNode* node =
+      NodeInSpaceTree(space_id, folder_id);
+  if (!node || !node->is_folder() || !model_) {
+    return false;
+  }
+  if (icon.empty()) {
+    model_->DeleteNodeMetaInfo(node, kIconKey);
+  } else {
+    model_->SetNodeMetaInfo(node, kIconKey, icon);
+  }
+  return true;
+}
+
+bool TangentSavedTabBridge::DeleteFolderPromotingChildren(
+    const base::Uuid& space_id,
+    const base::Uuid& folder_id) {
+  const bookmarks::BookmarkNode* node =
+      NodeInSpaceTree(space_id, folder_id);
+  if (!node || !node->is_folder() || !node->parent() || !model_) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* parent = node->parent();
+  BeginProjectionSuppression();
+  {
+    bookmarks::ScopedGroupBookmarkActions grouped_actions(model_);
+    while (!node->children().empty()) {
+      const std::optional<size_t> folder_index = parent->GetIndexOf(node);
+      CHECK(folder_index.has_value());
+      // Moving the first child immediately before the folder on every
+      // iteration preserves child order while the folder shifts right.
+      model_->Move(node->children().front().get(), parent, *folder_index);
+    }
+    model_->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser,
+                   FROM_HERE);
+  }
+  EndProjectionSuppression();
+  return true;
+}
+
+bool TangentSavedTabBridge::DeleteFolderWithContents(
+    const base::Uuid& space_id,
+    const base::Uuid& folder_id) {
+  const bookmarks::BookmarkNode* node =
+      NodeInSpaceTree(space_id, folder_id);
+  if (!node || !node->is_folder() || !model_) {
+    return false;
+  }
+  BeginProjectionSuppression();
+  {
+    bookmarks::ScopedGroupBookmarkActions grouped_actions(model_);
+    model_->Remove(node, bookmarks::metrics::BookmarkEditSource::kUser,
+                   FROM_HERE);
+  }
+  EndProjectionSuppression();
+  return true;
+}
+
 bool TangentSavedTabBridge::MoveRow(const base::Uuid& space_id,
                                     const base::Uuid& saved_id,
                                     const std::optional<base::Uuid>& folder_id,
@@ -366,7 +454,8 @@ bool TangentSavedTabBridge::BeginFavoriteTransactionProjectionSuppression() {
     return false;
   }
   favorite_projection_suppressed_ = true;
-  favorite_projection_pending_ = false;
+  projection_pending_ = false;
+  BeginProjectionSuppression();
   ++g_favorite_projection_suppression_count;
   return true;
 }
@@ -376,10 +465,7 @@ void TangentSavedTabBridge::EndFavoriteTransactionProjectionSuppression() {
   CHECK_GT(g_favorite_projection_suppression_count, 0);
   favorite_projection_suppressed_ = false;
   --g_favorite_projection_suppression_count;
-  if (favorite_projection_pending_) {
-    favorite_projection_pending_ = false;
-    NotifyChanged();
-  }
+  EndProjectionSuppression();
 }
 
 // static
@@ -399,9 +485,10 @@ void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
 }
 
 void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
+  projection_pending_ = false;
+  projection_suppression_depth_ = 0;
   if (favorite_projection_suppressed_) {
     favorite_projection_suppressed_ = false;
-    favorite_projection_pending_ = false;
     CHECK_GT(g_favorite_projection_suppression_count, 0);
     --g_favorite_projection_suppression_count;
   }
@@ -678,6 +765,9 @@ TangentSavedTabBridge::Row TangentSavedTabBridge::MakeRow(
     row.tab_id = TabUuidOf(node).value_or(base::Uuid());
     row.url = node->url();
   }
+  if (row.is_folder) {
+    node->GetMetaInfo(kIconKey, &row.icon);
+  }
   row.title = node->GetTitle();
   row.is_favorite = is_favorite;
   return row;
@@ -751,12 +841,25 @@ void TangentSavedTabBridge::NormalizeNode(const bookmarks::BookmarkNode* node) {
   }
 }
 
+void TangentSavedTabBridge::BeginProjectionSuppression() {
+  ++projection_suppression_depth_;
+}
+
+void TangentSavedTabBridge::EndProjectionSuppression() {
+  CHECK_GT(projection_suppression_depth_, 0);
+  --projection_suppression_depth_;
+  if (projection_suppression_depth_ == 0 && projection_pending_) {
+    projection_pending_ = false;
+    NotifyChanged();
+  }
+}
+
 void TangentSavedTabBridge::NotifyChanged() {
   if (!ready()) {
     return;
   }
-  if (favorite_projection_suppressed_) {
-    favorite_projection_pending_ = true;
+  if (projection_suppression_depth_ > 0) {
+    projection_pending_ = true;
     return;
   }
   for (Observer& observer : observers_) {

@@ -91,6 +91,9 @@ pub struct SavedTab {
     /// SavedTabGroup walk (SyncSavedTabsToGpui). THE favorites order:
     /// renders sort by this and nothing else.
     pub favorite_index: u32,
+    /// Optional BookmarkNode `tangent.icon` value for folder rows. It uses
+    /// the same persisted grammar as space icons (emoji or `phosphor:*`).
+    pub icon: String,
     /// This row is a BookmarkModel FOLDER inside the space folder (its `id`
     /// is the folder node's uuid; `url` is empty). The host emits the space
     /// walk depth-first, so a folder row is immediately followed by its
@@ -243,6 +246,13 @@ pub struct BoostRow {
 pub enum IconPickerTab {
     Icons,
     Emoji,
+}
+
+/// Durable target selected by the shared emoji/Phosphor picker.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IconPickerTarget {
+    Space(Uuid),
+    SavedFolder(Uuid),
 }
 
 /// Which surface the Library (the view that replaces the sidebar) is showing.
@@ -561,8 +571,8 @@ pub struct WindowState {
     /// [`Self::visible_saved_rows`] walk, which is what keeps their row math
     /// aligned.
     pub collapsed_saved_folders: std::collections::HashSet<Uuid>,
-    /// Searchable curated icon picker opened by the native space menu.
-    pub icon_picker_space: Option<Uuid>,
+    /// Searchable curated icon picker opened by a native space/folder menu.
+    pub icon_picker_target: Option<IconPickerTarget>,
     pub icon_picker_query: String,
     pub icon_picker_tab: IconPickerTab,
     /// Unicode's nine user-facing emoji groups, in emoji-test ordering.
@@ -664,7 +674,7 @@ impl WindowState {
             rename_tab: None,
             rename_saved_folder: None,
             collapsed_saved_folders: std::collections::HashSet::new(),
-            icon_picker_space: None,
+            icon_picker_target: None,
             icon_picker_query: String::new(),
             icon_picker_tab: IconPickerTab::Icons,
             icon_picker_emoji_group: 0,
@@ -977,6 +987,7 @@ mod saved_tree_tests {
             is_active: false,
             is_favorite: false,
             favorite_index: 0,
+            icon: String::new(),
             is_folder,
             depth,
         }

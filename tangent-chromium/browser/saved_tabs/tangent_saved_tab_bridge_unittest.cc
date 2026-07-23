@@ -25,6 +25,7 @@ namespace {
 
 const char kSpaceUuidKey[] = "tangent.space_uuid";
 const char kTabUuidKey[] = "tangent.tab_uuid";
+const char kIconKey[] = "tangent.icon";
 
 base::Uuid NewUuid() {
   return base::Uuid::GenerateRandomV4();
@@ -487,6 +488,107 @@ TEST_F(TangentSavedTabBridgeTest, CreateAndRenameFolder) {
   EXPECT_FALSE(bridge()->RenameFolder(space_id_, NewUuid(), u"nope"));
   // Empty create names refuse too.
   EXPECT_FALSE(bridge()->CreateFolder(space_id_, "Work", u"").has_value());
+}
+
+TEST_F(TangentSavedTabBridgeTest, FolderIconUsesSyncedMetaInfoGrammar) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> folder_id =
+      bridge()->CreateFolder(space_id_, "Work", u"Research");
+  ASSERT_TRUE(folder_id);
+
+  ASSERT_TRUE(
+      bridge()->SetFolderIcon(space_id_, *folder_id, "phosphor:folder-open"));
+  std::optional<TangentSavedTabBridge::FolderInfo> info =
+      bridge()->GetFolderInfo(space_id_, *folder_id);
+  ASSERT_TRUE(info);
+  EXPECT_EQ("phosphor:folder-open", info->icon);
+  std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->RowsForSpace(space_id_);
+  ASSERT_EQ(1u, rows.size());
+  EXPECT_EQ("phosphor:folder-open", rows[0].icon);
+
+  const bookmarks::BookmarkNode* node = model()->GetNodeByUuid(
+      *folder_id,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(nullptr, node);
+  std::string stored;
+  ASSERT_TRUE(node->GetMetaInfo(kIconKey, &stored));
+  EXPECT_EQ("phosphor:folder-open", stored);
+
+  ASSERT_TRUE(bridge()->SetFolderIcon(space_id_, *folder_id, "🧪"));
+  EXPECT_EQ("🧪", bridge()->RowsForSpace(space_id_)[0].icon);
+  ASSERT_TRUE(bridge()->SetFolderIcon(space_id_, *folder_id, ""));
+  EXPECT_TRUE(bridge()->RowsForSpace(space_id_)[0].icon.empty());
+  EXPECT_FALSE(node->GetMetaInfo(kIconKey, &stored));
+}
+
+TEST_F(TangentSavedTabBridgeTest,
+       DeleteFolderPromotesChildrenInOrderAndCoalescesProjection) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> before =
+      AddRow(NewUuid(), "https://before.example/");
+  const std::optional<base::Uuid> folder_id =
+      bridge()->CreateFolder(space_id_, "Work", u"Research");
+  const std::optional<base::Uuid> first =
+      AddRow(NewUuid(), "https://first.example/");
+  const std::optional<base::Uuid> nested_id =
+      bridge()->CreateFolder(space_id_, "Work", u"Nested");
+  const std::optional<base::Uuid> nested_row =
+      AddRow(NewUuid(), "https://nested.example/");
+  const std::optional<base::Uuid> after =
+      AddRow(NewUuid(), "https://after.example/");
+  ASSERT_TRUE(before && folder_id && first && nested_id && nested_row && after);
+  ASSERT_TRUE(bridge()->MoveRow(space_id_, *first, folder_id, std::nullopt));
+  ASSERT_TRUE(
+      bridge()->MoveRow(space_id_, *nested_id, folder_id, std::nullopt));
+  ASSERT_TRUE(
+      bridge()->MoveRow(space_id_, *nested_row, nested_id, std::nullopt));
+
+  std::optional<TangentSavedTabBridge::FolderInfo> info =
+      bridge()->GetFolderInfo(space_id_, *folder_id);
+  ASSERT_TRUE(info);
+  EXPECT_EQ(3u, info->descendant_count);
+
+  CountingObserver observer;
+  bridge()->AddObserver(&observer);
+  ASSERT_EQ(1, observer.changed);
+  ASSERT_TRUE(
+      bridge()->DeleteFolderPromotingChildren(space_id_, *folder_id));
+  EXPECT_EQ(2, observer.changed);
+  bridge()->RemoveObserver(&observer);
+
+  const std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->RowsForSpace(space_id_);
+  ASSERT_EQ(5u, rows.size());
+  EXPECT_EQ(*before, rows[0].saved_id);
+  EXPECT_EQ(*first, rows[1].saved_id);
+  EXPECT_EQ(*nested_id, rows[2].saved_id);
+  EXPECT_TRUE(rows[2].is_folder);
+  EXPECT_EQ(*nested_row, rows[3].saved_id);
+  EXPECT_EQ(1, rows[3].depth);
+  EXPECT_EQ(*after, rows[4].saved_id);
+}
+
+TEST_F(TangentSavedTabBridgeTest, DeleteFolderWithContentsRemovesSubtree) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> before =
+      AddRow(NewUuid(), "https://before.example/");
+  const std::optional<base::Uuid> folder_id =
+      bridge()->CreateFolder(space_id_, "Work", u"Research");
+  const std::optional<base::Uuid> child =
+      AddRow(NewUuid(), "https://child.example/");
+  const std::optional<base::Uuid> after =
+      AddRow(NewUuid(), "https://after.example/");
+  ASSERT_TRUE(before && folder_id && child && after);
+  ASSERT_TRUE(bridge()->MoveRow(space_id_, *child, folder_id, std::nullopt));
+
+  ASSERT_TRUE(bridge()->DeleteFolderWithContents(space_id_, *folder_id));
+  const std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->RowsForSpace(space_id_);
+  ASSERT_EQ(2u, rows.size());
+  EXPECT_EQ(*before, rows[0].saved_id);
+  EXPECT_EQ(*after, rows[1].saved_id);
+  EXPECT_FALSE(bridge()->RowForSavedId(space_id_, *child).has_value());
 }
 
 TEST_F(TangentSavedTabBridgeTest, MoveRowIntoFolderAndReorder) {

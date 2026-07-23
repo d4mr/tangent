@@ -111,7 +111,7 @@ typedef struct {
 } TangentSpaceInfo;
 
 /* A saved tab belonging to a space's SavedTabGroup
- * (Rust: SavedTabInfo). Layout (64-bit): size 80, align 8. */
+ * (Rust: SavedTabInfo). Layout (64-bit): size 88, align 8. */
 typedef struct {
     uint8_t id[16];             /* SavedTabGroupTab saved_tab_guid bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -134,6 +134,8 @@ typedef struct {
                                  * direct child); with the flat depth-first
                                  * push order this encodes the tree. Appended
                                  * after is_folder. */
+    const char* icon;           /* folder tangent.icon value (emoji or
+                                 * phosphor:*); appended LAST and copied */
 } TangentSavedTabInfo;
 
 
@@ -523,6 +525,10 @@ void tangent_gpui_window_begin_space_rename(void* window,
  * string). */
 void tangent_gpui_window_begin_space_icon_picker(void* window,
                                                  const char* space_id);
+/* Opens the same searchable emoji/Phosphor picker for a saved folder. */
+void tangent_gpui_window_begin_saved_folder_icon_picker(
+    void* window,
+    const char* folder_id);
 
 /* Open the space theme picker for a native Space-menu target (UUID string). */
 void tangent_gpui_window_open_theme_picker(void* window,

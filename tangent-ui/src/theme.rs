@@ -665,8 +665,11 @@ impl Theme {
         let ink = if ink_light { white() } else { black() };
 
         // 3) Contrast-aware text ramp against the resolved EFFECTIVE frame
-        //    surface (polarity from 1b).
-        let (text_primary, text_secondary, text_muted, text_disabled) = if ink_light {
+        //    surface (polarity from 1b). Start from the established neutral
+        //    greys, preserve each one's converted OKLCH L exactly, then add a
+        //    tiny amount of frame-base hue. The per-token gamut clamp matters
+        //    most at the light/dark endpoints.
+        let neutral_ink = if ink_light {
             (
                 hsla(0.0, 0.0, 0.95, 1.0),
                 hsla(0.0, 0.0, 0.78, 1.0),
@@ -681,6 +684,22 @@ impl Theme {
                 hsla(0.0, 0.0, 0.62, 1.0),
             )
         };
+        let frame_hue = Oklch::from_hsla(frame_base).h_deg;
+        let tint_ink = |neutral: Hsla, chroma: f32| {
+            let neutral_oklch = Oklch::from_hsla(neutral);
+            Oklch {
+                l: neutral_oklch.l,
+                c: chroma.min(oklch::gamut_max_chroma(neutral_oklch.l, frame_hue)),
+                h_deg: frame_hue,
+            }
+            .to_hsla()
+        };
+        let (text_primary, text_secondary, text_muted, text_disabled) = (
+            tint_ink(neutral_ink.0, 0.006),
+            tint_ink(neutral_ink.1, 0.014),
+            tint_ink(neutral_ink.2, 0.022),
+            tint_ink(neutral_ink.3, 0.016),
+        );
 
         let surface_hover = ink.alpha(hover);
         let surface_active = ink.alpha(active);
@@ -1475,12 +1494,14 @@ mod tests {
         assert_eq!(theme.frame_offsets, vec![0.0]);
         assert_hexish(theme.accent, "#a19be0");
         assert_eq!(theme.grain, 0.0);
-        // Ink/overlay recipe is unchanged by the color-system rewrite.
+        // Interaction overlays retain the established neutral recipe.
         assert_eq!(theme.surface_hover, hsla(0.0, 0.0, 1.0, 0.06));
         assert_eq!(theme.surface_active, hsla(0.0, 0.0, 1.0, 0.14));
         assert_eq!(theme.input_bg, hsla(0.0, 0.0, 1.0, 0.08));
         assert_eq!(theme.border, hsla(0.0, 0.0, 1.0, 0.10));
-        assert_eq!(theme.text_primary, hsla(0.0, 0.0, 0.95, 1.0));
+        let primary = Oklch::from_hsla(theme.text_primary);
+        assert!((primary.l - oklch::l_of_srgb_grey(0.95)).abs() < 2e-6);
+        assert!((primary.c - 0.006).abs() < 2e-5);
         assert_eq!(theme.overlay, hsla(0.0, 0.0, 0.0, 0.45));
         assert!(!theme.has_gradient(), "one seed = flat, no gradient");
     }
@@ -1916,6 +1937,51 @@ mod tests {
             palette_glass: 0.0,
         };
         check(&Theme::resolve(&mid_light), "mid-L flat (light ink)");
+    }
+
+    #[test]
+    fn ink_ramp_preserves_neutral_lightness_and_stays_in_gamut() {
+        let cases = [
+            (SpaceTheme::default_dark(), [0.95, 0.78, 0.55, 0.40]),
+            (SpaceTheme::preset_sand(), [0.10, 0.28, 0.45, 0.62]),
+        ];
+        let requested_chroma: [f32; 4] = [0.006, 0.014, 0.022, 0.016];
+        for (space, neutral_greys) in cases {
+            let theme = Theme::resolve(&space);
+            let hue = Oklch::from_hsla(theme.frame_base).h_deg;
+            for ((token, grey), chroma) in [
+                theme.text_primary,
+                theme.text_secondary,
+                theme.text_muted,
+                theme.text_disabled,
+            ]
+            .into_iter()
+            .zip(neutral_greys)
+            .zip(requested_chroma)
+            {
+                let actual = Oklch::from_hsla(token);
+                let expected_l = oklch::l_of_srgb_grey(grey);
+                assert!(
+                    (actual.l - expected_l).abs() < 2e-6,
+                    "token L {} drifted from neutral L {}",
+                    actual.l,
+                    expected_l
+                );
+                let gamut_limit = oklch::gamut_max_chroma(expected_l, hue);
+                assert!(
+                    actual.c <= gamut_limit + 2e-5,
+                    "token C {} exceeds gamut limit {}",
+                    actual.c,
+                    gamut_limit
+                );
+                assert!(
+                    (actual.c - chroma.min(gamut_limit)).abs() < 2e-5,
+                    "token C {} did not preserve requested/clamped C {}",
+                    actual.c,
+                    chroma.min(gamut_limit)
+                );
+            }
+        }
     }
 
     /// Replicates the renderer's per-pixel gradient resolve for a slice

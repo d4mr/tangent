@@ -231,6 +231,8 @@ struct GpuiSavedTabInfo {
   // plus depth encodes the whole tree.
   bool is_folder = false;
   uint8_t depth = 0;
+  // BookmarkNode tangent.icon value for folder rows; emoji or phosphor:*.
+  std::string icon;
 };
 
 struct GpuiArchivedTabInfo {
@@ -409,6 +411,8 @@ void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
 void WindowClosePaletteGpuiMac(uintptr_t handle);
 void WindowCloseTransientUiGpuiMac(uintptr_t handle);
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
+void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
+                                       const std::string& folder_id);
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id);
 // Push the omnibox autocomplete rows for the open palette (empty clears them).
 void SetPaletteSuggestionsGpuiMac(

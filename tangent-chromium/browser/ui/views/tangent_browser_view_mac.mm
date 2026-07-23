@@ -379,6 +379,7 @@ struct FFISavedTabInfo {
   // never pack(1).
   bool is_folder;
   uint8_t depth;
+  const char* icon;
 };
 // Matches tangent-ui's ArchivedTabInfo (two pointers, a byte pointer, a
 // length); natural alignment, NOT packed.
@@ -543,6 +544,8 @@ using WindowSetUrlTextFn = void (*)(void* window, const char* url);
 using WindowBeginSpaceRenameFn = void (*)(void* window, const char* space_id);
 using WindowBeginSpaceIconPickerFn = void (*)(void* window,
                                               const char* space_id);
+using WindowBeginSavedFolderIconPickerFn = void (*)(void* window,
+                                                    const char* folder_id);
 using WindowOpenThemePickerFn = void (*)(void* window, const char* space_id);
 using WindowBeginTabRenameFn = void (*)(void* window, const char* tab_id);
 using WindowBeginSavedFolderRenameFn = void (*)(void* window,
@@ -638,6 +641,8 @@ struct TangentGpuiApi {
   WindowSetUrlTextFn window_set_url_text = nullptr;
   WindowBeginSpaceRenameFn window_begin_space_rename = nullptr;
   WindowBeginSpaceIconPickerFn window_begin_space_icon_picker = nullptr;
+  WindowBeginSavedFolderIconPickerFn window_begin_saved_folder_icon_picker =
+      nullptr;
   WindowOpenThemePickerFn window_open_theme_picker = nullptr;
   WindowBeginTabRenameFn window_begin_tab_rename = nullptr;
   WindowBeginSavedFolderRenameFn window_begin_saved_folder_rename = nullptr;
@@ -837,6 +842,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_space_rename, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_begin_space_icon_picker,
                           /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_begin_saved_folder_icon_picker,
+                          /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_open_theme_picker, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_begin_tab_rename, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_rename,
@@ -920,7 +927,7 @@ bool LoadGpuiBridgeDylib() {
         {sizeof(FFIBoostRow), alignof(FFIBoostRow)},
     };
     uint64_t expected = 0xcbf29ce484222325ull;
-    constexpr uint64_t kAbiSchemaRevision = 2;
+    constexpr uint64_t kAbiSchemaRevision = 3;
     expected ^= kAbiSchemaRevision;
     expected *= 0x00000100000001b3ull;
     for (const auto& [size, align] : kLayout) {
@@ -1776,11 +1783,14 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
   // copies during the call); point the FFI structs at it.
   std::vector<std::string> titles;
   std::vector<std::string> urls;
+  std::vector<std::string> icons;
   titles.reserve(tabs.size());
   urls.reserve(tabs.size());
+  icons.reserve(tabs.size());
   for (const auto& tab : tabs) {
     titles.push_back(tab.title);
     urls.push_back(tab.url);
+    icons.push_back(tab.icon);
   }
 
   std::vector<FFISavedTabInfo> ffi_tabs;
@@ -1801,6 +1811,7 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
     ffi_tab.favorite_index = tabs[i].favorite_index;
     ffi_tab.is_folder = tabs[i].is_folder;
     ffi_tab.depth = tabs[i].depth;
+    ffi_tab.icon = icons[i].c_str();
     ffi_tabs.push_back(ffi_tab);
   }
 
@@ -2037,6 +2048,14 @@ void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
   if (handle && g_api.window_begin_space_icon_picker) {
     g_api.window_begin_space_icon_picker(reinterpret_cast<void*>(handle),
                                          space_id.c_str());
+  }
+}
+
+void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
+                                       const std::string& folder_id) {
+  if (handle && g_api.window_begin_saved_folder_icon_picker) {
+    g_api.window_begin_saved_folder_icon_picker(
+        reinterpret_cast<void*>(handle), folder_id.c_str());
   }
 }
 

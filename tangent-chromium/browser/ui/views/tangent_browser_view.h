@@ -275,6 +275,8 @@ class TangentBrowserView : public BrowserView,
   // handle here.
   ui::Cursor GetCursor(const ui::MouseEvent& event) override;
   void OnKeyEvent(ui::KeyEvent* event) override;
+  bool HandleKeyboardEvent(
+      const input::NativeWebKeyboardEvent& event) override;
   void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
   // Mirror NSWindow key-state into the embedded gpui window (caret blink,
   // hover states); without it gpui believes the window is always active.
@@ -540,6 +542,8 @@ class TangentBrowserView : public BrowserView,
   void OnEventSavedTabFavoriteChanged(const base::DictValue& event);
   void OnEventFavoriteReordered(const base::DictValue& event);
   void OnEventSavedFolderCreate(const base::DictValue& event);
+  void OnEventSavedFolderContextRequested(const base::DictValue& event);
+  void OnEventSavedFolderIconChanged(const base::DictValue& event);
   void OnEventSavedFolderRenamed(const base::DictValue& event);
   void OnEventSavedTabMovedToFolder(const base::DictValue& event);
   void OnEventReadingListAdd(const base::DictValue& event);
@@ -612,6 +616,7 @@ class TangentBrowserView : public BrowserView,
 
   // Space context menu (Task 3).
   void ShowSpaceContextMenu(const std::string& space_id);
+  void ShowSavedFolderContextMenu(const std::string& folder_id);
   void ShowExtensionContextMenu(const std::string& extension_id);
   void ShowTabContextMenu(const std::string& tab_id, bool favorite);
 
@@ -834,7 +839,11 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<ui::SimpleMenuModel> space_profile_menu_model_;
   std::unique_ptr<views::MenuRunner> space_menu_runner_;
   std::string menu_target_space_id_;
+  std::string menu_target_saved_folder_id_;
+  std::string menu_target_saved_folder_space_id_;
+  base::WeakPtr<Profile> menu_target_saved_folder_profile_;
   std::string menu_target_extension_id_;
+  base::WeakPtr<Profile> menu_target_extension_profile_;
   std::string menu_target_tab_id_;
   bool menu_target_tab_is_favorite_ = false;
   // Maps a profile-submenu command id -> profile_key (directory basename).

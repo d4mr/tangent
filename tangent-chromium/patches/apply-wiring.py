@@ -121,9 +121,13 @@ EDITS = [
         "  view = new BrowserViewAsh(browser);\n",
         "  view = new BrowserViewAsh(browser);\n"
         "#elif BUILDFLAG(IS_MAC)\n"
-        "  // Tangent: GPUI browser chrome.\n"
-        "  view = new tangent::TangentBrowserView(browser);\n",
-        "TangentBrowserView(browser)",
+        "  // Tangent: only ordinary browser windows are GPUI viewports.\n"
+        "  // DevTools, popups, and apps retain their complete stock frame.\n"
+        "  view = browser->is_type_normal()\n"
+        "             ? static_cast<BrowserView*>(\n"
+        "                   new tangent::TangentBrowserView(browser))\n"
+        "             : new BrowserView(browser);\n",
+        "only ordinary browser windows are GPUI viewports",
     ),
     (
         "chrome/browser/ui/browser_command_controller.cc",

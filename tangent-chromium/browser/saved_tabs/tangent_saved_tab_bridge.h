@@ -77,6 +77,16 @@ class TangentSavedTabBridge final
     bool is_folder = false;
     // Nesting depth within the walked space folder (0 = direct child).
     int depth = 0;
+    // `tangent.icon` for folder rows. Same grammar as spaces: emoji or a
+    // namespaced vector id such as `phosphor:folder`.
+    std::string icon;
+  };
+
+  struct FolderInfo {
+    std::u16string title;
+    std::string icon;
+    // All descendants, including nested folders, but not this folder itself.
+    size_t descendant_count = 0;
   };
 
   static TangentSavedTabBridge* GetForProfile(Profile* profile);
@@ -158,6 +168,26 @@ class TangentSavedTabBridge final
   bool RenameFolder(const base::Uuid& space_id,
                     const base::Uuid& folder_id,
                     const std::u16string& name);
+
+  // Resolves a user folder inside the space tree and returns menu/picker
+  // projection data. The space folder itself never resolves.
+  std::optional<FolderInfo> GetFolderInfo(const base::Uuid& space_id,
+                                          const base::Uuid& folder_id) const;
+
+  // Writes BookmarkNode meta_info `tangent.icon` (empty removes it).
+  bool SetFolderIcon(const base::Uuid& space_id,
+                     const base::Uuid& folder_id,
+                     const std::string& icon);
+
+  // Non-destructive delete: under one grouped BookmarkModel transaction,
+  // promote direct children in order at the folder's former parent index,
+  // then remove the empty folder. Observer projection invalidations coalesce.
+  bool DeleteFolderPromotingChildren(const base::Uuid& space_id,
+                                     const base::Uuid& folder_id);
+
+  // Destructive variant used only after the viewport-native confirmation.
+  bool DeleteFolderWithContents(const base::Uuid& space_id,
+                                const base::Uuid& folder_id);
 
   // Moves a row (or user folder) within the space's tree: into `folder_id`
   // (nullopt/invalid = the space folder root) at insert-before position
@@ -265,6 +295,8 @@ class TangentSavedTabBridge final
   void NormalizeSubtree();
   void NormalizeNode(const bookmarks::BookmarkNode* node);
 
+  void BeginProjectionSuppression();
+  void EndProjectionSuppression();
   void NotifyChanged();
 
   raw_ptr<bookmarks::BookmarkModel> model_ = nullptr;
@@ -279,7 +311,8 @@ class TangentSavedTabBridge final
   };
   std::map<base::Uuid, PendingUnload> pending_unloads_;
   bool favorite_projection_suppressed_ = false;
-  bool favorite_projection_pending_ = false;
+  int projection_suppression_depth_ = 0;
+  bool projection_pending_ = false;
 };
 
 }  // namespace tangent

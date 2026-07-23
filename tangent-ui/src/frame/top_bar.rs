@@ -646,6 +646,7 @@ impl Render for TopBar {
                     // the host's existing movable Views anchor positions both.
                     .children(pinned_actions.into_iter().map(|action| {
                         let id = action.id.clone();
+                        let context_id = action.id.clone();
                         let button_size = 28.0;
                         let mut button = div()
                             .id(ElementId::Name(format!("pinned-ext-{}", action.id).into()))
@@ -669,6 +670,15 @@ impl Render for TopBar {
                                             .round(),
                                         w: button_size,
                                         h: button_size,
+                                    });
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.bridge.emit(HostEvent::ExtensionContextRequested {
+                                        id: context_id.clone(),
                                     });
                                 }),
                             );

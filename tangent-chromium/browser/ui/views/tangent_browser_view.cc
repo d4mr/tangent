@@ -38,6 +38,8 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/dom_distiller/tab_utils.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
+#include "chrome/browser/extensions/extension_uninstall_dialog.h"
 #include "chrome/browser/extensions/extension_view_host.h"
 #include "chrome/browser/extensions/extension_view_host_factory.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
@@ -56,6 +58,8 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/browser/ui/simple_message_box.h"
 #include "chrome/browser/ui/extensions/extension_popup_types.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -72,6 +76,7 @@
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/dom_distiller/core/url_utils.h"
+#include "components/input/native_web_keyboard_event.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/reading_list/core/reading_list_entry.h"
@@ -98,14 +103,13 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/page_zoom.h"
 #include "content/public/common/url_constants.h"
-#include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
-#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_set.h"
+#include "extensions/common/manifest_handlers/options_page_info.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "services/media_session/public/mojom/media_session.mojom.h"
 #include "tangent/browser/boosts/boost_registry.h"
@@ -131,6 +135,7 @@
 #include "tangent/browser/workspace/workspace_projection.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "third_party/blink/public/common/input/web_input_event.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/hit_test.h"
@@ -141,6 +146,7 @@
 #include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
 #include "ui/display/screen.h"
+#include "ui/content_accelerators/accelerator_util.h"
 #include "ui/events/event.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -347,6 +353,59 @@ GURL TangentNavigationUrl(const std::string& input) {
   return GURL();
 }
 
+// The stock DevTools shortcuts need one owner-side interception after the
+// renderer declines them. A transplanted WebContents still delegates raw key
+// handling to its hidden owning BrowserView, while its native view and active
+// accelerator target live in the visible viewport. AppKit menu accelerators
+// do not have this split, which is why Cmd+Option+I already worked while raw
+// F12 did not.
+std::optional<int> DevToolsCommandForKeyEvent(
+    const input::NativeWebKeyboardEvent& event) {
+  if (event.GetType() != blink::WebInputEvent::Type::kRawKeyDown) {
+    return std::nullopt;
+  }
+  const ui::Accelerator accelerator =
+      ui::GetAcceleratorFromNativeWebKeyboardEvent(event);
+  if (accelerator.key_code() == ui::VKEY_F12 &&
+      accelerator.modifiers() == ui::EF_NONE) {
+    return IDC_DEV_TOOLS_TOGGLE;
+  }
+#if BUILDFLAG(IS_MAC)
+  if (accelerator.key_code() == ui::VKEY_I &&
+      accelerator.modifiers() ==
+          (ui::EF_COMMAND_DOWN | ui::EF_ALT_DOWN)) {
+    return IDC_DEV_TOOLS;
+  }
+#endif
+  return std::nullopt;
+}
+
+// Self-owned helper matching Chromium's stock extension context-menu
+// uninstall lifetime, but with Tangent's explicit profile and viewport parent.
+class TangentExtensionUninstallHelper
+    : public extensions::ExtensionUninstallDialog::Delegate {
+ public:
+  static void Begin(Profile* profile,
+                    gfx::NativeWindow parent,
+                    const extensions::Extension* extension) {
+    auto* helper = new TangentExtensionUninstallHelper();
+    helper->dialog_ =
+        extensions::ExtensionUninstallDialog::Create(profile, parent, helper);
+    helper->dialog_->ConfirmUninstall(
+        extension, extensions::UNINSTALL_REASON_USER_INITIATED,
+        extensions::UNINSTALL_SOURCE_TOOLBAR_CONTEXT_MENU);
+  }
+
+ private:
+  void OnExtensionUninstallDialogClosed(
+      bool did_start_uninstall,
+      const std::u16string& error) override {
+    delete this;
+  }
+
+  std::unique_ptr<extensions::ExtensionUninstallDialog> dialog_;
+};
+
 // Space context-menu command ids. Profile-submenu entries use
 // kSpaceMenuProfileBase + n and are resolved via menu_profile_targets_.
 enum SpaceMenuCommand {
@@ -356,13 +415,19 @@ enum SpaceMenuCommand {
   kSpaceMenuChangeProfile,
   kSpaceMenuNewFolder,
   kSpaceMenuDelete,
+  kSavedFolderMenuRename = 500,
+  kSavedFolderMenuSetIcon,
+  kSavedFolderMenuDelete,
+  kSavedFolderMenuDeleteWithContents,
   kSpaceMenuProfileBase = 100,
   kTabMenuRename = 600,
   kTabMenuCopyLink,
   kTabMenuClose,
   kTabMenuRemoveFavorite,
-  kExtensionMenuDisable = 700,
+  kExtensionMenuTogglePin = 700,
+  kExtensionMenuOptions,
   kExtensionMenuManage,
+  kExtensionMenuRemove,
 };
 
 }  // namespace
@@ -1216,6 +1281,21 @@ void TangentBrowserView::OnKeyEvent(ui::KeyEvent* event) {
   BrowserView::OnKeyEvent(event);
 }
 
+bool TangentBrowserView::HandleKeyboardEvent(
+    const input::NativeWebKeyboardEvent& event) {
+  if (const std::optional<int> command = DevToolsCommandForKeyEvent(event)) {
+    // Stock PreHandleKeyboardEvent has already identified this as a
+    // non-reserved browser shortcut and allowed the renderer its normal chance
+    // to consume it. Enter the normal command funnel here, before the base
+    // implementation asks the hidden owner's FocusManager to redispatch into
+    // a native view that Tangent has transplanted into the visible viewport.
+    if (chrome::ExecuteCommand(browser(), *command, event.TimeStamp())) {
+      return true;
+    }
+  }
+  return BrowserView::HandleKeyboardEvent(event);
+}
+
 void TangentBrowserView::OnBoundsChanged(const gfx::Rect& previous_bounds) {
 #if BUILDFLAG(IS_MAC)
   // Refresh the GPUI-reported content bounds BEFORE the base class processes
@@ -1960,6 +2040,10 @@ void TangentBrowserView::OnGpuiEvent(const std::string& event_json) {
        &TangentBrowserView::OnEventFavoriteReordered},
       {events::kSavedFolderCreate,
        &TangentBrowserView::OnEventSavedFolderCreate},
+      {events::kSavedFolderContextRequested,
+       &TangentBrowserView::OnEventSavedFolderContextRequested},
+      {events::kSavedFolderIconChanged,
+       &TangentBrowserView::OnEventSavedFolderIconChanged},
       {events::kSavedFolderRenamed,
        &TangentBrowserView::OnEventSavedFolderRenamed},
       {events::kSavedTabMovedToFolder,
@@ -2170,6 +2254,34 @@ void TangentBrowserView::OnEventSavedFolderCreate(
     const base::DictValue& event) {
   if (const std::string* space_id = event.FindString("space_id")) {
     HandleSavedFolderCreate(*space_id);
+  }
+}
+
+void TangentBrowserView::OnEventSavedFolderContextRequested(
+    const base::DictValue& event) {
+  if (const std::string* folder_id = event.FindString("folder_id")) {
+    // Native menus pump a nested run loop. Keep the same explicit PostTask
+    // barrier as every other GPUI-originated native menu.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&TangentBrowserView::ShowSavedFolderContextMenu,
+                       weak_factory_.GetWeakPtr(), *folder_id));
+  }
+}
+
+void TangentBrowserView::OnEventSavedFolderIconChanged(
+    const base::DictValue& event) {
+  const std::string* folder_id = event.FindString("folder_id");
+  const std::string* value = event.FindString("value");
+  Profile* profile = menu_target_saved_folder_profile_.get();
+  const base::Uuid space_id = base::Uuid::ParseLowercase(
+      menu_target_saved_folder_space_id_);
+  const base::Uuid folder_uuid =
+      folder_id ? base::Uuid::ParseLowercase(*folder_id) : base::Uuid();
+  TangentSavedTabBridge* bridge =
+      profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
+  if (value && bridge && space_id.is_valid() && folder_uuid.is_valid()) {
+    bridge->SetFolderIcon(space_id, folder_uuid, *value);
   }
 }
 
@@ -4500,6 +4612,7 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
       // `depth` is the whole tree on the wire.
       info.is_folder = row.is_folder;
       info.depth = static_cast<uint8_t>(std::clamp(row.depth, 0, 255));
+      info.icon = row.icon;
       if (row.is_folder) {
         // Folder rows carry no URL, favicon, favorite bit, or
         // materialization binding.
@@ -5096,15 +5209,73 @@ void TangentBrowserView::ShowSpaceContextMenu(const std::string& space_id) {
 
 void TangentBrowserView::ShowExtensionContextMenu(
     const std::string& extension_id) {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  Profile* profile = DisplayedProfile();
+  extensions::ExtensionRegistry* registry =
+      profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
+  const extensions::Extension* extension =
+      registry ? registry->enabled_extensions().GetByID(extension_id) : nullptr;
+  ToolbarActionsModel* toolbar_model =
+      profile ? ToolbarActionsModel::Get(profile) : nullptr;
+  if (!extension || !toolbar_model || !toolbar_model->HasAction(extension_id)) {
+    return;
+  }
+
   menu_target_extension_id_ = extension_id;
+  menu_target_extension_profile_ = profile->GetWeakPtr();
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
-  model->AddItem(kExtensionMenuDisable, u"Disable Extension");
+  model->AddItem(kExtensionMenuTogglePin,
+                 toolbar_model->IsActionPinned(extension_id) ? u"Unpin"
+                                                             : u"Pin");
+  if (extensions::OptionsPageInfo::HasOptionsPage(extension)) {
+    model->AddItem(kExtensionMenuOptions, u"Options");
+  }
   model->AddSeparator(ui::NORMAL_SEPARATOR);
-  model->AddItem(kExtensionMenuManage, u"Manage Extensions…");
+  model->AddItem(kExtensionMenuManage, u"Manage extension");
+  model->AddItem(kExtensionMenuRemove, u"Remove…");
   space_menu_model_ = std::move(model);
   space_menu_runner_ = std::make_unique<views::MenuRunner>(
       space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
   gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
+  space_menu_runner_->RunMenuAt(GetWidget(), /*button_controller=*/nullptr,
+                                gfx::Rect(cursor, gfx::Size()),
+                                views::MenuAnchorPosition::kTopLeft,
+                                ui::mojom::MenuSourceType::kMouse);
+#endif
+}
+
+void TangentBrowserView::ShowSavedFolderContextMenu(
+    const std::string& folder_id) {
+  Profile* profile = DisplayedProfile();
+  const std::string space_id_string = ActiveSpaceIdString();
+  const base::Uuid space_id = base::Uuid::ParseLowercase(space_id_string);
+  const base::Uuid folder_uuid = base::Uuid::ParseLowercase(folder_id);
+  TangentSavedTabBridge* bridge =
+      profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
+  const std::optional<TangentSavedTabBridge::FolderInfo> info =
+      bridge && space_id.is_valid() && folder_uuid.is_valid()
+          ? bridge->GetFolderInfo(space_id, folder_uuid)
+          : std::nullopt;
+  if (!info) {
+    return;
+  }
+
+  menu_target_saved_folder_id_ = folder_id;
+  menu_target_saved_folder_space_id_ = space_id_string;
+  menu_target_saved_folder_profile_ = profile->GetWeakPtr();
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  model->AddItem(kSavedFolderMenuRename, u"Rename");
+  model->AddItem(kSavedFolderMenuSetIcon, u"Set icon");
+  model->AddSeparator(ui::NORMAL_SEPARATOR);
+  model->AddItem(kSavedFolderMenuDelete, u"Delete folder");
+  std::u16string destructive = u"Delete folder and ";
+  destructive.append(base::NumberToString16(info->descendant_count));
+  destructive.append(u" items…");
+  model->AddItem(kSavedFolderMenuDeleteWithContents, destructive);
+  space_menu_model_ = std::move(model);
+  space_menu_runner_ = std::make_unique<views::MenuRunner>(
+      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
+  const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
   space_menu_runner_->RunMenuAt(GetWidget(), /*button_controller=*/nullptr,
                                 gfx::Rect(cursor, gfx::Size()),
                                 views::MenuAnchorPosition::kTopLeft,
@@ -5139,25 +5310,139 @@ bool TangentBrowserView::IsCommandIdChecked(int command_id) const {
 }
 
 bool TangentBrowserView::IsCommandIdEnabled(int command_id) const {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  if (command_id == kExtensionMenuTogglePin) {
+    Profile* profile = menu_target_extension_profile_.get();
+    ToolbarActionsModel* model =
+        profile ? ToolbarActionsModel::Get(profile) : nullptr;
+    return model && model->HasAction(menu_target_extension_id_) &&
+           !model->IsActionForcePinned(menu_target_extension_id_);
+  }
+#endif
   return true;
 }
 
 void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
   switch (command_id) {
-    case kExtensionMenuDisable: {
+    case kExtensionMenuTogglePin: {
 #if BUILDFLAG(ENABLE_EXTENSIONS)
-      if (extensions::ExtensionRegistrar* registrar =
-              extensions::ExtensionRegistrar::Get(ActiveSpaceProfile())) {
-        registrar->DisableExtension(
+      Profile* profile = menu_target_extension_profile_.get();
+      ToolbarActionsModel* model =
+          profile ? ToolbarActionsModel::Get(profile) : nullptr;
+      if (model && model->HasAction(menu_target_extension_id_) &&
+          !model->IsActionForcePinned(menu_target_extension_id_)) {
+        model->SetActionVisibility(
             menu_target_extension_id_,
-            {extensions::disable_reason::DISABLE_USER_ACTION});
+            !model->IsActionPinned(menu_target_extension_id_));
       }
 #endif
       return;
     }
-    case kExtensionMenuManage:
-      HandleNavigate("new_tab", "chrome://extensions");
+    case kExtensionMenuOptions: {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+      Profile* profile = menu_target_extension_profile_.get();
+      extensions::ExtensionRegistry* registry =
+          profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
+      const extensions::Extension* extension =
+          registry ? registry->enabled_extensions().GetByID(
+                         menu_target_extension_id_)
+                   : nullptr;
+      content::WebContents* contents = EffectiveActiveWebContents();
+      if (extension && contents &&
+          contents->GetBrowserContext() == profile &&
+          extensions::OptionsPageInfo::HasOptionsPage(extension)) {
+        extensions::ExtensionTabUtil::OpenOptionsPageFromWebContents(
+            extension, contents);
+      }
+#endif
       return;
+    }
+    case kExtensionMenuManage: {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+      Profile* profile = menu_target_extension_profile_.get();
+      Browser* owner = EffectiveCommandBrowser();
+      if (profile && owner && owner->profile() == profile) {
+        chrome::ShowExtensions(owner, menu_target_extension_id_);
+      }
+#endif
+      return;
+    }
+    case kExtensionMenuRemove: {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+      Profile* profile = menu_target_extension_profile_.get();
+      extensions::ExtensionRegistry* registry =
+          profile ? extensions::ExtensionRegistry::Get(profile) : nullptr;
+      const extensions::Extension* extension =
+          registry ? registry->enabled_extensions().GetByID(
+                         menu_target_extension_id_)
+                   : nullptr;
+      if (profile && extension && GetWidget()) {
+        TangentExtensionUninstallHelper::Begin(
+            profile, GetWidget()->GetNativeWindow(), extension);
+      }
+#endif
+      return;
+    }
+    case kSavedFolderMenuRename:
+      BeginSavedFolderRenameGpuiMac(gpui_handle_,
+                                    menu_target_saved_folder_id_);
+      GrabKeyboardForGpui();
+      return;
+    case kSavedFolderMenuSetIcon:
+      BeginSavedFolderIconPickerGpuiMac(gpui_handle_,
+                                        menu_target_saved_folder_id_);
+      GrabKeyboardForGpui();
+      return;
+    case kSavedFolderMenuDelete: {
+      Profile* profile = menu_target_saved_folder_profile_.get();
+      TangentSavedTabBridge* bridge =
+          profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
+      const base::Uuid space_id = base::Uuid::ParseLowercase(
+          menu_target_saved_folder_space_id_);
+      const base::Uuid folder_id =
+          base::Uuid::ParseLowercase(menu_target_saved_folder_id_);
+      if (bridge && space_id.is_valid() && folder_id.is_valid()) {
+        bridge->DeleteFolderPromotingChildren(space_id, folder_id);
+      }
+      return;
+    }
+    case kSavedFolderMenuDeleteWithContents: {
+      Profile* profile = menu_target_saved_folder_profile_.get();
+      TangentSavedTabBridge* bridge =
+          profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
+      const base::Uuid space_id = base::Uuid::ParseLowercase(
+          menu_target_saved_folder_space_id_);
+      const base::Uuid folder_id =
+          base::Uuid::ParseLowercase(menu_target_saved_folder_id_);
+      const std::optional<TangentSavedTabBridge::FolderInfo> info =
+          bridge && space_id.is_valid() && folder_id.is_valid()
+              ? bridge->GetFolderInfo(space_id, folder_id)
+              : std::nullopt;
+      if (!profile || !info || !GetWidget()) {
+        return;
+      }
+      std::u16string message = u"Delete “";
+      message.append(info->title);
+      message.append(u"” and all ");
+      message.append(base::NumberToString16(info->descendant_count));
+      message.append(u" items inside it?");
+      chrome::ShowQuestionMessageBoxAsync(
+          GetWidget()->GetNativeWindow(), u"Delete folder and contents?",
+          message,
+          base::BindOnce(
+              [](base::WeakPtr<Profile> profile, base::Uuid space_id,
+                 base::Uuid folder_id, chrome::MessageBoxResult result) {
+                if (!profile || result != chrome::MESSAGE_BOX_RESULT_YES) {
+                  return;
+                }
+                if (TangentSavedTabBridge* bridge =
+                        TangentSavedTabBridge::GetForProfile(profile.get())) {
+                  bridge->DeleteFolderWithContents(space_id, folder_id);
+                }
+              },
+              profile->GetWeakPtr(), space_id, folder_id));
+      return;
+    }
     case kTabMenuRename:
       BeginTabRenameGpuiMac(gpui_handle_, menu_target_tab_id_);
       GrabKeyboardForGpui();
