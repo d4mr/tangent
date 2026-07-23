@@ -84,6 +84,8 @@ class SpaceRegistry : public ProfileManagerObserver {
   // constructing the InitializeCatalog transaction; runtime consumers read
   // TangentWorkspaceService snapshots instead.
   LoadedCatalog TakeLoadedCatalogForHydration();
+  static LoadedCatalog ParseCatalogForTesting(const std::string& contents,
+                                               bool* structurally_valid);
 
   // Write-behind subscriber invoked by the production projection sink for
   // every coordinator publication. Saves catalog rows in snapshot order,
@@ -115,6 +117,7 @@ class SpaceRegistry : public ProfileManagerObserver {
 
   void Load();
   void Save(const workspace::WorkspaceSnapshot& snapshot);
+  void FlushPendingSnapshot();
   base::FilePath StoragePath() const;
 
   // Re-derives the keep-alive set from the last published snapshot's profile
@@ -127,6 +130,8 @@ class SpaceRegistry : public ProfileManagerObserver {
   std::vector<Space> loaded_spaces_;
   std::string startup_active_space_id_;
   std::set<std::string> projected_profile_keys_;
+  std::unique_ptr<workspace::WorkspaceSnapshot> pending_snapshot_;
+  bool persistence_write_pending_ = false;
 
   // profile_key (user-data-dir basename) -> keep-alive pinning that profile
   // while at least one space references it. See the class comment.

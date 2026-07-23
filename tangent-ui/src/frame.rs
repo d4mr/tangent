@@ -760,7 +760,7 @@ pub fn create_window(
 
     let handle = WINDOWS.with(|windows| windows.borrow_mut().insert(entry.clone()));
 
-    entry.state.borrow().report_content_bounds();
+    WindowState::report_content_bounds(&entry.state);
     Ok(handle)
 }
 
@@ -1262,7 +1262,7 @@ impl Render for BrowserFrame {
                 // reflow rides the animation, exactly as the collapse
                 // ease's clock ticks do. The drain's final report lands on
                 // the plain sidebar width.
-                self.state.borrow().report_content_bounds();
+                WindowState::report_content_bounds(&self.state);
             }
             open
         };

@@ -16,6 +16,7 @@
 
 class Browser;
 class BrowserWindowInterface;
+class Profile;
 class SessionService;
 
 namespace tangent {
@@ -67,6 +68,10 @@ std::string SpaceUuidForSessionWindow(
 void MaybeAdoptRestoredSpaceHost(
     const std::map<std::string, std::string>& extra_data,
     Browser* browser);
+
+// Completion half of the hand-over. Called after all restored windows were
+// offered above; `success=false` resets the per-profile prepare gate.
+void CompleteTangentSessionRestore(Profile* profile, bool success);
 
 // Write side of the tagging contract, owned per-Browser by
 // BrowserWindowFeatures for session-persisted internal hosts only (kSpace

@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use core_video::pixel_buffer::CVPixelBuffer;
@@ -631,6 +632,7 @@ pub struct WindowState {
     pub user_data: *mut c_void,
     pub event_callback: Option<EventCallback>,
     pub content_bounds_callback: Option<ContentBoundsCallback>,
+    pub content_bounds_report_pending: bool,
 }
 
 impl WindowState {
@@ -698,6 +700,7 @@ impl WindowState {
             user_data,
             event_callback,
             content_bounds_callback,
+            content_bounds_report_pending: false,
         }
     }
 
@@ -825,29 +828,26 @@ impl WindowState {
         }
     }
 
-    pub fn report_content_bounds(&self) {
-        if let Some(callback) = self.content_bounds_callback {
-            if self.fullscreen {
-                // Fullscreen: content fills the whole window, no chrome, no
-                // rounded corners.
-                callback(
-                    self.user_data,
-                    0,
-                    0,
-                    self.width as i32,
-                    self.height as i32,
-                    0,
-                );
+    pub fn report_content_bounds(state: &Rc<RefCell<Self>>) {
+        let payload = {
+            let state = state.borrow();
+            let Some(callback) = state.content_bounds_callback else {
                 return;
-            }
-            let corner_radius = 10;
-            let (x, y, width, height) = content_hole_rect(
-                self.width as f32,
-                self.height as f32,
-                self.effective_sidebar_width().into(),
-            );
-            callback(self.user_data, x, y, width, height, corner_radius);
-        }
+            };
+            let bounds = if state.fullscreen {
+                (0, 0, state.width as i32, state.height as i32, 0)
+            } else {
+                let (x, y, width, height) = content_hole_rect(
+                    state.width as f32,
+                    state.height as f32,
+                    state.effective_sidebar_width().into(),
+                );
+                (x, y, width, height, 10)
+            };
+            (callback, state.user_data, bounds)
+        };
+        let (callback, user_data, (x, y, width, height, corner_radius)) = payload;
+        callback(user_data, x, y, width, height, corner_radius);
     }
 
     /// Drop callbacks before teardown so nothing re-enters a dying window.

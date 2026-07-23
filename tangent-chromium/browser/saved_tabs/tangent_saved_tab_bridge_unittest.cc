@@ -420,6 +420,60 @@ TEST_F(TangentSavedTabBridgeTest, NormalizeMintsIdentityForSyncCreatedRows) {
   EXPECT_EQ(minted, after);
 }
 
+TEST_F(TangentSavedTabBridgeTest,
+       NormalizationBoundsDeepAndWideSyntheticTrees) {
+  WaitForModelLoad();
+  ASSERT_TRUE(AddRow(NewUuid(), "https://seed.example/").has_value());
+  const bookmarks::BookmarkNode* space = FindSpaceFolder(space_id_);
+  ASSERT_NE(nullptr, space);
+
+  const bookmarks::BookmarkNode* parent = space;
+  const bookmarks::BookmarkNode* shallow_row = nullptr;
+  const bookmarks::BookmarkNode* deep_row = nullptr;
+  for (int depth = 0; depth < 70; ++depth) {
+    parent = model()->AddFolder(parent, parent->children().size(),
+                                u"deep");
+    ASSERT_NE(nullptr, parent);
+    const bookmarks::BookmarkNode* row =
+        model()->AddURL(parent, parent->children().size(), u"row",
+                        GURL("https://deep.example/" + std::to_string(depth)));
+    ASSERT_NE(nullptr, row);
+    model()->DeleteNodeMetaInfo(row, kTabUuidKey);
+    if (depth == 2) {
+      shallow_row = row;
+    }
+    deep_row = row;
+  }
+  ASSERT_NE(nullptr, shallow_row);
+  ASSERT_NE(nullptr, deep_row);
+
+  // Re-run the same whole-subtree pass used after sync/model load. The
+  // shallow row is normalized; the over-depth subtree is deliberately left
+  // untouched instead of recursing without bound.
+  bridge()->BookmarkModelLoaded(/*ids_reassigned=*/false);
+  std::string value;
+  EXPECT_TRUE(shallow_row->GetMetaInfo(kTabUuidKey, &value));
+  EXPECT_FALSE(deep_row->GetMetaInfo(kTabUuidKey, &value));
+
+  const bookmarks::BookmarkNode* wide =
+      model()->AddFolder(space, space->children().size(), u"wide");
+  ASSERT_NE(nullptr, wide);
+  const bookmarks::BookmarkNode* first_wide = nullptr;
+  const bookmarks::BookmarkNode* last_wide = nullptr;
+  for (int i = 0; i < 4200; ++i) {
+    const bookmarks::BookmarkNode* row =
+        model()->AddURL(wide, wide->children().size(), u"wide row",
+                        GURL("https://wide.example/" + std::to_string(i)));
+    ASSERT_NE(nullptr, row);
+    model()->DeleteNodeMetaInfo(row, kTabUuidKey);
+    first_wide = first_wide ? first_wide : row;
+    last_wide = row;
+  }
+  bridge()->BookmarkModelLoaded(/*ids_reassigned=*/false);
+  EXPECT_TRUE(first_wide->GetMetaInfo(kTabUuidKey, &value));
+  EXPECT_FALSE(last_wide->GetMetaInfo(kTabUuidKey, &value));
+}
+
 TEST_F(TangentSavedTabBridgeTest, RowsForSpaceEmitsFoldersDepthFirst) {
   WaitForModelLoad();
   const base::Uuid tab_top = NewUuid();

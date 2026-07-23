@@ -287,5 +287,60 @@ IN_PROC_BROWSER_TEST_F(
   ExpectSingle(first_space, second_tab, first_host);
 }
 
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    SplitCreateRejectsPaneClaimedBySecondViewport) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first_tab = AddTab(host, /*foreground=*/true);
+  const std::string second_tab = AddTab(host, /*foreground=*/false);
+
+  SelectSpace(space_id);
+  SelectTab(first_tab);
+  ExpectSingle(space_id, first_tab, host);
+
+  Browser* second_browser = CreateBrowser(browser()->profile());
+  ASSERT_NE(second_browser, nullptr);
+  BrowserView* second_browser_view =
+      BrowserView::GetBrowserViewForBrowser(second_browser);
+  auto* second_view =
+      second_browser_view
+          ? views::AsViewClass<TangentBrowserView>(second_browser_view)
+          : nullptr;
+  ASSERT_NE(second_view, nullptr);
+  if (second_view->viewport_id().empty()) {
+    second_view->InitializeWorkspaceViewportForTesting();
+  }
+  ASSERT_FALSE(second_view->viewport_id().empty());
+
+  base::test::TestFuture<SelectionOutcome> second_selected;
+  service_->SelectSpace(second_view->viewport_id(), space_id,
+                        second_selected.GetCallback());
+  ASSERT_EQ(second_selected.Get(), SelectionOutcome::kCommitted);
+  const ViewportRecord* second_record = service_->state().FindViewport(
+      ViewportId(second_view->viewport_id()));
+  ASSERT_NE(second_record, nullptr);
+  ASSERT_TRUE(second_record->displayed);
+  const DisplayedTab* second_single =
+      std::get_if<DisplayedTab>(&*second_record->displayed);
+  ASSERT_NE(second_single, nullptr);
+  ASSERT_EQ(second_single->tab_id, TabId(second_tab));
+
+  base::test::TestFuture<TabSelectionOutcome> split_result;
+  service_->CreateSplit(view_->viewport_id(), second_tab,
+                        split_result.GetCallback());
+  EXPECT_EQ(split_result.Get(),
+            TabSelectionOutcome::kClaimedByOtherViewport);
+  const int first_index = host->tab_strip_model()->GetIndexOfWebContents(
+      service_->DisplayedContents(view_->viewport_id()));
+  ASSERT_NE(first_index, TabStripModel::kNoTab);
+  EXPECT_FALSE(host->tab_strip_model()->GetSplitForTab(first_index).has_value());
+  ExpectSingle(space_id, first_tab, host);
+  EXPECT_EQ(service_->state().DisplayingViewport(TabId(second_tab))->id,
+            ViewportId(second_view->viewport_id()));
+}
+
 }  // namespace
 }  // namespace tangent

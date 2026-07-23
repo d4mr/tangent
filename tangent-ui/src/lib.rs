@@ -152,11 +152,17 @@ macro_rules! ffi_window_setter {
                 let Some(handle) = window_from(handle) else {
                     return;
                 };
-                let changed: bool = {
+                let (changed, report_content_bounds): (bool, bool) = {
                     let mut state_guard = handle.state.borrow_mut();
                     let $state: &mut WindowState = &mut state_guard;
-                    $body
+                    let changed = $body;
+                    let report = state_guard.content_bounds_report_pending;
+                    state_guard.content_bounds_report_pending = false;
+                    (changed, report)
                 };
+                if report_content_bounds {
+                    WindowState::report_content_bounds(&handle.state);
+                }
                 if changed {
                     frame::notify_window(&handle);
                 }
@@ -867,9 +873,9 @@ ffi_window_setter! {
         }
         state.fullscreen = fullscreen;
         // Re-report content bounds so the host reflows web content to full window
-        // (or back to the island) immediately (reported under the state borrow,
-        // like `tangent_gpui_window_resized`).
-        state.report_content_bounds();
+        // (or back to the island) immediately after the setter releases the
+        // state borrow, like `tangent_gpui_window_resized`.
+        state.content_bounds_report_pending = true;
         true
     }
 }
@@ -890,9 +896,9 @@ ffi_window_setter! {
     /// handoff so the target window keeps the source's layout.
     fn tangent_gpui_window_set_sidebar_width(width: f64) => |state| {
         state.sidebar_width = gpui::px((width as f32).clamp(160.0, 420.0));
-        // Reflow web content to the new island (reported under the state
-        // borrow, like `tangent_gpui_window_resized`).
-        state.report_content_bounds();
+        // Reflow web content to the new island after the setter releases the
+        // state borrow, like `tangent_gpui_window_resized`.
+        state.content_bounds_report_pending = true;
         true
     }
 }
@@ -1026,8 +1032,8 @@ pub unsafe extern "C" fn tangent_gpui_window_resized(handle: *mut c_void, width:
                 let mut state = handle.state.borrow_mut();
                 state.width = width;
                 state.height = height;
-                state.report_content_bounds();
             }
+            WindowState::report_content_bounds(&handle.state);
             let scale_factor = handle.window.scale_factor();
             handle
                 .window

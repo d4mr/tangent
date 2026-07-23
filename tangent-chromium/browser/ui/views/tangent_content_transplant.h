@@ -80,10 +80,12 @@ class TransplantController {
   // Checked presentation replace to a SINGLE pane (docs/tab-model.md,
   // "Operations"): detach the current transplant (all panes — a displayed split
   // collapses), attach `new_contents` (a tab of `new_home`) WITHOUT focusing.
-  // Strong guarantee: on failure the previously attached presentation is
-  // restored whole before returning false. Replacing an already-attached
-  // Single with the same contents is a cheap no-op returning true.
-  bool ReplaceAttached(content::WebContents* new_contents, Browser* new_home);
+  // On failure, restoring the previous presentation is best effort because its
+  // contents may have died. `previous_restored` reports whether it came back
+  // whole so the coordinator can degrade to Landing when needed.
+  bool ReplaceAttached(content::WebContents* new_contents,
+                       Browser* new_home,
+                       bool* previous_restored = nullptr);
 
   // Checked presentation replace to a TWO-PANE SPLIT (Phase 3.5). `panes` is
   // the host split's visual order (pane 0 left); `active_pane` selects which
@@ -91,12 +93,13 @@ class TransplantController {
   // SplitTabVisualData ratio (pane 0's share of the island width), cached
   // here for the layout. Never focuses — the backend focuses post-commit.
   // Checked-effect discipline: BOTH panes attach before success is reported;
-  // on any failure the previous presentation (Single or Split) is restored
-  // whole — both-or-nothing. Re-requesting the currently attached split is a
+  // on any failure restoration is best effort and reported through
+  // `previous_restored`. Re-requesting the currently attached split is a
   // cheap no-op that still adopts `active_pane` and `split_ratio`.
   bool ReplaceAttachedSplit(const std::array<TransplantPane, 2>& panes,
                             int active_pane,
-                            double split_ratio);
+                            double split_ratio,
+                            bool* previous_restored = nullptr);
 
   // Restore the current transplant (every pane) to its home hidden window.
   // No-op if none.
@@ -170,7 +173,7 @@ class TransplantController {
   SavedPresentation CapturePresentation() const;
   // Best-effort re-attach of a captured presentation (each pane re-validated
   // against its home model). Used only on a failed replace.
-  void RestorePresentation(const SavedPresentation& saved);
+  bool RestorePresentation(const SavedPresentation& saved);
 
   // Re-parents any pane's NSView back into this window's island if something
   // re-claimed it, and re-asserts VISIBLE. No-op when every NSView is still

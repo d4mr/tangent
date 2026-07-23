@@ -450,7 +450,7 @@ impl SidebarView {
         // First frame of the width ease (≈ from_width); the root render
         // re-reports every frame while the open/close slide runs, so the
         // island reflow tracks the eased width continuously.
-        self.state.borrow().report_content_bounds();
+        WindowState::report_content_bounds(&self.state);
         self.bridge.emit(HostEvent::DownloadsOpened);
         cx.notify();
     }

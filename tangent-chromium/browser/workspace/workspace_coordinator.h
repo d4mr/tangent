@@ -63,6 +63,8 @@ class SpaceHostBackend {
   virtual void PrepareSpace(const SpaceId& space_id,
                             const ProfileKey& profile_key,
                             Callback callback) = 0;
+  virtual void OnProfileRestoreComplete(const ProfileKey& profile_key,
+                                        bool success) = 0;
   virtual void RetireHost(HostHandle host) = 0;
   // Activates `tab_id` in `host`'s model. Host activation is a Chromium
   // mechanism that FOLLOWS the focused viewport: the coordinator issues this
@@ -147,6 +149,10 @@ class FavoriteBackend {
 // never reports a split.
 struct PresentationReplaceResult {
   bool success = false;
+  // Meaningful on failure: false means the native effect could not restore
+  // the presentation it detached, so the coordinator must fail closed to
+  // Landing instead of preserving divergent logical claims.
+  bool previous_restored = true;
   std::optional<DisplayedTab> displayed_tab;
   std::optional<DisplayedSplit> displayed_split;
 };
@@ -161,10 +167,10 @@ class PresentationBackend {
   // resolved. Production resolves the loser's view/transplant fresh.
   virtual bool Detach(const ViewportId& viewport_id) = 0;
 
-  // Strong guarantee: success leaves a tab of `target_host`, a favorite
-  // instance of `profile_key`'s favorites host, or Landing attached; failure
-  // restores the previous attachment before returning. Hosts may be null for
-  // an empty/Landing space.
+  // Success leaves a tab of `target_host`, a favorite instance of
+  // `profile_key`'s favorites host, or Landing attached. Failure attempts to
+  // restore the previous attachment and reports whether that best-effort
+  // rollback succeeded in PresentationReplaceResult::previous_restored.
   //
   // Displayed-tab resolution (the backend resolves contents by TangentTabId
   // uuid; the coordinator stays browser-free). Tab-id lookup spans the
@@ -191,6 +197,22 @@ class PresentationBackend {
       const ProfileKey& profile_key,
       std::optional<TabId> target_tab,
       bool require_target,
+      const std::vector<TabId>& excluded_tabs) = 0;
+  // Exact host-model split transactions. Implementations validate both ids in
+  // `host`, perform AddToNewSplit/RemoveSplit, attach the exact resulting
+  // presentation, and roll the host-model mutation back if attachment fails.
+  virtual PresentationReplaceResult CreateSplit(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& displayed_tab,
+      const TabId& other_tab,
+      const std::vector<TabId>& excluded_tabs) = 0;
+  virtual PresentationReplaceResult CloseSplit(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const DisplayedSplit& displayed_split,
       const std::vector<TabId>& excluded_tabs) = 0;
   virtual void Focus(const ViewportId& viewport_id) = 0;
 };
@@ -334,6 +356,11 @@ class WorkspaceCoordinator {
   void SelectTab(ViewportId viewport_id,
                  TabId tab_id,
                  TabSelectionCallback callback = {});
+  void CreateSplit(ViewportId viewport_id,
+                   TabId other_tab_id,
+                   TabSelectionCallback callback = {});
+  void CloseSplit(ViewportId viewport_id,
+                  TabSelectionCallback callback = {});
   // Re-performs the committed presentation effect for `viewport_id` without
   // changing any logical state — used when the committed host's derived
   // presentation (e.g. its active contents) changed underneath the viewport.
@@ -412,6 +439,11 @@ class WorkspaceCoordinator {
   void ReduceSelectTab(ViewportId viewport_id,
                        TabId tab_id,
                        TabSelectionCallback callback);
+  void ReduceCreateSplit(ViewportId viewport_id,
+                         TabId other_tab_id,
+                         TabSelectionCallback callback);
+  void ReduceCloseSplit(ViewportId viewport_id,
+                        TabSelectionCallback callback);
   void ReduceRefreshPresentation(ViewportId viewport_id,
                                  RefreshCallback callback);
   void ReduceSetFavorite(SpaceId space_id,
@@ -430,6 +462,8 @@ class WorkspaceCoordinator {
   // validate-then-mutate state entry (Split claims BOTH panes).
   Status CommitReplacedPresentation(const ViewportId& viewport_id,
                                     const PresentationReplaceResult& replaced);
+  void DegradeViewportToLanding(const ViewportId& viewport_id,
+                                const char* reason);
   void PublishIfChanged();
   void FinishSelection(const SelectionToken& token, SelectionOutcome outcome);
   bool IsCurrent(const SelectionToken& token) const;

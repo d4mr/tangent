@@ -335,7 +335,7 @@ TransplantController::CapturePresentation() const {
   return saved;
 }
 
-void TransplantController::RestorePresentation(
+bool TransplantController::RestorePresentation(
     const SavedPresentation& saved) {
   // Best effort, mirroring the historical failed-replace restore: each pane
   // is re-validated against its home model (the contents may have died in
@@ -345,28 +345,34 @@ void TransplantController::RestorePresentation(
            pane.home->tab_strip_model()->GetIndexOfWebContents(pane.contents) !=
                TabStripModel::kNoTab;
   };
-  if (saved.split && valid(saved.panes[0]) && valid(saved.panes[1])) {
+  if (saved.split) {
+    if (!valid(saved.panes[0]) || !valid(saved.panes[1])) {
+      return false;
+    }
     EnsureSecondaryHost();
     if (AttachPane(0, saved.panes[0].contents, saved.panes[0].home)) {
       if (!AttachPane(1, saved.panes[1].contents, saved.panes[1].home)) {
-        // Degraded restore: one pane came back. The next refresh
-        // re-resolves the full presentation from the host model.
-        LOG(WARNING) << "tangent: split restore degraded to a single pane";
-        active_pane_ = 0;
-        return;
+        Detach();
+        return false;
       }
       active_pane_ = saved.active_pane;
+      return true;
     }
-    return;
+    return false;
+  }
+  if (!saved.panes[0].contents && !saved.panes[1].contents) {
+    return true;
   }
   for (const SavedPane& pane : saved.panes) {
     if (valid(pane)) {
       if (AttachPane(0, pane.contents, pane.home)) {
         active_pane_ = 0;
+        return true;
       }
-      return;
+      return false;
     }
   }
+  return false;
 }
 
 void TransplantController::Attach(content::WebContents* contents,
@@ -405,7 +411,11 @@ void TransplantController::Attach(content::WebContents* contents,
 }
 
 bool TransplantController::ReplaceAttached(content::WebContents* new_contents,
-                                           Browser* new_home) {
+                                           Browser* new_home,
+                                           bool* previous_restored) {
+  if (previous_restored) {
+    *previous_restored = true;
+  }
   if (!new_contents || !new_home || !panes_[0].host) {
     return false;
   }
@@ -424,7 +434,10 @@ bool TransplantController::ReplaceAttached(content::WebContents* new_contents,
 
   if (!new_contents->GetNativeView() ||
       !AttachPane(0, new_contents, new_home)) {
-    RestorePresentation(previous);
+    const bool restored = RestorePresentation(previous);
+    if (previous_restored) {
+      *previous_restored = restored;
+    }
     return false;
   }
   active_pane_ = 0;
@@ -435,7 +448,11 @@ bool TransplantController::ReplaceAttached(content::WebContents* new_contents,
 bool TransplantController::ReplaceAttachedSplit(
     const std::array<TransplantPane, 2>& request,
     int active_pane,
-    double split_ratio) {
+    double split_ratio,
+    bool* previous_restored) {
+  if (previous_restored) {
+    *previous_restored = true;
+  }
   if (!panes_[0].host || (active_pane != 0 && active_pane != 1)) {
     return false;
   }
@@ -474,7 +491,10 @@ bool TransplantController::ReplaceAttachedSplit(
   if (!AttachPane(0, first, request[0].home) ||
       !AttachPane(1, second, request[1].home)) {
     Detach();
-    RestorePresentation(previous);
+    const bool restored = RestorePresentation(previous);
+    if (previous_restored) {
+      *previous_restored = restored;
+    }
     return false;
   }
   active_pane_ = active_pane;

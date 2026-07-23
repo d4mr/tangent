@@ -221,9 +221,10 @@ impl EmbeddedWindowInner {
         }));
 
         let _guard = crate::frame::DispatchGuard::enter();
-        let mut callbacks = self.callbacks.borrow_mut();
-        if let Some(ref mut callback) = callbacks.resize {
+        let taken = self.callbacks.borrow_mut().resize.take();
+        if let Some(mut callback) = taken {
             callback(new_size, scale_factor);
+            self.callbacks.borrow_mut().resize = Some(callback);
         }
     }
 
@@ -235,9 +236,10 @@ impl EmbeddedWindowInner {
             WindowAppearance::Light
         };
         let _guard = crate::frame::DispatchGuard::enter();
-        let mut callbacks = self.callbacks.borrow_mut();
-        if let Some(ref mut callback) = callbacks.appearance_changed {
+        let taken = self.callbacks.borrow_mut().appearance_changed.take();
+        if let Some(mut callback) = taken {
             callback();
+            self.callbacks.borrow_mut().appearance_changed = Some(callback);
         }
     }
 
@@ -245,9 +247,10 @@ impl EmbeddedWindowInner {
     pub fn set_active(&self, active: bool) {
         self.state.borrow_mut().is_active = active;
         let _guard = crate::frame::DispatchGuard::enter();
-        let mut callbacks = self.callbacks.borrow_mut();
-        if let Some(ref mut callback) = callbacks.active_status_change {
+        let taken = self.callbacks.borrow_mut().active_status_change.take();
+        if let Some(mut callback) = taken {
             callback(active);
+            self.callbacks.borrow_mut().active_status_change = Some(callback);
         }
     }
 

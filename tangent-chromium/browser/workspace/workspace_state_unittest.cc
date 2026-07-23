@@ -104,6 +104,8 @@ TEST(WorkspaceStateTest, InitializeCatalogIsAtomicOrderedAndOneShot) {
   ExpectValid(state);
 
   WorkspaceState rejected;
+  EXPECT_EQ(rejected.InitializeCatalog({}), Status::kInvalidArgument);
+  EXPECT_TRUE(rejected.Snapshot().spaces.empty());
   EXPECT_EQ(
       rejected.InitializeCatalog({Seed(1, 1, "A"), Seed(1, 2, "duplicate")}),
       Status::kAlreadyExists);

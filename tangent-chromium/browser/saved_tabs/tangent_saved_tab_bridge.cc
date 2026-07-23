@@ -8,6 +8,8 @@
 
 #include "base/check.h"
 #include "base/location.h"
+#include "base/logging.h"
+#include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -32,6 +34,8 @@ const char kFlagValue[] = "1";
 // workspace coordinator FIFO permits only one production favorite transaction
 // at a time; a count keeps the seam fail-safe if bridge teardown overlaps.
 int g_favorite_projection_suppression_count = 0;
+constexpr size_t kMaxBookmarkTraversalDepth = 64;
+constexpr size_t kMaxBookmarkTraversalNodes = 4096;
 
 std::optional<base::Uuid> TabUuidOf(const bookmarks::BookmarkNode* node) {
   std::string value;
@@ -44,11 +48,35 @@ std::optional<base::Uuid> TabUuidOf(const bookmarks::BookmarkNode* node) {
 
 size_t DescendantCount(const bookmarks::BookmarkNode* folder) {
   size_t count = 0;
-  for (const auto& child : folder->children()) {
+  struct Pending {
+    raw_ptr<const bookmarks::BookmarkNode> node;
+    size_t depth;
+  };
+  std::vector<Pending> stack;
+  for (auto it = folder->children().rbegin(); it != folder->children().rend();
+       ++it) {
+    stack.push_back({it->get(), 1});
+  }
+  while (!stack.empty() && count < kMaxBookmarkTraversalNodes) {
+    Pending pending = stack.back();
+    stack.pop_back();
     ++count;
-    if (child->is_folder()) {
-      count += DescendantCount(child.get());
+    if (!pending.node->is_folder()) {
+      continue;
     }
+    if (pending.depth >= kMaxBookmarkTraversalDepth) {
+      VLOG(1) << "tangent-diag: saved bookmark traversal depth bound "
+                 "reached while counting descendants";
+      continue;
+    }
+    for (auto it = pending.node->children().rbegin();
+         it != pending.node->children().rend(); ++it) {
+      stack.push_back({it->get(), pending.depth + 1});
+    }
+  }
+  if (!stack.empty()) {
+    VLOG(1) << "tangent-diag: saved bookmark traversal node bound reached "
+               "while counting descendants";
   }
   return count;
 }
@@ -779,20 +807,45 @@ void TangentSavedTabBridge::AppendRowsDepthFirst(
     bool emit_folders,
     int depth,
     std::vector<Row>* rows) const {
-  for (const auto& child : folder->children()) {
-    if (child->is_url()) {
-      Row row = MakeRow(child.get(), is_favorite);
-      row.depth = emit_folders ? depth : 0;
+  struct Pending {
+    raw_ptr<const bookmarks::BookmarkNode> node;
+    int depth;
+  };
+  std::vector<Pending> stack;
+  for (auto it = folder->children().rbegin(); it != folder->children().rend();
+       ++it) {
+    stack.push_back({it->get(), depth});
+  }
+  size_t visited = 0;
+  while (!stack.empty() && visited < kMaxBookmarkTraversalNodes) {
+    Pending pending = stack.back();
+    stack.pop_back();
+    ++visited;
+    if (pending.node->is_url()) {
+      Row row = MakeRow(pending.node, is_favorite);
+      row.depth = emit_folders ? pending.depth : 0;
       rows->push_back(std::move(row));
-    } else if (child->is_folder()) {
+    } else if (pending.node->is_folder()) {
       if (emit_folders) {
-        Row row = MakeRow(child.get(), is_favorite);
-        row.depth = depth;
+        Row row = MakeRow(pending.node, is_favorite);
+        row.depth = pending.depth;
         rows->push_back(std::move(row));
       }
-      AppendRowsDepthFirst(child.get(), is_favorite, emit_folders, depth + 1,
-                           rows);
+      if (pending.depth >=
+          depth + static_cast<int>(kMaxBookmarkTraversalDepth)) {
+        VLOG(1) << "tangent-diag: saved bookmark row traversal depth bound "
+                   "reached; subtree omitted";
+        continue;
+      }
+      for (auto it = pending.node->children().rbegin();
+           it != pending.node->children().rend(); ++it) {
+        stack.push_back({it->get(), pending.depth + 1});
+      }
     }
+  }
+  if (!stack.empty()) {
+    VLOG(1) << "tangent-diag: saved bookmark row traversal node bound "
+               "reached; remaining subtree omitted";
   }
 }
 
@@ -802,14 +855,39 @@ void TangentSavedTabBridge::CollectTabIdMatches(
     bool is_favorite,
     std::vector<std::pair<const bookmarks::BookmarkNode*, bool>>* matches)
     const {
-  for (const auto& child : folder->children()) {
-    if (child->is_url()) {
-      if (TabUuidOf(child.get()) == std::optional<base::Uuid>(tab_id)) {
-        matches->emplace_back(child.get(), is_favorite);
+  struct Pending {
+    raw_ptr<const bookmarks::BookmarkNode> node;
+    size_t depth;
+  };
+  std::vector<Pending> stack;
+  for (auto it = folder->children().rbegin(); it != folder->children().rend();
+       ++it) {
+    stack.push_back({it->get(), 1});
+  }
+  size_t visited = 0;
+  while (!stack.empty() && visited < kMaxBookmarkTraversalNodes) {
+    Pending pending = stack.back();
+    stack.pop_back();
+    ++visited;
+    if (pending.node->is_url()) {
+      if (TabUuidOf(pending.node) == std::optional<base::Uuid>(tab_id)) {
+        matches->emplace_back(pending.node, is_favorite);
       }
-    } else if (child->is_folder()) {
-      CollectTabIdMatches(child.get(), tab_id, is_favorite, matches);
+    } else if (pending.node->is_folder()) {
+      if (pending.depth >= kMaxBookmarkTraversalDepth) {
+        VLOG(1) << "tangent-diag: saved bookmark match traversal depth "
+                   "bound reached; subtree omitted";
+        continue;
+      }
+      for (auto it = pending.node->children().rbegin();
+           it != pending.node->children().rend(); ++it) {
+        stack.push_back({it->get(), pending.depth + 1});
+      }
     }
+  }
+  if (!stack.empty()) {
+    VLOG(1) << "tangent-diag: saved bookmark match traversal node bound "
+               "reached; remaining subtree omitted";
   }
 }
 
@@ -825,19 +903,42 @@ void TangentSavedTabBridge::NormalizeNode(const bookmarks::BookmarkNode* node) {
   if (!ready() || !model_ || !node) {
     return;
   }
-  if (node->is_url()) {
-    // Mint local identity for rows created by a remote sync peer. Existing
-    // identity is never rewritten; duplicates are surfaced by fail-closed
-    // lookups, not silently repaired here.
-    if (!TabUuidOf(node).has_value()) {
-      model_->SetNodeMetaInfo(
-          node, kTabUuidKey,
-          base::Uuid::GenerateRandomV4().AsLowercaseString());
+  struct Pending {
+    raw_ptr<const bookmarks::BookmarkNode> node;
+    size_t depth;
+  };
+  std::vector<Pending> stack{{node, 0}};
+  size_t visited = 0;
+  while (!stack.empty() && visited < kMaxBookmarkTraversalNodes) {
+    Pending pending = stack.back();
+    stack.pop_back();
+    ++visited;
+    if (pending.node->is_url()) {
+      // Mint local identity for rows created by a remote sync peer. Existing
+      // identity is never rewritten.
+      if (!TabUuidOf(pending.node).has_value()) {
+        model_->SetNodeMetaInfo(
+            pending.node, kTabUuidKey,
+            base::Uuid::GenerateRandomV4().AsLowercaseString());
+      }
+      continue;
     }
-    return;
+    if (!pending.node->is_folder()) {
+      continue;
+    }
+    if (pending.depth >= kMaxBookmarkTraversalDepth) {
+      VLOG(1) << "tangent-diag: saved bookmark normalization depth bound "
+                 "reached; subtree left unnormalized";
+      continue;
+    }
+    for (auto it = pending.node->children().rbegin();
+         it != pending.node->children().rend(); ++it) {
+      stack.push_back({it->get(), pending.depth + 1});
+    }
   }
-  for (const auto& child : node->children()) {
-    NormalizeNode(child.get());
+  if (!stack.empty()) {
+    VLOG(1) << "tangent-diag: saved bookmark normalization node bound "
+               "reached; remaining subtree left unnormalized";
   }
 }
 

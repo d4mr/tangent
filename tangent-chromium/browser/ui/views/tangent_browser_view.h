@@ -412,6 +412,8 @@ class TangentBrowserView : public BrowserView,
   // Same profile + same window only.
   void HandleSplitCreate(const std::string& other_tab_id);
   void HandleSplitClose();
+  void ScheduleTabStripProjectionSync();
+  void RunTabStripProjectionSync();
   // Hide Chrome's per-pane mini-toolbars while a split is active so GPUI owns
   // the split chrome; re-applied on each OnSplitTabChanged (a one-shot won't
   // stick — UpdateContentsBorderAndOverlay re-shows them on theme/active
@@ -706,6 +708,7 @@ class TangentBrowserView : public BrowserView,
 #endif
 
   bool ghost_active_ = false;
+  bool tab_strip_projection_sync_pending_ = false;
 
   // Structural keep-alive for the synchronous model detach/insert performed
   // by the shared-tab-pool handoff. See tab_handoff_in_progress().

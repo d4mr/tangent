@@ -165,6 +165,21 @@ void WorkspaceCoordinator::SelectTab(ViewportId viewport_id,
                          std::move(tab_id), std::move(callback)));
 }
 
+void WorkspaceCoordinator::CreateSplit(ViewportId viewport_id,
+                                       TabId other_tab_id,
+                                       TabSelectionCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCreateSplit,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(other_tab_id), std::move(callback)));
+}
+
+void WorkspaceCoordinator::CloseSplit(ViewportId viewport_id,
+                                      TabSelectionCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCloseSplit,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         std::move(callback)));
+}
+
 void WorkspaceCoordinator::RefreshPresentation(ViewportId viewport_id,
                                                RefreshCallback callback) {
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRefreshPresentation,
@@ -317,10 +332,18 @@ void WorkspaceCoordinator::ReleaseSpacePresentationAndHost(
       // presentation. The
       // profile's favorites host is NOT retired here — it is per-profile and
       // outlives any one space.
-      presentation_backend_->Replace(viewport.id, host, std::nullopt,
-                                     profile_key, std::nullopt,
-                                     /*require_target=*/false,
-                                     /*excluded_tabs=*/{});
+      const PresentationReplaceResult detached =
+          presentation_backend_->Replace(viewport.id, host, std::nullopt,
+                                         profile_key, std::nullopt,
+                                         /*require_target=*/false,
+                                         /*excluded_tabs=*/{});
+      if (!detached.success) {
+        const bool full_detach = presentation_backend_->Detach(viewport.id);
+        VLOG(1) << "tangent-diag: space release degraded native presentation "
+                   "to Landing viewport="
+                << viewport.id.value() << " space=" << space_id.value()
+                << " full_detach=" << full_detach;
+      }
     }
   }
   if (host) {
@@ -580,6 +603,10 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
       TabsDisplayedByOtherViewports(token.viewport_id));
   if (!replaced.success) {
     state_.FailSelection(token);
+    if (!replaced.previous_restored) {
+      DegradeViewportToLanding(token.viewport_id,
+                               "space selection rollback failed");
+    }
     PublishIfChanged();
     FinishSelection(token, SelectionOutcome::kPresentationFailed);
     return;
@@ -645,8 +672,14 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
     }
     const SpaceRecord* winner_space = state_.CommittedSpace(viewport_id);
     const SpaceRecord* loser_space = state_.CommittedSpace(loser.id);
-    if (!selected || !winner_space || !loser_space ||
-        !presentation_backend_->Detach(loser.id)) {
+    if (!selected || !winner_space || !loser_space) {
+      finish(TabSelectionOutcome::kPresentationFailed);
+      return;
+    }
+    if (!presentation_backend_->Detach(loser.id)) {
+      DegradeViewportToLanding(loser.id,
+                               "claim-transfer loser detach failed");
+      PublishIfChanged();
       finish(TabSelectionOutcome::kPresentationFailed);
       return;
     }
@@ -656,15 +689,22 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
         winner_space->profile_key, tab_id, /*require_target=*/true,
         TabsDisplayedByOtherViewports(viewport_id, loser.id));
     if (!replaced.success) {
-      // The winner's Replace has already restored its old presentation whole.
-      // Re-resolving the selected pane at the loser restores a losing Split
-      // whole through the same both-or-nothing machinery.
+      if (!replaced.previous_restored) {
+        DegradeViewportToLanding(viewport_id,
+                                 "claim-transfer winner rollback failed");
+      }
+      // Re-resolving the selected pane at the loser normally restores a
+      // losing Split whole through the same both-or-nothing machinery.
       const PresentationReplaceResult restored =
           presentation_backend_->Replace(
               loser.id, loser_space->host, loser_space->host,
               loser_space->profile_key, tab_id, /*require_target=*/true,
               TabsDisplayedByOtherViewports(loser.id));
-      CHECK(restored.success);
+      if (!restored.success) {
+        DegradeViewportToLanding(loser.id,
+                                 "claim-transfer loser restore failed");
+      }
+      PublishIfChanged();
       finish(TabSelectionOutcome::kPresentationFailed);
       return;
     }
@@ -699,6 +739,10 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
       viewport_id, host, host, profile_key, tab_id, /*require_target=*/true,
       TabsDisplayedByOtherViewports(viewport_id));
   if (!replaced.success) {
+    if (!replaced.previous_restored) {
+      DegradeViewportToLanding(viewport_id, "tab selection rollback failed");
+      PublishIfChanged();
+    }
     finish(TabSelectionOutcome::kPresentationFailed);
     return;
   }
@@ -708,6 +752,100 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
   // split value with a moved active_pane, no native re-attach beyond the
   // focus/activation below.
   CHECK_EQ(CommitReplacedPresentation(viewport_id, replaced), Status::kOk);
+  ActivateDisplayedTabIfFocused(viewport_id);
+  PublishIfChanged();
+  finish(TabSelectionOutcome::kSelected);
+}
+
+void WorkspaceCoordinator::ReduceCreateSplit(
+    ViewportId viewport_id,
+    TabId other_tab_id,
+    TabSelectionCallback callback) {
+  const auto finish = [&callback](TabSelectionOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  const ViewportRecord* viewport = state_.FindViewport(viewport_id);
+  const SpaceRecord* space = state_.CommittedSpace(viewport_id);
+  const DisplayedTab* displayed =
+      viewport ? viewport->active_displayed_tab() : nullptr;
+  if (!viewport || viewport->pending || !space || !space->host || !displayed ||
+      displayed->is_favorite || other_tab_id.value().empty() ||
+      other_tab_id == displayed->tab_id ||
+      (viewport->displayed &&
+       !std::holds_alternative<DisplayedTab>(*viewport->displayed))) {
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  const ViewportRecord* claimant = state_.DisplayingViewport(other_tab_id);
+  if (claimant && claimant->id != viewport_id) {
+    finish(TabSelectionOutcome::kClaimedByOtherViewport);
+    return;
+  }
+
+  const PresentationReplaceResult result =
+      presentation_backend_->CreateSplit(
+          viewport_id, *space->host, space->profile_key, displayed->tab_id,
+          other_tab_id, TabsDisplayedByOtherViewports(viewport_id));
+  if (!result.success) {
+    if (!result.previous_restored) {
+      DegradeViewportToLanding(viewport_id,
+                               "split-create rollback failed");
+      PublishIfChanged();
+    }
+    finish(TabSelectionOutcome::kPresentationFailed);
+    return;
+  }
+  CHECK(result.displayed_split);
+  CHECK_EQ(CommitReplacedPresentation(viewport_id, result), Status::kOk);
+  ActivateDisplayedTabIfFocused(viewport_id);
+  PublishIfChanged();
+  finish(TabSelectionOutcome::kSelected);
+}
+
+void WorkspaceCoordinator::ReduceCloseSplit(
+    ViewportId viewport_id,
+    TabSelectionCallback callback) {
+  const auto finish = [&callback](TabSelectionOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  const ViewportRecord* viewport = state_.FindViewport(viewport_id);
+  const SpaceRecord* space = state_.CommittedSpace(viewport_id);
+  const DisplayedSplit* split =
+      viewport && viewport->displayed
+          ? std::get_if<DisplayedSplit>(&*viewport->displayed)
+          : nullptr;
+  if (!viewport || viewport->pending || !space || !space->host || !split) {
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  for (const DisplayedTab& pane : split->panes) {
+    const ViewportRecord* claimant =
+        state_.DisplayingViewport(pane.tab_id);
+    if (claimant && claimant->id != viewport_id) {
+      finish(TabSelectionOutcome::kClaimedByOtherViewport);
+      return;
+    }
+  }
+
+  const PresentationReplaceResult result =
+      presentation_backend_->CloseSplit(
+          viewport_id, *space->host, space->profile_key, *split,
+          TabsDisplayedByOtherViewports(viewport_id));
+  if (!result.success) {
+    if (!result.previous_restored) {
+      DegradeViewportToLanding(viewport_id,
+                               "split-close rollback failed");
+      PublishIfChanged();
+    }
+    finish(TabSelectionOutcome::kPresentationFailed);
+    return;
+  }
+  CHECK(result.displayed_tab);
+  CHECK_EQ(CommitReplacedPresentation(viewport_id, result), Status::kOk);
   ActivateDisplayedTabIfFocused(viewport_id);
   PublishIfChanged();
   finish(TabSelectionOutcome::kSelected);
@@ -780,12 +918,28 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
       viewport_id, host, host, profile_key, preferred_tab,
       /*require_target=*/false, TabsDisplayedByOtherViewports(viewport_id));
   if (!replaced.success) {
+    if (!replaced.previous_restored) {
+      DegradeViewportToLanding(viewport_id,
+                               "presentation refresh rollback failed");
+      PublishIfChanged();
+    }
     finish(RefreshOutcome::kPresentationFailed);
     return;
   }
   CHECK_EQ(CommitReplacedPresentation(viewport_id, replaced), Status::kOk);
   PublishIfChanged();
   finish(RefreshOutcome::kRefreshed);
+}
+
+void WorkspaceCoordinator::DegradeViewportToLanding(
+    const ViewportId& viewport_id,
+    const char* reason) {
+  const bool detached = presentation_backend_->Detach(viewport_id);
+  const Status status = state_.DegradePresentationToLanding(viewport_id);
+  VLOG(1) << "tangent-diag: degraded viewport to Landing viewport="
+          << viewport_id.value() << " reason=" << reason
+          << " full_detach=" << detached
+          << " state_status=" << static_cast<int>(status);
 }
 
 void WorkspaceCoordinator::ReduceSetFavorite(

@@ -43,6 +43,9 @@ std::string UuidToString(const std::array<uint8_t, 16>& id) {
 
 std::optional<std::array<uint8_t, 16>> UuidFromString(
     const std::string& uuid_string) {
+  if (!base::Uuid::ParseLowercase(uuid_string).is_valid()) {
+    return std::nullopt;
+  }
   std::string hex;
   hex.reserve(32);
   for (char c : uuid_string) {
@@ -58,6 +61,106 @@ std::optional<std::array<uint8_t, 16>> UuidFromString(
     return std::nullopt;
   }
   return id;
+}
+
+SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
+                                          bool* structurally_valid) {
+  *structurally_valid = false;
+  SpaceRegistry::LoadedCatalog catalog;
+  std::optional<base::Value> parsed =
+      base::JSONReader::Read(contents, base::JSON_PARSE_RFC);
+  if (!parsed || !parsed->is_dict()) {
+    return catalog;
+  }
+  const base::DictValue& root = parsed->GetDict();
+  if (const base::Value* active = root.Find("active_space")) {
+    if (!active->is_string()) {
+      return catalog;
+    }
+    auto id = UuidFromString(active->GetString());
+    if (!id) {
+      return catalog;
+    }
+    catalog.startup_active_space_id = UuidToString(*id);
+  }
+  const base::ListValue* spaces = root.FindList("spaces");
+  if (!spaces) {
+    return catalog;
+  }
+  std::set<std::string> ids;
+  for (const base::Value& entry : *spaces) {
+    if (!entry.is_dict()) {
+      return {};
+    }
+    const base::DictValue& dict = entry.GetDict();
+    const std::string* id_string = dict.FindString("id");
+    const std::string* name = dict.FindString("name");
+    const std::string* profile_key = dict.FindString("profile");
+    const base::Value* icon_value = dict.Find("icon");
+    if (!id_string || !name || !profile_key || profile_key->empty() ||
+        (icon_value && !icon_value->is_string())) {
+      return {};
+    }
+    auto id = UuidFromString(*id_string);
+    const std::string canonical_id = id ? UuidToString(*id) : std::string();
+    if (!id || canonical_id.empty() || !ids.insert(canonical_id).second) {
+      return {};
+    }
+
+    Space space;
+    space.id = *id;
+    space.name = *name;
+    space.icon = icon_value ? icon_value->GetString() : std::string();
+    space.profile_key = *profile_key;
+    if (const base::Value* theme_value = dict.Find("theme")) {
+      if (!theme_value->is_dict()) {
+        return {};
+      }
+      const base::DictValue& theme = theme_value->GetDict();
+      if (const base::Value* colors_value = theme.Find("colors")) {
+        if (!colors_value->is_list()) {
+          return {};
+        }
+        for (const base::Value& color : colors_value->GetList()) {
+          if (!color.is_string()) {
+            return {};
+          }
+          space.theme_colors.push_back(color.GetString());
+        }
+      }
+      const auto read_double = [&](const char* key, double fallback,
+                                   double* out) {
+        const base::Value* value = theme.Find(key);
+        if (!value) {
+          *out = fallback;
+          return true;
+        }
+        if (!value->is_double() && !value->is_int()) {
+          return false;
+        }
+        *out = value->is_double() ? value->GetDouble() : value->GetInt();
+        return true;
+      };
+      double appearance = 0.0;
+      if (!read_double("grain", 0.0, &space.theme_grain) ||
+          !read_double("appearance", 0.0, &appearance) ||
+          !read_double("translucency", 0.0, &space.theme_translucency) ||
+          !read_double("sidebar_glass", 0.0, &space.theme_sidebar_glass) ||
+          !read_double("palette_glass", 0.0, &space.theme_palette_glass)) {
+        return {};
+      }
+      space.theme_appearance = static_cast<int>(appearance);
+      space.theme_translucency =
+          std::clamp(space.theme_translucency, 0.0, 1.0);
+      space.theme_sidebar_glass =
+          std::clamp(space.theme_sidebar_glass, 0.0, 1.0);
+      space.theme_palette_glass =
+          std::clamp(space.theme_palette_glass, 0.0, 1.0);
+    }
+    catalog.spaces.push_back(std::move(space));
+  }
+  *structurally_valid = true;
+  return catalog;
 }
 
 }  // namespace
@@ -86,6 +189,13 @@ SpaceRegistry::~SpaceRegistry() = default;
 
 SpaceRegistry::LoadedCatalog SpaceRegistry::TakeLoadedCatalogForHydration() {
   return LoadedCatalog{std::move(loaded_spaces_), startup_active_space_id_};
+}
+
+// static
+SpaceRegistry::LoadedCatalog SpaceRegistry::ParseCatalogForTesting(
+    const std::string& contents,
+    bool* structurally_valid) {
+  return ParseCatalog(contents, structurally_valid);
 }
 
 void SpaceRegistry::UpdateProfileKeepAlives() {
@@ -227,8 +337,26 @@ void SpaceRegistry::ProjectSnapshot(
                                    ? std::string()
                                    : snapshot.spaces.front().id.value();
   }
-  Save(snapshot);
   UpdateProfileKeepAlives();
+  pending_snapshot_ =
+      std::make_unique<workspace::WorkspaceSnapshot>(snapshot);
+  if (persistence_write_pending_) {
+    return;
+  }
+  persistence_write_pending_ = true;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(&SpaceRegistry::FlushPendingSnapshot,
+                     base::Unretained(this)));
+}
+
+void SpaceRegistry::FlushPendingSnapshot() {
+  persistence_write_pending_ = false;
+  std::unique_ptr<workspace::WorkspaceSnapshot> snapshot =
+      std::move(pending_snapshot_);
+  if (snapshot) {
+    Save(*snapshot);
+  }
 }
 
 base::FilePath SpaceRegistry::StoragePath() const {
@@ -249,66 +377,17 @@ void SpaceRegistry::Load() {
   if (!base::ReadFileToString(path, &contents)) {
     return;  // First run.
   }
-  std::optional<base::Value> parsed =
-      base::JSONReader::Read(contents, base::JSON_PARSE_RFC);
-  if (!parsed || !parsed->is_dict()) {
-    LOG(WARNING) << "TangentSpaces.json unparseable; starting fresh";
+  bool structurally_valid = false;
+  LoadedCatalog catalog = ParseCatalog(contents, &structurally_valid);
+  if (!structurally_valid) {
+    LOG(ERROR) << "tangent-diag: TangentSpaces.json structurally invalid; "
+                  "discarding the entire catalog";
+    loaded_spaces_.clear();
+    startup_active_space_id_.clear();
     return;
   }
-  const base::DictValue& root = parsed->GetDict();
-
-  if (const std::string* active = root.FindString("active_space")) {
-    if (auto id = UuidFromString(*active)) {
-      startup_active_space_id_ = UuidToString(*id);
-    }
-  }
-  const base::ListValue* spaces = root.FindList("spaces");
-  if (!spaces) {
-    return;
-  }
-  for (const base::Value& entry : *spaces) {
-    if (!entry.is_dict()) {
-      continue;
-    }
-    const base::DictValue& dict = entry.GetDict();
-    const std::string* id_string = dict.FindString("id");
-    const std::string* name = dict.FindString("name");
-    const std::string* icon = dict.FindString("icon");
-    const std::string* profile_key = dict.FindString("profile");
-    if (!id_string || !name || !profile_key) {
-      continue;
-    }
-    auto id = UuidFromString(*id_string);
-    if (!id) {
-      continue;
-    }
-    Space space;
-    space.id = *id;
-    space.name = *name;
-    space.icon = icon ? *icon : std::string();
-    space.profile_key = *profile_key;
-    if (const base::DictValue* theme = dict.FindDict("theme")) {
-      if (const base::ListValue* colors = theme->FindList("colors")) {
-        for (const base::Value& color : *colors) {
-          if (color.is_string()) {
-            space.theme_colors.push_back(color.GetString());
-          }
-        }
-      }
-      space.theme_grain = theme->FindDouble("grain").value_or(0.0);
-      space.theme_appearance = theme->FindInt("appearance").value_or(0);
-      space.theme_translucency =
-          std::clamp(theme->FindDouble("translucency").value_or(0.0), 0.0,
-                     1.0);
-      space.theme_sidebar_glass =
-          std::clamp(theme->FindDouble("sidebar_glass").value_or(0.0), 0.0,
-                     1.0);
-      space.theme_palette_glass =
-          std::clamp(theme->FindDouble("palette_glass").value_or(0.0), 0.0,
-                     1.0);
-    }
-    loaded_spaces_.push_back(std::move(space));
-  }
+  loaded_spaces_ = std::move(catalog.spaces);
+  startup_active_space_id_ = std::move(catalog.startup_active_space_id);
 }
 
 void SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot) {

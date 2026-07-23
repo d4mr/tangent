@@ -28,6 +28,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/startup/startup_tab.h"
+#include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -49,6 +50,7 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
+#include "tangent/browser/workspace/profile_restore_gate.h"
 #include "ui/views/view_utils.h"
 
 namespace tangent {
@@ -229,24 +231,61 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
       std::move(callback).Run(HostPreparationResult{false, std::nullopt});
       return;
     }
-    if (!restored_profile_keys_.contains(profile_key.value())) {
-      restored_profile_keys_.insert(profile_key.value());
-      if (!profile->restored_last_session() &&
-          !SessionRestore::IsRestoring(profile)) {
-        // The synchronous restore pumps a nested run loop; PrepareSpace can
-        // be reached from a GPUI dispatch, so the trigger must unwind first
-        // (docs/idioms.md "Never open a nested run loop inside a GPUI
-        // dispatch"). The coordinator FIFO holds later commands until the
-        // callback runs.
-        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-            FROM_HERE,
-            base::BindOnce(&ProductionSpaceHostBackend::RestoreThenPrepare,
-                           weak_factory_.GetWeakPtr(), space_id, profile_key,
-                           std::move(callback)));
-        return;
-      }
+    const bool known_attempt =
+        restore_gate_.has_profile(profile_key);
+    if (!known_attempt && profile->restored_last_session() &&
+        !SessionRestore::IsRestoring(profile)) {
+      restore_gate_.MarkCompleted(profile_key);
+      FinishPrepare(space_id, profile_key, std::move(callback));
+      return;
     }
-    FinishPrepare(space_id, profile_key, std::move(callback));
+    if (restore_gate_.state(profile_key) ==
+        workspace::ProfileRestoreGate::State::kCompleted) {
+      FinishPrepare(space_id, profile_key, std::move(callback));
+      return;
+    }
+
+    const auto disposition = restore_gate_.Request(
+        profile_key,
+        base::BindOnce(&ProductionSpaceHostBackend::OnRestoreReady,
+                       weak_factory_.GetWeakPtr(), space_id, profile_key,
+                       std::move(callback)));
+    if (disposition ==
+            workspace::ProfileRestoreGate::RequestDisposition::kQueued ||
+        SessionRestore::IsRestoring(profile)) {
+      return;
+    }
+
+    // Restore pumps a nested run loop, so unwind any GPUI dispatch first.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&ProductionSpaceHostBackend::StartRestore,
+                       weak_factory_.GetWeakPtr(), profile_key));
+  }
+
+  void OnProfileRestoreComplete(const ProfileKey& profile_key,
+                                bool success) override {
+    Profile* profile = LoadedProfileForKey(profile_key.value());
+    const bool completed = success && profile;
+    const bool backend_started_restore =
+        backend_started_restores_.erase(profile_key) > 0;
+    if (completed && backend_started_restore) {
+      CloseStaleVisibleWindows(profile);
+    } else if (!completed && profile) {
+      // SessionRestore marks this flag at attempt start, even when its command
+      // read later fails. Clear it with the gate reset so a retry actually
+      // replays the session instead of immediately failing again.
+      profile->set_restored_last_session(false);
+    }
+    std::vector<workspace::ProfileRestoreGate::Callback> waiters =
+        restore_gate_.Complete(profile_key, completed);
+    // Post each waiter separately. The first callback can create and bind a
+    // host through the coordinator before the next queued prepare resolves
+    // the same space, so a restore burst cannot materialize duplicates.
+    for (auto& waiter : waiters) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(std::move(waiter), completed));
+    }
   }
 
   void RetireHost(HostHandle host) override {
@@ -310,21 +349,39 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
   }
 
  private:
-  void RestoreThenPrepare(const SpaceId& space_id,
-                          const ProfileKey& profile_key,
-                          Callback callback) {
+  void StartRestore(const ProfileKey& profile_key) {
     Profile* profile = LoadedProfileForKey(profile_key.value());
     if (!profile) {
-      std::move(callback).Run(HostPreparationResult{false, std::nullopt});
+      OnProfileRestoreComplete(profile_key, false);
       return;
     }
-    if (!profile->restored_last_session() &&
-        !SessionRestore::IsRestoring(profile)) {
+    // Another restore may have started after PrepareSpace posted this task.
+    // Join it and let the shared completion seam drain this gate.
+    if (SessionRestore::IsRestoring(profile)) {
+      return;
+    }
+    if (!profile->restored_last_session()) {
+      backend_started_restores_.insert(profile_key);
       SessionRestore::RestoreSession(
           profile, /*browser=*/nullptr,
           SessionRestore::SYNCHRONOUS | SessionRestore::RESTORE_BROWSER,
           StartupTabs());
-      CloseStaleVisibleWindows(profile);
+    }
+    if (restore_gate_.state(profile_key) ==
+        workspace::ProfileRestoreGate::State::kInFlight) {
+      VLOG(1) << "tangent-diag: restore returned without completion seam "
+              << profile_key.value();
+      OnProfileRestoreComplete(profile_key, false);
+    }
+  }
+
+  void OnRestoreReady(const SpaceId& space_id,
+                      const ProfileKey& profile_key,
+                      Callback callback,
+                      bool success) {
+    if (!success) {
+      std::move(callback).Run(HostPreparationResult{false, std::nullopt});
+      return;
     }
     FinishPrepare(space_id, profile_key, std::move(callback));
   }
@@ -406,9 +463,8 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
         true, PreparedHost{space_id, profile_key, created->handle}});
   }
 
-  // Profiles whose persisted session has been (or needs no) replay this
-  // process lifetime. Keyed by profile directory basename.
-  std::set<std::string> restored_profile_keys_;
+  workspace::ProfileRestoreGate restore_gate_;
+  std::set<ProfileKey> backend_started_restores_;
 
   base::WeakPtrFactory<ProductionSpaceHostBackend> weak_factory_{this};
 };
@@ -755,7 +811,10 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
       // Detach-only: an empty (or hostless / fully claimed-elsewhere) space
       // presents Landing — the GPUI empty state owns the island.
       transplant->Detach();
-      return {true, std::nullopt};
+      PresentationReplaceResult landing;
+      landing.success = !transplant->has_transplant();
+      landing.previous_restored = landing.success;
+      return landing;
     }
     // Split resolution (Phase 3.5, splits-in-foundation): when the resolved
     // tab IsSplit in the committed SPACE host, present BOTH split tabs in
@@ -782,13 +841,17 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
       content::WebContents* other = first == contents ? second : first;
       if (first && second && (first == contents || second == contents) &&
           IsPresentableContents(other) && !excluded(other)) {
+        bool previous_restored = true;
         if (!transplant->ReplaceAttachedSplit(
                 {TransplantPane{first, target}, TransplantPane{second, target}},
                 /*active_pane=*/contents == first ? 0 : 1,
-                split_data->visual_data()->split_ratio())) {
+                split_data->visual_data()->split_ratio(),
+                &previous_restored)) {
           // Both-or-nothing: the transplant restored the previous
           // presentation whole; fail the replace.
-          return {};
+          PresentationReplaceResult failed;
+          failed.previous_restored = previous_restored;
+          return failed;
         }
         PresentationReplaceResult split_result;
         split_result.success = true;
@@ -813,8 +876,12 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
                    "gone); presenting the resolved tab as Single";
       }
     }
-    if (!transplant->ReplaceAttached(contents, attach_home)) {
-      return {};
+    bool previous_restored = true;
+    if (!transplant->ReplaceAttached(contents, attach_home,
+                                     &previous_restored)) {
+      PresentationReplaceResult failed;
+      failed.previous_restored = previous_restored;
+      return failed;
     }
     // `contents` was resolved by uuid or taken from a host model whose
     // replacement seam (TangentTabId::Migrate on kReplaced) runs before any
@@ -826,6 +893,121 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
         TabId(TangentTabId::GetOrCreate(contents).AsLowercaseString()),
         resolved_favorite};
     return single_result;
+  }
+
+  PresentationReplaceResult CreateSplit(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& displayed_tab,
+      const TabId& other_tab,
+      const std::vector<TabId>& excluded_tabs) override {
+    Browser* browser =
+        TangentPresenterManager::GetInstance()->ResolveHostBrowser(host);
+    if (!browser ||
+        browser->profile()->GetBaseName().AsUTF8Unsafe() !=
+            profile_key.value()) {
+      return {};
+    }
+    TabStripModel* model = browser->tab_strip_model();
+    content::WebContents* displayed = ResolveTabInHost(browser, displayed_tab);
+    content::WebContents* other = ResolveTabInHost(browser, other_tab);
+    const int displayed_index = model->GetIndexOfWebContents(displayed);
+    const int other_index = model->GetIndexOfWebContents(other);
+    if (!displayed || !other || displayed == other ||
+        displayed_index == TabStripModel::kNoTab ||
+        other_index == TabStripModel::kNoTab ||
+        model->active_index() != displayed_index ||
+        model->GetSplitForTab(displayed_index) ||
+        model->GetSplitForTab(other_index)) {
+      return {};
+    }
+
+    std::vector<content::WebContents*> original_order;
+    original_order.reserve(model->count());
+    for (int index = 0; index < model->count(); ++index) {
+      original_order.push_back(model->GetWebContentsAt(index));
+    }
+    const split_tabs::SplitTabId split_id = model->AddToNewSplit(
+        {other_index},
+        split_tabs::SplitTabVisualData(
+            split_tabs::SplitTabLayout::kSideBySide, 0.5),
+        split_tabs::SplitTabCreatedSource::kTabContextMenu);
+    PresentationReplaceResult result =
+        Replace(viewport_id, host, host, profile_key, displayed_tab,
+                /*require_target=*/true, excluded_tabs);
+    if (!result.success || !result.displayed_split ||
+        result.displayed_split->split_id.value() != split_id.ToString()) {
+      if (model->ContainsSplit(split_id)) {
+        model->RemoveSplit(split_id);
+      }
+      for (size_t index = 0; index < original_order.size(); ++index) {
+        const int current =
+            model->GetIndexOfWebContents(original_order[index]);
+        if (current != TabStripModel::kNoTab &&
+            current != static_cast<int>(index)) {
+          model->MoveWebContentsAt(current, static_cast<int>(index),
+                                   /*select_after_move=*/false);
+        }
+      }
+      if (result.success) {
+        result.success = false;
+        result.previous_restored = false;
+      }
+      return result;
+    }
+    return result;
+  }
+
+  PresentationReplaceResult CloseSplit(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const DisplayedSplit& displayed_split,
+      const std::vector<TabId>& excluded_tabs) override {
+    Browser* browser =
+        TangentPresenterManager::GetInstance()->ResolveHostBrowser(host);
+    if (!browser ||
+        browser->profile()->GetBaseName().AsUTF8Unsafe() !=
+            profile_key.value() ||
+        (displayed_split.active_pane != 0 &&
+         displayed_split.active_pane != 1)) {
+      return {};
+    }
+    TabStripModel* model = browser->tab_strip_model();
+    content::WebContents* active = ResolveTabInHost(
+        browser, displayed_split.panes[displayed_split.active_pane].tab_id);
+    const int active_index = model->GetIndexOfWebContents(active);
+    const std::optional<split_tabs::SplitTabId> split_id =
+        active_index == TabStripModel::kNoTab
+            ? std::nullopt
+            : model->GetSplitForTab(active_index);
+    split_tabs::SplitTabData* split_data =
+        split_id ? model->GetSplitData(*split_id) : nullptr;
+    if (!split_id || split_id->ToString() != displayed_split.split_id.value() ||
+        !split_data) {
+      return {};
+    }
+    std::vector<int> indices;
+    for (tabs::TabInterface* tab : split_data->ListTabs()) {
+      indices.push_back(model->GetIndexOfTab(tab));
+    }
+    if (indices.size() != 2 ||
+        std::ranges::contains(indices, TabStripModel::kNoTab)) {
+      return {};
+    }
+    std::ranges::sort(indices);
+    const split_tabs::SplitTabVisualData visual_data =
+        *split_data->visual_data();
+    model->RemoveSplit(*split_id);
+    PresentationReplaceResult result = Replace(
+        viewport_id, host, host, profile_key,
+        displayed_split.panes[displayed_split.active_pane].tab_id,
+        /*require_target=*/true, excluded_tabs);
+    if (!result.success) {
+      model->RestoreSplit(*split_id, indices, visual_data);
+    }
+    return result;
   }
 
   void Focus(const ViewportId& viewport_id) override {
@@ -1039,6 +1221,14 @@ void AdoptRestoredFavoritesHost(Browser* browser) {
   CloseDiscardedRestoredHost(browser);
 }
 
+void CompleteTangentSessionRestore(Profile* profile, bool success) {
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+  TangentWorkspaceService::GetInstance()->OnProfileRestoreComplete(
+      profile->GetBaseName().AsUTF8Unsafe(), success);
+}
+
 // static
 TangentWorkspaceService* TangentWorkspaceService::GetInstance() {
   static base::NoDestructor<TangentWorkspaceService> service;
@@ -1060,13 +1250,20 @@ TangentWorkspaceService::TangentWorkspaceService()
 
 TangentWorkspaceService::~TangentWorkspaceService() = default;
 
+void TangentWorkspaceService::OnProfileRestoreComplete(
+    const std::string& profile_key,
+    bool success) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  host_backend_->OnProfileRestoreComplete(ProfileKey(profile_key), success);
+}
+
 void TangentWorkspaceService::EnsureCatalogInitialized(
     const std::string& default_profile_key) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (catalog_initialized_) {
+  if (catalog_initialized_ || catalog_initialization_pending_) {
     return;
   }
-  catalog_initialized_ = true;
+  catalog_initialization_pending_ = true;
 
   const std::string effective_default_profile = default_profile_key.empty()
                                                     ? chrome::kInitialProfile
@@ -1104,7 +1301,59 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
         (same_profile != seeds.end() ? same_profile : seeds.begin())
             ->id.value();
   }
-  coordinator_->InitializeCatalog(std::move(seeds));
+  const std::string preferred_startup_id = startup_default_space_id_;
+  coordinator_->InitializeCatalog(
+      std::move(seeds),
+      base::BindOnce(
+          [](TangentWorkspaceService* service,
+             std::string effective_default_profile,
+             std::string preferred_startup_id, Status status) {
+            if (status == Status::kOk) {
+              service->startup_default_space_id_ =
+                  std::move(preferred_startup_id);
+              service->catalog_initialized_ = true;
+              service->catalog_initialization_pending_ = false;
+              return;
+            }
+
+            LOG(ERROR) << "tangent-diag: persisted catalog rejected by the "
+                          "coordinator; hydrating a clean default catalog";
+            const std::string clean_id =
+                base::Uuid::GenerateRandomV4().AsLowercaseString();
+            service->coordinator_->InitializeCatalog(
+                {SpaceSeed{SpaceId(clean_id),
+                           ProfileKey(effective_default_profile),
+                           "Personal", "\xF0\x9F\x8F\xA0"}},
+                base::BindOnce(
+                    [](TangentWorkspaceService* service,
+                       std::string effective_default_profile,
+                       std::string clean_id,
+                       Status fallback_status) {
+                      if (fallback_status == Status::kOk) {
+                        service->startup_default_space_id_ =
+                            std::move(clean_id);
+                        service->catalog_initialized_ = true;
+                        service->catalog_initialization_pending_ = false;
+                        return;
+                      }
+
+                      LOG(ERROR)
+                          << "tangent-diag: clean catalog seed rejected; "
+                             "retrying initialization status="
+                          << static_cast<int>(fallback_status);
+                      service->catalog_initialization_pending_ = false;
+                      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                          FROM_HERE,
+                          base::BindOnce(
+                              &TangentWorkspaceService::
+                                  EnsureCatalogInitialized,
+                              base::Unretained(service),
+                              std::move(effective_default_profile)));
+                    },
+                    service, std::move(effective_default_profile), clean_id));
+          },
+          base::Unretained(this), effective_default_profile,
+          preferred_startup_id));
 }
 
 void TangentWorkspaceService::AddSpace(const std::string& space_id,
@@ -1298,6 +1547,22 @@ void TangentWorkspaceService::SelectTab(const std::string& viewport_id,
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->SelectTab(ViewportId(viewport_id), TabId(tab_id),
                           std::move(callback));
+}
+
+void TangentWorkspaceService::CreateSplit(
+    const std::string& viewport_id,
+    const std::string& other_tab_id,
+    TabSelectionCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->CreateSplit(ViewportId(viewport_id), TabId(other_tab_id),
+                            std::move(callback));
+}
+
+void TangentWorkspaceService::CloseSplit(
+    const std::string& viewport_id,
+    TabSelectionCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->CloseSplit(ViewportId(viewport_id), std::move(callback));
 }
 
 void TangentWorkspaceService::RefreshPresentation(

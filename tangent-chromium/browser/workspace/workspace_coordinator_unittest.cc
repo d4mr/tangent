@@ -120,6 +120,16 @@ class FakePresentationBackend final : public PresentationBackend {
       const std::vector<TabId>& excluded_tabs) override {
     calls.push_back({viewport_id, old_host, target_host, profile_key,
                      target_tab, require_target, excluded_tabs});
+    if (fail_next_without_restore) {
+      fail_next_without_restore = false;
+      PresentationReplaceResult failed;
+      failed.previous_restored = false;
+      return failed;
+    }
+    if (fail_next_calls > 0) {
+      --fail_next_calls;
+      return {};
+    }
     if (fail_next) {
       fail_next = false;
       return {};
@@ -233,6 +243,56 @@ class FakePresentationBackend final : public PresentationBackend {
     return result;
   }
 
+  PresentationReplaceResult CreateSplit(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const TabId& displayed_tab,
+      const TabId& other_tab,
+      const std::vector<TabId>& excluded_tabs) override {
+    std::vector<TabId>& tabs = host_tabs[host];
+    if (!std::ranges::contains(tabs, displayed_tab) ||
+        !std::ranges::contains(tabs, other_tab) ||
+        host_active[host] != displayed_tab ||
+        !host_splits[host].empty()) {
+      return {};
+    }
+    HostSplit split{SplitIdOf(++next_split), {displayed_tab, other_tab}};
+    host_splits[host].push_back(split);
+    PresentationReplaceResult result =
+        Replace(viewport_id, host, host, profile_key, displayed_tab,
+                /*require_target=*/true, excluded_tabs);
+    if (!result.success) {
+      host_splits[host].clear();
+    }
+    return result;
+  }
+
+  PresentationReplaceResult CloseSplit(
+      const ViewportId& viewport_id,
+      HostHandle host,
+      const ProfileKey& profile_key,
+      const DisplayedSplit& displayed_split,
+      const std::vector<TabId>& excluded_tabs) override {
+    auto& splits = host_splits[host];
+    auto it = std::ranges::find(splits, displayed_split.split_id,
+                                &HostSplit::split_id);
+    if (it == splits.end()) {
+      return {};
+    }
+    const HostSplit saved = *it;
+    splits.erase(it);
+    const TabId active =
+        displayed_split.panes[displayed_split.active_pane].tab_id;
+    PresentationReplaceResult result =
+        Replace(viewport_id, host, host, profile_key, active,
+                /*require_target=*/true, excluded_tabs);
+    if (!result.success) {
+      splits.push_back(saved);
+    }
+    return result;
+  }
+
   void Focus(const ViewportId& viewport_id) override {
     focused.push_back(viewport_id);
   }
@@ -261,7 +321,10 @@ class FakePresentationBackend final : public PresentationBackend {
   std::vector<ViewportId> focused;
   base::RepeatingClosure on_replace;
   bool fail_next = false;
+  int fail_next_calls = 0;
+  bool fail_next_without_restore = false;
   bool fail_detach = false;
+  int next_split = 100;
 };
 
 class FakeHostBackend final : public SpaceHostBackend {
@@ -277,6 +340,9 @@ class FakeHostBackend final : public SpaceHostBackend {
                     Callback callback) override {
     requests.push_back(Request{space_id, profile_key, std::move(callback)});
   }
+
+  void OnProfileRestoreComplete(const ProfileKey& profile_key,
+                                bool success) override {}
 
   void RetireHost(HostHandle host) override { retired.push_back(host); }
 
@@ -538,6 +604,30 @@ TEST_F(WorkspaceCoordinatorTest, HydratedCatalogSelectsWithoutPerSpaceAdd) {
   ASSERT_NE(coordinator.state().CommittedSpace(Viewport(1)), nullptr);
   EXPECT_EQ(coordinator.state().CommittedSpace(Viewport(1))->id, Space(7));
   EXPECT_EQ(coordinator.state().Snapshot().spaces.size(), 1u);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       RejectedHydrationAcceptsCleanFallbackAndNeverStaysEmpty) {
+  std::optional<Status> status;
+  coordinator.InitializeCatalog(
+      {SpaceSeed{Space(1), Profile(1)},
+       SpaceSeed{Space(1), Profile(2)}},
+      base::BindOnce(
+          [](std::optional<Status>* out, Status value) { *out = value; },
+          &status));
+  EXPECT_EQ(status, Status::kAlreadyExists);
+  EXPECT_TRUE(coordinator.state().Snapshot().spaces.empty());
+
+  status.reset();
+  coordinator.InitializeCatalog(
+      {SpaceSeed{Space(9), Profile(1), "Personal", "home"}},
+      base::BindOnce(
+          [](std::optional<Status>* out, Status value) { *out = value; },
+          &status));
+  EXPECT_EQ(status, Status::kOk);
+  ASSERT_EQ(coordinator.state().Snapshot().spaces.size(), 1u);
+  EXPECT_EQ(coordinator.state().Snapshot().spaces.front().id, Space(9));
   ExpectValid();
 }
 
@@ -1001,6 +1091,48 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(restore.viewport_id, Viewport(1));
   EXPECT_EQ(restore.target_tab, Tab(2));
   EXPECT_TRUE(restore.require_target);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       FailedClaimRollbackDegradesLoserToLandingWithoutClaims) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  AddViewport(Viewport(2));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.host_splits[HostHandle(1)] =
+      {{SplitIdOf(4), {Tab(1), Tab(2)}}};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SelectSpace(Viewport(2), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  const DisplayedTab remembered =
+      *coordinator.state().LastDisplayedForSpace(Viewport(1), Space(1));
+  projections.snapshots.clear();
+
+  // Winner attach fails, then the legitimate loser restore also fails (for
+  // example because its contents died). The transaction must fail closed.
+  presentation.fail_next_calls = 2;
+  std::optional<TabSelectionOutcome> outcome;
+  coordinator.SelectTab(
+      Viewport(2), Tab(2),
+      base::BindOnce([](std::optional<TabSelectionOutcome>* out,
+                        TabSelectionOutcome value) { *out = value; },
+                     &outcome));
+
+  EXPECT_EQ(outcome, TabSelectionOutcome::kPresentationFailed);
+  const ViewportRecord* loser =
+      coordinator.state().FindViewport(Viewport(1));
+  ASSERT_NE(loser, nullptr);
+  EXPECT_FALSE(loser->displayed);
+  EXPECT_TRUE(loser->all_displayed_tabs().empty());
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(1)), nullptr);
+  EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(2)), nullptr);
+  EXPECT_EQ(*coordinator.state().LastDisplayedForSpace(Viewport(1), Space(1)),
+            remembered);
+  EXPECT_FALSE(presentation.displayed[Viewport(1)]);
+  ASSERT_EQ(projections.snapshots.size(), 1u);
   ExpectValid();
 }
 
@@ -1737,6 +1869,41 @@ TEST_F(WorkspaceCoordinatorTest, SplitCreatedWhileDisplayedResolvesOnRefresh) {
   ExpectValid();
 }
 
+TEST_F(WorkspaceCoordinatorTest, SplitCreateAndCloseAreCoordinatorTransactions) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  projections.snapshots.clear();
+
+  std::optional<TabSelectionOutcome> created;
+  coordinator.CreateSplit(
+      Viewport(1), Tab(2),
+      base::BindOnce([](std::optional<TabSelectionOutcome>* out,
+                        TabSelectionOutcome value) { *out = value; },
+                     &created));
+  EXPECT_EQ(created, TabSelectionOutcome::kSelected);
+  ASSERT_TRUE(std::holds_alternative<DisplayedSplit>(
+      *coordinator.state().FindViewport(Viewport(1))->displayed));
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+
+  projections.snapshots.clear();
+  std::optional<TabSelectionOutcome> closed;
+  coordinator.CloseSplit(
+      Viewport(1),
+      base::BindOnce([](std::optional<TabSelectionOutcome>* out,
+                        TabSelectionOutcome value) { *out = value; },
+                     &closed));
+  EXPECT_EQ(closed, TabSelectionOutcome::kSelected);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, SplitDissolveRefreshCollapsesToSingle) {
   Add(Space(1), Profile(1));
   AddViewport(Viewport(1));
@@ -1794,10 +1961,9 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabOnOtherPaneFlipsActivePane) {
   ExpectValid();
 }
 
-TEST_F(WorkspaceCoordinatorTest, SplitPaneClaimedElsewhereFallsBackToSingle) {
-  // No steal: a split whose other pane is displayed by another viewport
-  // cannot be presented as two panes — the refresh fails safe to a Single of
-  // the resolved tab and neither viewport's claim moves.
+TEST_F(WorkspaceCoordinatorTest, SplitCreateRejectsPaneClaimedElsewhere) {
+  // No silent steal and no fallback-to-single: split creation validates both
+  // panes' claims before touching the host model.
   Add(Space(1), Profile(1));
   AddViewport(Viewport(1));
   AddViewport(Viewport(2));
@@ -1812,14 +1978,14 @@ TEST_F(WorkspaceCoordinatorTest, SplitPaneClaimedElsewhereFallsBackToSingle) {
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             SpaceDisplay(2));
 
-  // The host gains a split joining viewport 1's tab with viewport 2's tab.
-  presentation.host_splits[HostHandle(1)] = {{SplitIdOf(4), {Tab(1), Tab(2)}}};
-  std::optional<RefreshOutcome> outcome;
-  coordinator.RefreshPresentation(
-      Viewport(1), base::BindOnce([](std::optional<RefreshOutcome>* out,
-                                     RefreshOutcome o) { *out = o; },
-                                  &outcome));
-  EXPECT_EQ(outcome, RefreshOutcome::kRefreshed);
+  std::optional<TabSelectionOutcome> outcome;
+  coordinator.CreateSplit(
+      Viewport(1), Tab(2),
+      base::BindOnce([](std::optional<TabSelectionOutcome>* out,
+                        TabSelectionOutcome value) { *out = value; },
+                     &outcome));
+  EXPECT_EQ(outcome, TabSelectionOutcome::kClaimedByOtherViewport);
+  EXPECT_TRUE(presentation.host_splits[HostHandle(1)].empty());
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
   EXPECT_EQ(coordinator.state().DisplayingViewport(Tab(2))->id, Viewport(2));

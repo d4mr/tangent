@@ -273,6 +273,10 @@ class WorkspaceState {
       const ViewportId& viewport_id,
       std::optional<DisplayedPresentation> presentation);
 
+  // Native rollback degradation: clear the viewport's attachment/claims to
+  // Landing while preserving per-space remembered intent for a later retry.
+  Status DegradePresentationToLanding(const ViewportId& viewport_id);
+
   // Atomically transfers an existing claim from `loser_viewport_id` to
   // `winner_viewport_id`. `winner_presentation` is the checked backend's
   // resolved Single/Split result and must contain `selected_tab`; when the

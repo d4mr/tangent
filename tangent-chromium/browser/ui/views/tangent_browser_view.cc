@@ -1538,30 +1538,29 @@ void TangentBrowserView::OnTabStripModelChanged(
   // renderer-initiated close (the NTP's own window.close()) would crash inside
   // a synchronous serialize. One task later the model is consistent; multiple
   // changes in a burst coalesce harmlessly.
+  ScheduleTabStripProjectionSync();
+}
+
+void TangentBrowserView::ScheduleTabStripProjectionSync() {
+  if (tab_strip_projection_sync_pending_) {
+    return;
+  }
+  tab_strip_projection_sync_pending_ = true;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(
-                     [](base::WeakPtr<TangentBrowserView> view) {
-                       if (!view) {
-                         return;
-                       }
-                       // Inherited chrome://newtab tabs (session restore)
-                       // can never finish loading on a regular profile —
-                       // land them on about:blank before anything keys off
-                       // them.
-                       view->SanitizeInheritedNewTabs();
-                       view->UpdateSpaceEmptyState();
-                       SyncTabsToAllWindows();
-                       // Saved rows carry their own materialized-tab active
-                       // flag. Refresh it on selection changes too; otherwise
-                       // the last active saved row remains highlighted after a
-                       // Today tab becomes active.
-                       SyncSavedTabsToAllWindows();
-                       // Extension action badge/title/popup state is per active
-                       // tab; re-push this window's actions on any strip change
-                       // (which includes active-tab selection).
-                       view->SyncExtensionActionsToGpui();
-                     },
+      FROM_HERE,
+      base::BindOnce(&TangentBrowserView::RunTabStripProjectionSync,
                      weak_factory_.GetWeakPtr()));
+}
+
+void TangentBrowserView::RunTabStripProjectionSync() {
+  tab_strip_projection_sync_pending_ = false;
+  // Inherited chrome://newtab tabs (session restore) can never finish loading
+  // on a regular profile — land them on about:blank before serialization.
+  SanitizeInheritedNewTabs();
+  UpdateSpaceEmptyState();
+  SyncTabsToAllWindows();
+  SyncSavedTabsToAllWindows();
+  SyncExtensionActionsToGpui();
 }
 
 bool TangentBrowserView::HandleBrowserCommand(int command_id) {
@@ -3509,66 +3508,12 @@ void TangentBrowserView::HandleTabReordered(const std::string& tab_id,
 }
 
 void TangentBrowserView::HandleSplitCreate(const std::string& other_tab_id) {
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  Browser* host = service->CommittedSpaceBrowser(viewport_id_);
-  if (!host || host->profile() != ActiveSpaceProfile()) {
-    return;
-  }
-  // Splits are SPACE-HOST-ONLY (Phase 3.5): a favorites-host instance is
-  // shared across the profile's spaces and never participates as a split
-  // pane. While a favorite is displayed, the space host's active tab is
-  // stale by construction, so a split formed from it would not even involve
-  // what the user is looking at — splits never form here.
-  if (service->DisplayedTabIsFavorite(viewport_id_)) {
-    return;
-  }
-  TabStripModel* model = host->tab_strip_model();
-  content::WebContents* other =
-      FindTabByUuidInModel(model, ParseTabUuid(other_tab_id));
-  const int other_index = model->GetIndexOfWebContents(other);
-  const int active_index = model->active_index();
-  if (!other || other_index == TabStripModel::kNoTab || active_index < 0 ||
-      active_index == other_index) {
-    return;
-  }
-  // Both panes must already belong to this one authoritative host. A lookup in
-  // another Browser followed by a detach/append would reintroduce distributed
-  // membership and is therefore an invariant failure, not a move-here path.
-  if (model->GetSplitForTab(active_index).has_value() ||
-      model->GetSplitForTab(other_index).has_value()) {
-    return;
-  }
-  // Native split: AddToNewSplit creates a SplitTabId from the active tab +
-  // {other_index}, reorders them contiguous, and drives MultiContentsView via
-  // the stock OnSplitTabChanged -> ShowSplitView path (already at the island).
-  model->AddToNewSplit({other_index},
-                       split_tabs::SplitTabVisualData(
-                           split_tabs::SplitTabLayout::kSideBySide, 0.5),
-                       split_tabs::SplitTabCreatedSource::kTabContextMenu);
-  SyncTabsToAllWindows();
+  TangentWorkspaceService::GetInstance()->CreateSplit(viewport_id_,
+                                                       other_tab_id);
 }
 
 void TangentBrowserView::HandleSplitClose() {
-  Browser* host = TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
-      viewport_id_);
-  if (!host || host->profile() != ActiveSpaceProfile()) {
-    return;
-  }
-  TabStripModel* model = host->tab_strip_model();
-  const int active_index = model->active_index();
-  if (active_index < 0) {
-    return;
-  }
-  std::optional<split_tabs::SplitTabId> split =
-      model->GetSplitForTab(active_index);
-  if (!split.has_value()) {
-    return;
-  }
-  // Explicit unsplit: RemoveSplit dissolves the SplitTabId and KEEPS both tabs
-  // (preserving group/pin). Fires OnSplitTabChanged(kRemoved), which also
-  // updates the temporary persistence projection for its members.
-  model->RemoveSplit(*split);
-  SyncTabsToAllWindows();
+  TangentWorkspaceService::GetInstance()->CloseSplit(viewport_id_);
 }
 
 void TangentBrowserView::SuppressNativeSplitChrome() {
@@ -3605,22 +3550,10 @@ void TangentBrowserView::OnSplitTabChanged(const SplitTabChange& change) {
   // Split (or collapses back to Single) through the presentation seam.
   ScheduleHostViewportPresentationReconcile();
 
-  // Re-push the host-derived sidebar grouping. Deferred one task
-  // like OnTabStripModelChanged: this observer can fire mid tab-strip mutation
-  // (AddToNewSplit reorders), where the synchronous serialize is unsafe.
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(
-                     [](base::WeakPtr<TangentBrowserView> view) {
-                       if (!view) {
-                         return;
-                       }
-                       SyncTabsToAllWindows();
-                       // Extension action badge/title/popup state is per active
-                       // tab; re-push this window's actions on any strip change
-                       // (which includes active-tab selection).
-                       view->SyncExtensionActionsToGpui();
-                     },
-                     weak_factory_.GetWeakPtr()));
+  // Re-push the host-derived sidebar grouping through the same per-window
+  // posted gate as strip changes. AddToNewSplit can emit a burst while
+  // reordering; only the settled model is serialized once.
+  ScheduleTabStripProjectionSync();
 }
 
 void TangentBrowserView::HandleCreateSpace() {

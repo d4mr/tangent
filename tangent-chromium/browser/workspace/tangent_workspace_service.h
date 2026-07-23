@@ -18,6 +18,7 @@
 #include "tangent/browser/workspace/workspace_state.h"
 
 class Browser;
+class Profile;
 
 namespace content {
 class WebContents;
@@ -41,6 +42,10 @@ void AdoptRestoredSpaceHost(const std::string& space_id, Browser* browser);
 // are closed deterministically like space hosts.
 void AdoptRestoredFavoritesHost(Browser* browser);
 
+// Chromium SessionRestore completion, after all restored windows reached the
+// adoption hand-over. Opens or resets the production per-profile prepare gate.
+void CompleteTangentSessionRestore(Profile* profile, bool success);
+
 // The single production workspace authority. Owns the
 // WorkspaceCoordinator plus the four production adapters:
 //
@@ -49,7 +54,7 @@ void AdoptRestoredFavoritesHost(Browser* browser);
 //   SpaceHostBackend     -> TangentPresenterManager host creation/retirement
 //                           (the coordinator owns host binding);
 //   PresentationBackend  -> TransplantController checked no-focus replace
-//                           with restore-old-on-failure;
+//                           with reported best-effort rollback;
 //   WorkspaceProjectionSink -> per-viewport committed-change diffing driving
 //                           the ordered extension/GPUI projection fan-out.
 //
@@ -77,6 +82,7 @@ class TangentWorkspaceService {
   // host and clears any viewport presentation of it; the caller re-selects a
   // fallback space explicitly.
   void EnsureCatalogInitialized(const std::string& default_profile_key);
+  void OnProfileRestoreComplete(const std::string& profile_key, bool success);
   void AddSpace(const std::string& space_id,
                 const std::string& profile_key,
                 const std::string& name,
@@ -154,6 +160,11 @@ class TangentWorkspaceService {
   void SelectTab(const std::string& viewport_id,
                  const std::string& tab_id,
                  TabSelectionCallback callback = {});
+  void CreateSplit(const std::string& viewport_id,
+                   const std::string& other_tab_id,
+                   TabSelectionCallback callback = {});
+  void CloseSplit(const std::string& viewport_id,
+                  TabSelectionCallback callback = {});
 
   // Re-performs the committed presentation effect (e.g. after the committed
   // host's active tab changed, or a transplant was lost). Serialized with
@@ -233,6 +244,7 @@ class TangentWorkspaceService {
   std::unique_ptr<workspace::WorkspaceProjectionSink> projection_sink_;
   std::unique_ptr<workspace::WorkspaceCoordinator> coordinator_;
   bool catalog_initialized_ = false;
+  bool catalog_initialization_pending_ = false;
   std::string startup_default_space_id_;
 
   SEQUENCE_CHECKER(sequence_checker_);

@@ -1,0 +1,11 @@
+# Copyright 2026 The Tangent Authors
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [ "space_registry_unittest.cc" ]
+  deps = [
+    "//base",
+    "//chrome/browser/ui",
+    "//testing/gtest",
+  ]
+}

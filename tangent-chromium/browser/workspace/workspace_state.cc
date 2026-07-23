@@ -86,6 +86,9 @@ Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
   if (catalog_initialized_ || !spaces_.empty()) {
     return Status::kAlreadyExists;
   }
+  if (seeds.empty()) {
+    return Status::kInvalidArgument;
+  }
   std::set<SpaceId> ids;
   for (const SpaceSeed& seed : seeds) {
     if (IsEmpty(seed.id) || IsEmpty(seed.profile_key)) {
@@ -539,6 +542,27 @@ Status WorkspaceState::SetDisplayedPresentation(
     // Landing has no remembered target for this space.
     viewport.last_displayed_by_space.erase(*viewport.committed_space_id);
   }
+  ClearOrphanedRemoteActive();
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::DegradePresentationToLanding(
+    const ViewportId& viewport_id) {
+  auto it = viewports_.find(viewport_id);
+  if (it == viewports_.end()) {
+    return Status::kNotFound;
+  }
+  ViewportRecord& viewport = it->second;
+  if (!viewport.committed_space_id) {
+    return Status::kInvalidArgument;
+  }
+  if (!viewport.displayed) {
+    return Status::kOk;
+  }
+  // Deliberately do not touch last_displayed_by_space: degradation is a
+  // runtime attachment loss, not new remembered user intent.
+  viewport.displayed.reset();
   ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;

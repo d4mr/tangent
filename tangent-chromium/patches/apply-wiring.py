@@ -2427,6 +2427,23 @@ EDITS = [
         "    }\n",
         "MaybeAdoptRestoredSpaceHost(window->extra_data, browser)",
     ),
+    # i. Completion half of the restore gate: adoption above is per-window;
+    #    PrepareSpace may materialize only after the entire profile restore
+    #    completed successfully.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "    SessionRestore::on_session_restored_callbacks()->Notify(\n"
+        "        profile_, static_cast<int>(restored_tabs.size()));\n"
+        "    return result;\n",
+        "    SessionRestore::on_session_restored_callbacks()->Notify(\n"
+        "        profile_, static_cast<int>(restored_tabs.size()));\n"
+        "    // Tangent: every restored window has now passed the hidden-host adoption\n"
+        "    // hand-over above. Only this completion opens the per-profile PrepareSpace\n"
+        "    // gate; a read failure leaves it retryable.\n"
+        "    tangent::CompleteTangentSessionRestore(profile_, !read_error_);\n"
+        "    return result;\n",
+        "CompleteTangentSessionRestore(profile_, !read_error_)",
+    ),
     # Cmd+N (File > New Window) rides OpenEmptyWindow, which injects the same
     # NTP tab: gate it through the same predicate so a new window opens on
     # the empty-state Landing.
@@ -2462,8 +2479,9 @@ EDITS = [
         '    "//components/saved_tab_groups:unit_tests",\n'
         '    "//tangent/browser/extensions:unit_tests",\n'
         '    "//tangent/browser/saved_tabs:unit_tests",\n'
+        '    "//tangent/browser/spaces:unit_tests",\n'
         '    "//tangent/browser/workspace:unit_tests",\n',
-        "//tangent/browser/saved_tabs:unit_tests",
+        "//tangent/browser/spaces:unit_tests",
     ),
     # Tangent's minimal real-BrowserView harness (authority-restoration-plan
     # Phase 1.0): an InProcessBrowserTest-class binary over the production

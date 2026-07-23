@@ -261,7 +261,7 @@ impl BrowserFrame {
             state.sidebar_transition_width = Some(px(from));
             (from, to)
         };
-        self.state.borrow().report_content_bounds();
+        WindowState::report_content_bounds(&self.state);
 
         self.sidebar_clock.start(cx, move |frame| {
             let t = frame.sidebar_clock.progress(190.0);
@@ -271,7 +271,7 @@ impl BrowserFrame {
                 let mut state = frame.state.borrow_mut();
                 state.sidebar_transition_width = (t < 1.0).then_some(px(width.max(0.0)));
             }
-            frame.state.borrow().report_content_bounds();
+            WindowState::report_content_bounds(&frame.state);
             t < 1.0
         });
         cx.notify();
@@ -306,7 +306,7 @@ impl BrowserFrame {
         if changed {
             // borrow_mut dropped above; the bounds callback re-enters the
             // host (relayout), which must not observe a live mutable borrow.
-            self.state.borrow().report_content_bounds();
+            WindowState::report_content_bounds(&self.state);
             cx.notify();
         }
     }
@@ -320,7 +320,7 @@ impl BrowserFrame {
             state.sidebar_resizing = false;
         }
         self.emit(HostEvent::SidebarResizeEnded);
-        self.state.borrow().report_content_bounds();
+        WindowState::report_content_bounds(&self.state);
         cx.notify();
     }
 }
