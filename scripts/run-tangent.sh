@@ -34,24 +34,12 @@ fi
 
 # Keep the dev dylib reachable next to the binary (the bridge also checks the
 # absolute dev path, so this is belt-and-braces).
+#
+# tangent-ui/Cargo.toml sets strip = "none" because cargo's strip pass emits
+# 4-byte-aligned LINKEDIT string pools, which dyld rejects on macOS 26 and
+# later (rust-lang/rust#157750).
 if [ -f "$DYLIB" ]; then
-    # macOS 27 beta dyld rejects the 4-byte-aligned LINKEDIT string pool that
-    # current linkers emit; the fixer validates the Mach-O layout, repairs only
-    # affected files, and atomically ad-hoc re-signs them.
-    python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$DYLIB"
     ln -sf "$DYLIB" "$OUT_DIR/libtangent_ui.dylib"
-
-    # The window-close SIGBUS (KERN_PROTECTION_FAILURE paging in cold teardown
-    # code) faulted in Chromium's OWN component dylibs (libui_views,
-    # libui_base_metadata), not libtangent_ui. In a component build every one of
-    # them is a file-backed mmap the beta dyld may reject on page-in. Normalize +
-    # repair the whole set once per launch (already-aligned files are no-ops).
-    shopt -s nullglob
-    for lib in "$OUT_DIR"/*.dylib; do
-        [ "$lib" = "$OUT_DIR/libtangent_ui.dylib" ] && continue
-        # Keep launch output readable; validation errors still go to stderr.
-        python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$lib" >/dev/null
-    done
 else
     echo "NOTE: libtangent_ui.dylib not built (run ./scripts/build-ui.sh);"
     echo "      browser will run with stock (hidden) chrome UI."

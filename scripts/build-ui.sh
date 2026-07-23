@@ -30,14 +30,4 @@ fi
 
 echo "Using Xcode at: $DEVELOPER_DIR"
 echo "Using Rust at: $RUSTC"
-"$CARGO_BIN" build "$@"
-
-# Every consumer dlopens this artifact — run-tangent.sh re-fixes before
-# launch, but tangent_browser_tests loads it directly (via the
-# out/Tangent/Frameworks symlink), and a freshly linked dylib fails dyld's
-# LINKEDIT string-pool alignment check until patched. Fix at build time so
-# no consumer can pick up an unfixed artifact.
-DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
-if [ -f "$DYLIB" ]; then
-    python3 "$SCRIPT_DIR/fix-dylib-alignment.py" "$DYLIB"
-fi
+exec "$CARGO_BIN" build "$@"
