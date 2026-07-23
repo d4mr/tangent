@@ -79,6 +79,7 @@ fn generate_header(variants: &[String]) -> String {
          #ifndef TANGENT_BROWSER_UI_TANGENT_EVENT_NAMES_H_\n\
          #define TANGENT_BROWSER_UI_TANGENT_EVENT_NAMES_H_\n\
          \n\
+         #include <array>\n\
          #include <string_view>\n\
          \n\
          namespace tangent::events {\n\n",
@@ -91,6 +92,16 @@ fn generate_header(variants: &[String]) -> String {
         )
         .expect("string write");
     }
+    writeln!(
+        out,
+        "\ninline constexpr std::array<std::string_view, {}> kAll = {{",
+        variants.len()
+    )
+    .expect("array header write");
+    for variant in variants {
+        writeln!(out, "    k{variant},").expect("array item write");
+    }
+    out.push_str("};\n");
     out.push_str("\n}  // namespace tangent::events\n\n#endif  // TANGENT_BROWSER_UI_TANGENT_EVENT_NAMES_H_\n");
     out
 }

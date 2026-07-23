@@ -20,6 +20,7 @@ source_set("unit_tests") {
   testonly = true
   sources = [
     "profile_restore_gate_unittest.cc",
+    "workspace_coordinator_interleaving_unittest.cc",
     "workspace_coordinator_unittest.cc",
     "workspace_projection_unittest.cc",
     "workspace_state_unittest.cc",

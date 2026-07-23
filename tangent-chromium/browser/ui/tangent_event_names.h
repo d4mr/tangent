@@ -11,6 +11,7 @@
 #ifndef TANGENT_BROWSER_UI_TANGENT_EVENT_NAMES_H_
 #define TANGENT_BROWSER_UI_TANGENT_EVENT_NAMES_H_
 
+#include <array>
 #include <string_view>
 
 namespace tangent::events {
@@ -90,6 +91,84 @@ inline constexpr std::string_view kTransientUiClosed = "transient_ui_closed";
 inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
+
+inline constexpr std::array<std::string_view, 75> kAll = {
+    kAccountSettings,
+    kAccountSignin,
+    kBoostDeleted,
+    kBoostEditorRequested,
+    kBoostSaved,
+    kBoostToggled,
+    kDownloadsClosed,
+    kDownloadsOpen,
+    kDownloadsOpened,
+    kDownloadsQuery,
+    kDownloadsRemove,
+    kExtensionActionClicked,
+    kExtensionContextRequested,
+    kExtensionPinToggled,
+    kExtensionsManage,
+    kFavoriteReordered,
+    kGeneralCommand,
+    kHaptic,
+    kHistoryClosed,
+    kHistoryDelete,
+    kHistoryOpen,
+    kHistoryOpened,
+    kHistoryQuery,
+    kMediaControl,
+    kMediaTabSelected,
+    kNavBack,
+    kNavForward,
+    kNavReload,
+    kNavigate,
+    kPaletteClosed,
+    kPaletteOpened,
+    kPaletteQuery,
+    kPaletteSuggestionChosen,
+    kPipToggle,
+    kReaderToggle,
+    kReadingListAdd,
+    kReadingListMarkRead,
+    kReadingListOpen,
+    kReadingListRemove,
+    kRenameEnded,
+    kSavedFolderContextRequested,
+    kSavedFolderCreate,
+    kSavedFolderIconChanged,
+    kSavedFolderRenamed,
+    kSavedTabActivated,
+    kSavedTabFavoriteChanged,
+    kSavedTabMovedToFolder,
+    kSavedTabRemoved,
+    kSavedTabUnloaded,
+    kSidebarResizeEnded,
+    kSidebarResizeStarted,
+    kSiteMenuGlass,
+    kSiteSettingsRequested,
+    kSpaceCreateRequested,
+    kSpaceIconChanged,
+    kSpaceMenuRequested,
+    kSpaceRenameRequested,
+    kSpaceRenamed,
+    kSpaceSelected,
+    kSpaceThemeChanged,
+    kSplitClose,
+    kSplitCreate,
+    kTabClosed,
+    kTabContextRequested,
+    kTabMuteToggled,
+    kTabPinToggled,
+    kTabRenameRequested,
+    kTabRenamed,
+    kTabReordered,
+    kTabSaveRequested,
+    kTabSelected,
+    kTransientUiClosed,
+    kTransientUiOpened,
+    kWindowDragZones,
+    kZoomReset,
+};
 
 }  // namespace tangent::events
 

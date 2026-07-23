@@ -832,6 +832,66 @@ TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
   EXPECT_GE(CountEvents(Kind::kTabRemoved), 1u);
 }
 
+TEST_F(ExtensionTopologyTest, AuditThreeOperationClassificationIsExhaustive) {
+  const SpaceUuid space = NewSpaceUuid();
+  content::WebContents* space_contents = CreateWebContents();
+  content::WebContents* favorite_contents = CreateWebContents();
+  DerivedWindowState& state = AddSpace(space);
+  AddTab(state, space_contents);
+  AddTab(state, favorite_contents);
+  state.tabs.back().is_favorite = true;
+  state.active_index = 1;
+  topology_->EmitDiffs();
+
+  const std::optional<LogicalTabSnapshot> space_tab =
+      topology_->TabForContents(space_contents);
+  const std::optional<LogicalTabSnapshot> favorite_tab =
+      topology_->TabForContents(favorite_contents);
+  ASSERT_TRUE(space_tab);
+  ASSERT_TRUE(favorite_tab);
+
+  struct ClassificationCase {
+    ExtensionTabOperation operation;
+    ExtensionOperationDisposition space_disposition;
+    ExtensionOperationDisposition favorite_disposition;
+  };
+  constexpr ClassificationCase kCases[] = {
+      {ExtensionTabOperation::kDuplicate,
+       ExtensionOperationDisposition::kDelegate,
+       ExtensionOperationDisposition::kExplicitFailure},
+      {ExtensionTabOperation::kMove,
+       ExtensionOperationDisposition::kTranslate,
+       ExtensionOperationDisposition::kExplicitFailure},
+      {ExtensionTabOperation::kGroup,
+       ExtensionOperationDisposition::kDelegate,
+       ExtensionOperationDisposition::kExplicitFailure},
+      {ExtensionTabOperation::kUngroup,
+       ExtensionOperationDisposition::kDelegate,
+       ExtensionOperationDisposition::kExplicitFailure},
+      {ExtensionTabOperation::kReload,
+       ExtensionOperationDisposition::kDelegate,
+       ExtensionOperationDisposition::kDelegate},
+      {ExtensionTabOperation::kExecuteScriptEligibility,
+       ExtensionOperationDisposition::kDelegate,
+       ExtensionOperationDisposition::kDelegate},
+      {ExtensionTabOperation::kPin,
+       ExtensionOperationDisposition::kDelegate,
+       ExtensionOperationDisposition::kExplicitFailure},
+      {ExtensionTabOperation::kHighlight,
+       ExtensionOperationDisposition::kDelegate,
+       ExtensionOperationDisposition::kExplicitFailure},
+  };
+
+  for (const ClassificationCase& test : kCases) {
+    EXPECT_EQ(TangentExtensionApi::ClassifyTabOperation(*space_tab,
+                                                        test.operation),
+              test.space_disposition);
+    EXPECT_EQ(TangentExtensionApi::ClassifyTabOperation(*favorite_tab,
+                                                        test.operation),
+              test.favorite_disposition);
+  }
+}
+
 }  // namespace
 
 }  // namespace tangent

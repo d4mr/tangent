@@ -68,6 +68,11 @@ class TangentWorkspacePresentationTest : public InProcessBrowserTest {
                 : nullptr;
     ASSERT_NE(view_, nullptr);
     view_->InitializeWorkspaceViewportForTesting();
+    // The bridge is created BY the production init above — browser-test
+    // windows take the AddedToWidget early-out, so asserting before init
+    // always fails. A dylib-load failure still fails loudly right here.
+    ASSERT_TRUE(view_->has_gpui_bridge())
+        << "The GPUI dylib/bridge must load before workspace assertions";
     ASSERT_FALSE(view_->viewport_id().empty());
     ASSERT_NE(view_->transplant_controller(), nullptr);
 

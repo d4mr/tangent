@@ -20,6 +20,7 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_image_ingest.h"
 #include "third_party/blink/public/mojom/favicon/favicon_url.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -74,7 +75,7 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
     return {};
   }
   SkBitmap source = image.AsBitmap();
-  if (source.empty()) {
+  if (!IsBitmapSafeForIngest(source, ImageIngestKind::kFavicon)) {
     return {};
   }
   double luminance = 0.0;
@@ -253,11 +254,16 @@ void TangentFaviconController::OnFaviconServiceResult(
     const int size = MinDimension(result.pixel_size);
     if (size >= kMinUpgradePixelSize &&
         size > std::max(entry.pixel_size, entry.min_accept)) {
-      entry.image = gfx::Image::CreateFrom1xPNGBytes(result.bitmap_data);
-      entry.pixel_size = size;
-      entry.processed_done.fill(false);
-      improved = true;
-      VLOG(1) << "Tangent favicon: local DB icon " << size << "px for " << host;
+      std::optional<SkBitmap> decoded =
+          DecodePngForIngest(*result.bitmap_data, ImageIngestKind::kFavicon);
+      if (decoded) {
+        entry.image = gfx::Image::CreateFrom1xBitmap(*decoded);
+        entry.pixel_size = size;
+        entry.processed_done.fill(false);
+        improved = true;
+        VLOG(1) << "Tangent favicon: local DB icon " << size << "px for "
+                << host;
+      }
     }
   }
   // Below the hi-res bar: chase the page's own declared large icon while the
@@ -339,7 +345,7 @@ void TangentFaviconController::OnPageIconDownloaded(
   const SkBitmap* best = nullptr;
   int best_size = 0;
   for (const SkBitmap& bitmap : bitmaps) {
-    if (bitmap.drawsNothing()) {
+    if (!IsBitmapSafeForIngest(bitmap, ImageIngestKind::kFavicon)) {
       continue;
     }
     const int size = std::min(bitmap.width(), bitmap.height());

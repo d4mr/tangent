@@ -83,6 +83,8 @@ class TangentWorkspaceService {
   // fallback space explicitly.
   void EnsureCatalogInitialized(const std::string& default_profile_key);
   void OnProfileRestoreComplete(const std::string& profile_key, bool success);
+  bool IsProfileRestoreCompleteForTesting(
+      const std::string& profile_key) const;
   void AddSpace(const std::string& space_id,
                 const std::string& profile_key,
                 const std::string& name,

@@ -1,0 +1,56 @@
+# Copyright 2026 The Tangent Authors
+
+import("//testing/libfuzzer/fuzzer_test.gni")
+
+# The GPUI/host trust boundary: event-JSON parse/route and decoded-image guards
+# (docs/engineering-rules.md, rule 12: external input is hostile state). Split
+# out of the chrome UI target so the randomized-input drivers and unit tests
+# below link it without a BrowserView.
+source_set("gpui_boundary") {
+  sources = [
+    "tangent_gpui_event_router.cc",
+    "tangent_gpui_event_router.h",
+    "tangent_image_ingest.cc",
+    "tangent_image_ingest.h",
+  ]
+
+  public_deps = [
+    "//base",
+    "//skia",
+  ]
+
+  deps = [ "//ui/gfx/codec" ]
+}
+
+source_set("unit_tests") {
+  testonly = true
+  sources = [
+    "tangent_gpui_event_router_unittest.cc",
+    "tangent_image_ingest_unittest.cc",
+  ]
+
+  deps = [
+    ":gpui_boundary",
+    "//base",
+    "//testing/gtest",
+    "//ui/gfx/codec",
+  ]
+}
+
+fuzzer_test("tangent_gpui_event_router_fuzzer") {
+  sources = [ "tangent_gpui_event_router_fuzzer.cc" ]
+  deps = [ ":gpui_boundary" ]
+  libfuzzer_options = [
+    "max_len=65536",
+    "timeout=10",
+  ]
+}
+
+fuzzer_test("tangent_image_ingest_fuzzer") {
+  sources = [ "tangent_image_ingest_fuzzer.cc" ]
+  deps = [ ":gpui_boundary" ]
+  libfuzzer_options = [
+    "max_len=4194304",
+    "timeout=10",
+  ]
+}
