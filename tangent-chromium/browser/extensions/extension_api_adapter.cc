@@ -399,6 +399,7 @@ class ProductionProjectionSource final
     for (int i = 0; i < model->count(); ++i) {
       ExtensionTopology::DerivedTabFacts facts;
       facts.contents = model->GetWebContentsAt(i);
+      facts.is_favorite = false;
       tabs::TabInterface* tab = model->GetTabAtIndex(i);
       facts.pinned = model->IsTabPinned(i);
       facts.highlighted = model->IsTabSelected(i);
@@ -441,6 +442,7 @@ class ProductionProjectionSource final
           favorites_model->GetIndexOfWebContents(instance);
       ExtensionTopology::DerivedTabFacts facts;
       facts.contents = instance;
+      facts.is_favorite = true;
       facts.pinned = false;
       facts.highlighted = false;
       facts.group_id = std::nullopt;
@@ -742,6 +744,44 @@ bool TangentExtensionApi::ResolveTab(int tab_id,
   }
   if (out_physical_index) {
     *out_physical_index = physical_index;
+  }
+  return true;
+}
+
+// static
+bool TangentExtensionApi::ShouldRejectFavoriteTopologyMutation(
+    int tab_id,
+    content::BrowserContext* browser_context,
+    bool include_incognito,
+    const std::string& operation,
+    std::string* error) {
+  if (!browser_context) {
+    return false;
+  }
+  EnsureEventBridgeInstalled();
+  const std::optional<LogicalTabSnapshot> tab =
+      ExtensionTopology::GetInstance()->TabByExtensionId(
+          ExtensionTabId(tab_id));
+  Profile* requested = Profile::FromBrowserContext(browser_context);
+  if (!tab ||
+      !ProfileMatches(requested, tab->profile.get(), include_incognito) ||
+      !IsUnsupportedFavoriteTopologyMutation(*tab, operation, error)) {
+    return false;
+  }
+  return true;
+}
+
+// static
+bool TangentExtensionApi::IsUnsupportedFavoriteTopologyMutation(
+    const LogicalTabSnapshot& tab,
+    const std::string& operation,
+    std::string* error) {
+  if (!tab.is_favorite) {
+    return false;
+  }
+  if (error) {
+    *error = "Tangent favorite tabs do not support tabs." + operation +
+             "; the logical favorite was not modified.";
   }
   return true;
 }

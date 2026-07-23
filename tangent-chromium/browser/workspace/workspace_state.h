@@ -210,6 +210,10 @@ class WorkspaceState {
   // not care about presentation metadata.
   Status AddSpace(SpaceId space_id, ProfileKey profile_key);
   Status RemoveSpace(const SpaceId& space_id);
+  // Dry-run validation for the rebind transaction. The coordinator calls
+  // this before releasing native presentations or retiring the old host.
+  Status ValidateRebindSpaceProfile(const SpaceId& space_id,
+                                    const ProfileKey& profile_key) const;
   Status RebindSpaceProfile(const SpaceId& space_id, ProfileKey profile_key);
   Status RenameSpace(const SpaceId& space_id, std::string name);
   Status SetSpaceIcon(const SpaceId& space_id, std::string icon);

@@ -28,14 +28,15 @@ struct HostPreparationResult {
   std::optional<PreparedHost> host;
 };
 
-// Browser-free result of resolving the BookmarkModel row and its one legal
-// live-instance source. For promotion that source is the row's own space
-// host; for demotion/materialization it is the profile favorites host.
-// Production must never broaden this into a profile-wide scan.
+// Browser-free result of resolving the BookmarkModel row and enforcing live
+// identity across its two permitted host classes. `live_is_favorite` is set
+// only when exactly one live instance exists; simultaneous matches fail the
+// resolution rather than choosing a winner.
 struct FavoriteRowResolution {
   bool success = false;
   bool is_favorite = false;
   bool has_live_instance = false;
+  std::optional<bool> live_is_favorite;
 };
 
 struct FavoriteTargetPreparation {
@@ -113,11 +114,13 @@ class FavoriteBackend {
   virtual bool MoveLiveInstance(const SpaceId& space_id,
                                 const ProfileKey& profile_key,
                                 const TabId& tab_id,
-                                bool favorite) = 0;
+                                bool favorite,
+                                bool activate_target) = 0;
   virtual bool UndoLiveInstanceMove(const SpaceId& space_id,
                                     const ProfileKey& profile_key,
                                     const TabId& tab_id,
-                                    bool favorite) = 0;
+                                    bool favorite,
+                                    bool activate_target) = 0;
 
   // Durable BookmarkModel commit points.
   virtual bool MoveBookmarkRow(const SpaceId& space_id,

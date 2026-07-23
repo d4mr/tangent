@@ -134,30 +134,40 @@ void SyncSavedTabsToViewportViews() {
 
 bool MoveTabModelBetweenFavoriteHosts(Browser* source,
                                       Browser* target,
-                                      const TabId& tab_id) {
+                                      const TabId& tab_id,
+                                      bool activate_target) {
   if (!source || !target || source == target ||
       source->profile() != target->profile()) {
     return false;
   }
   TabStripModel* source_model = source->tab_strip_model();
+  TabStripModel* target_model = target->tab_strip_model();
   content::WebContents* contents = ResolveTabInHost(source, tab_id);
   const int source_index = source_model->GetIndexOfWebContents(contents);
   if (!contents || source_index == TabStripModel::kNoTab ||
       ResolveTabInHost(target, tab_id)) {
     return false;
   }
+  content::WebContents* source_active =
+      source_model->GetActiveWebContents();
+  content::WebContents* target_active =
+      target_model->GetActiveWebContents();
   std::unique_ptr<tabs::TabModel> tab =
       source_model->DetachTabAtForInsertion(source_index);
   if (!tab) {
     return false;
   }
-  TabStripModel* target_model = target->tab_strip_model();
   target_model->InsertDetachedTabAt(target_model->count(), std::move(tab),
                                     AddTabTypes::ADD_NONE);
   const int target_index = target_model->GetIndexOfWebContents(contents);
+  if (activate_target && target_index != TabStripModel::kNoTab) {
+    target_model->ActivateTabAt(target_index);
+  }
   if (target_index != TabStripModel::kNoTab &&
       ResolveTabInHost(target, tab_id) == contents &&
-      !ResolveTabInHost(source, tab_id)) {
+      !ResolveTabInHost(source, tab_id) &&
+      (!activate_target ||
+       target_model->GetActiveWebContents() == contents)) {
     return true;
   }
   // A failed checked postcondition must leave the live authority unchanged.
@@ -172,8 +182,25 @@ bool MoveTabModelBetweenFavoriteHosts(Browser* source,
           AddTabTypes::ADD_NONE);
     }
   }
-  CHECK_EQ(ResolveTabInHost(source, tab_id), contents);
-  CHECK(!ResolveTabInHost(target, tab_id));
+  if (target_active) {
+    const int restore_target_index =
+        target_model->GetIndexOfWebContents(target_active);
+    if (restore_target_index != TabStripModel::kNoTab) {
+      target_model->ActivateTabAt(restore_target_index);
+    }
+  }
+  if (source_active) {
+    const int restore_source_index =
+        source_model->GetIndexOfWebContents(source_active);
+    if (restore_source_index != TabStripModel::kNoTab) {
+      source_model->ActivateTabAt(restore_source_index);
+    }
+  }
+  if (ResolveTabInHost(source, tab_id) != contents ||
+      ResolveTabInHost(target, tab_id)) {
+    LOG(ERROR) << "tangent-diag: favorite live-move rollback failed tab="
+               << tab_id.value();
+  }
   return false;
 }
 
@@ -494,18 +521,29 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
       return {};
     }
 
-    // Row-space-scoped resolution (Phase 4.3): an ordinary row may resolve
-    // only in ITS space host; a favorite may resolve only in the profile's
-    // favorites host. No BrowserList/SpaceRegistry profile-wide adoption or
-    // shadow reaping is permitted.
-    Browser* source =
-        row->is_favorite
-            ? TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
-                  profile)
-            : TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
-                  space_id.value());
-    return {true, row->is_favorite,
-            ResolveTabInHost(source, tab_id) != nullptr};
+    // Identity cardinality is checked across both host classes before any
+    // transaction decides whether the durable row is already at its desired
+    // membership. This is what translates an externally moved bookmark row:
+    // the row may already say Favorite while its one live instance still
+    // resides in the space host.
+    Browser* space_host =
+        TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+            space_id.value());
+    Browser* favorites_host =
+        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
+    content::WebContents* in_space = ResolveTabInHost(space_host, tab_id);
+    content::WebContents* in_favorites =
+        ResolveTabInHost(favorites_host, tab_id);
+    if (in_space && in_favorites) {
+      LOG(ERROR) << "tangent-diag: duplicate live TangentTabId during "
+                    "favorite transaction tab="
+                 << tab_id.value();
+      return {};
+    }
+    return {true, row->is_favorite, in_space || in_favorites,
+            in_space || in_favorites
+                ? std::make_optional(in_favorites != nullptr)
+                : std::nullopt};
   }
 
   workspace::FavoriteTargetPreparation PrepareTargetHost(
@@ -584,15 +622,17 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
   bool MoveLiveInstance(const SpaceId& space_id,
                         const ProfileKey& profile_key,
                         const TabId& tab_id,
-                        bool favorite) override {
-    return Move(space_id, profile_key, tab_id, favorite);
+                        bool favorite,
+                        bool activate_target) override {
+    return Move(space_id, profile_key, tab_id, favorite, activate_target);
   }
 
   bool UndoLiveInstanceMove(const SpaceId& space_id,
                             const ProfileKey& profile_key,
                             const TabId& tab_id,
-                            bool favorite) override {
-    return Move(space_id, profile_key, tab_id, !favorite);
+                            bool favorite,
+                            bool activate_target) override {
+    return Move(space_id, profile_key, tab_id, !favorite, activate_target);
   }
 
   bool MoveBookmarkRow(const SpaceId& space_id,
@@ -643,7 +683,8 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
   bool Move(const SpaceId& space_id,
             const ProfileKey& profile_key,
             const TabId& tab_id,
-            bool favorite) {
+            bool favorite,
+            bool activate_target) {
     Profile* profile = LoadedProfileForKey(profile_key.value());
     if (!profile) {
       return false;
@@ -655,7 +696,8 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
         TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
     Browser* source = favorite ? space_host : favorites_host;
     Browser* target = favorite ? favorites_host : space_host;
-    return MoveTabModelBetweenFavoriteHosts(source, target, tab_id);
+    return MoveTabModelBetweenFavoriteHosts(source, target, tab_id,
+                                            activate_target);
   }
 };
 

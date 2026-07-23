@@ -358,6 +358,7 @@ ExtensionTopology::ProjectSpace(const SpaceUuid& space_id) {
     tab.active = contents == active_contents;
     tab.highlighted = facts.highlighted || tab.active;
     tab.pinned = facts.pinned;
+    tab.is_favorite = facts.is_favorite;
     tab.group_id = facts.group_id;
     tab.split_id = facts.split_id;
     const uintptr_t opener_key =

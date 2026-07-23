@@ -278,10 +278,26 @@ DisplayContext DisplayContextRegistry::CommittedForViewport(
 DisplayContext DisplayContextRegistry::ForContents(
     content::WebContents* contents) {
   PruneStaleEntries();
-  auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
-    return Resolve(entry).contents == contents;
-  });
-  return it == entries_.end() ? DisplayContext() : Resolve(*it);
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  for (const Entry& entry : entries_) {
+    DisplayContext context = Resolve(entry);
+    if (context.contents == contents) {
+      return context;
+    }
+    // Resolve already verified the complete native split attachment. Extend
+    // the lookup to its non-active pane without inferring from host
+    // membership or NSView parentage alone.
+    const std::optional<std::array<content::WebContents*, 2>> split =
+        context.owner_browser
+            ? service->DisplayedSplitContents(context.viewport_id)
+            : std::nullopt;
+    if (split && ((*split)[0] == contents || (*split)[1] == contents)) {
+      context.contents = contents;
+      context.contents_host = context.owner_browser;
+      return context;
+    }
+  }
+  return {};
 }
 
 DisplayContext DisplayContextRegistry::ForOwner(Browser* owner_browser) {

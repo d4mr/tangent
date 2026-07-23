@@ -35,6 +35,15 @@ struct TransplantPane {
   raw_ptr<Browser> home = nullptr;
 };
 
+// Observable receipt for a same-content native refresh. `verified` means
+// every recorded pane's actual NSView window parentage and NativeViewHost
+// binding match this viewport at the return point.
+struct AttachmentReceipt {
+  bool verified = false;
+  size_t pane_count = 0;
+  int active_pane = 0;
+};
+
 // View-transplant machinery (Architecture B), generalized to one or two panes
 //. Reparents the tab NSViews of a hidden, foreign-profile Browser
 // into the single visible Tangent window's content island, using the same
@@ -175,10 +184,9 @@ class TransplantController {
   // against its home model). Used only on a failed replace.
   bool RestorePresentation(const SavedPresentation& saved);
 
-  // Re-parents any pane's NSView back into this window's island if something
-  // re-claimed it, and re-asserts VISIBLE. No-op when every NSView is still
-  // parented here.
-  void ReassertAttached();
+  // Verifies every pane's actual NSView parent and re-asserts VISIBLE for a
+  // correctly parented pane. A foreign parent is logged but never repaired.
+  AttachmentReceipt ReassertAttached();
 
   // A pane's contents is being destroyed outside our own Detach-first close
   // paths. Drops that pane's NSView and pointers BEFORE they dangle,

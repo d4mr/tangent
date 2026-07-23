@@ -777,5 +777,30 @@ TEST_F(TangentSavedTabBridgeTest, UnloadBookkeepingValidatesBinding) {
   EXPECT_TRUE(row->is_favorite);
 }
 
+TEST_F(TangentSavedTabBridgeTest,
+       TaggedRootMovePublishesEmptyInvalidationAndRestores) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  ASSERT_TRUE(AddRow(tab_id, "https://a.example/"));
+  ASSERT_EQ(bridge()->RowsForSpace(space_id_).size(), 1u);
+  CountingObserver observer;
+  bridge()->AddObserver(&observer);
+  const int before_move = observer.changed;
+
+  const bookmarks::BookmarkNode* root = FindTangentRoot();
+  ASSERT_NE(root, nullptr);
+  model()->Move(root, model()->bookmark_bar_node(),
+                model()->bookmark_bar_node()->children().size());
+
+  EXPECT_GT(observer.changed, before_move);
+  EXPECT_TRUE(bridge()->RowsForSpace(space_id_).empty());
+  EXPECT_TRUE(bridge()->FavoriteRows().empty());
+
+  model()->Move(root, model()->other_node(),
+                model()->other_node()->children().size());
+  EXPECT_EQ(bridge()->RowsForSpace(space_id_).size(), 1u);
+  bridge()->RemoveObserver(&observer);
+}
+
 }  // namespace
 }  // namespace tangent

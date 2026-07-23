@@ -120,6 +120,7 @@
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
+#include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/tangent_features.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_switches.h"
@@ -190,6 +191,50 @@ base::Uuid ParseTabUuid(std::string value) {
 content::WebContents* FindTabByUuidInModel(TabStripModel* model,
                                            const base::Uuid& uuid) {
   return TangentTabId::FindInModel(model, uuid);
+}
+
+struct ProfileLiveTabMatch {
+  raw_ptr<content::WebContents> contents = nullptr;
+  raw_ptr<Browser> host = nullptr;
+  std::string space_id;
+  bool favorite = false;
+  bool conflict = false;
+};
+
+// Identity-law check used immediately before every saved-row materialization.
+// Hosts come from the workspace catalog and per-profile favorites registry,
+// never BrowserList inference.
+ProfileLiveTabMatch FindProfileLiveTab(Profile* profile,
+                                       const base::Uuid& tab_id) {
+  ProfileLiveTabMatch result;
+  if (!profile || !tab_id.is_valid()) {
+    return result;
+  }
+  const auto record = [&](Browser* host, const std::string& space_id,
+                          bool favorite, ProfileLiveTabMatch* match) {
+    content::WebContents* contents =
+        host ? FindTabByUuidInModel(host->tab_strip_model(), tab_id) : nullptr;
+    if (!contents) {
+      return;
+    }
+    if (match->contents && match->contents != contents) {
+      match->conflict = true;
+      return;
+    }
+    match->contents = contents;
+    match->host = host;
+    match->space_id = space_id;
+    match->favorite = favorite;
+  };
+  for (const auto& [space_id, host] :
+       TangentWorkspaceService::GetInstance()->LiveSpaceHosts()) {
+    if (host && host->profile() == profile) {
+      record(host, space_id, /*favorite=*/false, &result);
+    }
+  }
+  record(TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile),
+         std::string(), /*favorite=*/true, &result);
+  return result;
 }
 
 std::map<base::Uuid, std::u16string>& TabCustomTitles() {
@@ -889,23 +934,14 @@ void TangentBrowserView::InitializeWorkspaceViewportForTesting() {
   CHECK(!headless_home_browser_);
   CHECK(viewport_id_.empty());
   CHECK(GetWidget());
-  InitializeWorkspaceViewport();
+  InitializeWorkspaceViewport(/*allow_missing_gpui_for_testing=*/true);
 }
 
-void TangentBrowserView::InitializeWorkspaceViewport() {
-  viewport_id_ =
-      DisplayContextRegistry::GetInstance()->RegisterViewport(browser());
-  TangentWorkspaceService::GetInstance()->RegisterViewport(viewport_id_);
-
-  // Hidden Chrome UI views must not capture keyboard focus; GPUI (via
-  // forwarded events) and the web contents own input.
-  if (toolbar()) {
-    toolbar()->SetFocusBehavior(FocusBehavior::NEVER);
-  }
-  if (top_container()) {
-    top_container()->SetFocusBehavior(FocusBehavior::NEVER);
-  }
-
+void TangentBrowserView::InitializeWorkspaceViewport(
+    bool allow_missing_gpui_for_testing) {
+  // Prepare only removable host views before asking the foreign GPUI bridge
+  // to create its window. Registration, layout, and transparency commit only
+  // after that effect returns a live handle.
   gpui_host_ = AddChildViewAt(std::make_unique<views::View>(), 0);
   // While the palette is open, focus moves here so key events route through
   // the views tree (and OnKeyEvent forwards them to GPUI) instead of going
@@ -922,6 +958,33 @@ void TangentBrowserView::InitializeWorkspaceViewport() {
 
   extension_popup_anchor_ = AddChildView(std::make_unique<views::View>());
   extension_popup_anchor_->SetCanProcessEventsWithinSubtree(false);
+
+  const bool gpui_created = InitGpuiBridge();
+  if (!gpui_created && !allow_missing_gpui_for_testing) {
+    LOG(ERROR) << "tangent-diag: GPUI viewport initialization failed; "
+                  "rolling back to stock BrowserView";
+    RemoveChildViewT(extension_popup_anchor_.get());
+    extension_popup_anchor_ = nullptr;
+    RemoveChildViewT(gpui_host_.get());
+    gpui_host_ = nullptr;
+    return;
+  }
+  if (!gpui_created) {
+    CHECK_IS_TEST();
+  }
+
+  viewport_id_ =
+      DisplayContextRegistry::GetInstance()->RegisterViewport(browser());
+  TangentWorkspaceService::GetInstance()->RegisterViewport(viewport_id_);
+
+  // Hidden Chrome UI views must not capture keyboard focus; GPUI (via
+  // forwarded events) and the web contents own input.
+  if (toolbar()) {
+    toolbar()->SetFocusBehavior(FocusBehavior::NEVER);
+  }
+  if (top_container()) {
+    top_container()->SetFocusBehavior(FocusBehavior::NEVER);
+  }
 
   InstallCustomLayoutManager();
 
@@ -960,8 +1023,6 @@ void TangentBrowserView::InitializeWorkspaceViewport() {
   // Create the view-transplant controller (adds its NativeViewHost as a child
   // of this view; the layout positions it at the island rect).
   transplant_controller_ = std::make_unique<TransplantController>(this);
-
-  InitGpuiBridge();
 
   // BrowserView::AddedToWidget runs before BrowserWindowFeatures finishes
   // InitPostWindowConstruction and before StartupBrowserCreator completes its
@@ -3194,6 +3255,40 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
       return;
     }
     tab_uuid = row->tab_id;
+    const ProfileLiveTabMatch live =
+        FindProfileLiveTab(owner->profile(), tab_uuid);
+    if (live.conflict) {
+      LOG(ERROR) << "tangent-diag: refusing saved materialization for "
+                    "duplicate TangentTabId "
+                 << tab_uuid;
+      return;
+    }
+    if (live.contents) {
+      if (!live.favorite && live.host == owner) {
+        HandleTabSelected(tab_uuid.AsLowercaseString());
+        return;
+      }
+      if (live.favorite) {
+        TangentWorkspaceService::GetInstance()->SetFavorite(
+            space_id, saved_guid.AsLowercaseString(),
+            tab_uuid.AsLowercaseString(), /*favorite=*/false,
+            base::BindOnce(
+                [](base::WeakPtr<TangentBrowserView> view,
+                   std::string resolved_tab,
+                   workspace::FavoriteMutationOutcome outcome) {
+                  if (view &&
+                      outcome ==
+                          workspace::FavoriteMutationOutcome::kCommitted) {
+                    view->HandleTabSelected(resolved_tab);
+                  }
+                },
+                weak_factory_.GetWeakPtr(), tab_uuid.AsLowercaseString()));
+        return;
+      }
+      LOG(ERROR) << "tangent-diag: saved row " << saved_guid
+                 << " is live in a different space; refusing duplicate birth";
+      return;
+    }
   }
 
   content::WebContents* contents = nullptr;
@@ -3689,46 +3784,14 @@ void TangentBrowserView::OnSpaceSelectionFinished(
 
 void TangentBrowserView::UpdateSpaceEmptyState() {
 #if BUILDFLAG(IS_MAC)
-  // The visible island is presenter-only. The viewport Browser is a physical
-  // shell and its model must never be painted as a same-profile fallback: that
-  // is how a page from another logical space appeared under the selected
-  // identity, and how a newly opened tab produced a transparent cutout while
-  // its presenter transaction was still pending.
   if (!gpui_handle_ || !kTangentNewTabPageDisabled || ghost_active_) {
     return;
   }
 
-  const std::string space_id = ActiveSpaceIdString();
-  const std::optional<workspace::SpaceRecord> space =
-      TangentWorkspaceService::GetInstance()->FindSpace(space_id);
-  Profile* profile = DisplayedProfile();
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  Browser* presenter = service->CommittedSpaceBrowser(viewport_id_);
-  if (presenter && presenter->profile() != profile) {
-    presenter = nullptr;
-  }
-  // A displayed FAVORITE is live content even when the SPACE host is empty:
-  // the instance lives in the profile's favorites host. Without this, activating a favorite on an empty space would
-  // detach it straight back into Landing below.
-  const bool displays_favorite =
-      space && service->DisplayedTabIsFavorite(viewport_id_) &&
-      service->DisplayedContents(viewport_id_) != nullptr;
-  const bool space_has_live_contents =
-      (space && presenter && !presenter->tab_strip_model()->empty()) ||
-      displays_favorite;
-  const bool has_transplant =
-      transplant_controller_ && transplant_controller_->has_transplant();
-  const bool presenter_ready =
-      space_has_live_contents && has_transplant &&
-      ((presenter && presenter->tab_strip_model()->GetIndexOfWebContents(
-                         transplant_controller_->transplanted_contents()) !=
-                         TabStripModel::kNoTab) ||
-       (displays_favorite && transplant_controller_->transplanted_contents() ==
-                                 service->DisplayedContents(viewport_id_)));
-
-  if (!space_has_live_contents) {
+  const CommittedSurface surface = ProjectCommittedSurface();
+  if (surface == CommittedSurface::kLanding) {
     empty_state_ = true;
-    if (has_transplant) {
+    if (transplant_controller_ && transplant_controller_->has_transplant()) {
       transplant_controller_->Detach();
     }
     if (ContentsWebView* contents_web = contents_web_view()) {
@@ -3744,26 +3807,77 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
     return;
   }
 
-  // A non-empty space can briefly have no attached native view while its
-  // presenter is being mounted or while a newly selected WebContents produces
-  // its first compositor frame. That is presentation latency, not logical
-  // emptiness. Keep Chromium's opaque content-color layer behind the native
-  // host so the transparent Tangent window can never expose the desktop
-  // through the island during that handoff.
+  // RemoteActive owns no native pane. Its GPUI overlay sits on the same
+  // transparent island as Landing, but it is not the Landing presentation.
+  if (surface == CommittedSurface::kRemoteActive) {
+    empty_state_ = false;
+    if (transplant_controller_ && transplant_controller_->has_transplant()) {
+      transplant_controller_->Detach();
+    }
+    if (ContentsWebView* contents_web = contents_web_view()) {
+      contents_web->SetBackgroundVisible(false);
+      contents_web->SetWebContents(nullptr);
+    }
+    WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
+    return;
+  }
+
+  // Content and an unverified content effect keep the opaque safety layer
+  // behind the island. The latter is a degraded receipt failure that the
+  // serialized refresh path will resolve or fail closed; it is never derived
+  // from some other viewport's host occupancy.
   if (ContentsWebView* contents_web = contents_web_view()) {
     contents_web->SetBackgroundVisible(true);
     contents_web->SetWebContents(nullptr);
   }
   WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
   empty_state_ = false;
-  if (!presenter_ready) {
-    return;
-  }
-
-  // The NativeViewHost owns the island whenever a logical tab is visible.
-  // Its WebContents remains detached even for same-profile spaces; only the
-  // opaque background layer stays present as a first-frame safety net.
 #endif
+}
+
+TangentBrowserView::CommittedSurface
+TangentBrowserView::ProjectCommittedSurfaceForTesting() const {
+  CHECK_IS_TEST();
+  return ProjectCommittedSurface();
+}
+
+TangentBrowserView::CommittedSurface
+TangentBrowserView::ProjectCommittedSurface() const {
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const workspace::ViewportRecord* viewport =
+      service->state().FindViewport(workspace::ViewportId(viewport_id_));
+  if (!viewport || !viewport->committed_space_id || !viewport->displayed) {
+    return CommittedSurface::kLanding;
+  }
+  if (std::holds_alternative<workspace::RemoteActive>(
+          *viewport->displayed)) {
+    return CommittedSurface::kRemoteActive;
+  }
+  if (!transplant_controller_) {
+    return CommittedSurface::kAttachmentUnverified;
+  }
+  if (std::holds_alternative<workspace::DisplayedTab>(
+          *viewport->displayed)) {
+    content::WebContents* expected = service->DisplayedContents(viewport_id_);
+    return expected &&
+                   transplant_controller_->pane_count() == 1 &&
+                   transplant_controller_->pane_contents(0) == expected &&
+                   transplant_controller_->pane_is_attached(0)
+               ? CommittedSurface::kContent
+               : CommittedSurface::kAttachmentUnverified;
+  }
+  const std::optional<std::array<content::WebContents*, 2>> expected =
+      service->DisplayedSplitContents(viewport_id_);
+  if (!expected) {
+    return CommittedSurface::kAttachmentUnverified;
+  }
+  return transplant_controller_->pane_count() == 2 &&
+                 transplant_controller_->pane_contents(0) == (*expected)[0] &&
+                 transplant_controller_->pane_contents(1) == (*expected)[1] &&
+                 transplant_controller_->pane_is_attached(0) &&
+                 transplant_controller_->pane_is_attached(1)
+             ? CommittedSurface::kContent
+             : CommittedSurface::kAttachmentUnverified;
 }
 
 void TangentBrowserView::SanitizeInheritedNewTabs() {
@@ -4666,6 +4780,35 @@ void TangentBrowserView::MaterializeOrActivateFavorite(
     const TangentSavedTabBridge::Row& row,
     Profile* profile) {
   const base::Uuid tab_id = row.tab_id;
+  const ProfileLiveTabMatch live = FindProfileLiveTab(profile, tab_id);
+  if (live.conflict) {
+    LOG(ERROR) << "tangent-diag: refusing favorite materialization for "
+                  "duplicate TangentTabId "
+               << tab_id;
+    return;
+  }
+  if (live.contents) {
+    if (live.favorite) {
+      HandleTabSelected(tab_id.AsLowercaseString());
+      return;
+    }
+    TangentWorkspaceService::GetInstance()->SetFavorite(
+        live.space_id, row.saved_id.AsLowercaseString(),
+        tab_id.AsLowercaseString(), /*favorite=*/true,
+        base::BindOnce(
+            [](base::WeakPtr<TangentBrowserView> view,
+               std::string resolved_tab,
+               workspace::FavoriteMutationOutcome outcome) {
+              if (view &&
+                  outcome == workspace::FavoriteMutationOutcome::kCommitted) {
+                view->HandleTabSelected(resolved_tab);
+                view->SyncTabsToAllWindows();
+                view->SyncSavedTabsToAllWindows();
+              }
+            },
+            weak_factory_.GetWeakPtr(), tab_id.AsLowercaseString()));
+    return;
+  }
   TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
   // Lazy per-profile favorites host, created with kFavoritesHost identity in
   // CreateParams on the profile's first favorite materialization.
@@ -5845,6 +5988,15 @@ void TangentBrowserView::PollTestInput() {
       HandleSplitClose();
       continue;
     }
+    if (parts[0] == "invariants") {
+      const TangentInvariantResult checked = TangentInvariants::Check();
+      if (!checked.ok()) {
+        for (const std::string& error : checked.errors) {
+          LOG(ERROR) << "tangent-diag: invariant failure: " << error;
+        }
+      }
+      continue;
+    }
     // State snapshot: "dump" — writes the world the fuzzer needs for aimed
     // events (real space/tab uuids, profile keys, window counts, empty
     // state) to /tmp/tangent-test-state.json. Read-only; no UI driving.
@@ -6025,6 +6177,7 @@ void TangentBrowserView::PollTestInput() {
       }
       root.Set("browser_count", browsers);
       root.Set("visible_browser_count", visible);
+      root.Set("invariants", TangentInvariants::Check().ToValue());
       std::string json;
       base::JSONWriter::Write(root, &json);
       base::WriteFile(base::FilePath("/tmp/tangent-test-state.json"), json);
@@ -6198,13 +6351,13 @@ void TangentBrowserView::HandlePipToggle() {
   content::MediaSession::Get(active_contents)->EnterPictureInPicture();
 }
 
-void TangentBrowserView::InitGpuiBridge() {
+bool TangentBrowserView::InitGpuiBridge() {
 #if BUILDFLAG(IS_MAC)
   // Internal space-host browsers never run a GPUI instance; the role is
   // creation-time identity, so AddedToWidget never reaches this init for
   // them. Belt-and-braces guard.
   if (headless_home_browser_) {
-    return;
+    return false;
   }
   gpui_handle_ = InitGpuiBridgeMac(this, gpui_host_);
   if (gpui_handle_) {
@@ -6250,12 +6403,14 @@ void TangentBrowserView::InitGpuiBridge() {
     palette_controller_ =
         std::make_unique<TangentPaletteAutocompleteController>(this);
     VLOG(1) << "TangentBrowserView: GPUI bridge initialized";
+    return true;
   } else {
-    LOG(ERROR) << "TangentBrowserView: GPUI bridge init failed; running with "
-                  "stock (hidden) chrome UI";
+    LOG(ERROR) << "TangentBrowserView: GPUI bridge init failed";
+    return false;
   }
 #else
   LOG(WARNING) << "TangentBrowserView: GPUI not implemented for this platform";
+  return false;
 #endif
 }
 

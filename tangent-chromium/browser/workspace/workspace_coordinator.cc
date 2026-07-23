@@ -302,6 +302,16 @@ void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
 void WorkspaceCoordinator::ReduceRebindSpaceProfile(SpaceId space_id,
                                                     ProfileKey profile_key,
                                                     StatusCallback callback) {
+  // Validate against the logical authority before any native release or host
+  // retirement. The FIFO keeps state stable between this dry run and commit.
+  const Status validation =
+      state_.ValidateRebindSpaceProfile(space_id, profile_key);
+  if (validation != Status::kOk) {
+    if (callback) {
+      std::move(callback).Run(validation);
+    }
+    return;
+  }
   const SpaceRecord* space = state_.FindSpace(space_id);
   if (space && space->profile_key != profile_key) {
     ReleaseSpacePresentationAndHost(space_id);
@@ -968,14 +978,17 @@ void WorkspaceCoordinator::ReduceSetFavorite(
     finish(FavoriteMutationOutcome::kInvalidRequest);
     return;
   }
-  if (resolved.is_favorite == favorite) {
+  const bool live_needs_move =
+      resolved.live_is_favorite && *resolved.live_is_favorite != favorite;
+  const bool durable_needs_move = resolved.is_favorite != favorite;
+  if (!live_needs_move && !durable_needs_move) {
     // Idempotent requests still honor the failure-to-UI/snap-back contract.
     favorite_backend_->SyncSavedTabs(profile_key);
     finish(FavoriteMutationOutcome::kCommitted);
     return;
   }
   FavoriteTargetPreparation prepared{true, std::nullopt};
-  if (resolved.has_live_instance) {
+  if (live_needs_move) {
     prepared =
         favorite_backend_->PrepareTargetHost(space_id, profile_key, favorite);
     if (!prepared.success ||
@@ -993,10 +1006,13 @@ void WorkspaceCoordinator::ReduceSetFavorite(
     finish(FavoriteMutationOutcome::kProjectionSuppressionFailed);
     return;
   }
+  const ViewportRecord* displayed = state_.DisplayingViewport(tab_id);
+  const bool activate_target = displayed && displayed->focused;
   bool live_moved = false;
-  if (resolved.has_live_instance) {
+  if (live_needs_move) {
     live_moved = favorite_backend_->MoveLiveInstance(space_id, profile_key,
-                                                     tab_id, favorite);
+                                                     tab_id, favorite,
+                                                     activate_target);
     if (!live_moved) {
       favorite_backend_->EndProjectionSuppression(profile_key);
       favorite_backend_->SyncSavedTabs(profile_key);
@@ -1004,11 +1020,13 @@ void WorkspaceCoordinator::ReduceSetFavorite(
       return;
     }
   }
-  if (!favorite_backend_->MoveBookmarkRow(space_id, profile_key, saved_id,
+  if (durable_needs_move &&
+      !favorite_backend_->MoveBookmarkRow(space_id, profile_key, saved_id,
                                           favorite)) {
     if (live_moved) {
       CHECK(favorite_backend_->UndoLiveInstanceMove(space_id, profile_key,
-                                                    tab_id, favorite));
+                                                    tab_id, favorite,
+                                                    activate_target));
     }
     favorite_backend_->EndProjectionSuppression(profile_key);
     favorite_backend_->SyncSavedTabs(profile_key);
@@ -1056,7 +1074,8 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
     finish(FavoriteMutationOutcome::kInvalidRequest);
     return;
   }
-  const bool demote_live = resolved.is_favorite && resolved.has_live_instance;
+  const bool demote_live =
+      resolved.is_favorite && resolved.live_is_favorite.value_or(false);
   FavoriteTargetPreparation prepared{true, std::nullopt};
   if (demote_live) {
     prepared = favorite_backend_->PrepareTargetHost(space_id, profile_key,
@@ -1076,9 +1095,12 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
     finish(FavoriteMutationOutcome::kProjectionSuppressionFailed);
     return;
   }
+  const ViewportRecord* displayed = state_.DisplayingViewport(tab_id);
+  const bool activate_target = displayed && displayed->focused;
   if (demote_live &&
       !favorite_backend_->MoveLiveInstance(space_id, profile_key, tab_id,
-                                           /*favorite=*/false)) {
+                                           /*favorite=*/false,
+                                           activate_target)) {
     favorite_backend_->EndProjectionSuppression(profile_key);
     favorite_backend_->SyncSavedTabs(profile_key);
     finish(FavoriteMutationOutcome::kLiveMoveFailed);
@@ -1087,7 +1109,8 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
   if (!favorite_backend_->RemoveBookmarkRow(space_id, profile_key, saved_id)) {
     if (demote_live) {
       CHECK(favorite_backend_->UndoLiveInstanceMove(
-          space_id, profile_key, tab_id, /*favorite=*/false));
+          space_id, profile_key, tab_id, /*favorite=*/false,
+          activate_target));
     }
     favorite_backend_->EndProjectionSuppression(profile_key);
     favorite_backend_->SyncSavedTabs(profile_key);

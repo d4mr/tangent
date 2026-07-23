@@ -83,6 +83,7 @@ struct LogicalTabSnapshot {
   bool active = false;
   bool highlighted = false;
   bool pinned = false;
+  bool is_favorite = false;
   std::optional<int32_t> group_id;
   std::optional<int32_t> split_id;
   std::optional<ExtensionTabId> opener_tab_id;
@@ -152,6 +153,7 @@ class ExtensionTopology : public ProfileObserver {
     raw_ptr<content::WebContents> contents = nullptr;
     bool pinned = false;
     bool highlighted = false;
+    bool is_favorite = false;
     std::optional<int32_t> group_id;
     std::optional<int32_t> split_id;
     raw_ptr<content::WebContents> opener_contents = nullptr;

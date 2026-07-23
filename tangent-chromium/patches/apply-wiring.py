@@ -48,8 +48,11 @@ EDITS = [
     (
         "chrome/browser/ui/javascript_dialogs/javascript_tab_modal_dialog_manager_delegate_desktop.cc",
         '#include "content/public/browser/navigation_handle.h"\n',
+        '#include "chrome/browser/ui/views/frame/browser_view.h"\n'
         '#include "content/public/browser/navigation_handle.h"\n'
-        '#include "content/public/browser/web_contents_user_data.h"\n',
+        '#include "content/public/browser/web_contents_user_data.h"\n'
+        '#include "tangent/browser/tabs/display_context.h"\n'
+        '#include "ui/views/widget/widget.h"\n',
         "content/public/browser/web_contents_user_data.h",
     ),
     (
@@ -101,7 +104,17 @@ EDITS = [
         "bool JavaScriptTabModalDialogManagerDelegateDesktop::IsWebContentsForemost() {\n",
         "bool JavaScriptTabModalDialogManagerDelegateDesktop::IsWebContentsForemost() {\n"
         "  if (TangentTransplantedContents::FromWebContents(web_contents_)) {\n"
-        "    return true;\n"
+        "    const tangent::DisplayContext context =\n"
+        "        tangent::DisplayContextRegistry::GetInstance()->ForContents(\n"
+        "            web_contents_);\n"
+        "    BrowserView* viewport_view =\n"
+        "        context.viewport_browser\n"
+        "            ? BrowserView::GetBrowserViewForBrowser(\n"
+        "                  context.viewport_browser)\n"
+        "            : nullptr;\n"
+        "    return context.contents == web_contents_ && viewport_view &&\n"
+        "           viewport_view->GetWidget() &&\n"
+        "           viewport_view->GetWidget()->IsActive();\n"
         "  }\n"
         "\n",
         "TangentTransplantedContents::FromWebContents(web_contents_)",
@@ -874,6 +887,16 @@ EDITS = [
         '      "//tangent/browser/ui/views/tangent_favicon_controller.cc",\n'
         '      "//tangent/browser/ui/views/tangent_favicon_controller.h",\n',
         "tangent_favicon_controller.cc",
+    ),
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/ui/views/'
+        'tangent_palette_autocomplete_controller.h",\n',
+        '      "//tangent/browser/ui/views/'
+        'tangent_palette_autocomplete_controller.h",\n'
+        '      "//tangent/browser/test/tangent_invariants.cc",\n'
+        '      "//tangent/browser/test/tangent_invariants.h",\n',
+        "tangent/browser/test/tangent_invariants.cc",
     ),
     # Stable tab identity + physical display context arrived after the main
     # Tangent source-list edit; keep a separate marker so already-wired trees
@@ -2031,6 +2054,63 @@ EDITS = [
         "  }\n\n"
         "  WindowController* source_window = nullptr;\n",
         "TangentExtensionApi::MoveWithinLogicalWindow",
+    ),
+    (
+        "chrome/browser/extensions/api/tabs/tabs_api.cc",
+        "  content::WebContents* web_contents = nullptr;\n"
+        "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
+        "  content::WebContents* web_contents = nullptr;\n"
+        "  if (tangent::TangentExtensionApi::"
+        "ShouldRejectFavoriteTopologyMutation(\n"
+        "          tab_id, browser_context(), include_incognito_information(),\n"
+        '          "duplicate", &error)) {\n'
+        "    return RespondNow(Error(std::move(error)));\n"
+        "  }\n"
+        "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
+        '"duplicate", &error',
+    ),
+    (
+        "chrome/browser/extensions/api/tabs/tabs_api.cc",
+        "                               std::string* error) {\n"
+        "  if (!window_id ||\n",
+        "                               std::string* error) {\n"
+        "  if (tangent::TangentExtensionApi::"
+        "ShouldRejectFavoriteTopologyMutation(\n"
+        "          tab_id, browser_context(), include_incognito_information(),"
+        ' "move",\n'
+        "          error)) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  if (!window_id ||\n",
+        '"move",\n          error',
+    ),
+    (
+        "chrome/browser/extensions/api/tabs/tabs_api.cc",
+        "  for (int tab_id : tab_ids) {\n"
+        "    WindowController* tab_window = nullptr;\n",
+        "  for (int tab_id : tab_ids) {\n"
+        "    if (tangent::TangentExtensionApi::"
+        "ShouldRejectFavoriteTopologyMutation(\n"
+        "            tab_id, browser_context(), include_incognito_information(),\n"
+        '            "group", &error)) {\n'
+        "      return RespondNow(Error(std::move(error)));\n"
+        "    }\n"
+        "    WindowController* tab_window = nullptr;\n",
+        '"group", &error',
+    ),
+    (
+        "chrome/browser/extensions/api/tabs/tabs_api.cc",
+        "bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {\n"
+        "  WindowController* window = nullptr;\n",
+        "bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {\n"
+        "  if (tangent::TangentExtensionApi::"
+        "ShouldRejectFavoriteTopologyMutation(\n"
+        "          tab_id, browser_context(), include_incognito_information(),\n"
+        '          "ungroup", error)) {\n'
+        "    return false;\n"
+        "  }\n"
+        "  WindowController* window = nullptr;\n",
+        '"ungroup", error',
     ),
     # Gate 3/3 — chrome.tabs/windows calls targeting a windowId must never
     # resolve a hidden home browser: tabs.create into the pool is a space-

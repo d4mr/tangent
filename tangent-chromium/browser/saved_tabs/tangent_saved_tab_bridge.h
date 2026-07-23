@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
@@ -258,6 +259,7 @@ class TangentSavedTabBridge final
   FolderLookup LookupRoot() const;
   FolderLookup LookupFavoritesFolder() const;
   FolderLookup LookupSpaceFolder(const base::Uuid& space_id) const;
+  bool RefreshRootValidityAndNotify();
 
   // Lazy creation on first write. Conflict → nullptr (never mint a second
   // tagged folder next to a corrupt pair).
@@ -311,8 +313,12 @@ class TangentSavedTabBridge final
   };
   std::map<base::Uuid, PendingUnload> pending_unloads_;
   bool favorite_projection_suppressed_ = false;
+  bool bookmark_mutation_in_progress_ = false;
   int projection_suppression_depth_ = 0;
   bool projection_pending_ = false;
+  bool root_was_valid_ = false;
+  bool projection_invalid_ = false;
+  base::WeakPtrFactory<TangentSavedTabBridge> weak_factory_{this};
 };
 
 }  // namespace tangent

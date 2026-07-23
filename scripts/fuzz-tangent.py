@@ -334,6 +334,10 @@ class Fuzzer:
 
     def check_invariants(self, state):
         problems = []
+        checker = state.get("invariants", {})
+        if not checker.get("ok", False):
+            errors = checker.get("errors", ["checker verdict missing"])
+            problems.append("system invariant checker: " + "; ".join(errors))
         if state["visible_browser_count"] > self.baseline_visible:
             problems.append(
                 f"visible windows grew: {state['visible_browser_count']} > "
@@ -791,6 +795,9 @@ def main():
         batch = fuzzer.batch(state)
         if not batch:
             continue
+        # Exercise the production checker as an explicit fuzzer operation;
+        # the immediately following dump carries the authoritative verdict.
+        batch.append("invariants")
         history.append(batch)
         batches += 1
         if not write_batch(batch):

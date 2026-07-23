@@ -1324,6 +1324,8 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
     LOG(ERROR) << "Failed to create GPUI window";
     [overlay_glass_panel removeFromSuperview];
     [gpui_view removeFromSuperview];
+    [backdrop_view removeFromSuperview];
+    [content_view setWantsLayer:content_view_was_layer_backed];
     return 0;
   }
 

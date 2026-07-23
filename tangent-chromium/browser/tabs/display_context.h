@@ -75,6 +75,9 @@ class DisplayContextRegistry {
   DisplayContext CommittedForViewport(Browser* viewport_browser,
                                       const std::string& expected_space_id);
   bool IsCommitted(const DisplayContext& context);
+  // Resolves a contents displayed by a viewport, including either verified
+  // pane of a committed split. The returned context's `contents` is the
+  // requested pane (not necessarily the split's active pane).
   DisplayContext ForContents(content::WebContents* contents);
   // Resolves the viewport context presenting `owner_browser` — as its
   // committed space host, or as its physical contents host (the profile's

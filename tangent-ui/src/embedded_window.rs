@@ -54,11 +54,12 @@ thread_local! {
 }
 
 type ResizeCallback = Box<dyn FnMut(Size<Pixels>, f32)>;
+type InputCallback = Box<dyn FnMut(PlatformInput) -> DispatchEventResult>;
 
 #[derive(Default)]
 struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
-    input: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
+    input: Option<InputCallback>,
     active_status_change: Option<Box<dyn FnMut(bool)>>,
     hover_status_change: Option<Box<dyn FnMut(bool)>>,
     resize: Option<ResizeCallback>,
@@ -67,6 +68,22 @@ struct Callbacks {
     close: Option<Box<dyn FnOnce()>>,
     appearance_changed: Option<Box<dyn FnMut()>>,
     hit_test_window_control: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
+}
+
+/// Restores a taken input callback during both normal return and panic unwind.
+/// The FFI firewall catches the panic outside `dispatch_input`; this guard
+/// ensures that catch does not leave the window permanently inputless.
+struct InputCallbackRestore<'a> {
+    callbacks: &'a RefCell<Callbacks>,
+    callback: Option<InputCallback>,
+}
+
+impl Drop for InputCallbackRestore<'_> {
+    fn drop(&mut self) {
+        if let Some(callback) = self.callback.take() {
+            self.callbacks.borrow_mut().input = Some(callback);
+        }
+    }
 }
 
 struct State {
@@ -194,9 +211,15 @@ impl EmbeddedWindowInner {
             Ok(mut callbacks) => callbacks.input.take(),
             Err(_) => None,
         };
-        if let Some(mut callback) = taken {
-            let result = callback(input);
-            self.callbacks.borrow_mut().input = Some(callback);
+        if let Some(callback) = taken {
+            let mut restore = InputCallbackRestore {
+                callbacks: &self.callbacks,
+                callback: Some(callback),
+            };
+            let result = restore
+                .callback
+                .as_mut()
+                .expect("input callback is held until guard drop")(input);
             !result.propagate
         } else {
             false
@@ -564,4 +587,28 @@ impl PlatformWindow for TangentEmbeddedWindow {
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn input_callback_is_restored_during_panic_unwind() {
+        let callbacks = RefCell::new(Callbacks::default());
+        callbacks.borrow_mut().input =
+            Some(Box::new(|_| panic!("callback should not be invoked")));
+        let taken = callbacks.borrow_mut().input.take();
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _restore = InputCallbackRestore {
+                callbacks: &callbacks,
+                callback: taken,
+            };
+            panic!("synthetic input callback panic");
+        }));
+
+        assert!(panicked.is_err());
+        assert!(callbacks.borrow().input.is_some());
+    }
 }

@@ -394,7 +394,8 @@ class FakeFavoriteBackend final : public FavoriteBackend {
     if (!resolve_success || saved_id != row_saved_id || tab_id != row_tab_id) {
       return {};
     }
-    return {true, row_favorite, live};
+    return {true, row_favorite, live,
+            live ? std::make_optional(live_favorite) : std::nullopt};
   }
 
   FavoriteTargetPreparation PrepareTargetHost(const SpaceId& space_id,
@@ -424,9 +425,11 @@ class FakeFavoriteBackend final : public FavoriteBackend {
   bool MoveLiveInstance(const SpaceId& space_id,
                         const ProfileKey& profile_key,
                         const TabId& tab_id,
-                        bool favorite) override {
+                        bool favorite,
+                        bool activate_target) override {
     calls.push_back(favorite ? "move_live_to_favorites" : "move_live_to_space");
-    if (!live_move_success) {
+    last_move_activated = activate_target;
+    if (!live_move_success || (activate_target && !activation_success)) {
       return false;
     }
     live_favorite = favorite;
@@ -436,8 +439,10 @@ class FakeFavoriteBackend final : public FavoriteBackend {
   bool UndoLiveInstanceMove(const SpaceId& space_id,
                             const ProfileKey& profile_key,
                             const TabId& tab_id,
-                            bool favorite) override {
+                            bool favorite,
+                            bool activate_target) override {
     calls.push_back("undo_live_move");
+    last_move_activated = activate_target;
     live_favorite = !favorite;
     return true;
   }
@@ -482,6 +487,8 @@ class FakeFavoriteBackend final : public FavoriteBackend {
   bool prepare_success = true;
   bool suppression_success = true;
   bool live_move_success = true;
+  bool activation_success = true;
+  bool last_move_activated = false;
   bool durable_success = true;
   bool suppressed = false;
   int sync_count = 0;
@@ -671,6 +678,7 @@ TEST_F(WorkspaceCoordinatorTest,
   CompleteSelectionWithHost(HostHandle(1));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
+  coordinator.SetFocusedViewport(Viewport(1));
   favorites.ResetCalls();
   projections.snapshots.clear();
 
@@ -688,7 +696,68 @@ TEST_F(WorkspaceCoordinatorTest,
                                  "move_row_to_favorites", "end_suppression"}));
   EXPECT_TRUE(favorites.row_favorite);
   EXPECT_TRUE(favorites.live_favorite);
+  EXPECT_TRUE(favorites.last_move_activated);
   ASSERT_EQ(projections.snapshots.size(), 1u);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            FavoriteDisplay(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       SetFavoriteRejectsCommitWhenFocusedTargetActivationIsUnverified) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SetFocusedViewport(Viewport(1));
+  favorites.activation_success = false;
+  favorites.ResetCalls();
+  projections.snapshots.clear();
+
+  std::optional<FavoriteMutationOutcome> outcome;
+  coordinator.SetFavorite(
+      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &outcome));
+
+  EXPECT_EQ(outcome, FavoriteMutationOutcome::kLiveMoveFailed);
+  EXPECT_TRUE(favorites.last_move_activated);
+  EXPECT_FALSE(favorites.row_favorite);
+  EXPECT_FALSE(favorites.live_favorite);
+  EXPECT_TRUE(projections.snapshots.empty());
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       ExternallyCommittedFavoriteRowStillRehomesLiveInstance) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  favorites.row_favorite = true;
+  favorites.live_favorite = false;
+  favorites.ResetCalls();
+
+  std::optional<FavoriteMutationOutcome> outcome;
+  coordinator.SetFavorite(
+      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &outcome));
+
+  EXPECT_EQ(outcome, FavoriteMutationOutcome::kCommitted);
+  EXPECT_EQ(favorites.calls,
+            (std::vector<std::string>{"resolve", "prepare_favorites",
+                                      "begin_suppression",
+                                      "move_live_to_favorites",
+                                      "end_suppression"}));
+  EXPECT_TRUE(favorites.row_favorite);
+  EXPECT_TRUE(favorites.live_favorite);
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(1));
   ExpectValid();
@@ -1522,6 +1591,30 @@ TEST_F(WorkspaceCoordinatorTest, RebindProfileRetiresHostAndUncommits) {
   EXPECT_EQ(profile_loader.requests.front().profile_key, Profile(2));
   CompleteSelectionWithHost(HostHandle(7));
   EXPECT_EQ(presentation.attached[Viewport(1)], HostHandle(7));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       RebindProfileValidationRejectsBeforePresentationEffects) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(6));
+  const size_t replace_calls = presentation.calls.size();
+
+  std::optional<Status> status;
+  coordinator.RebindSpaceProfile(
+      Space(1), ProfileKey(),
+      base::BindOnce([](std::optional<Status>* out, Status value) {
+        *out = value;
+      }, &status));
+
+  EXPECT_EQ(status, Status::kInvalidArgument);
+  EXPECT_EQ(presentation.calls.size(), replace_calls);
+  EXPECT_TRUE(hosts.retired.empty());
+  EXPECT_EQ(coordinator.state().FindSpace(Space(1))->host, HostHandle(6));
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->committed_space_id,
+            Space(1));
   ExpectValid();
 }
 

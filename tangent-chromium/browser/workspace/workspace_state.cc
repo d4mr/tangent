@@ -176,15 +176,27 @@ Status WorkspaceState::RemoveSpace(const SpaceId& space_id) {
   return Status::kOk;
 }
 
-Status WorkspaceState::RebindSpaceProfile(const SpaceId& space_id,
-                                          ProfileKey profile_key) {
+Status WorkspaceState::ValidateRebindSpaceProfile(
+    const SpaceId& space_id,
+    const ProfileKey& profile_key) const {
   if (IsEmpty(profile_key)) {
     return Status::kInvalidArgument;
   }
-  auto it = spaces_.find(space_id);
+  const auto it = spaces_.find(space_id);
   if (it == spaces_.end()) {
     return Status::kNotFound;
   }
+  return Status::kOk;
+}
+
+Status WorkspaceState::RebindSpaceProfile(const SpaceId& space_id,
+                                          ProfileKey profile_key) {
+  const Status validation =
+      ValidateRebindSpaceProfile(space_id, profile_key);
+  if (validation != Status::kOk) {
+    return validation;
+  }
+  auto it = spaces_.find(space_id);
   if (it->second.profile_key == profile_key) {
     return Status::kOk;
   }

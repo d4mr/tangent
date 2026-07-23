@@ -131,10 +131,17 @@ class TangentBrowserView : public BrowserView,
   // active space.
   void SyncSavedTabsToGpui();
 
-  // Recompute the DISPLAYED SPACE's empty state from the committed space
-  // host's TabStripModel; enters/exits the GPUI Landing accordingly. Public
-  // because the workspace projection sink runs it in the committed fan-out.
+  enum class CommittedSurface {
+    kLanding,
+    kContent,
+    kRemoteActive,
+    kAttachmentUnverified,
+  };
+
+  // Purely project THIS viewport's committed DisplayedPresentation plus its
+  // checked native receipt; host occupancy is never an input.
   void UpdateSpaceEmptyState();
+  CommittedSurface ProjectCommittedSurfaceForTesting() const;
 
   // Project DisplayedPresentation::RemoteActive into the pure-GPUI overlay
   // (or clear it for every other presentation). Runs before empty-state
@@ -339,8 +346,9 @@ class TangentBrowserView : public BrowserView,
 
  private:
   friend class TangentMediaController;
-  void InitializeWorkspaceViewport();
-  void InitGpuiBridge();
+  void InitializeWorkspaceViewport(bool allow_missing_gpui_for_testing = false);
+  bool InitGpuiBridge();
+  CommittedSurface ProjectCommittedSurface() const;
   // Runs after Chromium has finished constructing the Browser window and its
   // synchronous session-restore pass. AddedToWidget is too early for Browser
   // creation, host resolution, or BrowserWindowFeatures rebinding: those

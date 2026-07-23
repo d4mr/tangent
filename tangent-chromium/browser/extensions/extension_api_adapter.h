@@ -28,6 +28,8 @@ struct Tab;
 
 namespace tangent {
 
+struct LogicalTabSnapshot;
+
 // The sole adapter between Chromium's physical Browser/TabStripModel APIs and
 // Tangent's derived logical extension projection. Window = Space: one logical
 // window per live space host, under the space's profile. Internal space hosts
@@ -71,6 +73,21 @@ class TangentExtensionApi {
       content::BrowserContext* browser_context,
       bool include_incognito,
       int requested_index);
+  // Logical membership/order/group operations on a displayed favorite cannot
+  // delegate to its physical favorites-host WindowController. Returns true
+  // with an explicit extension error when the operation must be rejected.
+  static bool ShouldRejectFavoriteTopologyMutation(
+      int tab_id,
+      content::BrowserContext* browser_context,
+      bool include_incognito,
+      const std::string& operation,
+      std::string* error);
+  // Pure classification seam used by the production lookup above and
+  // topology tests. It performs no projection installation or mutation.
+  static bool IsUnsupportedFavoriteTopologyMutation(
+      const LogicalTabSnapshot& tab,
+      const std::string& operation,
+      std::string* error);
   static extensions::WindowController* ResolveWindow(Profile* profile,
                                                      int window_id,
                                                      bool include_incognito);

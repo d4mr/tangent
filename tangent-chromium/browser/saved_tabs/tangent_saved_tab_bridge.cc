@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <utility>
 
+#include "base/auto_reset.h"
 #include "base/check.h"
+#include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
@@ -16,6 +18,7 @@
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/browser/scoped_group_bookmark_actions.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 
 namespace tangent {
 namespace {
@@ -44,6 +47,32 @@ std::optional<base::Uuid> TabUuidOf(const bookmarks::BookmarkNode* node) {
   }
   base::Uuid uuid = base::Uuid::ParseLowercase(value);
   return uuid.is_valid() ? std::optional<base::Uuid>(uuid) : std::nullopt;
+}
+
+struct BoundaryLocation {
+  enum class Kind { kOutside, kSpace, kFavorites };
+  Kind kind = Kind::kOutside;
+  base::Uuid space_id;
+};
+
+BoundaryLocation LocationOf(const bookmarks::BookmarkNode* node) {
+  for (const bookmarks::BookmarkNode* current = node; current;
+       current = current->parent()) {
+    std::string value;
+    if (current->is_folder() &&
+        current->GetMetaInfo(kFavoritesKey, &value) &&
+        value == kFlagValue) {
+      return {BoundaryLocation::Kind::kFavorites, base::Uuid()};
+    }
+    if (current->is_folder() &&
+        current->GetMetaInfo(kSpaceUuidKey, &value)) {
+      base::Uuid space_id = base::Uuid::ParseLowercase(value);
+      return space_id.is_valid()
+                 ? BoundaryLocation{BoundaryLocation::Kind::kSpace, space_id}
+                 : BoundaryLocation{};
+    }
+  }
+  return {};
 }
 
 size_t DescendantCount(const bookmarks::BookmarkNode* folder) {
@@ -112,6 +141,7 @@ TangentSavedTabBridge::TangentSavedTabBridge(Profile* profile)
     // callback will not refire.
     state_ = State::kReady;
     NormalizeSubtree();
+    root_was_valid_ = LookupRoot().state == LookupState::kFound;
   }
 }
 
@@ -132,6 +162,9 @@ void TangentSavedTabBridge::RemoveObserver(Observer* observer) {
 
 std::optional<base::Uuid> TangentSavedTabBridge::SpaceFolderUuid(
     const base::Uuid& space_id) const {
+  if (projection_invalid_) {
+    return std::nullopt;
+  }
   FolderLookup lookup = LookupSpaceFolder(space_id);
   return lookup.state == LookupState::kFound
              ? std::optional<base::Uuid>(lookup.node->uuid())
@@ -141,6 +174,9 @@ std::optional<base::Uuid> TangentSavedTabBridge::SpaceFolderUuid(
 std::vector<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowsForSpace(
     const base::Uuid& space_id) const {
   std::vector<Row> rows;
+  if (projection_invalid_) {
+    return rows;
+  }
   FolderLookup lookup = LookupSpaceFolder(space_id);
   if (lookup.state == LookupState::kFound) {
     AppendRowsDepthFirst(lookup.node, /*is_favorite=*/false,
@@ -152,6 +188,9 @@ std::vector<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowsForSpace(
 std::vector<TangentSavedTabBridge::Row> TangentSavedTabBridge::FavoriteRows()
     const {
   std::vector<Row> rows;
+  if (projection_invalid_) {
+    return rows;
+  }
   FolderLookup lookup = LookupFavoritesFolder();
   if (lookup.state == LookupState::kFound) {
     // Favorites are tiles: no folder rows, degenerate (sync-created)
@@ -165,6 +204,9 @@ std::vector<TangentSavedTabBridge::Row> TangentSavedTabBridge::FavoriteRows()
 std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForSavedId(
     const base::Uuid& space_id,
     const base::Uuid& saved_id) const {
+  if (projection_invalid_) {
+    return std::nullopt;
+  }
   bool is_favorite = false;
   const bookmarks::BookmarkNode* node =
       NodeForSavedId(space_id, saved_id, &is_favorite);
@@ -174,7 +216,7 @@ std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForSavedId(
 std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForTabId(
     const base::Uuid& space_id,
     const base::Uuid& tab_id) const {
-  if (!ready() || !tab_id.is_valid()) {
+  if (projection_invalid_ || !ready() || !tab_id.is_valid()) {
     return std::nullopt;
   }
   FolderLookup space = LookupSpaceFolder(space_id);
@@ -265,6 +307,7 @@ bool TangentSavedTabBridge::SetFavorite(const base::Uuid& space_id,
   }
   // One atomic, observed, synced move. Membership is the only favorite
   // authority; destination child order is the only favorite order.
+  base::AutoReset<bool> internal_move(&bookmark_mutation_in_progress_, true);
   model_->Move(node, target, target->children().size());
   return true;
 }
@@ -503,12 +546,17 @@ bool TangentSavedTabBridge::IsFavoriteTransactionProjectionSuppressed() {
 
 void TangentSavedTabBridge::BookmarkModelChanged() {
   // Funnel for mutations without a scoped override (e.g. remove-all).
+  if (RefreshRootValidityAndNotify()) {
+    return;
+  }
   NotifyChanged();
 }
 
 void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
   state_ = State::kReady;
   NormalizeSubtree();
+  root_was_valid_ = LookupRoot().state == LookupState::kFound;
+  projection_invalid_ = false;
   NotifyChanged();
 }
 
@@ -533,7 +581,7 @@ void TangentSavedTabBridge::BookmarkNodeAdded(
     const bookmarks::BookmarkNode* parent,
     size_t index,
     bool added_by_user) {
-  if (!IsInTangentSubtree(parent)) {
+  if (RefreshRootValidityAndNotify() || !IsInTangentSubtree(parent)) {
     return;
   }
   // Sync-created rows arrive without local Tangent identity; mint it at the
@@ -548,6 +596,9 @@ void TangentSavedTabBridge::BookmarkNodeRemoved(
     const bookmarks::BookmarkNode* node,
     const std::set<GURL>& removed_urls,
     const base::Location& location) {
+  if (RefreshRootValidityAndNotify()) {
+    return;
+  }
   if (IsInTangentSubtree(parent)) {
     NotifyChanged();
   }
@@ -558,6 +609,61 @@ void TangentSavedTabBridge::BookmarkNodeMoved(
     size_t old_index,
     const bookmarks::BookmarkNode* new_parent,
     size_t new_index) {
+  if (RefreshRootValidityAndNotify()) {
+    return;
+  }
+  if (new_index >= new_parent->children().size()) {
+    return;
+  }
+  const bookmarks::BookmarkNode* moved =
+      new_parent->children()[new_index].get();
+  const BoundaryLocation old_location = LocationOf(old_parent);
+  const BoundaryLocation new_location = LocationOf(new_parent);
+  const bool crosses_favorite_boundary =
+      moved->is_url() && old_location.kind != new_location.kind &&
+      (old_location.kind == BoundaryLocation::Kind::kFavorites ||
+       new_location.kind == BoundaryLocation::Kind::kFavorites) &&
+      (old_location.kind == BoundaryLocation::Kind::kSpace ||
+       new_location.kind == BoundaryLocation::Kind::kSpace);
+  if (crosses_favorite_boundary && !favorite_projection_suppressed_ &&
+      !bookmark_mutation_in_progress_) {
+    const std::optional<base::Uuid> tab_id = TabUuidOf(moved);
+    const base::Uuid space_id =
+        new_location.kind == BoundaryLocation::Kind::kSpace
+            ? new_location.space_id
+            : old_location.space_id;
+    if (!tab_id || !space_id.is_valid()) {
+      projection_invalid_ = true;
+      LOG(ERROR) << "tangent-diag: external favorite-boundary move lacked "
+                    "valid Tangent identity; publishing empty saved projection";
+      NotifyChanged();
+      return;
+    }
+    const bool favorite =
+        new_location.kind == BoundaryLocation::Kind::kFavorites;
+    TangentWorkspaceService::GetInstance()->SetFavorite(
+        space_id.AsLowercaseString(), moved->uuid().AsLowercaseString(),
+        tab_id->AsLowercaseString(), favorite,
+        base::BindOnce(
+            [](base::WeakPtr<TangentSavedTabBridge> bridge,
+               workspace::FavoriteMutationOutcome outcome) {
+              if (!bridge) {
+                return;
+              }
+              const bool committed =
+                  outcome == workspace::FavoriteMutationOutcome::kCommitted;
+              bridge->projection_invalid_ = !committed;
+              if (!committed) {
+                LOG(ERROR) << "tangent-diag: external favorite-boundary "
+                              "transaction failed outcome="
+                           << static_cast<int>(outcome)
+                           << "; publishing empty saved projection";
+              }
+              bridge->NotifyChanged();
+            },
+            weak_factory_.GetWeakPtr()));
+    return;
+  }
   if (IsInTangentSubtree(old_parent) || IsInTangentSubtree(new_parent)) {
     NotifyChanged();
   }
@@ -565,6 +671,9 @@ void TangentSavedTabBridge::BookmarkNodeMoved(
 
 void TangentSavedTabBridge::BookmarkNodeChanged(
     const bookmarks::BookmarkNode* node) {
+  if (RefreshRootValidityAndNotify()) {
+    return;
+  }
   if (IsInTangentSubtree(node)) {
     NotifyChanged();
   }
@@ -572,6 +681,9 @@ void TangentSavedTabBridge::BookmarkNodeChanged(
 
 void TangentSavedTabBridge::BookmarkMetaInfoChanged(
     const bookmarks::BookmarkNode* node) {
+  if (RefreshRootValidityAndNotify()) {
+    return;
+  }
   if (IsInTangentSubtree(node)) {
     NotifyChanged();
   }
@@ -611,6 +723,28 @@ TangentSavedTabBridge::FolderLookup TangentSavedTabBridge::LookupRoot() const {
     return {};
   }
   return LookupTaggedChild(model_->other_node(), kRootKey, kFlagValue);
+}
+
+bool TangentSavedTabBridge::RefreshRootValidityAndNotify() {
+  if (!ready()) {
+    return false;
+  }
+  const FolderLookup root = LookupRoot();
+  const bool valid = root.state == LookupState::kFound;
+  if (valid == root_was_valid_) {
+    return false;
+  }
+  root_was_valid_ = valid;
+  projection_invalid_ = !valid;
+  if (!valid) {
+    LOG(ERROR) << "tangent-diag: tagged Tangent bookmark root was removed, "
+                  "moved, or corrupted; publishing empty saved projection";
+  } else {
+    VLOG(1) << "tangent-diag: tagged Tangent bookmark root restored; "
+               "republishing saved projection";
+  }
+  NotifyChanged();
+  return true;
 }
 
 TangentSavedTabBridge::FolderLookup

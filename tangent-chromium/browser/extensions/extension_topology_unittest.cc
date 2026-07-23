@@ -20,6 +20,7 @@
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "tangent/browser/extensions/extension_api_adapter.h"
 
 namespace tangent {
 
@@ -784,6 +785,7 @@ TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
 
   // The favorite becomes the displayed tab: appended last, active.
   AddTab(state, favorite_instance);
+  state.tabs.back().is_favorite = true;
   state.active_index = 1;
   topology_->EmitDiffs();
 
@@ -799,6 +801,20 @@ TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
   EXPECT_EQ(with_favorite->active_tab, favorite_tab->extension_tab_id);
   EXPECT_EQ(favorite_tab->index, 1u);
   EXPECT_TRUE(favorite_tab->active);
+  std::string topology_error;
+  for (const std::string& operation :
+       {"duplicate", "move", "group", "ungroup"}) {
+    topology_error.clear();
+    EXPECT_TRUE(
+        TangentExtensionApi::IsUnsupportedFavoriteTopologyMutation(
+            *favorite_tab, operation, &topology_error));
+    EXPECT_FALSE(topology_error.empty());
+  }
+  const std::optional<LogicalTabSnapshot> space_tab =
+      topology_->TabForContents(host_tab);
+  ASSERT_TRUE(space_tab);
+  EXPECT_FALSE(TangentExtensionApi::IsUnsupportedFavoriteTopologyMutation(
+      *space_tab, "move", &topology_error));
   EXPECT_GE(CountEvents(Kind::kTabCreated), 1u);
   EXPECT_GE(CountEvents(Kind::kTabActivated), 1u);
 

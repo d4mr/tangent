@@ -382,11 +382,14 @@ void TransplantController::Attach(content::WebContents* contents,
     return;
   }
   if (!is_split() && panes_[0].contents == contents) {
-    // Already recorded — but the NSView may have been re-claimed by the
-    // home's hidden BrowserView since (host activation change). Re-assert
-    // instead of blindly no-opping. (A SPLIT presenting this contents does
-    // NOT take this path: a Single request against a Split must collapse.)
-    ReassertAttached();
+    // Retained pointers are not a refresh receipt. Verify the NativeViewHost
+    // binding and actual AppKit parentage before reporting success. (A SPLIT
+    // presenting this contents does NOT take this path: a Single request
+    // against a Split must collapse.)
+    const AttachmentReceipt receipt = ReassertAttached();
+    if (!receipt.verified || receipt.pane_count != 1) {
+      return;
+    }
     if (focus) {
       contents->Focus();
     }
@@ -420,9 +423,14 @@ bool TransplantController::ReplaceAttached(content::WebContents* new_contents,
     return false;
   }
   if (!is_split() && panes_[0].contents == new_contents) {
-    // Cheap no-op unless the host's hidden BrowserView re-claimed the NSView
-    // on a host activation change — then re-parent it back to the island.
-    ReassertAttached();
+    // Cheap no-op only after the retained native attachment is verified.
+    const AttachmentReceipt receipt = ReassertAttached();
+    if (!receipt.verified || receipt.pane_count != 1) {
+      if (previous_restored) {
+        *previous_restored = false;
+      }
+      return false;
+    }
     return panes_[0].contents == new_contents;
   }
 
@@ -470,7 +478,13 @@ bool TransplantController::ReplaceAttachedSplit(
     // same-contents funnel.
     active_pane_ = active_pane;
     split_ratio_ = split_ratio;
-    ReassertAttached();
+    const AttachmentReceipt receipt = ReassertAttached();
+    if (!receipt.verified || receipt.pane_count != 2) {
+      if (previous_restored) {
+        *previous_restored = false;
+      }
+      return false;
+    }
     host_view_->InvalidateLayout();
     return true;
   }
@@ -509,21 +523,28 @@ void TransplantController::Detach() {
   active_pane_ = 0;
 }
 
-void TransplantController::ReassertAttached() {
+AttachmentReceipt TransplantController::ReassertAttached() {
+  AttachmentReceipt receipt;
+  receipt.active_pane = active_pane_;
   if (!host_view_ || !host_view_->GetWidget()) {
-    return;
+    return receipt;
   }
   NSWindow* island_window =
       host_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
   if (!island_window) {
-    return;
+    return receipt;
   }
+  bool verified = true;
   for (Pane& pane : panes_) {
     if (!pane.contents) {
       continue;
     }
+    ++receipt.pane_count;
     NSView* contents_view = pane.contents->GetNativeView().GetNativeNSView();
-    if (!contents_view) {
+    const gfx::NativeView native_view = pane.contents->GetNativeView();
+    if (!contents_view || !pane.host ||
+        pane.host->native_view() != native_view) {
+      verified = false;
       continue;
     }
     if ([contents_view window] == island_window) {
@@ -550,6 +571,7 @@ void TransplantController::ReassertAttached() {
       }
       continue;
     }
+    verified = false;
     // Post-seam invariant: native view attachment has ONE writer — this
     // controller. The hidden-BrowserView steal is prevented at the source
     // (ShouldBindActiveContentsToBrowserView), so a foreign parent here is an
@@ -562,6 +584,8 @@ void TransplantController::ReassertAttached() {
                 << " vis="
                 << static_cast<int>(pane.contents->GetVisibility());
   }
+  receipt.verified = verified && receipt.pane_count > 0;
+  return receipt;
 }
 
 void TransplantController::OnPaneContentsDestroyed(
