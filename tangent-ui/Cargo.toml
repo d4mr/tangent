@@ -41,3 +41,12 @@ uuid = { version = "1", features = ["v4"] }
 core-video = "0.5.2"
 io-surface = "0.16"
 core-foundation = "0.10"
+
+# macOS 26+/27 dyld rejects dylibs whose LC_SYMTAB string pool is not 8-byte
+# aligned ("mis-aligned LINKEDIT string pool"). Cargo's release default
+# (strip = "debuginfo", since Rust 1.77) runs llvm-strip, which rewrites
+# __LINKEDIT misaligned; the linker's own output is fine. Upstream:
+# rust-lang/rust#157750, fixed by llvm/llvm-project#203680.
+# Stripping stays off until the pinned toolchain carries that fix.
+[profile.release]
+strip = "none"
