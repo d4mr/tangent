@@ -88,6 +88,17 @@ class TangentDevToolsDockPresenter {
       content::WebContents* frontend,
       const DevToolsContentsResizingStrategy& strategy);
   void DetachPane(int pane);
+
+  // GEOMETRY-only update for an ALREADY-bound pane: the resize-drag path.
+  // Dock topology (which frontend is presented where) is unchanged, so this
+  // deliberately skips the coordinator's detach/attach + receipt
+  // verification and just re-partitions the pane it already owns. Returns
+  // false when no pane holds exactly this (inspected, frontend) binding —
+  // the caller must then run the full topology refresh.
+  bool UpdateStrategyForBoundPane(
+      content::WebContents* inspected,
+      content::WebContents* frontend,
+      const DevToolsContentsResizingStrategy& strategy);
   void DetachAll();
   bool SetScrimVisibilityForFrontend(content::WebContents* frontend,
                                      bool visible);
@@ -99,6 +110,11 @@ class TangentDevToolsDockPresenter {
     base::WeakPtr<content::WebContents> frontend;
     DevToolsContentsResizingStrategy strategy;
     std::unique_ptr<views::ExternalFocusTracker> focus_tracker;
+    // Last geometry this pane was laid out with, so a strategy-only change
+    // (a resize drag) can re-partition in place — see
+    // UpdateStrategyForBoundPane.
+    gfx::Rect last_pane_bounds;
+    raw_ptr<views::View> last_inspected_host = nullptr;
   };
 
   bool IsValidPane(int pane) const;

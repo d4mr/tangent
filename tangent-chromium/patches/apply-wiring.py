@@ -30,6 +30,19 @@ PATCHES = []
 # first, then let the current minimal tuple below apply uniformly.
 TRANSITIONS = [
     (
+        "chrome/browser/devtools/devtools_window_views.cc",
+        "void DevToolsWindow::UpdateBrowserWindow() {\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "      ->RequestRefresh(GetInspectedWebContents());\n"
+        "}\n",
+        "void DevToolsWindow::UpdateBrowserWindow() {\n"
+        "  // Resize-drag rate: geometry-only, falling back to the serialized\n"
+        "  // topology refresh when the binding is not already in place.\n"
+        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
+        "      ->RequestGeometryUpdate(GetInspectedWebContents());\n"
+        "}\n",
+    ),
+    (
         "chrome/browser/devtools/devtools_ui_controller.cc",
         '#include "chrome/browser/ui/views/frame/scrim_view.h"\n'
         '#include "tangent/browser/tangent_headless_registry.h"\n',
@@ -3067,12 +3080,12 @@ EDITS = [
         "  }\n"
         "}\n",
         "void DevToolsWindow::UpdateBrowserWindow() {\n"
+        "  // Resize-drag rate: geometry-only, falling back to the serialized\n"
+        "  // topology refresh when the binding is not already in place.\n"
         "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "      ->RequestRefresh(GetInspectedWebContents());\n"
+        "      ->RequestGeometryUpdate(GetInspectedWebContents());\n"
         "}\n",
-        "void DevToolsWindow::UpdateBrowserWindow() {\n"
-        "  tangent::TangentDevToolsDockCoordinator::GetInstance()\n"
-        "      ->RequestRefresh(GetInspectedWebContents());",
+        "->RequestGeometryUpdate(GetInspectedWebContents());",
     ),
     (
         "chrome/browser/devtools/devtools_window_testing.h",

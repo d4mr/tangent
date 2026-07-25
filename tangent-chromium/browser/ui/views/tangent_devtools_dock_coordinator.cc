@@ -95,6 +95,34 @@ TangentDevToolsDockCoordinator::PresentationBrowserForContents(
   return owner && !IsInternalBrowser(owner) ? owner : nullptr;
 }
 
+void TangentDevToolsDockCoordinator::RequestGeometryUpdate(
+    content::WebContents* inspected_contents) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  if (!inspected_contents) {
+    return;
+  }
+  const DisplayContext context =
+      DisplayContextRegistry::GetInstance()->ForContents(inspected_contents);
+  TangentBrowserView* view =
+      context.contents == inspected_contents
+          ? TangentViewFor(context.viewport_browser)
+          : nullptr;
+  TangentDevToolsDockPresenter* presenter =
+      view ? view->devtools_dock_presenter() : nullptr;
+  if (presenter) {
+    DevToolsContentsResizingStrategy strategy;
+    content::WebContents* frontend =
+        DevToolsWindow::GetInTabWebContents(inspected_contents, &strategy);
+    if (presenter->UpdateStrategyForBoundPane(inspected_contents, frontend,
+                                              strategy)) {
+      return;
+    }
+  }
+  // Binding is not what a geometry update assumed (dock/undock, displacement,
+  // claim transfer): the gateway remains the sole topology authority.
+  RequestRefresh(inspected_contents);
+}
+
 void TangentDevToolsDockCoordinator::RequestRefresh(
     content::WebContents* changed_contents) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);

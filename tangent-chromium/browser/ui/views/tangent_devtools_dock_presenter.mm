@@ -294,6 +294,38 @@ DevToolsDockAttachmentReceipt TangentDevToolsDockPresenter::VerifyPane(
   return receipt;
 }
 
+bool TangentDevToolsDockPresenter::UpdateStrategyForBoundPane(
+    content::WebContents* inspected,
+    content::WebContents* frontend,
+    const DevToolsContentsResizingStrategy& strategy) {
+  if (!inspected || !frontend) {
+    return false;
+  }
+  for (int pane = 0; pane < static_cast<int>(panes_.size()); ++pane) {
+    PaneEndpoint& endpoint = panes_[pane];
+    if (endpoint.inspected.get() != inspected ||
+        endpoint.frontend.get() != frontend || !endpoint.web_view ||
+        !endpoint.web_view->GetVisible()) {
+      continue;
+    }
+    // Binding matches: this is a pure geometry change.
+    if (endpoint.strategy.Equals(strategy)) {
+      return true;
+    }
+    endpoint.strategy.CopyFrom(strategy);
+    if (endpoint.last_inspected_host && !endpoint.last_pane_bounds.IsEmpty()) {
+      // Re-partition this pane only. A full InvalidateLayout would re-run
+      // the whole frame (island rect, transplant hosts, GPUI content-bounds
+      // push) on every drag delta — that is what made resize drags crawl.
+      LayoutPane(pane, endpoint.last_pane_bounds, endpoint.last_inspected_host);
+    } else {
+      browser_view_->InvalidateLayout();
+    }
+    return true;
+  }
+  return false;
+}
+
 void TangentDevToolsDockPresenter::LayoutPane(
     int pane,
     const gfx::Rect& pane_bounds,
@@ -302,6 +334,10 @@ void TangentDevToolsDockPresenter::LayoutPane(
     return;
   }
   PaneEndpoint& endpoint = panes_[pane];
+  // Remember the geometry so a strategy-only change can re-partition
+  // without a full BrowserView relayout (UpdateStrategyForBoundPane).
+  endpoint.last_pane_bounds = pane_bounds;
+  endpoint.last_inspected_host = inspected_host;
   if (!endpoint.web_view || !endpoint.web_view->GetVisible() ||
       !endpoint.web_view->web_contents()) {
     inspected_host->SetBoundsRect(pane_bounds);

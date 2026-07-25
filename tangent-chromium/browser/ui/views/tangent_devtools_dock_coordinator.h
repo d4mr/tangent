@@ -41,6 +41,13 @@ class TangentDevToolsDockCoordinator {
   // unwound before the posted drain attaches or detaches a WebView.
   void RequestRefresh(content::WebContents* changed_contents = nullptr);
 
+  // Resize-drag path: DevTools reports new inspected-page bounds many times
+  // per second while the divider is dragged. Dock TOPOLOGY cannot change on
+  // those calls, so this updates the already-bound pane's geometry in place
+  // and falls back to the full serialized refresh only when the binding is
+  // not what the geometry update expects.
+  void RequestGeometryUpdate(content::WebContents* inspected_contents);
+
   // Synchronous teardown gateway. Called before the viewport transplant and
   // child tree are retired.
   void DetachViewport(TangentBrowserView* viewport);
