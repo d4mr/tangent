@@ -607,9 +607,7 @@ impl ThemePickerView {
         let target = self.target;
         if let (Some(target), Some((id, theme))) = (target, self.edit_target_space_theme(|t| {
             // Presets replace the COLOR; the one material strength survives.
-            let translucency = t.translucency;
-            *t = preset.space_theme();
-            t.translucency = translucency;
+            t.apply_preset(preset);
         })) {
             self.working = Some(Working {
                 target,

@@ -175,6 +175,19 @@ impl SpaceTheme {
         next
     }
 
+    /// Apply a preset's color/appearance/grain recipe without touching the
+    /// independently owned Glass knob. This is the sole preset-replacement
+    /// transform used by the picker; the append-only mirror fields are
+    /// normalized from the authoritative `translucency` value at the same
+    /// boundary.
+    pub fn apply_preset(&mut self, preset: ThemePreset) {
+        let translucency = self.translucency.clamp(0.0, 1.0);
+        *self = preset.space_theme();
+        self.translucency = translucency;
+        self.sidebar_glass = translucency;
+        self.palette_glass = translucency;
+    }
+
     /// Cheap fuzzy equality for preset matching (the full seed list + grain +
     /// appearance). Translucency is deliberately independent: changing the
     /// window glass must not erase the selected color preset. The list
@@ -1285,10 +1298,9 @@ fn sample_stops(stops: &[Hsla], frac: f32) -> Hsla {
     }
 }
 
-/// Ink colors for the URL strip, chosen to CONTRAST the strip's actual
-/// background — which is the page's theme-color, not the space ink. Without
-/// this a light page (Google, Wikipedia, most of the web) paints white glyphs
-/// and white text on a near-white strip.
+/// Ink colors for the frame's URL row, chosen to contrast the row's actual
+/// material including its glass alpha. The material can sit over any desktop,
+/// so polarity is resolved from the effective composite rather than hue alone.
 #[derive(Clone, Copy)]
 pub struct StripInk {
     /// Nav glyphs + the URL text on hover (primary).
@@ -1299,17 +1311,13 @@ pub struct StripInk {
     pub hover_fill: Hsla,
     /// Pressed / held fill behind strip controls (deeper than hover).
     pub active_fill: Hsla,
-    /// The strip's bottom hairline.
-    pub border: Hsla,
 }
 
 impl Theme {
-    /// Resolve strip ink from the strip's background — the EFFECTIVE
-    /// background: a translucent strip (glass themes) is judged by its
-    /// worst-case composite over the unknown backdrop, in oklch L (the
-    /// effective-background principle), not by its own color alone. For an
-    /// opaque bg this reduces to the old luminance split: the polarity whose
-    /// worst-case APCA-approximate contrast is higher wins.
+    /// Resolve URL-row ink from the row's material, the EFFECTIVE background: a
+    /// translucent frame (glass themes) is judged by its worst-case composite
+    /// over the unknown backdrop, in oklch L, not by its own color alone: the
+    /// polarity whose worst-case APCA-approximate contrast is higher wins.
     pub fn strip_ink(&self, bg: Hsla) -> StripInk {
         let bg_l = Oklch::from_hsla(bg).l;
         let light_ink_lc = oklch::worst_case_lc(bg_l, bg.a, oklch::l_of_srgb_grey(0.95));
@@ -1320,23 +1328,18 @@ impl Theme {
                 muted: gpui::hsla(0.0, 0.0, 0.45, 1.0),
                 hover_fill: gpui::hsla(0.0, 0.0, 0.0, 0.05),
                 active_fill: gpui::hsla(0.0, 0.0, 0.0, 0.09),
-                border: gpui::hsla(0.0, 0.0, 0.0, 0.08),
             }
         } else {
-            // Light ink, HARD-CODED — never the theme's text/surface tokens.
-            // Those follow the FRAME surface's polarity: on a light theme
-            // `text_primary` is dark (L 0.10), so reusing it here painted
-            // dark glyphs on a dark page-theme-color plate (Google dark mode
-            // under a light lavender frame). The strip's ink must follow the
-            // strip's OWN plate, so both branches pin their ramps. Values
-            // match the theme's white-ink ramp exactly,
-            // so dark themes render byte-identically to before.
+            // Light ink is pinned to the effective material pole. Values
+            // Primary stays at L 0.95. The URL-rest/placeholder step is L 0.84:
+            // stronger than the frame's ordinary secondary so it clears the
+            // normal-text bar at the default 0.35 Glass value over a bright
+            // backdrop. Hover/active remain white at 0.06/0.14.
             StripInk {
                 text: gpui::hsla(0.0, 0.0, 0.95, 1.0),
-                muted: gpui::hsla(0.0, 0.0, 0.78, 1.0),
+                muted: gpui::hsla(0.0, 0.0, 0.84, 1.0),
                 hover_fill: gpui::hsla(0.0, 0.0, 1.0, 0.06),
                 active_fill: gpui::hsla(0.0, 0.0, 1.0, 0.14),
-                border: gpui::hsla(0.0, 0.0, 1.0, 0.10),
             }
         }
     }
@@ -1878,6 +1881,55 @@ mod tests {
             .push(oklch::constrain(0.28, 0.85, 152.0).to_hsla());
         assert!(!multi.approx_eq(&SpaceTheme::default_dark()));
         assert!(multi.next_preset().approx_eq(&ring[1]));
+    }
+
+    #[test]
+    fn applying_a_preset_preserves_and_normalizes_glass() {
+        let preset = PRESETS
+            .iter()
+            .find(|preset| preset.name == "Linen")
+            .copied()
+            .expect("Linen preset exists");
+        let mut theme = SpaceTheme::default_dark();
+        theme.translucency = 0.63;
+        // Simulate stale append-only mirrors: preset application normalizes
+        // them from the authoritative Glass knob.
+        theme.sidebar_glass = 0.12;
+        theme.palette_glass = 0.91;
+
+        theme.apply_preset(preset);
+
+        assert!(theme.approx_eq(&preset.space_theme()));
+        assert_eq!(theme.translucency, 0.63);
+        assert_eq!(theme.sidebar_glass, 0.63);
+        assert_eq!(theme.palette_glass, 0.63);
+    }
+
+    #[test]
+    fn default_draft_glass_frame_ink_survives_a_bright_backdrop() {
+        let input = SpaceTheme {
+            translucency: 0.35,
+            sidebar_glass: 0.35,
+            palette_glass: 0.35,
+            ..SpaceTheme::default_dark()
+        };
+        let theme = Theme::resolve(&input);
+        // The default is flat, so this is the exact material painted by both
+        // top bands. Composite it over the hostile bright-wallpaper pole.
+        let material = theme.frame_color_at(0.03);
+        let effective_bg_l =
+            oklch::effective_l(Oklch::from_hsla(material).l, material.a, 1.0);
+        let ink = theme.strip_ink(material);
+        for (label, color) in [
+            ("top-bar ink", ink.text),
+            ("URL placeholder", ink.muted),
+        ] {
+            let lc = oklch::lc_approx(Oklch::from_hsla(color).l, effective_bg_l).abs();
+            assert!(
+                lc >= oklch::LC_NORMAL_TEXT,
+                "{label} Lc {lc} below normal-text threshold over bright backdrop"
+            );
+        }
     }
 
     /// Ink legibility over the resolved frame, checked in OKLCH lightness

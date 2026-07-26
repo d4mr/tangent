@@ -19,6 +19,19 @@ const PRESET_ICONS: &[&str] = &[
     "phosphor:game-controller",
 ];
 
+const DRAFT_DEFAULT_TRANSLUCENCY: f32 = 0.35;
+
+/// The create-space command's initial theme. This is deliberately local to
+/// the draft: presets remain color/appearance/grain recipes and applying one
+/// must preserve the target's independently chosen Glass value.
+fn default_draft_theme() -> crate::theme::SpaceTheme {
+    let mut theme = crate::theme::SpaceTheme::default();
+    theme.translucency = DRAFT_DEFAULT_TRANSLUCENCY;
+    theme.sidebar_glass = DRAFT_DEFAULT_TRANSLUCENCY;
+    theme.palette_glass = DRAFT_DEFAULT_TRANSLUCENCY;
+    theme
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct SpaceDraft {
     pub name: String,
@@ -214,7 +227,7 @@ impl SpaceDraftController {
                 icon,
                 profile_key: profile.key,
                 profile_name: profile.name,
-                theme: crate::theme::SpaceTheme::default(),
+                theme: default_draft_theme(),
             },
             error: None,
         });
@@ -506,10 +519,14 @@ impl SidebarView {
                 .clamp(0.0, 1.0),
         );
         let open = if self.illustration_hovered { t } else { 1.0 - t };
+        // Rest is already partially open; hover completes the fan. Keep
+        // `open` itself unchanged for the grayscale-under-color ramp and the
+        // centre-card lift.
+        let spread = 0.5 + 0.5 * open;
         let card = |emoji, size: f32, x: f32, y: f32, angle: f32| {
             div()
                 .absolute()
-                .left(px(50.0 + x * open - size * 0.5))
+                .left(px(50.0 + x * spread - size * 0.5))
                 .top(px(8.0 + y * open))
                 .w(px(size))
                 .h(px(size * 1.27))
@@ -534,8 +551,8 @@ impl SidebarView {
             }))
             // GPUI paints later siblings above earlier ones: both fanned side
             // cards paint first, then the center card paints in front.
-            .child(card("🌴", 44.0, -23.0, 2.0, -12.0 - 4.0 * open))
-            .child(card("📚", 44.0, 23.0, 2.0, 12.0 + 4.0 * open))
+            .child(card("🌴", 44.0, -23.0, 2.0, -9.0 - 8.0 * open))
+            .child(card("📚", 44.0, 23.0, 2.0, 9.0 + 8.0 * open))
             .child(card("💻", 48.0, 0.0, -5.0, 0.0))
             .into_any_element()
     }
@@ -563,8 +580,8 @@ impl SidebarView {
                 .relative()
                 .w_full()
                 .h(px(52.0))
-                .px(px(12.0))
-                .rounded(px(12.0))
+                .px(px(14.0))
+                .rounded(resolved.radius.md)
                 .bg(resolved.surface_active)
                 .flex()
                 .items_center()
@@ -582,7 +599,7 @@ impl SidebarView {
             .child(self.render_space_illustration(cx))
             .child(
                 div()
-                    .mt(px(12.0))
+                    .mt(px(20.0))
                     .text_size(px(20.0))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(resolved.text_primary)
@@ -600,11 +617,11 @@ impl SidebarView {
             )
             .child(
                 div()
-                    .mt(px(42.0))
+                    .mt(px(40.0))
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .child(
                         row("space-ftux-name")
                             .child(
@@ -656,12 +673,12 @@ impl SidebarView {
                             .child(crate::icons::icon(
                                 crate::icons::USER_ROUND,
                                 px(15.0),
-                                resolved.text_muted,
+                                resolved.text_secondary,
                             ))
                             .child(
                                 div()
                                     .text_size(theme.text.sidebar_row)
-                                    .text_color(resolved.text_secondary)
+                                    .text_color(resolved.text_primary)
                                     .child("Profile"),
                             )
                             .child(
@@ -676,6 +693,7 @@ impl SidebarView {
                                             .px(px(9.0))
                                             .rounded_full()
                                             .bg(resolved.surface_hover)
+                                            .text_color(resolved.text_primary)
                                             .flex()
                                             .items_center()
                                             .gap(px(5.0))
@@ -815,12 +833,12 @@ impl SidebarView {
                             .child(crate::icons::icon(
                                 crate::icons::PALETTE,
                                 px(15.0),
-                                resolved.text_muted,
+                                resolved.text_secondary,
                             ))
                             .child(
                                 div()
                                     .text_size(theme.text.sidebar_row)
-                                    .text_color(resolved.text_secondary)
+                                    .text_color(resolved.text_primary)
                                     .child("Choose a Theme"),
                             ),
                     ),
@@ -841,7 +859,7 @@ impl SidebarView {
                     // Slimmer than the 52px rows: a primary button that is
                     // chunkier than the fields above it reads as a slab.
                     .h(px(44.0))
-                    .rounded(px(12.0))
+                    .rounded(resolved.radius.md)
                     .bg(if submitting {
                         resolved.surface_active
                     } else {
@@ -1348,6 +1366,23 @@ mod tests {
         assert!(controller.is_open());
         assert!(controller.finish(generation, None));
         assert!(!controller.is_open());
+    }
+
+    #[test]
+    fn new_draft_default_resolves_with_ruled_glass() {
+        let mut controller = SpaceDraftController::default();
+        controller.open(profile(), "phosphor:house".into());
+        let draft = controller.draft().unwrap();
+        assert_eq!(draft.theme.translucency, DRAFT_DEFAULT_TRANSLUCENCY);
+        assert_eq!(draft.theme.sidebar_glass, DRAFT_DEFAULT_TRANSLUCENCY);
+        assert_eq!(draft.theme.palette_glass, DRAFT_DEFAULT_TRANSLUCENCY);
+
+        let resolved = crate::theme::Theme::resolve(&draft.theme);
+        assert_eq!(resolved.translucency, DRAFT_DEFAULT_TRANSLUCENCY);
+        assert!(
+            (resolved.frame_base.a - (1.0 - 0.82 * DRAFT_DEFAULT_TRANSLUCENCY)).abs()
+                < 1e-6
+        );
     }
 
     #[test]

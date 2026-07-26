@@ -1260,7 +1260,8 @@ pub(crate) fn frame_fill_children(
 /// precisely at the island's top/bottom edges.
 ///
 /// The `island` rect the renderer passes is [`island_shadow_surface`] — the
-/// UNION of the URL-bar strip and the content cutout, not the cutout alone.
+/// actual web-content cutout. The URL row is frame material and belongs to the
+/// band above the island.
 pub(crate) fn island_shadow_bands(
     viewport: gpui::Size<gpui::Pixels>,
     island: gpui::Bounds<gpui::Pixels>,
@@ -1291,25 +1292,22 @@ pub(crate) fn island_shadow_bands(
     ]
 }
 
-/// The rect the island shadow wraps: the URL-bar strip and the web-content
-/// cutout as ONE surface — x from the sidebar's right edge to the right
-/// frame gutter, y from the top frame gutter to the bottom one. The strip
-/// carries the surface's rounded top corners (top_bar.rs paints them; the
-/// corner ring at `edge - radius` traces the same outline), so the shadow
-/// must start at the strip's top edge (`edge`), NOT at the content cutout's
-/// (`edge + bar_height`). Starting at the cutout painted the top band's
-/// falloff INTO the strip — a shadow visually separating the URL bar from
-/// the page it belongs to.
+/// The rect the island shadow wraps: the actual web-content cutout — x from
+/// the sidebar's right edge to the right frame gutter, y below the frame's URL
+/// row to the bottom gutter. The URL row now belongs to the continuous frame
+/// material, so the content shadow starts at the real content boundary.
 pub(crate) fn island_shadow_surface(
     viewport: gpui::Size<gpui::Pixels>,
     sidebar_width: gpui::Pixels,
     edge: gpui::Pixels,
+    bar_height: gpui::Pixels,
 ) -> gpui::Bounds<gpui::Pixels> {
+    let content_top = edge + bar_height;
     gpui::Bounds::new(
-        gpui::point(sidebar_width, edge),
+        gpui::point(sidebar_width, content_top),
         gpui::size(
             px(f32::from(viewport.width - sidebar_width - edge).max(0.0)),
-            px(f32::from(viewport.height - edge - edge).max(0.0)),
+            px(f32::from(viewport.height - content_top - edge).max(0.0)),
         ),
     )
 }
@@ -1857,15 +1855,14 @@ impl Render for BrowserFrame {
                     style.border_widths.right = Some(border_width);
                     ring
                 };
-                // The island rect: x from the sidebar's right edge to the
-                // right frame gutter, y from the top frame gutter to the
-                // bottom one (the URL strip + content cutout surface).
+                // The content rect: x from the sidebar's right edge to the
+                // right frame gutter, y below the URL row to the bottom one.
                 let island_clip = || {
                     div()
                         .absolute()
                         .left(sidebar_width)
                         .right(edge)
-                        .top(edge)
+                        .top(edge + bar_height)
                         .bottom(edge)
                         .overflow_hidden()
                 };
@@ -1880,9 +1877,11 @@ impl Render for BrowserFrame {
                     // clip seam only crosses the island interior, where the
                     // ring paints nothing.
                     let h = f32::from(viewport_height).max(1.0);
-                    let top_color = theme.frame_color_at(f32::from(edge) / h);
+                    let top_color =
+                        theme.frame_color_at(f32::from(edge + bar_height) / h);
                     let bottom_color = theme.frame_color_at((h - f32::from(edge)) / h);
-                    let island_height = viewport_height - edge - edge;
+                    let content_top = edge + bar_height;
+                    let island_height = viewport_height - content_top - edge;
                     let half = island_height * 0.5;
                     div()
                         .absolute()
@@ -1894,7 +1893,7 @@ impl Render for BrowserFrame {
                         )
                         .child(
                             island_clip()
-                                .top(edge + half)
+                                .top(content_top + half)
                                 .child(make_ring(bottom_color).top(-(radius + half))),
                         )
                         .into_any_element()
@@ -1999,17 +1998,16 @@ impl Render for BrowserFrame {
             })
             // Top bar: frame gutter (loading pill) + URL strip, a child
             // entity (E4). The root keeps only the positioned wrapper — the
-            // bar spans from the sidebar's right edge to the window's, one
-            // gutter plus one strip tall; the entity lays the two rows out
-            // inside (the strip insets itself from the right frame edge).
+            // bar spans from the sidebar's right edge to the right frame
+            // gutter, one gutter plus one strip tall; the separate right-edge
+            // region owns its pixels, so translucent material never overlaps.
             .child(
                 div()
                     .absolute()
                     .left(sidebar_width)
                     .top_0()
-                    .right_0()
+                    .right(edge)
                     .h(edge + bar_height)
-                    .opacity(if draft_open { 0.42 } else { 1.0 })
                     .child(self.top_bar.clone())
                     .children(draft_open.then(|| {
                         div()
@@ -2046,7 +2044,7 @@ impl Render for BrowserFrame {
                     .absolute()
                     .left(sidebar_width)
                     .bottom_0()
-                    .right_0()
+                    .right(edge)
                     .h(edge)
                     .bg(theme.frame_fill_band(
                         viewport_height - edge,
@@ -2054,13 +2052,11 @@ impl Render for BrowserFrame {
                         viewport_height,
                     )),
             )
-            .child({
-                // The shadowed surface is the URL-bar strip PLUS the content
-                // cutout ([`island_shadow_surface`]) — the strip's rounded
-                // top corners are the surface's top corners, and the shadow
-                // wraps the union against the frame instead of separating
-                // the bar from the page below it.
-                let island = island_shadow_surface(viewport_size, sidebar_width, edge);
+            .when(!draft_open, |root| root.child({
+                // The URL row is frame material; elevation belongs only to the
+                // actual web-content island below it.
+                let island =
+                    island_shadow_surface(viewport_size, sidebar_width, edge, bar_height);
                 let bands = island_shadow_bands(viewport_size, island);
                 let shadows = theme.island_shadow();
                 div().absolute().inset_0().children(
@@ -2091,7 +2087,7 @@ impl Render for BrowserFrame {
                                 )
                         }),
                 )
-            })
+            }))
             // Sidebar control lives beside the traffic lights, not inside the
             // active space header. The lights and this button form ONE fixed
             // cluster on a shared horizontal axis: the host pins the lights
@@ -2178,9 +2174,14 @@ impl Render for BrowserFrame {
                     .right(edge)
                     .top(edge + bar_height)
                     .bottom(edge)
-                    .bg(theme.frame_base)
-                    .rounded_bl(radius)
-                    .rounded_br(radius)
+                    .flex()
+                    .flex_col()
+                    .children(frame_fill_children(
+                        &theme,
+                        edge + bar_height,
+                        viewport_height - edge,
+                        viewport_height,
+                    ))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
             );
@@ -2403,31 +2404,34 @@ mod island_shadow_band_tests {
     const W: f32 = 1440.0;
     const H: f32 = 900.0;
 
-    /// Representative window geometry: 240px sidebar, 8px edge padding
-    /// (the `FrameMetrics` defaults). The shadowed rect is the SURFACE —
-    /// URL-bar strip plus content cutout — so it starts at the top frame
-    /// gutter (y = 8), not below the bar.
+    /// Representative window geometry: 240px sidebar, 8px edge padding and a
+    /// 36px URL row (the `FrameMetrics` defaults). The shadowed rect is the
+    /// actual content cutout, so it starts at y = 44.
     fn island() -> Bounds<Pixels> {
-        island_shadow_surface(gpui::size(px(W), px(H)), px(240.0), px(8.0))
+        island_shadow_surface(
+            gpui::size(px(W), px(H)),
+            px(240.0),
+            px(8.0),
+            px(36.0),
+        )
     }
 
-    /// Regression: the shadow
-    /// surface must include the URL-bar strip. If the rect started at the
-    /// content cutout's top (`edge + bar_height` = 44) the top band would
-    /// paint falloff BETWEEN the bar and the page — the two are one surface,
-    /// so the only top-side falloff allowed is in the 8px frame gutter above
-    /// the bar.
+    /// Ruled frame material: the URL row belongs to the frame, so the content
+    /// shadow starts below it and its top falloff lands on that same material.
     #[test]
-    fn shadow_surface_includes_url_bar_strip() {
+    fn shadow_surface_starts_at_the_content_cutout() {
         let surface = island();
-        assert_eq!(f32::from(surface.top()), 8.0, "surface starts at the frame gutter");
+        assert_eq!(
+            f32::from(surface.top()),
+            44.0,
+            "surface starts below the frame URL row"
+        );
         assert_eq!(f32::from(surface.left()), 240.0);
         assert_eq!(f32::from(surface.right()), W - 8.0);
         assert_eq!(f32::from(surface.bottom()), H - 8.0);
-        // And the band above the surface is exactly the top gutter: no band
-        // real estate remains between the bar and the content.
+        // The band above the content contains the 8px gutter and 36px URL row.
         let [above, ..] = island_shadow_bands(gpui::size(px(W), px(H)), surface);
-        assert_eq!(f32::from(above.size.height), 8.0);
+        assert_eq!(f32::from(above.size.height), 44.0);
     }
 
     fn bands_for(island: Bounds<Pixels>) -> [Bounds<Pixels>; 4] {

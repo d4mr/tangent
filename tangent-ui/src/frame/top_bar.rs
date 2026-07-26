@@ -4,7 +4,7 @@
 //! owns the loading-pill clock/fade state that used to live on
 //! [`BrowserFrame`] and renders the gutter, nav cluster, stealth URL, zoom
 //! chip, reader toggle, and site-menu button. Everything it displays
-//! (url_text, url_bar_color, can_go_back/forward, zoom, the displayed
+//! (url_text, can_go_back/forward, zoom, the displayed
 //! contents' loading flag, the active tab's reader flag, empty_state) is
 //! host-pushed [`WindowState`] data read
 //! through the shared state Rc. Nav/zoom/reader clicks go straight to the
@@ -241,7 +241,6 @@ impl Render for TopBar {
         let viewport_height = window.viewport_size().height;
         let (
             url_text,
-            url_bar_color,
             can_go_back,
             can_go_forward,
             zoom,
@@ -259,7 +258,6 @@ impl Render for TopBar {
                 .and_then(|id| s.tabs.iter().find(|tab| tab.id == id));
             (
                 format_url(&s.url_text),
-                s.url_bar_color,
                 s.can_go_back,
                 s.can_go_forward,
                 s.zoom_percent,
@@ -304,14 +302,15 @@ impl Render for TopBar {
 
         let edge = theme.metrics.edge_padding;
         let bar_height = theme.metrics.top_bar_height;
-        let radius = theme.metrics.island_radius;
-        // P0: ink derived from the ACTUAL strip color so a light page
-        // (Google/Wikipedia) doesn't get white-on-white glyphs/hairline.
-        let strip_bg = url_bar_color.unwrap_or(theme.viewport_top_bg);
-        let ink = theme.strip_ink(strip_bg);
+        // Both top bands are slices of ONE window-space frame material. Ink is
+        // resolved against the material at the URL row's midpoint (including
+        // its glass alpha), so the backdrop cannot silently flip its pole.
+        let window_height = f32::from(viewport_height).max(1.0);
+        let strip_mid = f32::from(edge + bar_height * 0.5) / window_height;
+        let ink = theme.strip_ink(theme.frame_color_at(strip_mid));
 
         // Top frame gutter above the strip; the loading pill floats inside
-        // it. Full width — the parent wrapper's right edge is the window's.
+        // it. Full width inside the parent's right-frame-edge inset.
         // Its fill is the window-space gradient's TOP band (the parent
         // positions the bar at the window top), so it meets the sidebar
         // column at the identical color instead of painting the gradient's
@@ -341,14 +340,12 @@ impl Render for TopBar {
             );
         }
 
+        // The URL row is frame chrome, not a page-colored island cap. It paints
+        // the adjacent window-space slice with no border or rounded cutout, so
+        // gutter, row, sidebar, and right continuity band meet as one material.
         let strip = div()
             .h(bar_height)
-            .mr(edge)
-            .bg(strip_bg)
-            .rounded_tl(radius)
-            .rounded_tr(radius)
-            .border_b_1()
-            .border_color(ink.border)
+            .bg(theme.frame_fill_band(edge, edge + bar_height, viewport_height))
             .flex()
             .items_center()
             .gap(theme.space.sm)
@@ -754,7 +751,7 @@ impl Render for TopBar {
             div()
                 .absolute()
                 .top(edge + bar_height + px(10.0 - rise))
-                .right(edge + px(12.0))
+                .right(px(12.0))
                 .opacity(opacity)
                 .child(
                     components::menu_surface(&theme)

@@ -396,7 +396,11 @@ impl SidebarView {
             space_name_input,
             draft_profile_menu_open: false,
             illustration_hovered: false,
-            illustration_hover_started: std::time::Instant::now(),
+            // The first render is the settled, partially fanned rest state.
+            // Hover transitions stamp `now`; seeding the clock in the past
+            // prevents a cold draft from flashing the fully open pose.
+            illustration_hover_started: std::time::Instant::now()
+                - std::time::Duration::from_millis(220),
             illustration_clock: AnimClock::new(),
             scroll_handle: gpui::ScrollHandle::new(),
             scroll_space: None,
