@@ -25,6 +25,15 @@ using HostHandle = base::StrongAlias<class HostHandleTag, uint64_t>;
 // do.
 using TabId = base::StrongAlias<class TabIdTag, std::string>;
 
+// Receipt state for the viewport's native presentation effect. kUnverified is
+// an explicit fail-closed recovery state: logical claims are released, but a
+// retired host must remain alive until a later checked presentation proves
+// the old native attachment is gone.
+enum class NativePresentationVerification {
+  kVerified,
+  kUnverified,
+};
+
 enum class Status {
   kOk,
   kInvalidArgument,
@@ -36,6 +45,9 @@ enum class Status {
   kSpaceBusy,
   kStaleRequest,
   kInvalidStage,
+  kProfileLoadFailed,
+  kHostPreparationFailed,
+  kPresentationFailed,
 };
 
 enum class SelectionStage {
@@ -158,6 +170,8 @@ struct ViewportRecord {
   std::map<SpaceId, DisplayedTab> last_displayed_by_space;
   std::optional<PendingSelection> pending;
   bool focused = false;
+  NativePresentationVerification native_presentation_verification =
+      NativePresentationVerification::kVerified;
 
   // The ACTIVE displayed tab: a Single's tab, or a Split's active pane.
   // Null at Landing and RemoteActive (which has no native attachment or
@@ -228,6 +242,22 @@ class WorkspaceState {
   Status ValidateRebindSpaceProfile(const SpaceId& space_id,
                                     const ProfileKey& profile_key) const;
   Status RebindSpaceProfile(const SpaceId& space_id, ProfileKey profile_key);
+  // Atomic rebind commit used after the coordinator has obtained one checked
+  // Landing presentation receipt for EVERY viewport that was showing or
+  // targeting the Space. `affected_viewports` must be that complete exact set;
+  // validation finishes before profile/host/presentation facts change.
+  Status CommitRebindSpaceProfile(
+      const SpaceId& space_id,
+      ProfileKey profile_key,
+      std::optional<HostHandle> host,
+      const std::vector<ViewportId>& affected_viewports,
+      const std::vector<ViewportId>& unverified_viewports);
+  Status ValidateCommitRebindSpaceProfile(
+      const SpaceId& space_id,
+      const ProfileKey& profile_key,
+      std::optional<HostHandle> host,
+      const std::vector<ViewportId>& affected_viewports,
+      const std::vector<ViewportId>& unverified_viewports = {}) const;
   Status RenameSpace(const SpaceId& space_id, std::string name);
   Status SetSpaceIcon(const SpaceId& space_id, std::string icon);
   Status SetSpaceTheme(const SpaceId& space_id,
@@ -292,7 +322,9 @@ class WorkspaceState {
 
   // Native rollback degradation: clear the viewport's attachment/claims to
   // Landing while preserving per-space remembered intent for a later retry.
-  Status DegradePresentationToLanding(const ViewportId& viewport_id);
+  Status DegradePresentationToLanding(
+      const ViewportId& viewport_id,
+      bool native_verified = false);
 
   // Atomically transfers an existing claim from `loser_viewport_id` to
   // `winner_viewport_id`. `winner_presentation` is the checked backend's

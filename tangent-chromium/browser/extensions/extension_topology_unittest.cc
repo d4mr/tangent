@@ -342,7 +342,7 @@ TEST_F(ExtensionTopologyTest,
 
   topology_->BeginEmitSuppression();
   // The live move succeeds, then MoveBookmarkRow fails and the coordinator
-  // reverses the live move before ending the barrier.
+  // replays its exact undo receipt before ending the barrier.
   state.tabs.erase(state.tabs.begin());
   state.active_index = 0;
   topology_->EmitDiffs();
@@ -350,6 +350,34 @@ TEST_F(ExtensionTopologyTest,
   restored.contents = promoted;
   state.tabs.insert(state.tabs.begin(), std::move(restored));
   state.active_index = 0;
+  topology_->EmitDiffs();
+  topology_->EndEmitSuppression();
+
+  EXPECT_TRUE(event_batches_.empty());
+}
+
+TEST_F(ExtensionTopologyTest,
+       RolledBackSplitTransactionEmitsNoExtensionEvents) {
+  const SpaceUuid space = NewSpaceUuid();
+  content::WebContents* first = CreateWebContents();
+  content::WebContents* second = CreateWebContents();
+  DerivedWindowState& state = AddSpace(space);
+  AddTab(state, first);
+  AddTab(state, second);
+  state.active_index = 0;
+  topology_->EmitDiffs();
+  event_batches_.clear();
+
+  topology_->BeginEmitSuppression();
+  std::swap(state.tabs[0], state.tabs[1]);
+  state.tabs[0].split_id = 17;
+  state.tabs[1].split_id = 17;
+  topology_->EmitDiffs();
+  EXPECT_TRUE(event_batches_.empty());
+
+  state.tabs[0].split_id.reset();
+  state.tabs[1].split_id.reset();
+  std::swap(state.tabs[0], state.tabs[1]);
   topology_->EmitDiffs();
   topology_->EndEmitSuppression();
 
@@ -803,7 +831,7 @@ TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
   EXPECT_TRUE(favorite_tab->active);
   std::string topology_error;
   for (const std::string& operation :
-       {"duplicate", "move", "group", "ungroup"}) {
+       {"duplicate", "move", "group", "ungroup", "pin", "highlight"}) {
     topology_error.clear();
     EXPECT_TRUE(
         TangentExtensionApi::IsUnsupportedFavoriteTopologyMutation(

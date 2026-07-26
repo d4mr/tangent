@@ -294,11 +294,12 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
   }
   void EndProjectionSuppression(const ProfileKey& profile_key) override {}
 
-  bool MoveLiveInstance(const SpaceId& space_id,
-                        const ProfileKey& profile_key,
-                        const TabId& tab_id,
-                        bool favorite,
-                        bool activate_target) override {
+  std::optional<FavoriteLiveMoveReceipt> MoveLiveInstance(
+      const SpaceId& space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id,
+      bool favorite,
+      bool activate_target) override {
     HostHandle host = hosts_->HandleFor(space_id);
     auto& space_tabs = presentation_->host_tabs[host];
     auto& favorites = presentation_->favorite_tabs[profile_key];
@@ -306,21 +307,37 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
     auto& target = favorite ? favorites : space_tabs;
     auto it = std::ranges::find(source, tab_id);
     if (it == source.end() || std::ranges::contains(target, tab_id)) {
-      return false;
+      return std::nullopt;
     }
+    FavoriteLiveMoveReceipt receipt{
+        space_id, profile_key, tab_id, favorite,
+        static_cast<size_t>(std::distance(source.begin(), it)),
+        target.size(), {}, {}};
     source.erase(it);
     target.push_back(tab_id);
     favorite_ = favorite;
-    return true;
+    return receipt;
   }
 
-  bool UndoLiveInstanceMove(const SpaceId& space_id,
-                            const ProfileKey& profile_key,
-                            const TabId& tab_id,
-                            bool favorite,
-                            bool activate_target) override {
-    return MoveLiveInstance(space_id, profile_key, tab_id, !favorite,
-                            activate_target);
+  bool UndoLiveInstanceMove(
+      const FavoriteLiveMoveReceipt& receipt) override {
+    HostHandle host = hosts_->HandleFor(receipt.space_id);
+    auto& space_tabs = presentation_->host_tabs[host];
+    auto& favorites = presentation_->favorite_tabs[receipt.profile_key];
+    auto& source =
+        receipt.moved_to_favorite ? favorites : space_tabs;
+    auto& target =
+        receipt.moved_to_favorite ? space_tabs : favorites;
+    auto it = std::ranges::find(source, receipt.tab_id);
+    if (it == source.end() || std::ranges::contains(target, receipt.tab_id)) {
+      return false;
+    }
+    source.erase(it);
+    target.insert(target.begin() +
+                      std::min(receipt.source_index, target.size()),
+                  receipt.tab_id);
+    favorite_ = !receipt.moved_to_favorite;
+    return true;
   }
 
   bool MoveBookmarkRow(const SpaceId& space_id,

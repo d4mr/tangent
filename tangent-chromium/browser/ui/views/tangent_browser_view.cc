@@ -934,6 +934,10 @@ TangentBrowserView::TangentBrowserView(Browser* browser)
       headless_home_browser_(
           IsInternalBrowserWindowId(browser->session_id().id())) {
   VLOG(1) << "TangentBrowserView: creating (extends BrowserView)";
+  if (g_browser_process && g_browser_process->profile_manager()) {
+    profile_attributes_observation_.Observe(
+        &g_browser_process->profile_manager()->GetProfileAttributesStorage());
+  }
 }
 
 TangentBrowserView::~TangentBrowserView() {
@@ -1217,6 +1221,7 @@ void TangentBrowserView::FinishStartupInitialization() {
   RebindExtensionActionsToDisplayedProfile();
 
   SyncSpacesToGpui();
+  SyncProfilesToGpui();
   SyncTabsToGpui();
   SyncSavedTabsToGpui();
   UpdateSpaceEmptyState();
@@ -2398,6 +2403,7 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
                          });
   const bool valid =
       generation && space_draft_generation_ == generation &&
+      !profile_creation_sheet_open_ &&
       !viewport_id_.empty() && !name.empty() && name.size() <= 256 && icon &&
       !icon->empty() && icon->size() <= 256 && profile_visible && colors_valid &&
       grain && IsUnitInterval(*grain) && appearance && *appearance >= 0 &&
@@ -2474,11 +2480,13 @@ void TangentBrowserView::OnEventSpaceDraftClosed(const base::DictValue&) {
 
 void TangentBrowserView::OnEventProfileCreationSheetOpened(
     const base::DictValue&) {
+  profile_creation_sheet_open_ = true;
   GrabKeyboardForGpui();
 }
 
 void TangentBrowserView::OnEventProfileCreationSheetClosed(
     const base::DictValue&) {
+  profile_creation_sheet_open_ = false;
   active_profile_creation_generation_.reset();
   profile_sheet_rebind_space_id_.reset();
   if (space_draft_generation_) {
@@ -2486,6 +2494,14 @@ void TangentBrowserView::OnEventProfileCreationSheetClosed(
   } else {
     ReleaseKeyboardFromGpui();
   }
+}
+
+void TangentBrowserView::OpenRebindProfileCreationForTesting(
+    const std::string& space_id) {
+  CHECK_IS_TEST();
+  profile_sheet_rebind_space_id_ = space_id;
+  base::DictValue event;
+  OnEventProfileCreationSheetOpened(event);
 }
 
 void TangentBrowserView::OnEventProfileCreateRequested(
@@ -2510,7 +2526,8 @@ void TangentBrowserView::OnEventProfileCreateRequested(
   const bool target_is_rebind =
       !draft_generation && rebind_space_id && !rebind_space_id->empty() &&
       profile_sheet_rebind_space_id_ == *rebind_space_id;
-  if (!generation || name.empty() || name.size() > 256 ||
+  if (!profile_creation_sheet_open_ || !generation || name.empty() ||
+      name.size() > 256 ||
       target_is_draft == target_is_rebind ||
       active_profile_creation_generation_) {
     if (generation) {
@@ -4027,8 +4044,6 @@ void TangentBrowserView::OnProfileCreated(ProfileCreationContext context,
   const std::string profile_key =
       profile->GetPath().BaseName().AsUTF8Unsafe();
   const std::string profile_name = base::UTF16ToUTF8(entry->GetName());
-  view->SyncSpacesToGpui();
-
   if (const auto* draft =
           std::get_if<DraftProfileCreationContext>(&context)) {
     if (view->space_draft_generation_ != draft->draft_generation) {
@@ -4052,15 +4067,17 @@ void TangentBrowserView::OnProfileCreated(ProfileCreationContext context,
       base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> view, uint64_t generation,
              std::string space_id, std::string viewport_id,
-             std::string profile_key, std::string profile_name,
-             workspace::Status status) {
+             std::string profile_key, std::string /*profile_name*/,
+             workspace::RebindSpaceProfileResult result) {
             if (!view || view->viewport_id_ != viewport_id ||
                 view->active_profile_creation_generation_ !=
                     std::optional<uint64_t>(generation) ||
                 view->profile_sheet_rebind_space_id_ != space_id) {
               return;
             }
-            if (status != workspace::Status::kOk) {
+            if (result.outcome ==
+                    workspace::RebindOutcome::kNotCommitted ||
+                !result.profile_binding_committed) {
               view->active_profile_creation_generation_.reset();
               const std::string error =
                   "The profile was created, but the Space couldn’t be moved.";
@@ -4068,9 +4085,16 @@ void TangentBrowserView::OnProfileCreated(ProfileCreationContext context,
                   view->gpui_handle_, generation, nullptr, nullptr, &error);
               return;
             }
-            view->HandleSpaceSelected(space_id);
+            const std::string notice =
+                "Space moved. One or more windows fell back to Landing; "
+                "their tabs are safe.";
+            const std::string* rebind_notice =
+                result.outcome ==
+                        workspace::RebindOutcome::kCommittedWithDegradation
+                    ? &notice
+                    : nullptr;
             SetProfileCreationResultGpui(
-                view->gpui_handle_, generation, &profile_key, &profile_name,
+                view->gpui_handle_, generation, &profile_key, rebind_notice,
                 nullptr);
           },
           view->weak_factory_.GetWeakPtr(), rebind.sheet_generation,
@@ -4252,6 +4276,11 @@ TangentBrowserView::ProjectCommittedSurface() const {
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const workspace::ViewportRecord* viewport =
       service->state().FindViewport(workspace::ViewportId(viewport_id_));
+  if (viewport &&
+      viewport->native_presentation_verification ==
+          workspace::NativePresentationVerification::kUnverified) {
+    return CommittedSurface::kAttachmentUnverified;
+  }
   if (!viewport || !viewport->committed_space_id || !viewport->displayed) {
     return CommittedSurface::kLanding;
   }
@@ -4338,15 +4367,6 @@ void TangentBrowserView::SyncSpacesToGpui() {
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const workspace::WorkspaceSnapshot snapshot = service->CatalogSnapshot();
   ProfileManager* profile_manager = g_browser_process->profile_manager();
-  std::vector<GpuiProfileInfo> gpui_profiles;
-  for (ProfileAttributesEntry* entry : VisibleProfiles(profile_manager)) {
-    gpui_profiles.push_back(
-        {entry->GetPath().BaseName().AsUTF8Unsafe(),
-         base::UTF16ToUTF8(entry->GetName())});
-  }
-  SetProfilesGpuiMac(gpui_profiles,
-                     ValidatedDefaultProfileKey(profile_manager));
-
   std::vector<GpuiSpaceInfo> spaces;
   spaces.reserve(snapshot.spaces.size());
   for (const workspace::SpaceRecord& space : snapshot.spaces) {
@@ -4402,6 +4422,59 @@ void TangentBrowserView::SyncSpacesToGpui() {
     WindowSetThemeTranslucencyGpuiMac(gpui_handle_, 0.0);
   }
 #endif
+}
+
+void TangentBrowserView::SyncProfilesToGpui() {
+#if BUILDFLAG(IS_MAC)
+  if (!gpui_handle_) {
+    return;
+  }
+  ProfileManager* profile_manager =
+      g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  std::vector<GpuiProfileInfo> gpui_profiles;
+  for (ProfileAttributesEntry* entry : VisibleProfiles(profile_manager)) {
+    gpui_profiles.push_back(
+        {entry->GetPath().BaseName().AsUTF8Unsafe(),
+         base::UTF16ToUTF8(entry->GetName())});
+  }
+  SetProfilesGpuiMac(gpui_profiles,
+                     ValidatedDefaultProfileKey(profile_manager));
+  ++profile_projection_revision_;
+#endif
+}
+
+void TangentBrowserView::OnProfileProjectionAuthorityChanged() {
+  SyncProfilesToGpui();
+  // Space rows include the profile's display name. Re-derive that disposable
+  // projection from the same authority notification too.
+  SyncSpacesToGpui();
+}
+
+void TangentBrowserView::OnProfileAdded(const base::FilePath&) {
+  OnProfileProjectionAuthorityChanged();
+}
+
+void TangentBrowserView::OnProfileWillBeRemoved(const base::FilePath&) {
+  OnProfileProjectionAuthorityChanged();
+}
+
+void TangentBrowserView::OnProfileWasRemoved(const base::FilePath&,
+                                             const std::u16string&) {
+  OnProfileProjectionAuthorityChanged();
+}
+
+void TangentBrowserView::OnProfileNameChanged(const base::FilePath&,
+                                              const std::u16string&) {
+  OnProfileProjectionAuthorityChanged();
+}
+
+void TangentBrowserView::OnProfileSigninRequiredChanged(
+    const base::FilePath&) {
+  OnProfileProjectionAuthorityChanged();
+}
+
+void TangentBrowserView::OnProfileIsOmittedChanged(const base::FilePath&) {
+  OnProfileProjectionAuthorityChanged();
 }
 
 std::vector<std::string>
@@ -6038,11 +6111,11 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
     default: {
       auto it = menu_profile_targets_.find(command_id);
       if (it != menu_profile_targets_.end()) {
-        // The transaction retires the old-profile host and uncommits affected
-        // viewports; explicit re-selection materializes the new-profile host.
+        // The transaction re-presents every viewport showing or targeting the
+        // Space before it reports success; callers never choreograph a
+        // one-window follow-up selection.
         TangentWorkspaceService::GetInstance()->RebindSpaceProfile(
             menu_target_space_id_, it->second);
-        HandleSpaceSelected(menu_target_space_id_);
       }
       return;
     }

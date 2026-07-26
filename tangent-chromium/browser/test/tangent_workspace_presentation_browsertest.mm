@@ -28,6 +28,7 @@
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser.h"
@@ -42,6 +43,7 @@
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/prefs/pref_service.h"
+#include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -62,6 +64,8 @@ namespace {
 using workspace::DisplayedSplit;
 using workspace::DisplayedTab;
 using workspace::RefreshOutcome;
+using workspace::RebindOutcome;
+using workspace::RebindSpaceProfileResult;
 using workspace::SelectionOutcome;
 using workspace::SpaceId;
 using workspace::Status;
@@ -517,6 +521,20 @@ IN_PROC_BROWSER_TEST_F(
       std::get_if<DisplayedTab>(&*Record()->displayed);
   ASSERT_NE(displayed, nullptr);
   EXPECT_TRUE(displayed->is_favorite);
+  content::WebContents* favorite_contents =
+      TangentTabId::FindInModel(favorites_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(favorite_contents, nullptr);
+  const int extension_tab_id =
+      TangentExtensionApi::LogicalTabId(favorite_contents);
+  ASSERT_GT(extension_tab_id, 0);
+  for (const std::string& operation : {"pin", "highlight"}) {
+    std::string error;
+    EXPECT_TRUE(TangentExtensionApi::ShouldRejectFavoriteTopologyMutation(
+        extension_tab_id, browser()->profile(),
+        /*include_incognito=*/false, operation, &error));
+    EXPECT_FALSE(error.empty());
+  }
+  EXPECT_FALSE(favorites_host->tab_strip_model()->IsTabPinned(0));
   ExpectSystemInvariants();
 }
 
@@ -598,6 +616,185 @@ IN_PROC_BROWSER_TEST_F(
 
 IN_PROC_BROWSER_TEST_F(
     TangentWorkspacePresentationTest,
+    RebindRepresentsEveryShowingViewportBeforeReturningSuccess) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* old_host = AddBoundSpace(space_id);
+  ASSERT_NE(old_host, nullptr);
+  SelectSpace(space_id);
+  ExpectLanding(space_id, old_host);
+
+  Browser* second_browser = CreateBrowser(browser()->profile());
+  ASSERT_NE(second_browser, nullptr);
+  auto* second_view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(second_browser));
+  ASSERT_NE(second_view, nullptr);
+  if (second_view->viewport_id().empty()) {
+    second_view->InitializeWorkspaceViewportForTesting();
+  }
+  base::test::TestFuture<SelectionOutcome> second_selected;
+  service_->SelectSpace(second_view->viewport_id(), space_id,
+                        second_selected.GetCallback());
+  ASSERT_EQ(second_selected.Get(), SelectionOutcome::kCommitted);
+  ASSERT_EQ(second_view->transplant_controller()->pane_count(), 0u);
+
+  base::test::TestFuture<Profile*> profile_created;
+  ProfileManager::CreateMultiProfileAsync(
+      u"Rebind Receipts", /*icon_index=*/0, /*is_hidden=*/false,
+      profile_created.GetCallback());
+  Profile* new_profile = profile_created.Get();
+  ASSERT_NE(new_profile, nullptr);
+  const std::string new_profile_key =
+      new_profile->GetBaseName().AsUTF8Unsafe();
+
+  base::test::TestFuture<RebindSpaceProfileResult> rebound;
+  service_->RebindSpaceProfile(space_id, new_profile_key,
+                               rebound.GetCallback());
+  const RebindSpaceProfileResult result = rebound.Get();
+  ASSERT_EQ(result.status, Status::kOk);
+  ASSERT_EQ(result.outcome, RebindOutcome::kCommitted);
+  ASSERT_TRUE(result.profile_binding_committed);
+  ASSERT_EQ(result.affected_viewports.size(), 2u);
+  const std::set<ViewportId> affected = {
+      result.affected_viewports[0].viewport_id,
+      result.affected_viewports[1].viewport_id};
+  EXPECT_EQ(affected,
+            (std::set<ViewportId>{ViewportId(view_->viewport_id()),
+                                  ViewportId(second_view->viewport_id())}));
+  EXPECT_TRUE(std::ranges::all_of(
+      result.affected_viewports, [](const auto& receipt) {
+        return receipt.landing_presented && receipt.native_verified;
+      }));
+
+  Browser* new_host = service_->SpaceHostBrowser(space_id);
+  ASSERT_NE(new_host, nullptr);
+  EXPECT_NE(new_host, old_host);
+  EXPECT_EQ(new_host->profile(), new_profile);
+  for (TangentBrowserView* viewport : {view_.get(), second_view}) {
+    const ViewportRecord* record = service_->state().FindViewport(
+        ViewportId(viewport->viewport_id()));
+    ASSERT_NE(record, nullptr);
+    EXPECT_EQ(record->committed_space_id, SpaceId(space_id));
+    EXPECT_FALSE(record->displayed);
+    EXPECT_EQ(viewport->transplant_controller()->pane_count(), 0u);
+  }
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    CommittedRebindCannotSubmitASecondProfileCreation) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* old_host = AddBoundSpace(space_id);
+  ASSERT_NE(old_host, nullptr);
+  SelectSpace(space_id);
+  ExpectLanding(space_id, old_host);
+
+  ProfileAttributesStorage& storage =
+      g_browser_process->profile_manager()->GetProfileAttributesStorage();
+  const auto count_named = [&storage] {
+    return std::ranges::count_if(
+        storage.GetAllProfilesAttributesSortedForDisplay(),
+        [](ProfileAttributesEntry* entry) {
+          return entry->GetName() == u"Committed Rebind Once";
+        });
+  };
+  ASSERT_EQ(count_named(), 0);
+
+  view_->OpenRebindProfileCreationForTesting(space_id);
+  base::DictValue request;
+  request.Set("type", "profile_create_requested");
+  request.Set("generation", 91);
+  request.Set("name", "Committed Rebind Once");
+  request.Set("rebind_space_id", space_id);
+  view_->OnGpuiEvent(EventJson(request.Clone()));
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<workspace::SpaceRecord> space =
+        service_->FindSpace(space_id);
+    return space && space->profile_key.value() != profile_key_;
+  }));
+  ASSERT_EQ(count_named(), 1);
+  const std::string committed_profile =
+      service_->FindSpace(space_id)->profile_key.value();
+
+  // The committed callback remains terminal until the sheet-close event; an
+  // immediate duplicate submit cannot create a second Chromium profile.
+  request.Set("generation", 92);
+  view_->OnGpuiEvent(EventJson(request.Clone()));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(count_named(), 1);
+  EXPECT_EQ(service_->FindSpace(space_id)->profile_key.value(),
+            committed_profile);
+
+  view_->OnGpuiEvent(TypedEvent("profile_creation_sheet_closed"));
+  request.Set("generation", 93);
+  view_->OnGpuiEvent(EventJson(std::move(request)));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(count_named(), 1);
+  EXPECT_EQ(service_->FindSpace(space_id)->profile_key.value(),
+            committed_profile);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    RebindUnverifiedDetachIsReportedQuarantinedAndRecoverable) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* old_host = AddBoundSpace(space_id);
+  ASSERT_NE(old_host, nullptr);
+  SelectSpace(space_id);
+  ExpectLanding(space_id, old_host);
+
+  base::test::TestFuture<Profile*> profile_created;
+  ProfileManager::CreateMultiProfileAsync(
+      u"Rebind Unverified", /*icon_index=*/0, /*is_hidden=*/false,
+      profile_created.GetCallback());
+  Profile* new_profile = profile_created.Get();
+  ASSERT_NE(new_profile, nullptr);
+
+  service_->FailNextReplaceAndDetachForTesting();
+  base::test::TestFuture<RebindSpaceProfileResult> rebound;
+  service_->RebindSpaceProfile(
+      space_id, new_profile->GetBaseName().AsUTF8Unsafe(),
+      rebound.GetCallback());
+  const RebindSpaceProfileResult result = rebound.Get();
+  ASSERT_EQ(result.status, Status::kOk);
+  ASSERT_EQ(result.outcome, RebindOutcome::kCommittedWithDegradation);
+  ASSERT_TRUE(result.profile_binding_committed);
+  ASSERT_EQ(result.affected_viewports.size(), 1u);
+  EXPECT_TRUE(result.affected_viewports[0].landing_presented);
+  EXPECT_FALSE(result.affected_viewports[0].native_verified);
+  EXPECT_NE(BrowserView::GetBrowserViewForBrowser(old_host), nullptr);
+
+  const ViewportRecord* degraded =
+      service_->state().FindViewport(ViewportId(view_->viewport_id()));
+  ASSERT_NE(degraded, nullptr);
+  EXPECT_EQ(degraded->native_presentation_verification,
+            workspace::NativePresentationVerification::kUnverified);
+  const TangentInvariantResult unverified = TangentInvariants::Check();
+  EXPECT_FALSE(unverified.ok());
+  EXPECT_TRUE(std::ranges::any_of(
+      unverified.errors, [](const std::string& error) {
+        return error.find("native presentation is unverified") !=
+               std::string::npos;
+      }));
+
+  base::test::TestFuture<RefreshOutcome> refreshed;
+  service_->RefreshPresentation(view_->viewport_id(),
+                                refreshed.GetCallback());
+  EXPECT_EQ(refreshed.Get(), RefreshOutcome::kRefreshed);
+  EXPECT_EQ(service_->state()
+                .FindViewport(ViewportId(view_->viewport_id()))
+                ->native_presentation_verification,
+            workspace::NativePresentationVerification::kVerified);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
     RealProfileCreationStoresTrimmedNameOpensNoBrowserAndFiltersOmitted) {
   auto browser_count = [] {
     size_t count = 0;
@@ -614,9 +811,33 @@ IN_PROC_BROWSER_TEST_F(
   // the Browser-count receipt below.
   base::RunLoop().RunUntilIdle();
   const size_t before_browsers = browser_count();
+  const uint64_t projection_before =
+      view_->profile_projection_revision_for_testing();
 
   view_->OnGpuiEvent(DraftOpenedEvent(17));
   view_->OnGpuiEvent(TypedEvent("profile_creation_sheet_opened"));
+  const size_t catalog_before_nested_submit =
+      service_->CatalogSnapshot().spaces.size();
+  base::ListValue blocked_colors;
+  blocked_colors.Append("#123456");
+  base::DictValue blocked_submit;
+  blocked_submit.Set("type", "space_create_submitted");
+  blocked_submit.Set("generation", 17);
+  blocked_submit.Set("name", "Must not commit underneath");
+  blocked_submit.Set("icon", "phosphor:house");
+  blocked_submit.Set("profile_key", profile_key_);
+  blocked_submit.Set("colors", std::move(blocked_colors));
+  blocked_submit.Set("grain", 0.0);
+  blocked_submit.Set("appearance", 0);
+  blocked_submit.Set("translucency", 0.0);
+  blocked_submit.Set("sidebar_glass", 0.0);
+  blocked_submit.Set("palette_glass", 0.0);
+  view_->OnGpuiEvent(EventJson(std::move(blocked_submit)));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(service_->CatalogSnapshot().spaces.size(),
+            catalog_before_nested_submit);
+  EXPECT_FALSE(view_->ProfileCreationCallbackActiveForTesting());
+
   base::DictValue profile_request;
   profile_request.Set("type", "profile_create_requested");
   profile_request.Set("generation", 73);
@@ -636,6 +857,8 @@ IN_PROC_BROWSER_TEST_F(
     return false;
   }));
   ASSERT_NE(created, nullptr);
+  EXPECT_GT(view_->profile_projection_revision_for_testing(),
+            projection_before);
   EXPECT_EQ(browser_count(), before_browsers);
   const std::string created_key =
       created->GetPath().BaseName().AsUTF8Unsafe();
@@ -662,6 +885,26 @@ IN_PROC_BROWSER_TEST_F(
 
   view_->OnGpuiEvent(TypedEvent("profile_creation_sheet_closed"));
   view_->OnGpuiEvent(TypedEvent("space_draft_closed"));
+
+  // Projection freshness belongs to ProfileAttributesStorage observation, not
+  // to the command callback that happened to create the first profile. Add a
+  // late storage entry after every FTUX generation is closed and require an
+  // independent projection receipt.
+  const uint64_t late_projection_before =
+      view_->profile_projection_revision_for_testing();
+  const base::FilePath late_path =
+      created->GetPath().DirName().AppendASCII("Profile Projection Late");
+  ProfileAttributesInitParams late;
+  late.profile_path = late_path;
+  late.profile_name = u"Late Projection";
+  storage.AddProfile(std::move(late));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return view_->profile_projection_revision_for_testing() >
+           late_projection_before;
+  }));
+  EXPECT_TRUE(std::ranges::contains(view_->VisibleProfileKeysForTesting(),
+                                   late_path.BaseName().AsUTF8Unsafe()));
+  storage.RemoveProfile(late_path);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

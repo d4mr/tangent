@@ -2230,6 +2230,39 @@ EDITS = [
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
+        "  } else {\n"
+        "    tab_id = *params->tab_id;\n"
+        "  }\n"
+        "\n"
+        "  int tab_index = -1;\n"
+        "  WindowController* window = nullptr;\n"
+        "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
+        "  } else {\n"
+        "    tab_id = *params->tab_id;\n"
+        "  }\n"
+        "\n"
+        "  if (params->update_properties.pinned &&\n"
+        "      tangent::TangentExtensionApi::"
+        "ShouldRejectFavoriteTopologyMutation(\n"
+        "          tab_id, browser_context(), include_incognito_information(),\n"
+        '          "pin", &error)) {\n'
+        "    return RespondNow(Error(std::move(error)));\n"
+        "  }\n"
+        "  if (params->update_properties.highlighted &&\n"
+        "      tangent::TangentExtensionApi::"
+        "ShouldRejectFavoriteTopologyMutation(\n"
+        "          tab_id, browser_context(), include_incognito_information(),\n"
+        '          "highlight", &error)) {\n'
+        "    return RespondNow(Error(std::move(error)));\n"
+        "  }\n"
+        "\n"
+        "  int tab_index = -1;\n"
+        "  WindowController* window = nullptr;\n"
+        "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
+        '"highlight", &error',
+    ),
+    (
+        "chrome/browser/extensions/api/tabs/tabs_api.cc",
         "                               std::string* error) {\n"
         "  if (!window_id ||\n",
         "                               std::string* error) {\n"

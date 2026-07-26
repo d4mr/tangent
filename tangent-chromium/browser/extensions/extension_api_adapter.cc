@@ -786,6 +786,10 @@ bool TangentExtensionApi::IsUnsupportedFavoriteTopologyMutation(
     classified_operation = ExtensionTabOperation::kGroup;
   } else if (operation == "ungroup") {
     classified_operation = ExtensionTabOperation::kUngroup;
+  } else if (operation == "pin") {
+    classified_operation = ExtensionTabOperation::kPin;
+  } else if (operation == "highlight") {
+    classified_operation = ExtensionTabOperation::kHighlight;
   }
   if (!classified_operation ||
       ClassifyTabOperation(tab, *classified_operation) !=

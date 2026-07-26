@@ -31,6 +31,14 @@ namespace tangent {
 
 namespace {
 
+constexpr size_t kMaxPersistenceAttempts = 4;
+constexpr std::array<base::TimeDelta, kMaxPersistenceAttempts - 1>
+    kPersistenceRetryDelays = {
+        base::Milliseconds(100),
+        base::Seconds(1),
+        base::Seconds(10),
+};
+
 std::string UuidToString(const std::array<uint8_t, 16>& id) {
   char buffer[37];
   snprintf(buffer, sizeof(buffer),
@@ -181,7 +189,20 @@ SpaceRegistry* SpaceRegistry::GetInstance() {
   return instance.get();
 }
 
-SpaceRegistry::SpaceRegistry() {
+// static
+std::unique_ptr<SpaceRegistry> SpaceRegistry::CreateForTesting(
+    base::FilePath storage_path,
+    WriteCallback write_callback) {
+  return std::unique_ptr<SpaceRegistry>(
+      new SpaceRegistry(std::move(storage_path), std::move(write_callback)));
+}
+
+SpaceRegistry::SpaceRegistry() : SpaceRegistry(base::FilePath(), {}) {}
+
+SpaceRegistry::SpaceRegistry(base::FilePath storage_path,
+                             WriteCallback write_callback)
+    : storage_path_for_testing_(std::move(storage_path)),
+      write_callback_for_testing_(std::move(write_callback)) {
   Load();
 }
 
@@ -292,10 +313,10 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
   if (rebound_space_ids.empty()) {
     return;
   }
-  // Runtime rebind through the workspace service (retires the dead profile's
-  // hosts and uncommits their viewports) — DEFERRED: this notification fires
-  // inside the profile-deletion flow, and host retirement walks Browsers that
-  // are mid-teardown right now.
+  // Runtime rebind through the workspace service (moves the binding and
+  // re-presents affected viewports, falling back to checked Landing) —
+  // DEFERRED: this notification fires inside the profile-deletion flow, and
+  // host retirement walks Browsers that are mid-teardown right now.
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(
@@ -340,26 +361,68 @@ void SpaceRegistry::ProjectSnapshot(
   UpdateProfileKeepAlives();
   pending_snapshot_ =
       std::make_unique<workspace::WorkspaceSnapshot>(snapshot);
+  persistence_attempts_ = 0;
+  persistence_receipt_ = {
+      PersistenceStatus::kDirty, snapshot.revision, 0, std::string()};
+  if (persistence_retry_timer_.IsRunning()) {
+    persistence_retry_timer_.Stop();
+    persistence_write_pending_ = false;
+  }
   if (persistence_write_pending_) {
     return;
   }
+  ScheduleFlush(base::TimeDelta());
+}
+
+void SpaceRegistry::ScheduleFlush(base::TimeDelta delay) {
   persistence_write_pending_ = true;
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE,
+  if (delay.is_zero()) {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&SpaceRegistry::FlushPendingSnapshot,
+                       weak_factory_.GetWeakPtr()));
+    return;
+  }
+  persistence_retry_timer_.Start(
+      FROM_HERE, delay,
       base::BindOnce(&SpaceRegistry::FlushPendingSnapshot,
-                     base::Unretained(this)));
+                     weak_factory_.GetWeakPtr()));
 }
 
 void SpaceRegistry::FlushPendingSnapshot() {
   persistence_write_pending_ = false;
-  std::unique_ptr<workspace::WorkspaceSnapshot> snapshot =
-      std::move(pending_snapshot_);
-  if (snapshot) {
-    Save(*snapshot);
+  if (!pending_snapshot_) {
+    return;
   }
+  ++persistence_attempts_;
+  std::string error;
+  if (Save(*pending_snapshot_, &error)) {
+    persistence_receipt_ = {
+        PersistenceStatus::kClean, pending_snapshot_->revision,
+        persistence_attempts_, std::string()};
+    pending_snapshot_.reset();
+    return;
+  }
+
+  persistence_receipt_ = {
+      persistence_attempts_ < kMaxPersistenceAttempts
+          ? PersistenceStatus::kRetrying
+          : PersistenceStatus::kFailed,
+      pending_snapshot_->revision, persistence_attempts_, error};
+  if (persistence_attempts_ < kMaxPersistenceAttempts) {
+    ScheduleFlush(kPersistenceRetryDelays[persistence_attempts_ - 1]);
+    return;
+  }
+  // Retain pending_snapshot_: a later projection retries the newest complete
+  // catalog instead of forgetting a permanently failed creation.
+  LOG(ERROR) << "Tangent spaces persistence failed after "
+             << persistence_attempts_ << " attempts: " << error;
 }
 
 base::FilePath SpaceRegistry::StoragePath() const {
+  if (!storage_path_for_testing_.empty()) {
+    return storage_path_for_testing_;
+  }
   base::FilePath user_data_dir;
   if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
     return base::FilePath();
@@ -390,10 +453,12 @@ void SpaceRegistry::Load() {
   startup_active_space_id_ = std::move(catalog.startup_active_space_id);
 }
 
-void SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot) {
+bool SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot,
+                         std::string* error) {
   base::FilePath path = StoragePath();
   if (path.empty()) {
-    return;
+    *error = "storage path is unavailable";
+    return false;
   }
 
   base::ListValue spaces;
@@ -423,9 +488,19 @@ void SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot) {
 
   std::optional<std::string> json =
       base::WriteJsonWithOptions(root, base::JSONWriter::OPTIONS_PRETTY_PRINT);
-  if (json && !base::ImportantFileWriter::WriteFileAtomically(path, *json)) {
-    LOG(ERROR) << "Failed to persist Tangent spaces to " << path;
+  if (!json) {
+    *error = "catalog serialization failed";
+    return false;
   }
+  const bool written =
+      write_callback_for_testing_
+          ? write_callback_for_testing_.Run(path, *json)
+          : base::ImportantFileWriter::WriteFileAtomically(path, *json);
+  if (!written) {
+    *error = "atomic write failed for " + path.AsUTF8Unsafe();
+    return false;
+  }
+  return true;
 }
 
 }  // namespace tangent

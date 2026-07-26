@@ -799,6 +799,7 @@ pub fn create_window(
                             sidebar,
                             space_draft,
                             profile_creation,
+                            rebind_notice: None,
                             _subscriptions: vec![
                                 theme_picker_subscription,
                                 history_panel_subscription,
@@ -1029,6 +1030,9 @@ pub struct BrowserFrame {
     /// Per-window profile creation sheet state. Chromium creation authority
     /// remains host-side; this holds only the submitted command generation.
     profile_creation: Rc<RefCell<space_ftux::ProfileCreationController>>,
+    /// Dismissible, non-modal receipt for a committed profile rebind whose
+    /// affected viewports degraded to Landing.
+    rebind_notice: Option<String>,
     /// Child-entity event subscriptions (`cx.subscribe`), kept alive for the
     /// view's lifetime. Empty until the entity split populates it.
     _subscriptions: Vec<gpui::Subscription>,
@@ -1388,7 +1392,7 @@ impl Render for BrowserFrame {
                 state.effective_sidebar_width(),
                 state.ghost.clone(),
                 state.empty_state,
-                state.fullscreen,
+                state.fullscreen_hides_chrome(),
                 state.content_frame.clone(),
             )
         };
@@ -1402,11 +1406,11 @@ impl Render for BrowserFrame {
         let (sidebar_autohide, sidebar_peek, real_sidebar_width, collapsed_flag, sidebar_animating) = {
             let s = self.state.borrow();
             (
-                s.sidebar_autohide,
-                s.sidebar_peek,
+                s.sidebar_autohide && !draft_open,
+                s.sidebar_peek && !draft_open,
                 s.sidebar_width,
-                s.sidebar_collapsed,
-                s.sidebar_transition_width.is_some(),
+                s.sidebar_collapsed && !draft_open,
+                s.sidebar_transition_width.is_some() && !draft_open,
             )
         };
 
@@ -1593,6 +1597,7 @@ impl Render for BrowserFrame {
             let palette_open = self.palette.read(cx).is_open();
             let history_open = self.history_panel.read(cx).is_open();
             let theme_open = self.theme_picker.read(cx).is_open();
+            let profile_creation_open = self.profile_creation.borrow().is_open();
             let swipe_none = self.swipe_ui.borrow().is_none();
             let tab_drag_none = self.drag_ui.borrow().tab_drag.is_none();
             let sidebar_sup = self.sidebar.read(cx).drag_zone_suppressed();
@@ -1605,6 +1610,10 @@ impl Render for BrowserFrame {
                 && !palette_open
                 && !history_open
                 && !theme_open
+                && space_ftux::ftux_allows_drag_zones(
+                    draft_open,
+                    profile_creation_open,
+                )
                 && swipe_none
                 && tab_drag_none
                 && !sidebar_sup;
@@ -1614,11 +1623,12 @@ impl Render for BrowserFrame {
                 log::debug!(
                     "drag zones gate -> {}: state_ok={} resize={} lib={} \
                      slide={} site={} spaceMenu={} palette={} history={} \
-                     theme={} swipeNone={} tabDragNone={} sidebarSup={}",
+                     theme={} draft={} profile={} swipeNone={} tabDragNone={} sidebarSup={}",
                     zones_enabled, state_terms_ok, resizing, library_open,
                     slide_live, self.site_menu_open,
                     self.space_menu_pos.is_some(), palette_open, history_open,
-                    theme_open, swipe_none, tab_drag_none, sidebar_sup,
+                    theme_open, draft_open, profile_creation_open, swipe_none,
+                    tab_drag_none, sidebar_sup,
                 );
             }
             dz.enabled = zones_enabled;
@@ -2264,8 +2274,11 @@ impl Render for BrowserFrame {
 
         if self.profile_creation.borrow().is_open() {
             root = root.child(
-                self.render_profile_creation_sheet(sidebar_width, edge, bar_height, cx),
+                self.render_profile_creation_sheet(cx),
             );
+        }
+        if self.rebind_notice.is_some() {
+            root = root.child(self.render_rebind_notice(cx));
         }
 
         // Tab context menu: a small popover (Split / Rename / Copy / Close)

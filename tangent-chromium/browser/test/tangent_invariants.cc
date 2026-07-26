@@ -43,6 +43,7 @@ namespace tangent {
 namespace {
 
 using workspace::DisplayedTab;
+using workspace::NativePresentationVerification;
 using workspace::RemoteActive;
 using workspace::SpaceRecord;
 using workspace::TabId;
@@ -172,6 +173,12 @@ TangentInvariantResult TangentInvariants::Check() {
   }
 
   for (const ViewportRecord& viewport : snapshot.viewports) {
+    if (viewport.native_presentation_verification ==
+        NativePresentationVerification::kUnverified) {
+      AddError(&result,
+               base::StrCat({"viewport ", viewport.id.value(),
+                             " native presentation is unverified"}));
+    }
     const SpaceRecord* committed = nullptr;
     if (viewport.committed_space_id) {
       auto it = spaces.find(viewport.committed_space_id->value());

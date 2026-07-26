@@ -74,6 +74,7 @@ class TangentWorkspaceService {
   using RefreshCallback = workspace::WorkspaceCoordinator::RefreshCallback;
   using FavoriteMutationCallback =
       workspace::WorkspaceCoordinator::FavoriteMutationCallback;
+  using RebindCallback = workspace::WorkspaceCoordinator::RebindCallback;
   using StatusCallback = workspace::WorkspaceCoordinator::StatusCallback;
 
   static TangentWorkspaceService* GetInstance();
@@ -81,13 +82,13 @@ class TangentWorkspaceService {
   TangentWorkspaceService(const TangentWorkspaceService&) = delete;
   TangentWorkspaceService& operator=(const TangentWorkspaceService&) = delete;
 
-  // Catalog transactions. Removing or rebinding a space retires its physical
-  // host and clears any viewport presentation of it; the caller re-selects a
-  // fallback space explicitly.
+  // Catalog transactions. Rebinding is one checked multi-viewport transition;
+  // committed degradation is explicit when any native receipt is unverified.
   void EnsureCatalogInitialized(const std::string& default_profile_key);
   void OnProfileRestoreComplete(const std::string& profile_key, bool success);
   bool IsProfileRestoreCompleteForTesting(
       const std::string& profile_key) const;
+  void FailNextReplaceAndDetachForTesting();
   void AddSpace(const std::string& space_id,
                 const std::string& profile_key,
                 const std::string& name,
@@ -118,7 +119,7 @@ class TangentWorkspaceService {
   void RemoveSpace(const std::string& space_id, StatusCallback callback = {});
   void RebindSpaceProfile(const std::string& space_id,
                           const std::string& profile_key,
-                          StatusCallback callback = {});
+                          RebindCallback callback = {});
   void RenameSpace(const std::string& space_id,
                    const std::string& name,
                    StatusCallback callback = {});

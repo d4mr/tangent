@@ -329,6 +329,26 @@ pub(crate) fn validated_default_profile() -> Option<crate::state::ProfileOption>
     })
 }
 
+/// Native window-drag zones are incompatible with either FTUX modal surface.
+/// This predicate is intentionally state-machine-only: cached paint probes
+/// never participate in the decision.
+pub(crate) fn ftux_allows_drag_zones(
+    draft_open: bool,
+    profile_creation_open: bool,
+) -> bool {
+    !draft_open && !profile_creation_open
+}
+
+fn submit_parent_draft(
+    draft: &mut SpaceDraftController,
+    profile_creation: &ProfileCreationController,
+) -> Option<(u64, SpaceDraft)> {
+    if profile_creation.targets_draft() {
+        return None;
+    }
+    draft.submit()
+}
+
 fn submitted_space_event(
     generation: u64,
     draft: SpaceDraft,
@@ -575,7 +595,7 @@ impl SidebarView {
                     .text_center()
                     .text_size(theme.text.sidebar_row)
                     .line_height(gpui::relative(1.35))
-                    .text_color(resolved.text_muted)
+                    .text_color(resolved.text_secondary)
                     .child("Separate your tabs for life, work, projects, and more."),
             )
             .child(
@@ -818,17 +838,19 @@ impl SidebarView {
                 div()
                     .id("space-ftux-create")
                     .w_full()
-                    .h(px(52.0))
+                    // Slimmer than the 52px rows: a primary button that is
+                    // chunkier than the fields above it reads as a slab.
+                    .h(px(44.0))
                     .rounded(px(12.0))
-                    .bg(if can_submit && !submitting {
-                        resolved.accent
-                    } else {
+                    .bg(if submitting {
                         resolved.surface_active
+                    } else {
+                        resolved.accent
                     })
                     .text_color(if can_submit && !submitting {
                         resolved.on_accent
                     } else {
-                        resolved.text_disabled
+                        resolved.on_accent.opacity(0.45)
                     })
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .flex()
@@ -894,6 +916,10 @@ impl BrowserFrame {
             return;
         }
         self.close_transient_ui(cx);
+        // Native hit-testing outranks GPUI. Empty the host zones in the same
+        // deferred FIFO transition that opens the modal, before the sheet-open
+        // event can become externally observable.
+        drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
         self.profile_creation.borrow_mut().open(target);
         self.profile_name_input.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -950,29 +976,65 @@ impl BrowserFrame {
             return;
         };
         if error.is_none() {
-            if let (
-                ProfileCreationTarget::Draft { draft_generation },
-                Some(profile_key),
-                Some(profile_name),
-            ) = (target, profile_key, profile_name)
-            {
-                if self.space_draft.borrow().generation() == Some(draft_generation) {
-                    self.space_draft.borrow_mut().edit(|draft| {
-                        draft.profile_key = profile_key;
-                        draft.profile_name = profile_name;
-                    });
+            match (target, profile_key, profile_name) {
+                (
+                    ProfileCreationTarget::Draft { draft_generation },
+                    Some(profile_key),
+                    Some(profile_name),
+                ) => {
+                    if self.space_draft.borrow().generation() == Some(draft_generation) {
+                        self.space_draft.borrow_mut().edit(|draft| {
+                            draft.profile_key = profile_key;
+                            draft.profile_name = profile_name;
+                        });
+                    }
                 }
+                (ProfileCreationTarget::Rebind { .. }, _, notice) => {
+                    self.rebind_notice = notice;
+                }
+                _ => {}
             }
             self.emit(crate::host_event::HostEvent::ProfileCreationSheetClosed);
         }
         cx.notify();
     }
 
+    pub(crate) fn render_rebind_notice(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let Some(notice) = self.rebind_notice.clone() else {
+            return gpui::Empty.into_any_element();
+        };
+        let theme = self.theme.clone();
+        div()
+            .id("profile-rebind-notice")
+            .absolute()
+            .top(px(54.0))
+            .right(px(14.0))
+            .max_w(px(360.0))
+            .px(px(14.0))
+            .py(px(10.0))
+            .rounded(px(10.0))
+            .bg(theme.palette_bg)
+            .border_1()
+            .border_color(theme.border_strong)
+            .text_size(theme.text.sidebar_row)
+            .text_color(theme.text_primary)
+            .cursor_pointer()
+            .child(notice)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.rebind_notice = None;
+                    cx.notify();
+                }),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_profile_creation_sheet(
         &self,
-        sidebar_width: gpui::Pixels,
-        edge: gpui::Pixels,
-        bar_height: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let controller = self.profile_creation.borrow();
@@ -987,10 +1049,9 @@ impl BrowserFrame {
         div()
             .id("profile-creation-sheet-layer")
             .absolute()
-            .left(sidebar_width)
-            .right(edge)
-            .top(edge + bar_height)
-            .bottom(edge)
+            // The nested profile command modalizes the ENTIRE owning draft.
+            // No draft edit/submit hit target remains reachable underneath.
+            .inset_0()
             .bg(gpui::hsla(0.0, 0.0, 0.0, 0.28))
             .flex()
             .items_center()
@@ -1139,7 +1200,16 @@ impl BrowserFrame {
         self.close_icon_picker(cx);
         self.theme_picker
             .update(cx, |picker, cx| picker.force_close(cx));
+        // Acquire the command's layout effect before opening its controller:
+        // the draft is never logically open while its owning surface can still
+        // be collapsed, auto-hidden, or hidden by HTML5 fullscreen.
+        {
+            let mut state = self.state.borrow_mut();
+            state.begin_space_draft_layout();
+        }
+        drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
         self.space_draft.borrow_mut().open(profile, icon);
+        WindowState::report_content_bounds(&self.state);
         let generation = self
             .space_draft
             .borrow()
@@ -1178,6 +1248,8 @@ impl BrowserFrame {
         if let Some(generation) = cancelled_generation {
             self.emit(crate::host_event::HostEvent::SpaceCreateCancelled { generation });
         }
+        self.state.borrow_mut().end_space_draft_layout();
+        WindowState::report_content_bounds(&self.state);
         self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
         true
     }
@@ -1210,7 +1282,13 @@ impl BrowserFrame {
     }
 
     pub(crate) fn submit_space_draft(&mut self, cx: &mut Context<Self>) {
-        let Some((generation, draft)) = self.space_draft.borrow_mut().submit() else {
+        // The full-window nested sheet makes this unreachable from pointer
+        // input. Keep the command gateway closed as well so keyboard/synthetic
+        // dispatch cannot commit the parent while its child command is live.
+        let Some((generation, draft)) = submit_parent_draft(
+            &mut self.space_draft.borrow_mut(),
+            &self.profile_creation.borrow(),
+        ) else {
             return;
         };
         self.emit(submitted_space_event(generation, draft));
@@ -1226,6 +1304,8 @@ impl BrowserFrame {
         let success = error.is_none();
         if self.space_draft.borrow_mut().finish(generation, error) {
             if success {
+                self.state.borrow_mut().end_space_draft_layout();
+                WindowState::report_content_bounds(&self.state);
                 self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
             }
             cx.notify();
@@ -1423,5 +1503,61 @@ mod tests {
         assert!(controller.close());
         assert_eq!(controller.finish(generation, None), None);
         assert!(!controller.is_open());
+    }
+
+    #[test]
+    fn committed_rebind_closes_sheet_and_cannot_submit_second_profile() {
+        let mut controller = ProfileCreationController::default();
+        let target = ProfileCreationTarget::Rebind {
+            space_id: "space-1".into(),
+        };
+        controller.open(target.clone());
+        let (generation, submitted_target, _) =
+            controller.submit("Work").unwrap();
+        assert_eq!(submitted_target, target);
+        assert_eq!(controller.finish(generation, None), Some(target));
+        assert!(!controller.is_open());
+        assert!(controller.submit("Duplicate profile").is_none());
+    }
+
+    #[test]
+    fn ftux_modal_states_suppress_drag_zones_for_their_whole_lifetime() {
+        let mut draft = SpaceDraftController::default();
+        let mut profile_creation = ProfileCreationController::default();
+        assert!(ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+
+        draft.open(profile(), "phosphor:house".into());
+        assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        profile_creation.open(ProfileCreationTarget::Draft {
+            draft_generation: draft.generation().unwrap(),
+        });
+        assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        let (generation, _, _) = profile_creation.submit("Nested").unwrap();
+        assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        assert!(profile_creation.finish(generation, Some("retry".into())).is_some());
+        assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        assert!(profile_creation.close());
+        assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        draft.discard();
+        assert!(ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+    }
+
+    #[test]
+    fn nested_profile_command_rejects_parent_draft_submit_until_terminal() {
+        let mut draft = SpaceDraftController::default();
+        draft.open(profile(), "phosphor:house".into());
+        draft.edit(|value| value.name = "Parent".into());
+        let mut profile_creation = ProfileCreationController::default();
+        profile_creation.open(ProfileCreationTarget::Draft {
+            draft_generation: draft.generation().unwrap(),
+        });
+
+        assert!(submit_parent_draft(&mut draft, &profile_creation).is_none());
+        assert!(!draft.is_submitting());
+        let (generation, _, _) = profile_creation.submit("Nested").unwrap();
+        assert!(submit_parent_draft(&mut draft, &profile_creation).is_none());
+        assert!(profile_creation.finish(generation, None).is_some());
+        assert!(!profile_creation.is_open());
+        assert!(submit_parent_draft(&mut draft, &profile_creation).is_some());
     }
 }

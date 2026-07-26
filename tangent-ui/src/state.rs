@@ -613,6 +613,17 @@ pub struct WindowState {
     /// Mirrored to the host via sidebar_resize_started/_ended events so it
     /// keeps forwarding drag moves that cross the web-content region.
     pub sidebar_resizing: bool,
+    /// Checked layout effect held for the complete create-Space command.
+    ///
+    /// The draft controller owns whether the command is open. This lease is
+    /// the content-layout receipt it acquires at open and releases at close:
+    /// while present, the draft's owning sidebar surface uses the persisted
+    /// expanded width even when the underlying user preference is collapsed,
+    /// auto-hidden, peeked, or the displayed page is in HTML5 fullscreen.
+    /// Those four facts are never mutated, so releasing the lease restores
+    /// their exact prior values rather than reconstructing an "opposite"
+    /// command.
+    space_draft_sidebar_width: Option<Pixels>,
     /// True while the scroll-wheel event currently being dispatched is a
     /// system momentum (fling) tick — FFI mouse kind 7 — false for
     /// fingers-down updates / gesture begins / ends (kinds 3/5/6).
@@ -702,6 +713,7 @@ impl WindowState {
             sidebar_autohide: false,
             sidebar_peek: false,
             sidebar_resizing: false,
+            space_draft_sidebar_width: None,
             scroll_is_momentum: false,
             ghost: None,
             empty_state: false,
@@ -788,6 +800,9 @@ impl WindowState {
     /// while peeked (content reflows right: the sidebar is fully interactive
     /// then, no mouse-intercept plumbing needed).
     pub fn effective_sidebar_width(&self) -> Pixels {
+        if let Some(width) = self.space_draft_sidebar_width {
+            return width;
+        }
         if let Some(width) = self.sidebar_transition_width {
             return width;
         }
@@ -843,13 +858,41 @@ impl WindowState {
         }
     }
 
+    /// Acquire the create-Space command's layout lease. Idempotent so a
+    /// duplicate open notification cannot overwrite the receipt.
+    pub fn begin_space_draft_layout(&mut self) -> bool {
+        if self.space_draft_sidebar_width.is_some() {
+            return false;
+        }
+        self.space_draft_sidebar_width = Some(self.sidebar_width);
+        true
+    }
+
+    /// Release the exact layout lease acquired by
+    /// [`Self::begin_space_draft_layout`].
+    pub fn end_space_draft_layout(&mut self) -> bool {
+        self.space_draft_sidebar_width.take().is_some()
+    }
+
+    pub fn space_draft_layout_active(&self) -> bool {
+        self.space_draft_sidebar_width.is_some()
+    }
+
+    /// HTML5 fullscreen normally hides all chrome. The create-Space layout
+    /// lease deliberately overrides only that presentation choice: the page
+    /// remains fullscreen-authoritative underneath, while the modal command
+    /// renders above it.
+    pub fn fullscreen_hides_chrome(&self) -> bool {
+        self.fullscreen && !self.space_draft_layout_active()
+    }
+
     pub fn report_content_bounds(state: &Rc<RefCell<Self>>) {
         let payload = {
             let state = state.borrow();
             let Some(callback) = state.content_bounds_callback else {
                 return;
             };
-            let bounds = if state.fullscreen {
+            let bounds = if state.fullscreen_hides_chrome() {
                 (0, 0, state.width as i32, state.height as i32, 0)
             } else {
                 let (x, y, width, height) = content_hole_rect(
@@ -1111,6 +1154,53 @@ mod saved_tree_tests {
                 index: 2
             }
         );
+    }
+}
+
+#[cfg(test)]
+mod space_draft_layout_tests {
+    use super::*;
+
+    #[test]
+    fn visible_lease_preserves_collapsed_autohide_peek_and_fullscreen_exactly() {
+        for (collapsed, autohide, peek, fullscreen) in [
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, true, true, false),
+            (true, true, true, true),
+        ] {
+            let mut state =
+                WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+            state.sidebar_width = px(263.0);
+            state.sidebar_collapsed = collapsed;
+            state.sidebar_autohide = autohide;
+            state.sidebar_peek = peek;
+            state.fullscreen = fullscreen;
+            let exact_before = (
+                state.sidebar_collapsed,
+                state.sidebar_autohide,
+                state.sidebar_peek,
+                state.fullscreen,
+            );
+
+            assert!(state.begin_space_draft_layout());
+            assert_eq!(state.effective_sidebar_width(), px(263.0));
+            assert!(!state.fullscreen_hides_chrome());
+            assert!(!state.begin_space_draft_layout());
+
+            assert!(state.end_space_draft_layout());
+            assert_eq!(
+                (
+                    state.sidebar_collapsed,
+                    state.sidebar_autohide,
+                    state.sidebar_peek,
+                    state.fullscreen,
+                ),
+                exact_before
+            );
+            assert_eq!(state.fullscreen_hides_chrome(), fullscreen);
+            assert!(!state.end_space_draft_layout());
+        }
     }
 }
 

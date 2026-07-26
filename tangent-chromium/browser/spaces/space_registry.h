@@ -5,16 +5,22 @@
 #define TANGENT_BROWSER_SPACES_SPACE_REGISTRY_H_
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/files/file_path.h"
+#include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
 
 class Profile;
@@ -75,10 +81,33 @@ class SpaceRegistry : public ProfileManagerObserver {
     std::string startup_active_space_id;
   };
 
+  enum class PersistenceStatus {
+    kClean,
+    kDirty,
+    kRetrying,
+    kFailed,
+  };
+
+  struct PersistenceReceipt {
+    PersistenceStatus status = PersistenceStatus::kClean;
+    uint64_t revision = 0;
+    size_t attempts = 0;
+    std::string error;
+  };
+
+  using WriteCallback =
+      base::RepeatingCallback<bool(const base::FilePath&, std::string_view)>;
+
   static SpaceRegistry* GetInstance();
+  static std::unique_ptr<SpaceRegistry> CreateForTesting(
+      base::FilePath storage_path,
+      WriteCallback write_callback);
 
   SpaceRegistry(const SpaceRegistry&) = delete;
   SpaceRegistry& operator=(const SpaceRegistry&) = delete;
+  // Public so CreateForTesting() can return normal unique ownership. The
+  // production NoDestructor singleton still intentionally never destroys it.
+  ~SpaceRegistry() override;
 
   // Startup-only DTO reads. Production calls these exactly once while
   // constructing the InitializeCatalog transaction; runtime consumers read
@@ -92,6 +121,12 @@ class SpaceRegistry : public ProfileManagerObserver {
   // derives keep-alives, and updates the startup default from the focused
   // viewport's committed space when one exists.
   void ProjectSnapshot(const workspace::WorkspaceSnapshot& snapshot);
+  const PersistenceReceipt& persistence_receipt() const {
+    return persistence_receipt_;
+  }
+  bool has_dirty_snapshot_for_testing() const {
+    return pending_snapshot_ != nullptr;
+  }
 
   // Canonical lowercase-UUID string for a space id (for callers that hold a
   // Space/active-id and need the string form used across the FFI + handlers).
@@ -109,15 +144,14 @@ class SpaceRegistry : public ProfileManagerObserver {
 
  private:
   SpaceRegistry();
-  // NoDestructor singleton: never runs (kept defined — a deleted destructor
-  // cannot override CheckedObserver's virtual one).
-  ~SpaceRegistry() override;
-
+  SpaceRegistry(base::FilePath storage_path, WriteCallback write_callback);
   friend class base::NoDestructor<SpaceRegistry>;
 
   void Load();
-  void Save(const workspace::WorkspaceSnapshot& snapshot);
+  bool Save(const workspace::WorkspaceSnapshot& snapshot,
+            std::string* error);
   void FlushPendingSnapshot();
+  void ScheduleFlush(base::TimeDelta delay);
   base::FilePath StoragePath() const;
 
   // Re-derives the keep-alive set from the last published snapshot's profile
@@ -132,6 +166,11 @@ class SpaceRegistry : public ProfileManagerObserver {
   std::set<std::string> projected_profile_keys_;
   std::unique_ptr<workspace::WorkspaceSnapshot> pending_snapshot_;
   bool persistence_write_pending_ = false;
+  size_t persistence_attempts_ = 0;
+  PersistenceReceipt persistence_receipt_;
+  base::OneShotTimer persistence_retry_timer_;
+  base::FilePath storage_path_for_testing_;
+  WriteCallback write_callback_for_testing_;
 
   // profile_key (user-data-dir basename) -> keep-alive pinning that profile
   // while at least one space references it. See the class comment.
@@ -142,6 +181,7 @@ class SpaceRegistry : public ProfileManagerObserver {
   // even when g_browser_process has already dropped its manager pointer.
   base::ScopedObservation<ProfileManager, ProfileManagerObserver>
       profile_manager_observation_{this};
+  base::WeakPtrFactory<SpaceRegistry> weak_factory_{this};
 };
 
 }  // namespace tangent

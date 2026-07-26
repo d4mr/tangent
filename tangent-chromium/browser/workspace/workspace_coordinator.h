@@ -48,6 +48,32 @@ struct FavoriteTargetPreparation {
   std::optional<PreparedHost> space_host;
 };
 
+struct FavoriteHostSelectionReceipt {
+  std::vector<size_t> selected_indices;
+  std::optional<size_t> active_index;
+  std::optional<size_t> anchor_index;
+
+  friend bool operator==(const FavoriteHostSelectionReceipt&,
+                         const FavoriteHostSelectionReceipt&) = default;
+};
+
+// Exact receipt for rollback of the sanctioned favorite host move. Indices and
+// both models' complete selection states are captured before the detach and
+// replayed verbatim; rollback never issues the opposite command.
+struct FavoriteLiveMoveReceipt {
+  SpaceId space_id;
+  ProfileKey profile_key;
+  TabId tab_id;
+  bool moved_to_favorite = false;
+  size_t source_index = 0;
+  size_t target_index = 0;
+  FavoriteHostSelectionReceipt source_selection;
+  FavoriteHostSelectionReceipt target_selection;
+
+  friend bool operator==(const FavoriteLiveMoveReceipt&,
+                         const FavoriteLiveMoveReceipt&) = default;
+};
+
 class ProfileLoader {
  public:
   using Callback = base::OnceCallback<void(bool)>;
@@ -65,14 +91,19 @@ class SpaceHostBackend {
   virtual void PrepareSpace(const SpaceId& space_id,
                             const ProfileKey& profile_key,
                             Callback callback) = 0;
+  // Candidate-host preparation for a profile rebind. The old catalog binding
+  // and host deliberately remain committed until every affected viewport has
+  // a checked new presentation receipt, so production must not require the
+  // candidate profile to be published yet.
+  virtual void PrepareSpaceForRebind(const SpaceId& space_id,
+                                     const ProfileKey& profile_key,
+                                     Callback callback);
   virtual void OnProfileRestoreComplete(const ProfileKey& profile_key,
                                         bool success) = 0;
   // Read-only browser-test receipt for the production restore gate. Fakes may
   // retain the default false result when they do not model profile restore.
   virtual bool IsProfileRestoreCompleteForTesting(
-      const ProfileKey& profile_key) const {
-    return false;
-  }
+      const ProfileKey& profile_key) const;
   virtual void RetireHost(HostHandle host) = 0;
   // Activates `tab_id` in `host`'s model. Host activation is a Chromium
   // mechanism that FOLLOWS the focused viewport: the coordinator issues this
@@ -117,17 +148,15 @@ class FavoriteBackend {
   virtual bool BeginProjectionSuppression(const ProfileKey& profile_key) = 0;
   virtual void EndProjectionSuppression(const ProfileKey& profile_key) = 0;
 
-  // Checked live move and its bounded transaction-internal inverse.
-  virtual bool MoveLiveInstance(const SpaceId& space_id,
-                                const ProfileKey& profile_key,
-                                const TabId& tab_id,
-                                bool favorite,
-                                bool activate_target) = 0;
-  virtual bool UndoLiveInstanceMove(const SpaceId& space_id,
-                                    const ProfileKey& profile_key,
-                                    const TabId& tab_id,
-                                    bool favorite,
-                                    bool activate_target) = 0;
+  // Checked live move returns the exact prior state needed for rollback.
+  virtual std::optional<FavoriteLiveMoveReceipt> MoveLiveInstance(
+      const SpaceId& space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id,
+      bool favorite,
+      bool activate_target) = 0;
+  virtual bool UndoLiveInstanceMove(
+      const FavoriteLiveMoveReceipt& receipt) = 0;
 
   // Durable BookmarkModel commit points.
   virtual bool MoveBookmarkRow(const SpaceId& space_id,
@@ -165,6 +194,33 @@ struct PresentationReplaceResult {
   bool previous_restored = true;
   std::optional<DisplayedTab> displayed_tab;
   std::optional<DisplayedSplit> displayed_split;
+};
+
+struct RebindViewportReceipt {
+  ViewportId viewport_id;
+  // Rebinding to a fresh profile-bound host targets logical Landing. This
+  // field records that fail-closed state; `native_verified` separately proves
+  // whether the old native attachment was actually removed.
+  bool landing_presented = false;
+  bool native_verified = false;
+
+  friend bool operator==(const RebindViewportReceipt&,
+                         const RebindViewportReceipt&) = default;
+};
+
+enum class RebindOutcome {
+  kNotCommitted,
+  kCommitted,
+  kCommittedWithDegradation,
+};
+
+struct RebindSpaceProfileResult {
+  // `status` is kOk for both committed outcomes. Callers branch on `outcome`,
+  // never reinterpret a committed degradation as retryable failure.
+  Status status = Status::kInvalidArgument;
+  RebindOutcome outcome = RebindOutcome::kNotCommitted;
+  bool profile_binding_committed = false;
+  std::vector<RebindViewportReceipt> affected_viewports;
 };
 
 class PresentationBackend {
@@ -224,6 +280,11 @@ class PresentationBackend {
       const ProfileKey& profile_key,
       const DisplayedSplit& displayed_split,
       const std::vector<TabId>& excluded_tabs) = 0;
+  // LAW 2 barrier around split TabStripModel effects. Production delegates to
+  // ExtensionTopology; fakes may keep the no-op defaults.
+  virtual void BeginModelMutationSuppression();
+  virtual void EndModelMutationSuppression();
+  virtual void FailNextReplaceAndDetachForTesting();
   virtual void Focus(const ViewportId& viewport_id) = 0;
 };
 
@@ -275,6 +336,7 @@ enum class FavoriteMutationOutcome {
   kProjectionSuppressionFailed,
   kLiveMoveFailed,
   kDurableMutationFailed,
+  kRollbackFailed,
 };
 
 // Serialized orchestration shell around WorkspaceState. Backend completions,
@@ -290,6 +352,8 @@ class WorkspaceCoordinator {
   using RefreshCallback = base::OnceCallback<void(RefreshOutcome)>;
   using FavoriteMutationCallback =
       base::OnceCallback<void(FavoriteMutationOutcome)>;
+  using RebindCallback =
+      base::OnceCallback<void(RebindSpaceProfileResult)>;
 
   WorkspaceCoordinator(ProfileLoader& profile_loader,
                        SpaceHostBackend& host_backend,
@@ -317,13 +381,14 @@ class WorkspaceCoordinator {
                               CreateSpaceCallback callback = {});
   void CancelCreateSpaceForViewport(ViewportId viewport_id,
                                     uint64_t client_generation);
-  // Removing or rebinding a space retires its physical host through the
-  // backend and clears the native presentation of any viewport that showed
-  // it; the caller re-selects a fallback space explicitly.
+  // Rebinding represents every affected viewport and commits the new binding
+  // once. A native detach that cannot be verified produces
+  // kCommittedWithDegradation and quarantines the old host; it never invites
+  // the caller to create another profile and retry.
   void RemoveSpace(SpaceId space_id, StatusCallback callback = {});
   void RebindSpaceProfile(SpaceId space_id,
                           ProfileKey profile_key,
-                          StatusCallback callback = {});
+                          RebindCallback callback = {});
   void RenameSpace(SpaceId space_id,
                    std::string name,
                    StatusCallback callback = {});
@@ -414,7 +479,10 @@ class WorkspaceCoordinator {
   const WorkspaceState& state() const { return state_; }
 
  private:
-  void Enqueue(base::OnceClosure operation);
+  void Enqueue(base::OnceClosure operation,
+               std::optional<SpaceId> space_id = std::nullopt,
+               std::optional<ViewportId> viewport_id = std::nullopt,
+               bool serialize_rebind = false);
   void ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
                                StatusCallback callback);
   void ReduceAddSpace(SpaceSeed seed, StatusCallback callback);
@@ -428,7 +496,12 @@ class WorkspaceCoordinator {
   void ReduceRemoveSpace(SpaceId space_id, StatusCallback callback);
   void ReduceRebindSpaceProfile(SpaceId space_id,
                                 ProfileKey profile_key,
-                                StatusCallback callback);
+                                RebindCallback callback);
+  void OnRebindProfileLoaded(uint64_t generation, bool success);
+  void OnRebindHostPrepared(uint64_t generation,
+                            HostPreparationResult result);
+  void FinishRebind(uint64_t generation,
+                    RebindSpaceProfileResult result);
   void ReduceRenameSpace(SpaceId space_id,
                          std::string name,
                          StatusCallback callback);
@@ -499,6 +572,14 @@ class WorkspaceCoordinator {
   void DegradeViewportToLanding(const ViewportId& viewport_id,
                                 const char* reason);
   void PublishIfChanged();
+  void DrainQueue();
+  bool IsBlockedByPendingRebind(
+      const std::optional<SpaceId>& space_id,
+      const std::optional<ViewportId>& viewport_id) const;
+  void ResumeRebindScopedQueue();
+  void MarkViewportNativeVerified(const ViewportId& viewport_id);
+  void QuarantineOldHost(HostHandle host,
+                         const std::vector<ViewportId>& viewports);
   void FinishSelection(const SelectionToken& token, SelectionOutcome outcome);
   bool IsCurrent(const SelectionToken& token) const;
   std::optional<HostHandle> HostForCommittedViewport(
@@ -523,7 +604,15 @@ class WorkspaceCoordinator {
   raw_ref<PresentationBackend> presentation_backend_;
   raw_ref<WorkspaceProjectionSink> projection_sink_;
   WorkspaceState state_;
-  std::deque<base::OnceClosure> queue_;
+  struct QueuedOperation {
+    base::OnceClosure operation;
+    std::optional<SpaceId> space_id;
+    std::optional<ViewportId> viewport_id;
+    // Rebinds share one async state machine and therefore serialize with one
+    // another even when their spaces do not overlap.
+    bool serialize_rebind = false;
+  };
+  std::deque<QueuedOperation> queue_;
   std::map<uint64_t, SelectionCallback> selection_callbacks_;
   struct PendingCreate {
     uint64_t operation_generation = 0;
@@ -533,6 +622,24 @@ class WorkspaceCoordinator {
     CreateSpaceCallback callback;
   };
   std::map<uint64_t, PendingCreate> pending_creates_;
+  struct PendingRebind {
+    uint64_t generation = 0;
+    SpaceId space_id;
+    ProfileKey old_profile_key;
+    ProfileKey new_profile_key;
+    std::optional<HostHandle> old_host;
+    std::vector<ViewportId> affected_viewports;
+    std::vector<SelectionToken> superseded_selections;
+    RebindCallback callback;
+  };
+  std::optional<PendingRebind> pending_rebind_;
+  struct QuarantinedHost {
+    HostHandle host;
+    std::vector<ViewportId> unverified_viewports;
+  };
+  std::vector<QuarantinedHost> quarantined_hosts_;
+  std::deque<QueuedOperation> rebind_scoped_queue_;
+  uint64_t next_rebind_generation_ = 0;
   uint64_t next_create_generation_ = 0;
   uint64_t last_published_revision_ = 0;
   bool dispatching_ = false;

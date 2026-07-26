@@ -35,6 +35,8 @@ bool IsEmpty(const TabId& id) {
 void ClearCommittedPresentation(ViewportRecord& viewport) {
   viewport.committed_space_id.reset();
   viewport.displayed.reset();
+  viewport.native_presentation_verification =
+      NativePresentationVerification::kVerified;
 }
 
 }  // namespace
@@ -287,6 +289,95 @@ Status WorkspaceState::RebindSpaceProfile(const SpaceId& space_id,
   return Status::kOk;
 }
 
+Status WorkspaceState::CommitRebindSpaceProfile(
+    const SpaceId& space_id,
+    ProfileKey profile_key,
+    std::optional<HostHandle> host,
+    const std::vector<ViewportId>& affected_viewports,
+    const std::vector<ViewportId>& unverified_viewports) {
+  const Status validation = ValidateCommitRebindSpaceProfile(
+      space_id, profile_key, host, affected_viewports, unverified_viewports);
+  if (validation != Status::kOk) {
+    return validation;
+  }
+  auto space_it = spaces_.find(space_id);
+  const std::set<ViewportId> received(affected_viewports.begin(),
+                                      affected_viewports.end());
+  const std::set<ViewportId> unverified(unverified_viewports.begin(),
+                                        unverified_viewports.end());
+
+  if (space_it->second.host) {
+    space_by_host_.erase(*space_it->second.host);
+  }
+  space_it->second.profile_key = std::move(profile_key);
+  space_it->second.host = host;
+  if (host) {
+    space_by_host_[*host] = space_id;
+  }
+  for (auto& [viewport_id, viewport] : viewports_) {
+    viewport.last_displayed_by_space.erase(space_id);
+    if (!received.contains(viewport_id)) {
+      continue;
+    }
+    viewport.committed_space_id = space_id;
+    viewport.displayed.reset();
+    viewport.pending.reset();
+    viewport.native_presentation_verification =
+        unverified.contains(viewport_id)
+            ? NativePresentationVerification::kUnverified
+            : NativePresentationVerification::kVerified;
+  }
+  ClearOrphanedRemoteActive();
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::ValidateCommitRebindSpaceProfile(
+    const SpaceId& space_id,
+    const ProfileKey& profile_key,
+    std::optional<HostHandle> host,
+    const std::vector<ViewportId>& affected_viewports,
+    const std::vector<ViewportId>& unverified_viewports) const {
+  const Status validation =
+      ValidateRebindSpaceProfile(space_id, profile_key);
+  if (validation != Status::kOk) {
+    return validation;
+  }
+  const auto space_it = spaces_.find(space_id);
+  if (space_it->second.profile_key == profile_key) {
+    return Status::kInvalidStage;
+  }
+  if (host) {
+    const auto bound = space_by_host_.find(*host);
+    if (bound != space_by_host_.end() && bound->second != space_id) {
+      return Status::kHostConflict;
+    }
+  }
+
+  std::set<ViewportId> expected;
+  for (const auto& [viewport_id, viewport] : viewports_) {
+    if (viewport.committed_space_id == space_id ||
+        (viewport.pending &&
+         viewport.pending->token.target_space_id == space_id)) {
+      expected.insert(viewport_id);
+    }
+  }
+  const std::set<ViewportId> received(affected_viewports.begin(),
+                                      affected_viewports.end());
+  if (received.size() != affected_viewports.size() || received != expected) {
+    return Status::kStaleRequest;
+  }
+  const std::set<ViewportId> unverified(unverified_viewports.begin(),
+                                        unverified_viewports.end());
+  if (unverified.size() != unverified_viewports.size() ||
+      !std::ranges::all_of(unverified, [&received](const ViewportId& id) {
+        return received.contains(id);
+      })) {
+    return Status::kInvalidArgument;
+  }
+  return Status::kOk;
+}
+
 Status WorkspaceState::RenameSpace(const SpaceId& space_id, std::string name) {
   auto it = spaces_.find(space_id);
   if (it == spaces_.end()) {
@@ -519,6 +610,8 @@ Status WorkspaceState::CommitSelectionWithPresentation(
   // target-space memory, and pending-token retirement in one revision.
   viewport.committed_space_id = token.target_space_id;
   viewport.displayed = std::move(presentation);
+  viewport.native_presentation_verification =
+      NativePresentationVerification::kVerified;
   if (const DisplayedTab* active = viewport.active_displayed_tab()) {
     viewport.last_displayed_by_space.insert_or_assign(token.target_space_id,
                                                        *active);
@@ -604,10 +697,14 @@ Status WorkspaceState::SetDisplayedPresentation(
   if (status != Status::kOk) {
     return status;
   }
-  if (viewport.displayed == presentation) {
+  if (viewport.displayed == presentation &&
+      viewport.native_presentation_verification ==
+          NativePresentationVerification::kVerified) {
     return Status::kOk;
   }
   viewport.displayed = std::move(presentation);
+  viewport.native_presentation_verification =
+      NativePresentationVerification::kVerified;
   if (const DisplayedTab* active = viewport.active_displayed_tab()) {
     viewport.last_displayed_by_space.insert_or_assign(
         *viewport.committed_space_id, *active);
@@ -621,7 +718,8 @@ Status WorkspaceState::SetDisplayedPresentation(
 }
 
 Status WorkspaceState::DegradePresentationToLanding(
-    const ViewportId& viewport_id) {
+    const ViewportId& viewport_id,
+    bool native_verified) {
   auto it = viewports_.find(viewport_id);
   if (it == viewports_.end()) {
     return Status::kNotFound;
@@ -630,12 +728,18 @@ Status WorkspaceState::DegradePresentationToLanding(
   if (!viewport.committed_space_id) {
     return Status::kInvalidArgument;
   }
-  if (!viewport.displayed) {
+  if (!viewport.displayed &&
+      viewport.native_presentation_verification ==
+          (native_verified ? NativePresentationVerification::kVerified
+                           : NativePresentationVerification::kUnverified)) {
     return Status::kOk;
   }
   // Deliberately do not touch last_displayed_by_space: degradation is a
   // runtime attachment loss, not new remembered user intent.
   viewport.displayed.reset();
+  viewport.native_presentation_verification =
+      native_verified ? NativePresentationVerification::kVerified
+                      : NativePresentationVerification::kUnverified;
   ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
@@ -756,11 +860,15 @@ Status WorkspaceState::TransferDisplayedPresentation(
 
   const DisplayedTab winner_active = *resolved_active;
   winner.displayed = std::move(winner_presentation);
+  winner.native_presentation_verification =
+      NativePresentationVerification::kVerified;
   winner.last_displayed_by_space.insert_or_assign(
       *winner.committed_space_id, winner_active);
   // Transfer does not rewrite the losing viewport's per-space memory. Its
   // last real display remains remembered exactly as before the transfer.
   loser.displayed = DisplayedPresentation(RemoteActive{selected_tab});
+  loser.native_presentation_verification =
+      NativePresentationVerification::kVerified;
   ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
@@ -842,6 +950,11 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
     if (viewport.committed_space_id &&
         !spaces_.contains(*viewport.committed_space_id)) {
       return fail("committed space missing from catalog");
+    }
+    if (viewport.native_presentation_verification ==
+            NativePresentationVerification::kUnverified &&
+        (!viewport.committed_space_id || viewport.displayed)) {
+      return fail("unverified native presentation is not fail-closed Landing");
     }
     if (viewport.displayed) {
       if (!viewport.committed_space_id) {

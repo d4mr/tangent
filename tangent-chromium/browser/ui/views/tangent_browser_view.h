@@ -21,6 +21,8 @@
 #include "base/uuid.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_attributes_storage_observer.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
@@ -77,6 +79,7 @@ class TangentContentFrameCapturer;
 // Extends BrowserView with GPUI browser chrome.
 class TangentBrowserView : public BrowserView,
                            public ui::SimpleMenuModel::Delegate,
+                           public ProfileAttributesStorageObserver,
                            public TangentSavedTabBridge::Observer,
                            public GpuiEventSink,
                            public zoom::ZoomObserver,
@@ -150,12 +153,19 @@ class TangentBrowserView : public BrowserView,
 
   // Push the space registry to GPUI (spaces rail + active space).
   void SyncSpacesToGpui();
+  // Pure projection of ProfileAttributesStorage. It is refreshed by storage
+  // observation, never opportunistically by a space command.
+  void SyncProfilesToGpui();
   std::vector<std::string> VisibleProfileKeysForTesting() const;
+  uint64_t profile_projection_revision_for_testing() const {
+    return profile_projection_revision_;
+  }
   void InvokeDraftProfileCreationCallbackForTesting(
       uint64_t sheet_generation,
       uint64_t draft_generation,
       Profile* profile,
       bool close_before_callback);
+  void OpenRebindProfileCreationForTesting(const std::string& space_id);
   bool ProfileCreationCallbackActiveForTesting() const {
     return active_profile_creation_generation_.has_value();
   }
@@ -509,6 +519,18 @@ class TangentBrowserView : public BrowserView,
                             ProfileCreationContext context);
   static void OnProfileCreated(ProfileCreationContext context,
                                Profile* profile);
+  // ProfileAttributesStorageObserver. Every visibility/name mutation
+  // re-derives the complete disposable profile projection from storage.
+  void OnProfileAdded(const base::FilePath& profile_path) override;
+  void OnProfileWillBeRemoved(const base::FilePath& profile_path) override;
+  void OnProfileWasRemoved(const base::FilePath& profile_path,
+                           const std::u16string& profile_name) override;
+  void OnProfileNameChanged(const base::FilePath& profile_path,
+                            const std::u16string& old_profile_name) override;
+  void OnProfileSigninRequiredChanged(
+      const base::FilePath& profile_path) override;
+  void OnProfileIsOmittedChanged(const base::FilePath& profile_path) override;
+  void OnProfileProjectionAuthorityChanged();
   void HandleNavigate(const std::string& target, const std::string& input);
   // Creates a new WebContents in an explicit logical space and records that
   // attribution before remounting. New-tab ownership must never be inferred
@@ -841,6 +863,14 @@ class TangentBrowserView : public BrowserView,
                           TangentSavedTabBridge::Observer>
       saved_tab_bridge_observation_{this};
 
+  // BROWSER.profiles is a process-global disposable projection whose sole
+  // authority is ProfileAttributesStorage. One observation per visible view
+  // is bounded by window count; pushes deduplicate in the Rust global setter.
+  base::ScopedObservation<ProfileAttributesStorage,
+                          ProfileAttributesStorageObserver>
+      profile_attributes_observation_{this};
+  uint64_t profile_projection_revision_ = 0;
+
   // The per-profile extension toolbar model this window observes for action
   // add/remove/badge/pin changes; OnToolbarActionsModelShutdown covers the
   // reverse (model-first) order.
@@ -927,6 +957,7 @@ class TangentBrowserView : public BrowserView,
   // generation so asynchronous profile creation cannot target a replacement
   // draft in the same window.
   std::optional<uint64_t> space_draft_generation_;
+  bool profile_creation_sheet_open_ = false;
   std::optional<uint64_t> active_profile_creation_generation_;
   std::optional<std::string> profile_sheet_rebind_space_id_;
 

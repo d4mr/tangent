@@ -954,8 +954,10 @@ pub unsafe extern "C" fn tangent_gpui_window_open_profile_creation(
     )
 }
 
-/// Complete one matching profile-sheet generation. On success key/name are
-/// copied into a still-live draft; rebind success was already committed host-side.
+/// Complete one matching profile-sheet generation. On draft success key/name
+/// are copied into the draft. On rebind success `profile_name` carries an
+/// optional non-blocking degradation notice; the host transaction is already
+/// committed.
 #[no_mangle]
 pub unsafe extern "C" fn tangent_gpui_window_set_profile_creation_result(
     handle: *mut c_void,

@@ -4,6 +4,10 @@
 
 #include <string>
 
+#include "base/functional/bind.h"
+#include "base/test/task_environment.h"
+#include "base/time/time.h"
+#include "tangent/browser/workspace/workspace_state.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace tangent {
@@ -48,6 +52,72 @@ TEST(SpaceRegistryTest, EmptyProfileDiscardsCatalogWholesale) {
       SpaceRegistry::ParseCatalogForTesting(empty_profile_catalog, &valid);
   EXPECT_FALSE(valid);
   EXPECT_TRUE(parsed.spaces.empty());
+}
+
+TEST(SpaceRegistryTest,
+     DirtySnapshotRetriesWithBackoffAndSurfacesPermanentFailureReceipt) {
+  base::test::TaskEnvironment task_environment(
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+  bool fail_writes = true;
+  size_t write_calls = 0;
+  std::unique_ptr<SpaceRegistry> registry = SpaceRegistry::CreateForTesting(
+      base::FilePath(FILE_PATH_LITERAL("TangentSpaces-test.json")),
+      base::BindRepeating(
+          [](bool* fail_writes, size_t* write_calls, const base::FilePath&,
+             std::string_view) {
+            ++*write_calls;
+            return !*fail_writes;
+          },
+          &fail_writes, &write_calls));
+
+  workspace::WorkspaceSnapshot snapshot;
+  snapshot.revision = 7;
+  snapshot.spaces.push_back(
+      {workspace::SpaceId("11111111-1111-4111-8111-111111111111"),
+       workspace::ProfileKey("Default"), "Durable", "phosphor:house",
+       {"#112233"}, 0.0, 0, 0.0, 0.0, 0.0, std::nullopt});
+  registry->ProjectSnapshot(snapshot);
+  task_environment.RunUntilIdle();
+
+  EXPECT_EQ(write_calls, 1u);
+  EXPECT_TRUE(registry->has_dirty_snapshot_for_testing());
+  EXPECT_EQ(registry->persistence_receipt().status,
+            SpaceRegistry::PersistenceStatus::kRetrying);
+  EXPECT_EQ(registry->persistence_receipt().revision, 7u);
+  EXPECT_EQ(registry->persistence_receipt().attempts, 1u);
+
+  // A newer authoritative snapshot cancels the scheduled retry and is tried
+  // immediately; a stopped timer must never strand retained dirty state.
+  snapshot.revision = 8;
+  registry->ProjectSnapshot(snapshot);
+  task_environment.RunUntilIdle();
+  EXPECT_EQ(write_calls, 2u);
+  EXPECT_EQ(registry->persistence_receipt().revision, 8u);
+  EXPECT_EQ(registry->persistence_receipt().attempts, 1u);
+
+  task_environment.FastForwardBy(base::Milliseconds(100));
+  task_environment.FastForwardBy(base::Seconds(1));
+  task_environment.FastForwardBy(base::Seconds(10));
+  EXPECT_EQ(write_calls, 5u);
+  EXPECT_TRUE(registry->has_dirty_snapshot_for_testing());
+  EXPECT_EQ(registry->persistence_receipt().status,
+            SpaceRegistry::PersistenceStatus::kFailed);
+  EXPECT_EQ(registry->persistence_receipt().revision, 8u);
+  EXPECT_EQ(registry->persistence_receipt().attempts, 4u);
+  EXPECT_FALSE(registry->persistence_receipt().error.empty());
+
+  // A later authoritative publication retries the newest complete snapshot
+  // immediately and clears dirty state only after the checked atomic write.
+  fail_writes = false;
+  snapshot.revision = 9;
+  registry->ProjectSnapshot(snapshot);
+  task_environment.RunUntilIdle();
+  EXPECT_EQ(write_calls, 6u);
+  EXPECT_FALSE(registry->has_dirty_snapshot_for_testing());
+  EXPECT_EQ(registry->persistence_receipt().status,
+            SpaceRegistry::PersistenceStatus::kClean);
+  EXPECT_EQ(registry->persistence_receipt().revision, 9u);
+  EXPECT_EQ(registry->persistence_receipt().attempts, 1u);
 }
 
 }  // namespace
