@@ -37,6 +37,12 @@ impl BrowserFrame {
                 .find(|row| row.is_folder && row.id == folder_id)
                 .map(|row| row.icon.clone())
                 .unwrap_or_default(),
+            crate::state::IconPickerTarget::Draft => self
+                .space_draft
+                .borrow()
+                .draft()
+                .map(|draft| draft.icon.clone())
+                .unwrap_or_default(),
         };
         let mut state = self.state.borrow_mut();
         state.icon_picker_target = Some(target);
@@ -57,15 +63,12 @@ impl BrowserFrame {
     }
 
     pub(super) fn close_icon_picker(&mut self, cx: &mut Context<Self>) {
-        let was_open = self
-            .state
-            .borrow_mut()
-            .icon_picker_target
-            .take()
-            .is_some();
+        let target = self.state.borrow_mut().icon_picker_target.take();
         self.state.borrow_mut().icon_picker_query.clear();
-        if was_open {
-            self.emit(HostEvent::RenameEnded);
+        if let Some(target) = target {
+            if target != crate::state::IconPickerTarget::Draft {
+                self.emit(HostEvent::RenameEnded);
+            }
             cx.notify();
         }
     }
@@ -84,6 +87,11 @@ impl BrowserFrame {
                     folder_id: folder_id.to_string(),
                     value: value.to_string(),
                 });
+            }
+            Some(crate::state::IconPickerTarget::Draft) => {
+                self.space_draft
+                    .borrow_mut()
+                    .edit(|draft| draft.icon = value.to_string());
             }
             None => {}
         }
@@ -294,6 +302,8 @@ impl SidebarView {
     ) -> impl IntoElement {
         let theme = self.theme.borrow().clone();
         let theme = &theme;
+        let draft = self.space_draft.borrow().draft().cloned();
+        let draft_open = draft.is_some();
         // Swipe-blended activity (T5): while a swipe is live the anchor's
         // indicator carries 1-|p| and the sign-direction rail neighbor |p|,
         // so the rail's "active" brightness crosses over in lockstep with
@@ -363,6 +373,7 @@ impl SidebarView {
                             }
                         };
                         let space_id_string = space.id.to_string();
+                        let space_uuid = space.id;
                         let space_id_for_menu = space_id_string.clone();
                         // Captured for the interim alt-click theme-cycle affordance.
                         let space_theme = space.theme.clone();
@@ -381,7 +392,7 @@ impl SidebarView {
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, _cx| {
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
                                     // INTERIM affordance (real theme picker is a later
                                     // feature): alt/option-click cycles the space
                                     // through theme.rs's preset ring; a plain click
@@ -402,8 +413,9 @@ impl SidebarView {
                                             palette_glass: next.palette_glass,
                                         });
                                     } else {
-                                        this.bridge.emit(HostEvent::SpaceSelected {
-                                            space_id: space_id_string.clone(),
+                                        cx.emit(SidebarEvent::RequestSpaceSwitch {
+                                            space_id: space_uuid,
+                                            source: space_ftux::SpaceSwitchSource::Rail,
                                         });
                                     }
                                 }),
@@ -516,7 +528,30 @@ impl SidebarView {
                             );
 
                         space_element = space_element.hover(|s| s.bg(theme.surface_hover));
+                        if draft_open {
+                            space_element = space_element.opacity(0.58);
+                        }
                         space_element
+                    }))
+                    // Product-ruled preview chip: render-only from ephemeral
+                    // draft state. It has no ElementId, listener, cursor,
+                    // drag probe, or keyboard/swipe participation.
+                    .children(draft.map(|draft| {
+                        let draft_theme = Theme::resolve(&draft.theme);
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(28.0))
+                            .rounded(theme.radius.md)
+                            .border_1()
+                            .border_dashed()
+                            .border_color(draft_theme.accent.alpha(0.82))
+                            .child(crate::space_icon::render(
+                                &draft.icon,
+                                px(15.0),
+                                draft_theme.text_primary,
+                            ))
                     })),
             )
             // (Theme picker opens from the space header's hover palette
@@ -537,8 +572,8 @@ impl SidebarView {
                         .hover(|s| s.bg(theme.surface_hover))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(|this, _, _, _cx| {
-                                this.bridge.emit(HostEvent::SpaceCreateRequested);
+                            cx.listener(|_, _, _, cx| {
+                                cx.emit(SidebarEvent::OpenSpaceDraft);
                             }),
                         )
                         .child(crate::icons::icon(
@@ -688,6 +723,18 @@ impl BrowserFrame {
                     .map(|row| row.icon.clone())
                     .unwrap_or_default();
                 (selected, 0, 1)
+            }
+            Some(crate::state::IconPickerTarget::Draft) => {
+                let selected = self
+                    .space_draft
+                    .borrow()
+                    .draft()
+                    .map(|draft| draft.icon.clone())
+                    .unwrap_or_default();
+                BROWSER.with(|browser| {
+                    let count = browser.borrow().spaces.len();
+                    (selected, count, count + 1)
+                })
             }
             None => (String::new(), 0, 1),
         };

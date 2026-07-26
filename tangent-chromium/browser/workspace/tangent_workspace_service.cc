@@ -21,6 +21,8 @@
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser.h"
@@ -208,6 +210,20 @@ bool MoveTabModelBetweenFavoriteHosts(Browser* source,
 // synchronously (R7: a same-profile selection must not gain a task hop).
 class ProductionProfileLoader : public workspace::ProfileLoader {
  public:
+  bool Exists(const ProfileKey& profile_key) const override {
+    ProfileManager* manager =
+        g_browser_process ? g_browser_process->profile_manager() : nullptr;
+    base::FilePath user_data_dir;
+    if (!manager || profile_key.value().empty() ||
+        !base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
+      return false;
+    }
+    ProfileAttributesEntry* entry =
+        manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(
+            user_data_dir.Append(profile_key.value()));
+    return entry && !entry->IsOmitted() && !entry->IsSigninRequired();
+  }
+
   void Load(const ProfileKey& profile_key, Callback callback) override {
     ProfileManager* manager =
         g_browser_process ? g_browser_process->profile_manager() : nullptr;
@@ -1428,6 +1444,38 @@ void TangentWorkspaceService::AddSpace(const std::string& space_id,
                 std::move(theme_colors), theme_grain, theme_appearance,
                 theme_translucency, theme_sidebar_glass, theme_palette_glass},
       std::move(callback));
+}
+
+void TangentWorkspaceService::CreateSpaceForViewport(
+    const std::string& viewport_id,
+    uint64_t generation,
+    const std::string& space_id,
+    const std::string& profile_key,
+    const std::string& name,
+    const std::string& icon,
+    std::vector<std::string> theme_colors,
+    double theme_grain,
+    int theme_appearance,
+    double theme_translucency,
+    double theme_sidebar_glass,
+    double theme_palette_glass,
+    CreateSpaceCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->CreateSpaceForViewport(
+      ViewportId(viewport_id), generation,
+      SpaceSeed{SpaceId(space_id), ProfileKey(profile_key), name, icon,
+                std::move(theme_colors), theme_grain, theme_appearance,
+                theme_translucency, theme_sidebar_glass,
+                theme_palette_glass},
+      std::move(callback));
+}
+
+void TangentWorkspaceService::CancelCreateSpaceForViewport(
+    const std::string& viewport_id,
+    uint64_t generation) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->CancelCreateSpaceForViewport(ViewportId(viewport_id),
+                                              generation);
 }
 
 void TangentWorkspaceService::RenameSpace(const std::string& space_id,

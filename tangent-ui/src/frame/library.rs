@@ -51,6 +51,26 @@ impl BrowserFrame {
 }
 
 impl SidebarView {
+    /// Immediate foreign displacement for the create-Space command. The FTUX
+    /// must use the ordinary sidebar width, not Library's animated 300px
+    /// projection, and no downloads input may keep the host keyboard grab.
+    pub(super) fn force_close_library_for_space_draft(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) {
+        let was_open = {
+            let mut state = self.state.borrow_mut();
+            state.library.take().is_some()
+        };
+        self.downloads_panel = None;
+        if was_open {
+            self.bridge.emit(HostEvent::DownloadsClosed);
+            // The state borrow is gone before this host callback can re-enter.
+            WindowState::report_content_bounds(&self.state);
+            cx.notify();
+        }
+    }
+
     pub(super) fn render_downloads_control(
         &self,
         cx: &mut Context<Self>,
@@ -1303,7 +1323,7 @@ impl SidebarView {
             .pt(theme.space.sm)
             .overflow_hidden()
             .children(spaces.iter().map(|space| {
-                let space_id = space.id.to_string();
+                let space_uuid = space.id;
                 let icon = if space.icon.trim().is_empty() {
                     "\u{1FA90}".to_string()
                 } else {
@@ -1324,8 +1344,9 @@ impl SidebarView {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, _, cx| {
-                            this.bridge.emit(HostEvent::SpaceSelected {
-                                space_id: space_id.clone(),
+                            cx.emit(SidebarEvent::RequestSpaceSwitch {
+                                space_id: space_uuid,
+                                source: space_ftux::SpaceSwitchSource::Library,
                             });
                             this.close_downloads_panel(cx);
                         }),

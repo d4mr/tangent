@@ -42,12 +42,14 @@ mod overlay_glass;
 mod palette;
 mod sections;
 mod sidebar;
+mod space_ftux;
 mod spaces;
 mod swipe;
 mod theme_picker;
 mod top_bar;
 
 pub(crate) use anim::{eased_out_cubic, AnimClock};
+pub(crate) use space_ftux::ProfileCreationTarget;
 
 use drag::DragUi;
 use sidebar::{SidebarEvent, SidebarView};
@@ -457,6 +459,15 @@ pub fn create_window(
                         let theme_shared = Rc::new(RefCell::new(Theme::default_dark()));
                         let overlay_glass =
                             Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
+                        // BrowserFrame owns the ephemeral create-space command
+                        // controller. Children receive only a shared view/edit
+                        // reference; it never enters WindowState/BROWSER.
+                        let space_draft = Rc::new(RefCell::new(
+                            space_ftux::SpaceDraftController::default(),
+                        ));
+                        let profile_creation = Rc::new(RefCell::new(
+                            space_ftux::ProfileCreationController::default(),
+                        ));
                         // Child entities get the shared window state, the
                         // shared theme cell, and a bridge clone — never the
                         // root entity handle (root→child updates only).
@@ -466,6 +477,7 @@ pub fn create_window(
                                 theme_shared.clone(),
                                 bridge.clone(),
                                 overlay_glass.clone(),
+                                space_draft.clone(),
                             )
                         });
                         // Live picker edits mutate the active space's theme
@@ -510,16 +522,18 @@ pub fn create_window(
                                 cx,
                             )
                         });
-                        let palette_subscription = cx.subscribe(
+                        let palette_subscription = cx.subscribe_in(
                             &palette,
+                            window,
                             |this: &mut BrowserFrame,
                              _palette,
                              event: &palette::PaletteEvent,
+                             window,
                              cx| match event {
                                 // Cross-region commands execute on the root
                                 // (sidebar, history panel, library, clipboard).
                                 palette::PaletteEvent::RunCommand(label) => {
-                                    this.run_palette_command(label, cx)
+                                    this.run_palette_command(label, window, cx)
                                 }
                                 // The root paints the New Tab button's active
                                 // state — a child notify alone doesn't dirty it.
@@ -545,6 +559,39 @@ pub fn create_window(
                         let icon_picker_input = cx.new(|cx| {
                             InputState::new(window, cx).placeholder("Search 1,500+ icons…")
                         });
+                        let space_name_input = cx.new(|cx| {
+                            InputState::new(window, cx).placeholder("Space name…")
+                        });
+                        let profile_name_input = cx.new(|cx| {
+                            InputState::new(window, cx).placeholder("Profile name…")
+                        });
+                        let profile_name_input_subscription = cx.subscribe(
+                            &profile_name_input,
+                            |this: &mut BrowserFrame, _input, event, cx| match event {
+                                InputEvent::Change => cx.notify(),
+                                InputEvent::PressEnter { .. } => {
+                                    this.submit_profile_creation(cx);
+                                }
+                                InputEvent::Focus | InputEvent::Blur => {}
+                            },
+                        );
+                        let space_name_input_subscription = cx.subscribe(
+                            &space_name_input,
+                            {
+                                let space_draft = space_draft.clone();
+                                move |_this: &mut BrowserFrame, input, event, cx| match event {
+                                    InputEvent::Change => {
+                                        let value = input.read(cx).value().to_string();
+                                        space_draft.borrow_mut().edit(|draft| draft.name = value);
+                                        cx.notify();
+                                    }
+                                    InputEvent::PressEnter { .. } => {
+                                        _this.submit_space_draft(cx);
+                                    }
+                                    InputEvent::Focus | InputEvent::Blur => {}
+                                }
+                            },
+                        );
                         let icon_picker_input_subscription = cx.subscribe(
                             &icon_picker_input,
                             |this: &mut BrowserFrame, input, event, cx| match event {
@@ -640,6 +687,8 @@ pub fn create_window(
                                 drag_ui.clone(),
                                 swipe_ui.clone(),
                                 drag_regions.clone(),
+                                space_draft.clone(),
+                                space_name_input.clone(),
                             )
                         });
                         // Window-aware subscription: opening the palette moves
@@ -692,6 +741,42 @@ pub fn create_window(
                                     );
                                     cx.notify();
                                 }
+                                SidebarEvent::OpenSpaceDraft => {
+                                    this.open_space_draft(window, cx)
+                                }
+                                SidebarEvent::CancelSpaceDraft => {
+                                    this.discard_space_draft(cx);
+                                }
+                                SidebarEvent::SubmitSpaceDraft => {
+                                    this.submit_space_draft(cx)
+                                }
+                                SidebarEvent::OpenDraftIconPicker => {
+                                    this.open_icon_picker(
+                                        crate::state::IconPickerTarget::Draft,
+                                        window,
+                                        cx,
+                                    )
+                                }
+                                SidebarEvent::OpenDraftThemePicker => {
+                                    this.open_theme_picker_for_draft(cx)
+                                }
+                                SidebarEvent::OpenNewProfile => {
+                                    let draft_generation =
+                                        this.space_draft.borrow().generation();
+                                    if let Some(draft_generation) = draft_generation {
+                                        this.open_profile_creation(
+                                            space_ftux::ProfileCreationTarget::Draft {
+                                                draft_generation,
+                                            },
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }
+                                SidebarEvent::RequestSpaceSwitch {
+                                    space_id,
+                                    source,
+                                } => this.request_space_switch(*space_id, *source, Some(cx)),
                             },
                         );
                         BrowserFrame {
@@ -708,13 +793,19 @@ pub fn create_window(
                             palette,
                             landing_input,
                             icon_picker_input,
+                            space_name_input,
+                            profile_name_input,
                             top_bar,
                             sidebar,
+                            space_draft,
+                            profile_creation,
                             _subscriptions: vec![
                                 theme_picker_subscription,
                                 history_panel_subscription,
                                 palette_subscription,
                                 icon_picker_input_subscription,
+                                space_name_input_subscription,
+                                profile_name_input_subscription,
                                 top_bar_subscription,
                                 sidebar_subscription,
                             ],
@@ -912,6 +1003,10 @@ pub struct BrowserFrame {
     /// Query text is mirrored into `WindowState` by its subscription so the
     /// existing filter/render code never borrows the input entity at render.
     icon_picker_input: Entity<InputState>,
+    /// Production name field for the BrowserFrame-owned create-space draft.
+    space_name_input: Entity<InputState>,
+    /// Name-only input for the one profile-creation sheet.
+    profile_name_input: Entity<InputState>,
     /// The top bar (gutter + URL strip), a child entity (E4 of the view
     /// decomposition): owns the loading-pill clock and a display mirror of
     /// the site menu's held state, and renders the nav cluster / stealth URL
@@ -929,6 +1024,11 @@ pub struct BrowserFrame {
     /// rows reach the latter through `SidebarEvent::BeginTabDrag` via
     /// `_subscriptions`.
     sidebar: Entity<SidebarView>,
+    /// Ephemeral command-construction state; never a host projection.
+    space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
+    /// Per-window profile creation sheet state. Chromium creation authority
+    /// remains host-side; this holds only the submitted command generation.
+    profile_creation: Rc<RefCell<space_ftux::ProfileCreationController>>,
     /// Child-entity event subscriptions (`cx.subscribe`), kept alive for the
     /// view's lifetime. Empty until the entity split populates it.
     _subscriptions: Vec<gpui::Subscription>,
@@ -1045,6 +1145,22 @@ impl BrowserFrame {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A create-space draft owns Escape before every child interception:
+        // discard the command plus its icon/theme/profile overlays as one
+        // lifecycle.
+        if event.keystroke.key.as_str() == "escape" && self.space_draft.borrow().is_open() {
+            self.discard_space_draft(cx);
+            return;
+        }
+        if event.keystroke.key.as_str() == "escape"
+            && self.profile_creation.borrow().is_open()
+        {
+            // Chromium profile creation is not cancellable. Closing only
+            // abandons this rebind-sheet generation; any late profile stays
+            // created and its callback cannot target this window command.
+            self.close_profile_creation(cx);
+            return;
+        }
         // Inline rename (space OR tab) intercepts keys while active (the palette
         // is Closed then, so this must precede the palette early-return). The
         // host routes keys to GPUI for the duration (gpui_wants_keys_).
@@ -1276,6 +1392,7 @@ impl Render for BrowserFrame {
                 state.content_frame.clone(),
             )
         };
+        let draft_open = self.space_draft.borrow().is_open();
         // Inline Landing query text drives its frost depth/tile recession.
         // The modal palette is deliberately independent from the page.
         let landing_input = self.landing_input.read(cx).input_text().to_string();
@@ -1882,7 +1999,16 @@ impl Render for BrowserFrame {
                     .top_0()
                     .right_0()
                     .h(edge + bar_height)
-                    .child(self.top_bar.clone()),
+                    .opacity(if draft_open { 0.42 } else { 1.0 })
+                    .child(self.top_bar.clone())
+                    .children(draft_open.then(|| {
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                    })),
             )
             // Right frame edge (full height): the exact window-space
             // gradient slice — the same stacked segments the sidebar
@@ -2031,7 +2157,24 @@ impl Render for BrowserFrame {
                 )
             });
 
-        if let Some(ghost) = ghost {
+        if draft_open {
+            // The command surface replaces the sidebar only. Cover the
+            // native web-content hole with an inert Tangent surface; no page,
+            // palette, or navigation control remains interactive.
+            root = root.child(
+                div()
+                    .absolute()
+                    .left(sidebar_width)
+                    .right(edge)
+                    .top(edge + bar_height)
+                    .bottom(edge)
+                    .bg(theme.frame_base)
+                    .rounded_bl(radius)
+                    .rounded_br(radius)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
+            );
+        } else if let Some(ghost) = ghost {
             root = root.child(self.render_ghost(
                 ghost.tab_id,
                 &ghost.title,
@@ -2047,7 +2190,7 @@ impl Render for BrowserFrame {
             self.landing_clock.stamp();
         }
         self.prev_empty_state = empty_state;
-        if empty_state {
+        if empty_state && !draft_open {
             let space_name = spaces
                 .iter()
                 .find(|s| Some(s.id) == active_space_id)
@@ -2099,7 +2242,9 @@ impl Render for BrowserFrame {
         // Command palette: a child entity that renders Empty while closed,
         // unconditionally mounted at the palette's z-position (over the
         // landing page, under the theme picker).
-        root = root.child(self.palette.clone());
+        if !draft_open {
+            root = root.child(self.palette.clone());
+        }
 
         // Space theme picker: a child entity that renders Empty while closed,
         // so it is unconditionally mounted at the picker's z-position.
@@ -2115,6 +2260,12 @@ impl Render for BrowserFrame {
 
         if let Some(pos) = self.space_menu_pos {
             root = root.child(self.render_space_menu(pos, active_space_id, cx));
+        }
+
+        if self.profile_creation.borrow().is_open() {
+            root = root.child(
+                self.render_profile_creation_sheet(sidebar_width, edge, bar_height, cx),
+            );
         }
 
         // Tab context menu: a small popover (Split / Rename / Copy / Close)

@@ -254,6 +254,17 @@ pub enum IconPickerTab {
 pub enum IconPickerTarget {
     Space(Uuid),
     SavedFolder(Uuid),
+    /// Ephemeral create-space command state. It has no durable id and icon
+    /// choices must never cross the host boundary.
+    Draft,
+}
+
+/// One regular Chromium profile available to space creation/rebinding.
+/// Host-pushed display projection only; profile identity remains Chromium's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileOption {
+    pub key: String,
+    pub name: String,
 }
 
 /// Which surface the Library (the view that replaces the sidebar) is showing.
@@ -403,6 +414,10 @@ pub struct RemoteActiveOverlay {
 #[derive(Default)]
 pub struct BrowserState {
     pub spaces: Vec<Space>,
+    /// Sorted regular profiles, excluding omitted/locked entries.
+    pub profiles: Vec<ProfileOption>,
+    /// Chromium's validated initial/last-used regular profile key.
+    pub default_profile_key: String,
     /// True once the "Drag to add Favorites" empty-state card was dismissed
     /// (session-scoped; it still re-appears as a drop target during a drag).
     pub favorites_hint_dismissed: bool,

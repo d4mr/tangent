@@ -149,6 +149,39 @@ TEST(WorkspaceStateTest, CatalogMutationsPreserveExplicitRailOrder) {
   ExpectValid(state);
 }
 
+TEST(WorkspaceStateTest, AddSpaceRequiresProfileExistenceReceipt) {
+  WorkspaceState state;
+  EXPECT_EQ(state.AddSpace(Seed(1, 1, "Rejected"),
+                           /*profile_exists=*/false),
+            Status::kInvalidArgument);
+  EXPECT_TRUE(state.Snapshot().spaces.empty());
+  EXPECT_EQ(state.revision(), 0u);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, CreateSpaceAndViewportCommitShareOneRevision) {
+  WorkspaceState state;
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  const uint64_t before = state.revision();
+  const SpaceSeed seed = Seed(1, 2, "Exact", "phosphor:briefcase");
+
+  EXPECT_EQ(state.ValidateCreateSpaceForViewport(
+                seed, /*profile_exists=*/false, Viewport(1), std::nullopt),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.CreateSpaceForViewport(
+                seed, /*profile_exists=*/true, Viewport(1), std::nullopt),
+            Status::kOk);
+  EXPECT_EQ(state.revision(), before + 1);
+  const WorkspaceSnapshot snapshot = state.Snapshot();
+  ASSERT_EQ(snapshot.spaces.size(), 1u);
+  ASSERT_EQ(snapshot.viewports.size(), 1u);
+  EXPECT_EQ(snapshot.spaces.front().name, "Exact");
+  EXPECT_EQ(snapshot.spaces.front().icon, "phosphor:briefcase");
+  EXPECT_EQ(snapshot.viewports.front().committed_space_id, Space(1));
+  EXPECT_FALSE(snapshot.viewports.front().displayed.has_value());
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest, HostBindingIsOneToOneAndProfileChecked) {
   WorkspaceState state;
   EXPECT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);

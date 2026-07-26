@@ -52,6 +52,16 @@ pub(super) enum SidebarEvent {
         source: crate::state::DragSource,
         position: gpui::Point<gpui::Pixels>,
     },
+    OpenSpaceDraft,
+    CancelSpaceDraft,
+    SubmitSpaceDraft,
+    OpenDraftIconPicker,
+    OpenDraftThemePicker,
+    OpenNewProfile,
+    RequestSpaceSwitch {
+        space_id: uuid::Uuid,
+        source: space_ftux::SpaceSwitchSource,
+    },
 }
 
 impl gpui::EventEmitter<SidebarEvent> for SidebarView {}
@@ -194,6 +204,16 @@ pub(super) struct SidebarView {
     /// exactly one column at offset 0). `pub(super)` for the rail's activity
     /// blend (spaces.rs).
     pub(super) swipe_ui: swipe::SwipeUi,
+    /// Read/edit handle to the root-owned draft controller.
+    pub(super) space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
+    /// Root-owned production input rendered in the draft name row.
+    pub(super) space_name_input: Entity<InputState>,
+    /// Draft-only profile dropdown; selecting a row edits the root-owned
+    /// command buffer and never touches a catalog projection.
+    pub(super) draft_profile_menu_open: bool,
+    pub(super) illustration_hovered: bool,
+    pub(super) illustration_hover_started: std::time::Instant,
+    pub(super) illustration_clock: AnimClock,
     /// Scroll state of the ACTIVE column's mid region — everything between
     /// the fixed space-header row and the fixed spaces rail (saved rows,
     /// reading list, divider, New Tab, the Today list) scrolls as ONE
@@ -339,6 +359,8 @@ impl SidebarView {
         drag_ui: Rc<RefCell<DragUi>>,
         swipe_ui: swipe::SwipeUi,
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
+        space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
+        space_name_input: Entity<InputState>,
     ) -> Self {
         SidebarView {
             state,
@@ -370,6 +392,12 @@ impl SidebarView {
             space_accent: None,
             palette_mode: PaletteMode::Closed,
             swipe_ui,
+            space_draft,
+            space_name_input,
+            draft_profile_menu_open: false,
+            illustration_hovered: false,
+            illustration_hover_started: std::time::Instant::now(),
+            illustration_clock: AnimClock::new(),
             scroll_handle: gpui::ScrollHandle::new(),
             scroll_space: None,
             hairline_targets: Rc::new(std::cell::Cell::new((false, false))),
@@ -2433,6 +2461,7 @@ impl Render for SidebarView {
             (state.active_space_id, state.sidebar_width)
         };
         let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
+        let draft_open = self.space_draft.borrow().is_open();
 
         // Discrete space-switch slide: the host's active-space push armed
         // `WindowState::space_slide` with the rail-order direction (lib.rs);
@@ -2627,7 +2656,7 @@ impl Render for SidebarView {
         let library = self.state.borrow().library.clone();
         let media = self.state.borrow().media.clone();
         let fixed_footer_height = SPACES_RAIL_HEIGHT
-            + if media.is_some() {
+            + if media.is_some() && !draft_open {
                 MEDIA_CHIP_HEIGHT
             } else {
                 0.0
@@ -2701,6 +2730,9 @@ impl Render for SidebarView {
                     .top_0()
                     .bottom(px(fixed_footer_height))
                     .overflow_hidden();
+                if draft_open {
+                    sheet = sheet.child(self.render_space_draft(cx));
+                } else {
                 let swipe_columns = sheet_swipe.and_then(|(anchor_id, p)| {
                     let pos = spaces.iter().position(|space| space.id == anchor_id)?;
                     let sign: f32 = if p >= 0.0 { 1.0 } else { -1.0 };
@@ -2828,6 +2860,7 @@ impl Render for SidebarView {
                         }
                     }
                 }
+                }
 
                 div()
                     .absolute()
@@ -2879,6 +2912,7 @@ impl Render for SidebarView {
                             .children(
                                 media
                                     .as_ref()
+                                    .filter(|_| !draft_open)
                                     .map(|media| self.render_media_chip(media, cx)),
                             )
                             .child(self.render_spaces_rail(&spaces, active_space_id, cx)),

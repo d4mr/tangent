@@ -65,7 +65,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       case 0:
         state.AddSpace(SpaceSeed{space, ProfileFor(b),
                                  "name-" + std::to_string(a % kPoolSize),
-                                 "icon-" + std::to_string(b % kPoolSize)});
+                                 "icon-" + std::to_string(b % kPoolSize)},
+                       /*profile_exists=*/true);
         break;
       case 1:
         state.RemoveSpace(space);

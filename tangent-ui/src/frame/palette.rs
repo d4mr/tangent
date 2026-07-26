@@ -76,6 +76,9 @@ impl BrowserFrame {
     /// `tangent_gpui_window_open_palette` (lib.rs) and the chrome's URL-bar /
     /// New Tab click paths all call through the frame.
     pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.space_draft.borrow().is_open() {
+            return;
+        }
         // Cmd+T on Landing focuses the page's inline affordance. The modal
         // palette remains closed, preserving the window-drag zones.
         if mode == PaletteMode::NewTab && self.state.borrow().empty_state {
@@ -131,8 +134,14 @@ impl BrowserFrame {
     /// view already closed itself BEFORE emitting (palette_closed must fire
     /// before any command that re-grabs key focus), so this must not close
     /// again — a second close would emit a duplicate palette_closed.
-    pub(super) fn run_palette_command(&mut self, label: &str, cx: &mut Context<Self>) {
+    pub(super) fn run_palette_command(
+        &mut self,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match label {
+            "New Space" => self.open_space_draft(window, cx),
             "Toggle Sidebar" => self.toggle_sidebar_animated(cx),
             "Copy Current URL" => {
                 let url = self.state.borrow().url_text.clone();
@@ -717,7 +726,7 @@ impl PaletteView {
         // The bridge FIFO also orders the root-run commands' emits after it.
         self.close(cx);
         match label {
-            "New Space" => self.bridge.emit(HostEvent::SpaceCreateRequested),
+            "New Space" => cx.emit(PaletteEvent::RunCommand(label.to_string())),
             // Host resolves the active origin + current boost, then pushes back
             // via open_boost_editor to show the panel.
             "Boost This Site" => self.bridge.emit(HostEvent::BoostEditorRequested),

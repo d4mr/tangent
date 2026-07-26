@@ -68,6 +68,8 @@ DisplayedPresentation SplitDisplay(int split,
 
 class FakeProfileLoader final : public ProfileLoader {
  public:
+  bool Exists(const ProfileKey&) const override { return profile_exists; }
+
   struct Request {
     ProfileKey profile_key;
     Callback callback;
@@ -85,6 +87,7 @@ class FakeProfileLoader final : public ProfileLoader {
   }
 
   std::deque<Request> requests;
+  bool profile_exists = true;
 };
 
 class FakePresentationBackend final : public PresentationBackend {
@@ -135,6 +138,14 @@ class FakePresentationBackend final : public PresentationBackend {
       return {};
     }
     PresentationReplaceResult result;
+    if (unexpected_display_next) {
+      unexpected_display_next = false;
+      result.success = true;
+      result.displayed_tab = DisplayedTab{Tab(999), false};
+      attached[viewport_id] = target_host;
+      displayed[viewport_id] = result.displayed_tab;
+      return result;
+    }
     // Stand-ins for the committed space host's TabStripModel and the profile's
     // favorites host. Tab-id resolution spans both; only the space host
     // participates in active/nearest fallbacks (the favorites host's active tab
@@ -321,6 +332,7 @@ class FakePresentationBackend final : public PresentationBackend {
   std::vector<ViewportId> focused;
   base::RepeatingClosure on_replace;
   bool fail_next = false;
+  bool unexpected_display_next = false;
   int fail_next_calls = 0;
   bool fail_next_without_restore = false;
   bool fail_detach = false;
@@ -555,6 +567,131 @@ class WorkspaceCoordinatorTest : public testing::Test {
   FakeProjectionSink projections;
   WorkspaceCoordinator coordinator;
 };
+
+SpaceSeed CreateSeed(int space, int profile = 1) {
+  return SpaceSeed{Space(space), Profile(profile), "Exact name",
+                   "phosphor:briefcase", {"#112233", "#445566"}, 0.25, 1,
+                   0.4, 0.6, 0.3};
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       CreateSpaceForViewportPublishesOneAtomicRevision) {
+  AddViewport(Viewport(1));
+  projections.snapshots.clear();
+  std::optional<CreateSpaceOutcome> outcome;
+  bool callback_ran_before_publish = false;
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 7, CreateSeed(7),
+      base::BindOnce(
+          [](FakeProjectionSink* projections, bool* before_publish,
+             std::optional<CreateSpaceOutcome>* out,
+             CreateSpaceOutcome value) {
+            *before_publish = projections->snapshots.empty();
+            *out = value;
+          },
+          &projections, &callback_ran_before_publish, &outcome));
+
+  ASSERT_EQ(profile_loader.requests.size(), 1u);
+  EXPECT_TRUE(projections.snapshots.empty());
+  profile_loader.CompleteNext(true);
+
+  EXPECT_EQ(outcome, CreateSpaceOutcome::kCommitted);
+  EXPECT_TRUE(callback_ran_before_publish);
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+  const WorkspaceSnapshot& snapshot = projections.snapshots.back();
+  ASSERT_EQ(snapshot.spaces.size(), 1u);
+  EXPECT_EQ(snapshot.spaces.front().id, Space(7));
+  EXPECT_EQ(snapshot.spaces.front().profile_key, Profile(1));
+  EXPECT_EQ(snapshot.spaces.front().name, "Exact name");
+  EXPECT_EQ(snapshot.spaces.front().icon, "phosphor:briefcase");
+  EXPECT_EQ(snapshot.spaces.front().theme_colors,
+            (std::vector<std::string>{"#112233", "#445566"}));
+  ASSERT_EQ(snapshot.viewports.size(), 1u);
+  EXPECT_EQ(snapshot.viewports.front().committed_space_id, Space(7));
+  EXPECT_FALSE(snapshot.viewports.front().displayed.has_value());
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       CreateSpaceFailureBoundariesPublishNoCatalogProjection) {
+  AddViewport(Viewport(1));
+  projections.snapshots.clear();
+  std::optional<CreateSpaceOutcome> outcome;
+  const auto callback = [](std::optional<CreateSpaceOutcome>* out,
+                           CreateSpaceOutcome value) { *out = value; };
+
+  profile_loader.profile_exists = false;
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 10, CreateSeed(10),
+      base::BindOnce(callback, &outcome));
+  EXPECT_EQ(outcome, CreateSpaceOutcome::kInvalidRequest);
+  EXPECT_TRUE(profile_loader.requests.empty());
+  EXPECT_TRUE(projections.snapshots.empty());
+  profile_loader.profile_exists = true;
+  outcome.reset();
+
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 1, CreateSeed(1),
+      base::BindOnce(callback, &outcome));
+  profile_loader.CompleteNext(false);
+  EXPECT_EQ(outcome, CreateSpaceOutcome::kProfileLoadFailed);
+  EXPECT_TRUE(projections.snapshots.empty());
+  EXPECT_TRUE(coordinator.state().Snapshot().spaces.empty());
+
+  outcome.reset();
+  presentation.fail_next = true;
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 2, CreateSeed(2),
+      base::BindOnce(callback, &outcome));
+  profile_loader.CompleteNext(true);
+  EXPECT_EQ(outcome, CreateSpaceOutcome::kPresentationFailed);
+  EXPECT_TRUE(projections.snapshots.empty());
+  EXPECT_TRUE(coordinator.state().Snapshot().spaces.empty());
+
+  outcome.reset();
+  presentation.unexpected_display_next = true;
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 3, CreateSeed(3),
+      base::BindOnce(callback, &outcome));
+  profile_loader.CompleteNext(true);
+  EXPECT_EQ(outcome, CreateSpaceOutcome::kPresentationFailed);
+  EXPECT_TRUE(projections.snapshots.empty());
+  EXPECT_TRUE(coordinator.state().Snapshot().spaces.empty());
+
+  outcome.reset();
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 4, CreateSeed(4),
+      base::BindOnce(callback, &outcome));
+  coordinator.CancelCreateSpaceForViewport(Viewport(1), 5);
+  EXPECT_FALSE(outcome.has_value());
+  coordinator.CancelCreateSpaceForViewport(Viewport(1), 4);
+  EXPECT_EQ(outcome, CreateSpaceOutcome::kCancelled);
+  profile_loader.CompleteNext(true);
+  EXPECT_TRUE(projections.snapshots.empty());
+  EXPECT_TRUE(coordinator.state().Snapshot().spaces.empty());
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       DestroyedViewportAndStaleCreateCompletionPublishNothing) {
+  AddViewport(Viewport(1));
+  projections.snapshots.clear();
+  std::optional<CreateSpaceOutcome> outcome;
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 9, CreateSeed(9),
+      base::BindOnce(
+          [](std::optional<CreateSpaceOutcome>* out,
+             CreateSpaceOutcome value) { *out = value; },
+          &outcome));
+  coordinator.UnregisterViewport(Viewport(1));
+  EXPECT_EQ(outcome, CreateSpaceOutcome::kCancelled);
+  projections.snapshots.clear();
+
+  profile_loader.CompleteNext(true);
+  EXPECT_TRUE(projections.snapshots.empty());
+  EXPECT_TRUE(coordinator.state().Snapshot().spaces.empty());
+  ExpectValid();
+}
 
 TEST_F(WorkspaceCoordinatorTest,
        InitializeCatalogPublishesOnceInSeedOrderAndRejectsReplay) {

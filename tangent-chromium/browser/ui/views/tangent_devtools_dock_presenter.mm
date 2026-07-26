@@ -153,6 +153,12 @@ void TangentDevToolsDockPresenter::DetachPane(int pane) {
   endpoint.inspected.reset();
   endpoint.frontend.reset();
   endpoint.strategy.CopyFrom(DevToolsContentsResizingStrategy());
+  // Invalidate the geometry cache with the binding it was derived from.
+  // Transplant pane structures are swapped when a pane dies, so a stale
+  // host pointer could otherwise receive bounds after a re-attach but
+  // before the next layout pass (derived caches die with their source).
+  endpoint.last_pane_bounds = gfx::Rect();
+  endpoint.last_inspected_host = nullptr;
   if (endpoint.scrim) {
     endpoint.scrim->SetVisible(false);
   }

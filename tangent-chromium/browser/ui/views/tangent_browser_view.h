@@ -4,11 +4,13 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_H_
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -148,6 +150,15 @@ class TangentBrowserView : public BrowserView,
 
   // Push the space registry to GPUI (spaces rail + active space).
   void SyncSpacesToGpui();
+  std::vector<std::string> VisibleProfileKeysForTesting() const;
+  void InvokeDraftProfileCreationCallbackForTesting(
+      uint64_t sheet_generation,
+      uint64_t draft_generation,
+      Profile* profile,
+      bool close_before_callback);
+  bool ProfileCreationCallbackActiveForTesting() const {
+    return active_profile_creation_generation_.has_value();
+  }
 
   // Push this profile's saved rows (each space's BookmarkModel folder plus
   // the profile-wide Favorites folder) to GPUI. The sidebar filters to the
@@ -481,7 +492,23 @@ class TangentBrowserView : public BrowserView,
   // about:blank, replacing the poisoned entry. Idempotent; called from the
   // deferred strip-change task so restored inserts are covered.
   void SanitizeInheritedNewTabs();
-  void HandleCreateSpace();
+  struct DraftProfileCreationContext {
+    base::WeakPtr<TangentBrowserView> window;
+    uint64_t sheet_generation = 0;
+    uint64_t draft_generation = 0;
+  };
+  struct RebindProfileCreationContext {
+    base::WeakPtr<TangentBrowserView> window;
+    uint64_t sheet_generation = 0;
+    std::string space_id;
+    std::string viewport_id;
+  };
+  using ProfileCreationContext =
+      std::variant<DraftProfileCreationContext, RebindProfileCreationContext>;
+  void BeginProfileCreation(std::u16string name,
+                            ProfileCreationContext context);
+  static void OnProfileCreated(ProfileCreationContext context,
+                               Profile* profile);
   void HandleNavigate(const std::string& target, const std::string& input);
   // Creates a new WebContents in an explicit logical space and records that
   // attribution before remounting. New-tab ownership must never be inferred
@@ -568,7 +595,13 @@ class TangentBrowserView : public BrowserView,
   void OnEventTabSelected(const base::DictValue& event);
   void OnEventSpaceSelected(const base::DictValue& event);
   void OnEventTabClosed(const base::DictValue& event);
-  void OnEventSpaceCreateRequested(const base::DictValue& event);
+  void OnEventSpaceCreateSubmitted(const base::DictValue& event);
+  void OnEventSpaceCreateCancelled(const base::DictValue& event);
+  void OnEventSpaceDraftOpened(const base::DictValue& event);
+  void OnEventSpaceDraftClosed(const base::DictValue& event);
+  void OnEventProfileCreateRequested(const base::DictValue& event);
+  void OnEventProfileCreationSheetOpened(const base::DictValue& event);
+  void OnEventProfileCreationSheetClosed(const base::DictValue& event);
   void OnEventSpaceRenameRequested(const base::DictValue& event);
   void OnEventSpaceMenuRequested(const base::DictValue& event);
   void OnEventTabSaveRequested(const base::DictValue& event);
@@ -890,6 +923,12 @@ class TangentBrowserView : public BrowserView,
   bool menu_target_tab_is_favorite_ = false;
   // Maps a profile-submenu command id -> profile_key (directory basename).
   std::map<int, std::string> menu_profile_targets_;
+  // BrowserFrame owns the draft itself. The host stores only its opaque
+  // generation so asynchronous profile creation cannot target a replacement
+  // draft in the same window.
+  std::optional<uint64_t> space_draft_generation_;
+  std::optional<uint64_t> active_profile_creation_generation_;
+  std::optional<std::string> profile_sheet_rebind_space_id_;
 
   base::WeakPtrFactory<TangentBrowserView> weak_factory_{this};
 };

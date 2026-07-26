@@ -110,6 +110,14 @@ typedef struct {
                                 * appended LAST (append-only ABI) */
 } TangentSpaceInfo;
 
+/* One user-visible regular Chromium profile. Sorted for display by the host;
+ * omitted and sign-in-required profiles are excluded. Layout: size 16,
+ * align 8. */
+typedef struct {
+    const char* key;   /* profile directory basename */
+    const char* name;  /* human-readable local profile name */
+} TangentProfileInfo;
+
 /* A saved tab belonging to a space's SavedTabGroup
  * (Rust: SavedTabInfo). Layout (64-bit): size 88, align 8. */
 typedef struct {
@@ -235,14 +243,14 @@ void tangent_gpui_set_spaces(const TangentSpaceInfo* spaces, size_t count);
 const char* tangent_gpui_version(void);
 
 /* ABI fingerprint: FNV-1a over an explicit schema revision followed by
- * (sizeof, alignof) of every row struct in this header, in declaration order
+ * (sizeof, alignof) of every row struct in this header, in fixed ABI order
  * (TabInfo, SpaceInfo, SavedTabInfo,
  * ArchivedTabInfo, ReadingListEntry, PaletteSuggestion,
- * ExtensionAction, HistoryEntry, DownloadRow, BoostRow). The host computes
- * the same fold over its POD mirrors at dlopen and refuses to bridge on
- * mismatch — a stale dylib/host pair logs loudly instead of segfaulting on
- * the first list push. Increment the revision for fields added inside tail
- * padding; append new structs at the END and never reorder. */
+ * ExtensionAction, HistoryEntry, DownloadRow, BoostRow, ProfileInfo). The
+ * host computes the same fold over its POD mirrors at dlopen and refuses to
+ * bridge on mismatch — a stale dylib/host pair logs loudly instead of
+ * segfaulting on the first list push. Increment the revision for fields
+ * added inside tail padding; append new structs at the END and never reorder. */
 uint64_t tangent_gpui_abi_fingerprint(void);
 
 /* ===== Window lifecycle ===== */
@@ -402,6 +410,11 @@ void tangent_gpui_window_set_palette_suggestions(
     const TangentPaletteSuggestion* items,
     size_t count);
 
+/* Replace the global visible-profile projection and validated default key. */
+void tangent_gpui_set_profiles(const TangentProfileInfo* profiles,
+                               size_t count,
+                               const char* default_profile_key);
+
 /* ===== Window state from the host: scalars ===== */
 
 /* Which global tab this window is viewing (16 UUID bytes; also updates the
@@ -411,6 +424,22 @@ void tangent_gpui_window_set_active_tab(void* window, const uint8_t* tab_id);
 /* Set the space ONE window is showing (16 UUID bytes). */
 void tangent_gpui_window_set_active_space(void* window,
                                           const uint8_t* space_id);
+/* Result for one matching create-space draft generation. NULL error =
+ * committed; non-NULL error returns the exact submitted draft to Editing. */
+void tangent_gpui_window_set_space_draft_result(void* window,
+                                                uint64_t generation,
+                                                const char* error);
+/* Opens the name-only profile sheet for Change Profile -> New Profile…. */
+void tangent_gpui_window_open_profile_creation(void* window,
+                                               const char* space_id);
+/* Result for one matching profile-sheet generation. On failure, key/name are
+ * NULL and error is non-NULL. */
+void tangent_gpui_window_set_profile_creation_result(
+    void* window,
+    uint64_t generation,
+    const char* profile_key,
+    const char* profile_name,
+    const char* error);
 
 /* URL bar text (e.g. while a navigation is in flight). */
 void tangent_gpui_window_set_url_text(void* window, const char* url);

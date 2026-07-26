@@ -286,6 +286,12 @@ pub struct SpaceInfo {
     pub palette_glass: f32,
 }
 
+#[repr(C)]
+pub struct ProfileInfo {
+    pub key: *const c_char,
+    pub name: *const c_char,
+}
+
 /// A saved tab belonging to a space's SavedTabGroup. Pushed as a bitmap
 /// favicon, mirroring [`TabInfo`].
 #[repr(C)]
@@ -547,6 +553,38 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
     )
 }
 
+/// Replace the sorted, user-visible regular-profile projection.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_set_profiles(
+    profiles: *const ProfileInfo,
+    count: usize,
+    default_profile_key: *const c_char,
+) {
+    ffi_guard("tangent_gpui_set_profiles", || (), || {
+        if profiles.is_null() && count > 0 {
+            return;
+        }
+        let slice = if count == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(profiles, count) }
+        };
+        let profiles = slice
+            .iter()
+            .map(|profile| crate::state::ProfileOption {
+                key: c_str_to_string(profile.key),
+                name: c_str_to_string(profile.name),
+            })
+            .collect();
+        BROWSER.with(|browser| {
+            let mut browser = browser.borrow_mut();
+            browser.profiles = profiles;
+            browser.default_profile_key = c_str_to_string(default_profile_key);
+        });
+        frame::notify_all_windows();
+    })
+}
+
 ffi_window_list_setter! {
     /// Replace ONE window's saved-tab set (all its profile's spaces; the sidebar
     /// filters to the window's active space).
@@ -783,51 +821,179 @@ ffi_window_list_setter! {
     }
 }
 
-ffi_window_setter! {
-    /// Set the space ONE window is showing.
-    fn tangent_gpui_window_set_active_space(space_id: *const u8) => |state| {
+/// Set the space ONE window is showing. Hand-written because a host-only
+/// selection must also notify the BrowserFrame-owned draft controller after
+/// the WindowState borrow is released.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
+    handle: *mut c_void,
+    space_id: *const u8,
+) {
+    ffi_guard("tangent_gpui_window_set_active_space", || (), || {
+        let Some(handle) = window_from(handle) else {
+            return;
+        };
         if space_id.is_null() {
             return;
         }
         let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
         let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
         let new_id = bytes_to_uuid(id);
-        let old_id = state.active_space_id;
-        if old_id != Some(new_id) {
-            // Swipe-commit suppression: `suppress_space_slide_for` is the
-            // swipe machine's write-through mirror (see WindowState) — a
-            // matching push means the continuous gesture already moved the
-            // sheet, so the discrete slide must not replay; take() the flag.
-            // A NON-matching push keeps the flag: that's an external switch
-            // landing mid-swipe, which the machine detects itself (active !=
-            // anchor && != committed, checked on its settle tick and the
-            // render-side read) and cancels, clearing cell + mirror.
-            let swipe_committed = state.suppress_space_slide_for == Some(new_id);
-            if swipe_committed {
-                state.suppress_space_slide_for = None;
-            }
-            if let Some(old_id) = old_id {
-                if !swipe_committed {
-                    let dir = BROWSER.with(|browser| {
-                        let browser = browser.borrow();
-                        let pos =
-                            |id: uuid::Uuid| browser.spaces.iter().position(|space| space.id == id);
-                        match (pos(old_id), pos(new_id)) {
-                            (Some(from), Some(to)) if to > from => 1.0,
-                            (Some(from), Some(to)) if to < from => -1.0,
-                            _ => 0.0,
+        let old_id = {
+            let mut state = handle.state.borrow_mut();
+            let old_id = state.active_space_id;
+            if old_id != Some(new_id) {
+                // Swipe-commit suppression: a matching push means the
+                // continuous gesture already moved the sheet.
+                let swipe_committed = state.suppress_space_slide_for == Some(new_id);
+                if swipe_committed {
+                    state.suppress_space_slide_for = None;
+                }
+                if let Some(old_id) = old_id {
+                    if !swipe_committed {
+                        let dir = BROWSER.with(|browser| {
+                            let browser = browser.borrow();
+                            let pos = |id: uuid::Uuid| {
+                                browser.spaces.iter().position(|space| space.id == id)
+                            };
+                            match (pos(old_id), pos(new_id)) {
+                                (Some(from), Some(to)) if to > from => 1.0,
+                                (Some(from), Some(to)) if to < from => -1.0,
+                                _ => 0.0,
+                            }
+                        });
+                        if dir != 0.0 {
+                            state.space_slide = Some((dir, std::time::Instant::now()));
                         }
-                    });
-                    if dir != 0.0 {
-                        state.space_slide = Some((dir, std::time::Instant::now()));
                     }
                 }
+                state.active_space_id = Some(new_id);
             }
-            state.active_space_id = Some(new_id);
+            old_id
+        };
+        if old_id != Some(new_id) {
+            let gpui_window = handle.gpui_window;
+            frame::run_or_defer(move || {
+                frame::with_app(|cx| {
+                    gpui_window
+                        .update(cx, |frame, _, cx| {
+                            frame.on_active_space_changed(old_id, new_id, cx)
+                        })
+                        .ok();
+                });
+            });
         }
         // Repaint even on a same-space push (matches the previous behavior).
-        true
-    }
+        frame::notify_window(&handle);
+    })
+}
+
+/// Complete one matching create-space submission. A null error means success.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_space_draft_result(
+    handle: *mut c_void,
+    generation: u64,
+    error: *const c_char,
+) {
+    ffi_guard(
+        "tangent_gpui_window_set_space_draft_result",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            let error = (!error.is_null()).then(|| c_str_to_string(error));
+            let gpui_window = handle.gpui_window;
+            frame::run_or_defer(move || {
+                frame::with_app(|cx| {
+                    gpui_window
+                        .update(cx, |frame, _, cx| {
+                            frame.finish_space_draft(generation, error, cx)
+                        })
+                        .ok();
+                });
+            });
+        },
+    )
+}
+
+/// Host entry point for Change Profile -> New Profile….
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_open_profile_creation(
+    handle: *mut c_void,
+    space_id: *const c_char,
+) {
+    ffi_guard(
+        "tangent_gpui_window_open_profile_creation",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            let space_id = c_str_to_string(space_id);
+            if space_id.is_empty() {
+                return;
+            }
+            let gpui_window = handle.gpui_window;
+            frame::run_or_defer(move || {
+                frame::with_app(|cx| {
+                    gpui_window
+                        .update(cx, |frame, window, cx| {
+                            frame.open_profile_creation(
+                                frame::ProfileCreationTarget::Rebind {
+                                    space_id,
+                                },
+                                window,
+                                cx,
+                            )
+                        })
+                        .ok();
+                });
+            });
+        },
+    )
+}
+
+/// Complete one matching profile-sheet generation. On success key/name are
+/// copied into a still-live draft; rebind success was already committed host-side.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_profile_creation_result(
+    handle: *mut c_void,
+    generation: u64,
+    profile_key: *const c_char,
+    profile_name: *const c_char,
+    error: *const c_char,
+) {
+    ffi_guard(
+        "tangent_gpui_window_set_profile_creation_result",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            let profile_key =
+                (!profile_key.is_null()).then(|| c_str_to_string(profile_key));
+            let profile_name =
+                (!profile_name.is_null()).then(|| c_str_to_string(profile_name));
+            let error = (!error.is_null()).then(|| c_str_to_string(error));
+            let gpui_window = handle.gpui_window;
+            frame::run_or_defer(move || {
+                frame::with_app(|cx| {
+                    gpui_window
+                        .update(cx, |frame, _, cx| {
+                            frame.finish_profile_creation(
+                                generation,
+                                profile_key,
+                                profile_name,
+                                error,
+                                cx,
+                            )
+                        })
+                        .ok();
+                });
+            });
+        },
+    )
 }
 
 ffi_window_setter! {
@@ -1730,7 +1896,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
             const fn pair<T>() -> (usize, usize) {
                 (size_of::<T>(), align_of::<T>())
             }
-            let layout: [(usize, usize); 10] = [
+            let layout: [(usize, usize); 11] = [
                 pair::<TabInfo>(),
                 pair::<SpaceInfo>(),
                 pair::<SavedTabInfo>(),
@@ -1741,6 +1907,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 pair::<HistoryEntryInfo>(),
                 pair::<DownloadRowInfo>(),
                 pair::<BoostRowInfo>(),
+                pair::<ProfileInfo>(),
             ];
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
             const ABI_SCHEMA_REVISION: u64 = 3;

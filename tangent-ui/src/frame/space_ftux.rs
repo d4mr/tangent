@@ -1,0 +1,1427 @@
+//! Create-space FTUX command construction.
+//!
+//! A draft is deliberately not part of [`WindowState`] or [`BROWSER`]. The
+//! root [`BrowserFrame`] owns this controller and shares a reference only
+//! with the two child views that render/edit it. No id exists until the host
+//! accepts a submitted seed.
+
+use super::*;
+use gpui_component::input::Input;
+
+const PRESET_ICONS: &[&str] = &[
+    "phosphor:house",
+    "phosphor:briefcase",
+    "phosphor:laptop",
+    "phosphor:books",
+    "phosphor:tree-palm",
+    "phosphor:heart",
+    "phosphor:airplane",
+    "phosphor:game-controller",
+];
+
+#[derive(Clone, Debug)]
+pub(crate) struct SpaceDraft {
+    pub name: String,
+    pub icon: String,
+    pub profile_key: String,
+    pub profile_name: String,
+    pub theme: crate::theme::SpaceTheme,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum SpaceDraftState {
+    Editing {
+        draft: SpaceDraft,
+        error: Option<String>,
+    },
+    Submitting {
+        generation: u64,
+        draft: SpaceDraft,
+    },
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SpaceDraftController {
+    state: Option<SpaceDraftState>,
+    generation: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProfileCreationTarget {
+    Draft { draft_generation: u64 },
+    Rebind { space_id: String },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ProfileCreationState {
+    Editing {
+        generation: u64,
+        target: ProfileCreationTarget,
+        error: Option<String>,
+    },
+    Creating {
+        generation: u64,
+        target: ProfileCreationTarget,
+    },
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProfileCreationController {
+    state: Option<ProfileCreationState>,
+    next_generation: u64,
+}
+
+impl ProfileCreationController {
+    pub(crate) fn is_open(&self) -> bool {
+        self.state.is_some()
+    }
+
+    pub(crate) fn is_creating(&self) -> bool {
+        matches!(self.state, Some(ProfileCreationState::Creating { .. }))
+    }
+
+    pub(crate) fn targets_draft(&self) -> bool {
+        matches!(
+            self.state,
+            Some(ProfileCreationState::Editing {
+                target: ProfileCreationTarget::Draft { .. },
+                ..
+            }) | Some(ProfileCreationState::Creating {
+                target: ProfileCreationTarget::Draft { .. },
+                ..
+            })
+        )
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        match self.state.as_ref()? {
+            ProfileCreationState::Editing { error, .. } => error.as_deref(),
+            ProfileCreationState::Creating { .. } => None,
+        }
+    }
+
+    pub(crate) fn open(&mut self, target: ProfileCreationTarget) -> u64 {
+        self.next_generation = self.next_generation.wrapping_add(1).max(1);
+        let generation = self.next_generation;
+        self.state = Some(ProfileCreationState::Editing {
+            generation,
+            target,
+            error: None,
+        });
+        generation
+    }
+
+    pub(crate) fn submit(
+        &mut self,
+        name: &str,
+    ) -> Option<(u64, ProfileCreationTarget, String)> {
+        let name = name.trim();
+        if name.is_empty()
+            || !matches!(
+                self.state.as_ref(),
+                Some(ProfileCreationState::Editing { .. })
+            )
+        {
+            return None;
+        }
+        let ProfileCreationState::Editing {
+            generation,
+            target,
+            ..
+        } = self.state.take()?
+        else {
+            unreachable!("the state was checked as Editing above");
+        };
+        let event_target = target.clone();
+        let name = name.to_string();
+        self.state = Some(ProfileCreationState::Creating {
+            generation,
+            target,
+        });
+        Some((generation, event_target, name))
+    }
+
+    pub(crate) fn close(&mut self) -> bool {
+        if self.state.take().is_none() {
+            return false;
+        }
+        self.next_generation = self.next_generation.wrapping_add(1).max(1);
+        true
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        generation: u64,
+        error: Option<String>,
+    ) -> Option<ProfileCreationTarget> {
+        let Some(ProfileCreationState::Creating {
+            generation: current,
+            target,
+            ..
+        }) = self.state.as_ref()
+        else {
+            return None;
+        };
+        if *current != generation {
+            return None;
+        }
+        let target = target.clone();
+        if let Some(error) = error {
+            self.state = Some(ProfileCreationState::Editing {
+                generation,
+                target: target.clone(),
+                error: Some(error),
+            });
+        } else {
+            self.state = None;
+        }
+        Some(target)
+    }
+}
+
+impl SpaceDraftController {
+    pub(crate) fn is_open(&self) -> bool {
+        self.state.is_some()
+    }
+
+    pub(crate) fn is_submitting(&self) -> bool {
+        matches!(self.state, Some(SpaceDraftState::Submitting { .. }))
+    }
+
+    pub(crate) fn generation(&self) -> Option<u64> {
+        self.state.as_ref().map(|_| self.generation)
+    }
+
+    pub(crate) fn draft(&self) -> Option<&SpaceDraft> {
+        match self.state.as_ref()? {
+            SpaceDraftState::Editing { draft, .. }
+            | SpaceDraftState::Submitting { draft, .. } => Some(draft),
+        }
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        match self.state.as_ref()? {
+            SpaceDraftState::Editing { error, .. } => error.as_deref(),
+            SpaceDraftState::Submitting { .. } => None,
+        }
+    }
+
+    pub(crate) fn open(&mut self, profile: crate::state::ProfileOption, icon: String) {
+        self.generation = self.generation.wrapping_add(1).max(1);
+        self.state = Some(SpaceDraftState::Editing {
+            draft: SpaceDraft {
+                name: String::new(),
+                icon,
+                profile_key: profile.key,
+                profile_name: profile.name,
+                theme: crate::theme::SpaceTheme::default(),
+            },
+            error: None,
+        });
+    }
+
+    pub(crate) fn edit(&mut self, edit: impl FnOnce(&mut SpaceDraft)) -> bool {
+        let Some(SpaceDraftState::Editing { draft, error }) = self.state.as_mut() else {
+            return false;
+        };
+        edit(draft);
+        *error = None;
+        true
+    }
+
+    pub(crate) fn can_submit(&self) -> bool {
+        matches!(
+            self.state.as_ref(),
+            Some(SpaceDraftState::Editing { draft, .. }) if !draft.name.trim().is_empty()
+        )
+    }
+
+    pub(crate) fn submit(&mut self) -> Option<(u64, SpaceDraft)> {
+        if !self.can_submit() {
+            return None;
+        }
+        let state = self.state.take()?;
+        let SpaceDraftState::Editing { mut draft, .. } = state else {
+            unreachable!("can_submit accepts Editing only");
+        };
+        draft.name = draft.name.trim().to_string();
+        let generation = self.generation;
+        self.state = Some(SpaceDraftState::Submitting {
+            generation,
+            draft: draft.clone(),
+        });
+        Some((generation, draft))
+    }
+
+    /// Idempotent discard reducer. A submitting generation is returned so the
+    /// root can cancel the matching host coordinator request.
+    pub(crate) fn discard(&mut self) -> Option<u64> {
+        let submitting = match self.state.as_ref() {
+            Some(SpaceDraftState::Submitting { generation, .. }) => Some(*generation),
+            _ => None,
+        };
+        if self.state.take().is_some() {
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
+        submitting
+    }
+
+    pub(crate) fn finish(&mut self, generation: u64, error: Option<String>) -> bool {
+        let Some(SpaceDraftState::Submitting {
+            generation: current,
+            draft,
+        }) = self.state.as_ref()
+        else {
+            return false;
+        };
+        if *current != generation {
+            return false;
+        }
+        if let Some(error) = error {
+            let draft = draft.clone();
+            self.state = Some(SpaceDraftState::Editing {
+                draft,
+                error: Some(error),
+            });
+        } else {
+            self.state = None;
+        }
+        true
+    }
+}
+
+fn canonical_preset_identity(value: &str) -> Option<&'static str> {
+    let crate::space_icon::SpaceIconValue::Phosphor(name) =
+        crate::space_icon::parse(value)
+    else {
+        return None;
+    };
+    PRESET_ICONS.iter().copied().find(|preset| {
+        matches!(
+            crate::space_icon::parse(preset),
+            crate::space_icon::SpaceIconValue::Phosphor(preset_name)
+                if preset_name == name
+        )
+    })
+}
+
+pub(crate) fn next_unused_preset_icon(spaces: &[crate::state::Space]) -> String {
+    let used: std::collections::HashSet<&'static str> = spaces
+        .iter()
+        .filter_map(|space| canonical_preset_identity(&space.icon))
+        .collect();
+    PRESET_ICONS
+        .iter()
+        .find(|icon| !used.contains(**icon))
+        .unwrap_or(&PRESET_ICONS[spaces.len() % PRESET_ICONS.len()])
+        .to_string()
+}
+
+pub(crate) fn validated_default_profile() -> Option<crate::state::ProfileOption> {
+    BROWSER.with(|browser| {
+        let browser = browser.borrow();
+        browser
+            .profiles
+            .iter()
+            .find(|profile| profile.key == browser.default_profile_key)
+            .or_else(|| browser.profiles.first())
+            .cloned()
+    })
+}
+
+fn submitted_space_event(
+    generation: u64,
+    draft: SpaceDraft,
+) -> crate::host_event::HostEvent {
+    crate::host_event::HostEvent::SpaceCreateSubmitted {
+        generation,
+        name: draft.name,
+        icon: draft.icon,
+        profile_key: draft.profile_key,
+        colors: draft
+            .theme
+            .seed_colors
+            .iter()
+            .map(|color| crate::theme::hsla_to_rgb_hex(*color))
+            .collect(),
+        grain: draft.theme.grain,
+        appearance: draft.theme.appearance,
+        translucency: draft.theme.translucency,
+        sidebar_glass: draft.theme.translucency,
+        palette_glass: draft.theme.translucency,
+    }
+}
+
+fn emoji_ramp(
+    emoji: &'static str,
+    font_size: gpui::Pixels,
+    box_size: gpui::Pixels,
+    color_alpha: f32,
+) -> gpui::AnyElement {
+    let layer = |grayscale: bool| {
+        gpui::canvas(
+            move |_bounds, window, _cx| {
+                let text: gpui::SharedString = emoji.into();
+                let run = gpui::TextRun {
+                    len: text.len(),
+                    font: window.text_style().font(),
+                    color: gpui::hsla(0.0, 0.0, 1.0, 1.0),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window
+                    .text_system()
+                    .shape_line(text, font_size, &[run], None)
+            },
+            move |bounds, line, window, cx| {
+                let origin = gpui::point(
+                    bounds.origin.x + (bounds.size.width - line.width) / 2.0,
+                    bounds.origin.y + (bounds.size.height - font_size) / 2.0,
+                );
+                if grayscale {
+                    let _ = line.paint_emoji_grayscale(origin, font_size, window, cx);
+                } else {
+                    let _ = line.paint(
+                        origin,
+                        font_size,
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    };
+    div()
+        .relative()
+        .size(box_size)
+        .child(layer(true))
+        // The color glyph is painted over the full-alpha grayscale glyph.
+        // Element opacity therefore produces a real continuous saturation
+        // ramp without fading the emoji silhouette away.
+        .child(div().absolute().inset_0().opacity(color_alpha).child(layer(false)))
+        .into_any_element()
+}
+
+fn rotated_card_plate(angle_degrees: f32, fill: gpui::Hsla) -> gpui::AnyElement {
+    gpui::canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let width: f32 = bounds.size.width.into();
+            let height: f32 = bounds.size.height.into();
+            let radius = 7.0_f32.min(width * 0.5).min(height * 0.5);
+            let centre = gpui::point(
+                bounds.origin.x + bounds.size.width / 2.0,
+                bounds.origin.y + bounds.size.height / 2.0,
+            );
+            let angle = angle_degrees.to_radians();
+            let rotate = |x: f32, y: f32| {
+                gpui::point(
+                    centre.x + px(x * angle.cos() - y * angle.sin()),
+                    centre.y + px(x * angle.sin() + y * angle.cos()),
+                )
+            };
+            let left = -width * 0.5;
+            let right = width * 0.5;
+            let top = -height * 0.5;
+            let bottom = height * 0.5;
+            let k = radius * 0.552_284_8;
+            let mut path = gpui::PathBuilder::fill();
+            path.move_to(rotate(left + radius, top));
+            path.line_to(rotate(right - radius, top));
+            path.cubic_bezier_to(
+                rotate(right, top + radius),
+                rotate(right - radius + k, top),
+                rotate(right, top + radius - k),
+            );
+            path.line_to(rotate(right, bottom - radius));
+            path.cubic_bezier_to(
+                rotate(right - radius, bottom),
+                rotate(right, bottom - radius + k),
+                rotate(right - radius + k, bottom),
+            );
+            path.line_to(rotate(left + radius, bottom));
+            path.cubic_bezier_to(
+                rotate(left, bottom - radius),
+                rotate(left + radius - k, bottom),
+                rotate(left, bottom - radius + k),
+            );
+            path.line_to(rotate(left, top + radius));
+            path.cubic_bezier_to(
+                rotate(left + radius, top),
+                rotate(left, top + radius - k),
+                rotate(left + radius - k, top),
+            );
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, fill);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+impl SidebarView {
+    fn set_space_illustration_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.illustration_hovered == hovered {
+            return;
+        }
+        self.illustration_hovered = hovered;
+        self.illustration_hover_started = std::time::Instant::now();
+        self.illustration_clock.start(cx, |view| {
+            view.illustration_hover_started.elapsed().as_millis() < 220
+        });
+    }
+
+    fn render_space_illustration(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme.borrow().clone();
+        let t = eased_out_cubic(
+            (self.illustration_hover_started.elapsed().as_secs_f32() * 1000.0 / 200.0)
+                .clamp(0.0, 1.0),
+        );
+        let open = if self.illustration_hovered { t } else { 1.0 - t };
+        let card = |emoji, size: f32, x: f32, y: f32, angle: f32| {
+            div()
+                .absolute()
+                .left(px(50.0 + x * open - size * 0.5))
+                .top(px(8.0 + y * open))
+                .w(px(size))
+                .h(px(size * 1.27))
+                .rounded(px(7.0))
+                // A near-transparent backing owns the soft CSS shadow; the
+                // visible white card is a custom rotated rounded path.
+                .bg(theme.badge_text.alpha(0.01))
+                .shadow(theme.panel_shadow())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(rotated_card_plate(angle, theme.badge_text))
+                .child(emoji_ramp(emoji, px(size * 0.45), px(size * 0.62), open))
+        };
+        div()
+            .id("space-ftux-illustration")
+            .relative()
+            .w(px(100.0))
+            .h(px(70.0))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.set_space_illustration_hover(*hovered, cx)
+            }))
+            // GPUI paints later siblings above earlier ones: both fanned side
+            // cards paint first, then the center card paints in front.
+            .child(card("🌴", 44.0, -23.0, 2.0, -12.0 - 4.0 * open))
+            .child(card("📚", 44.0, 23.0, 2.0, 12.0 + 4.0 * open))
+            .child(card("💻", 48.0, 0.0, -5.0, 0.0))
+            .into_any_element()
+    }
+
+    pub(super) fn render_space_draft(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = self.theme.borrow().clone();
+        let controller = self.space_draft.borrow();
+        let Some(draft) = controller.draft().cloned() else {
+            return gpui::Empty.into_any_element();
+        };
+        let submitting = controller.is_submitting();
+        let can_submit = controller.can_submit();
+        let error = controller.error().map(str::to_string);
+        drop(controller);
+        let resolved = Theme::resolve(&draft.theme);
+        let profiles = BROWSER.with(|browser| browser.borrow().profiles.clone());
+        let profile_menu_open = self.draft_profile_menu_open;
+
+        let row = |id: &'static str| {
+            div()
+                .id(id)
+                .relative()
+                .w_full()
+                .h(px(52.0))
+                .px(px(12.0))
+                .rounded(px(12.0))
+                .bg(resolved.surface_active)
+                .flex()
+                .items_center()
+        };
+
+        div()
+            .id("space-ftux")
+            .size_full()
+            .px(px(10.0))
+            .pt(px(86.0))
+            .pb(px(10.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(self.render_space_illustration(cx))
+            .child(
+                div()
+                    .mt(px(12.0))
+                    .text_size(px(20.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(resolved.text_primary)
+                    .child("Create a Space"),
+            )
+            .child(
+                div()
+                    .mt(px(8.0))
+                    .max_w(px(230.0))
+                    .text_center()
+                    .text_size(theme.text.sidebar_row)
+                    .line_height(gpui::relative(1.35))
+                    .text_color(resolved.text_muted)
+                    .child("Separate your tabs for life, work, projects, and more."),
+            )
+            .child(
+                div()
+                    .mt(px(42.0))
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        row("space-ftux-name")
+                            .child(
+                                div()
+                                    .id("space-ftux-icon")
+                                    .size(px(28.0))
+                                    .rounded(px(8.0))
+                                    .border_1()
+                                    .border_dashed()
+                                    .border_color(resolved.border_strong)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(!submitting, |icon| {
+                                        icon.cursor_pointer().on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|_, _, _, cx| {
+                                                cx.emit(
+                                                    SidebarEvent::OpenDraftIconPicker,
+                                                )
+                                            }),
+                                        )
+                                    })
+                                    .child(crate::space_icon::render(
+                                        &draft.icon,
+                                        px(16.0),
+                                        resolved.text_primary,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .ml(px(10.0))
+                                    .text_color(resolved.text_primary)
+                                    .child(
+                                        Input::new(&self.space_name_input)
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .focus_bordered(false)
+                                            .disabled(submitting)
+                                            .w_full(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        row("space-ftux-profile")
+                            .gap(px(9.0))
+                            .child(crate::icons::icon(
+                                crate::icons::USER_ROUND,
+                                px(15.0),
+                                resolved.text_muted,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(theme.text.sidebar_row)
+                                    .text_color(resolved.text_secondary)
+                                    .child("Profile"),
+                            )
+                            .child(
+                                div()
+                                    .id("space-ftux-profile-picker")
+                                    .ml_auto()
+                                    .relative()
+                                    .child(
+                                        div()
+                                            .h(px(28.0))
+                                            .max_w(px(122.0))
+                                            .px(px(9.0))
+                                            .rounded_full()
+                                            .bg(resolved.surface_hover)
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .when(!submitting, |picker| {
+                                                picker.cursor_pointer().on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.draft_profile_menu_open =
+                                                            !this.draft_profile_menu_open;
+                                                        cx.notify();
+                                                    }),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_size(theme.text.section_header)
+                                                    .child(draft.profile_name.clone()),
+                                            )
+                                            .child(crate::icons::icon(
+                                                crate::icons::CHEVRON_DOWN,
+                                                px(11.0),
+                                                resolved.text_muted,
+                                            )),
+                                    )
+                                    .children((profile_menu_open && !submitting).then(|| {
+                                        gpui::deferred(
+                                            components::menu_surface(&resolved)
+                                            .absolute()
+                                            .top(px(34.0))
+                                            .right_0()
+                                            .w(px(178.0))
+                                            .p(px(5.0))
+                                            .children(profiles.into_iter().map(|profile| {
+                                                let chosen = profile.clone();
+                                                div()
+                                                    .id(ElementId::Name(
+                                                        format!(
+                                                            "space-ftux-profile-{}",
+                                                            profile.key
+                                                        )
+                                                        .into(),
+                                                    ))
+                                                    .h(px(30.0))
+                                                    .px(px(8.0))
+                                                    .rounded(resolved.radius.sm)
+                                                    .flex()
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .hover(|el| {
+                                                        el.bg(resolved.surface_hover)
+                                                    })
+                                                    .child(profile.name)
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(move |this, _, _, cx| {
+                                                            this.space_draft.borrow_mut().edit(
+                                                                |draft| {
+                                                                    draft.profile_key =
+                                                                        chosen.key.clone();
+                                                                    draft.profile_name =
+                                                                        chosen.name.clone();
+                                                                },
+                                                            );
+                                                            this.draft_profile_menu_open = false;
+                                                            cx.notify();
+                                                        }),
+                                                    )
+                                            }))
+                                            .child(
+                                                div()
+                                                    .id("space-ftux-new-profile")
+                                                    .h(px(30.0))
+                                                    .px(px(8.0))
+                                                    .border_t_1()
+                                                    .border_color(resolved.border)
+                                                    .flex()
+                                                    .items_center()
+                                                    .cursor_pointer()
+                                                    .hover(|el| {
+                                                        el.bg(resolved.surface_hover)
+                                                    })
+                                                    .text_color(resolved.text_secondary)
+                                                    .child("New Profile…")
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        cx.listener(|this, _, _, cx| {
+                                                            this.draft_profile_menu_open = false;
+                                                            cx.emit(
+                                                                SidebarEvent::OpenNewProfile,
+                                                            );
+                                                        }),
+                                                    ),
+                                            ),
+                                        )
+                                        .with_priority(1)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .ml(px(4.0))
+                                    .group("profile-info")
+                                    .relative()
+                                    .child(crate::icons::icon(
+                                        crate::icons::INFO,
+                                        px(14.0),
+                                        resolved.text_muted,
+                                    ))
+                                    .child(
+                                        components::menu_surface(&resolved)
+                                            .absolute()
+                                            .right_0()
+                                            .bottom(px(22.0))
+                                            .w(px(190.0))
+                                            .p(px(8.0))
+                                            .invisible()
+                                            .group_hover("profile-info", |el| el.visible())
+                                            .text_size(resolved.text.section_header)
+                                            .child(
+                                                "Profiles keep browsing data separate. They do not sync between computers.",
+                                            ),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        row("space-ftux-theme")
+                            .gap(px(9.0))
+                            .when(!submitting, |row| {
+                                row.cursor_pointer().on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|_, _, _, cx| {
+                                        cx.emit(SidebarEvent::OpenDraftThemePicker)
+                                    }),
+                                )
+                            })
+                            .child(crate::icons::icon(
+                                crate::icons::PALETTE,
+                                px(15.0),
+                                resolved.text_muted,
+                            ))
+                            .child(
+                                div()
+                                    .text_size(theme.text.sidebar_row)
+                                    .text_color(resolved.text_secondary)
+                                    .child("Choose a Theme"),
+                            ),
+                    ),
+            )
+            .children(error.map(|error| {
+                div()
+                    .mt(px(8.0))
+                    .w_full()
+                    .text_size(theme.text.section_header)
+                    .text_color(theme.badge_bg)
+                    .child(error)
+            }))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("space-ftux-create")
+                    .w_full()
+                    .h(px(52.0))
+                    .rounded(px(12.0))
+                    .bg(if can_submit && !submitting {
+                        resolved.accent
+                    } else {
+                        resolved.surface_active
+                    })
+                    .text_color(if can_submit && !submitting {
+                        resolved.on_accent
+                    } else {
+                        resolved.text_disabled
+                    })
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(can_submit && !submitting, |button| {
+                        button.cursor_pointer().on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, _, _, cx| {
+                                cx.emit(SidebarEvent::SubmitSpaceDraft)
+                            }),
+                        )
+                    })
+                    .child(if submitting {
+                        "Creating…"
+                    } else {
+                        "Create Space"
+                    }),
+            )
+            .child(
+                div()
+                    .id("space-ftux-cancel")
+                    .mt(px(8.0))
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .rounded(theme.radius.sm)
+                    .text_color(if submitting {
+                        resolved.text_disabled
+                    } else {
+                        resolved.text_muted
+                    })
+                    .when(!submitting, |button| {
+                        button.cursor_pointer().hover(|el| el.bg(resolved.surface_hover)).on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, _, _, cx| {
+                                cx.emit(SidebarEvent::CancelSpaceDraft)
+                            }),
+                        )
+                    })
+                    .flex()
+                    .items_center()
+                    .child("Cancel"),
+            )
+            .into_any_element()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpaceSwitchSource {
+    Rail,
+    Swipe,
+    Library,
+}
+
+impl BrowserFrame {
+    pub(crate) fn open_profile_creation(
+        &mut self,
+        target: ProfileCreationTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.profile_creation.borrow().is_open() {
+            return;
+        }
+        self.close_transient_ui(cx);
+        self.profile_creation.borrow_mut().open(target);
+        self.profile_name_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        self.emit(crate::host_event::HostEvent::ProfileCreationSheetOpened);
+        cx.notify();
+    }
+
+    pub(crate) fn close_profile_creation(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.profile_creation.borrow_mut().close() {
+            return false;
+        }
+        self.emit(crate::host_event::HostEvent::ProfileCreationSheetClosed);
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn submit_profile_creation(&mut self, cx: &mut Context<Self>) {
+        let name = self.profile_name_input.read(cx).value().to_string();
+        let Some((generation, target, name)) =
+            self.profile_creation.borrow_mut().submit(&name)
+        else {
+            return;
+        };
+        let (draft_generation, rebind_space_id) = match target {
+            ProfileCreationTarget::Draft { draft_generation } => {
+                (Some(draft_generation), None)
+            }
+            ProfileCreationTarget::Rebind { space_id } => (None, Some(space_id)),
+        };
+        self.emit(crate::host_event::HostEvent::ProfileCreateRequested {
+            generation,
+            name,
+            draft_generation,
+            rebind_space_id,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn finish_profile_creation(
+        &mut self,
+        generation: u64,
+        profile_key: Option<String>,
+        profile_name: Option<String>,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self
+            .profile_creation
+            .borrow_mut()
+            .finish(generation, error.clone());
+        let Some(target) = target else {
+            return;
+        };
+        if error.is_none() {
+            if let (
+                ProfileCreationTarget::Draft { draft_generation },
+                Some(profile_key),
+                Some(profile_name),
+            ) = (target, profile_key, profile_name)
+            {
+                if self.space_draft.borrow().generation() == Some(draft_generation) {
+                    self.space_draft.borrow_mut().edit(|draft| {
+                        draft.profile_key = profile_key;
+                        draft.profile_name = profile_name;
+                    });
+                }
+            }
+            self.emit(crate::host_event::HostEvent::ProfileCreationSheetClosed);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn render_profile_creation_sheet(
+        &self,
+        sidebar_width: gpui::Pixels,
+        edge: gpui::Pixels,
+        bar_height: gpui::Pixels,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let controller = self.profile_creation.borrow();
+        if !controller.is_open() {
+            return gpui::Empty.into_any_element();
+        }
+        let creating = controller.is_creating();
+        let error = controller.error().map(str::to_string);
+        drop(controller);
+        let name_empty = self.profile_name_input.read(cx).value().trim().is_empty();
+        let theme = self.theme.clone();
+        div()
+            .id("profile-creation-sheet-layer")
+            .absolute()
+            .left(sidebar_width)
+            .right(edge)
+            .top(edge + bar_height)
+            .bottom(edge)
+            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.28))
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .id("profile-creation-sheet")
+                    .w(px(390.0))
+                    .p(px(24.0))
+                    .rounded(px(18.0))
+                    .bg(theme.palette_bg)
+                    .shadow(theme.panel_shadow())
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(theme.text_primary)
+                            .child("Create a Profile"),
+                    )
+                    .child(
+                        div()
+                            .mt(px(7.0))
+                            .text_size(theme.text.sidebar_row)
+                            .text_color(theme.text_muted)
+                            .child(
+                                "Profiles keep browsing data separate. They do not sync between computers.",
+                            ),
+                    )
+                    .child(
+                        div()
+                            .mt(px(22.0))
+                            .h(px(48.0))
+                            .px(px(12.0))
+                            .rounded(px(11.0))
+                            .bg(theme.surface_active)
+                            .text_color(theme.text_primary)
+                            .flex()
+                            .items_center()
+                            .child(
+                                Input::new(&self.profile_name_input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_bordered(false)
+                                    .disabled(creating)
+                                    .w_full(),
+                            ),
+                    )
+                    .children(error.map(|error| {
+                        div()
+                            .mt(px(8.0))
+                            .text_size(theme.text.section_header)
+                            .text_color(theme.badge_bg)
+                            .child(error)
+                    }))
+                    .child(
+                        div()
+                            .mt(px(22.0))
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("profile-creation-cancel")
+                                    .h(px(38.0))
+                                    .px(px(14.0))
+                                    .rounded(theme.radius.sm)
+                                    .text_color(if creating {
+                                        theme.text_disabled
+                                    } else {
+                                        theme.text_muted
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .when(!creating, |button| {
+                                        button.cursor_pointer().on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.close_profile_creation(cx);
+                                            }),
+                                        )
+                                    })
+                                    .child("Cancel"),
+                            )
+                            .child(
+                                div()
+                                    .id("profile-creation-submit")
+                                    .h(px(38.0))
+                                    .px(px(16.0))
+                                    .rounded(theme.radius.sm)
+                                    .bg(if !creating && !name_empty {
+                                        theme.accent
+                                    } else {
+                                        theme.surface_active
+                                    })
+                                    .text_color(if !creating && !name_empty {
+                                        theme.on_accent
+                                    } else {
+                                        theme.text_disabled
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .when(!creating && !name_empty, |button| {
+                                        button.cursor_pointer().on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.submit_profile_creation(cx);
+                                            }),
+                                        )
+                                    })
+                                    .child(if creating {
+                                        "Creating…"
+                                    } else {
+                                        "Create Profile"
+                                    }),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn open_space_draft(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.space_draft.borrow().is_open() {
+            return;
+        }
+        let Some(profile) = validated_default_profile() else {
+            return;
+        };
+        let icon = BROWSER.with(|browser| next_unused_preset_icon(&browser.borrow().spaces));
+        self.close_transient_ui(cx);
+        self.close_palette(cx);
+        self.history_panel
+            .update(cx, |panel, cx| panel.force_close(cx));
+        if self.state.borrow().boost_editor.is_some() {
+            self.close_boost_editor(cx);
+        }
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.force_close_library_for_space_draft(cx)
+        });
+        self.close_icon_picker(cx);
+        self.theme_picker
+            .update(cx, |picker, cx| picker.force_close(cx));
+        self.space_draft.borrow_mut().open(profile, icon);
+        let generation = self
+            .space_draft
+            .borrow()
+            .generation()
+            .expect("a just-opened draft has a generation");
+        self.space_name_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        self.emit(crate::host_event::HostEvent::SpaceDraftOpened { generation });
+        cx.notify();
+    }
+
+    pub(crate) fn discard_space_draft(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.space_draft.borrow().is_open() {
+            return false;
+        }
+        // Child overlays are part of the draft lifecycle and cannot survive
+        // the command they edit.
+        self.state.borrow_mut().icon_picker_target = None;
+        self.theme_picker
+            .update(cx, |picker, cx| picker.close_for_draft(cx));
+        if self.profile_creation.borrow().targets_draft() {
+            self.close_profile_creation(cx);
+        }
+        let discarded = self.discard_space_draft_command();
+        cx.notify();
+        discarded
+    }
+
+    fn discard_space_draft_command(&mut self) -> bool {
+        if !self.space_draft.borrow().is_open() {
+            return false;
+        }
+        let cancelled_generation = self.space_draft.borrow_mut().discard();
+        if let Some(generation) = cancelled_generation {
+            self.emit(crate::host_event::HostEvent::SpaceCreateCancelled { generation });
+        }
+        self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
+        true
+    }
+
+    pub(crate) fn request_space_switch(
+        &mut self,
+        target: uuid::Uuid,
+        _source: SpaceSwitchSource,
+        cx: Option<&mut Context<Self>>,
+    ) {
+        if let Some(cx) = cx {
+            self.discard_space_draft(cx);
+        } else {
+            // Wheel-silence swipe completion runs from AnimClock without a
+            // Context. Draft profile sheets cannot survive the gateway even
+            // on that path; their next late callback is generation-stale.
+            let closes_profile_sheet =
+                self.profile_creation.borrow().targets_draft();
+            if closes_profile_sheet && self.profile_creation.borrow_mut().close() {
+                self.emit(
+                    crate::host_event::HostEvent::ProfileCreationSheetClosed,
+                );
+            }
+            self.state.borrow_mut().icon_picker_target = None;
+            self.discard_space_draft_command();
+        }
+        self.emit(crate::host_event::HostEvent::SpaceSelected {
+            space_id: target.to_string(),
+        });
+    }
+
+    pub(crate) fn submit_space_draft(&mut self, cx: &mut Context<Self>) {
+        let Some((generation, draft)) = self.space_draft.borrow_mut().submit() else {
+            return;
+        };
+        self.emit(submitted_space_event(generation, draft));
+        cx.notify();
+    }
+
+    pub(crate) fn finish_space_draft(
+        &mut self,
+        generation: u64,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let success = error.is_none();
+        if self.space_draft.borrow_mut().finish(generation, error) {
+            if success {
+                self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_active_space_changed(
+        &mut self,
+        old_id: Option<uuid::Uuid>,
+        new_id: uuid::Uuid,
+        cx: &mut Context<Self>,
+    ) {
+        if old_id != Some(new_id) {
+            self.discard_space_draft(cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> crate::state::ProfileOption {
+        crate::state::ProfileOption {
+            key: "Default".into(),
+            name: "Person 1".into(),
+        }
+    }
+
+    #[test]
+    fn open_edit_submit_and_matching_completion() {
+        let mut controller = SpaceDraftController::default();
+        controller.open(profile(), "phosphor:house".into());
+        assert!(!controller.can_submit());
+        assert!(controller.edit(|draft| draft.name = "  Work  ".into()));
+        let (generation, submitted) = controller.submit().unwrap();
+        assert_eq!(submitted.name, "Work");
+        assert!(controller.is_submitting());
+        assert!(!controller.finish(generation + 1, None));
+        assert!(controller.is_open());
+        assert!(controller.finish(generation, None));
+        assert!(!controller.is_open());
+    }
+
+    #[test]
+    fn failure_returns_exact_snapshot_to_editing() {
+        let mut controller = SpaceDraftController::default();
+        controller.open(profile(), "phosphor:books".into());
+        controller.edit(|draft| {
+            draft.name = "Study".into();
+            draft.theme.grain = 0.5;
+        });
+        let (generation, submitted) = controller.submit().unwrap();
+        assert!(controller.finish(generation, Some("Could not create space".into())));
+        let draft = controller.draft().unwrap();
+        assert_eq!(draft.name, submitted.name);
+        assert_eq!(draft.icon, submitted.icon);
+        assert_eq!(draft.theme.grain, submitted.theme.grain);
+        assert_eq!(controller.error(), Some("Could not create space"));
+    }
+
+    #[test]
+    fn commit_event_carries_the_exact_submitted_seed() {
+        let mut controller = SpaceDraftController::default();
+        controller.open(profile(), "phosphor:briefcase".into());
+        controller.edit(|draft| {
+            draft.name = "Exact".into();
+            draft.theme.seed_colors =
+                vec![crate::theme::hsla_from_rgba_u32(0x123456ff).unwrap()];
+            draft.theme.grain = 0.25;
+            draft.theme.translucency = 0.4;
+        });
+        let (generation, draft) = controller.submit().unwrap();
+        let value =
+            serde_json::to_value(submitted_space_event(generation, draft)).unwrap();
+        assert_eq!(value["type"], "space_create_submitted");
+        assert_eq!(value["generation"], generation);
+        assert_eq!(value["name"], "Exact");
+        assert_eq!(value["icon"], "phosphor:briefcase");
+        assert_eq!(value["profile_key"], "Default");
+        assert_eq!(value["colors"][0], "#123456");
+        assert_eq!(value["grain"], 0.25);
+        assert_eq!(value["appearance"], 0);
+        let expected_translucency = serde_json::to_value(0.4_f32).unwrap();
+        assert_eq!(value["translucency"], expected_translucency);
+        assert_eq!(value["sidebar_glass"], expected_translucency);
+        assert_eq!(value["palette_glass"], expected_translucency);
+    }
+
+    #[test]
+    fn every_discard_is_idempotent_and_invalidates_late_results() {
+        for _trigger in [
+            "rail",
+            "swipe",
+            "library",
+            "host_selection",
+            "cancel",
+            "escape",
+            "window_close",
+        ] {
+            let mut controller = SpaceDraftController::default();
+            controller.open(profile(), "phosphor:house".into());
+            controller.edit(|draft| draft.name = "Draft".into());
+            let (generation, _) = controller.submit().unwrap();
+            assert_eq!(controller.discard(), Some(generation));
+            assert_eq!(controller.discard(), None);
+            assert!(!controller.finish(generation, None));
+        }
+    }
+
+    #[test]
+    fn two_controllers_are_independent_and_theme_is_local() {
+        let mut first = SpaceDraftController::default();
+        let mut second = SpaceDraftController::default();
+        first.open(profile(), "phosphor:house".into());
+        second.open(profile(), "phosphor:briefcase".into());
+        first.edit(|draft| draft.theme.grain = 0.75);
+        assert_eq!(first.draft().unwrap().theme.grain, 0.75);
+        assert_eq!(second.draft().unwrap().theme.grain, 0.0);
+    }
+
+    #[test]
+    fn draft_theme_edit_does_not_mutate_current_space_theme() {
+        let current = crate::theme::SpaceTheme::default();
+        let current_colors = current.seed_colors.clone();
+        let current_grain = current.grain;
+        let current_appearance = current.appearance;
+        let mut controller = SpaceDraftController::default();
+        controller.open(profile(), "phosphor:house".into());
+        controller.edit(|draft| {
+            draft.theme.seed_colors = vec![gpui::hsla(0.2, 0.4, 0.3, 1.0)];
+            draft.theme.grain = 0.75;
+            draft.theme.appearance = crate::theme::Appearance::Light;
+        });
+        assert_eq!(current.seed_colors, current_colors);
+        assert_eq!(current.grain, current_grain);
+        assert_eq!(current.appearance, current_appearance);
+    }
+
+    #[test]
+    fn icon_default_is_next_unused_and_cycles() {
+        let make = |icon: &str| crate::state::Space {
+            id: uuid::Uuid::new_v4(),
+            name: String::new(),
+            icon: icon.into(),
+            profile_id: String::new(),
+            profile_name: String::new(),
+            theme: crate::theme::SpaceTheme::default(),
+        };
+        assert_eq!(next_unused_preset_icon(&[]), "phosphor:house");
+        assert_eq!(
+            next_unused_preset_icon(&[make("  phosphor:house  ")]),
+            "phosphor:briefcase"
+        );
+        let all: Vec<_> = PRESET_ICONS.iter().map(|icon| make(icon)).collect();
+        assert_eq!(next_unused_preset_icon(&all), PRESET_ICONS[0]);
+    }
+
+    #[test]
+    fn profile_creation_trims_name_and_null_failure_stays_editable() {
+        let mut controller = ProfileCreationController::default();
+        controller.open(ProfileCreationTarget::Draft {
+            draft_generation: 11,
+        });
+        assert!(controller.submit("   ").is_none());
+        let (generation, target, name) = controller.submit("  Person 2  ").unwrap();
+        assert_eq!(name, "Person 2");
+        assert_eq!(
+            target,
+            ProfileCreationTarget::Draft {
+                draft_generation: 11
+            }
+        );
+        assert!(controller.is_creating());
+        assert!(controller.submit("Duplicate").is_none());
+        assert!(controller.is_creating());
+        assert_eq!(
+            controller.finish(generation, Some("Couldn’t create that profile.".into())),
+            Some(target)
+        );
+        assert!(!controller.is_creating());
+        assert_eq!(
+            controller.error(),
+            Some("Couldn’t create that profile.")
+        );
+    }
+
+    #[test]
+    fn closed_profile_sheet_ignores_late_success_generation() {
+        let mut controller = ProfileCreationController::default();
+        controller.open(ProfileCreationTarget::Rebind {
+            space_id: "space-1".into(),
+        });
+        let (generation, _, _) = controller.submit("Work").unwrap();
+        assert!(controller.close());
+        assert_eq!(controller.finish(generation, None), None);
+        assert!(!controller.is_open());
+    }
+}

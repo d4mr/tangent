@@ -61,6 +61,8 @@ class TerminalTracker {
 
 class ControlledProfileLoader final : public ProfileLoader {
  public:
+  bool Exists(const ProfileKey&) const override { return true; }
+
   struct Pending {
     ProfileKey profile_key;
     Callback callback;

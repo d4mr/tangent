@@ -363,6 +363,10 @@ struct FFISpaceInfo {
   float sidebar_glass;
   float palette_glass;
 };
+struct FFIProfileInfo {
+  const char* key;
+  const char* name;
+};
 struct FFISavedTabInfo {
   uint8_t id[16];
   const char* title;
@@ -470,6 +474,9 @@ using ContentBoundsCallbackFn =
 
 using InitFn = int32_t (*)();
 using SetSpacesFn = void (*)(const FFISpaceInfo* spaces, size_t count);
+using SetProfilesFn = void (*)(const FFIProfileInfo* profiles,
+                               size_t count,
+                               const char* default_profile_key);
 // Tabs, saved tabs, and the active space are PER-WINDOW: windows can host
 // different profiles, so each pushes its own view of the world.
 using WindowSetTabsFn = void (*)(void* window,
@@ -494,6 +501,16 @@ using WindowSetAccountFn = void (*)(void* window,
                                     size_t avatar_len,
                                     uint8_t sync_state);
 using WindowSetActiveSpaceFn = void (*)(void* window, const uint8_t* space_id);
+using WindowSetSpaceDraftResultFn =
+    void (*)(void* window, uint64_t generation, const char* error);
+using WindowOpenProfileCreationFn = void (*)(void* window,
+                                              const char* space_id);
+using WindowSetProfileCreationResultFn =
+    void (*)(void* window,
+             uint64_t generation,
+             const char* profile_key,
+             const char* profile_name,
+             const char* error);
 using WindowSetSidebarWidthFn = void (*)(void* window, double width);
 using WindowSetUrlBarColorFn = void (*)(void* window, uint32_t rgba);
 using WindowSetFullscreenFn = void (*)(void* window, bool fullscreen);
@@ -617,12 +634,16 @@ struct TangentGpuiApi {
   WindowHandleKeyFn window_handle_key = nullptr;
   // Optional: state pushes and UI nudges degrade to no-ops when missing.
   SetSpacesFn set_spaces = nullptr;
+  SetProfilesFn set_profiles = nullptr;
   WindowSetTabsFn window_set_tabs = nullptr;
   WindowSetSavedTabsFn window_set_saved_tabs = nullptr;
   WindowSetArchivedTabsFn window_set_archived_tabs = nullptr;
   WindowSetReadingListFn window_set_reading_list = nullptr;
   WindowSetAccountFn window_set_account = nullptr;
   WindowSetActiveSpaceFn window_set_active_space = nullptr;
+  WindowSetSpaceDraftResultFn window_set_space_draft_result = nullptr;
+  WindowOpenProfileCreationFn window_open_profile_creation = nullptr;
+  WindowSetProfileCreationResultFn window_set_profile_creation_result = nullptr;
   WindowSetSidebarWidthFn window_set_sidebar_width = nullptr;
   WindowSetNavStateFn window_set_nav_state = nullptr;
   WindowSetDisplayedLoadingFn window_set_displayed_loading = nullptr;
@@ -816,12 +837,19 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_handle_mouse, /*is_required=*/true),
       TANGENT_GPUI_SYMBOL(window_handle_key, /*is_required=*/true),
       TANGENT_GPUI_SYMBOL(set_spaces, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(set_profiles, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_tabs, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_archived_tabs, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_reading_list, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_account, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_active_space, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_set_space_draft_result,
+                          /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_open_profile_creation,
+                          /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_set_profile_creation_result,
+                          /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_sidebar_width, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_nav_state, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_displayed_loading,
@@ -925,6 +953,7 @@ bool LoadGpuiBridgeDylib() {
         {sizeof(FFIHistoryEntry), alignof(FFIHistoryEntry)},
         {sizeof(FFIDownloadRow), alignof(FFIDownloadRow)},
         {sizeof(FFIBoostRow), alignof(FFIBoostRow)},
+        {sizeof(FFIProfileInfo), alignof(FFIProfileInfo)},
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     constexpr uint64_t kAbiSchemaRevision = 3;
@@ -1775,6 +1804,20 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
                    ffi_spaces.size());
 }
 
+void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
+                        const std::string& default_profile_key) {
+  if (!g_api.set_profiles) {
+    return;
+  }
+  std::vector<FFIProfileInfo> ffi_profiles;
+  ffi_profiles.reserve(profiles.size());
+  for (const auto& profile : profiles) {
+    ffi_profiles.push_back({profile.key.c_str(), profile.name.c_str()});
+  }
+  g_api.set_profiles(ffi_profiles.empty() ? nullptr : ffi_profiles.data(),
+                     ffi_profiles.size(), default_profile_key.c_str());
+}
+
 void SetSavedTabsGpuiMac(uintptr_t handle,
                          const std::vector<GpuiSavedTabInfo>& tabs) {
   if (!handle || !g_api.window_set_saved_tabs) {
@@ -1998,6 +2041,39 @@ void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id) {
   if (handle && g_api.window_begin_space_rename) {
     g_api.window_begin_space_rename(reinterpret_cast<void*>(handle),
                                     space_id.c_str());
+  }
+}
+
+void WindowSetSpaceDraftResultGpuiMac(uintptr_t handle,
+                                      uint64_t generation,
+                                      const std::string* error) {
+  if (handle && g_api.window_set_space_draft_result) {
+    g_api.window_set_space_draft_result(
+        reinterpret_cast<void*>(handle), generation,
+        error ? error->c_str() : nullptr);
+  }
+}
+
+void WindowOpenProfileCreationGpuiMac(uintptr_t handle,
+                                      const std::string& space_id) {
+  if (handle && g_api.window_open_profile_creation) {
+    g_api.window_open_profile_creation(reinterpret_cast<void*>(handle),
+                                       space_id.c_str());
+  }
+}
+
+void WindowSetProfileCreationResultGpuiMac(
+    uintptr_t handle,
+    uint64_t generation,
+    const std::string* profile_key,
+    const std::string* profile_name,
+    const std::string* error) {
+  if (handle && g_api.window_set_profile_creation_result) {
+    g_api.window_set_profile_creation_result(
+        reinterpret_cast<void*>(handle), generation,
+        profile_key ? profile_key->c_str() : nullptr,
+        profile_name ? profile_name->c_str() : nullptr,
+        error ? error->c_str() : nullptr);
   }
 }
 

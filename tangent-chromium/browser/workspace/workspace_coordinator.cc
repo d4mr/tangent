@@ -2,12 +2,39 @@
 
 #include "tangent/browser/workspace/workspace_coordinator.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <utility>
 
 #include "base/functional/bind.h"
 #include "base/logging.h"
 
 namespace tangent::workspace {
+namespace {
+
+bool ValidCreateSeed(const SpaceSeed& seed) {
+  const auto unit = [](double value) {
+    return std::isfinite(value) && value >= 0.0 && value <= 1.0;
+  };
+  const auto color = [](const std::string& value) {
+    return value.size() == 7 && value.front() == '#' &&
+           std::ranges::all_of(value.substr(1), [](unsigned char digit) {
+             return std::isxdigit(digit) != 0;
+           });
+  };
+  return !seed.id.value().empty() && !seed.profile_key.value().empty() &&
+         !seed.name.empty() && seed.name.size() <= 256 && !seed.icon.empty() &&
+         seed.icon.size() <= 256 && !seed.theme_colors.empty() &&
+         seed.theme_colors.size() <= 4 &&
+         std::ranges::all_of(seed.theme_colors, color) &&
+         unit(seed.theme_grain) &&
+         (seed.theme_appearance == 0 || seed.theme_appearance == 1) &&
+         unit(seed.theme_translucency) && unit(seed.theme_sidebar_glass) &&
+         unit(seed.theme_palette_glass);
+}
+
+}  // namespace
 
 WorkspaceCoordinator::WorkspaceCoordinator(
     ProfileLoader& profile_loader,
@@ -41,6 +68,26 @@ void WorkspaceCoordinator::AddSpace(SpaceId space_id,
                                     StatusCallback callback) {
   AddSpace(SpaceSeed{std::move(space_id), std::move(profile_key)},
            std::move(callback));
+}
+
+void WorkspaceCoordinator::CreateSpaceForViewport(
+    ViewportId viewport_id,
+    uint64_t client_generation,
+    SpaceSeed seed,
+    CreateSpaceCallback callback) {
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCreateSpaceForViewport,
+                         weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         client_generation, std::move(seed),
+                         std::move(callback)));
+}
+
+void WorkspaceCoordinator::CancelCreateSpaceForViewport(
+    ViewportId viewport_id,
+    uint64_t client_generation) {
+  Enqueue(base::BindOnce(
+      &WorkspaceCoordinator::ReduceCancelCreateSpaceForViewport,
+      weak_factory_.GetWeakPtr(), std::move(viewport_id),
+      client_generation));
 }
 
 void WorkspaceCoordinator::RemoveSpace(SpaceId space_id,
@@ -233,10 +280,187 @@ void WorkspaceCoordinator::ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
 
 void WorkspaceCoordinator::ReduceAddSpace(SpaceSeed seed,
                                           StatusCallback callback) {
-  const Status status = state_.AddSpace(std::move(seed));
+  const bool profile_exists = profile_loader_->Exists(seed.profile_key);
+  const Status status = state_.AddSpace(std::move(seed), profile_exists);
   PublishIfChanged();
   if (callback) {
     std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReduceCreateSpaceForViewport(
+    ViewportId viewport_id,
+    uint64_t client_generation,
+    SpaceSeed seed,
+    CreateSpaceCallback callback) {
+  const bool profile_exists = profile_loader_->Exists(seed.profile_key);
+  const bool hostile_seed_valid =
+      client_generation != 0 && ValidCreateSeed(seed) &&
+      state_.ValidateCreateSpaceForViewport(
+          seed, profile_exists, viewport_id, std::nullopt) == Status::kOk;
+  const bool viewport_already_submitting = std::ranges::any_of(
+      pending_creates_, [&](const auto& entry) {
+        return entry.second.viewport_id == viewport_id;
+      });
+  if (!hostile_seed_valid || viewport_already_submitting) {
+    if (callback) {
+      std::move(callback).Run(CreateSpaceOutcome::kInvalidRequest);
+    }
+    return;
+  }
+  const uint64_t operation_generation = ++next_create_generation_;
+  pending_creates_.emplace(
+      operation_generation,
+      PendingCreate{operation_generation, client_generation,
+                    std::move(viewport_id), std::move(seed),
+                    std::move(callback)});
+  const ProfileKey profile_key =
+      pending_creates_.at(operation_generation).seed.profile_key;
+  profile_loader_->Load(
+      profile_key,
+      base::BindOnce(
+          [](base::WeakPtr<WorkspaceCoordinator> coordinator,
+             uint64_t operation_generation, bool success) {
+            if (coordinator) {
+              coordinator->Enqueue(base::BindOnce(
+                  &WorkspaceCoordinator::OnCreateProfileLoaded, coordinator,
+                  operation_generation, success));
+            }
+          },
+          weak_factory_.GetWeakPtr(), operation_generation));
+}
+
+void WorkspaceCoordinator::ReduceCancelCreateSpaceForViewport(
+    ViewportId viewport_id,
+    uint64_t client_generation) {
+  auto found = std::ranges::find_if(
+      pending_creates_, [&](const auto& entry) {
+        return entry.second.viewport_id == viewport_id &&
+               entry.second.client_generation == client_generation;
+      });
+  if (found == pending_creates_.end()) {
+    return;
+  }
+  CreateSpaceCallback callback = std::move(found->second.callback);
+  pending_creates_.erase(found);
+  if (callback) {
+    std::move(callback).Run(CreateSpaceOutcome::kCancelled);
+  }
+}
+
+void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
+                                                 bool success) {
+  auto found = pending_creates_.find(operation_generation);
+  if (found == pending_creates_.end()) {
+    return;
+  }
+  if (!success || !state_.FindViewport(found->second.viewport_id)) {
+    CreateSpaceCallback callback = std::move(found->second.callback);
+    const CreateSpaceOutcome outcome =
+        success ? CreateSpaceOutcome::kCancelled
+                : CreateSpaceOutcome::kProfileLoadFailed;
+    pending_creates_.erase(found);
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+    return;
+  }
+
+  PendingCreate& request = found->second;
+  const ViewportId viewport_id = request.viewport_id;
+  const bool profile_still_exists =
+      profile_loader_->Exists(request.seed.profile_key);
+  if (state_.ValidateCreateSpaceForViewport(
+          request.seed, profile_still_exists, viewport_id,
+          std::nullopt) != Status::kOk) {
+    CreateSpaceCallback callback = std::move(request.callback);
+    pending_creates_.erase(found);
+    if (callback) {
+      std::move(callback).Run(profile_still_exists
+                                  ? CreateSpaceOutcome::kInvalidRequest
+                                  : CreateSpaceOutcome::kProfileLoadFailed);
+    }
+    return;
+  }
+  const ViewportRecord* old_viewport = state_.FindViewport(viewport_id);
+  const std::optional<HostHandle> old_host =
+      HostForCommittedViewport(viewport_id);
+  const SpaceRecord* old_space =
+      old_viewport && old_viewport->committed_space_id
+          ? state_.FindSpace(*old_viewport->committed_space_id)
+          : nullptr;
+  const ProfileKey old_profile =
+      old_space ? old_space->profile_key : ProfileKey();
+  const DisplayedTab* old_displayed =
+      old_viewport ? old_viewport->active_displayed_tab() : nullptr;
+  const std::optional<TabId> old_tab =
+      old_displayed ? std::make_optional(old_displayed->tab_id) : std::nullopt;
+  const PresentationReplaceResult prepared = presentation_backend_->Replace(
+      viewport_id, old_host, std::nullopt, request.seed.profile_key,
+      std::nullopt, /*require_target=*/false,
+      TabsDisplayedByOtherViewports(viewport_id));
+  if (!prepared.success || prepared.displayed_tab || prepared.displayed_split) {
+    CreateSpaceCallback callback = std::move(request.callback);
+    pending_creates_.erase(found);
+    bool rollback_failed = !prepared.success && !prepared.previous_restored;
+    if (prepared.success &&
+        (prepared.displayed_tab || prepared.displayed_split)) {
+      // Landing was the only acceptable preparation receipt. If a backend
+      // violates that contract, explicitly invert the native effect before
+      // returning; no candidate catalog row has been inserted yet.
+      const PresentationReplaceResult restored =
+          presentation_backend_->Replace(
+              viewport_id, std::nullopt, old_host, old_profile, old_tab,
+              /*require_target=*/old_tab.has_value(),
+              TabsDisplayedByOtherViewports(viewport_id));
+      rollback_failed = !restored.success;
+    }
+    if (rollback_failed) {
+      DegradeViewportToLanding(
+          viewport_id, "create-space presentation rollback failed");
+      // Safety publication only: it carries no candidate catalog row. The
+      // old logical claim cannot remain after the checked native inverse
+      // reported that it failed.
+      PublishIfChanged();
+    }
+    if (callback) {
+      std::move(callback).Run(CreateSpaceOutcome::kPresentationFailed);
+    }
+    return;
+  }
+
+  const Status committed = state_.CreateSpaceForViewport(
+      std::move(request.seed), /*profile_exists=*/true,
+      viewport_id, std::nullopt);
+  CreateSpaceCallback callback = std::move(request.callback);
+  pending_creates_.erase(found);
+  if (committed == Status::kOk) {
+    // Clear the exact matching GPUI generation before the active-space
+    // projection arrives; then publish the one authoritative revision.
+    if (callback) {
+      std::move(callback).Run(CreateSpaceOutcome::kCommitted);
+    }
+    presentation_backend_->Focus(viewport_id);
+    PublishIfChanged();
+    return;
+  }
+
+  // Defensive inverse for a state commit rejected after native Landing was
+  // prepared. The serialized prevalidation above makes this unreachable in
+  // normal operation, but the failure path still restores the checked effect
+  // rather than publishing a partial catalog or using CHECK as rollback.
+  const PresentationReplaceResult restored = presentation_backend_->Replace(
+      viewport_id, std::nullopt, old_host, old_profile, old_tab,
+      /*require_target=*/old_tab.has_value(),
+      TabsDisplayedByOtherViewports(viewport_id));
+  if (!restored.success) {
+    presentation_backend_->Detach(viewport_id);
+    VLOG(1) << "tangent-diag: create-space defensive rollback failed; "
+               "catalog remains unpublished viewport="
+            << viewport_id.value();
+  }
+  if (callback) {
+    std::move(callback).Run(CreateSpaceOutcome::kInvalidRequest);
   }
 }
 
@@ -398,6 +622,17 @@ void WorkspaceCoordinator::ReduceUnregisterViewport(ViewportId viewport_id,
   if (viewport && viewport->pending) {
     FinishSelection(viewport->pending->token,
                     SelectionOutcome::kInvalidRequest);
+  }
+  for (auto it = pending_creates_.begin(); it != pending_creates_.end();) {
+    if (it->second.viewport_id != viewport_id) {
+      ++it;
+      continue;
+    }
+    CreateSpaceCallback create_callback = std::move(it->second.callback);
+    it = pending_creates_.erase(it);
+    if (create_callback) {
+      std::move(create_callback).Run(CreateSpaceOutcome::kCancelled);
+    }
   }
   const Status status = state_.UnregisterViewport(viewport_id);
   PublishIfChanged();

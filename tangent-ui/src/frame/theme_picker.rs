@@ -129,7 +129,7 @@ impl SeedPos {
 /// reverse — until the space changes or the popover reopens.
 #[derive(Clone)]
 struct Working {
-    space_id: uuid::Uuid,
+    target: ThemePickerTarget,
     /// The visible seed list, in gradient order (1..=[`UI_MAX_SEEDS`]).
     seeds: Vec<SeedPos>,
     /// Index of the ACTIVE seed — the one the manifold field and saturation
@@ -143,6 +143,12 @@ struct Working {
     g: f32,
     /// The one material strength 0..=1.
     translucency: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThemePickerTarget {
+    Space(uuid::Uuid),
+    Draft,
 }
 
 impl Working {
@@ -284,6 +290,11 @@ impl BrowserFrame {
             .update(cx, |picker, cx| picker.open_for_space(space_id, cx));
     }
 
+    pub(crate) fn open_theme_picker_for_draft(&mut self, cx: &mut Context<Self>) {
+        self.theme_picker
+            .update(cx, |picker, cx| picker.open_for_draft(cx));
+    }
+
     /// The active space's theme (a clone), or `None` when no space is active.
     pub(super) fn active_space_theme(&self) -> Option<SpaceTheme> {
         active_space_theme_in(&self.state)
@@ -310,11 +321,13 @@ pub(super) struct ThemePickerView {
     /// Chrome→host event pipe (deferred FIFO — safe to emit at any depth).
     bridge: HostBridge,
     overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
+    /// Root-owned ephemeral draft controller. Draft edits stay entirely local.
+    space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
     /// Whether the popover is open. Closed renders as `gpui::Empty`.
     open: bool,
     /// Space named by the menu that opened the picker. Kept separate from the
     /// viewport's active space so editing an inactive rail item is coherent.
-    target_space_id: Option<uuid::Uuid>,
+    target: Option<ThemePickerTarget>,
     /// Which picker control is being dragged, if any. `Some` renders the
     /// view's full-window capture layer so the drag can travel over the
     /// web-content hole.
@@ -348,14 +361,16 @@ impl ThemePickerView {
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
         overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
+        space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
     ) -> Self {
         ThemePickerView {
             state,
             theme,
             bridge,
             overlay_glass,
+            space_draft,
             open: false,
-            target_space_id: None,
+            target: None,
             drag: None,
             bounds: Rc::new(RefCell::new(PickerBounds::default())),
             working: None,
@@ -398,7 +413,7 @@ impl ThemePickerView {
             return;
         }
         self.open = true;
-        self.target_space_id = Some(space_id);
+        self.target = Some(ThemePickerTarget::Space(space_id));
         self.appearance_overridden = false;
         self.reset_transients();
         self.sync_working();
@@ -406,12 +421,35 @@ impl ThemePickerView {
         cx.notify();
     }
 
+    pub(super) fn open_for_draft(&mut self, cx: &mut Context<Self>) {
+        if !self.space_draft.borrow().is_open() {
+            return;
+        }
+        self.open = true;
+        self.target = Some(ThemePickerTarget::Draft);
+        self.appearance_overridden = false;
+        self.reset_transients();
+        self.sync_working();
+        cx.emit(ThemePickerEvent::VisibilityChanged);
+        cx.notify();
+    }
+
+    pub(super) fn close_for_draft(&mut self, cx: &mut Context<Self>) {
+        if self.target == Some(ThemePickerTarget::Draft) {
+            self.close(cx);
+        }
+    }
+
+    pub(super) fn force_close(&mut self, cx: &mut Context<Self>) {
+        self.close(cx);
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) {
         if !self.open {
             return;
         }
         self.open = false;
-        self.target_space_id = None;
+        self.target = None;
         self.reset_transients();
         cx.emit(ThemePickerEvent::VisibilityChanged);
         cx.notify();
@@ -431,10 +469,10 @@ impl ThemePickerView {
     /// on the nearest detent). The first seed starts active. `None` when no
     /// space is active.
     fn sync_working(&mut self) {
-        let target = self.target_space_id;
+        let target = self.target;
         self.working = match (target, self.target_space_theme()) {
-            (Some(space_id), Some(theme)) => Some(Working {
-                space_id,
+            (Some(target), Some(theme)) => Some(Working {
+                target,
                 seeds: theme
                     .manifold_seeds()
                     .into_iter()
@@ -460,40 +498,56 @@ impl ThemePickerView {
     fn edit_target_space_theme(
         &self,
         edit: impl FnOnce(&mut SpaceTheme),
-    ) -> Option<(uuid::Uuid, SpaceTheme)> {
-        let target = self
-            .working
-            .as_ref()
-            .map(|w| w.space_id)
-            .or(self.target_space_id)?;
-        BROWSER.with(|browser| {
-            let mut browser = browser.borrow_mut();
-            let space = browser.spaces.iter_mut().find(|space| space.id == target)?;
-            edit(&mut space.theme);
-            // sidebar_glass / palette_glass stay on the append-only wire and
-            // in persistence, but glass v2 gives them no independent state.
-            let glass = space.theme.translucency.clamp(0.0, 1.0);
-            space.theme.translucency = glass;
-            space.theme.sidebar_glass = glass;
-            space.theme.palette_glass = glass;
-            Some((target, space.theme.clone()))
-        })
+    ) -> Option<(Option<uuid::Uuid>, SpaceTheme)> {
+        let target = self.working.as_ref().map(|w| w.target).or(self.target)?;
+        match target {
+            ThemePickerTarget::Space(target) => BROWSER.with(|browser| {
+                let mut browser = browser.borrow_mut();
+                let space = browser.spaces.iter_mut().find(|space| space.id == target)?;
+                edit(&mut space.theme);
+                let glass = space.theme.translucency.clamp(0.0, 1.0);
+                space.theme.translucency = glass;
+                space.theme.sidebar_glass = glass;
+                space.theme.palette_glass = glass;
+                Some((Some(target), space.theme.clone()))
+            }),
+            ThemePickerTarget::Draft => {
+                let mut controller = self.space_draft.borrow_mut();
+                let changed = controller.edit(|draft| {
+                    edit(&mut draft.theme);
+                    let glass = draft.theme.translucency.clamp(0.0, 1.0);
+                    draft.theme.translucency = glass;
+                    draft.theme.sidebar_glass = glass;
+                    draft.theme.palette_glass = glass;
+                });
+                changed.then(|| (None, controller.draft().unwrap().theme.clone()))
+            }
+        }
     }
 
     /// The menu-target space's theme (a clone).
     fn target_space_theme(&self) -> Option<SpaceTheme> {
-        let target = self.target_space_id?;
-        BROWSER.with(|browser| {
-            browser
+        match self.target? {
+            ThemePickerTarget::Space(target) => BROWSER.with(|browser| {
+                browser
+                    .borrow()
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == target)
+                    .map(|space| space.theme.clone())
+            }),
+            ThemePickerTarget::Draft => self
+                .space_draft
                 .borrow()
-                .spaces
-                .iter()
-                .find(|space| space.id == target)
-                .map(|space| space.theme.clone())
-        })
+                .draft()
+                .map(|draft| draft.theme.clone()),
+        }
     }
 
-    fn emit_active_space_theme(&self, id: uuid::Uuid, theme: &SpaceTheme) {
+    fn emit_active_space_theme(&self, id: Option<uuid::Uuid>, theme: &SpaceTheme) {
+        let Some(id) = id else {
+            return;
+        };
         self.bridge.emit(HostEvent::SpaceThemeChanged {
             space_id: id.to_string(),
             colors: theme
@@ -514,7 +568,7 @@ impl ThemePickerView {
     /// (never collapsed to its primary). Does NOT emit to the host — live
     /// drags persist on release, discrete edits emit via the returned
     /// `(space id, theme)` themselves.
-    fn write_working_seeds(&mut self) -> Option<(uuid::Uuid, SpaceTheme)> {
+    fn write_working_seeds(&mut self) -> Option<(Option<uuid::Uuid>, SpaceTheme)> {
         let seeds: Vec<gpui::Hsla> = self
             .working
             .as_ref()?
@@ -550,14 +604,15 @@ impl ThemePickerView {
     /// Presets are single-seed one-tap themes: the tap replaces the WHOLE
     /// seed list, so the result is a flat frame in the preset's color.
     fn apply_preset(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
-        if let Some((id, theme)) = self.edit_target_space_theme(|t| {
+        let target = self.target;
+        if let (Some(target), Some((id, theme))) = (target, self.edit_target_space_theme(|t| {
             // Presets replace the COLOR; the one material strength survives.
             let translucency = t.translucency;
             *t = preset.space_theme();
             t.translucency = translucency;
-        }) {
+        })) {
             self.working = Some(Working {
-                space_id: id,
+                target,
                 seeds: vec![SeedPos {
                     l: preset.l.clamp(oklch::PUCK_L_MIN, oklch::PUCK_L_MAX),
                     s: preset.s,
@@ -937,7 +992,10 @@ impl ThemePickerView {
         }
         if let (Some(theme), Some(id)) = (
             self.target_space_theme(),
-            self.working.as_ref().map(|working| working.space_id),
+            self.working.as_ref().and_then(|working| match working.target {
+                ThemePickerTarget::Space(id) => Some(Some(id)),
+                ThemePickerTarget::Draft => Some(None),
+            }),
         ) {
             self.emit_active_space_theme(id, &theme);
         }
@@ -1919,10 +1977,24 @@ impl Render for ThemePickerView {
         if !self.open {
             return gpui::Empty.into_any_element();
         }
+        // The wheel-silence swipe gateway has no Context with which to update
+        // this child entity synchronously. Its shared draft reducer still
+        // closes first; the next animation paint consumes that tombstone and
+        // drops every picker-local transient before it can target a later
+        // draft generation.
+        if self.target == Some(ThemePickerTarget::Draft)
+            && !self.space_draft.borrow().is_open()
+        {
+            self.open = false;
+            self.target = None;
+            self.reset_transients();
+            cx.emit(ThemePickerEvent::VisibilityChanged);
+            return gpui::Empty.into_any_element();
+        }
         // Keep the menu-target stable even when it is an inactive rail item.
         // External same-space pushes do not resync: local positions carry more
         // fidelity than their persisted hex projection.
-        if self.working.as_ref().map(|w| w.space_id) != self.target_space_id {
+        if self.working.as_ref().map(|w| w.target) != self.target {
             self.sync_working();
         }
         let (Some(space_theme), Some(working)) = (self.target_space_theme(), self.working.clone())

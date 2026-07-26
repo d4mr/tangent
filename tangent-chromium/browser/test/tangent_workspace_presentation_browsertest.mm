@@ -9,26 +9,39 @@
 
 #import <AppKit/AppKit.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <variant>
 
+#include "base/check.h"
+#include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/test/test_future.h"
+#include "base/test/run_until.h"
 #include "base/uuid.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/prefs/pref_service.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -56,6 +69,25 @@ using workspace::TabId;
 using workspace::TabSelectionOutcome;
 using workspace::ViewportId;
 using workspace::ViewportRecord;
+
+std::string EventJson(base::DictValue event) {
+  std::string json;
+  CHECK(base::JSONWriter::Write(event, &json));
+  return json;
+}
+
+std::string TypedEvent(std::string type) {
+  base::DictValue event;
+  event.Set("type", std::move(type));
+  return EventJson(std::move(event));
+}
+
+std::string DraftOpenedEvent(uint64_t generation) {
+  base::DictValue event;
+  event.Set("type", "space_draft_opened");
+  event.Set("generation", static_cast<double>(generation));
+  return EventJson(std::move(event));
+}
 
 class TangentWorkspacePresentationTest : public InProcessBrowserTest {
  protected:
@@ -486,6 +518,177 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_NE(displayed, nullptr);
   EXPECT_TRUE(displayed->is_favorite);
   ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    DraftSubmissionCommitsExactSeedAndSelectsInOneProductionRevision) {
+  const size_t before_count = service_->CatalogSnapshot().spaces.size();
+  view_->OnGpuiEvent(DraftOpenedEvent(41));
+  base::ListValue colors;
+  colors.Append("#123456");
+  colors.Append("#abcdef");
+  base::DictValue submit;
+  submit.Set("type", "space_create_submitted");
+  submit.Set("generation", 41);
+  submit.Set("name", "  Production Exact  ");
+  submit.Set("icon", "phosphor:briefcase");
+  submit.Set("profile_key", profile_key_);
+  submit.Set("colors", std::move(colors));
+  submit.Set("grain", 0.25);
+  submit.Set("appearance", 1);
+  submit.Set("translucency", 0.4);
+  submit.Set("sidebar_glass", 0.4);
+  submit.Set("palette_glass", 0.4);
+  view_->OnGpuiEvent(EventJson(std::move(submit)));
+
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->CatalogSnapshot().spaces.size() == before_count + 1;
+  }));
+  const workspace::WorkspaceSnapshot snapshot = service_->CatalogSnapshot();
+  auto created = std::ranges::find_if(
+      snapshot.spaces, [](const workspace::SpaceRecord& space) {
+        return space.name == "Production Exact";
+      });
+  ASSERT_NE(created, snapshot.spaces.end());
+  EXPECT_EQ(created->profile_key.value(), profile_key_);
+  EXPECT_EQ(created->icon, "phosphor:briefcase");
+  EXPECT_EQ(created->theme_colors,
+            (std::vector<std::string>{"#123456", "#abcdef"}));
+  EXPECT_EQ(created->theme_grain, 0.25);
+  EXPECT_EQ(created->theme_appearance, 1);
+  EXPECT_EQ(created->theme_translucency, 0.4);
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()),
+            created->id.value());
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    DraftDiscardThenSwitchPublishesNoCatalogMutation) {
+  const workspace::WorkspaceSnapshot before = service_->CatalogSnapshot();
+  ASSERT_FALSE(before.spaces.empty());
+  view_->OnGpuiEvent(DraftOpenedEvent(51));
+  view_->OnGpuiEvent(TypedEvent("space_draft_closed"));
+  base::DictValue selection;
+  selection.Set("type", "space_selected");
+  selection.Set("space_id", before.spaces.front().id.value());
+  view_->OnGpuiEvent(EventJson(std::move(selection)));
+  base::RunLoop().RunUntilIdle();
+
+  const workspace::WorkspaceSnapshot after = service_->CatalogSnapshot();
+  // Compare CATALOG CONTENT, not whole records: selecting a space
+  // legitimately binds its host (SpaceRecord::host nullopt -> handle), which
+  // is a runtime presentation fact, not a catalog mutation. A discarded
+  // draft must add/rename/retheme nothing.
+  const auto catalog_content = [](const workspace::WorkspaceSnapshot& snap) {
+    std::vector<std::tuple<std::string, std::string, std::string, std::string,
+                           std::vector<std::string>, int>>
+        rows;
+    for (const workspace::SpaceRecord& space : snap.spaces) {
+      rows.emplace_back(space.id.value(), space.profile_key.value(),
+                        space.name, space.icon, space.theme_colors,
+                        space.theme_appearance);
+    }
+    return rows;
+  };
+  EXPECT_EQ(catalog_content(after), catalog_content(before));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    RealProfileCreationStoresTrimmedNameOpensNoBrowserAndFiltersOmitted) {
+  auto browser_count = [] {
+    size_t count = 0;
+    for (BrowserWindowInterface* ignored : GetAllBrowserWindowInterfaces()) {
+      static_cast<void>(ignored);
+      ++count;
+    }
+    return count;
+  };
+  ProfileManager* manager = g_browser_process->profile_manager();
+  ASSERT_NE(manager, nullptr);
+  ProfileAttributesStorage& storage = manager->GetProfileAttributesStorage();
+  // Drain fixture startup so an unrelated deferred Tangent host cannot race
+  // the Browser-count receipt below.
+  base::RunLoop().RunUntilIdle();
+  const size_t before_browsers = browser_count();
+
+  view_->OnGpuiEvent(DraftOpenedEvent(17));
+  view_->OnGpuiEvent(TypedEvent("profile_creation_sheet_opened"));
+  base::DictValue profile_request;
+  profile_request.Set("type", "profile_create_requested");
+  profile_request.Set("generation", 73);
+  profile_request.Set("name", "  Tangent Profile Exact  ");
+  profile_request.Set("draft_generation", 17);
+  view_->OnGpuiEvent(EventJson(std::move(profile_request)));
+
+  ProfileAttributesEntry* created = nullptr;
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    for (ProfileAttributesEntry* entry :
+         storage.GetAllProfilesAttributesSortedForDisplay()) {
+      if (entry->GetName() == u"Tangent Profile Exact") {
+        created = entry;
+        return true;
+      }
+    }
+    return false;
+  }));
+  ASSERT_NE(created, nullptr);
+  EXPECT_EQ(browser_count(), before_browsers);
+  const std::string created_key =
+      created->GetPath().BaseName().AsUTF8Unsafe();
+  EXPECT_TRUE(
+      std::ranges::contains(view_->VisibleProfileKeysForTesting(), created_key));
+
+  created->SetIsOmitted(true);
+  EXPECT_FALSE(
+      std::ranges::contains(view_->VisibleProfileKeysForTesting(), created_key));
+  created->SetIsOmitted(false);
+
+  // Chromium reports creation failure only as a null callback result.
+  view_->InvokeDraftProfileCreationCallbackForTesting(
+      /*sheet_generation=*/81, /*draft_generation=*/17, nullptr,
+      /*close_before_callback=*/false);
+  EXPECT_FALSE(view_->ProfileCreationCallbackActiveForTesting());
+  // Closing after submit invalidates the callback generation. A late success
+  // may leave its real profile intact but cannot target the abandoned draft.
+  view_->InvokeDraftProfileCreationCallbackForTesting(
+      /*sheet_generation=*/82, /*draft_generation=*/17,
+      manager->GetProfileByPath(created->GetPath()),
+      /*close_before_callback=*/true);
+  EXPECT_FALSE(view_->ProfileCreationCallbackActiveForTesting());
+
+  view_->OnGpuiEvent(TypedEvent("profile_creation_sheet_closed"));
+  view_->OnGpuiEvent(TypedEvent("space_draft_closed"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ProfileCreationPolicyDenialCreatesNothing) {
+  ProfileAttributesStorage& storage =
+      g_browser_process->profile_manager()->GetProfileAttributesStorage();
+  const size_t before =
+      storage.GetAllProfilesAttributesSortedForDisplay().size();
+  PrefService* local_state = g_browser_process->local_state();
+  const bool previous =
+      local_state->GetBoolean(prefs::kBrowserAddPersonEnabled);
+  local_state->SetBoolean(prefs::kBrowserAddPersonEnabled, false);
+
+  view_->OnGpuiEvent(DraftOpenedEvent(19));
+  view_->OnGpuiEvent(TypedEvent("profile_creation_sheet_opened"));
+  base::DictValue denied_request;
+  denied_request.Set("type", "profile_create_requested");
+  denied_request.Set("generation", 91);
+  denied_request.Set("name", "Denied Profile");
+  denied_request.Set("draft_generation", 19);
+  view_->OnGpuiEvent(EventJson(std::move(denied_request)));
+  base::RunLoop().RunUntilIdle();
+
+  EXPECT_EQ(storage.GetAllProfilesAttributesSortedForDisplay().size(), before);
+  local_state->SetBoolean(prefs::kBrowserAddPersonEnabled, previous);
+  view_->OnGpuiEvent(TypedEvent("profile_creation_sheet_closed"));
+  view_->OnGpuiEvent(TypedEvent("space_draft_closed"));
 }
 
 }  // namespace

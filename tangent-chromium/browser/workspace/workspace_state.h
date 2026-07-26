@@ -205,10 +205,23 @@ class WorkspaceState {
   // validation completes before any row is installed, and success bumps the
   // revision exactly once even for an empty catalog.
   Status InitializeCatalog(std::vector<SpaceSeed> seeds);
-  Status AddSpace(SpaceSeed seed);
+  // `profile_exists` is an effect receipt from the profile adapter. A
+  // nonempty directory key alone is never sufficient external validation.
+  Status AddSpace(SpaceSeed seed, bool profile_exists);
   // Convenience overload retained for browser-free tests and callers that do
   // not care about presentation metadata.
   Status AddSpace(SpaceId space_id, ProfileKey profile_key);
+  // Final commit for the create-space coordinator operation. The catalog row
+  // and viewport Landing commitment enter one revision or neither enters.
+  Status CreateSpaceForViewport(SpaceSeed seed,
+                                bool profile_exists,
+                                const ViewportId& viewport_id,
+                                std::optional<HostHandle> host);
+  Status ValidateCreateSpaceForViewport(
+      const SpaceSeed& seed,
+      bool profile_exists,
+      const ViewportId& viewport_id,
+      std::optional<HostHandle> host) const;
   Status RemoveSpace(const SpaceId& space_id);
   // Dry-run validation for the rebind transaction. The coordinator calls
   // this before releasing native presentations or retiring the old host.

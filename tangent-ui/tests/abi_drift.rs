@@ -173,7 +173,7 @@ macro_rules! assert_layout {
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
         ArchivedTabInfo, BoostRowInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo,
-        PaletteSuggestionInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, TabInfo,
+        PaletteSuggestionInfo, ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, TabInfo,
     };
 
     // header: TangentTabInfo
@@ -194,6 +194,12 @@ fn repr_c_struct_layouts_are_frozen() {
             seed_colors: 48, grain: 64, appearance: 68, translucency: 72,
             sidebar_glass: 76, palette_glass: 80,
         }
+    });
+
+    // header: TangentProfileInfo
+    assert_layout!(ProfileInfo {
+        size: 16, align: 8,
+        offsets: { key: 0, name: 8 }
     });
 
     // header: TangentSavedTabInfo

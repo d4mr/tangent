@@ -121,8 +121,8 @@ Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
   return Status::kOk;
 }
 
-Status WorkspaceState::AddSpace(SpaceSeed seed) {
-  if (IsEmpty(seed.id) || IsEmpty(seed.profile_key)) {
+Status WorkspaceState::AddSpace(SpaceSeed seed, bool profile_exists) {
+  if (IsEmpty(seed.id) || IsEmpty(seed.profile_key) || !profile_exists) {
     return Status::kInvalidArgument;
   }
   seed.theme_translucency = std::clamp(seed.theme_translucency, 0.0, 1.0);
@@ -145,7 +145,68 @@ Status WorkspaceState::AddSpace(SpaceSeed seed) {
 }
 
 Status WorkspaceState::AddSpace(SpaceId space_id, ProfileKey profile_key) {
-  return AddSpace(SpaceSeed{std::move(space_id), std::move(profile_key)});
+  return AddSpace(SpaceSeed{std::move(space_id), std::move(profile_key)},
+                  /*profile_exists=*/true);
+}
+
+Status WorkspaceState::CreateSpaceForViewport(
+    SpaceSeed seed,
+    bool profile_exists,
+    const ViewportId& viewport_id,
+    std::optional<HostHandle> host) {
+  const Status validation = ValidateCreateSpaceForViewport(
+      seed, profile_exists, viewport_id, host);
+  if (validation != Status::kOk) {
+    return validation;
+  }
+  auto viewport_it = viewports_.find(viewport_id);
+  seed.theme_translucency = std::clamp(seed.theme_translucency, 0.0, 1.0);
+  seed.theme_sidebar_glass =
+      std::clamp(seed.theme_sidebar_glass, 0.0, 1.0);
+  seed.theme_palette_glass =
+      std::clamp(seed.theme_palette_glass, 0.0, 1.0);
+  SpaceId id = seed.id;
+  spaces_.emplace(
+      id, SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
+                      std::move(seed.name), std::move(seed.icon),
+                      std::move(seed.theme_colors), seed.theme_grain,
+                      seed.theme_appearance, seed.theme_translucency,
+                      seed.theme_sidebar_glass, seed.theme_palette_glass,
+                      host});
+  space_order_.push_back(id);
+  if (host) {
+    space_by_host_.emplace(*host, id);
+  }
+  ViewportRecord& viewport = viewport_it->second;
+  ClearCommittedPresentation(viewport);
+  viewport.committed_space_id = id;
+  viewport.displayed.reset();
+  viewport.last_displayed_by_space.erase(id);
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::ValidateCreateSpaceForViewport(
+    const SpaceSeed& seed,
+    bool profile_exists,
+    const ViewportId& viewport_id,
+    std::optional<HostHandle> host) const {
+  if (IsEmpty(seed.id) || IsEmpty(seed.profile_key) || seed.name.empty() ||
+      !profile_exists || spaces_.contains(seed.id)) {
+    return spaces_.contains(seed.id) ? Status::kAlreadyExists
+                                    : Status::kInvalidArgument;
+  }
+  auto viewport_it = viewports_.find(viewport_id);
+  if (viewport_it == viewports_.end()) {
+    return Status::kNotFound;
+  }
+  if (viewport_it->second.pending) {
+    return Status::kSpaceBusy;
+  }
+  if (host && space_by_host_.contains(*host)) {
+    return Status::kHostConflict;
+  }
+  return Status::kOk;
 }
 
 Status WorkspaceState::RemoveSpace(const SpaceId& space_id) {

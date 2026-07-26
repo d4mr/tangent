@@ -233,7 +233,41 @@ pub enum HostEvent {
     TransientUiOpened,
 
     // --- Spaces ---
-    SpaceCreateRequested,
+    /// Submit one hostile create-space seed. The host revalidates every field
+    /// and performs one atomic catalog+viewport coordinator operation.
+    SpaceCreateSubmitted {
+        generation: u64,
+        name: String,
+        icon: String,
+        profile_key: String,
+        colors: Vec<String>,
+        grain: f32,
+        #[serde(serialize_with = "appearance_code")]
+        appearance: crate::theme::Appearance,
+        translucency: f32,
+        sidebar_glass: f32,
+        palette_glass: f32,
+    },
+    /// Best-effort cancellation of an in-flight matching generation. Editing
+    /// drafts never emit this because they have no host-side state.
+    SpaceCreateCancelled {
+        generation: u64,
+    },
+    /// Keyboard/mouse routing lifecycle plus the opaque generation used to
+    /// reject late profile-creation callbacks. Carries no draft fields.
+    SpaceDraftClosed,
+    SpaceDraftOpened {
+        generation: u64,
+    },
+    /// Name-only Chromium profile creation. Exactly one target is populated.
+    ProfileCreateRequested {
+        generation: u64,
+        name: String,
+        draft_generation: Option<u64>,
+        rebind_space_id: Option<String>,
+    },
+    ProfileCreationSheetClosed,
+    ProfileCreationSheetOpened,
     SpaceIconChanged {
         space_id: String,
         value: String,

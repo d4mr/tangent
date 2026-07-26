@@ -205,6 +205,14 @@ struct GpuiSpaceInfo {
   float palette_glass = 0.f;
 };
 
+struct GpuiProfileInfo {
+  std::string key;
+  std::string name;
+};
+
+void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
+                        const std::string& default_profile_key);
+
 // A saved tab belonging to a space's SavedTabGroup.
 struct GpuiSavedTabInfo {
   GpuiSavedTabInfo();
@@ -385,6 +393,17 @@ void WindowSetUrlTextGpuiMac(uintptr_t handle, const std::string& url);
 // Start the GPUI inline rename editor for the given space (host-driven; GPUI
 // replies with space_renamed / rename_ended events).
 void BeginSpaceRenameGpuiMac(uintptr_t handle, const std::string& space_id);
+void WindowSetSpaceDraftResultGpuiMac(uintptr_t handle,
+                                      uint64_t generation,
+                                      const std::string* error);
+void WindowOpenProfileCreationGpuiMac(uintptr_t handle,
+                                      const std::string& space_id);
+void WindowSetProfileCreationResultGpuiMac(
+    uintptr_t handle,
+    uint64_t generation,
+    const std::string* profile_key,
+    const std::string* profile_name,
+    const std::string* error);
 // Start the GPUI inline rename editor for the given tab (host-driven; GPUI
 // replies with tab_renamed / rename_ended events).
 void BeginTabRenameGpuiMac(uintptr_t handle, const std::string& tab_id);

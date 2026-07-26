@@ -50,6 +50,9 @@ inline constexpr std::string_view kPaletteOpened = "palette_opened";
 inline constexpr std::string_view kPaletteQuery = "palette_query";
 inline constexpr std::string_view kPaletteSuggestionChosen = "palette_suggestion_chosen";
 inline constexpr std::string_view kPipToggle = "pip_toggle";
+inline constexpr std::string_view kProfileCreateRequested = "profile_create_requested";
+inline constexpr std::string_view kProfileCreationSheetClosed = "profile_creation_sheet_closed";
+inline constexpr std::string_view kProfileCreationSheetOpened = "profile_creation_sheet_opened";
 inline constexpr std::string_view kReaderToggle = "reader_toggle";
 inline constexpr std::string_view kReadingListAdd = "reading_list_add";
 inline constexpr std::string_view kReadingListMarkRead = "reading_list_mark_read";
@@ -69,7 +72,10 @@ inline constexpr std::string_view kSidebarResizeEnded = "sidebar_resize_ended";
 inline constexpr std::string_view kSidebarResizeStarted = "sidebar_resize_started";
 inline constexpr std::string_view kSiteMenuGlass = "site_menu_glass";
 inline constexpr std::string_view kSiteSettingsRequested = "site_settings_requested";
-inline constexpr std::string_view kSpaceCreateRequested = "space_create_requested";
+inline constexpr std::string_view kSpaceCreateCancelled = "space_create_cancelled";
+inline constexpr std::string_view kSpaceCreateSubmitted = "space_create_submitted";
+inline constexpr std::string_view kSpaceDraftClosed = "space_draft_closed";
+inline constexpr std::string_view kSpaceDraftOpened = "space_draft_opened";
 inline constexpr std::string_view kSpaceIconChanged = "space_icon_changed";
 inline constexpr std::string_view kSpaceMenuRequested = "space_menu_requested";
 inline constexpr std::string_view kSpaceRenameRequested = "space_rename_requested";
@@ -92,7 +98,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 75> kAll = {
+inline constexpr std::array<std::string_view, 81> kAll = {
     kAccountSettings,
     kAccountSignin,
     kBoostDeleted,
@@ -127,6 +133,9 @@ inline constexpr std::array<std::string_view, 75> kAll = {
     kPaletteQuery,
     kPaletteSuggestionChosen,
     kPipToggle,
+    kProfileCreateRequested,
+    kProfileCreationSheetClosed,
+    kProfileCreationSheetOpened,
     kReaderToggle,
     kReadingListAdd,
     kReadingListMarkRead,
@@ -146,7 +155,10 @@ inline constexpr std::array<std::string_view, 75> kAll = {
     kSidebarResizeStarted,
     kSiteMenuGlass,
     kSiteSettingsRequested,
-    kSpaceCreateRequested,
+    kSpaceCreateCancelled,
+    kSpaceCreateSubmitted,
+    kSpaceDraftClosed,
+    kSpaceDraftOpened,
     kSpaceIconChanged,
     kSpaceMenuRequested,
     kSpaceRenameRequested,

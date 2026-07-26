@@ -53,6 +53,7 @@ class ProfileLoader {
   using Callback = base::OnceCallback<void(bool)>;
 
   virtual ~ProfileLoader() = default;
+  virtual bool Exists(const ProfileKey& profile_key) const = 0;
   virtual void Load(const ProfileKey& profile_key, Callback callback) = 0;
 };
 
@@ -242,6 +243,14 @@ enum class SelectionOutcome {
   kPresentationFailed,
 };
 
+enum class CreateSpaceOutcome {
+  kCommitted,
+  kInvalidRequest,
+  kProfileLoadFailed,
+  kPresentationFailed,
+  kCancelled,
+};
+
 enum class TabSelectionOutcome {
   kSelected,
   kInvalidRequest,
@@ -276,6 +285,7 @@ class WorkspaceCoordinator {
  public:
   using StatusCallback = base::OnceCallback<void(Status)>;
   using SelectionCallback = base::OnceCallback<void(SelectionOutcome)>;
+  using CreateSpaceCallback = base::OnceCallback<void(CreateSpaceOutcome)>;
   using TabSelectionCallback = base::OnceCallback<void(TabSelectionOutcome)>;
   using RefreshCallback = base::OnceCallback<void(RefreshOutcome)>;
   using FavoriteMutationCallback =
@@ -299,6 +309,14 @@ class WorkspaceCoordinator {
   void AddSpace(SpaceId space_id,
                 ProfileKey profile_key,
                 StatusCallback callback = {});
+  // Atomic create+select: validate/load profile, prepare Landing, then commit
+  // catalog row and viewport in one WorkspaceState revision.
+  void CreateSpaceForViewport(ViewportId viewport_id,
+                              uint64_t client_generation,
+                              SpaceSeed seed,
+                              CreateSpaceCallback callback = {});
+  void CancelCreateSpaceForViewport(ViewportId viewport_id,
+                                    uint64_t client_generation);
   // Removing or rebinding a space retires its physical host through the
   // backend and clears the native presentation of any viewport that showed
   // it; the caller re-selects a fallback space explicitly.
@@ -400,6 +418,13 @@ class WorkspaceCoordinator {
   void ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
                                StatusCallback callback);
   void ReduceAddSpace(SpaceSeed seed, StatusCallback callback);
+  void ReduceCreateSpaceForViewport(ViewportId viewport_id,
+                                    uint64_t client_generation,
+                                    SpaceSeed seed,
+                                    CreateSpaceCallback callback);
+  void ReduceCancelCreateSpaceForViewport(ViewportId viewport_id,
+                                          uint64_t client_generation);
+  void OnCreateProfileLoaded(uint64_t operation_generation, bool success);
   void ReduceRemoveSpace(SpaceId space_id, StatusCallback callback);
   void ReduceRebindSpaceProfile(SpaceId space_id,
                                 ProfileKey profile_key,
@@ -500,6 +525,15 @@ class WorkspaceCoordinator {
   WorkspaceState state_;
   std::deque<base::OnceClosure> queue_;
   std::map<uint64_t, SelectionCallback> selection_callbacks_;
+  struct PendingCreate {
+    uint64_t operation_generation = 0;
+    uint64_t client_generation = 0;
+    ViewportId viewport_id;
+    SpaceSeed seed;
+    CreateSpaceCallback callback;
+  };
+  std::map<uint64_t, PendingCreate> pending_creates_;
+  uint64_t next_create_generation_ = 0;
   uint64_t last_published_revision_ = 0;
   bool dispatching_ = false;
   base::WeakPtrFactory<WorkspaceCoordinator> weak_factory_{this};

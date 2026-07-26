@@ -27,7 +27,6 @@ use std::time::Instant;
 use uuid::Uuid;
 
 use super::*;
-use crate::host_event::HostEvent;
 use crate::theme::Theme;
 
 // --- Physics constants -------------------------------------------------------
@@ -514,9 +513,11 @@ impl BrowserFrame {
                 // time the host's set_active_space push arrives, the flag is
                 // in place and the discrete space_slide stays un-armed.
                 self.state.borrow_mut().suppress_space_slide_for = Some(space_id);
-                self.emit(HostEvent::SpaceSelected {
-                    space_id: space_id.to_string(),
-                });
+                self.request_space_switch(
+                    space_id,
+                    space_ftux::SpaceSwitchSource::Swipe,
+                    None,
+                );
             }
             None => {
                 if let Some(swipe) = self.swipe_ui.borrow_mut().as_mut() {
