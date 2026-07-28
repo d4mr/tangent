@@ -21,6 +21,9 @@ const PRESET_ICONS: &[&str] = &[
 
 const DRAFT_DEFAULT_TRANSLUCENCY: f32 = 0.35;
 
+/// FTUX fields and primary actions share the menu-row's compact anatomy.
+const FTUX_ROW_HEIGHT: f32 = components::MENU_ROW_HEIGHT;
+
 /// The create-space command's initial theme. This is deliberately local to
 /// the draft: presets remain color/appearance/grain recipes and applying one
 /// must preserve the target's independently chosen Glass value.
@@ -390,6 +393,7 @@ fn emoji_ramp(
     font_size: gpui::Pixels,
     box_size: gpui::Pixels,
     color_alpha: f32,
+    ink: gpui::Hsla,
 ) -> gpui::AnyElement {
     let layer = |grayscale: bool| {
         gpui::canvas(
@@ -398,7 +402,7 @@ fn emoji_ramp(
                 let run = gpui::TextRun {
                     len: text.len(),
                     font: window.text_style().font(),
-                    color: gpui::hsla(0.0, 0.0, 1.0, 1.0),
+                    color: ink,
                     background_color: None,
                     underline: None,
                     strikethrough: None,
@@ -440,13 +444,17 @@ fn emoji_ramp(
         .into_any_element()
 }
 
-fn rotated_card_plate(angle_degrees: f32, fill: gpui::Hsla) -> gpui::AnyElement {
+fn rotated_card_plate(
+    angle_degrees: f32,
+    fill: gpui::Hsla,
+    corner_radius: gpui::Pixels,
+) -> gpui::AnyElement {
     gpui::canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
             let width: f32 = bounds.size.width.into();
             let height: f32 = bounds.size.height.into();
-            let radius = 7.0_f32.min(width * 0.5).min(height * 0.5);
+            let radius = f32::from(corner_radius).min(width * 0.5).min(height * 0.5);
             let centre = gpui::point(
                 bounds.origin.x + bounds.size.width / 2.0,
                 bounds.origin.y + bounds.size.height / 2.0,
@@ -523,37 +531,70 @@ impl SidebarView {
         // `open` itself unchanged for the grayscale-under-color ramp and the
         // centre-card lift.
         let spread = 0.5 + 0.5 * open;
-        let card = |emoji, size: f32, x: f32, y: f32, angle: f32| {
+        let illustration_width = theme.space.xl * 6.0;
+        let illustration_height = theme.space.xl * 4.0 + theme.space.md;
+        let illustration_center = illustration_width / 2.0;
+        let side_card_size = px(components::FAVORITE_TILE_HEIGHT);
+        let center_card_size = side_card_size + theme.space.sm;
+        let card = |emoji,
+                    size: gpui::Pixels,
+                    x: gpui::Pixels,
+                    y: gpui::Pixels,
+                    angle: f32| {
             div()
                 .absolute()
-                .left(px(50.0 + x * spread - size * 0.5))
-                .top(px(8.0 + y * open))
-                .w(px(size))
-                .h(px(size * 1.27))
-                .rounded(px(7.0))
-                // A near-transparent backing owns the soft CSS shadow; the
-                // visible white card is a custom rotated rounded path.
-                .bg(theme.badge_text.alpha(0.01))
-                .shadow(theme.panel_shadow())
+                .left(illustration_center + x * spread - size / 2.0)
+                .top(theme.space.md + y * open)
+                .w(size)
+                .h(size + theme.space.lg)
+                .rounded(theme.radius.lg)
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(rotated_card_plate(angle, theme.badge_text))
-                .child(emoji_ramp(emoji, px(size * 0.45), px(size * 0.62), open))
+                .child(rotated_card_plate(
+                    angle,
+                    theme.badge_text,
+                    theme.radius.lg,
+                ))
+                .child(emoji_ramp(
+                    emoji,
+                    theme.text.greeting,
+                    theme.space.xl * 2.0,
+                    open,
+                    theme.text_primary,
+                ))
         };
         div()
             .id("space-ftux-illustration")
             .relative()
-            .w(px(100.0))
-            .h(px(70.0))
+            .w(illustration_width)
+            .h(illustration_height)
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 this.set_space_illustration_hover(*hovered, cx)
             }))
             // GPUI paints later siblings above earlier ones: both fanned side
             // cards paint first, then the center card paints in front.
-            .child(card("🌴", 44.0, -23.0, 2.0, -9.0 - 8.0 * open))
-            .child(card("📚", 44.0, 23.0, 2.0, 9.0 + 8.0 * open))
-            .child(card("💻", 48.0, 0.0, -5.0, 0.0))
+            .child(card(
+                "🌴",
+                side_card_size,
+                -(theme.space.xl + theme.space.md),
+                theme.space.xs,
+                -9.0 - 8.0 * open,
+            ))
+            .child(card(
+                "📚",
+                side_card_size,
+                theme.space.xl + theme.space.md,
+                theme.space.xs,
+                9.0 + 8.0 * open,
+            ))
+            .child(card(
+                "💻",
+                center_card_size,
+                gpui::Pixels::default(),
+                -theme.space.sm,
+                0.0,
+            ))
             .into_any_element()
     }
 
@@ -561,7 +602,6 @@ impl SidebarView {
         &mut self,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let theme = self.theme.borrow().clone();
         let controller = self.space_draft.borrow();
         let Some(draft) = controller.draft().cloned() else {
             return gpui::Empty.into_any_element();
@@ -579,9 +619,9 @@ impl SidebarView {
                 .id(id)
                 .relative()
                 .w_full()
-                .h(px(52.0))
-                .px(px(14.0))
-                .rounded(resolved.radius.md)
+                .h(px(FTUX_ROW_HEIGHT))
+                .px(resolved.space.md)
+                .rounded(resolved.radius.sm)
                 .bg(resolved.surface_active)
                 .flex()
                 .items_center()
@@ -590,45 +630,45 @@ impl SidebarView {
         div()
             .id("space-ftux")
             .size_full()
-            .px(px(10.0))
-            .pt(px(86.0))
-            .pb(px(10.0))
+            .px(resolved.space.lg)
+            .pt(resolved.space.xl * 5.0)
+            .pb(resolved.space.lg)
             .flex()
             .flex_col()
             .items_center()
             .child(self.render_space_illustration(cx))
             .child(
                 div()
-                    .mt(px(20.0))
-                    .text_size(px(20.0))
+                    .mt(resolved.space.xl)
+                    .text_size(resolved.text.greeting)
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(resolved.text_primary)
                     .child("Create a Space"),
             )
             .child(
                 div()
-                    .mt(px(8.0))
-                    .max_w(px(230.0))
+                    .mt(resolved.space.md)
+                    .max_w(resolved.space.xl * 14.0)
                     .text_center()
-                    .text_size(theme.text.sidebar_row)
+                    .text_size(resolved.text.sidebar_row)
                     .line_height(gpui::relative(1.35))
                     .text_color(resolved.text_secondary)
                     .child("Separate your tabs for life, work, projects, and more."),
             )
             .child(
                 div()
-                    .mt(px(40.0))
+                    .mt(resolved.space.xl * 2.0)
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(resolved.space.md)
                     .child(
                         row("space-ftux-name")
                             .child(
                                 div()
                                     .id("space-ftux-icon")
-                                    .size(px(28.0))
-                                    .rounded(px(8.0))
+                                    .size(px(FTUX_ROW_HEIGHT) - resolved.space.md)
+                                    .rounded(resolved.radius.sm)
                                     .border_1()
                                     .border_dashed()
                                     .border_color(resolved.border_strong)
@@ -647,7 +687,7 @@ impl SidebarView {
                                     })
                                     .child(crate::space_icon::render(
                                         &draft.icon,
-                                        px(16.0),
+                                        resolved.text.space_title,
                                         resolved.text_primary,
                                     )),
                             )
@@ -655,7 +695,7 @@ impl SidebarView {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .ml(px(10.0))
+                                    .ml(resolved.space.md)
                                     .text_color(resolved.text_primary)
                                     .child(
                                         Input::new(&self.space_name_input)
@@ -663,21 +703,23 @@ impl SidebarView {
                                             .bordered(false)
                                             .focus_bordered(false)
                                             .disabled(submitting)
+                                            .text_size(resolved.text.sidebar_row)
+                                            .text_color(resolved.text_primary)
                                             .w_full(),
                                     ),
                             ),
                     )
                     .child(
                         row("space-ftux-profile")
-                            .gap(px(9.0))
+                            .gap(resolved.space.md)
                             .child(crate::icons::icon(
                                 crate::icons::USER_ROUND,
-                                px(15.0),
+                                resolved.text.space_title,
                                 resolved.text_secondary,
                             ))
                             .child(
                                 div()
-                                    .text_size(theme.text.sidebar_row)
+                                    .text_size(resolved.text.sidebar_row)
                                     .text_color(resolved.text_primary)
                                     .child("Profile"),
                             )
@@ -688,15 +730,15 @@ impl SidebarView {
                                     .relative()
                                     .child(
                                         div()
-                                            .h(px(28.0))
-                                            .max_w(px(122.0))
-                                            .px(px(9.0))
-                                            .rounded_full()
+                                            .h(px(FTUX_ROW_HEIGHT) - resolved.space.md)
+                                            .max_w(resolved.space.xl * 8.0)
+                                            .px(resolved.space.md)
+                                            .rounded(resolved.radius.full)
                                             .bg(resolved.surface_hover)
                                             .text_color(resolved.text_primary)
                                             .flex()
                                             .items_center()
-                                            .gap(px(5.0))
+                                            .gap(resolved.space.sm)
                                             .when(!submitting, |picker| {
                                                 picker.cursor_pointer().on_mouse_down(
                                                     MouseButton::Left,
@@ -711,12 +753,12 @@ impl SidebarView {
                                                 div()
                                                     .overflow_hidden()
                                                     .whitespace_nowrap()
-                                                    .text_size(theme.text.section_header)
+                                                    .text_size(resolved.text.section_header)
                                                     .child(draft.profile_name.clone()),
                                             )
                                             .child(crate::icons::icon(
                                                 crate::icons::CHEVRON_DOWN,
-                                                px(11.0),
+                                                resolved.text.section_header,
                                                 resolved.text_muted,
                                             )),
                                     )
@@ -724,10 +766,10 @@ impl SidebarView {
                                         gpui::deferred(
                                             components::menu_surface(&resolved)
                                             .absolute()
-                                            .top(px(34.0))
+                                            .top(px(FTUX_ROW_HEIGHT) + resolved.space.sm)
                                             .right_0()
-                                            .w(px(178.0))
-                                            .p(px(5.0))
+                                            .w(resolved.space.xl * 11.0)
+                                            .p(resolved.space.sm)
                                             .children(profiles.into_iter().map(|profile| {
                                                 let chosen = profile.clone();
                                                 div()
@@ -738,8 +780,8 @@ impl SidebarView {
                                                         )
                                                         .into(),
                                                     ))
-                                                    .h(px(30.0))
-                                                    .px(px(8.0))
+                                                    .h(px(components::MENU_ROW_HEIGHT))
+                                                    .px(resolved.space.md)
                                                     .rounded(resolved.radius.sm)
                                                     .flex()
                                                     .items_center()
@@ -767,8 +809,8 @@ impl SidebarView {
                                             .child(
                                                 div()
                                                     .id("space-ftux-new-profile")
-                                                    .h(px(30.0))
-                                                    .px(px(8.0))
+                                                    .h(px(components::MENU_ROW_HEIGHT))
+                                                    .px(resolved.space.md)
                                                     .border_t_1()
                                                     .border_color(resolved.border)
                                                     .flex()
@@ -795,21 +837,23 @@ impl SidebarView {
                             )
                             .child(
                                 div()
-                                    .ml(px(4.0))
+                                    .ml(resolved.space.sm)
                                     .group("profile-info")
                                     .relative()
                                     .child(crate::icons::icon(
                                         crate::icons::INFO,
-                                        px(14.0),
+                                        resolved.text.sidebar_row,
                                         resolved.text_muted,
                                     ))
                                     .child(
                                         components::menu_surface(&resolved)
                                             .absolute()
                                             .right_0()
-                                            .bottom(px(22.0))
-                                            .w(px(190.0))
-                                            .p(px(8.0))
+                                            .bottom(
+                                                px(FTUX_ROW_HEIGHT) - resolved.space.lg,
+                                            )
+                                            .w(resolved.space.xl * 12.0)
+                                            .p(resolved.space.md)
                                             .invisible()
                                             .group_hover("profile-info", |el| el.visible())
                                             .text_size(resolved.text.section_header)
@@ -821,7 +865,7 @@ impl SidebarView {
                     )
                     .child(
                         row("space-ftux-theme")
-                            .gap(px(9.0))
+                            .gap(resolved.space.md)
                             .when(!submitting, |row| {
                                 row.cursor_pointer().on_mouse_down(
                                     MouseButton::Left,
@@ -832,12 +876,12 @@ impl SidebarView {
                             })
                             .child(crate::icons::icon(
                                 crate::icons::PALETTE,
-                                px(15.0),
+                                resolved.text.space_title,
                                 resolved.text_secondary,
                             ))
                             .child(
                                 div()
-                                    .text_size(theme.text.sidebar_row)
+                                    .text_size(resolved.text.sidebar_row)
                                     .text_color(resolved.text_primary)
                                     .child("Choose a Theme"),
                             ),
@@ -845,10 +889,10 @@ impl SidebarView {
             )
             .children(error.map(|error| {
                 div()
-                    .mt(px(8.0))
+                    .mt(resolved.space.md)
                     .w_full()
-                    .text_size(theme.text.section_header)
-                    .text_color(theme.badge_bg)
+                    .text_size(resolved.text.section_header)
+                    .text_color(resolved.badge_bg)
                     .child(error)
             }))
             .child(div().flex_1())
@@ -856,15 +900,9 @@ impl SidebarView {
                 div()
                     .id("space-ftux-create")
                     .w_full()
-                    // Slimmer than the 52px rows: a primary button that is
-                    // chunkier than the fields above it reads as a slab.
-                    .h(px(44.0))
-                    .rounded(resolved.radius.md)
-                    .bg(if submitting {
-                        resolved.surface_active
-                    } else {
-                        resolved.accent
-                    })
+                    .h(px(FTUX_ROW_HEIGHT))
+                    .rounded(resolved.radius.sm)
+                    .bg(resolved.accent)
                     .text_color(if can_submit && !submitting {
                         resolved.on_accent
                     } else {
@@ -875,12 +913,15 @@ impl SidebarView {
                     .items_center()
                     .justify_center()
                     .when(can_submit && !submitting, |button| {
-                        button.cursor_pointer().on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|_, _, _, cx| {
-                                cx.emit(SidebarEvent::SubmitSpaceDraft)
-                            }),
-                        )
+                        button
+                            .cursor_pointer()
+                            .hover(|button| button.bg(resolved.accent_hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(SidebarEvent::SubmitSpaceDraft)
+                                }),
+                            )
                     })
                     .child(if submitting {
                         "Creating…"
@@ -891,10 +932,10 @@ impl SidebarView {
             .child(
                 div()
                     .id("space-ftux-cancel")
-                    .mt(px(8.0))
-                    .h(px(28.0))
-                    .px(px(12.0))
-                    .rounded(theme.radius.sm)
+                    .mt(resolved.space.md)
+                    .h(px(FTUX_ROW_HEIGHT) - resolved.space.md)
+                    .px(resolved.space.lg)
+                    .rounded(resolved.radius.sm)
                     .text_color(if submitting {
                         resolved.text_disabled
                     } else {
@@ -1028,12 +1069,12 @@ impl BrowserFrame {
         div()
             .id("profile-rebind-notice")
             .absolute()
-            .top(px(54.0))
-            .right(px(14.0))
-            .max_w(px(360.0))
-            .px(px(14.0))
-            .py(px(10.0))
-            .rounded(px(10.0))
+            .top(theme.metrics.top_bar_height + theme.space.xl)
+            .right(theme.space.lg)
+            .max_w(theme.space.xl * 22.0)
+            .px(theme.space.lg)
+            .py(theme.space.md)
+            .rounded(theme.radius.lg)
             .bg(theme.palette_bg)
             .border_1()
             .border_color(theme.border_strong)
@@ -1070,7 +1111,7 @@ impl BrowserFrame {
             // The nested profile command modalizes the ENTIRE owning draft.
             // No draft edit/submit hit target remains reachable underneath.
             .inset_0()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.28))
+            .bg(theme.overlay)
             .flex()
             .items_center()
             .justify_center()
@@ -1078,23 +1119,23 @@ impl BrowserFrame {
             .child(
                 div()
                     .id("profile-creation-sheet")
-                    .w(px(390.0))
-                    .p(px(24.0))
-                    .rounded(px(18.0))
+                    .w(theme.space.xl * 24.0)
+                    .p(theme.space.xl + theme.space.md)
+                    .rounded(theme.radius.lg)
                     .bg(theme.palette_bg)
                     .shadow(theme.panel_shadow())
                     .flex()
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(20.0))
+                            .text_size(theme.text.greeting)
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(theme.text_primary)
                             .child("Create a Profile"),
                     )
                     .child(
                         div()
-                            .mt(px(7.0))
+                            .mt(theme.space.md)
                             .text_size(theme.text.sidebar_row)
                             .text_color(theme.text_muted)
                             .child(
@@ -1103,10 +1144,10 @@ impl BrowserFrame {
                     )
                     .child(
                         div()
-                            .mt(px(22.0))
-                            .h(px(48.0))
-                            .px(px(12.0))
-                            .rounded(px(11.0))
+                            .mt(theme.space.lg * 2.0)
+                            .h(px(FTUX_ROW_HEIGHT))
+                            .px(theme.space.lg)
+                            .rounded(theme.radius.sm)
                             .bg(theme.surface_active)
                             .text_color(theme.text_primary)
                             .flex()
@@ -1117,27 +1158,29 @@ impl BrowserFrame {
                                     .bordered(false)
                                     .focus_bordered(false)
                                     .disabled(creating)
+                                    .text_size(theme.text.sidebar_row)
+                                    .text_color(theme.text_primary)
                                     .w_full(),
                             ),
                     )
                     .children(error.map(|error| {
                         div()
-                            .mt(px(8.0))
+                            .mt(theme.space.md)
                             .text_size(theme.text.section_header)
                             .text_color(theme.badge_bg)
                             .child(error)
                     }))
                     .child(
                         div()
-                            .mt(px(22.0))
+                            .mt(theme.space.lg * 2.0)
                             .flex()
                             .justify_end()
-                            .gap(px(8.0))
+                            .gap(theme.space.md)
                             .child(
                                 div()
                                     .id("profile-creation-cancel")
-                                    .h(px(38.0))
-                                    .px(px(14.0))
+                                    .h(px(FTUX_ROW_HEIGHT))
+                                    .px(theme.space.lg)
                                     .rounded(theme.radius.sm)
                                     .text_color(if creating {
                                         theme.text_disabled
@@ -1159,8 +1202,8 @@ impl BrowserFrame {
                             .child(
                                 div()
                                     .id("profile-creation-submit")
-                                    .h(px(38.0))
-                                    .px(px(16.0))
+                                    .h(px(FTUX_ROW_HEIGHT))
+                                    .px(theme.space.xl)
                                     .rounded(theme.radius.sm)
                                     .bg(if !creating && !name_empty {
                                         theme.accent
@@ -1386,6 +1429,35 @@ mod tests {
     }
 
     #[test]
+    fn production_ftux_has_no_literal_pixels_or_raw_colors() {
+        let source = include_str!("space_ftux.rs");
+        let production = source
+            .split_once("\n#[cfg(test)]")
+            .map(|(production, _)| production)
+            .expect("the FTUX test module remains the source boundary");
+
+        for (offset, _) in production.match_indices("px(") {
+            let argument = production[offset + "px(".len()..].trim_start();
+            let starts_numeric_literal = argument
+                .chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_digit() || first == '-' || first == '.');
+            assert!(
+                !starts_numeric_literal,
+                "literal px() argument at source byte {offset}: {argument}"
+            );
+        }
+        assert!(
+            !production.contains(".rounded(px("),
+            "FTUX radii must come from theme.radius"
+        );
+        assert!(
+            !production.contains("gpui::hsla("),
+            "FTUX colors must come from resolved theme tokens"
+        );
+    }
+
+    #[test]
     fn failure_returns_exact_snapshot_to_editing() {
         let mut controller = SpaceDraftController::default();
         controller.open(profile(), "phosphor:books".into());
@@ -1471,7 +1543,8 @@ mod tests {
         let mut controller = SpaceDraftController::default();
         controller.open(profile(), "phosphor:house".into());
         controller.edit(|draft| {
-            draft.theme.seed_colors = vec![gpui::hsla(0.2, 0.4, 0.3, 1.0)];
+            draft.theme.seed_colors =
+                vec![crate::theme::hsla_from_rgba_u32(0x3d8f57ff).unwrap()];
             draft.theme.grain = 0.75;
             draft.theme.appearance = crate::theme::Appearance::Light;
         });

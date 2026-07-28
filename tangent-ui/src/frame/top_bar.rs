@@ -5,14 +5,15 @@
 //! [`BrowserFrame`] and renders the gutter, nav cluster, stealth URL, zoom
 //! chip, reader toggle, and site-menu button. Everything it displays
 //! (url_text, can_go_back/forward, zoom, the displayed
-//! contents' loading flag, the active tab's reader flag, empty_state) is
-//! host-pushed [`WindowState`] data read
-//! through the shared state Rc. Nav/zoom/reader clicks go straight to the
-//! host via the bridge; the palette and the root-owned site-menu overlay are
-//! reached through [`TopBarEvent`]s the parent routes. The parent positions
-//! the bar (the absolute wrapper in the root render) and mirrors the site
-//! menu's open state into [`TopBar::set_site_menu_held`] so the button shows
-//! pressed while the overlay is up.
+//! contents' loading flag, the active tab's reader flag, empty_state) normally
+//! comes from host-pushed [`WindowState`] data read through the shared state
+//! Rc. While the root-owned space draft is open, one pure projection replaces
+//! those page facts with blank/disabled draft chrome. Nav/zoom/reader clicks
+//! go straight to the host via the bridge; the palette and the root-owned
+//! site-menu overlay are reached through [`TopBarEvent`]s the parent routes.
+//! The parent positions the bar (the absolute wrapper in the root render) and
+//! mirrors the site menu's open state into [`TopBar::set_site_menu_held`] so
+//! the button shows pressed while the overlay is up.
 
 use super::*;
 use crate::host_event::HostEvent;
@@ -40,6 +41,9 @@ pub(super) struct TopBar {
     /// data the bar displays. Never the root entity handle: the root may
     /// update this view, never the reverse.
     state: Rc<RefCell<WindowState>>,
+    /// Root-owned ephemeral create-space state. It is read only to project a
+    /// blank draft top bar; it never enters WindowState or emits to the host.
+    space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
     /// The frame's resolved chrome tokens, written at the top of the root
     /// render. Cloned out under a scoped borrow at the top of render.
     theme: Rc<RefCell<Theme>>,
@@ -77,9 +81,77 @@ pub(super) struct TopBar {
     favicon_cache: FaviconCache,
 }
 
+struct TopBarProjection {
+    url_text: String,
+    can_go_back: bool,
+    can_go_forward: bool,
+    zoom: i32,
+    active_is_loading: bool,
+    loading_generation: u64,
+    reload_generation: u64,
+    reader_active: bool,
+    sidebar_collapsed: bool,
+    pinned_actions: Vec<crate::state::ExtensionAction>,
+    page_actions_visible: bool,
+    url_interactive: bool,
+    reload_enabled: bool,
+}
+
+/// Produce only the chrome facts that the currently presented viewport may
+/// expose. While a draft is open none of the committed page's URL, history,
+/// load/reload, reader, zoom, extension, or collapse state crosses this seam.
+fn project_top_bar(state: &WindowState, draft_open: bool) -> TopBarProjection {
+    if draft_open {
+        return TopBarProjection {
+            url_text: String::new(),
+            can_go_back: false,
+            can_go_forward: false,
+            zoom: 100,
+            active_is_loading: false,
+            loading_generation: 0,
+            reload_generation: 0,
+            reader_active: false,
+            sidebar_collapsed: false,
+            pinned_actions: Vec::new(),
+            page_actions_visible: false,
+            url_interactive: false,
+            reload_enabled: false,
+        };
+    }
+
+    let active_tab = state
+        .active_tab_id
+        .and_then(|id| state.tabs.iter().find(|tab| tab.id == id));
+    TopBarProjection {
+        url_text: if state.empty_state {
+            String::new()
+        } else {
+            format_url(&state.url_text)
+        },
+        can_go_back: state.can_go_back,
+        can_go_forward: state.can_go_forward,
+        zoom: state.zoom_percent,
+        active_is_loading: state.displayed_is_loading,
+        loading_generation: state.displayed_loading_generation,
+        reload_generation: state.displayed_reload_generation,
+        reader_active: active_tab.map(|tab| tab.is_reader).unwrap_or(false),
+        sidebar_collapsed: state.sidebar_collapsed,
+        pinned_actions: state
+            .extension_actions
+            .iter()
+            .filter(|action| action.pinned)
+            .cloned()
+            .collect(),
+        page_actions_visible: true,
+        url_interactive: true,
+        reload_enabled: true,
+    }
+}
+
 impl TopBar {
     pub(super) fn new(
         state: Rc<RefCell<WindowState>>,
+        space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
         theme: Rc<RefCell<Theme>>,
         bridge: HostBridge,
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
@@ -87,6 +159,7 @@ impl TopBar {
     ) -> Self {
         TopBar {
             state,
+            space_draft,
             theme,
             bridge,
             drag_regions,
@@ -239,7 +312,16 @@ impl Render for TopBar {
         // For slicing the window-space frame gradient (the gutter is the
         // gradient's top band).
         let viewport_height = window.viewport_size().height;
-        let (
+        let draft_open = self.space_draft.borrow().is_open();
+        let (projection, host_loading_generation, host_reload_generation) = {
+            let state = self.state.borrow();
+            (
+                project_top_bar(&state, draft_open),
+                state.displayed_loading_generation,
+                state.displayed_reload_generation,
+            )
+        };
+        let TopBarProjection {
             url_text,
             can_go_back,
             can_go_forward,
@@ -248,57 +330,54 @@ impl Render for TopBar {
             loading_generation,
             reload_generation,
             reader_active,
-            empty_state,
             sidebar_collapsed,
             pinned_actions,
-        ) = {
-            let s = self.state.borrow();
-            let active_tab = s
-                .active_tab_id
-                .and_then(|id| s.tabs.iter().find(|tab| tab.id == id));
-            (
-                format_url(&s.url_text),
-                s.can_go_back,
-                s.can_go_forward,
-                s.zoom_percent,
-                s.displayed_is_loading,
-                s.displayed_loading_generation,
-                s.displayed_reload_generation,
-                active_tab.map(|tab| tab.is_reader).unwrap_or(false),
-                s.empty_state,
-                // The collapse FLAG, not a zero width: collapsed now reserves
-                // the 8px frame edge (symmetric island insets), so width no
-                // longer identifies the state.
-                s.sidebar_collapsed,
-                s.extension_actions
-                    .iter()
-                    .filter(|action| action.pinned)
-                    .cloned()
-                    .collect::<Vec<_>>(),
-            )
+            page_actions_visible,
+            url_interactive,
+            reload_enabled,
+        } = projection;
+
+        // A draft has no page feedback. Drop any in-flight pill/spin/copy
+        // animation immediately, while consuming the host epochs privately so
+        // discarding the draft does not replay hidden page activity.
+        let (pill, copy_glyph, copy_toast, reload_angle) = if draft_open {
+            self.pill_clock.stop();
+            self.pill_fade_out = None;
+            self.copied_at = None;
+            self.copy_clock.stop();
+            self.reload_cycles = 0;
+            self.reload_clock.stop();
+            self.seen_loading_generation = host_loading_generation;
+            self.seen_reload_generation = host_reload_generation;
+            (None, None, None, None)
+        } else {
+            // Loading pill: while the ACTIVE tab loads, a thin pill floats in
+            // the top frame gutter — fades in, oscillates, then fades out.
+            let new_load_cycles =
+                loading_generation.wrapping_sub(self.seen_loading_generation);
+            self.seen_loading_generation = loading_generation;
+            let new_reload_cycles =
+                reload_generation.wrapping_sub(self.seen_reload_generation);
+            self.seen_reload_generation = reload_generation;
+            let pill = self.pill_frame(active_is_loading, new_load_cycles > 0, cx);
+            let (copy_glyph, copy_toast) = self.copy_frame(cx);
+            let reload_angle = self.reload_frame(new_reload_cycles, cx);
+            (pill, copy_glyph, copy_toast, reload_angle)
         };
-        // No tab, no address: the empty state's URL bar shows the quiet
-        // placeholder, never the last tab's leftover text.
-        let url_text = if empty_state { String::new() } else { url_text };
 
         // Drag-zone probe hygiene: the copy-link button only exists when
         // there is a URL; clear its probe on the frames that don't build it
         // (a paint probe can never clear itself), so the dead-zone walk
         // doesn't cut around a button that is no longer there.
-        if url_text.is_empty() {
-            self.drag_regions.borrow_mut().copy_button = None;
+        {
+            let mut regions = self.drag_regions.borrow_mut();
+            if url_text.is_empty() {
+                regions.copy_button = None;
+            }
+            if !page_actions_visible {
+                regions.right_cluster = None;
+            }
         }
-
-        // Loading pill: while the ACTIVE tab loads, a thin pill floats in the
-        // top frame gutter — fades in, oscillates its length, fades out.
-        let new_load_cycles = loading_generation.wrapping_sub(self.seen_loading_generation);
-        self.seen_loading_generation = loading_generation;
-        let new_reload_cycles = reload_generation.wrapping_sub(self.seen_reload_generation);
-        self.seen_reload_generation = reload_generation;
-        let pill = self.pill_frame(active_is_loading, new_load_cycles > 0, cx);
-        // Copy-link feedback (glyph morph + toast) and the reload spin angle.
-        let (copy_glyph, copy_toast) = self.copy_frame(cx);
-        let reload_angle = self.reload_frame(new_reload_cycles, cx);
 
         let edge = theme.metrics.edge_padding;
         let bar_height = theme.metrics.top_bar_height;
@@ -414,6 +493,11 @@ impl Render for TopBar {
                 // reload classification carried through DidStartLoading.
                 let spin_active = reload_angle.is_some();
                 let group = "icon-btn";
+                let reload_ink = if reload_enabled {
+                    ink.text.alpha(0.78)
+                } else {
+                    theme.text_disabled
+                };
                 let mut glyph = crate::icons::icon(
                     if active_is_loading && !spin_active {
                         crate::icons::X
@@ -421,15 +505,17 @@ impl Render for TopBar {
                         crate::icons::ROTATE_CW
                     },
                     px(16.0),
-                    ink.text.alpha(0.78),
-                )
-                .group_hover(group, move |style| style.text_color(ink.text));
+                    reload_ink,
+                );
+                if reload_enabled {
+                    glyph = glyph.group_hover(group, move |style| style.text_color(ink.text));
+                }
                 if let Some(reload_angle) = reload_angle.filter(|angle| *angle != 0.0) {
                     glyph = glyph.with_transformation(Transformation::rotate(percentage(
                         reload_angle / 360.0,
                     )));
                 }
-                let reload = div()
+                let mut reload = div()
                     .id("nav-reload")
                     .group(group)
                     .flex()
@@ -437,15 +523,18 @@ impl Render for TopBar {
                     .justify_center()
                     .size(px(28.0))
                     .rounded(theme.radius.sm)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(ink.hover_fill))
-                    .child(glyph)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, _, _| {
-                            this.bridge.emit(HostEvent::NavReload);
-                        }),
-                    );
+                    .child(glyph);
+                if reload_enabled {
+                    reload = reload
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(ink.hover_fill))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, _| {
+                                this.bridge.emit(HostEvent::NavReload);
+                            }),
+                        );
+                }
                 div()
                     .flex()
                     .items_center()
@@ -475,8 +564,8 @@ impl Render for TopBar {
                     .items_center()
                     .justify_center()
                     .gap(theme.space.xs)
-                    .child(
-                        div()
+                    .child({
+                        let mut url_bar = div()
                             .id("url-bar")
                             .min_w(px(220.0))
                             .max_w(px(520.0))
@@ -495,22 +584,28 @@ impl Render for TopBar {
                                 self.drag_regions.clone(),
                                 drag_regions::DragProbe::UrlPill,
                             ))
-                            .cursor_pointer()
                             .text_size(theme.text.url_text)
                             .text_color(ink.muted)
-                            .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|_, _, _, cx| {
-                                    cx.emit(TopBarEvent::OpenPalette);
-                                }),
-                            )
                             .child(if url_text.is_empty() {
                                 "Search or enter address".to_string()
                             } else {
                                 url_text.clone()
-                            }),
-                    )
+                            });
+                        if url_interactive {
+                            url_bar = url_bar
+                                .cursor_pointer()
+                                .hover(move |s| {
+                                    s.bg(ink.hover_fill).text_color(ink.text)
+                                })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|_, _, _, cx| {
+                                        cx.emit(TopBarEvent::OpenPalette);
+                                    }),
+                                );
+                        }
+                        url_bar
+                    })
                     // Copy link: writes the FULL url (WindowState.url_text —
                     // same source the palette's "Copy Current URL" uses; the
                     // pill shows the format_url-trimmed host) to the
@@ -579,9 +674,10 @@ impl Render for TopBar {
                         }
                     })),
             )
-            // Site controls (placeholders until the host grows handlers;
-            // unknown events just log as unhandled).
-            .child(
+            // Page controls are absent while the viewport presents a draft:
+            // no zoom, reader, extension, or site-menu affordance may imply
+            // that the committed page is still live underneath.
+            .children(page_actions_visible.then(|| {
                 div()
                     .flex()
                     .items_center()
@@ -731,8 +827,8 @@ impl Render for TopBar {
                             button = button.bg(ink.active_fill);
                         }
                         button
-                    }),
-            );
+                    })
+            }));
 
         // "Link copied" toast: a rounded pill at the window's top-right, just
         // below the strip. Absolute within the bar's wrapper (which spans to
@@ -779,5 +875,72 @@ impl Render for TopBar {
             .child(gutter)
             .child(strip)
             .children(toast)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project_top_bar;
+    use crate::state::{ExtensionAction, Tab, WindowState};
+
+    #[test]
+    fn draft_projection_exposes_no_committed_page_state() {
+        let mut state =
+            WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+        let tab_id = uuid::Uuid::new_v4();
+        state.active_tab_id = Some(tab_id);
+        state.tabs.push(Tab {
+            id: tab_id,
+            title: "Previous page".into(),
+            url: "https://tangent.place/private/path".into(),
+            favicon_url: None,
+            favicon_png: None,
+            is_pinned: false,
+            is_loading: true,
+            is_audible: true,
+            is_muted: false,
+            split_group: 0,
+            is_reader: true,
+            space_id: uuid::Uuid::new_v4(),
+        });
+        state.url_text = "https://tangent.place/private/path".into();
+        state.can_go_back = true;
+        state.can_go_forward = true;
+        state.zoom_percent = 175;
+        state.displayed_is_loading = true;
+        state.displayed_loading_generation = 41;
+        state.displayed_reload_generation = 17;
+        state.sidebar_collapsed = true;
+        state.extension_actions.push(ExtensionAction {
+            id: "previous-page-extension".into(),
+            title: "Previous page action".into(),
+            icon_png: None,
+            badge: "1".into(),
+            has_popup: true,
+            pinned: true,
+        });
+
+        let page = project_top_bar(&state, false);
+        assert_eq!(page.url_text, "tangent.place");
+        assert!(page.can_go_back && page.can_go_forward);
+        assert_eq!(page.zoom, 175);
+        assert!(page.active_is_loading);
+        assert!(page.reader_active);
+        assert_eq!(page.pinned_actions.len(), 1);
+
+        let draft = project_top_bar(&state, true);
+        assert!(draft.url_text.is_empty());
+        assert!(!draft.can_go_back);
+        assert!(!draft.can_go_forward);
+        assert_eq!(draft.zoom, 100);
+        assert!(!draft.active_is_loading);
+        assert_eq!(draft.loading_generation, 0);
+        assert_eq!(draft.reload_generation, 0);
+        assert!(!draft.reader_active);
+        assert!(!draft.sidebar_collapsed);
+        assert!(draft.pinned_actions.is_empty());
+        assert!(!draft.page_actions_visible);
+        assert!(!draft.url_interactive);
+        assert!(!draft.reload_enabled);
     }
 }

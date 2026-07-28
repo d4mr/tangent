@@ -2113,11 +2113,10 @@ void TangentBrowserView::StartContentFrameCapture() {
   if (!gpui_handle_) {
     return;
   }
-  if (empty_state_) {
-    // Empty-state space: the model-active WebContents belongs to another
-    // space and is detached from the view. Capturing it would paint that
-    // space's page under the glass overlay (user bug: opening the site menu
-    // on an empty space "switched" the island to the other space's tab).
+  if (empty_state_ || space_draft_generation_) {
+    // Landing and draft mode both own a page-free island. Capturing the model
+    // active or temporarily hidden committed WebContents would paint that
+    // page back under a glass overlay.
     // Clear any stale frame; the blur samples the empty-state frost instead.
     StopContentFrameCapture();
     WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
@@ -2141,6 +2140,10 @@ void TangentBrowserView::StopContentFrameCapture() {
 }
 
 void TangentBrowserView::OnContentFrameCaptured(IOSurfaceRef io_surface) {
+  if (space_draft_generation_) {
+    WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
+    return;
+  }
   WindowSetContentFrameGpuiMac(gpui_handle_, io_surface);
 }
 #endif
@@ -2470,11 +2473,18 @@ void TangentBrowserView::OnEventSpaceDraftOpened(
     return;
   }
   space_draft_generation_ = generation;
+  // Draft mode is GPUI-owned ephemeral UI. Apply only its native visibility
+  // effect: keep the committed presentation and claims intact while removing
+  // its WebContents from paint and exposing the Landing backdrop.
+  UpdateSpaceEmptyState();
   GrabKeyboardForGpui();
 }
 
 void TangentBrowserView::OnEventSpaceDraftClosed(const base::DictValue&) {
   space_draft_generation_.reset();
+  // Re-project the unchanged committed surface and make its pane hosts
+  // paintable again. This does not enter the workspace mutation gateway.
+  UpdateSpaceEmptyState();
   ReleaseKeyboardFromGpui();
 }
 
@@ -4214,7 +4224,47 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
   // The dock coordinator consumes them on a posted UI task, after any GPUI
   // dispatch and workspace transaction has unwound.
   TangentDevToolsDockCoordinator::GetInstance()->RequestRefresh();
-  if (!gpui_handle_ || !kTangentNewTabPageDisabled || ghost_active_) {
+  if (!gpui_handle_) {
+    return;
+  }
+
+  // A Space draft is an ephemeral GPUI mode, not a workspace presentation.
+  // Hide (but do not detach) the committed native panes so its claims,
+  // attachment receipt, and WorkspaceState remain unchanged. Mirroring
+  // Landing's transparent ContentsWebView/backdrop treatment prevents the
+  // previous page from painting while preserving desktop showthrough.
+  const bool draft_open = space_draft_generation_.has_value();
+  if (transplant_controller_) {
+    for (int pane = 0; pane < 2; ++pane) {
+      if (views::View* host = transplant_controller_->pane_host_view(pane)) {
+        host->SetVisible(!draft_open);
+      }
+    }
+  }
+  if (draft_open) {
+    if (ContentsWebView* contents_web = contents_web_view()) {
+      contents_web->SetBackgroundVisible(false);
+      contents_web->SetWebContents(nullptr);
+    }
+    StopContentFrameCapture();
+    WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
+    WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/true);
+    return;
+  }
+
+  // RemoteActive already owns an empty native island. Restore its non-Landing
+  // GPUI projection after a draft without asking the workspace coordinator to
+  // change or re-attach anything.
+  if (ghost_active_) {
+    if (ContentsWebView* contents_web = contents_web_view()) {
+      contents_web->SetBackgroundVisible(false);
+      contents_web->SetWebContents(nullptr);
+    }
+    WindowSetEmptyGpuiMac(gpui_handle_, /*empty=*/false);
+    return;
+  }
+
+  if (!kTangentNewTabPageDisabled) {
     return;
   }
 

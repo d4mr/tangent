@@ -623,6 +623,7 @@ pub fn create_window(
                         let top_bar = cx.new(|_| {
                             top_bar::TopBar::new(
                                 state_for_view.clone(),
+                                space_draft.clone(),
                                 theme_shared.clone(),
                                 bridge.clone(),
                                 drag_regions.clone(),
@@ -1394,7 +1395,10 @@ impl Render for BrowserFrame {
                 state.content_frame.clone(),
             )
         };
-        let draft_open = self.space_draft.borrow().is_open();
+        // One scoped snapshot drives every draft projection in this frame.
+        // The draft is root-owned ephemeral state, never a host/workspace fact.
+        let draft = self.space_draft.borrow().draft().cloned();
+        let draft_open = draft.is_some();
         // Inline Landing query text drives its frost depth/tile recession.
         // The modal palette is deliberately independent from the page.
         let landing_input = self.landing_input.read(cx).input_text().to_string();
@@ -1463,28 +1467,34 @@ impl Render for BrowserFrame {
         let active_space_id = self.state.borrow().active_space_id;
         let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
 
-        // Re-resolve this window's chrome tokens from the ACTIVE space's theme
-        // so switching spaces retints the whole frame. Falls back to
-        // default_dark when no space is active/found. Assigning `self.theme`
-        // keeps every `&self.theme` render helper on the resolved tokens.
-        let target_theme = spaces
-            .iter()
-            .find(|space| Some(space.id) == active_space_id)
-            .map(|space| Theme::resolve(&space.theme))
-            .unwrap_or_else(Theme::default_dark);
-        // Theme resolution priority: a LIVE SWIPE outranks everything — the
-        // frame morphs `lerp(from_theme, neighbor_theme, |progress|)` linear
-        // in progress, no easing, so color tracks the finger 1:1 (the
-        // override also cancels the gesture if the active space changed under
-        // it — frame/swipe.rs). Then the discrete space_slide color travel;
-        // then the target theme. A swipe COMMIT suppresses the space_slide
-        // arm (WindowState::suppress_space_slide_for), so the two paths never
-        // fight over one switch.
+        // The draft is the presented target while open; otherwise the target
+        // is the committed active space (or the dark fallback). Assigning
+        // `self.theme` keeps every `&self.theme` render helper — including the
+        // sidebar and rail through `theme_shared` — on the same resolved
+        // tokens.
+        let target_theme =
+            resolved_frame_target_theme(&spaces, active_space_id, draft.as_ref());
+        // Theme resolution priority is deliberate:
+        //   1. LIVE SWIPE — finger-linear color travel.
+        //   2. OPEN DRAFT — the window is presenting the draft, not a
+        //      transition or the committed space beneath it.
+        //   3. DISCRETE space_slide — eased committed-space color travel.
+        //   4. TARGET — committed active space, then the dark fallback.
+        // A swipe starts by discarding an open draft, so (1) and (2) cannot
+        // legitimately coexist. A swipe commit also suppresses space_slide,
+        // so the two committed-space transition paths never fight.
         let swipe_theme = self.swipe_theme_override();
         let slide_now = self.state.borrow().space_slide;
         self.theme = if let Some(swiped) = swipe_theme {
+            debug_assert!(
+                !draft_open,
+                "starting a space swipe must discard the open draft first"
+            );
             self.theme_travel = None;
             swiped
+        } else if draft_open {
+            self.theme_travel = None;
+            target_theme
         } else {
             // Color that travels: while the sidebar slide is live, blend
             // the whole frame from the space we're leaving to the one we're
@@ -2164,9 +2174,11 @@ impl Render for BrowserFrame {
             });
 
         if draft_open {
-            // The command surface replaces the sidebar only. Cover the
-            // native web-content hole with an inert Tangent surface; no page,
-            // palette, or navigation control remains interactive.
+            // The viewport presents the draft theme's Landing material at its
+            // resolved glass strength. The host-side draft visibility effect
+            // suppresses the committed WebContents independently, so desktop
+            // blur can show through without leaking the previous page. The
+            // ordinary island shadow is suppressed above.
             root = root.child(
                 div()
                     .absolute()
@@ -2174,14 +2186,7 @@ impl Render for BrowserFrame {
                     .right(edge)
                     .top(edge + bar_height)
                     .bottom(edge)
-                    .flex()
-                    .flex_col()
-                    .children(frame_fill_children(
-                        &theme,
-                        edge + bar_height,
-                        viewport_height - edge,
-                        viewport_height,
-                    ))
+                    .bg(draft_canvas_fill(&theme))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
             );
@@ -2382,6 +2387,32 @@ impl Render for BrowserFrame {
     }
 }
 
+/// Resolve the steady presentation target for the frame. Draft state is a
+/// per-window projection and therefore wins without touching the active space's
+/// stored theme or involving the host.
+fn resolved_frame_target_theme(
+    spaces: &[crate::state::Space],
+    active_space_id: Option<uuid::Uuid>,
+    draft: Option<&space_ftux::SpaceDraft>,
+) -> Theme {
+    draft
+        .map(|draft| Theme::resolve(&draft.theme))
+        .or_else(|| {
+            spaces
+                .iter()
+                .find(|space| Some(space.id) == active_space_id)
+                .map(|space| Theme::resolve(&space.theme))
+        })
+        .unwrap_or_else(Theme::default_dark)
+}
+
+/// The draft canvas is Landing's resolved seed material, including its glass
+/// alpha. Native page suppression is a separate host effect keyed on draft
+/// mode; opacity here must never be used as content-leak prevention.
+fn draft_canvas_fill(theme: &Theme) -> gpui::Hsla {
+    theme.frame_base
+}
+
 fn format_url(url: &str) -> String {
     if url.is_empty() {
         return String::new();
@@ -2393,6 +2424,108 @@ fn format_url(url: &str) -> String {
             host.strip_prefix("www.").unwrap_or(host).to_string()
         })
         .unwrap_or_else(|| url.to_string())
+}
+
+#[cfg(test)]
+mod draft_presentation_tests {
+    use super::{
+        draft_canvas_fill, resolved_frame_target_theme,
+        space_ftux::SpaceDraftController,
+    };
+    use crate::state::{ProfileOption, Space};
+    use crate::theme::{Appearance, SpaceTheme, Theme};
+
+    fn active_space(theme: SpaceTheme) -> Space {
+        Space {
+            id: uuid::Uuid::new_v4(),
+            name: "Committed".into(),
+            icon: "phosphor:house".into(),
+            profile_id: "Default".into(),
+            profile_name: "Default".into(),
+            theme,
+        }
+    }
+
+    fn profile() -> ProfileOption {
+        ProfileOption {
+            key: "Default".into(),
+            name: "Default".into(),
+        }
+    }
+
+    #[test]
+    fn open_edit_and_discard_project_draft_then_exact_active_theme() {
+        let mut active_theme = SpaceTheme::default();
+        active_theme.seed_colors =
+            vec![crate::theme::hsla_from_rgba_u32(0x17345fff).unwrap()];
+        active_theme.grain = 0.25;
+        let space = active_space(active_theme);
+        let spaces = vec![space.clone()];
+        let active_resolved = Theme::resolve(&space.theme);
+
+        let mut controller = SpaceDraftController::default();
+        controller.open(profile(), "phosphor:briefcase".into());
+        controller.edit(|draft| {
+            draft.theme.seed_colors =
+                vec![crate::theme::hsla_from_rgba_u32(0xd9822bff).unwrap()];
+            draft.theme.appearance = Appearance::Light;
+            draft.theme.translucency = 0.15;
+        });
+        let first_draft = Theme::resolve(&controller.draft().unwrap().theme);
+        let first_presented = resolved_frame_target_theme(
+            &spaces,
+            Some(space.id),
+            controller.draft(),
+        );
+        assert_eq!(first_presented.frame_stops, first_draft.frame_stops);
+        assert_eq!(first_presented.text_primary, first_draft.text_primary);
+        assert_ne!(first_presented.frame_base, active_resolved.frame_base);
+
+        controller.edit(|draft| {
+            draft.theme.seed_colors =
+                vec![crate::theme::hsla_from_rgba_u32(0x4e2b8fff).unwrap()];
+            draft.theme.appearance = Appearance::Dark;
+            draft.theme.translucency = 0.82;
+        });
+        let edited = resolved_frame_target_theme(
+            &spaces,
+            Some(space.id),
+            controller.draft(),
+        );
+        assert_ne!(edited.frame_base, first_presented.frame_base);
+        assert_ne!(edited.text_primary, first_presented.text_primary);
+        assert_ne!(edited.translucency, first_presented.translucency);
+
+        controller.discard();
+        let restored =
+            resolved_frame_target_theme(&spaces, Some(space.id), controller.draft());
+        assert_eq!(restored.frame_stops, active_resolved.frame_stops);
+        assert_eq!(restored.frame_base, active_resolved.frame_base);
+        assert_eq!(restored.text_primary, active_resolved.text_primary);
+        assert_eq!(restored.text_secondary, active_resolved.text_secondary);
+        assert_eq!(restored.accent, active_resolved.accent);
+        assert_eq!(restored.translucency, active_resolved.translucency);
+    }
+
+    #[test]
+    fn draft_canvas_preserves_the_resolved_landing_glass_alpha() {
+        let mut controller = SpaceDraftController::default();
+        controller.open(profile(), "phosphor:books".into());
+        controller.edit(|draft| {
+            draft.theme.seed_colors =
+                vec![crate::theme::hsla_from_rgba_u32(0x287a65ff).unwrap()];
+            draft.theme.translucency = 0.9;
+        });
+        let resolved = Theme::resolve(&controller.draft().unwrap().theme);
+        assert!(resolved.frame_base.a < 1.0);
+
+        let canvas = draft_canvas_fill(&resolved);
+        assert_eq!(canvas.h, resolved.frame_base.h);
+        assert_eq!(canvas.s, resolved.frame_base.s);
+        assert_eq!(canvas.l, resolved.frame_base.l);
+        assert_eq!(canvas.a, resolved.frame_base.a);
+        assert!(canvas.a < 1.0);
+    }
 }
 
 #[cfg(test)]
