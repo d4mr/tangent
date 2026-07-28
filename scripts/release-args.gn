@@ -1,0 +1,54 @@
+# GN args for a shipping Tangent build. Consumed by the release packaging
+# gateway; NOT used by scripts/build-chromium.sh, which owns the dev config in
+# out/Tangent. Dev and release never share an output directory.
+#
+# STATUS: not yet buildable end to end. Blocked on:
+#   * W6 — libtangent_ui.dylib must move into the versioned framework before an
+#     official build can find it. Until then an
+#     official build launches with stock hidden chrome.
+#   * D2 — MAC_BUNDLE_ID / COMPANY_FULLNAME still carry TODO-DECIDE sentinels.
+#   * D5 — arm64 only vs universal.
+# See docs/production-build.md §2.
+
+is_debug = false
+
+# Required by chrome/installer/mac/signing; the pipeline cannot sign a
+# component build.
+is_component_build = false
+
+# Enables LTO and defines OFFICIAL_BUILD. Note that our own code keys off
+# OFFICIAL_BUILD: tangent_browser_view_mac.mm compiles out the --tangent-dylib
+# override so a command-line flag cannot inject an arbitrary dylib into the
+# browser process.
+is_official_build = true
+
+# Unlike the dev build's symbol_level = 0, release needs enough symbols to
+# symbolicate crash reports. Raising this materially increases link time.
+symbol_level = 1
+blink_symbol_level = 1
+v8_symbol_level = 1
+
+dcheck_always_on = false
+
+# D5: a universal binary means building this twice (arm64 + x64) and merging
+# with chrome/installer/mac/universalizer.py.
+target_cpu = "arm64"
+use_system_xcode = true
+
+# H.264 and AAC support.
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+
+# Branding. All three are declare_args, so no Chromium source is patched.
+# The directories are symlinked in by scripts/link-tangent.sh.
+branding_path_component = "tangent"
+branding_path_product = "tangent"
+branding_file_path = "//chrome/app/theme/tangent/BRANDING"
+
+# NOTE — deliberately absent, and they must stay absent:
+#
+#   use_clang_modules = false
+#   treat_warnings_as_errors = false
+#
+# Both are macOS 27 beta SDK workarounds carried by the dev config. A release
+# build must not silently ignore compiler warnings.
