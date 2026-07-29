@@ -1,0 +1,29 @@
+{
+  // Serves Tangent's release manifests. See release/worker/src/index.ts for
+  // why the manifest lives in KV rather than as a cached static object: a bad
+  // release has to be haltable at the edge in under a minute.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tangent-updates",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-07-29",
+  "observability": {
+    // On by default rather than added after the first incident. This Worker is
+    // the thing every installed copy talks to, so its error rate is the
+    // earliest signal that a release went wrong.
+    "enabled": true
+  },
+  "kv_namespaces": [
+    {
+      "binding": "MANIFESTS",
+      // Filled in by `wrangler kv namespace create MANIFESTS`; left empty so a
+      // deploy cannot silently target someone else's namespace.
+      "id": ""
+    }
+  ],
+  "routes": [
+    {
+      "pattern": "tangent.place/updates/*",
+      "zone_name": "tangent.place"
+    }
+  ]
+}
