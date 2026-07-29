@@ -66,11 +66,11 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId> {
   static content::WebContents* FindInModel(TabStripModel* model,
                                            const base::Uuid& uuid);
 
-  // Compatibility bridge for the one-time Chromium-session migration. The
-  // UUID is written into tab extra_data and restored before strip insertion,
-  // allowing a shadow Tangent snapshot to re-associate the legacy-restored
-  // WebContents with its durable space. Authoritative Tangent restore reads
-  // the UUID directly from its own snapshot.
+  // How durable tab identity survives a restart: the UUID rides in Chromium's
+  // own `SessionTab::extra_data`, written on save and read back before strip
+  // insertion. That is the WHOLE mechanism — Chromium's session service is the
+  // single restore authority and there is no Tangent-side session snapshot
+  // (docs/tab-model.md, "Persistence and restore").
   static void PopulateExtraData(content::WebContents* contents,
                                 std::map<std::string, std::string>* extra_data);
   static bool RestoreFromExtraData(

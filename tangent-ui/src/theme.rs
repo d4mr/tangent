@@ -1459,12 +1459,31 @@ fn segment_index(offsets: &[f32], t: f32) -> usize {
 /// exactly (no round-trip).
 ///
 /// This mirrors gpui_wgpu `shaders.wgsl` step for step, and the steps are load
-/// bearing: HSL -> non-linear sRGB -> LINEAR sRGB -> Oklab, mix all four
-/// components (alpha included, exactly as the shader's `mix(color0, color1,
-/// t)` does), then back. Interpolating in the shader's space is the whole
-/// point of the exercise — a midpoint computed any other way would be a
-/// different color from the one the GPU paints two pixels away, which is
-/// precisely the seam [`Theme::frame_color_at`] exists to prevent.
+/// bearing: `hsla_to_rgba` -> Oklab, mix all four components (alpha included,
+/// exactly as the shader's `mix(color0, color1, t)` does), then back.
+/// Interpolating in the shader's space is the whole point of the exercise — a
+/// midpoint computed any other way is a different color from the one the GPU
+/// paints two pixels away, which is precisely the seam
+/// [`Theme::frame_color_at`] exists to prevent.
+///
+/// **There is deliberately NO gamma decode here, and that is the subtle part.**
+/// The shader hands `hsla_to_rgba`'s output straight to `linear_srgb_to_oklab`
+/// with no transfer function, and its "Hsla to linear RGBA" comment is a
+/// misnomer: the color target is `Bgra8Unorm`, NOT an `*Srgb` format
+/// (gpui_wgpu `wgpu_context.rs`), so those values reach the display unchanged
+/// and are display-space, not light-linear. An earlier draft of this function
+/// inserted `srgb_to_linear`/`linear_to_srgb` around the Oklab step because
+/// that is colorimetrically proper. It was wrong for THIS job: on a neutral
+/// 0.2 -> 0.8 ramp it put the midpoint 0.0496 per channel off what the GPU
+/// paints, i.e. a visible seam wherever a CPU-sampled solid meets a
+/// GPU-painted gradient. Matching the renderer
+/// beats being right about color when the two disagree — the renderer is what
+/// the user sees.
+///
+/// The rest of the color system treats an `Hsla` as display-space sRGB
+/// (`Oklch::from_hsla` decodes), which is correct for the STOPS: they are
+/// painted verbatim onto a non-sRGB target. Only the path BETWEEN stops belongs
+/// to the renderer, and only there do we mimic it.
 ///
 /// Rectangular (not polar) is deliberate: it is what the shader does, and what
 /// CSS `in oklab` does. Polar OKLCH ([`lerp_hsla`]) holds chroma across the arc
@@ -1479,20 +1498,16 @@ fn mix_oklab(a: Hsla, b: Hsla, t: f32) -> Hsla {
     }
     let to_oklab = |color: Hsla| {
         let (r, g, bl) = hsl_to_rgb(color.h, color.s, color.l);
-        oklch::linear_srgb_to_oklab(
-            oklch::srgb_to_linear(r),
-            oklch::srgb_to_linear(g),
-            oklch::srgb_to_linear(bl),
-        )
+        oklch::linear_srgb_to_oklab(r, g, bl)
     };
     let (al, aa, ab) = to_oklab(a);
     let (bl, ba, bb) = to_oklab(b);
     let mix = |x: f32, y: f32| x + (y - x) * t;
-    let (lr, lg, lb) = oklch::oklab_to_linear_srgb(mix(al, bl), mix(aa, ba), mix(ab, bb));
+    let (r, g, bl) = oklch::oklab_to_linear_srgb(mix(al, bl), mix(aa, ba), mix(ab, bb));
     let (h, s, l) = rgb_to_hsl(
-        oklch::linear_to_srgb(lr.clamp(0.0, 1.0)),
-        oklch::linear_to_srgb(lg.clamp(0.0, 1.0)),
-        oklch::linear_to_srgb(lb.clamp(0.0, 1.0)),
+        r.clamp(0.0, 1.0),
+        g.clamp(0.0, 1.0),
+        bl.clamp(0.0, 1.0),
     );
     Hsla {
         h,
@@ -2372,6 +2387,151 @@ mod tests {
         );
     }
 
+    /// An INDEPENDENT transcription of gpui_wgpu `shaders.wgsl` — the WGSL
+    /// read line by line and rewritten in Rust, deliberately NOT calling any
+    /// of the functions under test.
+    ///
+    /// This exists because the first version of the mirror test proved
+    /// nothing: it asserted `mix_oklab` against `mix_oklab`, and every other
+    /// "contract" assertion built its expectation from `GRADIENT_SPACE` or
+    /// compared one CPU result to another. All of them passed while the CPU
+    /// and GPU were 0.0496 per channel apart on a plain neutral ramp — the
+    /// exact seam the contract exists to prevent.
+    /// A mirror test that consults only the thing it mirrors is not a test.
+    ///
+    /// Transcribed steps, from `prepare_gradient_color` and `gradient_color`:
+    ///   color0/1 = hsla_to_rgba(stop)      // NO transfer function applied
+    ///   oklab    = linear_srgb_to_oklab(color)
+    ///   mixed    = mix(oklab0, oklab1, t)  // all four components, incl. alpha
+    ///   out      = oklab_to_linear_srgb(mixed)
+    /// The target is `Bgra8Unorm`, so `out` is what reaches the display.
+    fn shader_oklab_mix(a: Hsla, b: Hsla, t: f32) -> (f32, f32, f32, f32) {
+        // Transcribed from shaders.wgsl `hsla_to_rgba`.
+        fn hsla_to_rgba(c: Hsla) -> (f32, f32, f32) {
+            let h = c.h * 6.0;
+            let chroma = (1.0 - (2.0 * c.l - 1.0).abs()) * c.s;
+            let x = chroma * (1.0 - ((h % 2.0) - 1.0).abs());
+            let m = c.l - chroma / 2.0;
+            let (r, g, b) = if (0.0..1.0).contains(&h) {
+                (chroma, x, 0.0)
+            } else if h < 2.0 {
+                (x, chroma, 0.0)
+            } else if h < 3.0 {
+                (0.0, chroma, x)
+            } else if h < 4.0 {
+                (0.0, x, chroma)
+            } else if h < 5.0 {
+                (x, 0.0, chroma)
+            } else {
+                (chroma, 0.0, x)
+            };
+            (r + m, g + m, b + m)
+        }
+        // Transcribed from shaders.wgsl `linear_srgb_to_oklab`.
+        fn to_oklab(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+            let l = 0.412_221_47 * r + 0.536_332_54 * g + 0.051_445_993 * b;
+            let m = 0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b;
+            let s = 0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b;
+            let (l_, m_, s_) = (l.cbrt(), m.cbrt(), s.cbrt());
+            (
+                0.210_454_26 * l_ + 0.793_617_8 * m_ - 0.004_072_047 * s_,
+                1.977_998_5 * l_ - 2.428_592_2 * m_ + 0.450_593_7 * s_,
+                0.025_904_037 * l_ + 0.782_771_76 * m_ - 0.808_675_77 * s_,
+            )
+        }
+        // Transcribed from shaders.wgsl `oklab_to_linear_srgb`.
+        fn from_oklab(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
+            let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
+            let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
+            let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
+            let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+            (
+                4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_93 * s3,
+                -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_4 * s3,
+                -0.004_196_086 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3,
+            )
+        }
+        let (ar, ag, ab_) = hsla_to_rgba(a);
+        let (br, bg, bb_) = hsla_to_rgba(b);
+        let (al, aa, abb) = to_oklab(ar, ag, ab_);
+        let (bl, ba, bbb) = to_oklab(br, bg, bb_);
+        let mix = |x: f32, y: f32| x + (y - x) * t;
+        let (out_r, out_g, out_b) = from_oklab(mix(al, bl), mix(aa, ba), mix(abb, bbb));
+        (out_r, out_g, out_b, mix(a.a, b.a))
+    }
+
+    /// The gradient contract, measured against the SHADER rather than against
+    /// ourselves: what `mix_oklab` computes must equal what the GPU paints,
+    /// channel for channel, or a CPU-sampled solid seams against the gradient
+    /// it sits beside.
+    #[test]
+    fn cpu_mirror_reproduces_the_shader_channel_for_channel() {
+        let cases = [
+            // A neutral ramp, where a gamma decode shows most.
+            (hsla(0.0, 0.0, 0.2, 1.0), hsla(0.0, 0.0, 0.8, 1.0)),
+            // A real frame pair: two constrained seeds a harmony step apart.
+            (
+                oklch::constrain(0.28, 0.85, 288.0).to_hsla(),
+                oklch::constrain(0.28, 0.85, 324.0).to_hsla(),
+            ),
+            // Glass: a shared sub-1 alpha must travel linearly like the rest.
+            (
+                oklch::constrain(0.42, 0.9, 25.0).to_hsla().alpha(0.4),
+                oklch::constrain(0.42, 0.9, 195.0).to_hsla().alpha(0.4),
+            ),
+        ];
+        // A gamma decode/encode around the Oklab step is colorimetrically
+        // proper, and wrong here because the shader does not do it. That
+        // variant must miss the shader by a visible margin, or this test could
+        // not tell the two apart.
+        let (na, nb) = (hsla(0.0, 0.0, 0.2, 1.0), hsla(0.0, 0.0, 0.8, 1.0));
+        let gamma_decoded_mid = {
+            let to_oklab = |c: Hsla| {
+                let (r, g, b) = hsl_to_rgb(c.h, c.s, c.l);
+                oklch::linear_srgb_to_oklab(
+                    oklch::srgb_to_linear(r),
+                    oklch::srgb_to_linear(g),
+                    oklch::srgb_to_linear(b),
+                )
+            };
+            let (al, aa, ab) = to_oklab(na);
+            let (bl, ba, bb) = to_oklab(nb);
+            let (r, _, _) = oklch::oklab_to_linear_srgb(
+                (al + bl) * 0.5,
+                (aa + ba) * 0.5,
+                (ab + bb) * 0.5,
+            );
+            oklch::linear_to_srgb(r.clamp(0.0, 1.0))
+        };
+        let (shader_mid_r, _, _, _) = shader_oklab_mix(na, nb, 0.5);
+        assert!(
+            (gamma_decoded_mid - shader_mid_r).abs() > 0.04,
+            "the gamma-decoded variant must remain measurably WRONG \
+             ({gamma_decoded_mid} vs shader {shader_mid_r}); if this ever \
+             passes, this test has stopped discriminating"
+        );
+
+        for (a, b) in cases {
+            for step in 0..=10 {
+                let t = step as f32 / 10.0;
+                let got = mix_oklab(a, b, t);
+                let (er, eg, eb, ea) = shader_oklab_mix(a, b, t);
+                let (gr, gg, gb) = hsl_to_rgb(got.h, got.s, got.l);
+                // Endpoints return the stop verbatim, which the shader also
+                // does (t clamps), so they must agree there too.
+                for (label, actual, expected) in
+                    [("r", gr, er), ("g", gg, eg), ("b", gb, eb), ("a", got.a, ea)]
+                {
+                    assert!(
+                        (actual - expected.clamp(0.0, 1.0)).abs() < 1e-5,
+                        "channel {label} at t={t}: cpu {actual} != shader {expected} \
+                         for {a:?} -> {b:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// Component-wise mix in non-linear sRGB, for comparison only: the thing
     /// `mix_oklab` must measurably beat.
     fn mix_srgb_legacy(a: Hsla, b: Hsla, t: f32) -> Hsla {
@@ -2488,6 +2648,34 @@ mod tests {
         ] {
             assert_close(theme.frame_base, theme.frame_color_at(0.5));
         }
+    }
+
+    /// Preset application writes `seed_colors` WITHOUT passing through the
+    /// picker's harmony gateway. That is only sound because a preset is a
+    /// single seed, and a single seed has no relationship to constrain. A
+    /// multi-seed preset would need the gateway.
+    #[test]
+    fn presets_are_single_seed_so_they_cannot_bypass_harmony() {
+        for preset in PRESETS {
+            assert_eq!(
+                preset.space_theme().seed_colors.len(),
+                1,
+                "{} is multi-seed: route preset application through the \
+                 harmony gateway, or the arrangement is unconstrained",
+                preset.name
+            );
+        }
+        // The short ring holds the same presets.
+        for theme in SpaceTheme::preset_ring() {
+            assert_eq!(theme.seed_colors.len(), 1);
+        }
+        let mut custom = three_seed_theme();
+        custom.apply_preset(PRESETS[1]);
+        assert_eq!(
+            custom.seed_colors.len(),
+            1,
+            "applying a preset must REPLACE the arrangement, not extend it"
+        );
     }
 
     /// The identity ramp is ordered light-to-dark, stays inside the aesthetic
