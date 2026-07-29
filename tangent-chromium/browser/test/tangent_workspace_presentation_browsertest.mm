@@ -18,6 +18,7 @@
 #include <variant>
 
 #include "base/check.h"
+#include "base/functional/callback.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -32,9 +33,14 @@
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/sessions/session_service.h"
+#include "chrome/browser/sessions/session_service_factory.h"
+#include "chrome/browser/sessions/session_service_test_helper.h"
+#include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/common/pref_names.h"
@@ -45,6 +51,10 @@
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/prefs/pref_service.h"
+#include "components/sessions/core/command_storage_manager.h"
+#include "components/sessions/core/session_command.h"
+#include "components/sessions/core/session_service_commands.h"
+#include "components/split_tabs/split_tab_id.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/display_context.h"
@@ -100,6 +110,41 @@ std::string DraftOpenedEvent(uint64_t generation) {
   event.Set("generation", static_cast<double>(generation));
   return EventJson(std::move(event));
 }
+
+class SplitChangeRecorder : public TabStripModelObserver {
+ public:
+  explicit SplitChangeRecorder(
+      TabStripModel* model,
+      base::RepeatingClosure on_split_change = base::RepeatingClosure())
+      : model_(model), on_split_change_(std::move(on_split_change)) {
+    model_->AddObserver(this);
+  }
+
+  ~SplitChangeRecorder() override { model_->RemoveObserver(this); }
+
+  void OnSplitTabChanged(const SplitTabChange& change) override {
+    changes_.push_back(change.type);
+    if (on_split_change_) {
+      on_split_change_.Run();
+    }
+  }
+
+  void OnTabStripModelChanged(
+      TabStripModel* /*tab_strip_model*/,
+      const TabStripModelChange& /*change*/,
+      const TabStripSelectionChange& /*selection*/) override {
+    ++model_change_count_;
+  }
+
+  const std::vector<SplitTabChange::Type>& changes() const { return changes_; }
+  size_t model_change_count() const { return model_change_count_; }
+
+ private:
+  raw_ptr<TabStripModel> model_;
+  base::RepeatingClosure on_split_change_;
+  std::vector<SplitTabChange::Type> changes_;
+  size_t model_change_count_ = 0;
+};
 
 class TangentWorkspacePresentationTest : public TangentBrowserTestBase {
  protected:
@@ -438,7 +483,7 @@ IN_PROC_BROWSER_TEST_F(
 
 IN_PROC_BROWSER_TEST_F(
     TangentWorkspacePresentationTest,
-    FailedSplitCreateReplaysExactProductionSelectionReceipt) {
+    FailedSplitCreateLeavesProductionSelectionAndOrderUntouched) {
   const std::string space_id =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
   Browser* host = AddBoundSpace(space_id);
@@ -470,10 +515,9 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_EQ(selection_receipt.active(), 0u);
   ASSERT_EQ(selection_receipt.anchor(), 2u);
 
-  // Production AddToNewSplit moves tab 2 beside the active tab and selects
-  // both panes; production RemoveSplit then deselects its non-active member.
-  // Failing checked attachment after that effect proves rollback replays the
-  // original selected set, active index, and anchor instead of inferring them.
+  // The fallible native attach now precedes AddToNewSplit. Its injected
+  // failure must leave every authoritative model fact untouched; there is no
+  // split mutation or inverse command to reconstruct this receipt.
   service_->FailNextReplaceForTesting();
   base::test::TestFuture<TabSelectionOutcome> created;
   service_->CreateSplit(view_->viewport_id(), proposed_split_tab,
@@ -492,6 +536,197 @@ IN_PROC_BROWSER_TEST_F(
     EXPECT_EQ(model->GetWebContentsAt(index), order_receipt[index].get());
   }
   ExpectSingle(space_id, displayed_tab, host);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    FailedSplitCreatePublishesNoNativeObserverOrSessionEvents) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string displayed_tab = AddTab(host, /*foreground=*/true);
+  AddTab(host, /*foreground=*/false);
+  const std::string proposed_split_tab =
+      AddTab(host, /*foreground=*/false);
+
+  SelectSpace(space_id);
+  SelectTab(displayed_tab);
+  ExpectSingle(space_id, displayed_tab, host);
+
+  TabStripModel* model = host->tab_strip_model();
+  SplitChangeRecorder native_observer(model);
+  SessionService* session_service =
+      SessionServiceFactory::GetForProfileIfExisting(browser()->profile());
+  ASSERT_NE(session_service, nullptr);
+  sessions::CommandStorageManager* command_storage =
+      SessionServiceTestHelper(session_service).command_storage_manager();
+  command_storage->ClearPendingCommands();
+
+  service_->FailNextReplaceForTesting();
+  base::test::TestFuture<TabSelectionOutcome> created;
+  service_->CreateSplit(view_->viewport_id(), proposed_split_tab,
+                        created.GetCallback());
+  EXPECT_EQ(created.Get(), TabSelectionOutcome::kPresentationFailed);
+
+  EXPECT_TRUE(native_observer.changes().empty())
+      << "a failed transaction escaped "
+      << native_observer.changes().size()
+      << " native split observer events";
+  EXPECT_EQ(native_observer.model_change_count(), 0u)
+      << "a failed transaction escaped native move/selection events";
+
+  EXPECT_TRUE(command_storage->pending_commands().empty())
+      << "failed split transaction commands reached SessionService";
+  ExpectSingle(space_id, displayed_tab, host);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    SuccessfulSplitCreatePublishesEventsAfterVerifiedNativeEffect) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string displayed_tab = AddTab(host, /*foreground=*/true);
+  const std::string proposed_split_tab =
+      AddTab(host, /*foreground=*/false);
+
+  SelectSpace(space_id);
+  SelectTab(displayed_tab);
+  TabStripModel* model = host->tab_strip_model();
+  content::WebContents* displayed_contents = TangentTabId::FindInModel(
+      model, base::Uuid::ParseLowercase(displayed_tab));
+  content::WebContents* proposed_contents = TangentTabId::FindInModel(
+      model, base::Uuid::ParseLowercase(proposed_split_tab));
+  ASSERT_NE(displayed_contents, nullptr);
+  ASSERT_NE(proposed_contents, nullptr);
+  bool observer_saw_verified_native_effect = false;
+  SplitChangeRecorder native_observer(
+      model, base::BindRepeating(
+                 [](TangentBrowserView* view, TabStripModel* model,
+                    content::WebContents* displayed,
+                    content::WebContents* proposed, bool* saw_effect) {
+                   TransplantController* transplant =
+                       view->transplant_controller();
+                   const int displayed_index =
+                       model->GetIndexOfWebContents(displayed);
+                   const int proposed_index =
+                       model->GetIndexOfWebContents(proposed);
+                   if (displayed_index == TabStripModel::kNoTab ||
+                       proposed_index == TabStripModel::kNoTab) {
+                     return;
+                   }
+                   const auto displayed_split =
+                       model->GetSplitForTab(displayed_index);
+                   const auto proposed_split =
+                       model->GetSplitForTab(proposed_index);
+                   *saw_effect =
+                       transplant && transplant->is_split() &&
+                       transplant->pane_is_attached(0) &&
+                       transplant->pane_is_attached(1) &&
+                       displayed_split && proposed_split &&
+                       displayed_split == proposed_split;
+                 },
+                 view_.get(), model, displayed_contents, proposed_contents,
+                 &observer_saw_verified_native_effect));
+  SessionService* session_service =
+      SessionServiceFactory::GetForProfileIfExisting(browser()->profile());
+  ASSERT_NE(session_service, nullptr);
+  sessions::CommandStorageManager* command_storage =
+      SessionServiceTestHelper(session_service).command_storage_manager();
+  command_storage->ClearPendingCommands();
+
+  base::test::TestFuture<TabSelectionOutcome> created;
+  service_->CreateSplit(view_->viewport_id(), proposed_split_tab,
+                        created.GetCallback());
+  EXPECT_EQ(created.Get(), TabSelectionOutcome::kSelected);
+
+  ASSERT_EQ(native_observer.changes().size(), 1u);
+  EXPECT_EQ(native_observer.changes()[0], SplitTabChange::Type::kAdded);
+  EXPECT_TRUE(observer_saw_verified_native_effect);
+
+  const auto split_membership_command =
+      sessions::CreateSplitTabCommand(SessionID::NewUnique(), std::nullopt);
+  const split_tabs::SplitTabId dummy_split_id =
+      split_tabs::SplitTabId::GenerateNew();
+  const split_tabs::SplitTabVisualData dummy_visual_data;
+  const auto split_visuals_command =
+      sessions::CreateSplitTabDataUpdateCommand(dummy_split_id,
+                                                &dummy_visual_data);
+  size_t persisted_split_commands = 0;
+  for (const auto& command : command_storage->pending_commands()) {
+    if (command->id() == split_membership_command->id() ||
+        command->id() == split_visuals_command->id()) {
+      ++persisted_split_commands;
+    }
+  }
+  EXPECT_EQ(persisted_split_commands, 3u);
+  EXPECT_NE(ExpectSplit(space_id, displayed_tab, proposed_split_tab,
+                       displayed_tab, host),
+            nullptr);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    FailedSplitCloseLeavesExtensionReachableSelectionUntouched) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string displayed_tab = AddTab(host, /*foreground=*/true);
+  const std::string proposed_split_tab =
+      AddTab(host, /*foreground=*/false);
+  AddTab(host, /*foreground=*/false);
+
+  SelectSpace(space_id);
+  SelectTab(displayed_tab);
+  base::test::TestFuture<TabSelectionOutcome> created;
+  service_->CreateSplit(view_->viewport_id(), proposed_split_tab,
+                        created.GetCallback());
+  ASSERT_EQ(created.Get(), TabSelectionOutcome::kSelected);
+  ASSERT_NE(ExpectSplit(space_id, displayed_tab, proposed_split_tab,
+                       displayed_tab, host),
+            nullptr);
+
+  // This is the exact tabs.highlight/tabs.update(highlighted) mutation
+  // gateway for an ordinary Tangent logical tab. It always makes the active
+  // tab the anchor, even while constructing a nontrivial multi-selection.
+  TabStripModel* model = host->tab_strip_model();
+  TabListInterface* tab_list = TabListInterface::From(host);
+  ASSERT_NE(tab_list, nullptr);
+  const int active_index = model->active_index();
+  ASSERT_NE(active_index, TabStripModel::kNoTab);
+  std::set<tabs::TabHandle> highlighted;
+  for (tabs::TabInterface* tab : tab_list->GetAllTabs()) {
+    highlighted.insert(tab->GetHandle());
+  }
+  tab_list->HighlightTabs(model->GetTabAtIndex(active_index)->GetHandle(),
+                          highlighted);
+  const ui::ListSelectionModel selection_receipt =
+      model->selection_model().GetListSelectionModel();
+  ASSERT_EQ(selection_receipt.size(), 3u);
+  ASSERT_EQ(selection_receipt.active(),
+            static_cast<size_t>(active_index));
+  ASSERT_EQ(selection_receipt.anchor(),
+            static_cast<size_t>(active_index));
+
+  service_->FailNextReplaceForTesting();
+  base::test::TestFuture<TabSelectionOutcome> closed;
+  service_->CloseSplit(view_->viewport_id(), closed.GetCallback());
+  EXPECT_EQ(closed.Get(), TabSelectionOutcome::kPresentationFailed);
+
+  const ui::ListSelectionModel& after =
+      model->selection_model().GetListSelectionModel();
+  EXPECT_EQ(after, selection_receipt)
+      << "before: " << selection_receipt.ToString()
+      << " after: " << after.ToString();
+  EXPECT_NE(ExpectSplit(space_id, displayed_tab, proposed_split_tab,
+                       displayed_tab, host),
+            nullptr);
   ExpectSystemInvariants();
 }
 

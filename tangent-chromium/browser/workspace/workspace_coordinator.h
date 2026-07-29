@@ -266,8 +266,8 @@ class PresentationBackend {
       bool require_target,
       const std::vector<TabId>& excluded_tabs) = 0;
   // Exact host-model split transactions. Implementations validate both ids in
-  // `host`, perform AddToNewSplit/RemoveSplit, attach the exact resulting
-  // presentation, and roll the host-model mutation back if attachment fails.
+  // `host`, attach and verify the requested native presentation first, then
+  // commit AddToNewSplit/RemoveSplit and report the exact result.
   virtual PresentationReplaceResult CreateSplit(
       const ViewportId& viewport_id,
       HostHandle host,
@@ -281,8 +281,8 @@ class PresentationBackend {
       const ProfileKey& profile_key,
       const DisplayedSplit& displayed_split,
       const std::vector<TabId>& excluded_tabs) = 0;
-  // LAW 2 barrier around split TabStripModel effects. Production delegates to
-  // ExtensionTopology; fakes may keep the no-op defaults.
+  // Suppresses Tangent's derived extension projection while the exact split
+  // native effect and model commit complete.
   virtual void BeginModelMutationSuppression();
   virtual void EndModelMutationSuppression();
   // Production-boundary failure injection: split creation needs to fail the

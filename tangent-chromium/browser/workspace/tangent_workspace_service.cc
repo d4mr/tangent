@@ -4,6 +4,7 @@
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <optional>
 #include <set>
@@ -190,66 +191,6 @@ bool RestoreSelection(TabStripModel* model,
   selection.set_anchor(receipt.anchor_index);
   return RestoreSelection(model, selection) &&
          CaptureSelection(model) == receipt;
-}
-
-// Split-create rollback ledger:
-// facts/owner — split membership, tab order, and selection remain solely in
-// the host TabStripModel; gateway — coordinator CreateSplit calls this one
-// production effect under its LAW 2 emission barrier; receipt/rollback — the
-// exact created split id, tab identities/order, selected set, active index,
-// and anchor are replayed and verified; two windows/publication — claims were
-// validated before this effect, and failure publishes nothing.
-struct SplitCreationReceipt {
-  std::vector<raw_ptr<content::WebContents>> tab_order;
-  ui::ListSelectionModel selection;
-};
-
-SplitCreationReceipt CaptureSplitCreationReceipt(TabStripModel* model) {
-  SplitCreationReceipt receipt;
-  receipt.tab_order.reserve(model->count());
-  for (int index = 0; index < model->count(); ++index) {
-    receipt.tab_order.push_back(model->GetWebContentsAt(index));
-  }
-  receipt.selection = model->selection_model().GetListSelectionModel();
-  return receipt;
-}
-
-bool ReplaySplitCreationReceipt(
-    TabStripModel* model,
-    split_tabs::SplitTabId created_split_id,
-    const SplitCreationReceipt& receipt) {
-  // LAW 3: retire the exact split created by this transaction, restore the
-  // tabs by captured identity, then replay selection verbatim. RemoveSplit
-  // alone is not rollback: it drops every selected non-active split member.
-  if (model->ContainsSplit(created_split_id)) {
-    model->RemoveSplit(created_split_id);
-  }
-  bool order_replayable =
-      !model->ContainsSplit(created_split_id) &&
-      model->count() == static_cast<int>(receipt.tab_order.size());
-  for (content::WebContents* contents : receipt.tab_order) {
-    order_replayable &=
-        model->GetIndexOfWebContents(contents) != TabStripModel::kNoTab;
-  }
-  if (order_replayable) {
-    for (size_t index = 0; index < receipt.tab_order.size(); ++index) {
-      const int current =
-          model->GetIndexOfWebContents(receipt.tab_order[index]);
-      if (current != static_cast<int>(index)) {
-        model->MoveWebContentsAt(current, static_cast<int>(index),
-                                 /*select_after_move=*/false);
-      }
-    }
-  }
-  bool order_restored = order_replayable;
-  for (size_t index = 0; index < receipt.tab_order.size(); ++index) {
-    order_restored &=
-        model->GetIndexOfWebContents(receipt.tab_order[index]) ==
-        static_cast<int>(index);
-  }
-  const bool selection_restored =
-      order_restored && RestoreSelection(model, receipt.selection);
-  return order_restored && selection_restored;
 }
 
 bool UndoTabModelBetweenFavoriteHosts(
@@ -1197,39 +1138,84 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
         other_index == TabStripModel::kNoTab ||
         model->active_index() != displayed_index ||
         model->GetSplitForTab(displayed_index) ||
-        model->GetSplitForTab(other_index)) {
+        model->GetSplitForTab(other_index) ||
+        std::ranges::contains(excluded_tabs, displayed_tab) ||
+        std::ranges::contains(excluded_tabs, other_tab)) {
       return {};
     }
 
-    // AddToNewSplit selects both panes and may reorder the proposed pane.
-    // Capture every TabStripModel fact it can disturb before the effect so a
-    // failure replays one exact receipt under the coordinator's LAW 2 barrier.
-    const SplitCreationReceipt receipt = CaptureSplitCreationReceipt(model);
+    TangentBrowserView* view = ResolveViewportView(viewport_id.value());
+    TransplantController* transplant =
+        view ? view->transplant_controller() : nullptr;
+    if (!transplant ||
+        std::exchange(fail_next_replace_for_testing_, false)) {
+      return {};
+    }
+
+    // AddToNewSplit inserts the active index into the sorted requested
+    // indices. Compute that deterministic visual order before the split fact
+    // exists so the fallible native effect can be verified before commit.
+    const std::array<TransplantPane, 2> panes =
+        displayed_index < other_index
+            ? std::array{TransplantPane{displayed, browser},
+                         TransplantPane{other, browser}}
+            : std::array{TransplantPane{other, browser},
+                         TransplantPane{displayed, browser}};
+    const int active_pane = panes[0].contents == displayed ? 0 : 1;
+    constexpr double kInitialSplitRatio = 0.5;
+    bool previous_restored = true;
+    if (!transplant->ReplaceAttachedSplit(
+            panes, active_pane, kInitialSplitRatio, &previous_restored)) {
+      PresentationReplaceResult failed;
+      failed.previous_restored = previous_restored;
+      return failed;
+    }
+    if (transplant->pane_count() != 2 ||
+        transplant->active_pane() != active_pane ||
+        transplant->pane_contents(0) != panes[0].contents ||
+        transplant->pane_contents(1) != panes[1].contents ||
+        !transplant->pane_is_attached(0) ||
+        !transplant->pane_is_attached(1)) {
+      PresentationReplaceResult failed;
+      failed.previous_restored =
+          transplant->ReplaceAttached(displayed, browser) &&
+          transplant->pane_count() == 1 &&
+          transplant->pane_contents(0) == displayed &&
+          transplant->pane_is_attached(0);
+      return failed;
+    }
+
+    // The model commit is now infallible under the coordinator's synchronous
+    // FIFO dispatch. Keeping it after native verification also confines
+    // RecordSplitTabCreated/LogSplitViewCreatedUKM to successful creates.
     const split_tabs::SplitTabId split_id = model->AddToNewSplit(
         {other_index},
         split_tabs::SplitTabVisualData(
-            split_tabs::SplitTabLayout::kSideBySide, 0.5),
+            split_tabs::SplitTabLayout::kSideBySide, kInitialSplitRatio),
         split_tabs::SplitTabCreatedSource::kTabContextMenu);
-    PresentationReplaceResult result =
-        Replace(viewport_id, host, host, profile_key, displayed_tab,
-                /*require_target=*/true, excluded_tabs);
-    if (!result.success || !result.displayed_split ||
-        result.displayed_split->split_id.value() != split_id.ToString()) {
-      const bool model_restored =
-          ReplaySplitCreationReceipt(model, split_id, receipt);
-      if (result.success) {
-        // Replace reported a presentation other than the exact split created
-        // above. The host receipt is restored, but the native effect is not a
-        // verified replay of the prior Single presentation.
-        result.success = false;
-        result.previous_restored = false;
-      } else if (!model_restored) {
-        // A failed host receipt replay cannot be reported as a successful
-        // transaction rollback even when native Replace restored its effect.
-        result.previous_restored = false;
-      }
-      return result;
-    }
+    split_tabs::SplitTabData* committed = model->GetSplitData(split_id);
+    CHECK(committed);
+    const std::vector<tabs::TabInterface*> committed_tabs =
+        committed->ListTabs();
+    CHECK_EQ(committed_tabs.size(), 2u);
+    CHECK_EQ(committed_tabs[0]->GetContents(), panes[0].contents);
+    CHECK_EQ(committed_tabs[1]->GetContents(), panes[1].contents);
+    CHECK(model->GetSplitForTab(
+              model->GetIndexOfWebContents(panes[0].contents)) == split_id);
+    CHECK(model->GetSplitForTab(
+              model->GetIndexOfWebContents(panes[1].contents)) == split_id);
+
+    const auto displayed_for = [&](content::WebContents* contents) {
+      return DisplayedTab{contents == displayed ? displayed_tab : other_tab,
+                          /*is_favorite=*/false};
+    };
+    PresentationReplaceResult result;
+    result.success = true;
+    result.displayed_split = DisplayedSplit{
+        TabId(split_id.ToString()),
+        {displayed_for(panes[0].contents),
+         displayed_for(panes[1].contents)},
+        active_pane};
     return result;
   }
 
@@ -1249,8 +1235,12 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
       return {};
     }
     TabStripModel* model = browser->tab_strip_model();
-    content::WebContents* active = ResolveTabInHost(
-        browser, displayed_split.panes[displayed_split.active_pane].tab_id);
+    content::WebContents* first =
+        ResolveTabInHost(browser, displayed_split.panes[0].tab_id);
+    content::WebContents* second =
+        ResolveTabInHost(browser, displayed_split.panes[1].tab_id);
+    content::WebContents* active =
+        displayed_split.active_pane == 0 ? first : second;
     const int active_index = model->GetIndexOfWebContents(active);
     const std::optional<split_tabs::SplitTabId> split_id =
         active_index == TabStripModel::kNoTab
@@ -1259,28 +1249,64 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
     split_tabs::SplitTabData* split_data =
         split_id ? model->GetSplitData(*split_id) : nullptr;
     if (!split_id || split_id->ToString() != displayed_split.split_id.value() ||
-        !split_data) {
+        !split_data || !first || !second || first == second ||
+        std::ranges::contains(excluded_tabs,
+                              displayed_split.panes[0].tab_id) ||
+        std::ranges::contains(excluded_tabs,
+                              displayed_split.panes[1].tab_id)) {
       return {};
     }
-    std::vector<int> indices;
-    for (tabs::TabInterface* tab : split_data->ListTabs()) {
-      indices.push_back(model->GetIndexOfTab(tab));
-    }
-    if (indices.size() != 2 ||
-        std::ranges::contains(indices, TabStripModel::kNoTab)) {
+    const std::vector<tabs::TabInterface*> split_tabs = split_data->ListTabs();
+    if (split_tabs.size() != 2 ||
+        split_tabs[0]->GetContents() != first ||
+        split_tabs[1]->GetContents() != second) {
       return {};
     }
-    std::ranges::sort(indices);
-    const split_tabs::SplitTabVisualData visual_data =
-        *split_data->visual_data();
+
+    TangentBrowserView* view = ResolveViewportView(viewport_id.value());
+    TransplantController* transplant =
+        view ? view->transplant_controller() : nullptr;
+    if (!transplant ||
+        std::exchange(fail_next_replace_for_testing_, false)) {
+      return {};
+    }
+    bool previous_restored = true;
+    if (!transplant->ReplaceAttached(active, browser, &previous_restored)) {
+      PresentationReplaceResult failed;
+      failed.previous_restored = previous_restored;
+      return failed;
+    }
+    if (transplant->pane_count() != 1 || transplant->active_pane() != 0 ||
+        transplant->pane_contents(0) != active ||
+        transplant->pane_contents(1) ||
+        !transplant->pane_is_attached(0)) {
+      const std::array<TransplantPane, 2> prior_panes{
+          TransplantPane{first, browser}, TransplantPane{second, browser}};
+      PresentationReplaceResult failed;
+      const bool restored = transplant->ReplaceAttachedSplit(
+          prior_panes, displayed_split.active_pane,
+          split_data->visual_data()->split_ratio());
+      failed.previous_restored =
+          restored && transplant->pane_count() == 2 &&
+          transplant->active_pane() == displayed_split.active_pane &&
+          transplant->pane_contents(0) == first &&
+          transplant->pane_contents(1) == second &&
+          transplant->pane_is_attached(0) &&
+          transplant->pane_is_attached(1);
+      return failed;
+    }
+
+    // Native Single is observable and checked before the authoritative split
+    // membership changes, so a failed close has no model state to restore.
     model->RemoveSplit(*split_id);
-    PresentationReplaceResult result = Replace(
-        viewport_id, host, host, profile_key,
-        displayed_split.panes[displayed_split.active_pane].tab_id,
-        /*require_target=*/true, excluded_tabs);
-    if (!result.success) {
-      model->RestoreSplit(*split_id, indices, visual_data);
-    }
+    CHECK(!model->ContainsSplit(*split_id));
+    CHECK(!model->GetSplitForTab(model->GetIndexOfWebContents(first)));
+    CHECK(!model->GetSplitForTab(model->GetIndexOfWebContents(second)));
+
+    PresentationReplaceResult result;
+    result.success = true;
+    result.displayed_tab =
+        displayed_split.panes[displayed_split.active_pane];
     return result;
   }
 
