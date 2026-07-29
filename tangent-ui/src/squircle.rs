@@ -256,11 +256,16 @@ pub fn palette_stroke(radius: Pixels, width: Pixels, colors: Vec<Hsla>) -> Div {
                     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                         window.paint_path(
                             path.clone(),
+                            // Favicon-derived stops are arbitrary hues, which
+                            // is exactly where an sRGB walk sags through a
+                            // desaturated midpoint. Same gradient contract as
+                            // the frame (`theme::GRADIENT_SPACE`).
                             linear_gradient(
                                 90.0,
                                 linear_color_stop(pair[0], from),
                                 linear_color_stop(pair[1], to),
-                            ),
+                            )
+                            .color_space(crate::theme::GRADIENT_SPACE),
                         );
                     });
                 }

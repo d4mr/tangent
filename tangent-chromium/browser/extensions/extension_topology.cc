@@ -29,6 +29,10 @@ bool IsValid(LogicalWindowId id) {
   return SessionID::IsValidValue(id.value());
 }
 
+std::string ProfileKeyFor(Profile* profile) {
+  return profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
+}
+
 }  // namespace
 
 ExtensionTopology::DerivedWindowState::DerivedWindowState() = default;
@@ -51,7 +55,7 @@ class ExtensionTopology::TabLifetimeObserver final
     : public content::WebContentsObserver {
  public:
   TabLifetimeObserver(ExtensionTopology* owner,
-                      TangentTabUuid tab_id,
+                      ProfileScopedTabId tab_id,
                       content::WebContents* contents)
       : content::WebContentsObserver(contents), owner_(owner), tab_id_(tab_id) {
     CHECK(owner_);
@@ -84,7 +88,7 @@ class ExtensionTopology::TabLifetimeObserver final
 
  private:
   const raw_ptr<ExtensionTopology> owner_;
-  const TangentTabUuid tab_id_;
+  const ProfileScopedTabId tab_id_;
   bool finished_ = false;
   bool destruction_callback_active_ = false;
 };
@@ -215,9 +219,19 @@ std::vector<LogicalWindowSnapshot> ExtensionTopology::WindowsForProfile(
 }
 
 std::optional<LogicalTabSnapshot> ExtensionTopology::TabByUuid(
+    Profile* profile,
     const TangentTabUuid& tab_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!source_) {
+  if (!profile || !tab_id.value().is_valid()) {
+    return std::nullopt;
+  }
+  return TabByKey(ProfileScopedTabId{ProfileKeyFor(profile), tab_id});
+}
+
+std::optional<LogicalTabSnapshot> ExtensionTopology::TabByKey(
+    const ProfileScopedTabId& tab_id) {
+  if (!source_ || tab_id.profile_key.empty() ||
+      !tab_id.tab_id.value().is_valid()) {
     return std::nullopt;
   }
   for (const SpaceUuid& space_id : source_->Spaces()) {
@@ -226,7 +240,9 @@ std::optional<LogicalTabSnapshot> ExtensionTopology::TabByUuid(
       continue;
     }
     for (LogicalTabSnapshot& tab : projection->tabs) {
-      if (tab.tangent_tab_id == tab_id) {
+      if (tab.profile &&
+          ProfileKeyFor(tab.profile.get()) == tab_id.profile_key &&
+          tab.tangent_tab_id == tab_id.tab_id) {
         return std::move(tab);
       }
     }
@@ -241,7 +257,7 @@ std::optional<LogicalTabSnapshot> ExtensionTopology::TabByExtensionId(
   if (it == tab_by_extension_id_.end()) {
     return std::nullopt;
   }
-  return TabByUuid(it->second);
+  return TabByKey(it->second);
 }
 
 std::optional<LogicalTabSnapshot> ExtensionTopology::TabForContents(
@@ -325,7 +341,9 @@ ExtensionTopology::ProjectSpace(const SpaceUuid& space_id) {
   for (const DerivedTabFacts& facts : derived->tabs) {
     if (facts.contents) {
       EnsureTabIndexed(
-          TangentTabUuid(TangentTabId::GetOrCreate(facts.contents)),
+          ProfileScopedTabId{
+              ProfileKeyFor(profile),
+              TangentTabUuid(TangentTabId::GetOrCreate(facts.contents))},
           facts.contents, profile);
       window_contents.insert(reinterpret_cast<uintptr_t>(facts.contents.get()));
     }
@@ -344,8 +362,9 @@ ExtensionTopology::ProjectSpace(const SpaceUuid& space_id) {
       continue;
     }
     const TangentTabUuid tab_uuid(TangentTabId::GetOrCreate(contents));
+    const ProfileScopedTabId scoped_tab_id{ProfileKeyFor(profile), tab_uuid};
     const TabIndexRecord& tab_record =
-        EnsureTabIndexed(tab_uuid, contents, profile);
+        EnsureTabIndexed(scoped_tab_id, contents, profile);
 
     LogicalTabSnapshot tab;
     tab.tangent_tab_id = tab_uuid;
@@ -381,16 +400,26 @@ ExtensionTopology::ProjectSpace(const SpaceUuid& space_id) {
 }
 
 ExtensionTopology::TabIndexRecord& ExtensionTopology::EnsureTabIndexed(
-    const TangentTabUuid& tab_id,
+    const ProfileScopedTabId& tab_id,
     content::WebContents* contents,
     Profile* profile) {
   CHECK(contents);
   CHECK(profile);
+  CHECK_EQ(tab_id.profile_key, ProfileKeyFor(profile));
+  CHECK_EQ(Profile::FromBrowserContext(contents->GetBrowserContext()), profile);
   const uintptr_t contents_key = reinterpret_cast<uintptr_t>(contents);
   auto it = tab_index_.find(tab_id);
   if (it != tab_index_.end()) {
     TabIndexRecord& record = it->second;
     if (record.contents_key != contents_key) {
+      const base::Uuid* old_contents_id =
+          record.contents ? TangentTabId::Get(record.contents.get()) : nullptr;
+      // A same-profile live duplicate was rejected at TangentTabId::Restore.
+      // Rebinding is reserved for identity migration/restoration after the old
+      // carrier released its id; silently replacing a still-live carrier
+      // would recreate the order-dependent index defect.
+      CHECK(!old_contents_id ||
+            *old_contents_id != tab_id.tab_id.value());
       // The durable UUID resurfaced on a new WebContents (e.g. restored after
       // the old contents was destroyed). Keep the stable extension id and
       // rebind the contents key.
@@ -426,7 +455,8 @@ ExtensionTopology::TabIndexRecord& ExtensionTopology::EnsureTabIndexed(
   return inserted->second;
 }
 
-void ExtensionTopology::EraseTabIndexEntry(const TangentTabUuid& tab_id) {
+void ExtensionTopology::EraseTabIndexEntry(
+    const ProfileScopedTabId& tab_id) {
   auto it = tab_index_.find(tab_id);
   if (it == tab_index_.end()) {
     return;
@@ -718,7 +748,8 @@ void ExtensionTopology::ReconcileLifetimeObservers() {
   }
 }
 
-void ExtensionTopology::OnTabWebContentsDestroyed(TangentTabUuid tab_id) {
+void ExtensionTopology::OnTabWebContentsDestroyed(
+    ProfileScopedTabId tab_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   EraseTabIndexEntry(tab_id);
   // The emitted cache may still reference the destroyed tab; re-deriving no
@@ -727,7 +758,7 @@ void ExtensionTopology::OnTabWebContentsDestroyed(TangentTabUuid tab_id) {
 }
 
 void ExtensionTopology::RemoveFinishedTabLifetimeObserver(
-    TangentTabUuid tab_id) {
+    ProfileScopedTabId tab_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   auto it = tab_lifetime_observers_.find(tab_id);
   if (it != tab_lifetime_observers_.end() &&
@@ -762,13 +793,13 @@ void ExtensionTopology::OnProfileWillBeDestroyed(Profile* profile) {
       ++it;
     }
   }
-  std::vector<TangentTabUuid> tabs_to_retire;
+  std::vector<ProfileScopedTabId> tabs_to_retire;
   for (const auto& [tab_id, record] : tab_index_) {
     if (record.profile.get() == profile) {
       tabs_to_retire.push_back(tab_id);
     }
   }
-  for (const TangentTabUuid& tab_id : tabs_to_retire) {
+  for (const ProfileScopedTabId& tab_id : tabs_to_retire) {
     EraseTabIndexEntry(tab_id);
   }
   ReconcileLifetimeObservers();

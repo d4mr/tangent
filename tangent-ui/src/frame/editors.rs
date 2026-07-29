@@ -308,30 +308,20 @@ impl BrowserFrame {
                                 // there's nothing to persist (pristine), and it
                                 // flashes "Saved" for 800ms after a commit.
                                 let active = dirty || saved_flash;
-                                let mut save = div()
-                                    .id("boost-save")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
+                                let mut save =
+                                    components::primary_button("boost-save", theme, active)
                                     .h(px(28.0))
                                     .px(px(14.0))
                                     .rounded(theme.radius.md)
-                                    .text_size(theme.text.sidebar_row)
-                                    .font_weight(gpui::FontWeight::SEMIBOLD);
+                                    .text_size(theme.text.sidebar_row);
                                 if active {
                                     save = save
-                                        .cursor_pointer()
-                                        .bg(theme.accent)
-                                        .text_color(theme.on_accent)
-                                        .hover(|s| s.bg(theme.accent_hover))
                                         .on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, _, cx| {
                                                 this.save_boost(cx);
                                             }),
                                         );
-                                } else {
-                                    save = save.bg(theme.input_bg).text_color(theme.text_disabled);
                                 }
                                 save.child(if saved_flash { "Saved" } else { "Save" })
                             }),

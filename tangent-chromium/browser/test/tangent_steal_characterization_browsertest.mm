@@ -28,6 +28,7 @@
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "tangent/browser/test/tangent_browser_test_base.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
@@ -39,7 +40,7 @@
 namespace tangent {
 namespace {
 
-class TangentStealCharacterizationTest : public InProcessBrowserTest {
+class TangentStealCharacterizationTest : public TangentBrowserTestBase {
  protected:
   // Creates a hidden kSpace host with two about:blank tabs; tab 0 is active
   // (the foreground insert bound it), tab 1 is model-inactive and its NSView

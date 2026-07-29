@@ -314,7 +314,7 @@ impl Render for TopBar {
         // For slicing the window-space frame gradient (the gutter is the
         // gradient's top band).
         let viewport_height = window.viewport_size().height;
-        let draft_open = self.space_draft.borrow().is_open();
+        let draft_open = self.space_draft.borrow().is_presented();
         let (projection, strip_surface, host_loading_generation, host_reload_generation) = {
             let state = self.state.borrow();
             let surface = if draft_open || state.empty_state {

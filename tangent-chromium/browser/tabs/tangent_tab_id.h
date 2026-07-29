@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 
+#include "base/memory/raw_ptr.h"
 #include "base/uuid.h"
 #include "content/public/browser/web_contents_user_data.h"
 
@@ -35,8 +36,10 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId> {
   static const base::Uuid& GetOrCreate(content::WebContents* contents);
 
   // Stamps a persisted identity before the restored tab enters a TabStrip.
-  // Returns false for invalid UUIDs or if a different identity is already
-  // attached; UUID replacement is forbidden.
+  // Returns false for invalid UUIDs, if a different identity is already
+  // attached, or if another live WebContents in the same profile already
+  // carries the UUID. UUID replacement and same-profile duplicates are
+  // forbidden; equal durable UUIDs in different profiles are valid.
   static bool Restore(content::WebContents* contents, const base::Uuid& uuid);
 
   // Carries the durable identity across a contents-replace (tab discard:
@@ -85,6 +88,8 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId> {
   friend class content::WebContentsUserData<TangentTabId>;
   WEB_CONTENTS_USER_DATA_KEY_DECL();
 
+  const std::string profile_key_;
+  const raw_ptr<content::WebContents> contents_;
   const base::Uuid value_;
 };
 

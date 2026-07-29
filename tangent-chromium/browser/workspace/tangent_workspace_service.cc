@@ -15,6 +15,7 @@
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
 #include "base/strings/string_number_conversions.h"
@@ -149,6 +150,27 @@ FavoriteHostSelectionReceipt CaptureSelection(TabStripModel* model) {
 }
 
 bool RestoreSelection(TabStripModel* model,
+                      const ui::ListSelectionModel& receipt) {
+  if (!receipt.active()) {
+    return receipt.empty() && !receipt.anchor() &&
+           model->selection_model().GetListSelectionModel() == receipt;
+  }
+  if (!receipt.anchor() || receipt.empty() ||
+      *receipt.active() >= static_cast<size_t>(model->count()) ||
+      std::ranges::any_of(receipt.selected_indices(),
+                          [model](size_t index) {
+                            return index >= static_cast<size_t>(model->count());
+                          }) ||
+      *receipt.anchor() >= static_cast<size_t>(model->count()) ||
+      !receipt.IsSelected(*receipt.active()) ||
+      !receipt.IsSelected(*receipt.anchor())) {
+    return false;
+  }
+  model->SetSelectionFromModel(receipt);
+  return model->selection_model().GetListSelectionModel() == receipt;
+}
+
+bool RestoreSelection(TabStripModel* model,
                       const FavoriteHostSelectionReceipt& receipt) {
   if (std::ranges::any_of(receipt.selected_indices,
                           [model](size_t index) {
@@ -166,8 +188,68 @@ bool RestoreSelection(TabStripModel* model,
   }
   selection.set_active(receipt.active_index);
   selection.set_anchor(receipt.anchor_index);
-  model->SetSelectionFromModel(std::move(selection));
-  return CaptureSelection(model) == receipt;
+  return RestoreSelection(model, selection) &&
+         CaptureSelection(model) == receipt;
+}
+
+// Split-create rollback ledger:
+// facts/owner — split membership, tab order, and selection remain solely in
+// the host TabStripModel; gateway — coordinator CreateSplit calls this one
+// production effect under its LAW 2 emission barrier; receipt/rollback — the
+// exact created split id, tab identities/order, selected set, active index,
+// and anchor are replayed and verified; two windows/publication — claims were
+// validated before this effect, and failure publishes nothing.
+struct SplitCreationReceipt {
+  std::vector<raw_ptr<content::WebContents>> tab_order;
+  ui::ListSelectionModel selection;
+};
+
+SplitCreationReceipt CaptureSplitCreationReceipt(TabStripModel* model) {
+  SplitCreationReceipt receipt;
+  receipt.tab_order.reserve(model->count());
+  for (int index = 0; index < model->count(); ++index) {
+    receipt.tab_order.push_back(model->GetWebContentsAt(index));
+  }
+  receipt.selection = model->selection_model().GetListSelectionModel();
+  return receipt;
+}
+
+bool ReplaySplitCreationReceipt(
+    TabStripModel* model,
+    split_tabs::SplitTabId created_split_id,
+    const SplitCreationReceipt& receipt) {
+  // LAW 3: retire the exact split created by this transaction, restore the
+  // tabs by captured identity, then replay selection verbatim. RemoveSplit
+  // alone is not rollback: it drops every selected non-active split member.
+  if (model->ContainsSplit(created_split_id)) {
+    model->RemoveSplit(created_split_id);
+  }
+  bool order_replayable =
+      !model->ContainsSplit(created_split_id) &&
+      model->count() == static_cast<int>(receipt.tab_order.size());
+  for (content::WebContents* contents : receipt.tab_order) {
+    order_replayable &=
+        model->GetIndexOfWebContents(contents) != TabStripModel::kNoTab;
+  }
+  if (order_replayable) {
+    for (size_t index = 0; index < receipt.tab_order.size(); ++index) {
+      const int current =
+          model->GetIndexOfWebContents(receipt.tab_order[index]);
+      if (current != static_cast<int>(index)) {
+        model->MoveWebContentsAt(current, static_cast<int>(index),
+                                 /*select_after_move=*/false);
+      }
+    }
+  }
+  bool order_restored = order_replayable;
+  for (size_t index = 0; index < receipt.tab_order.size(); ++index) {
+    order_restored &=
+        model->GetIndexOfWebContents(receipt.tab_order[index]) ==
+        static_cast<int>(index);
+  }
+  const bool selection_restored =
+      order_restored && RestoreSelection(model, receipt.selection);
+  return order_restored && selection_restored;
 }
 
 bool UndoTabModelBetweenFavoriteHosts(
@@ -839,6 +921,11 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
 // host-active / nearest-by-index fallbacks.
 class ProductionPresentationBackend : public workspace::PresentationBackend {
  public:
+  void FailNextReplaceForTesting() override {
+    CHECK_IS_TEST();
+    fail_next_replace_for_testing_ = true;
+  }
+
   void FailNextReplaceAndDetachForTesting() override {
     CHECK_IS_TEST();
     fail_next_replace_for_testing_ = true;
@@ -906,9 +993,10 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
     };
     // Resolves a requested tab id across the two structurally legal hosts.
     // Phase 4.3 deleted the favorites-host-first shadow preference together
-    // with every duplicate path: ids are unique across hosts, so the
-    // ordinary committed host lookup needs no exceptional outranking rule.
-    // Excluded (claimed-elsewhere) instances resolve to null.
+    // with every duplicate path: ids are unique across these two hosts within
+    // `profile_key`, so the ordinary committed host lookup needs no
+    // exceptional outranking rule. Excluded (claimed-elsewhere) instances are
+    // already filtered to that same profile namespace and resolve to null.
     const auto resolve_by_id = [&](const TabId& tab) -> content::WebContents* {
       if (content::WebContents* in_host = ResolveTabInHost(target, tab)) {
         if (excluded(in_host)) {
@@ -1113,11 +1201,10 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
       return {};
     }
 
-    std::vector<content::WebContents*> original_order;
-    original_order.reserve(model->count());
-    for (int index = 0; index < model->count(); ++index) {
-      original_order.push_back(model->GetWebContentsAt(index));
-    }
+    // AddToNewSplit selects both panes and may reorder the proposed pane.
+    // Capture every TabStripModel fact it can disturb before the effect so a
+    // failure replays one exact receipt under the coordinator's LAW 2 barrier.
+    const SplitCreationReceipt receipt = CaptureSplitCreationReceipt(model);
     const split_tabs::SplitTabId split_id = model->AddToNewSplit(
         {other_index},
         split_tabs::SplitTabVisualData(
@@ -1128,20 +1215,17 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
                 /*require_target=*/true, excluded_tabs);
     if (!result.success || !result.displayed_split ||
         result.displayed_split->split_id.value() != split_id.ToString()) {
-      if (model->ContainsSplit(split_id)) {
-        model->RemoveSplit(split_id);
-      }
-      for (size_t index = 0; index < original_order.size(); ++index) {
-        const int current =
-            model->GetIndexOfWebContents(original_order[index]);
-        if (current != TabStripModel::kNoTab &&
-            current != static_cast<int>(index)) {
-          model->MoveWebContentsAt(current, static_cast<int>(index),
-                                   /*select_after_move=*/false);
-        }
-      }
+      const bool model_restored =
+          ReplaySplitCreationReceipt(model, split_id, receipt);
       if (result.success) {
+        // Replace reported a presentation other than the exact split created
+        // above. The host receipt is restored, but the native effect is not a
+        // verified replay of the prior Single presentation.
         result.success = false;
+        result.previous_restored = false;
+      } else if (!model_restored) {
+        // A failed host receipt replay cannot be reported as a successful
+        // transaction rollback even when native Replace restored its effect.
         result.previous_restored = false;
       }
       return result;
@@ -1466,6 +1550,11 @@ bool TangentWorkspaceService::IsProfileRestoreCompleteForTesting(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return host_backend_->IsProfileRestoreCompleteForTesting(
       ProfileKey(profile_key));
+}
+
+void TangentWorkspaceService::FailNextReplaceForTesting() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  presentation_backend_->FailNextReplaceForTesting();
 }
 
 void TangentWorkspaceService::FailNextReplaceAndDetachForTesting() {
@@ -2002,10 +2091,12 @@ TangentWorkspaceService::DisplayedSplitContents(
 }
 
 std::string TangentWorkspaceService::DisplayingViewportId(
+    const std::string& profile_key,
     const std::string& tab_id) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   const ViewportRecord* viewport =
-      coordinator_->state().DisplayingViewport(TabId(tab_id));
+      coordinator_->state().DisplayingViewport(ProfileKey(profile_key),
+                                                TabId(tab_id));
   return viewport ? viewport->id.value() : std::string();
 }
 

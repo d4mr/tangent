@@ -14,6 +14,40 @@ use uuid::Uuid;
 
 use crate::theme::SpaceTheme;
 
+/// One endpoint of the discrete space-sheet slide. The create-Space draft is
+/// presented as a virtual space column, so it travels on the same clock and
+/// through the same render path as committed spaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpaceSlideSurface {
+    Space,
+    Draft,
+}
+
+/// Root-owned discrete presentation transition. `direction` follows rail
+/// order: +1 enters from the right, -1 enters from the left.
+#[derive(Clone, Copy, Debug)]
+pub struct SpaceSlide {
+    pub direction: f32,
+    pub started: std::time::Instant,
+    pub from: SpaceSlideSurface,
+    pub to: SpaceSlideSurface,
+}
+
+impl SpaceSlide {
+    pub fn new(
+        direction: f32,
+        from: SpaceSlideSurface,
+        to: SpaceSlideSurface,
+    ) -> Self {
+        Self {
+            direction,
+            started: std::time::Instant::now(),
+            from,
+            to,
+        }
+    }
+}
+
 /// Event callback: window identity travels through `user_data` so the host
 /// can route events without global lookups. Events are JSON strings; the
 /// contract is documented in include/tangent_gpui.h.
@@ -523,10 +557,10 @@ pub struct WindowState {
     pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
-    /// Live sidebar slide on a space switch: (direction, start). Direction is
-    /// +1.0 when moving to a space RIGHTWARD in the rail (content slides in
-    /// from the right), -1.0 leftward. Cleared when the ease completes.
-    pub space_slide: Option<(f32, std::time::Instant)>,
+    /// Live sidebar slide on a space switch or draft presentation. Direction
+    /// is +1.0 when the destination enters from the right, -1.0 from the
+    /// left. Cleared by the root when the shared ease completes.
+    pub space_slide: Option<SpaceSlide>,
     /// Write-through MIRROR maintained by the root's space-swipe machine
     /// (frame/swipe.rs) — its ONLY writer. Set to the swipe's commit target
     /// right before the `SpaceSelected` emit; the foreign reader is the

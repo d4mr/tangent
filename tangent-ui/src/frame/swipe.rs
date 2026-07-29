@@ -292,6 +292,7 @@ impl BrowserFrame {
             let s = self.state.borrow();
             (s.library.is_some(), s.fullscreen, s.scroll_is_momentum)
         };
+        let draft_presented = self.space_draft.borrow().is_presented();
         let now = Instant::now();
         // Wheel-quiet tracker: updated on EVERY sidebar scroll event (ignored
         // ones included) so the heuristic's ">350ms quiet" means true silence.
@@ -306,7 +307,7 @@ impl BrowserFrame {
         };
 
         let action = swipe_decision(SwipeDecisionInputs {
-            inert: library_open || fullscreen,
+            inert: library_open || fullscreen || draft_presented,
             momentum,
             phase: event.touch_phase,
             swipe_live: self.swipe_ui.borrow().is_some(),
@@ -394,6 +395,9 @@ impl BrowserFrame {
     /// create a new one anchored at the active space with both neighbor
     /// themes resolved ONCE. Returns whether a drag is now in flight.
     fn begin_space_swipe(&mut self, wheel_driven: bool) -> bool {
+        if self.space_draft.borrow().is_presented() {
+            return false;
+        }
         let Some(anchor) = self.state.borrow().active_space_id else {
             return false;
         };
@@ -625,7 +629,7 @@ impl BrowserFrame {
     /// makes a leak (a commit whose host push never landed) impossible; on
     /// the normal path `set_active_space` already `take()`s it and this is a
     /// no-op.
-    fn clear_space_swipe(&mut self) {
+    pub(super) fn clear_space_swipe(&mut self) {
         log::debug!("space swipe CLEAR");
         self.swipe_ui.borrow_mut().take();
         self.state.borrow_mut().suppress_space_slide_for = None;

@@ -88,6 +88,7 @@ class TangentWorkspaceService {
   void OnProfileRestoreComplete(const std::string& profile_key, bool success);
   bool IsProfileRestoreCompleteForTesting(
       const std::string& profile_key) const;
+  void FailNextReplaceForTesting();
   void FailNextReplaceAndDetachForTesting();
   void AddSpace(const std::string& space_id,
                 const std::string& profile_key,
@@ -227,8 +228,8 @@ class TangentWorkspaceService {
   // display, in the profile's favorites host: a recorded-but-vanished tab fails closed (nullptr, until
   // the next refresh re-resolves); an UNSET displayed tab falls back to the
   // space host's active tab (restore does not persist displayed tabs).
-  // DisplayingViewportId returns the viewport currently displaying
-  // `tab_id`, or empty.
+  // DisplayingViewportId returns the viewport currently displaying the
+  // profile-scoped runtime identity (`profile_key`, `tab_id`), or empty.
   std::string DisplayedTabId(const std::string& viewport_id) const;
   bool DisplayedTabIsFavorite(const std::string& viewport_id) const;
   content::WebContents* DisplayedContents(const std::string& viewport_id) const;
@@ -237,7 +238,8 @@ class TangentWorkspaceService {
   // longer resolves in its authoritative host.
   std::optional<std::array<content::WebContents*, 2>> DisplayedSplitContents(
       const std::string& viewport_id) const;
-  std::string DisplayingViewportId(const std::string& tab_id) const;
+  std::string DisplayingViewportId(const std::string& profile_key,
+                                   const std::string& tab_id) const;
 
   // The per-profile favorites host backing the viewport's committed space's
   // profile, or null (no committed space / none materialized yet). Lookup

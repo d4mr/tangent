@@ -28,6 +28,7 @@
 #include "components/web_modal/web_contents_modal_dialog_host.h"
 #include "components/zoom/zoom_observer.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/ui/views/space_selection_request_receipt.h"
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -440,9 +441,11 @@ class TangentBrowserView : public BrowserView,
   std::string StartupDefaultSpaceId();
 
   // Selection completion from the workspace service; logs the outcome and
-  // writes the persisted catalog default on commit.
+  // emits the GPUI command receipt on every terminal coordinator outcome.
   void OnSpaceSelectionFinished(const std::string& space_id,
                                 workspace::SelectionOutcome outcome);
+  void EmitSpaceSelectionRequestReceipt(const std::string& space_id,
+                                        SpaceSelectionRequestOutcome outcome);
   // Tab-selection completion (SelectTab); claimed selections are consumed by
   // the coordinator's transfer transaction.
   void OnTabSelectionFinished(const std::string& tab_id,

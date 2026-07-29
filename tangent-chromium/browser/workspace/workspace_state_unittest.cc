@@ -305,8 +305,10 @@ TEST(WorkspaceStateTest,
       state.LastDisplayedForSpace(Viewport(1), Space(1));
   ASSERT_NE(remembered, nullptr);
   EXPECT_EQ(*remembered, SpaceTab("tab-2"));
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(1));
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2"))->id, Viewport(1));
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1"))->id,
+            Viewport(1));
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-2"))->id,
+            Viewport(1));
   ExpectValid(state);
 }
 
@@ -330,7 +332,8 @@ TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
   ASSERT_EQ(state.CommitSelection(second), Status::kOk);
 
   EXPECT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-1")), Status::kOk);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(1));
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1"))->id,
+            Viewport(1));
 
   // The tab claim is exclusive — regardless of host kind (a favorite
   // instance is one shared tab); another tab in the same space is fine.
@@ -339,7 +342,8 @@ TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
   EXPECT_EQ(state.SetDisplayedTab(Viewport(2), Favorite("tab-1")),
             Status::kClaimedByOtherViewport);
   EXPECT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-2")), Status::kOk);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2"))->id, Viewport(2));
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-2"))->id,
+            Viewport(2));
 
   // Same-value set is an Ok no-op without a revision bump.
   const uint64_t revision = state.revision();
@@ -349,10 +353,40 @@ TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
   // Clearing releases the derived claim; the other viewport may then take
   // the tab (its own previous claim on tab-2 is simply replaced).
   EXPECT_EQ(state.SetDisplayedTab(Viewport(1), std::nullopt), Status::kOk);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1")), nullptr);
   EXPECT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-1")), Status::kOk);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(2));
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1"))->id,
+            Viewport(2));
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-2")), nullptr);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, DisplayedTabClaimsUseProfileScopedRuntimeIdentity) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpace(Space(2), Profile(2)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(1), Space(1))),
+            Status::kOk);
+  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(2), Space(2))),
+            Status::kOk);
+
+  // The same durable UUID may materialize once in each profile. The second
+  // claim must not see the first profile's carrier as "elsewhere."
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("shared-uuid")),
+            Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("shared-uuid")),
+            Status::kOk);
+
+  ASSERT_NE(
+      state.DisplayingViewport(Profile(1), TabId("shared-uuid")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("shared-uuid"))->id,
+            Viewport(1));
+  ASSERT_NE(
+      state.DisplayingViewport(Profile(2), TabId("shared-uuid")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(2), TabId("shared-uuid"))->id,
+            Viewport(2));
   ExpectValid(state);
 }
 
@@ -371,10 +405,12 @@ TEST(WorkspaceStateTest, DisplayedSplitClaimsBothPanes) {
                              /*active_pane=*/1)),
       Status::kOk);
   // BOTH pane ids resolve to the displaying viewport.
-  ASSERT_NE(state.DisplayingViewport(TabId("tab-1")), nullptr);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(1));
-  ASSERT_NE(state.DisplayingViewport(TabId("tab-2")), nullptr);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2"))->id, Viewport(1));
+  ASSERT_NE(state.DisplayingViewport(Profile(1), TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1"))->id,
+            Viewport(1));
+  ASSERT_NE(state.DisplayingViewport(Profile(1), TabId("tab-2")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-2"))->id,
+            Viewport(1));
 
   // The member helpers: active pane and all panes.
   const ViewportRecord* record = state.FindViewport(Viewport(1));
@@ -392,8 +428,8 @@ TEST(WorkspaceStateTest, DisplayedSplitClaimsBothPanes) {
 
   // Clearing via the Single/Landing setter releases both claims.
   ASSERT_EQ(state.SetDisplayedTab(Viewport(1), std::nullopt), Status::kOk);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-2")), nullptr);
   ExpectValid(state);
 }
 
@@ -445,7 +481,7 @@ TEST(WorkspaceStateTest, DisplayedSplitPaneClaimsAreExclusiveBothDirections) {
           Viewport(1), Split("split-1", SpaceTab("tab-2"), SpaceTab("tab-1"))),
       Status::kClaimedByOtherViewport);
   // The rejected split left no partial claim behind.
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1")), nullptr);
   ExpectValid(state);
 }
 
@@ -496,8 +532,8 @@ TEST(WorkspaceStateTest, DisplayedSplitValidatesPanesAndActivePane) {
                              /*active_pane=*/-1)),
       Status::kInvalidArgument);
   // Nothing was claimed by the rejected sets.
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-2")), nullptr);
   ExpectValid(state);
 }
 
@@ -556,8 +592,8 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
   SelectionToken third = BeginAndReady(state, Viewport(1), Space(2));
   ASSERT_EQ(state.CommitSelection(third), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
-  EXPECT_EQ(state.DisplayingViewport(TabId("fav-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("fav-1")), nullptr);
   ExpectValid(state);
 
   // Space removal retires a split presentation atomically.
@@ -567,8 +603,8 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
       Status::kOk);
   ASSERT_EQ(state.RemoveSpace(Space(2)), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-3")), nullptr);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-4")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-3")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-4")), nullptr);
   ExpectValid(state);
 }
 
@@ -602,8 +638,10 @@ TEST(WorkspaceStateTest,
             DisplayedPresentation(RemoteActive{SpaceTab("tab-2")}));
   EXPECT_TRUE(state.FindViewport(Viewport(1))->all_displayed_tabs().empty());
   EXPECT_EQ(*state.LastDisplayedForSpace(Viewport(1), Space(1)), loser_memory);
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1"))->id, Viewport(2));
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-2"))->id, Viewport(2));
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1"))->id,
+            Viewport(2));
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-2"))->id,
+            Viewport(2));
   ExpectValid(state);
 
   // When the sole claimant leaves, RemoteActive can no longer satisfy its
@@ -785,7 +823,7 @@ TEST(WorkspaceStateTest, RemoveSpaceAtomicallyRetiresAllReferences) {
   EXPECT_EQ(state.FindSpace(Space(1)), nullptr);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->committed_space_id.has_value());
   EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
-  EXPECT_EQ(state.DisplayingViewport(TabId("tab-1")), nullptr);
+  EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1")), nullptr);
   EXPECT_TRUE(state.FindViewport(Viewport(2))->pending.has_value());
   EXPECT_EQ(state.BindHost(Space(2), Profile(1), HostHandle(1)), Status::kOk);
   ExpectValid(state);
@@ -908,8 +946,10 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
           if ((a & 3) == 0) {
             state.SetDisplayedTab(viewport, std::nullopt);
           } else if (state.SetDisplayedTab(viewport, tab) == Status::kOk) {
+            const SpaceRecord* committed = state.CommittedSpace(viewport);
+            ASSERT_TRUE(committed);
             const ViewportRecord* claimant =
-                state.DisplayingViewport(tab.tab_id);
+                state.DisplayingViewport(committed->profile_key, tab.tab_id);
             ASSERT_TRUE(claimant);
             EXPECT_EQ(claimant->id, viewport);
             const ViewportRecord* record = state.FindViewport(viewport);
@@ -936,9 +976,12 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
           split.active_pane = static_cast<int>(random() % 3);
           const Status status = state.SetDisplayedSplit(viewport, split);
           if (status == Status::kOk) {
+            const SpaceRecord* committed = state.CommittedSpace(viewport);
+            ASSERT_TRUE(committed);
             for (const DisplayedTab& pane : split.panes) {
               const ViewportRecord* claimant =
-                  state.DisplayingViewport(pane.tab_id);
+                  state.DisplayingViewport(committed->profile_key,
+                                           pane.tab_id);
               ASSERT_TRUE(claimant);
               EXPECT_EQ(claimant->id, viewport);
             }

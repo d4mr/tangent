@@ -51,6 +51,8 @@ void PresentationBackend::BeginModelMutationSuppression() {}
 
 void PresentationBackend::EndModelMutationSuppression() {}
 
+void PresentationBackend::FailNextReplaceForTesting() {}
+
 void PresentationBackend::FailNextReplaceAndDetachForTesting() {}
 
 WorkspaceCoordinator::WorkspaceCoordinator(
@@ -518,7 +520,7 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
   const PresentationReplaceResult prepared = presentation_backend_->Replace(
       viewport_id, old_host, std::nullopt, request.seed.profile_key,
       std::nullopt, /*require_target=*/false,
-      TabsDisplayedByOtherViewports(viewport_id));
+      TabsDisplayedByOtherViewports(viewport_id, request.seed.profile_key));
   if (!prepared.success || prepared.displayed_tab || prepared.displayed_split) {
     CreateSpaceCallback callback = std::move(request.callback);
     pending_creates_.erase(found);
@@ -532,7 +534,7 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
           presentation_backend_->Replace(
               viewport_id, std::nullopt, old_host, old_profile, old_tab,
               /*require_target=*/old_tab.has_value(),
-              TabsDisplayedByOtherViewports(viewport_id));
+              TabsDisplayedByOtherViewports(viewport_id, old_profile));
       rollback_failed = !restored.success;
     }
     if (rollback_failed) {
@@ -572,7 +574,7 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
   const PresentationReplaceResult restored = presentation_backend_->Replace(
       viewport_id, std::nullopt, old_host, old_profile, old_tab,
       /*require_target=*/old_tab.has_value(),
-      TabsDisplayedByOtherViewports(viewport_id));
+      TabsDisplayedByOtherViewports(viewport_id, old_profile));
   if (!restored.success) {
     presentation_backend_->Detach(viewport_id);
     VLOG(1) << "tangent-diag: create-space defensive rollback failed; "
@@ -633,10 +635,33 @@ void WorkspaceCoordinator::ReduceReorderSpace(SpaceId space_id,
 
 void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
                                              StatusCallback callback) {
-  if (state_.FindSpace(space_id)) {
-    ReleaseSpacePresentationAndHost(space_id);
+  const SpaceRecord* space = state_.FindSpace(space_id);
+  const std::optional<HostHandle> host = space ? space->host : std::nullopt;
+  std::vector<RebindViewportReceipt> receipts;
+  if (space) {
+    receipts = ReleaseSpacePresentations(space_id);
   }
-  const Status status = state_.RemoveSpace(space_id);
+  std::vector<ViewportId> unverified;
+  for (const RebindViewportReceipt& receipt : receipts) {
+    if (!receipt.native_verified) {
+      unverified.push_back(receipt.viewport_id);
+    }
+  }
+  const Status status = state_.RemoveSpace(space_id, unverified);
+  if (status == Status::kOk) {
+    for (const RebindViewportReceipt& receipt : receipts) {
+      if (receipt.native_verified) {
+        MarkViewportNativeVerified(receipt.viewport_id);
+      }
+    }
+    if (host) {
+      if (unverified.empty()) {
+        host_backend_->RetireHost(*host);
+      } else {
+        QuarantineHostUntilVerified(*host, unverified);
+      }
+    }
+  }
   PublishIfChanged();
   if (callback) {
     std::move(callback).Run(status);
@@ -863,7 +888,7 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
     if (unverified.empty()) {
       host_backend_->RetireHost(*request.old_host);
     } else {
-      QuarantineOldHost(*request.old_host, unverified);
+      QuarantineHostUntilVerified(*request.old_host, unverified);
     }
   }
   FinishRebind(generation, std::move(result));
@@ -891,7 +916,7 @@ void WorkspaceCoordinator::FinishRebind(
   }
 }
 
-void WorkspaceCoordinator::QuarantineOldHost(
+void WorkspaceCoordinator::QuarantineHostUntilVerified(
     HostHandle host,
     const std::vector<ViewportId>& viewports) {
   CHECK(!viewports.empty());
@@ -912,11 +937,26 @@ void WorkspaceCoordinator::MarkViewportNativeVerified(
   }
 }
 
-void WorkspaceCoordinator::ReleaseSpacePresentationAndHost(
+std::vector<RebindViewportReceipt>
+WorkspaceCoordinator::ReleaseSpacePresentations(
     const SpaceId& space_id) {
+  // Removal. Facts/owner — WorkspaceState alone removes the catalog row,
+  // commitment, claims, and remembered intent; native attachment remains a
+  // checked PresentationBackend effect. Gateway — ReduceRemoveSpace is the sole
+  // transaction and this helper only obtains its effect receipts. Receipt —
+  // every committed viewport records logical Landing separately from whether
+  // Replace-to-Landing or full Detach actually proved the native island empty.
+  // Rollback/recovery — deletion commits forward to catalog removal; it never
+  // issues an opposite command. An unverified exact receipt keeps the old host
+  // quarantined until a later checked Replace/Detach marks that viewport
+  // verified. Resources/two windows — SpaceHostBackend retires the host
+  // immediately only when every showing viewport is verified; otherwise one
+  // quarantine retains it until every unverified viewport independently
+  // produces a checked receipt.
   const SpaceRecord* space = state_.FindSpace(space_id);
   const std::optional<HostHandle> host = space ? space->host : std::nullopt;
   const ProfileKey profile_key = space ? space->profile_key : ProfileKey();
+  std::vector<RebindViewportReceipt> receipts;
   for (const ViewportRecord& viewport : state_.Snapshot().viewports) {
     if (viewport.pending &&
         viewport.pending->token.target_space_id == space_id) {
@@ -935,7 +975,9 @@ void WorkspaceCoordinator::ReleaseSpacePresentationAndHost(
                                          profile_key, std::nullopt,
                                          /*require_target=*/false,
                                          /*excluded_tabs=*/{});
-      bool native_verified = detached.success;
+      bool native_verified =
+          detached.success && !detached.displayed_tab &&
+          !detached.displayed_split;
       if (!native_verified) {
         const bool full_detach = presentation_backend_->Detach(viewport.id);
         native_verified = full_detach;
@@ -944,14 +986,11 @@ void WorkspaceCoordinator::ReleaseSpacePresentationAndHost(
                 << viewport.id.value() << " space=" << space_id.value()
                 << " full_detach=" << full_detach;
       }
-      if (native_verified) {
-        MarkViewportNativeVerified(viewport.id);
-      }
+      receipts.push_back(
+          {viewport.id, /*landing_presented=*/true, native_verified});
     }
   }
-  if (host) {
-    host_backend_->RetireHost(*host);
-  }
+  return receipts;
 }
 
 void WorkspaceCoordinator::ReduceRegisterViewport(ViewportId viewport_id,
@@ -1218,7 +1257,7 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
       token.viewport_id, old_host, target_host, target_profile_key,
       preferred_tab,
       /*require_target=*/false,
-      TabsDisplayedByOtherViewports(token.viewport_id));
+      TabsDisplayedByOtherViewports(token.viewport_id, target_profile_key));
   if (!replaced.success) {
     state_.FailSelection(token);
     if (!replaced.previous_restored) {
@@ -1274,7 +1313,13 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
     finish(TabSelectionOutcome::kInvalidRequest);
     return;
   }
-  const ViewportRecord* claimant = state_.DisplayingViewport(tab_id);
+  const SpaceRecord* committed = state_.CommittedSpace(viewport_id);
+  if (!committed) {
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
+  const ViewportRecord* claimant =
+      state_.DisplayingViewport(committed->profile_key, tab_id);
   if (claimant && claimant->id != viewport_id) {
     // Claim transfer: resolve/copy every loser fact before effects, detach the
     // loser, attach the winner while ignoring the loser's claims, then write
@@ -1311,7 +1356,8 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
     const PresentationReplaceResult replaced = presentation_backend_->Replace(
         viewport_id, winner_space->host, winner_space->host,
         winner_space->profile_key, tab_id, /*require_target=*/true,
-        TabsDisplayedByOtherViewports(viewport_id, loser.id));
+        TabsDisplayedByOtherViewports(viewport_id, winner_space->profile_key,
+                                      loser.id));
     if (!replaced.success) {
       if (!replaced.previous_restored) {
         DegradeViewportToLanding(viewport_id,
@@ -1324,7 +1370,8 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
               loser.id, loser_space->host, loser_space->host,
               loser_space->profile_key, original_loser_active->tab_id,
               /*require_target=*/true,
-              TabsDisplayedByOtherViewports(loser.id));
+              TabsDisplayedByOtherViewports(loser.id,
+                                            loser_space->profile_key));
       const std::optional<DisplayedPresentation> restored_presentation =
           restored.displayed_split
               ? std::make_optional(
@@ -1363,7 +1410,6 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
   // favorite: the instance lives in the profile's favorites host, not the
   // space host. The backend fails closed
   // when the tab resolves in neither host.
-  const SpaceRecord* committed = state_.CommittedSpace(viewport_id);
   const std::optional<HostHandle> host =
       committed ? committed->host : std::nullopt;
   const ProfileKey profile_key =
@@ -1374,7 +1420,7 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
   // production backend).
   const PresentationReplaceResult replaced = presentation_backend_->Replace(
       viewport_id, host, host, profile_key, tab_id, /*require_target=*/true,
-      TabsDisplayedByOtherViewports(viewport_id));
+      TabsDisplayedByOtherViewports(viewport_id, profile_key));
   if (!replaced.success) {
     if (!replaced.previous_restored) {
       DegradeViewportToLanding(viewport_id, "tab selection rollback failed");
@@ -1416,7 +1462,8 @@ void WorkspaceCoordinator::ReduceCreateSplit(
     finish(TabSelectionOutcome::kInvalidRequest);
     return;
   }
-  const ViewportRecord* claimant = state_.DisplayingViewport(other_tab_id);
+  const ViewportRecord* claimant =
+      state_.DisplayingViewport(space->profile_key, other_tab_id);
   if (claimant && claimant->id != viewport_id) {
     finish(TabSelectionOutcome::kClaimedByOtherViewport);
     return;
@@ -1426,7 +1473,8 @@ void WorkspaceCoordinator::ReduceCreateSplit(
   const PresentationReplaceResult result =
       presentation_backend_->CreateSplit(
           viewport_id, *space->host, space->profile_key, displayed->tab_id,
-          other_tab_id, TabsDisplayedByOtherViewports(viewport_id));
+          other_tab_id,
+          TabsDisplayedByOtherViewports(viewport_id, space->profile_key));
   if (!result.success) {
     if (!result.previous_restored) {
       DegradeViewportToLanding(viewport_id,
@@ -1466,7 +1514,7 @@ void WorkspaceCoordinator::ReduceCloseSplit(
   }
   for (const DisplayedTab& pane : split->panes) {
     const ViewportRecord* claimant =
-        state_.DisplayingViewport(pane.tab_id);
+        state_.DisplayingViewport(space->profile_key, pane.tab_id);
     if (claimant && claimant->id != viewport_id) {
       finish(TabSelectionOutcome::kClaimedByOtherViewport);
       return;
@@ -1477,7 +1525,7 @@ void WorkspaceCoordinator::ReduceCloseSplit(
   const PresentationReplaceResult result =
       presentation_backend_->CloseSplit(
           viewport_id, *space->host, space->profile_key, *split,
-          TabsDisplayedByOtherViewports(viewport_id));
+          TabsDisplayedByOtherViewports(viewport_id, space->profile_key));
   if (!result.success) {
     if (!result.previous_restored) {
       DegradeViewportToLanding(viewport_id,
@@ -1514,7 +1562,33 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
     return;
   }
   if (!viewport->committed_space_id) {
+    if (viewport->native_presentation_verification ==
+        NativePresentationVerification::kUnverified) {
+      // A removed Space has no host from which to reconstruct a presentation.
+      // Retry the same checked full-detach effect retained by its quarantine
+      // receipt; success verifies Landing and releases every host waiting on
+      // this viewport. This is forward recovery, not an inferred inverse.
+      if (!presentation_backend_->Detach(viewport_id)) {
+        finish(RefreshOutcome::kPresentationFailed);
+        return;
+      }
+      const Status verified =
+          state_.SetDisplayedPresentation(viewport_id, std::nullopt);
+      if (verified != Status::kOk) {
+        finish(RefreshOutcome::kPresentationFailed);
+        return;
+      }
+      MarkViewportNativeVerified(viewport_id);
+      PublishIfChanged();
+      finish(RefreshOutcome::kRefreshed);
+      return;
+    }
     finish(RefreshOutcome::kNoCommittedSpace);
+    return;
+  }
+  const SpaceRecord* committed = state_.CommittedSpace(viewport_id);
+  if (!committed) {
+    finish(RefreshOutcome::kInvalidRequest);
     return;
   }
   if (const DisplayedTab* remote = viewport->remote_active_tab()) {
@@ -1523,7 +1597,7 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
     // claimant changes/vanishes, the same state mutation clears orphan
     // RemoteActive records and its projection resolves to Landing.
     const ViewportRecord* displaying =
-        state_.DisplayingViewport(remote->tab_id);
+        state_.DisplayingViewport(committed->profile_key, remote->tab_id);
     CHECK(displaying && displaying->id != viewport_id);
     finish(RefreshOutcome::kRefreshed);
     return;
@@ -1545,11 +1619,8 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
   //     its independent tab across host activation churn; only a
   //     gone/claimed tab falls back (host active, then nearest-by-index).
   // Either way the resolved tab is recorded, so a fallback updates state.
-  const SpaceRecord* committed = state_.CommittedSpace(viewport_id);
-  const std::optional<HostHandle> host =
-      committed ? committed->host : std::nullopt;
-  const ProfileKey profile_key =
-      committed ? committed->profile_key : ProfileKey();
+  const std::optional<HostHandle> host = committed->host;
+  const ProfileKey profile_key = committed->profile_key;
   // Refresh preference keys on the ACTIVE displayed tab (a split's active
   // pane). The backend re-derives the FULL presentation from the host model: a
   // preferred/active tab inside a host split resolves the whole split, so a
@@ -1562,7 +1633,8 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
       keep_displayed ? std::make_optional(displayed->tab_id) : std::nullopt;
   const PresentationReplaceResult replaced = presentation_backend_->Replace(
       viewport_id, host, host, profile_key, preferred_tab,
-      /*require_target=*/false, TabsDisplayedByOtherViewports(viewport_id));
+      /*require_target=*/false,
+      TabsDisplayedByOtherViewports(viewport_id, profile_key));
   if (!replaced.success) {
     if (!replaced.previous_restored) {
       DegradeViewportToLanding(viewport_id,
@@ -1647,7 +1719,8 @@ void WorkspaceCoordinator::ReduceSetFavorite(
     finish(FavoriteMutationOutcome::kProjectionSuppressionFailed);
     return;
   }
-  const ViewportRecord* displayed = state_.DisplayingViewport(tab_id);
+  const ViewportRecord* displayed =
+      state_.DisplayingViewport(profile_key, tab_id);
   const bool activate_target = displayed && displayed->focused;
   std::optional<FavoriteLiveMoveReceipt> live_move_receipt;
   if (live_needs_move) {
@@ -1676,7 +1749,7 @@ void WorkspaceCoordinator::ReduceSetFavorite(
     return;
   }
   if (live_move_receipt) {
-    RecordDisplayedFavoriteHostKind(tab_id, favorite);
+    RecordDisplayedFavoriteHostKind(profile_key, tab_id, favorite);
   }
   if (prepared.space_host && !state_.FindSpace(space_id)->host) {
     CHECK_EQ(
@@ -1737,7 +1810,8 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
     finish(FavoriteMutationOutcome::kProjectionSuppressionFailed);
     return;
   }
-  const ViewportRecord* displayed = state_.DisplayingViewport(tab_id);
+  const ViewportRecord* displayed =
+      state_.DisplayingViewport(profile_key, tab_id);
   const bool activate_target = displayed && displayed->focused;
   std::optional<FavoriteLiveMoveReceipt> live_move_receipt;
   if (demote_live) {
@@ -1764,7 +1838,8 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
     return;
   }
   if (demote_live) {
-    RecordDisplayedFavoriteHostKind(tab_id, /*favorite=*/false);
+    RecordDisplayedFavoriteHostKind(profile_key, tab_id,
+                                    /*favorite=*/false);
   }
   if (prepared.space_host && !state_.FindSpace(space_id)->host) {
     CHECK_EQ(
@@ -1833,6 +1908,7 @@ std::optional<HostHandle> WorkspaceCoordinator::HostForCommittedViewport(
 
 std::vector<TabId> WorkspaceCoordinator::TabsDisplayedByOtherViewports(
     const ViewportId& viewport_id,
+    const ProfileKey& profile_key,
     std::optional<ViewportId> also_ignore) const {
   std::vector<TabId> excluded;
   for (const ViewportRecord& viewport : state_.Snapshot().viewports) {
@@ -1840,7 +1916,13 @@ std::vector<TabId> WorkspaceCoordinator::TabsDisplayedByOtherViewports(
         (also_ignore && viewport.id == *also_ignore)) {
       continue;
     }
-    // ALL panes: a split display claims both tabs.
+    const SpaceRecord* committed = state_.CommittedSpace(viewport.id);
+    if (!committed || committed->profile_key != profile_key) {
+      continue;
+    }
+    // ALL panes: a split display claims both tabs. The backend receives only
+    // claims in the target profile namespace, so an equal UUID in another
+    // profile is not excluded.
     for (const DisplayedTab* tab : viewport.all_displayed_tabs()) {
       excluded.push_back(tab->tab_id);
     }
@@ -1874,9 +1956,12 @@ void WorkspaceCoordinator::ActivateDisplayedTabIfFocused(
   }
 }
 
-void WorkspaceCoordinator::RecordDisplayedFavoriteHostKind(const TabId& tab_id,
-                                                           bool favorite) {
-  const ViewportRecord* displaying = state_.DisplayingViewport(tab_id);
+void WorkspaceCoordinator::RecordDisplayedFavoriteHostKind(
+    const ProfileKey& profile_key,
+    const TabId& tab_id,
+    bool favorite) {
+  const ViewportRecord* displaying =
+      state_.DisplayingViewport(profile_key, tab_id);
   if (!displaying) {
     return;
   }

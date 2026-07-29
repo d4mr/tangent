@@ -21,6 +21,7 @@
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
+#include "tangent/browser/tabs/tangent_tab_id.h"
 
 namespace tangent {
 
@@ -74,6 +75,10 @@ class ExtensionTopologyTest : public testing::Test {
   void SetUp() override {
     topology_ = ExtensionTopology::GetInstance();
     topology_->ResetForTesting();
+    ConfigureTopology();
+  }
+
+  void ConfigureTopology() {
     topology_->SetProjectionSource(&source_);
     topology_->SetEventSink(base::BindRepeating(
         &ExtensionTopologyTest::RecordEvents, base::Unretained(this)));
@@ -167,6 +172,117 @@ class ExtensionTopologyTest : public testing::Test {
   std::vector<std::unique_ptr<content::WebContents>> web_contents_;
   std::vector<ExtensionTopology::EventBatch> event_batches_;
 };
+
+TEST_F(ExtensionTopologyTest,
+       RestoreRejectsDuplicateUuidInsideOneProfileNamespace) {
+  const base::Uuid durable_id = base::Uuid::GenerateRandomV4();
+  std::unique_ptr<content::WebContents> first =
+      CreateOwnedWebContents(&profile_);
+  std::unique_ptr<content::WebContents> duplicate =
+      CreateOwnedWebContents(&profile_);
+
+  ASSERT_TRUE(TangentTabId::Restore(first.get(), durable_id));
+  EXPECT_FALSE(TangentTabId::Restore(duplicate.get(), durable_id));
+  EXPECT_EQ(TangentTabId::Get(duplicate.get()), nullptr);
+  ASSERT_NE(TangentTabId::Get(first.get()), nullptr);
+  EXPECT_EQ(*TangentTabId::Get(first.get()), durable_id);
+
+  // The scope is live-carrier cardinality, not historical reservation.
+  first.reset();
+  EXPECT_TRUE(TangentTabId::Restore(duplicate.get(), durable_id));
+}
+
+TEST_F(ExtensionTopologyTest,
+       SameUuidAcrossProfilesHasDistinctOrderIndependentIndexRecords) {
+  const base::Uuid durable_id = base::Uuid::GenerateRandomV4();
+  content::WebContents* first = CreateWebContents(&profile_);
+  content::WebContents* second = CreateWebContents(&other_profile_);
+  ASSERT_TRUE(TangentTabId::Restore(first, durable_id));
+  ASSERT_TRUE(TangentTabId::Restore(second, durable_id));
+
+  struct ProjectionOutcome {
+    bool ids_distinct = false;
+    bool uuid_lookups_match = false;
+    bool extension_lookups_match = false;
+    bool contents_lookups_match = false;
+
+    bool operator==(const ProjectionOutcome&) const = default;
+  };
+  const SpaceUuid lower_space(base::Uuid::ParseLowercase(
+      "00000000-0000-4000-8000-000000000001"));
+  const SpaceUuid upper_space(base::Uuid::ParseLowercase(
+      "00000000-0000-4000-8000-000000000002"));
+  const TangentTabUuid tab_uuid(durable_id);
+
+  const auto project_in_order =
+      [&](Profile* lower_profile, content::WebContents* lower_contents,
+          Profile* upper_profile,
+          content::WebContents* upper_contents) -> ProjectionOutcome {
+    topology_->ResetForTesting();
+    source_.Clear();
+    event_batches_.clear();
+    ConfigureTopology();
+
+    DerivedWindowState& lower = AddSpace(lower_space, lower_profile);
+    AddTab(lower, lower_contents);
+    lower.active_index = 0;
+    DerivedWindowState& upper = AddSpace(upper_space, upper_profile);
+    AddTab(upper, upper_contents);
+    upper.active_index = 0;
+    topology_->EmitDiffs();
+
+    const std::optional<LogicalTabSnapshot> first_by_uuid =
+        topology_->TabByUuid(&profile_, tab_uuid);
+    const std::optional<LogicalTabSnapshot> second_by_uuid =
+        topology_->TabByUuid(&other_profile_, tab_uuid);
+    if (!first_by_uuid || !second_by_uuid) {
+      return {};
+    }
+    const std::optional<LogicalTabSnapshot> first_by_extension =
+        topology_->TabByExtensionId(first_by_uuid->extension_tab_id);
+    const std::optional<LogicalTabSnapshot> second_by_extension =
+        topology_->TabByExtensionId(second_by_uuid->extension_tab_id);
+    const std::optional<LogicalTabSnapshot> first_by_contents =
+        topology_->TabForContents(first);
+    const std::optional<LogicalTabSnapshot> second_by_contents =
+        topology_->TabForContents(second);
+
+    ProjectionOutcome outcome;
+    outcome.ids_distinct =
+        first_by_uuid->extension_tab_id != second_by_uuid->extension_tab_id;
+    outcome.uuid_lookups_match =
+        first_by_uuid->contents.get() == first &&
+        first_by_uuid->profile.get() == &profile_ &&
+        second_by_uuid->contents.get() == second &&
+        second_by_uuid->profile.get() == &other_profile_;
+    outcome.extension_lookups_match =
+        first_by_extension && second_by_extension &&
+        first_by_extension->contents.get() == first &&
+        second_by_extension->contents.get() == second;
+    outcome.contents_lookups_match =
+        first_by_contents && second_by_contents &&
+        first_by_contents->extension_tab_id ==
+            first_by_uuid->extension_tab_id &&
+        second_by_contents->extension_tab_id ==
+            second_by_uuid->extension_tab_id;
+    return outcome;
+  };
+
+  // Swap which profile is enumerated first. Stable integer values may be
+  // allocated in a different sequence, but every observable identity outcome
+  // must be identical: two records, two ids, and profile-correct lookup in
+  // both directions with neither record replacing the other.
+  const ProjectionOutcome first_profile_first =
+      project_in_order(&profile_, first, &other_profile_, second);
+  const ProjectionOutcome second_profile_first =
+      project_in_order(&other_profile_, second, &profile_, first);
+  const ProjectionOutcome expected{/*ids_distinct=*/true,
+                                   /*uuid_lookups_match=*/true,
+                                   /*extension_lookups_match=*/true,
+                                   /*contents_lookups_match=*/true};
+  EXPECT_EQ(first_profile_first, expected);
+  EXPECT_EQ(second_profile_first, expected);
+}
 
 TEST_F(ExtensionTopologyTest, WindowAndTabIdsAreStableAcrossEmitsAndReorders) {
   const SpaceUuid space = NewSpaceUuid();

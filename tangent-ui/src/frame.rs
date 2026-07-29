@@ -1393,6 +1393,44 @@ impl Render for BrowserFrame {
             }
             open
         };
+
+        // Space-switch/draft slide clock + drain. The positional sheet lives
+        // in the sidebar view; this root owns the one shared clock and the
+        // matching color travel. A Draft→Space drain also retires the inert
+        // draft snapshot and releases its exact layout lease on this frame.
+        let (slide_live, draft_exit_drained): (bool, bool) = {
+            let mut state = self.state.borrow_mut();
+            match state.space_slide {
+                Some(slide) => {
+                    let t =
+                        (slide.started.elapsed().as_secs_f32() * 1000.0 / SPACE_SLIDE_MS)
+                            .min(1.0);
+                    if t >= 1.0 {
+                        state.space_slide = None;
+                        (
+                            false,
+                            slide.from == crate::state::SpaceSlideSurface::Draft
+                                && slide.to == crate::state::SpaceSlideSurface::Space,
+                        )
+                    } else {
+                        (true, false)
+                    }
+                }
+                None => (false, false),
+            }
+        };
+        if draft_exit_drained {
+            self.space_draft.borrow_mut().finish_presentation_exit();
+            self.state.borrow_mut().end_space_draft_layout();
+            WindowState::report_content_bounds(&self.state);
+        }
+        if slide_live {
+            self.slide_clock
+                .ensure_running(cx, |frame| frame.state.borrow().space_slide.is_some());
+        } else {
+            self.slide_clock.stop();
+        }
+
         let (sidebar_width, ghost, empty_state, fullscreen, content_frame) = {
             let state = self.state.borrow();
             (
@@ -1405,8 +1443,8 @@ impl Render for BrowserFrame {
         };
         // One scoped snapshot drives every draft projection in this frame.
         // The draft is root-owned ephemeral state, never a host/workspace fact.
-        let draft = self.space_draft.borrow().draft().cloned();
-        let draft_open = draft.is_some();
+        let draft_presentation = self.space_draft.borrow().presentation();
+        let draft_open = draft_presentation.is_some();
         // Inline Landing query text drives its frost depth/tile recession.
         // The modal palette is deliberately independent from the page.
         let landing_input = self.landing_input.read(cx).input_text().to_string();
@@ -1423,34 +1461,6 @@ impl Render for BrowserFrame {
                 s.sidebar_transition_width.is_some() && !draft_open,
             )
         };
-
-        // Space-switch slide clock + drain. The POSITIONAL slide (the swipe
-        // gesture's sheet, and — r3 — the same two-column slide replayed for
-        // discrete switches like rail clicks) renders inside the sidebar
-        // view; the root keeps the shared clock — it also paces the §3.2
-        // color travel below — and drains `space_slide` at t>=1 so all
-        // consumers see it end on the same frame.
-        let slide_live: bool = {
-            let mut state = self.state.borrow_mut();
-            match state.space_slide {
-                Some((_dir, started)) => {
-                    let t = (started.elapsed().as_secs_f32() * 1000.0 / SPACE_SLIDE_MS).min(1.0);
-                    if t >= 1.0 {
-                        state.space_slide = None;
-                        false
-                    } else {
-                        true
-                    }
-                }
-                None => false,
-            }
-        };
-        if slide_live {
-            self.slide_clock
-                .ensure_running(cx, |frame| frame.state.borrow().space_slide.is_some());
-        } else {
-            self.slide_clock.stop();
-        }
 
         // Collapsed is the FLAG, not a zero width: a collapsed sidebar now
         // reserves the 8px frame edge (symmetric island insets — see
@@ -1475,34 +1485,35 @@ impl Render for BrowserFrame {
         let active_space_id = self.state.borrow().active_space_id;
         let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
 
-        // The draft is the presented target while open; otherwise the target
-        // is the committed active space (or the dark fallback). Assigning
+        // The slide destination chooses the target theme. At rest an inert
+        // exit snapshot still presents the draft while a requested space is
+        // loading; Draft→Space starts blending only when the authoritative
+        // active-space push arrives. Assigning
         // `self.theme` keeps every `&self.theme` render helper — including the
         // sidebar and rail through `theme_shared` — on the same resolved
         // tokens.
-        let target_theme =
-            resolved_frame_target_theme(&spaces, active_space_id, draft.as_ref());
+        let slide_now = self.state.borrow().space_slide;
+        let target_draft = match slide_now {
+            Some(slide) if slide.to == crate::state::SpaceSlideSurface::Space => None,
+            _ => draft_presentation
+                .as_ref()
+                .map(|presentation| &presentation.draft),
+        };
+        let target_theme = resolved_frame_target_theme(&spaces, active_space_id, target_draft);
         // Theme resolution priority is deliberate:
         //   1. LIVE SWIPE — finger-linear color travel.
-        //   2. OPEN DRAFT — the window is presenting the draft, not a
-        //      transition or the committed space beneath it.
-        //   3. DISCRETE space_slide — eased committed-space color travel.
-        //   4. TARGET — committed active space, then the dark fallback.
-        // A swipe starts by discarding an open draft, so (1) and (2) cannot
-        // legitimately coexist. A swipe commit also suppresses space_slide,
-        // so the two committed-space transition paths never fight.
+        //   2. DISCRETE space_slide — eased Space↔Space or Space↔Draft travel.
+        //   3. TARGET — presented draft, committed space, then dark fallback.
+        // A draft presentation makes the swipe path inert, and opening one
+        // tears down any live swipe through its one suppression gateway.
         let swipe_theme = self.swipe_theme_override();
-        let slide_now = self.state.borrow().space_slide;
         self.theme = if let Some(swiped) = swipe_theme {
             debug_assert!(
                 !draft_open,
-                "starting a space swipe must discard the open draft first"
+                "a presented draft must keep the continuous swipe path inert"
             );
             self.theme_travel = None;
             swiped
-        } else if draft_open {
-            self.theme_travel = None;
-            target_theme
         } else {
             // Color that travels: while the sidebar slide is live, blend
             // the whole frame from the space we're leaving to the one we're
@@ -1510,7 +1521,8 @@ impl Render for BrowserFrame {
             // color arrive together. The from-theme is whatever was on screen
             // last frame, captured once per slide by its start Instant.
             match slide_now {
-                Some((_dir, started)) => {
+                Some(slide) => {
+                    let started = slide.started;
                     let from = match &self.theme_travel {
                         Some((s, from)) if *s == started => from.clone(),
                         _ => {

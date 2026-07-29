@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_EXTENSIONS_EXTENSION_TOPOLOGY_H_
 
 #include <cstddef>
+#include <compare>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -131,8 +132,9 @@ struct ExtensionTopologyEvent {
 // window; there is no per-viewport window and no rehoming rule.
 //
 // Stored state is exactly:
-//   - the extension-integer-ID index (TangentTabId UUID <-> extension tab id,
-//     keyed also by WebContents), and per-space logical window ids;
+//   - the extension-integer-ID index ((profile key, TangentTabId UUID) <->
+//     extension tab id, keyed also by WebContents), and per-space logical
+//     window ids;
 //   - an emit-diff cache of the last EMITTED projection, used only to compute
 //     event batches.
 //
@@ -220,7 +222,8 @@ class ExtensionTopology : public ProfileObserver {
       const SpaceUuid& space_id,
       Profile* profile);
   std::vector<LogicalWindowSnapshot> WindowsForProfile(Profile* profile);
-  std::optional<LogicalTabSnapshot> TabByUuid(const TangentTabUuid& tab_id);
+  std::optional<LogicalTabSnapshot> TabByUuid(Profile* profile,
+                                              const TangentTabUuid& tab_id);
   std::optional<LogicalTabSnapshot> TabByExtensionId(ExtensionTabId tab_id);
   std::optional<LogicalTabSnapshot> TabForContents(
       content::WebContents* contents);
@@ -230,6 +233,18 @@ class ExtensionTopology : public ProfileObserver {
 
  private:
   friend class base::NoDestructor<ExtensionTopology>;
+
+  // Runtime extension identity. The durable UUID remains profile-scoped, so
+  // no process-global projection/index may use it without this namespace.
+  struct ProfileScopedTabId {
+    std::string profile_key;
+    TangentTabUuid tab_id{base::Uuid()};
+
+    friend bool operator==(const ProfileScopedTabId&,
+                           const ProfileScopedTabId&) = default;
+    friend auto operator<=>(const ProfileScopedTabId&,
+                            const ProfileScopedTabId&) = default;
+  };
 
   class TabLifetimeObserver;
 
@@ -269,10 +284,12 @@ class ExtensionTopology : public ProfileObserver {
   // Derives one space's projection through the source and maps it through
   // the ID index (allocating ids for newly observed windows/tabs).
   std::optional<EmittedProjectionCache> ProjectSpace(const SpaceUuid& space_id);
-  TabIndexRecord& EnsureTabIndexed(const TangentTabUuid& tab_id,
+  std::optional<LogicalTabSnapshot> TabByKey(
+      const ProfileScopedTabId& tab_id);
+  TabIndexRecord& EnsureTabIndexed(const ProfileScopedTabId& tab_id,
                                    content::WebContents* contents,
                                    Profile* profile);
-  void EraseTabIndexEntry(const TangentTabUuid& tab_id);
+  void EraseTabIndexEntry(const ProfileScopedTabId& tab_id);
 
   EventBatch DiffProjections(
       const std::map<LogicalWindowId, EmittedProjectionCache>& previous,
@@ -282,8 +299,8 @@ class ExtensionTopology : public ProfileObserver {
   void FlushBatch(EventBatch batch);
 
   void ReconcileLifetimeObservers();
-  void OnTabWebContentsDestroyed(TangentTabUuid tab_id);
-  void RemoveFinishedTabLifetimeObserver(TangentTabUuid tab_id);
+  void OnTabWebContentsDestroyed(ProfileScopedTabId tab_id);
+  void RemoveFinishedTabLifetimeObserver(ProfileScopedTabId tab_id);
 
   // ProfileObserver:
   void OnProfileWillBeDestroyed(Profile* profile) override;
@@ -292,9 +309,9 @@ class ExtensionTopology : public ProfileObserver {
   EventSink event_sink_;
 
   // The extension-integer-ID index.
-  std::map<TangentTabUuid, TabIndexRecord> tab_index_;
-  std::map<ExtensionTabId, TangentTabUuid> tab_by_extension_id_;
-  std::map<uintptr_t, TangentTabUuid> tab_by_contents_;
+  std::map<ProfileScopedTabId, TabIndexRecord> tab_index_;
+  std::map<ExtensionTabId, ProfileScopedTabId> tab_by_extension_id_;
+  std::map<uintptr_t, ProfileScopedTabId> tab_by_contents_;
   // Per-space logical window ids. Stable for the space host's lifetime; a
   // profile rebind (which retires and recreates the host) allocates fresh.
   std::map<SpaceUuid, WindowIndexRecord> window_index_;
@@ -308,7 +325,7 @@ class ExtensionTopology : public ProfileObserver {
   // retires an index entry synchronously, and a scoped profile observation
   // retires a profile's ids and cached windows before its keyed services
   // shut down.
-  std::map<TangentTabUuid, std::unique_ptr<TabLifetimeObserver>>
+  std::map<ProfileScopedTabId, std::unique_ptr<TabLifetimeObserver>>
       tab_lifetime_observers_;
   base::ScopedMultiSourceObservation<Profile, ProfileObserver>
       profile_observations_{this};

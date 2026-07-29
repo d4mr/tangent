@@ -424,6 +424,17 @@ void tangent_gpui_window_set_active_tab(void* window, const uint8_t* tab_id);
 /* Set the space ONE window is showing (16 UUID bytes). */
 void tangent_gpui_window_set_active_space(void* window,
                                           const uint8_t* space_id);
+/* Terminal receipt for one `space_selected` command. `space_id` correlates
+ * the request; outcome mirrors the append-only SpaceSelectionRequestOutcome
+ * enums on both sides:
+ * 0 committed, 1 superseded, 2 invalid viewport, 3 missing space,
+ * 4 identical target pending, 5 invalid request, 6 profile load failed,
+ * 7 host preparation failed, 8 host identity mismatch,
+ * 9 presentation failed. Strings are copied during the call. */
+void tangent_gpui_window_set_space_selection_request_result(
+    void* window,
+    const char* space_id,
+    uint8_t outcome);
 /* Result for one matching create-space draft generation. NULL error =
  * committed; non-NULL error returns the exact submitted draft to Editing. */
 void tangent_gpui_window_set_space_draft_result(void* window,

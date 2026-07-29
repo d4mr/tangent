@@ -28,6 +28,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "tangent/browser/test/tangent_browser_test_base.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/split_tabs/split_tab_id.h"
 #include "components/split_tabs/split_tab_visual_data.h"
@@ -48,7 +49,7 @@
 namespace tangent {
 namespace {
 
-class TangentSplitPresenterTest : public InProcessBrowserTest {
+class TangentSplitPresenterTest : public TangentBrowserTestBase {
  protected:
   // Creates a hidden kSpace host with two about:blank tabs; tab 0 is active.
   // Mirrors tangent_steal_characterization_browsertest.mm.

@@ -128,6 +128,7 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/tangent_event_names.h"
+#include "tangent/browser/ui/views/space_selection_request_receipt.h"
 #include "tangent/browser/ui/views/tangent_account_controller.h"
 #include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
@@ -1530,6 +1531,7 @@ void TangentBrowserView::HideIfUndisplayedInternalContents(
   if (const base::Uuid* tab_id = TangentTabId::Get(contents)) {
     const std::string displaying =
         TangentWorkspaceService::GetInstance()->DisplayingViewportId(
+            browser()->profile()->GetBaseName().AsUTF8Unsafe(),
             tab_id->AsLowercaseString());
     if (!displaying.empty()) {
       // Claimed: a viewport presents this contents (coordinator
@@ -2858,8 +2860,18 @@ void TangentBrowserView::OnEventSiteMenuGlass(const base::DictValue& event) {
   // supplying glass everywhere the GPUI layer stays transparent (sidebar
   // slack, desktop show-through). Frame clear on hide only — clearing while
   // visible would flash the sharp page before the first capture arrives.
+  // START ONLY ON THE VISIBILITY TRANSITION. This event also fires on every
+  // GEOMETRY change (the palette re-pushes its rect as its row count grows or
+  // shrinks), and TangentContentFrameCapturer::Start() calls Stop() and
+  // builds a NEW video capturer — so restarting here dropped the captured
+  // page frame until the new capturer delivered, which read as the palette
+  // flickering off and back on every time its entry count changed
+  //. Geometry updates must leave a running capture alone; the
+  // active-tab-change path re-targets it separately.
   if (visible) {
-    StartContentFrameCapture();
+    if (!content_frame_capturer_ || !content_frame_capturer_->IsCapturing()) {
+      StartContentFrameCapture();
+    }
   } else {
     StopContentFrameCapture();
     WindowSetContentFrameGpuiMac(gpui_handle_, nullptr);
@@ -4157,17 +4169,25 @@ Profile* TangentBrowserView::ActiveSpaceProfile() {
 
 void TangentBrowserView::HandleSpaceSelected(const std::string& space_id,
                                              bool startup_default) {
-  if (viewport_id_.empty() || headless_home_browser_ ||
-      !transplant_controller_) {
-    return;
-  }
-  const std::optional<workspace::SpaceRecord> space =
-      TangentWorkspaceService::GetInstance()->FindSpace(space_id);
-  if (!space) {
-    return;
-  }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  if (service->PendingTargetSpaceId(viewport_id_) == space_id) {
+  const std::optional<workspace::SpaceRecord> space =
+      service->FindSpace(space_id);
+  const SpaceSelectionRequestPreflight preflight{
+      .viewport_valid = !viewport_id_.empty() && !headless_home_browser_ &&
+                        transplant_controller_,
+      .target_exists = space.has_value(),
+      .identical_target_pending =
+          !viewport_id_.empty() &&
+          service->PendingTargetSpaceId(viewport_id_) == space_id,
+  };
+  // The FTUX closes its editable command before this event arrives and keeps
+  // an inert exit snapshot while it waits. Every preflight rejection must
+  // therefore complete the command explicitly; returning without either this
+  // receipt or a coordinator callback strands the snapshot forever.
+  if (EmitRejectedSpaceSelectionPreflightReceipt(
+          preflight, base::BindRepeating(
+                         &TangentBrowserView::EmitSpaceSelectionRequestReceipt,
+                         weak_factory_.GetWeakPtr(), space_id))) {
     return;
   }
   // Everything else — profile load, host preparation, checked no-focus
@@ -4192,6 +4212,36 @@ void TangentBrowserView::HandleSpaceSelected(const std::string& space_id,
 void TangentBrowserView::OnSpaceSelectionFinished(
     const std::string& space_id,
     workspace::SelectionOutcome outcome) {
+  SpaceSelectionRequestOutcome receipt;
+  switch (outcome) {
+    case workspace::SelectionOutcome::kCommitted:
+      receipt = SpaceSelectionRequestOutcome::kCommitted;
+      break;
+    case workspace::SelectionOutcome::kSuperseded:
+      receipt = SpaceSelectionRequestOutcome::kSuperseded;
+      break;
+    case workspace::SelectionOutcome::kInvalidRequest:
+      receipt = SpaceSelectionRequestOutcome::kRejectedInvalidRequest;
+      break;
+    case workspace::SelectionOutcome::kProfileLoadFailed:
+      receipt = SpaceSelectionRequestOutcome::kRejectedProfileLoadFailed;
+      break;
+    case workspace::SelectionOutcome::kHostPreparationFailed:
+      receipt = SpaceSelectionRequestOutcome::kRejectedHostPreparationFailed;
+      break;
+    case workspace::SelectionOutcome::kHostIdentityMismatch:
+      receipt = SpaceSelectionRequestOutcome::kRejectedHostIdentityMismatch;
+      break;
+    case workspace::SelectionOutcome::kPresentationFailed:
+      receipt = SpaceSelectionRequestOutcome::kRejectedPresentationFailed;
+      break;
+  }
+  // Deliver the terminal command fact before failure recovery republishes the
+  // unchanged committed space. Rust can then restore the draft to Editing;
+  // the same-space projection observes a live command and cannot accidentally
+  // drain its retained snapshot instead.
+  EmitSpaceSelectionRequestReceipt(space_id, receipt);
+
   switch (outcome) {
     case workspace::SelectionOutcome::kCommitted:
       // The projection sink already persisted the focused committed space and
@@ -4216,6 +4266,14 @@ void TangentBrowserView::OnSpaceSelectionFinished(
       RebindExtensionActionsToDisplayedProfile();
       return;
   }
+}
+
+void TangentBrowserView::EmitSpaceSelectionRequestReceipt(
+    const std::string& space_id,
+    SpaceSelectionRequestOutcome outcome) {
+#if BUILDFLAG(IS_MAC)
+  WindowSetSpaceSelectionRequestResultGpuiMac(gpui_handle_, space_id, outcome);
+#endif
 }
 
 void TangentBrowserView::UpdateSpaceEmptyState() {
@@ -6622,7 +6680,8 @@ void TangentBrowserView::PollTestInput() {
             detail.Set("split_id",
                        split_id ? split_id->ToString() : std::string());
             detail.Set("claimed_viewport",
-                       workspace_service->DisplayingViewportId(tab_id));
+                       workspace_service->DisplayingViewportId(
+                           space.profile_key.value(), tab_id));
             tab_details.Append(std::move(detail));
           }
         }
@@ -6697,6 +6756,11 @@ void TangentBrowserView::PollTestInput() {
       base::ListValue viewports_list;
       for (const workspace::ViewportRecord& viewport :
            workspace_snapshot.viewports) {
+        const workspace::SpaceRecord* committed_space =
+            viewport.committed_space_id
+                ? workspace_service->state().FindSpace(
+                      *viewport.committed_space_id)
+                : nullptr;
         base::DictValue viewport_dict;
         viewport_dict.Set("id", viewport.id.value());
         viewport_dict.Set("focused", viewport.focused);
@@ -6712,7 +6776,11 @@ void TangentBrowserView::PollTestInput() {
           tab_dict.Set("favorite", displayed->is_favorite);
           tab_dict.Set(
               "claimed_viewport",
-              workspace_service->DisplayingViewportId(displayed->tab_id.value()));
+              committed_space
+                  ? workspace_service->DisplayingViewportId(
+                        committed_space->profile_key.value(),
+                        displayed->tab_id.value())
+                  : std::string());
           displayed_tabs.Append(std::move(tab_dict));
         }
         std::string presentation = "landing";

@@ -30,7 +30,7 @@ pub struct Oklch {
 
 // --- sRGB transfer -----------------------------------------------------------
 
-fn srgb_to_linear(c: f32) -> f32 {
+pub(crate) fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
         c / 12.92
     } else {
@@ -38,7 +38,7 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-fn linear_to_srgb(c: f32) -> f32 {
+pub(crate) fn linear_to_srgb(c: f32) -> f32 {
     if c <= 0.003_130_8 {
         12.92 * c
     } else {
@@ -48,7 +48,7 @@ fn linear_to_srgb(c: f32) -> f32 {
 
 // --- Oklab <-> linear sRGB (Ottosson's published matrices) -------------------
 
-fn oklab_to_linear_srgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
+pub(crate) fn oklab_to_linear_srgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
     let l_ = l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
     let m_ = l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
     let s_ = l - 0.089_484_177_5 * a - 1.291_485_548_0 * b;
@@ -60,7 +60,7 @@ fn oklab_to_linear_srgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
     )
 }
 
-fn linear_srgb_to_oklab(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+pub(crate) fn linear_srgb_to_oklab(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
     let l = 0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b;
     let m = 0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b;
     let s = 0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b;
@@ -276,6 +276,154 @@ pub fn puck_radius(l: f32) -> f32 {
     (lo + hi) * 0.5
 }
 
+// --- The manifold seed & the harmony constraint -------------------------------
+//
+//
+// The rule has three parts, all enforced together by [`harmonize_seeds`]:
+//   * hue    — adjacent seeds sit one harmony STEP apart, the same signed
+//              step across the whole arrangement, its magnitude snapped into
+//              one of the two legal intervals below;
+//   * depth  — every seed's L stays within [`HARMONY_L_BAND`] of the anchor's
+//              (a gradient with one bright end and one near-black end reads as
+//              a mistake, not a theme);
+//   * vividness — every seed's dial `s` stays within [`HARMONY_S_BAND`] of the
+//              anchor's. `s` is a FRACTION of the per-(L,H) chroma budget, so
+//              equal `s` means equal perceived vividness across hues; that is
+//              what keeps one stop from screaming next to a dusty neighbor.
+
+/// Legal adjacent-hue interval for an ANALOGOUS arrangement, degrees: far
+/// enough apart to read as a gradient, close enough to stay one color family.
+pub const HARMONY_ANALOGOUS: (f32, f32) = (25.0, 45.0);
+
+/// Legal adjacent-hue interval for a SOFT-COMPLEMENT arrangement, degrees.
+/// Deliberately short of a true 180° complement — the exact opposite of a hue
+/// is the one relationship that reads as vibration rather than contrast.
+pub const HARMONY_SOFT_COMPLEMENT: (f32, f32) = (145.0, 170.0);
+
+/// Maximum |ΔL| any seed may hold against the arrangement's anchor.
+pub const HARMONY_L_BAND: f32 = 0.08;
+
+/// Maximum |Δs| any seed may hold against the arrangement's anchor.
+pub const HARMONY_S_BAND: f32 = 0.12;
+
+/// The default step when a single-seed theme grows its second seed: the
+/// middle of the analogous interval.
+pub const HARMONY_DEFAULT_STEP: f32 = 36.0;
+
+/// A position on the control manifold: the three continuous controls of ONE
+/// seed. Distinct from [`Oklch`], which is the concrete color a position
+/// resolves to — `s` is a fraction of the aesthetic chroma budget at `(l, h)`,
+/// so the same `s` at two hues means the same perceived vividness, while the
+/// same `c` would not.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ManifoldSeed {
+    /// Seed lightness, in the puck band [`PUCK_L_MIN`]..=[`PUCK_L_MAX`].
+    pub l: f32,
+    /// Saturation dial value 0..=1 — the fraction of `C_max(l, h)` taken.
+    pub s: f32,
+    /// OKLCH hue, degrees.
+    pub h_deg: f32,
+}
+
+impl ManifoldSeed {
+    /// The concrete, always-in-gamut color at this position.
+    pub fn color(&self) -> Oklch {
+        constrain(self.l, self.s, self.h_deg)
+    }
+}
+
+/// Shortest circular distance from `b` to `a`, degrees in [-180, 180).
+pub fn hue_delta(a: f32, b: f32) -> f32 {
+    (a - b + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// Snap a raw adjacent-hue step onto the nearest legal harmony interval,
+/// preserving its direction around the wheel. A step already inside an
+/// interval passes through EXACTLY (the user's arrangement is not nudged for
+/// nothing); anything else clamps to the nearer interval's near edge. A step
+/// too small to read as two colors resolves to the analogous default rather
+/// than collapsing the arrangement onto one hue.
+pub fn snap_harmony_step(raw_step_deg: f32) -> f32 {
+    let sign = if raw_step_deg < 0.0 { -1.0 } else { 1.0 };
+    let magnitude = raw_step_deg.abs().min(180.0);
+    if magnitude < 1.0 {
+        return sign * HARMONY_DEFAULT_STEP;
+    }
+    let snap_into = |(lo, hi): (f32, f32)| magnitude.clamp(lo, hi);
+    let analogous = snap_into(HARMONY_ANALOGOUS);
+    let complement = snap_into(HARMONY_SOFT_COMPLEMENT);
+    let snapped = if (magnitude - analogous).abs() <= (magnitude - complement).abs() {
+        analogous
+    } else {
+        complement
+    };
+    sign * snapped
+}
+
+/// The arrangement's current harmony step, read from `anchor`'s offset off the
+/// primary and divided by its index — so dragging ANY seed re-derives the step
+/// for the whole arrangement, not just its own hue. A primary anchor (or a
+/// single-seed arrangement) reports the step the second seed already holds.
+fn arrangement_step(seeds: &[ManifoldSeed], anchor: usize) -> f32 {
+    if seeds.len() < 2 {
+        return HARMONY_DEFAULT_STEP;
+    }
+    let (from, index) = if anchor == 0 { (1, 1.0) } else { (anchor, anchor as f32) };
+    snap_harmony_step(hue_delta(seeds[from].h_deg, seeds[0].h_deg) / index)
+}
+
+/// Project a seed arrangement onto the harmony constraint, holding `anchor`
+/// (the seed the user is actually manipulating) fixed and moving the others.
+/// This is the arrangement's single shaping rule — every write of a working
+/// seed list runs through it, so a stored multi-seed theme is harmonic by
+/// construction rather than by the user's luck.
+///
+/// The PRIMARY (index 0) keeps its own depth and vividness always: it is the
+/// space's identity, and an edit to a secondary must never drag the identity
+/// with it. When the anchor IS a secondary, its `l`/`s` are pulled into the
+/// primary's band like every other seed — the anchor's privilege is over HUE
+/// (it sets the step) and nothing else.
+pub fn harmonize_seeds(seeds: &mut [ManifoldSeed], anchor: usize) {
+    if seeds.len() < 2 {
+        if let Some(seed) = seeds.first_mut() {
+            seed.l = seed.l.clamp(PUCK_L_MIN, PUCK_L_MAX);
+            seed.s = seed.s.clamp(0.0, 1.0);
+        }
+        return;
+    }
+    let anchor = anchor.min(seeds.len() - 1);
+    let step = arrangement_step(seeds, anchor);
+    let primary = seeds[0];
+    let (l_lo, l_hi) = (
+        (primary.l - HARMONY_L_BAND).max(PUCK_L_MIN),
+        (primary.l + HARMONY_L_BAND).min(PUCK_L_MAX),
+    );
+    let (s_lo, s_hi) = (
+        (primary.s - HARMONY_S_BAND).max(0.0),
+        (primary.s + HARMONY_S_BAND).min(1.0),
+    );
+    seeds[0].l = primary.l.clamp(PUCK_L_MIN, PUCK_L_MAX);
+    seeds[0].s = primary.s.clamp(0.0, 1.0);
+    for (index, seed) in seeds.iter_mut().enumerate().skip(1) {
+        seed.h_deg = (primary.h_deg + step * index as f32).rem_euclid(360.0);
+        seed.l = seed.l.clamp(l_lo, l_hi);
+        seed.s = seed.s.clamp(s_lo, s_hi);
+    }
+}
+
+/// The next seed a harmonic arrangement grows into: the primary's depth and
+/// vividness carried forward at the arrangement's own hue step. Returns `None`
+/// for an empty list (there is no primary to derive from).
+pub fn derive_harmonic_seed(seeds: &[ManifoldSeed]) -> Option<ManifoldSeed> {
+    let primary = *seeds.first()?;
+    let step = arrangement_step(seeds, seeds.len().saturating_sub(1));
+    Some(ManifoldSeed {
+        l: primary.l,
+        s: primary.s,
+        h_deg: (primary.h_deg + step * seeds.len() as f32).rem_euclid(360.0),
+    })
+}
+
 // --- Appearance bands & re-projection ----------------------------------------
 
 /// The dark seed band.
@@ -486,6 +634,28 @@ pub fn accent(seed: Oklch, dark: bool) -> Oklch {
         c,
         h_deg: seed.h_deg,
     }
+}
+
+// --- The identity ramp -------------------------------------------------------
+
+/// Lightness anchors of a space's identity ramp, light to dark. Four tones is
+/// the smallest set that can serve both polarities at two emphases: on a dark
+/// frame the top two carry the marks, on a light frame the bottom two do.
+pub const IDENTITY_RAMP_L: [f32; 4] = [0.88, 0.66, 0.42, 0.26];
+
+/// Vividness floor for the identity ramp. The ramp exists to say WHICH space
+/// something belongs to, so it holds a readable amount of the seed's color
+/// even when the seed itself is a near-neutral — an identity mark that
+/// resolves to grey identifies nothing.
+pub const IDENTITY_RAMP_MIN_S: f32 = 0.45;
+
+/// The four identity tones for a seed at manifold position `(seed, s)`, light
+/// to dark. Every tone runs through [`constrain`], so the ramp inherits the
+/// aesthetic budget at ITS own lightness rather than carrying the seed's
+/// chroma to a lightness where that chroma would go neon.
+pub fn identity_ramp(seed: Oklch, s: f32) -> [Oklch; 4] {
+    let s = s.clamp(0.0, 1.0).max(IDENTITY_RAMP_MIN_S);
+    IDENTITY_RAMP_L.map(|l| constrain(l, s, seed.h_deg))
 }
 
 #[cfg(test)]

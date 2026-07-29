@@ -240,9 +240,10 @@ class PresentationBackend {
   //
   // Displayed-tab resolution (the backend resolves contents by TangentTabId
   // uuid; the coordinator stays browser-free). Tab-id lookup spans the
-  // committed space host AND `profile_key`'s per-profile favorites host
-  //; a tab resolved in the favorites host
-  // is reported with displayed_tab->is_favorite = true.
+  // committed space host AND `profile_key`'s per-profile favorites host; a tab
+  // resolved in the favorites host is reported with displayed_tab->is_favorite
+  // = true. `excluded_tabs` is already scoped to `profile_key`; equal UUIDs
+  // from other profiles never enter this bare-id adapter boundary.
   //   - `require_target` true: attach exactly `target_tab`; fail without
   //     side effects when it resolves in neither host or is listed in
   //     `excluded_tabs`.
@@ -284,6 +285,10 @@ class PresentationBackend {
   // ExtensionTopology; fakes may keep the no-op defaults.
   virtual void BeginModelMutationSuppression();
   virtual void EndModelMutationSuppression();
+  // Production-boundary failure injection: split creation needs to fail the
+  // checked Replace after its host-model effect without arming an unrelated
+  // Detach failure for the next transaction.
+  virtual void FailNextReplaceForTesting();
   virtual void FailNextReplaceAndDetachForTesting();
   virtual void Focus(const ViewportId& viewport_id) = 0;
 };
@@ -324,6 +329,8 @@ enum class RefreshOutcome {
   // A selection is in flight for this viewport; its commit will attach the
   // correct contents, so the refresh is intentionally dropped.
   kSkippedPendingSelection,
+  // There is neither a committed presentation to reassert nor an unverified
+  // removed-space detach receipt to recover.
   kNoCommittedSpace,
   kInvalidRequest,
   kPresentationFailed,
@@ -381,11 +388,14 @@ class WorkspaceCoordinator {
                               CreateSpaceCallback callback = {});
   void CancelCreateSpaceForViewport(ViewportId viewport_id,
                                     uint64_t client_generation);
+  // Removal commits the catalog transition once with each affected
+  // viewport's checked native receipt. Any unverified detach leaves explicit
+  // fail-closed state and quarantines the host until checked recovery.
+  void RemoveSpace(SpaceId space_id, StatusCallback callback = {});
   // Rebinding represents every affected viewport and commits the new binding
   // once. A native detach that cannot be verified produces
   // kCommittedWithDegradation and quarantines the old host; it never invites
   // the caller to create another profile and retry.
-  void RemoveSpace(SpaceId space_id, StatusCallback callback = {});
   void RebindSpaceProfile(SpaceId space_id,
                           ProfileKey profile_key,
                           RebindCallback callback = {});
@@ -454,10 +464,12 @@ class WorkspaceCoordinator {
   void CloseSplit(ViewportId viewport_id,
                   TabSelectionCallback callback = {});
   // Re-performs the committed presentation effect for `viewport_id` without
-  // changing any logical state — used when the committed host's derived
-  // presentation (e.g. its active contents) changed underneath the viewport.
-  // Serialized with selections on the same queue, so a refresh can never
-  // interleave with an in-flight transition; it never focuses the target.
+  // changing its space/tab commitment — used when the committed host's
+  // derived presentation (e.g. its active contents) changed underneath the
+  // viewport. A no-space viewport with an unverified removal receipt instead
+  // retries the retained full detach and marks that receipt verified on
+  // success. Serialized with selections on the same queue, so a refresh can
+  // never interleave with an in-flight transition; it never focuses.
   void RefreshPresentation(ViewportId viewport_id,
                            RefreshCallback callback = {});
   // Serialized favorite membership transaction: resolve -> prepare target ->
@@ -526,10 +538,12 @@ class WorkspaceCoordinator {
   void ReduceUnbindHost(SpaceId space_id,
                         HostHandle expected_host,
                         StatusCallback callback);
-  // Shared teardown for remove/rebind: releases every viewport presentation
-  // of `space_id` and retires its host. Must run BEFORE the state mutation
-  // so the host is still resolvable.
-  void ReleaseSpacePresentationAndHost(const SpaceId& space_id);
+  // Checked removal effect while the old host is still resolvable. Returns
+  // the same per-viewport Landing/native receipts used by profile rebind;
+  // ReduceRemoveSpace owns the single logical commit and the subsequent
+  // retire-or-quarantine decision.
+  std::vector<RebindViewportReceipt> ReleaseSpacePresentations(
+      const SpaceId& space_id);
   void ReduceRegisterViewport(ViewportId viewport_id, StatusCallback callback);
   void ReduceUnregisterViewport(ViewportId viewport_id,
                                 StatusCallback callback);
@@ -578,16 +592,19 @@ class WorkspaceCoordinator {
       const std::optional<ViewportId>& viewport_id) const;
   void ResumeRebindScopedQueue();
   void MarkViewportNativeVerified(const ViewportId& viewport_id);
-  void QuarantineOldHost(HostHandle host,
-                         const std::vector<ViewportId>& viewports);
+  void QuarantineHostUntilVerified(
+      HostHandle host,
+      const std::vector<ViewportId>& viewports);
   void FinishSelection(const SelectionToken& token, SelectionOutcome outcome);
   bool IsCurrent(const SelectionToken& token) const;
   std::optional<HostHandle> HostForCommittedViewport(
       const ViewportId& viewport_id) const;
-  // Tabs displayed by viewports OTHER than `viewport_id` — the exclusion set
-  // the presentation backend must skip during displayed-tab resolution.
+  // Tabs displayed by `profile_key`'s viewports OTHER than `viewport_id` —
+  // the exclusion set the presentation backend must skip during displayed-tab
+  // resolution. Equal UUIDs in another profile are different runtime tabs.
   std::vector<TabId> TabsDisplayedByOtherViewports(
       const ViewportId& viewport_id,
+      const ProfileKey& profile_key,
       std::optional<ViewportId> also_ignore = std::nullopt) const;
   // Host activation follows focus: activates `viewport_id`'s displayed tab in
   // its OWNING host when the viewport is focused — the committed space host for
@@ -596,7 +613,9 @@ class WorkspaceCoordinator {
   // favorite still never activates in a SPACE host — that is exactly the
   // cross-space active-tab leak this design removes.
   void ActivateDisplayedTabIfFocused(const ViewportId& viewport_id);
-  void RecordDisplayedFavoriteHostKind(const TabId& tab_id, bool favorite);
+  void RecordDisplayedFavoriteHostKind(const ProfileKey& profile_key,
+                                       const TabId& tab_id,
+                                       bool favorite);
 
   raw_ref<ProfileLoader> profile_loader_;
   raw_ref<SpaceHostBackend> host_backend_;

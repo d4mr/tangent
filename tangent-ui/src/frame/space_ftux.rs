@@ -6,6 +6,7 @@
 //! accepts a submitted seed.
 
 use super::*;
+use crate::SpaceSelectionRequestOutcome;
 use gpui_component::input::Input;
 
 const PRESET_ICONS: &[&str] = &[
@@ -56,9 +57,31 @@ pub(crate) enum SpaceDraftState {
     },
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct SpaceDraftPresentation {
+    pub draft: SpaceDraft,
+    pub submitting: bool,
+    pub can_submit: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SpaceDraftExit {
+    pub cancelled_generation: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpaceDraftSelectionResolution {
+    Ignored,
+    CompleteExit,
+    Restored { generation: u64 },
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SpaceDraftController {
     state: Option<SpaceDraftState>,
+    exiting: Option<SpaceDraftPresentation>,
+    exiting_for_space: Option<uuid::Uuid>,
     generation: u64,
 }
 
@@ -200,6 +223,11 @@ impl SpaceDraftController {
         self.state.is_some()
     }
 
+    pub(crate) fn is_presented(&self) -> bool {
+        self.state.is_some() || self.exiting.is_some()
+    }
+
+    #[cfg(test)]
     pub(crate) fn is_submitting(&self) -> bool {
         matches!(self.state, Some(SpaceDraftState::Submitting { .. }))
     }
@@ -215,6 +243,25 @@ impl SpaceDraftController {
         }
     }
 
+    pub(crate) fn presentation(&self) -> Option<SpaceDraftPresentation> {
+        if let Some(state) = self.state.as_ref() {
+            let (draft, submitting, error) = match state {
+                SpaceDraftState::Editing { draft, error } => {
+                    (draft, false, error.clone())
+                }
+                SpaceDraftState::Submitting { draft, .. } => (draft, true, None),
+            };
+            return Some(SpaceDraftPresentation {
+                draft: draft.clone(),
+                submitting,
+                can_submit: !submitting && !draft.name.trim().is_empty(),
+                error,
+            });
+        }
+        self.exiting.clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn error(&self) -> Option<&str> {
         match self.state.as_ref()? {
             SpaceDraftState::Editing { error, .. } => error.as_deref(),
@@ -224,6 +271,8 @@ impl SpaceDraftController {
 
     pub(crate) fn open(&mut self, profile: crate::state::ProfileOption, icon: String) {
         self.generation = self.generation.wrapping_add(1).max(1);
+        self.exiting = None;
+        self.exiting_for_space = None;
         self.state = Some(SpaceDraftState::Editing {
             draft: SpaceDraft {
                 name: String::new(),
@@ -271,15 +320,93 @@ impl SpaceDraftController {
 
     /// Idempotent discard reducer. A submitting generation is returned so the
     /// root can cancel the matching host coordinator request.
+    #[cfg(test)]
     pub(crate) fn discard(&mut self) -> Option<u64> {
-        let submitting = match self.state.as_ref() {
+        let exit = self.begin_exit();
+        self.finish_presentation_exit();
+        exit.cancelled_generation
+    }
+
+    /// Close the command immediately while retaining one immutable visual
+    /// snapshot for the shared discrete slide. The snapshot is inert: edits,
+    /// submits, and overlay opens all continue to key off `state`.
+    pub(crate) fn begin_exit(&mut self) -> SpaceDraftExit {
+        let cancelled_generation = match self.state.as_ref() {
             Some(SpaceDraftState::Submitting { generation, .. }) => Some(*generation),
             _ => None,
         };
-        if self.state.take().is_some() {
+        if self.state.is_some() {
+            self.exiting = self.presentation();
+            self.exiting_for_space = None;
+            self.state = None;
             self.generation = self.generation.wrapping_add(1).max(1);
         }
-        submitting
+        SpaceDraftExit {
+            cancelled_generation,
+        }
+    }
+
+    pub(crate) fn finish_presentation_exit(&mut self) -> bool {
+        self.exiting_for_space = None;
+        self.exiting.take().is_some()
+    }
+
+    /// Correlate the retained inert snapshot with the SpaceSelected command
+    /// emitted after it was closed. Repeated navigation retargets the one
+    /// snapshot, so a late receipt for the older command cannot revive it.
+    pub(crate) fn wait_for_space_switch(&mut self, target: uuid::Uuid) {
+        if self.exiting.is_some() {
+            self.exiting_for_space = Some(target);
+        }
+    }
+
+    pub(crate) fn clear_space_switch_wait(&mut self) {
+        self.exiting_for_space = None;
+    }
+
+    fn is_waiting_for_space_switch(&self) -> bool {
+        self.exiting_for_space.is_some()
+    }
+
+    /// Consume one terminal host receipt. Rejections restore the exact retained
+    /// fields as a new Editing generation; committed requests keep the snapshot
+    /// only until the Draft→Space slide drains it. The outcome match is
+    /// deliberately exhaustive: adding a host outcome cannot compile until its
+    /// no-stranding policy is chosen here.
+    fn resolve_space_switch(
+        &mut self,
+        target: uuid::Uuid,
+        outcome: SpaceSelectionRequestOutcome,
+    ) -> SpaceDraftSelectionResolution {
+        let rejected = match outcome {
+            SpaceSelectionRequestOutcome::Committed => false,
+            SpaceSelectionRequestOutcome::Superseded
+            | SpaceSelectionRequestOutcome::RejectedInvalidViewport
+            | SpaceSelectionRequestOutcome::RejectedSpaceMissing
+            | SpaceSelectionRequestOutcome::RejectedAlreadyPending
+            | SpaceSelectionRequestOutcome::RejectedInvalidRequest
+            | SpaceSelectionRequestOutcome::RejectedProfileLoadFailed
+            | SpaceSelectionRequestOutcome::RejectedHostPreparationFailed
+            | SpaceSelectionRequestOutcome::RejectedHostIdentityMismatch
+            | SpaceSelectionRequestOutcome::RejectedPresentationFailed => true,
+        };
+        if self.exiting_for_space != Some(target) {
+            return SpaceDraftSelectionResolution::Ignored;
+        }
+        self.exiting_for_space = None;
+        if !rejected {
+            return SpaceDraftSelectionResolution::CompleteExit;
+        }
+        let Some(presentation) = self.exiting.take() else {
+            return SpaceDraftSelectionResolution::Ignored;
+        };
+        self.state = Some(SpaceDraftState::Editing {
+            draft: presentation.draft,
+            error: presentation.error,
+        });
+        SpaceDraftSelectionResolution::Restored {
+            generation: self.generation,
+        }
     }
 
     pub(crate) fn finish(&mut self, generation: u64, error: Option<String>) -> bool {
@@ -300,6 +427,8 @@ impl SpaceDraftController {
                 error: Some(error),
             });
         } else {
+            self.exiting = self.presentation();
+            self.exiting_for_space = None;
             self.state = None;
         }
         true
@@ -353,6 +482,18 @@ pub(crate) fn ftux_allows_drag_zones(
     profile_creation_open: bool,
 ) -> bool {
     !draft_open && !profile_creation_open
+}
+
+fn should_start_draft_exit_slide(
+    active_space_changed: bool,
+    draft_presented: bool,
+    draft_command_open: bool,
+    already_exiting: bool,
+    waiting_for_receipt: bool,
+) -> bool {
+    draft_presented
+        && (active_space_changed
+            || (!waiting_for_receipt && !draft_command_open && !already_exiting))
 }
 
 fn submit_parent_draft(
@@ -531,8 +672,8 @@ impl SidebarView {
         // `open` itself unchanged for the grayscale-under-color ramp and the
         // centre-card lift.
         let spread = 0.5 + 0.5 * open;
-        let illustration_width = theme.space.xl * 6.0;
-        let illustration_height = theme.space.xl * 4.0 + theme.space.md;
+        let illustration_width = theme.space.xl * 5.0;
+        let illustration_height = theme.space.xl * 3.0 + theme.space.md;
         let illustration_center = illustration_width / 2.0;
         let side_card_size = px(components::FAVORITE_TILE_HEIGHT);
         let center_card_size = side_card_size + theme.space.sm;
@@ -544,7 +685,7 @@ impl SidebarView {
             div()
                 .absolute()
                 .left(illustration_center + x * spread - size / 2.0)
-                .top(theme.space.md + y * open)
+                .top(theme.space.sm + y * open)
                 .w(size)
                 .h(size + theme.space.lg)
                 .rounded(theme.radius.lg)
@@ -600,19 +741,19 @@ impl SidebarView {
 
     pub(super) fn render_space_draft(
         &mut self,
+        presentation: SpaceDraftPresentation,
+        interactive: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let controller = self.space_draft.borrow();
-        let Some(draft) = controller.draft().cloned() else {
-            return gpui::Empty.into_any_element();
-        };
-        let submitting = controller.is_submitting();
-        let can_submit = controller.can_submit();
-        let error = controller.error().map(str::to_string);
-        drop(controller);
+        let SpaceDraftPresentation {
+            draft,
+            submitting,
+            can_submit,
+            error,
+        } = presentation;
         let resolved = Theme::resolve(&draft.theme);
         let profiles = BROWSER.with(|browser| browser.borrow().profiles.clone());
-        let profile_menu_open = self.draft_profile_menu_open;
+        let profile_menu_open = interactive && self.draft_profile_menu_open;
 
         let row = |id: &'static str| {
             div()
@@ -631,7 +772,7 @@ impl SidebarView {
             .id("space-ftux")
             .size_full()
             .px(resolved.space.lg)
-            .pt(resolved.space.xl * 5.0)
+            .pt(resolved.space.xl * 3.0)
             .pb(resolved.space.lg)
             .flex()
             .flex_col()
@@ -639,7 +780,7 @@ impl SidebarView {
             .child(self.render_space_illustration(cx))
             .child(
                 div()
-                    .mt(resolved.space.xl)
+                    .mt(resolved.space.lg)
                     .text_size(resolved.text.greeting)
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(resolved.text_primary)
@@ -647,7 +788,7 @@ impl SidebarView {
             )
             .child(
                 div()
-                    .mt(resolved.space.md)
+                    .mt(resolved.space.sm)
                     .max_w(resolved.space.xl * 14.0)
                     .text_center()
                     .text_size(resolved.text.sidebar_row)
@@ -657,13 +798,17 @@ impl SidebarView {
             )
             .child(
                 div()
-                    .mt(resolved.space.xl * 2.0)
+                    .mt(resolved.space.xl + resolved.space.lg)
                     .w_full()
                     .flex()
                     .flex_col()
                     .gap(resolved.space.md)
                     .child(
                         row("space-ftux-name")
+                            .when(interactive && !submitting, |row| {
+                                row.cursor_text()
+                                    .hover(|style| style.bg(resolved.surface_hover))
+                            })
                             .child(
                                 div()
                                     .id("space-ftux-icon")
@@ -675,15 +820,18 @@ impl SidebarView {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .when(!submitting, |icon| {
-                                        icon.cursor_pointer().on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|_, _, _, cx| {
-                                                cx.emit(
-                                                    SidebarEvent::OpenDraftIconPicker,
-                                                )
-                                            }),
-                                        )
+                                    .when(interactive && !submitting, |icon| {
+                                        icon.cursor_pointer()
+                                            .hover(|style| style.bg(resolved.surface_hover))
+                                            .active(|style| style.bg(resolved.surface_active))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|_, _, _, cx| {
+                                                    cx.emit(
+                                                        SidebarEvent::OpenDraftIconPicker,
+                                                    )
+                                                }),
+                                            )
                                     })
                                     .child(crate::space_icon::render(
                                         &draft.icon,
@@ -712,6 +860,19 @@ impl SidebarView {
                     .child(
                         row("space-ftux-profile")
                             .gap(resolved.space.md)
+                            .when(interactive && !submitting, |row| {
+                                row.cursor_pointer()
+                                    .hover(|style| style.bg(resolved.surface_hover))
+                                    .active(|style| style.bg(resolved.surface_active))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.draft_profile_menu_open =
+                                                !this.draft_profile_menu_open;
+                                            cx.notify();
+                                        }),
+                                    )
+                            })
                             .child(crate::icons::icon(
                                 crate::icons::USER_ROUND,
                                 resolved.text.space_title,
@@ -739,15 +900,11 @@ impl SidebarView {
                                             .flex()
                                             .items_center()
                                             .gap(resolved.space.sm)
-                                            .when(!submitting, |picker| {
-                                                picker.cursor_pointer().on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(|this, _, _, cx| {
-                                                        this.draft_profile_menu_open =
-                                                            !this.draft_profile_menu_open;
-                                                        cx.notify();
-                                                    }),
-                                                )
+                                            .when(interactive && !submitting, |picker| {
+                                                picker
+                                                    .hover(|style| {
+                                                        style.bg(resolved.surface_active)
+                                                    })
                                             })
                                             .child(
                                                 div()
@@ -793,6 +950,7 @@ impl SidebarView {
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         cx.listener(move |this, _, _, cx| {
+                                                            cx.stop_propagation();
                                                             this.space_draft.borrow_mut().edit(
                                                                 |draft| {
                                                                     draft.profile_key =
@@ -824,6 +982,7 @@ impl SidebarView {
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         cx.listener(|this, _, _, cx| {
+                                                            cx.stop_propagation();
                                                             this.draft_profile_menu_open = false;
                                                             cx.emit(
                                                                 SidebarEvent::OpenNewProfile,
@@ -837,9 +996,25 @@ impl SidebarView {
                             )
                             .child(
                                 div()
+                                    .id("space-ftux-profile-info")
                                     .ml(resolved.space.sm)
                                     .group("profile-info")
                                     .relative()
+                                    .size(px(FTUX_ROW_HEIGHT) - resolved.space.lg)
+                                    .rounded(resolved.radius.full)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(interactive && !submitting, |info| {
+                                        info.cursor_pointer()
+                                            .hover(|style| {
+                                                style.bg(resolved.surface_hover)
+                                            })
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                |_, _, cx| cx.stop_propagation(),
+                                            )
+                                    })
                                     .child(crate::icons::icon(
                                         crate::icons::INFO,
                                         resolved.text.sidebar_row,
@@ -855,7 +1030,12 @@ impl SidebarView {
                                             .w(resolved.space.xl * 12.0)
                                             .p(resolved.space.md)
                                             .invisible()
-                                            .group_hover("profile-info", |el| el.visible())
+                                            .when(interactive && !submitting, |tooltip| {
+                                                tooltip.group_hover(
+                                                    "profile-info",
+                                                    |el| el.visible(),
+                                                )
+                                            })
                                             .text_size(resolved.text.section_header)
                                             .child(
                                                 "Profiles keep browsing data separate. They do not sync between computers.",
@@ -866,13 +1046,16 @@ impl SidebarView {
                     .child(
                         row("space-ftux-theme")
                             .gap(resolved.space.md)
-                            .when(!submitting, |row| {
-                                row.cursor_pointer().on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|_, _, _, cx| {
-                                        cx.emit(SidebarEvent::OpenDraftThemePicker)
-                                    }),
-                                )
+                            .when(interactive && !submitting, |row| {
+                                row.cursor_pointer()
+                                    .hover(|style| style.bg(resolved.surface_hover))
+                                    .active(|style| style.bg(resolved.surface_active))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|_, _, _, cx| {
+                                            cx.emit(SidebarEvent::OpenDraftThemePicker)
+                                        }),
+                                    )
                             })
                             .child(crate::icons::icon(
                                 crate::icons::PALETTE,
@@ -897,31 +1080,20 @@ impl SidebarView {
             }))
             .child(div().flex_1())
             .child(
-                div()
-                    .id("space-ftux-create")
+                components::primary_button(
+                    "space-ftux-create",
+                    &resolved,
+                    interactive && can_submit && !submitting,
+                )
                     .w_full()
                     .h(px(FTUX_ROW_HEIGHT))
-                    .rounded(resolved.radius.sm)
-                    .bg(resolved.accent)
-                    .text_color(if can_submit && !submitting {
-                        resolved.on_accent
-                    } else {
-                        resolved.on_accent.opacity(0.45)
-                    })
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(can_submit && !submitting, |button| {
-                        button
-                            .cursor_pointer()
-                            .hover(|button| button.bg(resolved.accent_hover))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|_, _, _, cx| {
-                                    cx.emit(SidebarEvent::SubmitSpaceDraft)
-                                }),
-                            )
+                    .when(interactive && can_submit && !submitting, |button| {
+                        button.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|_, _, _, cx| {
+                                cx.emit(SidebarEvent::SubmitSpaceDraft)
+                            }),
+                        )
                     })
                     .child(if submitting {
                         "Creating…"
@@ -941,13 +1113,17 @@ impl SidebarView {
                     } else {
                         resolved.text_muted
                     })
-                    .when(!submitting, |button| {
-                        button.cursor_pointer().hover(|el| el.bg(resolved.surface_hover)).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|_, _, _, cx| {
-                                cx.emit(SidebarEvent::CancelSpaceDraft)
-                            }),
-                        )
+                    .when(interactive && !submitting, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(|style| style.bg(resolved.surface_hover))
+                            .active(|style| style.bg(resolved.surface_active))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(SidebarEvent::CancelSpaceDraft)
+                                }),
+                            )
                     })
                     .flex()
                     .items_center()
@@ -1081,6 +1257,8 @@ impl BrowserFrame {
             .text_size(theme.text.sidebar_row)
             .text_color(theme.text_primary)
             .cursor_pointer()
+            .hover(|style| style.bg(theme.surface_hover))
+            .active(|style| style.bg(theme.surface_active))
             .child(notice)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1144,6 +1322,7 @@ impl BrowserFrame {
                     )
                     .child(
                         div()
+                            .id("profile-creation-name")
                             .mt(theme.space.lg * 2.0)
                             .h(px(FTUX_ROW_HEIGHT))
                             .px(theme.space.lg)
@@ -1152,6 +1331,11 @@ impl BrowserFrame {
                             .text_color(theme.text_primary)
                             .flex()
                             .items_center()
+                            .when(!creating, |field| {
+                                field
+                                    .cursor_text()
+                                    .hover(|style| style.bg(theme.surface_hover))
+                            })
                             .child(
                                 Input::new(&self.profile_name_input)
                                     .appearance(false)
@@ -1190,35 +1374,29 @@ impl BrowserFrame {
                                     .flex()
                                     .items_center()
                                     .when(!creating, |button| {
-                                        button.cursor_pointer().on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.close_profile_creation(cx);
-                                            }),
-                                        )
+                                        button
+                                            .cursor_pointer()
+                                            .hover(|style| style.bg(theme.surface_hover))
+                                            .active(|style| style.bg(theme.surface_active))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.close_profile_creation(cx);
+                                                }),
+                                            )
                                     })
                                     .child("Cancel"),
                             )
                             .child(
-                                div()
-                                    .id("profile-creation-submit")
+                                components::primary_button(
+                                    "profile-creation-submit",
+                                    &theme,
+                                    !creating && !name_empty,
+                                )
                                     .h(px(FTUX_ROW_HEIGHT))
                                     .px(theme.space.xl)
-                                    .rounded(theme.radius.sm)
-                                    .bg(if !creating && !name_empty {
-                                        theme.accent
-                                    } else {
-                                        theme.surface_active
-                                    })
-                                    .text_color(if !creating && !name_empty {
-                                        theme.on_accent
-                                    } else {
-                                        theme.text_disabled
-                                    })
-                                    .flex()
-                                    .items_center()
                                     .when(!creating && !name_empty, |button| {
-                                        button.cursor_pointer().on_mouse_down(
+                                        button.on_mouse_down(
                                             MouseButton::Left,
                                             cx.listener(|this, _, _, cx| {
                                                 this.submit_profile_creation(cx);
@@ -1241,13 +1419,17 @@ impl BrowserFrame {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.space_draft.borrow().is_open() {
+        if self.space_draft.borrow().is_presented() {
             return;
         }
         let Some(profile) = validated_default_profile() else {
             return;
         };
         let icon = BROWSER.with(|browser| next_unused_preset_icon(&browser.borrow().spaces));
+        // A discrete draft presentation owns the sheet. Tear down any live
+        // continuous swipe through its one gateway so its suppression mirror
+        // cannot survive into the draft slide.
+        self.clear_space_swipe();
         self.close_transient_ui(cx);
         self.close_palette(cx);
         self.history_panel
@@ -1270,6 +1452,11 @@ impl BrowserFrame {
         }
         drag_regions::push_drag_zones(&self.drag_regions, &self.bridge, Vec::new());
         self.space_draft.borrow_mut().open(profile, icon);
+        self.state.borrow_mut().space_slide = Some(crate::state::SpaceSlide::new(
+            1.0,
+            crate::state::SpaceSlideSurface::Space,
+            crate::state::SpaceSlideSurface::Draft,
+        ));
         WindowState::report_content_bounds(&self.state);
         let generation = self
             .space_draft
@@ -1288,6 +1475,13 @@ impl BrowserFrame {
         if !self.space_draft.borrow().is_open() {
             return false;
         }
+        self.close_space_draft_children(cx);
+        let discarded = self.begin_space_draft_exit(false);
+        cx.notify();
+        discarded
+    }
+
+    fn close_space_draft_children(&mut self, cx: &mut Context<Self>) {
         // Child overlays are part of the draft lifecycle and cannot survive
         // the command they edit.
         self.state.borrow_mut().icon_picker_target = None;
@@ -1296,21 +1490,33 @@ impl BrowserFrame {
         if self.profile_creation.borrow().targets_draft() {
             self.close_profile_creation(cx);
         }
-        let discarded = self.discard_space_draft_command();
-        cx.notify();
-        discarded
+        self.sidebar.update(cx, |sidebar, cx| {
+            if sidebar.draft_profile_menu_open {
+                sidebar.draft_profile_menu_open = false;
+                cx.notify();
+            }
+        });
     }
 
-    fn discard_space_draft_command(&mut self) -> bool {
+    /// Close the editable command and retain its immutable visual snapshot.
+    /// A direct Cancel/Escape starts Draft→Space now; navigation waits for
+    /// the destination's authoritative active-space push, which then starts
+    /// one Draft→destination slide instead of composing two animations.
+    fn begin_space_draft_exit(&mut self, wait_for_space_switch: bool) -> bool {
         if !self.space_draft.borrow().is_open() {
             return false;
         }
-        let cancelled_generation = self.space_draft.borrow_mut().discard();
-        if let Some(generation) = cancelled_generation {
+        let exit = self.space_draft.borrow_mut().begin_exit();
+        if let Some(generation) = exit.cancelled_generation {
             self.emit(crate::host_event::HostEvent::SpaceCreateCancelled { generation });
         }
-        self.state.borrow_mut().end_space_draft_layout();
-        WindowState::report_content_bounds(&self.state);
+        if !wait_for_space_switch {
+            self.state.borrow_mut().space_slide = Some(crate::state::SpaceSlide::new(
+                -1.0,
+                crate::state::SpaceSlideSurface::Draft,
+                crate::state::SpaceSlideSurface::Space,
+            ));
+        }
         self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
         true
     }
@@ -1321,8 +1527,20 @@ impl BrowserFrame {
         _source: SpaceSwitchSource,
         cx: Option<&mut Context<Self>>,
     ) {
+        let selects_current = self.state.borrow().active_space_id == Some(target);
         if let Some(cx) = cx {
-            self.discard_space_draft(cx);
+            if self.space_draft.borrow().is_open() {
+                self.close_space_draft_children(cx);
+                self.begin_space_draft_exit(!selects_current);
+                cx.notify();
+            } else if selects_current && self.space_draft.borrow().is_presented() {
+                self.state.borrow_mut().space_slide = Some(crate::state::SpaceSlide::new(
+                    -1.0,
+                    crate::state::SpaceSlideSurface::Draft,
+                    crate::state::SpaceSlideSurface::Space,
+                ));
+                cx.notify();
+            }
         } else {
             // Wheel-silence swipe completion runs from AnimClock without a
             // Context. Draft profile sheets cannot survive the gateway even
@@ -1335,7 +1553,14 @@ impl BrowserFrame {
                 );
             }
             self.state.borrow_mut().icon_picker_target = None;
-            self.discard_space_draft_command();
+            self.begin_space_draft_exit(!selects_current);
+        }
+        if selects_current {
+            self.space_draft.borrow_mut().clear_space_switch_wait();
+        } else {
+            // Correlate before emit: outside an input dispatch the deferred
+            // host-work queue may deliver the completion synchronously.
+            self.space_draft.borrow_mut().wait_for_space_switch(target);
         }
         self.emit(crate::host_event::HostEvent::SpaceSelected {
             space_id: target.to_string(),
@@ -1365,22 +1590,114 @@ impl BrowserFrame {
         let success = error.is_none();
         if self.space_draft.borrow_mut().finish(generation, error) {
             if success {
-                self.state.borrow_mut().end_space_draft_layout();
-                WindowState::report_content_bounds(&self.state);
+                // The committed active-space push owns the exit direction and
+                // starts the one Draft→destination slide. Keep the immutable
+                // submitted snapshot presented if that push is still queued.
                 self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
             }
             cx.notify();
         }
     }
 
-    pub(crate) fn on_active_space_changed(
+    pub(crate) fn on_active_space_pushed(
         &mut self,
         old_id: Option<uuid::Uuid>,
         new_id: uuid::Uuid,
         cx: &mut Context<Self>,
     ) {
-        if old_id != Some(new_id) {
-            self.discard_space_draft(cx);
+        let waiting_for_receipt = self.space_draft.borrow().is_waiting_for_space_switch();
+        let draft_presented = self.space_draft.borrow().is_presented();
+        let draft_command_open = self.space_draft.borrow().is_open();
+        let already_exiting = self.state.borrow().space_slide.is_some_and(|slide| {
+            slide.from == crate::state::SpaceSlideSurface::Draft
+                && slide.to == crate::state::SpaceSlideSurface::Space
+        });
+        let changed = old_id != Some(new_id);
+        if changed {
+            // A changed authoritative projection proves the requested exit can
+            // proceed even if its callback is still queued. Retire the
+            // correlation so that later callback cannot revive the draft.
+            self.space_draft.borrow_mut().clear_space_switch_wait();
+        }
+        if should_start_draft_exit_slide(
+            changed,
+            draft_presented,
+            draft_command_open,
+            already_exiting,
+            waiting_for_receipt,
+        ) {
+            if changed && draft_command_open {
+                // A committed create can publish the new active space before
+                // its completion callback. Close the local command without
+                // sending a cancellation for that committed work.
+                self.close_space_draft_children(cx);
+                self.space_draft.borrow_mut().begin_exit();
+                self.emit(crate::host_event::HostEvent::SpaceDraftClosed);
+            }
+            let direction = if changed {
+                self.state
+                    .borrow()
+                    .space_slide
+                    .map(|slide| slide.direction)
+                    .filter(|direction| *direction != 0.0)
+                    .unwrap_or(-1.0)
+            } else {
+                -1.0
+            };
+            self.state.borrow_mut().space_slide = Some(crate::state::SpaceSlide::new(
+                direction,
+                crate::state::SpaceSlideSurface::Draft,
+                crate::state::SpaceSlideSurface::Space,
+            ));
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn on_space_selection_request_result(
+        &mut self,
+        target: uuid::Uuid,
+        outcome: SpaceSelectionRequestOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        let resolution = self
+            .space_draft
+            .borrow_mut()
+            .resolve_space_switch(target, outcome);
+        match resolution {
+            SpaceDraftSelectionResolution::Ignored => {}
+            SpaceDraftSelectionResolution::CompleteExit => {
+                // The committed projection normally armed this slide first.
+                // The receipt remains independently terminal: if that paint
+                // push was coalesced, it still gives the inert snapshot a
+                // bounded path to retirement.
+                let already_exiting = self.state.borrow().space_slide.is_some_and(|slide| {
+                    slide.from == crate::state::SpaceSlideSurface::Draft
+                        && slide.to == crate::state::SpaceSlideSurface::Space
+                });
+                if !already_exiting && self.space_draft.borrow().is_presented() {
+                    self.state.borrow_mut().space_slide = Some(crate::state::SpaceSlide::new(
+                        -1.0,
+                        crate::state::SpaceSlideSurface::Draft,
+                        crate::state::SpaceSlideSurface::Space,
+                    ));
+                    cx.notify();
+                }
+            }
+            SpaceDraftSelectionResolution::Restored { generation } => {
+                // A same-space slide can only have started before a rapid
+                // preflight rejection. Cancel it before making the retained
+                // fields live again; otherwise the animation drain would
+                // destroy the restored command.
+                let cancels_exit = self.state.borrow().space_slide.is_some_and(|slide| {
+                    slide.from == crate::state::SpaceSlideSurface::Draft
+                        && slide.to == crate::state::SpaceSlideSurface::Space
+                });
+                if cancels_exit {
+                    self.state.borrow_mut().space_slide = None;
+                }
+                self.emit(crate::host_event::HostEvent::SpaceDraftOpened { generation });
+                cx.notify();
+            }
         }
     }
 }
@@ -1409,6 +1726,130 @@ mod tests {
         assert!(controller.is_open());
         assert!(controller.finish(generation, None));
         assert!(!controller.is_open());
+    }
+
+    #[test]
+    fn successful_draft_keeps_one_inert_snapshot_until_slide_drain() {
+        let mut controller = SpaceDraftController::default();
+        controller.open(profile(), "phosphor:house".into());
+        controller.edit(|draft| draft.name = "Committed".into());
+        let (generation, _) = controller.submit().unwrap();
+
+        assert!(controller.finish(generation, None));
+        assert!(!controller.is_open());
+        assert!(controller.is_presented());
+        let presentation = controller.presentation().unwrap();
+        assert_eq!(presentation.draft.name, "Committed");
+        assert!(presentation.submitting);
+        assert!(!presentation.can_submit);
+        assert!(!controller.edit(|draft| draft.name = "Too late".into()));
+
+        assert!(controller.finish_presentation_exit());
+        assert!(!controller.is_presented());
+        assert!(!controller.finish_presentation_exit());
+    }
+
+    #[test]
+    fn draft_enter_and_exit_use_the_discrete_space_slide_record() {
+        use crate::state::{SpaceSlide, SpaceSlideSurface};
+
+        let enter = SpaceSlide::new(1.0, SpaceSlideSurface::Space, SpaceSlideSurface::Draft);
+        assert_eq!(enter.direction, 1.0);
+        assert_eq!(enter.from, SpaceSlideSurface::Space);
+        assert_eq!(enter.to, SpaceSlideSurface::Draft);
+
+        let exit = SpaceSlide::new(-1.0, SpaceSlideSurface::Draft, SpaceSlideSurface::Space);
+        assert_eq!(exit.direction, -1.0);
+        assert_eq!(exit.from, SpaceSlideSurface::Draft);
+        assert_eq!(exit.to, SpaceSlideSurface::Space);
+    }
+
+    #[test]
+    fn active_space_receipts_resolve_draft_exit_once() {
+        assert!(should_start_draft_exit_slide(true, true, true, false, true));
+        assert!(should_start_draft_exit_slide(
+            true, true, false, false, true
+        ));
+        // A failed navigation's same-space projection is not its command
+        // receipt; the inert snapshot waits for the typed rejection.
+        assert!(!should_start_draft_exit_slide(
+            false, true, false, false, true
+        ));
+        // Create-space success keeps no navigation correlation and may use its
+        // committed projection to start the retained snapshot's exit.
+        assert!(should_start_draft_exit_slide(
+            false, true, false, false, false
+        ));
+        // Ordinary same-space pushes do not close an editable draft, and a
+        // direct Cancel slide is never restarted by another projection.
+        assert!(!should_start_draft_exit_slide(
+            false, true, true, false, false
+        ));
+        assert!(!should_start_draft_exit_slide(
+            false, true, false, true, false
+        ));
+        assert!(!should_start_draft_exit_slide(
+            true, false, false, false, false
+        ));
+    }
+
+    #[test]
+    fn rejection_receipt_cannot_strand_the_exit_snapshot() {
+        let target = uuid::Uuid::new_v4();
+        let outcomes = [
+            SpaceSelectionRequestOutcome::Committed,
+            SpaceSelectionRequestOutcome::Superseded,
+            SpaceSelectionRequestOutcome::RejectedInvalidViewport,
+            SpaceSelectionRequestOutcome::RejectedSpaceMissing,
+            SpaceSelectionRequestOutcome::RejectedAlreadyPending,
+            SpaceSelectionRequestOutcome::RejectedInvalidRequest,
+            SpaceSelectionRequestOutcome::RejectedProfileLoadFailed,
+            SpaceSelectionRequestOutcome::RejectedHostPreparationFailed,
+            SpaceSelectionRequestOutcome::RejectedHostIdentityMismatch,
+            SpaceSelectionRequestOutcome::RejectedPresentationFailed,
+        ];
+
+        for outcome in outcomes {
+            // No wildcard: a newly added receipt outcome fails compilation
+            // until this regression test and the production reducer choose an
+            // explicit live-or-completed state for it.
+            let should_restore = match outcome {
+                SpaceSelectionRequestOutcome::Committed => false,
+                SpaceSelectionRequestOutcome::Superseded
+                | SpaceSelectionRequestOutcome::RejectedInvalidViewport
+                | SpaceSelectionRequestOutcome::RejectedSpaceMissing
+                | SpaceSelectionRequestOutcome::RejectedAlreadyPending
+                | SpaceSelectionRequestOutcome::RejectedInvalidRequest
+                | SpaceSelectionRequestOutcome::RejectedProfileLoadFailed
+                | SpaceSelectionRequestOutcome::RejectedHostPreparationFailed
+                | SpaceSelectionRequestOutcome::RejectedHostIdentityMismatch
+                | SpaceSelectionRequestOutcome::RejectedPresentationFailed => true,
+            };
+            let mut controller = SpaceDraftController::default();
+            controller.open(profile(), "phosphor:house".into());
+            assert!(controller.edit(|draft| draft.name = "Keep me".into()));
+            controller.begin_exit();
+            controller.wait_for_space_switch(target);
+            assert!(!controller.is_open());
+            assert!(controller.is_presented());
+
+            let resolution = controller.resolve_space_switch(target, outcome);
+            if should_restore {
+                assert!(matches!(
+                    resolution,
+                    SpaceDraftSelectionResolution::Restored { .. }
+                ));
+                assert!(controller.is_open());
+                assert!(controller.is_presented());
+                assert_eq!(controller.draft().unwrap().name, "Keep me");
+                assert!(controller.edit(|draft| draft.name.push('!')));
+            } else {
+                assert_eq!(resolution, SpaceDraftSelectionResolution::CompleteExit);
+                assert!(controller.finish_presentation_exit());
+                assert!(!controller.is_open());
+                assert!(!controller.is_presented());
+            }
+        }
     }
 
     #[test]
@@ -1455,6 +1896,84 @@ mod tests {
             !production.contains("gpui::hsla("),
             "FTUX colors must come from resolved theme tokens"
         );
+    }
+
+    #[test]
+    fn both_ftux_primaries_share_the_app_button_treatment() {
+        let source = include_str!("space_ftux.rs");
+        let production = source
+            .split_once("\n#[cfg(test)]")
+            .map(|(production, _)| production)
+            .expect("the FTUX test module remains the source boundary");
+        assert_eq!(
+            production.matches("components::primary_button(").count(),
+            2,
+            "Create Space and Create Profile must share one component"
+        );
+        assert!(!production.contains("resolved.on_accent.opacity("));
+    }
+
+    #[test]
+    fn every_ftux_interaction_region_keeps_a_hover_treatment() {
+        let source = include_str!("space_ftux.rs");
+        let production = source
+            .split_once("\n#[cfg(test)]")
+            .map(|(production, _)| production)
+            .expect("the FTUX test module remains the source boundary");
+        let section = |start: &str, end: &str| {
+            let tail = production
+                .split_once(start)
+                .unwrap_or_else(|| panic!("missing FTUX interaction marker {start}"))
+                .1;
+            tail.split_once(end)
+                .unwrap_or_else(|| panic!("missing FTUX section end {end}"))
+                .0
+        };
+        for (name, region, minimum_hovers) in [
+            (
+                "name row and icon",
+                section("row(\"space-ftux-name\")", "row(\"space-ftux-profile\")"),
+                2,
+            ),
+            (
+                "profile row, pill, menu, and info",
+                section("row(\"space-ftux-profile\")", "row(\"space-ftux-theme\")"),
+                5,
+            ),
+            (
+                "theme row",
+                section("row(\"space-ftux-theme\")", ".children(error.map"),
+                1,
+            ),
+            (
+                "draft cancel",
+                section(".id(\"space-ftux-cancel\")", ".into_any_element()"),
+                1,
+            ),
+            (
+                "rebind notice",
+                section(".id(\"profile-rebind-notice\")", ".into_any_element()"),
+                1,
+            ),
+            (
+                "profile text field",
+                section(".id(\"profile-creation-name\")", ".children(error.map"),
+                1,
+            ),
+            (
+                "profile cancel",
+                section(
+                    ".id(\"profile-creation-cancel\")",
+                    "components::primary_button(",
+                ),
+                1,
+            ),
+        ] {
+            assert!(
+                region.matches(".hover(").count() >= minimum_hovers,
+                "{name} lost its hover treatment"
+            );
+        }
     }
 
     #[test]
@@ -1646,8 +2165,18 @@ mod tests {
         assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
         assert!(profile_creation.close());
         assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
-        draft.discard();
-        assert!(ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        draft.begin_exit();
+        assert!(!draft.is_open());
+        assert!(draft.is_presented());
+        assert!(!ftux_allows_drag_zones(
+            draft.is_presented(),
+            profile_creation.is_open()
+        ));
+        draft.finish_presentation_exit();
+        assert!(ftux_allows_drag_zones(
+            draft.is_presented(),
+            profile_creation.is_open()
+        ));
     }
 
     #[test]

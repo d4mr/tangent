@@ -3,22 +3,74 @@
 
 #include "tangent/browser/tabs/tangent_tab_id.h"
 
+#include <compare>
 #include <string_view>
 #include <utility>
 
 #include "base/check.h"
+#include "base/logging.h"
+#include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/web_contents.h"
 
 namespace tangent {
 
-TangentTabId::TangentTabId(content::WebContents* contents, base::Uuid value)
-    : WebContentsUserData(*contents), value_(std::move(value)) {
-  CHECK(value_.is_valid());
+namespace {
+
+struct ProfileScopedUuid {
+  std::string profile_key;
+  base::Uuid uuid;
+
+  // Ordering only — the registry is a std::map, which needs `<` and nothing
+  // else. There is no `==`, because no caller needs one.
+  friend auto operator<=>(const ProfileScopedUuid&,
+                          const ProfileScopedUuid&) = default;
+};
+
+using LiveIdentityRegistry =
+    std::map<ProfileScopedUuid, raw_ptr<content::WebContents>>;
+
+LiveIdentityRegistry& GetLiveIdentityRegistry() {
+  static base::NoDestructor<LiveIdentityRegistry> registry;
+  return *registry;
 }
 
-TangentTabId::~TangentTabId() = default;
+std::string ProfileKeyFor(content::WebContents* contents) {
+  Profile* profile =
+      contents
+          ? Profile::FromBrowserContext(contents->GetBrowserContext())
+          : nullptr;
+  return profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
+}
+
+}  // namespace
+
+TangentTabId::TangentTabId(content::WebContents* contents, base::Uuid value)
+    : WebContentsUserData(*contents),
+      profile_key_(ProfileKeyFor(contents)),
+      contents_(contents),
+      value_(std::move(value)) {
+  CHECK(!profile_key_.empty());
+  CHECK(value_.is_valid());
+  // Identity scope is enforced where a live carrier enters. Restore
+  // pre-validates external data; random creation and migration reach the same
+  // registry so no alternate writer can bypass the profile namespace.
+  const bool inserted =
+      GetLiveIdentityRegistry()
+          .emplace(ProfileScopedUuid{profile_key_, value_}, contents_)
+          .second;
+  CHECK(inserted);
+}
+
+TangentTabId::~TangentTabId() {
+  LiveIdentityRegistry& registry = GetLiveIdentityRegistry();
+  auto it = registry.find(ProfileScopedUuid{profile_key_, value_});
+  if (it != registry.end() && it->second == contents_) {
+    registry.erase(it);
+  }
+}
 
 // static
 const base::Uuid& TangentTabId::GetOrCreate(content::WebContents* contents) {
@@ -36,10 +88,33 @@ const base::Uuid& TangentTabId::GetOrCreate(content::WebContents* contents) {
 bool TangentTabId::Restore(content::WebContents* contents,
                            const base::Uuid& uuid) {
   if (!contents || !uuid.is_valid()) {
+    LOG(ERROR) << "Tangent tab restore rejected invalid identity";
     return false;
   }
   if (TangentTabId* existing = FromWebContents(contents)) {
-    return existing->value() == uuid;
+    if (existing->value() == uuid) {
+      return true;
+    }
+    LOG(ERROR) << "Tangent tab restore rejected UUID replacement profile="
+               << existing->profile_key_;
+    return false;
+  }
+  const std::string profile_key = ProfileKeyFor(contents);
+  if (profile_key.empty()) {
+    LOG(ERROR) << "Tangent tab restore rejected missing profile namespace";
+    return false;
+  }
+  LiveIdentityRegistry& registry = GetLiveIdentityRegistry();
+  const auto duplicate =
+      registry.find(ProfileScopedUuid{profile_key, uuid});
+  if (duplicate != registry.end()) {
+    // Session data is external input. Reject it recoverably and loudly at the
+    // restore ingress; attaching then repairing would briefly violate the
+    // one-live-carrier-per-(profile, UUID) law.
+    LOG(ERROR) << "Tangent tab restore rejected duplicate profile-scoped UUID "
+               << "profile=" << profile_key
+               << " uuid=" << uuid.AsLowercaseString();
+    return false;
   }
   CreateForWebContents(contents, uuid);
   return true;
@@ -48,28 +123,33 @@ bool TangentTabId::Restore(content::WebContents* contents,
 // static
 bool TangentTabId::Migrate(content::WebContents* old_contents,
                            content::WebContents* new_contents) {
-  const base::Uuid* old_id = Get(old_contents);
-  if (!old_id || !new_contents || new_contents == old_contents) {
+  TangentTabId* old_identity =
+      old_contents ? FromWebContents(old_contents) : nullptr;
+  if (!old_identity || !new_contents || new_contents == old_contents) {
     return false;
   }
-  // Copy before touching user data: `old_id` points into `old_contents`'
-  // storage and a same-pointer hazard is cheap to eliminate outright.
-  const base::Uuid value = *old_id;
-  if (const base::Uuid* existing = Get(new_contents)) {
-    if (*existing == value) {
-      old_contents->RemoveUserData(UserDataKey());
-      return true;
+  const std::string new_profile_key = ProfileKeyFor(new_contents);
+  if (new_profile_key != old_identity->profile_key_) {
+    LOG(ERROR) << "Tangent tab identity migration rejected profile change";
+    return false;
+  }
+  // Copy before touching user data: both values live in user-data storage.
+  const base::Uuid value = old_identity->value_;
+  if (TangentTabId* existing = FromWebContents(new_contents)) {
+    if (existing->value_ == value) {
+      LOG(ERROR) << "Tangent tab identity migration rejected duplicate "
+                    "replacement carrier";
+      return false;
     }
     // An interleaved GetOrCreate stamped a fresh identity on the replacement
     // before the migration seam ran. The durable identity wins.
     new_contents->RemoveUserData(UserDataKey());
   }
-  CreateForWebContents(new_contents, value);
-  // The replacement is now the sole live carrier. DiscardWebContentsAt keeps
-  // the removed WebContents alive in a unique_ptr until its caller finishes,
-  // so leaving the identity attached here would briefly create two live
-  // carriers for one durable UUID and make replacement-order tests lie.
+  // Release the old carrier before creating the replacement. The live
+  // registry therefore never contains two same-profile carriers, even during
+  // Chromium's synchronous discard swap.
   old_contents->RemoveUserData(UserDataKey());
+  CreateForWebContents(new_contents, value);
   return true;
 }
 

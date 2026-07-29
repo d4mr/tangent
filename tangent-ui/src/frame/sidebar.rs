@@ -157,6 +157,11 @@ pub(super) struct SidebarView {
     tabs_seeded: bool,
     /// Shared 16ms notify loop while any row animation is live.
     list_clock: AnimClock,
+    /// Cramped spaces-rail reveal state. Hover only changes the desired
+    /// navigable entry; one shared clock drives the outgoing-icon ↔ dot ↔
+    /// incoming-icon exchange for the whole run.
+    pub(super) rail_reveal: spaces::RailRevealState,
+    pub(super) rail_morph_clock: AnimClock,
     pub(super) saved_collapsed: bool,
     /// Saved-tabs reveal/collapse ease; direction is `saved_collapsed` at
     /// stamp time (the transition always animates TOWARD the current flag).
@@ -378,6 +383,8 @@ impl SidebarView {
             last_regular: Vec::new(),
             tabs_seeded: false,
             list_clock: AnimClock::new(),
+            rail_reveal: spaces::RailRevealState::default(),
+            rail_morph_clock: AnimClock::new(),
             saved_collapsed: false,
             saved_clock: AnimClock::new(),
             rl_collapsed: false,
@@ -2431,6 +2438,16 @@ fn column_slot(space_id: uuid::Uuid, width: gpui::Pixels, left: f32) -> gpui::St
         .left(px(left))
 }
 
+fn draft_column_slot(width: gpui::Pixels, left: f32) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id("space-draft-col")
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(width)
+        .left(px(left))
+}
+
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // (The library exit-slide drain runs at the top of the ROOT render —
@@ -2465,7 +2482,19 @@ impl Render for SidebarView {
             (state.active_space_id, state.sidebar_width)
         };
         let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
-        let draft_open = self.space_draft.borrow().is_open();
+        let (draft_presentation, draft_command_open) = {
+            let controller = self.space_draft.borrow();
+            (controller.presentation(), controller.is_open())
+        };
+        let draft_presented = draft_presentation.is_some();
+        self.sync_space_rail_reveal(
+            &spaces,
+            active_space_id,
+            draft_presented,
+            f32::from(sidebar_width),
+            &theme,
+            cx,
+        );
 
         // Discrete space-switch slide: the host's active-space push armed
         // `WindowState::space_slide` with the rail-order direction (lib.rs);
@@ -2484,7 +2513,10 @@ impl Render for SidebarView {
             // The space we were showing is the slide's outgoing column —
             // but only when a slide is actually armed (a swipe commit
             // suppresses the arm and must not replay).
-            self.slide_from = if space_slide.is_some() {
+            self.slide_from = if space_slide.is_some_and(|slide| {
+                slide.from == crate::state::SpaceSlideSurface::Space
+                    && slide.to == crate::state::SpaceSlideSurface::Space
+            }) {
                 self.scroll_space
             } else {
                 None
@@ -2514,13 +2546,23 @@ impl Render for SidebarView {
         // outgoing space vanished from the registry, or while a swipe sheet
         // is live (the gesture owns the sheet; the swipe-commit push never
         // arms `space_slide` anyway).
-        if space_slide.is_none() {
+        if !space_slide.is_some_and(|slide| {
+            slide.from == crate::state::SpaceSlideSurface::Space
+                && slide.to == crate::state::SpaceSlideSurface::Space
+        }) {
             self.slide_from = None;
         }
         let discrete_slide: Option<(crate::state::Space, f32, f32)> = if swipe_live {
             None
         } else {
-            space_slide.and_then(|(dir, started)| {
+            space_slide.and_then(|slide| {
+                if slide.from != crate::state::SpaceSlideSurface::Space
+                    || slide.to != crate::state::SpaceSlideSurface::Space
+                {
+                    return None;
+                }
+                let dir = slide.direction;
+                let started = slide.started;
                 let from_id = self.slide_from?;
                 if dir == 0.0 || Some(from_id) == active_space_id {
                     return None;
@@ -2528,6 +2570,19 @@ impl Render for SidebarView {
                 let from_space = spaces.iter().find(|space| space.id == from_id).cloned()?;
                 let t = (started.elapsed().as_secs_f32() * 1000.0 / super::SPACE_SLIDE_MS).min(1.0);
                 (t < 1.0).then(|| (from_space, dir, eased_out_cubic(t)))
+            })
+        };
+        let draft_slide = if swipe_live {
+            None
+        } else {
+            space_slide.and_then(|slide| {
+                if slide.from == slide.to {
+                    return None;
+                }
+                let t = (slide.started.elapsed().as_secs_f32() * 1000.0
+                    / super::SPACE_SLIDE_MS)
+                    .min(1.0);
+                (t < 1.0).then(|| (slide, eased_out_cubic(t)))
             })
         };
 
@@ -2660,7 +2715,7 @@ impl Render for SidebarView {
         let library = self.state.borrow().library.clone();
         let media = self.state.borrow().media.clone();
         let fixed_footer_height = SPACES_RAIL_HEIGHT
-            + if media.is_some() && !draft_open {
+            + if media.is_some() && !draft_presented {
                 MEDIA_CHIP_HEIGHT
             } else {
                 0.0
@@ -2734,8 +2789,105 @@ impl Render for SidebarView {
                     .top_0()
                     .bottom(px(fixed_footer_height))
                     .overflow_hidden();
-                if draft_open {
-                    sheet = sheet.child(self.render_space_draft(cx));
+                if let Some((slide, eased)) = draft_slide {
+                    let active_space = spaces
+                        .iter()
+                        .find(|space| Some(space.id) == active_space_id)
+                        .cloned();
+                    match (slide.from, slide.to, draft_presentation.clone()) {
+                        (
+                            crate::state::SpaceSlideSurface::Space,
+                            crate::state::SpaceSlideSurface::Draft,
+                            Some(presentation),
+                        ) => {
+                            let outgoing: gpui::AnyElement = self
+                                .render_space_column(
+                                    active_space.as_ref(),
+                                    ColumnRole::Neighbor,
+                                    window,
+                                    cx,
+                                )
+                                .into_any_element();
+                            sheet = sheet.child(
+                                column_slot(
+                                    active_space_id.unwrap_or_else(uuid::Uuid::nil),
+                                    sidebar_width,
+                                    -slide.direction * eased * w,
+                                )
+                                .child(outgoing)
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            |_, _, cx| cx.stop_propagation(),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            |_, _, cx| cx.stop_propagation(),
+                                        ),
+                                ),
+                            );
+                            sheet = sheet.child(
+                                draft_column_slot(
+                                    sidebar_width,
+                                    slide.direction * (1.0 - eased) * w,
+                                )
+                                .child(self.render_space_draft(
+                                    presentation,
+                                    draft_command_open,
+                                    cx,
+                                )),
+                            );
+                        }
+                        (
+                            crate::state::SpaceSlideSurface::Draft,
+                            crate::state::SpaceSlideSurface::Space,
+                            Some(presentation),
+                        ) => {
+                            sheet = sheet.child(
+                                draft_column_slot(
+                                    sidebar_width,
+                                    -slide.direction * eased * w,
+                                )
+                                .child(self.render_space_draft(presentation, false, cx))
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            |_, _, cx| cx.stop_propagation(),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            |_, _, cx| cx.stop_propagation(),
+                                        ),
+                                ),
+                            );
+                            sheet = sheet.child(
+                                column_slot(
+                                    active_space_id.unwrap_or_else(uuid::Uuid::nil),
+                                    sidebar_width,
+                                    slide.direction * (1.0 - eased) * w,
+                                )
+                                .child(self.render_space_column(
+                                    active_space.as_ref(),
+                                    ColumnRole::Active,
+                                    window,
+                                    cx,
+                                )),
+                            );
+                        }
+                        _ => {}
+                    }
+                } else if let Some(presentation) = draft_presentation.clone() {
+                    sheet = sheet.child(self.render_space_draft(
+                        presentation,
+                        draft_command_open,
+                        cx,
+                    ));
                 } else {
                 let swipe_columns = sheet_swipe.and_then(|(anchor_id, p)| {
                     let pos = spaces.iter().position(|space| space.id == anchor_id)?;
@@ -2916,7 +3068,7 @@ impl Render for SidebarView {
                             .children(
                                 media
                                     .as_ref()
-                                    .filter(|_| !draft_open)
+                                    .filter(|_| !draft_presented)
                                     .map(|media| self.render_media_chip(media, cx)),
                             )
                             .child(self.render_spaces_rail(&spaces, active_space_id, cx)),

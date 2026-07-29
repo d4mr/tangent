@@ -32,10 +32,49 @@ use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
 use state::{
     ArchivedTab, BoostEditor, ContentBoundsCallback, DownloadStatus, EventCallback,
-    ExtensionAction, PaletteMode, PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, Tab,
-    WindowState, BROWSER,
+    ExtensionAction, PaletteMode, PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space,
+    SpaceSlide, SpaceSlideSurface, Tab, WindowState, BROWSER,
 };
 use theme::{hsla_from_rgba_u32, Appearance, SpaceTheme};
+
+/// Terminal host receipt for one `SpaceSelected` command. Discriminants are an
+/// append-only C-FFI contract mirrored by
+/// `tangent::SpaceSelectionRequestOutcome`; never renumber existing values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum SpaceSelectionRequestOutcome {
+    Committed = 0,
+    Superseded = 1,
+    RejectedInvalidViewport = 2,
+    RejectedSpaceMissing = 3,
+    RejectedAlreadyPending = 4,
+    RejectedInvalidRequest = 5,
+    RejectedProfileLoadFailed = 6,
+    RejectedHostPreparationFailed = 7,
+    RejectedHostIdentityMismatch = 8,
+    RejectedPresentationFailed = 9,
+}
+
+impl SpaceSelectionRequestOutcome {
+    fn from_ffi(value: u8) -> Self {
+        match value {
+            0 => Self::Committed,
+            1 => Self::Superseded,
+            2 => Self::RejectedInvalidViewport,
+            3 => Self::RejectedSpaceMissing,
+            4 => Self::RejectedAlreadyPending,
+            5 => Self::RejectedInvalidRequest,
+            6 => Self::RejectedProfileLoadFailed,
+            7 => Self::RejectedHostPreparationFailed,
+            8 => Self::RejectedHostIdentityMismatch,
+            9 => Self::RejectedPresentationFailed,
+            // A newer host must fail closed with a live draft, never preserve
+            // an inert snapshot merely because this dylib does not know the
+            // added rejection detail yet.
+            _ => Self::RejectedInvalidRequest,
+        }
+    }
+}
 
 // =============================================================================
 // FFI panic firewall
@@ -863,7 +902,11 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
                             }
                         });
                         if dir != 0.0 {
-                            state.space_slide = Some((dir, std::time::Instant::now()));
+                            state.space_slide = Some(SpaceSlide::new(
+                                dir,
+                                SpaceSlideSurface::Space,
+                                SpaceSlideSurface::Space,
+                            ));
                         }
                     }
                 }
@@ -871,21 +914,62 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
             }
             old_id
         };
-        if old_id != Some(new_id) {
+        // The callback also receives same-space confirmations. A failed
+        // requested switch republishes the unchanged committed space; that
+        // receipt resolves an inert draft-exit snapshot back to the current
+        // space instead of leaving it presented indefinitely.
+        let gpui_window = handle.gpui_window;
+        frame::run_or_defer(move || {
+            frame::with_app(|cx| {
+                gpui_window
+                    .update(cx, |frame, _, cx| {
+                        frame.on_active_space_pushed(old_id, new_id, cx)
+                    })
+                    .ok();
+            });
+        });
+        // Repaint even on a same-space push (matches the previous behavior).
+        frame::notify_window(&handle);
+    })
+}
+
+/// Terminal receipt for one chrome `SpaceSelected` command. Hand-written
+/// because the FTUX draft controller lives on BrowserFrame, not WindowState.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_space_selection_request_result(
+    handle: *mut c_void,
+    space_id: *const c_char,
+    outcome: u8,
+) {
+    ffi_guard(
+        "tangent_gpui_window_set_space_selection_request_result",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            if space_id.is_null() {
+                return;
+            }
+            let Ok(target) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
+                return;
+            };
+            let outcome = SpaceSelectionRequestOutcome::from_ffi(outcome);
             let gpui_window = handle.gpui_window;
+            // The frame update may emit SpaceDraftOpened on rejection. The
+            // DispatchGuard inside run_or_defer keeps that host callback queued
+            // until every AppCell/RefCell borrow below has been released.
             frame::run_or_defer(move || {
                 frame::with_app(|cx| {
                     gpui_window
                         .update(cx, |frame, _, cx| {
-                            frame.on_active_space_changed(old_id, new_id, cx)
+                            frame.on_space_selection_request_result(target, outcome, cx)
                         })
                         .ok();
                 });
             });
-        }
-        // Repaint even on a same-space push (matches the previous behavior).
-        frame::notify_window(&handle);
-    })
+        },
+    )
 }
 
 /// Complete one matching create-space submission. A null error means success.

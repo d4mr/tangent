@@ -11,6 +11,264 @@ use crate::host_event::HostEvent;
 use gpui_component::input::Input;
 use gpui_component::scroll::ScrollableElement;
 
+const RAIL_ITEM_FULL: f32 = 28.0;
+const RAIL_ITEM_TIGHT: f32 = 18.0;
+const RAIL_GLYPH_FULL: f32 = 17.0;
+const RAIL_GLYPH_TIGHT: f32 = 12.0;
+const RAIL_DOT_SIZE: f32 = 5.0;
+const RAIL_MORPH_MS: f32 = 150.0;
+const RAIL_EMOJI_WASH_ALPHA: f32 = 0.07;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RailTier {
+    Roomy,
+    Tight { pressure: f32 },
+    Cramped,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RailLayout {
+    tier: RailTier,
+    item_extent: f32,
+    gap: f32,
+    glyph_extent: f32,
+    run_width: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RailEntryKey {
+    Space(uuid::Uuid),
+    Draft,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct RailRevealState {
+    hovered: Option<RailEntryKey>,
+    from: Option<uuid::Uuid>,
+    to: Option<uuid::Uuid>,
+    seeded: bool,
+}
+
+fn lerp_metric(from: f32, to: f32, t: f32) -> f32 {
+    from + (to - from) * t.clamp(0.0, 1.0)
+}
+
+/// Pure rail fit model. Tier 2 is one continuous line from today's geometry
+/// to the compact geometry; tier 3 gives every entry an equal share of the
+/// complete center run so dots never bunch toward the middle.
+fn rail_layout(
+    available_width: f32,
+    entry_count: usize,
+    full_gap: f32,
+    tight_gap: f32,
+) -> RailLayout {
+    if entry_count == 0 {
+        return RailLayout {
+            tier: RailTier::Roomy,
+            item_extent: RAIL_ITEM_FULL,
+            gap: full_gap,
+            glyph_extent: RAIL_GLYPH_FULL,
+            run_width: 0.0,
+        };
+    }
+
+    let available_width = available_width.max(0.0);
+    let count = entry_count as f32;
+    let gaps = entry_count.saturating_sub(1) as f32;
+    let roomy_width = count * RAIL_ITEM_FULL + gaps * full_gap;
+    let tight_width = count * RAIL_ITEM_TIGHT + gaps * tight_gap;
+
+    if available_width >= roomy_width {
+        return RailLayout {
+            tier: RailTier::Roomy,
+            item_extent: RAIL_ITEM_FULL,
+            gap: full_gap,
+            glyph_extent: RAIL_GLYPH_FULL,
+            run_width: roomy_width,
+        };
+    }
+    if available_width >= tight_width {
+        let pressure =
+            ((roomy_width - available_width) / (roomy_width - tight_width)).clamp(0.0, 1.0);
+        let item_extent = lerp_metric(RAIL_ITEM_FULL, RAIL_ITEM_TIGHT, pressure);
+        let gap = lerp_metric(full_gap, tight_gap, pressure);
+        return RailLayout {
+            tier: RailTier::Tight { pressure },
+            item_extent,
+            gap,
+            glyph_extent: lerp_metric(RAIL_GLYPH_FULL, RAIL_GLYPH_TIGHT, pressure),
+            run_width: count * item_extent + gaps * gap,
+        };
+    }
+
+    RailLayout {
+        tier: RailTier::Cramped,
+        item_extent: available_width / count,
+        gap: 0.0,
+        glyph_extent: RAIL_GLYPH_TIGHT,
+        run_width: available_width,
+    }
+}
+
+fn rail_center_available(sidebar_width: f32, horizontal_padding: f32) -> f32 {
+    // Equal left/right flank reservations preserve the dead-center anchor
+    // while keeping Downloads and New Space out of the center run.
+    (sidebar_width - horizontal_padding * 2.0 - RAIL_ITEM_FULL * 2.0).max(0.0)
+}
+
+fn cramped_revealed_space(
+    entries: &[RailEntryKey],
+    active_space_id: Option<uuid::Uuid>,
+    hovered: Option<RailEntryKey>,
+) -> Option<uuid::Uuid> {
+    let navigable = |id| entries.contains(&RailEntryKey::Space(id));
+    match hovered {
+        Some(RailEntryKey::Space(id)) if navigable(id) => Some(id),
+        // The draft is display-only: it can occupy a slot, but never wins
+        // the navigable reveal target.
+        Some(RailEntryKey::Draft) | None | Some(RailEntryKey::Space(_)) => {
+            active_space_id.filter(|id| navigable(*id))
+        }
+    }
+}
+
+/// Every rail entry carries the slightest shade of its OWN space's theme, at
+/// an emphasis that follows the dot↔icon morph.
+///
+/// This is a ROLE LOOKUP, not a derivation. It used to build the tint here —
+/// the frame's ink lightness, the seed's hue, and a private chroma cap plus
+/// gamut headroom invented at this call site — which is exactly the kind of
+/// one-off the identity ramp exists to abolish: those two constants were a
+/// local opinion about vividness that no other identity mark in the product
+/// shared or could see. The ramp answers the same question once per theme
+/// ([`crate::theme::IdentityRamp`]), and every small identity mark asks it.
+///
+/// The role is resolved against the FRAME's surface lightness, not the
+/// entry's own appearance: these marks sit on the shared rail, so they must
+/// read against the surface they are painted on rather than against the space
+/// they name.
+fn rail_entry_tint(
+    space_theme: &crate::theme::SpaceTheme,
+    frame_theme: &Theme,
+    prominence: f32,
+) -> gpui::Hsla {
+    let (seed, s) = space_theme.manifold_seed();
+    crate::theme::IdentityRamp::resolve(seed, s).mark_at(frame_theme.surface_l(), prominence)
+}
+
+fn rail_icon(
+    icon: &str,
+    extent: f32,
+    color: gpui::Hsla,
+    activity: f32,
+    radius: gpui::Pixels,
+) -> gpui::AnyElement {
+    let extent = extent.max(0.0);
+    let emoji_text = extent * (14.0 / RAIL_GLYPH_FULL);
+    let emoji_sprite = extent * (11.0 / RAIL_GLYPH_FULL);
+    match crate::space_icon::parse(icon) {
+        crate::space_icon::SpaceIconValue::Phosphor(glyph) => {
+            crate::icons::space_icon(glyph, px(extent), color).into_any_element()
+        }
+        crate::space_icon::SpaceIconValue::Lucide(glyph) => {
+            crate::icons::icon(glyph, px((extent - 1.0).max(0.0)), color).into_any_element()
+        }
+        crate::space_icon::SpaceIconValue::Emoji(emoji) if activity >= 1.0 => div()
+            .size(px(extent))
+            .rounded(radius)
+            .bg(color.alpha(RAIL_EMOJI_WASH_ALPHA))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(emoji_text))
+            .child(emoji.to_string())
+            .into_any_element(),
+        crate::space_icon::SpaceIconValue::Emoji(emoji) if activity <= 0.0 => div()
+            .size(px(extent))
+            .rounded(radius)
+            .bg(color.alpha(RAIL_EMOJI_WASH_ALPHA))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(components::mono_emoji(
+                emoji.to_string().into(),
+                px(emoji_sprite),
+                px(emoji_text),
+                0.55,
+            ))
+            .into_any_element(),
+        crate::space_icon::SpaceIconValue::Emoji(emoji) => div()
+            .relative()
+            .size(px(extent))
+            .rounded(radius)
+            .bg(color.alpha(RAIL_EMOJI_WASH_ALPHA))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(components::mono_emoji(
+                        emoji.to_string().into(),
+                        px(emoji_sprite),
+                        px(emoji_text),
+                        0.55 * (1.0 - activity),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(emoji_text))
+                    .opacity(activity)
+                    .child(emoji.to_string()),
+            )
+            .into_any_element(),
+        crate::space_icon::SpaceIconValue::Empty => div().size(px(extent)).into_any_element(),
+    }
+}
+
+fn rail_entry_visual(
+    icon: &str,
+    layout: RailLayout,
+    icon_progress: f32,
+    tint: gpui::Hsla,
+    activity: f32,
+    radius: gpui::Pixels,
+) -> gpui::AnyElement {
+    let icon_progress = icon_progress.clamp(0.0, 1.0);
+    let dot_extent = RAIL_DOT_SIZE.min(layout.glyph_extent);
+    let morph_extent = lerp_metric(dot_extent, layout.glyph_extent, icon_progress);
+    div()
+        .relative()
+        .size(px(layout.glyph_extent))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(1.0 - icon_progress)
+                .child(div().size(px(morph_extent)).rounded(radius).bg(tint)),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(icon_progress)
+                .child(rail_icon(icon, morph_extent, tint, activity, radius)),
+        )
+        .into_any_element()
+}
+
 impl BrowserFrame {
     pub fn open_icon_picker(
         &mut self,
@@ -149,6 +407,90 @@ impl BrowserFrame {
 }
 
 impl SidebarView {
+    fn set_space_rail_hover(
+        &mut self,
+        space_id: uuid::Uuid,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let next = if hovered {
+            Some(RailEntryKey::Space(space_id))
+        } else if self.rail_reveal.hovered == Some(RailEntryKey::Space(space_id)) {
+            None
+        } else {
+            self.rail_reveal.hovered
+        };
+        if self.rail_reveal.hovered != next {
+            self.rail_reveal.hovered = next;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn sync_space_rail_reveal(
+        &mut self,
+        spaces: &[crate::state::Space],
+        active_space_id: Option<uuid::Uuid>,
+        draft_presented: bool,
+        sidebar_width: f32,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) {
+        let mut entries: Vec<RailEntryKey> = spaces
+            .iter()
+            .map(|space| RailEntryKey::Space(space.id))
+            .collect();
+        if draft_presented {
+            entries.push(RailEntryKey::Draft);
+        }
+        let layout = rail_layout(
+            rail_center_available(sidebar_width, f32::from(theme.space.md)),
+            entries.len(),
+            f32::from(theme.space.sm),
+            f32::from(theme.space.xs),
+        );
+        let active = cramped_revealed_space(&entries, active_space_id, None);
+
+        if layout.tier != RailTier::Cramped {
+            self.rail_reveal.from = active;
+            self.rail_reveal.to = active;
+            self.rail_reveal.seeded = true;
+            self.rail_morph_clock.stop();
+            return;
+        }
+
+        let desired = cramped_revealed_space(&entries, active_space_id, self.rail_reveal.hovered);
+        if !self.rail_reveal.seeded {
+            self.rail_reveal.from = desired;
+            self.rail_reveal.to = desired;
+            self.rail_reveal.seeded = true;
+            self.rail_morph_clock.stop();
+            return;
+        }
+
+        if self.rail_morph_clock.progress(RAIL_MORPH_MS) >= 1.0 {
+            self.rail_reveal.from = self.rail_reveal.to;
+            self.rail_morph_clock.stop();
+        }
+        if desired != self.rail_reveal.to {
+            // A quick pointer reversal inherits the visually dominant end of
+            // the in-flight exchange; the new pair still shares one clock.
+            let outgoing = if self.rail_morph_clock.progress(RAIL_MORPH_MS) < 0.5 {
+                self.rail_reveal.from
+            } else {
+                self.rail_reveal.to
+            };
+            self.rail_reveal.from = outgoing;
+            self.rail_reveal.to = desired;
+            self.rail_morph_clock.start(cx, |view| {
+                view.rail_morph_clock.progress(RAIL_MORPH_MS) < 1.0
+            });
+        } else if self.rail_reveal.from != self.rail_reveal.to {
+            self.rail_morph_clock.ensure_running(cx, |view| {
+                view.rail_morph_clock.progress(RAIL_MORPH_MS) < 1.0
+            });
+        }
+    }
+
     pub(super) fn render_media_chip(
         &self,
         media: &crate::state::MediaStatus,
@@ -302,8 +644,26 @@ impl SidebarView {
     ) -> impl IntoElement {
         let theme = self.theme.borrow().clone();
         let theme = &theme;
-        let draft = self.space_draft.borrow().draft().cloned();
-        let draft_open = draft.is_some();
+        let draft = self.space_draft.borrow().presentation();
+        let draft_presented = draft.is_some();
+        let entry_count = spaces.len() + usize::from(draft_presented);
+        let sidebar_width = f32::from(self.state.borrow().sidebar_width);
+        let layout = rail_layout(
+            rail_center_available(sidebar_width, f32::from(theme.space.md)),
+            entry_count,
+            f32::from(theme.space.sm),
+            f32::from(theme.space.xs),
+        );
+        let morph_eased = eased_out_cubic(self.rail_morph_clock.progress(RAIL_MORPH_MS));
+        let icon_progress = |space_id: uuid::Uuid| match layout.tier {
+            RailTier::Roomy | RailTier::Tight { .. } => 1.0,
+            RailTier::Cramped if self.rail_reveal.from == self.rail_reveal.to => {
+                f32::from(self.rail_reveal.to == Some(space_id))
+            }
+            RailTier::Cramped if self.rail_reveal.from == Some(space_id) => 1.0 - morph_eased,
+            RailTier::Cramped if self.rail_reveal.to == Some(space_id) => morph_eased,
+            RailTier::Cramped => 0.0,
+        };
         // Swipe-blended activity (T5): while a swipe is live the anchor's
         // indicator carries 1-|p| and the sign-direction rail neighbor |p|,
         // so the rail's "active" brightness crosses over in lockstep with
@@ -347,7 +707,8 @@ impl SidebarView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(theme.space.sm)
+                    .w(px(layout.run_width))
+                    .gap(px(layout.gap))
                     .children(spaces.iter().map(|space| {
                         let is_active = Some(space.id) == active_space_id;
                         // How "active" this space's indicator renders, 0..1. Binary
@@ -380,6 +741,11 @@ impl SidebarView {
 
                         let space_group: gpui::SharedString =
                             format!("space-dot-{}", space.id).into();
+                        let entry_height = if layout.tier == RailTier::Cramped {
+                            RAIL_ITEM_FULL
+                        } else {
+                            layout.item_extent
+                        };
                         let mut space_element = div()
                             .id(ElementId::Name(format!("space-{}", space.id).into()))
                             .group(space_group.clone())
@@ -387,9 +753,13 @@ impl SidebarView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(28.0))
+                            .w(px(layout.item_extent))
+                            .h(px(entry_height))
                             .rounded(theme.radius.md)
                             .cursor_pointer()
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                this.set_space_rail_hover(space_uuid, *hovered, cx);
+                            }))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -438,77 +808,14 @@ impl SidebarView {
                                 } else {
                                     space.icon.clone()
                                 };
-                                let vector_color = crate::theme::lerp_hsla(
-                                    theme.text_muted,
-                                    theme.text_primary,
+                                rail_entry_visual(
+                                    &icon,
+                                    layout,
+                                    icon_progress(space.id),
+                                    rail_entry_tint(&space.theme, theme, activity),
                                     activity,
-                                );
-                                match crate::space_icon::parse(&icon) {
-                                    crate::space_icon::SpaceIconValue::Phosphor(glyph) => {
-                                        crate::icons::space_icon(glyph, px(17.0), vector_color)
-                                            .into_any_element()
-                                    }
-                                    crate::space_icon::SpaceIconValue::Lucide(glyph) => {
-                                        crate::icons::icon(glyph, px(16.0), vector_color)
-                                            .into_any_element()
-                                    }
-                                    crate::space_icon::SpaceIconValue::Emoji(emoji)
-                                        if activity >= 1.0 =>
-                                    {
-                                        // Full color is the selected-space tell.
-                                        div()
-                                            .size(px(18.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(px(14.0))
-                                            .child(emoji.to_string())
-                                            .into_any_element()
-                                    }
-                                    crate::space_icon::SpaceIconValue::Emoji(emoji)
-                                        if activity <= 0.0 =>
-                                    {
-                                        components::mono_emoji(
-                                            emoji.to_string().into(),
-                                            px(11.0),
-                                            px(14.0),
-                                            0.55,
-                                        )
-                                        .into_any_element()
-                                    }
-                                    crate::space_icon::SpaceIconValue::Emoji(emoji) => div()
-                                        .relative()
-                                        .size(px(18.0))
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .inset_0()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .child(components::mono_emoji(
-                                                    emoji.to_string().into(),
-                                                    px(11.0),
-                                                    px(14.0),
-                                                    0.55 * (1.0 - activity),
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .inset_0()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .text_size(px(14.0))
-                                                .opacity(activity)
-                                                .child(emoji.to_string()),
-                                        )
-                                        .into_any_element(),
-                                    crate::space_icon::SpaceIconValue::Empty => {
-                                        div().size(px(18.0)).into_any_element()
-                                    }
-                                }
+                                    theme.radius.full,
+                                )
                             })
                             // Hover tip: the space's name floating above the rail.
                             .child(
@@ -528,7 +835,7 @@ impl SidebarView {
                             );
 
                         space_element = space_element.hover(|s| s.bg(theme.surface_hover));
-                        if draft_open {
+                        if draft_presented {
                             space_element = space_element.opacity(0.58);
                         }
                         space_element
@@ -536,22 +843,48 @@ impl SidebarView {
                     // Product-ruled preview chip: render-only from ephemeral
                     // draft state. It has no ElementId, listener, cursor,
                     // drag probe, or keyboard/swipe participation.
-                    .children(draft.map(|draft| {
-                        let draft_theme = Theme::resolve(&draft.theme);
-                        div()
+                    .children(draft.map(|presentation| {
+                        let draft = presentation.draft;
+                        let tint = rail_entry_tint(&draft.theme, theme, 0.72);
+                        let draft_slot = div()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(28.0))
-                            .rounded(theme.radius.md)
-                            .border_1()
-                            .border_dashed()
-                            .border_color(draft_theme.accent.alpha(0.82))
-                            .child(crate::space_icon::render(
-                                &draft.icon,
-                                px(15.0),
-                                draft_theme.text_primary,
-                            ))
+                            .w(px(layout.item_extent))
+                            .h(px(if layout.tier == RailTier::Cramped {
+                                RAIL_ITEM_FULL
+                            } else {
+                                layout.item_extent
+                            }));
+                        if layout.tier == RailTier::Cramped {
+                            draft_slot.child(
+                                div()
+                                    .size(px(RAIL_DOT_SIZE.min(layout.item_extent)))
+                                    .rounded(theme.radius.full)
+                                    .border_1()
+                                    .border_dashed()
+                                    .border_color(tint),
+                            )
+                        } else {
+                            draft_slot.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(layout.item_extent))
+                                    .rounded(theme.radius.md)
+                                    .border_1()
+                                    .border_dashed()
+                                    .border_color(tint)
+                                    .child(rail_icon(
+                                        &draft.icon,
+                                        layout.glyph_extent,
+                                        tint,
+                                        0.72,
+                                        theme.radius.full,
+                                    )),
+                            )
+                        }
                     })),
             )
             // (Theme picker opens from the space header's hover palette
@@ -565,7 +898,7 @@ impl SidebarView {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(28.0))
+                        .size(px(RAIL_ITEM_FULL))
                         .rounded(theme.radius.md)
                         .cursor_pointer()
                         .text_color(theme.text_muted)
@@ -578,7 +911,7 @@ impl SidebarView {
                         )
                         .child(crate::icons::icon(
                             crate::icons::PLUS,
-                            px(16.0),
+                            px(RAIL_GLYPH_FULL - 1.0),
                             theme.text_muted,
                         )),
                 ),
@@ -1101,6 +1434,131 @@ impl BrowserFrame {
 #[cfg(test)]
 mod picker_tests {
     use super::*;
+
+    fn close(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-4, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn rail_tier_boundaries_use_fit_width() {
+        let count = 4;
+        let roomy = count as f32 * RAIL_ITEM_FULL + (count - 1) as f32 * 4.0;
+        let tight = count as f32 * RAIL_ITEM_TIGHT + (count - 1) as f32 * 2.0;
+
+        assert_eq!(rail_layout(roomy, count, 4.0, 2.0).tier, RailTier::Roomy);
+        assert!(matches!(
+            rail_layout(roomy - 0.01, count, 4.0, 2.0).tier,
+            RailTier::Tight { .. }
+        ));
+        assert!(matches!(
+            rail_layout(tight, count, 4.0, 2.0).tier,
+            RailTier::Tight { pressure } if (pressure - 1.0).abs() < 1e-4
+        ));
+        assert_eq!(
+            rail_layout(tight - 0.01, count, 4.0, 2.0).tier,
+            RailTier::Cramped
+        );
+    }
+
+    #[test]
+    fn tight_tier_interpolates_slot_gap_and_glyph_together() {
+        let count = 5;
+        let roomy = count as f32 * RAIL_ITEM_FULL + (count - 1) as f32 * 4.0;
+        let tight = count as f32 * RAIL_ITEM_TIGHT + (count - 1) as f32 * 2.0;
+        let layout = rail_layout((roomy + tight) * 0.5, count, 4.0, 2.0);
+
+        assert_eq!(layout.tier, RailTier::Tight { pressure: 0.5 });
+        close(layout.item_extent, (RAIL_ITEM_FULL + RAIL_ITEM_TIGHT) * 0.5);
+        close(layout.gap, 3.0);
+        close(
+            layout.glyph_extent,
+            (RAIL_GLYPH_FULL + RAIL_GLYPH_TIGHT) * 0.5,
+        );
+        close(layout.run_width, (roomy + tight) * 0.5);
+    }
+
+    #[test]
+    fn cramped_reveal_has_exactly_one_navigable_icon() {
+        let active = uuid::Uuid::from_u128(1);
+        let hovered = uuid::Uuid::from_u128(2);
+        let entries = [
+            RailEntryKey::Space(active),
+            RailEntryKey::Space(hovered),
+            RailEntryKey::Space(uuid::Uuid::from_u128(3)),
+        ];
+
+        assert_eq!(
+            cramped_revealed_space(&entries, Some(active), None),
+            Some(active)
+        );
+        assert_eq!(
+            cramped_revealed_space(&entries, Some(active), Some(RailEntryKey::Space(hovered))),
+            Some(hovered)
+        );
+    }
+
+    #[test]
+    fn draft_can_never_be_the_cramped_hover_reveal() {
+        let active = uuid::Uuid::from_u128(1);
+        let entries = [RailEntryKey::Space(active), RailEntryKey::Draft];
+        assert_eq!(
+            cramped_revealed_space(&entries, Some(active), Some(RailEntryKey::Draft)),
+            Some(active)
+        );
+    }
+
+    /// The rail tint is the identity ramp's mark role: it carries the SPACE's
+    /// hue (two spaces never resolve to the same tint), it gets more prominent
+    /// as an entry morphs from dot to icon, and at BOTH emphases it stays
+    /// legible on the frame it is painted on. The old version of this test
+    /// asserted a chroma cap invented at the call site; the ceiling now comes
+    /// from the aesthetic budget at the ramp's own lightness, which is the
+    /// same ceiling every other identity mark answers to.
+    #[test]
+    fn rail_tint_is_a_per_space_identity_role() {
+        let seeded = |h_deg, appearance| crate::theme::SpaceTheme {
+            seed_colors: vec![crate::oklch::constrain(0.3, 0.85, h_deg).to_hsla()],
+            appearance,
+            ..crate::theme::SpaceTheme::default_dark()
+        };
+        for frame in [
+            Theme::default_dark(),
+            Theme::resolve(&crate::theme::SpaceTheme::preset_sand()),
+        ] {
+            let warm = seeded(25.0, frame.appearance);
+            let cool = seeded(230.0, frame.appearance);
+            let warm_rest = crate::oklch::Oklch::from_hsla(rail_entry_tint(&warm, &frame, 0.0));
+            let cool_rest = crate::oklch::Oklch::from_hsla(rail_entry_tint(&cool, &frame, 0.0));
+            assert!(
+                (warm_rest.h_deg - cool_rest.h_deg).abs() > 100.0,
+                "two spaces must not resolve to the same tint"
+            );
+
+            for space in [&warm, &cool] {
+                let rest = crate::oklch::Oklch::from_hsla(rail_entry_tint(space, &frame, 0.0));
+                let active = crate::oklch::Oklch::from_hsla(rail_entry_tint(space, &frame, 1.0));
+                assert!(rest.c > 0.0 && active.c > 0.0, "identity must be visible");
+                assert!(
+                    rest.c <= crate::oklch::c_max(rest.l, rest.h_deg) + 1e-4
+                        && active.c <= crate::oklch::c_max(active.l, active.h_deg) + 1e-4,
+                    "the ramp stays inside the aesthetic budget"
+                );
+                // Prominence must push the mark AWAY from the frame, whichever
+                // polarity that is.
+                let frame_l = crate::oklch::Oklch::from_hsla(frame.frame_base).l;
+                assert!(
+                    (active.l - frame_l).abs() > (rest.l - frame_l).abs(),
+                    "the active mark must read stronger than the resting one"
+                );
+                // Both emphases stay above the UI-component contrast bar on
+                // the opaque frame.
+                for mark in [rest, active] {
+                    let lc = crate::oklch::worst_case_lc(frame_l, 1.0, mark.l);
+                    assert!(lc >= crate::oklch::LC_UI_MIN, "rail mark contrast {lc}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn common_workspace_intents_rank_useful_icons_first() {

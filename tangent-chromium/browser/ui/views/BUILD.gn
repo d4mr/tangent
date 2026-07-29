@@ -8,6 +8,7 @@ import("//testing/libfuzzer/fuzzer_test.gni")
 # below link it without a BrowserView.
 source_set("gpui_boundary") {
   sources = [
+    "space_selection_request_receipt.h",
     "tangent_gpui_event_router.cc",
     "tangent_gpui_event_router.h",
     "tangent_image_ingest.cc",
@@ -25,6 +26,7 @@ source_set("gpui_boundary") {
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "space_selection_request_receipt_unittest.cc",
     "tangent_gpui_event_router_unittest.cc",
     "tangent_image_ingest_unittest.cc",
   ]

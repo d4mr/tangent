@@ -20,6 +20,7 @@
 #include "base/check.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
 #include "base/test/test_future.h"
 #include "base/test/run_until.h"
@@ -38,6 +39,7 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "tangent/browser/test/tangent_browser_test_base.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "components/bookmarks/browser/bookmark_model.h"
@@ -54,6 +56,7 @@
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/models/list_selection_model.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
@@ -63,6 +66,11 @@ namespace {
 
 using workspace::DisplayedSplit;
 using workspace::DisplayedTab;
+// Without this, unqualified `ProfileKey` in this file escapes `tangent` and
+// binds to Chromium's own global `::ProfileKey` (forward-declared via
+// profile.h), which fails as an incomplete type rather than as a name error —
+// a confusing diagnostic for a plain missing using-declaration.
+using workspace::ProfileKey;
 using workspace::RefreshOutcome;
 using workspace::RebindOutcome;
 using workspace::RebindSpaceProfileResult;
@@ -93,7 +101,7 @@ std::string DraftOpenedEvent(uint64_t generation) {
   return EventJson(std::move(event));
 }
 
-class TangentWorkspacePresentationTest : public InProcessBrowserTest {
+class TangentWorkspacePresentationTest : public TangentBrowserTestBase {
  protected:
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
@@ -199,8 +207,12 @@ class TangentWorkspacePresentationTest : public InProcessBrowserTest {
         std::get_if<DisplayedTab>(&*record->displayed);
     ASSERT_NE(single, nullptr);
     EXPECT_EQ(single->tab_id, TabId(tab_id));
-    ASSERT_NE(service_->state().DisplayingViewport(TabId(tab_id)), nullptr);
-    EXPECT_EQ(service_->state().DisplayingViewport(TabId(tab_id))->id,
+    ASSERT_NE(service_->state().DisplayingViewport(ProfileKey(profile_key_),
+                                                    TabId(tab_id)),
+              nullptr);
+    EXPECT_EQ(service_->state()
+                  .DisplayingViewport(ProfileKey(profile_key_), TabId(tab_id))
+                  ->id,
               ViewportId(view_->viewport_id()));
     EXPECT_EQ(view_->transplant_controller()->pane_count(), 1u);
     ExpectAttachmentAgreement(owner);
@@ -234,7 +246,7 @@ class TangentWorkspacePresentationTest : public InProcessBrowserTest {
     EXPECT_EQ(split->panes[split->active_pane].tab_id, TabId(active_tab_id));
     for (const TabId& pane : panes) {
       const ViewportRecord* claimant =
-          service_->state().DisplayingViewport(pane);
+          service_->state().DisplayingViewport(ProfileKey(profile_key_), pane);
       EXPECT_NE(claimant, nullptr);
       if (claimant) {
         EXPECT_EQ(claimant->id, ViewportId(view_->viewport_id()));
@@ -343,14 +355,20 @@ IN_PROC_BROWSER_TEST_F(
   view_->HandleSplitCloseForTesting();
   base::RunLoop().RunUntilIdle();
   ExpectSingle(first_space, second_tab, first_host);
-  EXPECT_EQ(service_->state().DisplayingViewport(TabId(first_tab)), nullptr);
+  EXPECT_EQ(service_->state().DisplayingViewport(ProfileKey(profile_key_),
+                                                 TabId(first_tab)),
+            nullptr);
 
   // Cross-space selection to an empty permanent host proves Landing agrees
   // only with zero native panes and releases every old-space claim.
   SelectSpace(empty_space);
   ExpectLanding(empty_space, empty_host);
-  EXPECT_EQ(service_->state().DisplayingViewport(TabId(first_tab)), nullptr);
-  EXPECT_EQ(service_->state().DisplayingViewport(TabId(second_tab)), nullptr);
+  EXPECT_EQ(service_->state().DisplayingViewport(ProfileKey(profile_key_),
+                                                 TabId(first_tab)),
+            nullptr);
+  EXPECT_EQ(service_->state().DisplayingViewport(ProfileKey(profile_key_),
+                                                 TabId(second_tab)),
+            nullptr);
 
   // Returning uses per-(viewport, space) memory and restores the prior
   // Single through the same production transaction.
@@ -410,8 +428,70 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_NE(first_index, TabStripModel::kNoTab);
   EXPECT_FALSE(host->tab_strip_model()->GetSplitForTab(first_index).has_value());
   ExpectSingle(space_id, first_tab, host);
-  EXPECT_EQ(service_->state().DisplayingViewport(TabId(second_tab))->id,
+  EXPECT_EQ(service_->state()
+                .DisplayingViewport(ProfileKey(profile_key_),
+                                    TabId(second_tab))
+                ->id,
             ViewportId(second_view->viewport_id()));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    FailedSplitCreateReplaysExactProductionSelectionReceipt) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string displayed_tab = AddTab(host, /*foreground=*/true);
+  AddTab(host, /*foreground=*/false);
+  const std::string proposed_split_tab =
+      AddTab(host, /*foreground=*/false);
+
+  SelectSpace(space_id);
+  SelectTab(displayed_tab);
+  ExpectSingle(space_id, displayed_tab, host);
+
+  TabStripModel* model = host->tab_strip_model();
+  ASSERT_EQ(model->count(), 3);
+  const std::vector<raw_ptr<content::WebContents>> order_receipt = {
+      model->GetWebContentsAt(0), model->GetWebContentsAt(1),
+      model->GetWebContentsAt(2)};
+  ui::ListSelectionModel multi_selection;
+  multi_selection.AddIndexToSelection(0);
+  multi_selection.AddIndexToSelection(2);
+  multi_selection.set_active(0u);
+  multi_selection.set_anchor(2u);
+  model->SetSelectionFromModel(multi_selection);
+  const ui::ListSelectionModel selection_receipt =
+      model->selection_model().GetListSelectionModel();
+  ASSERT_EQ(selection_receipt, multi_selection);
+  ASSERT_TRUE(selection_receipt.IsSelected(2));
+  ASSERT_EQ(selection_receipt.active(), 0u);
+  ASSERT_EQ(selection_receipt.anchor(), 2u);
+
+  // Production AddToNewSplit moves tab 2 beside the active tab and selects
+  // both panes; production RemoveSplit then deselects its non-active member.
+  // Failing checked attachment after that effect proves rollback replays the
+  // original selected set, active index, and anchor instead of inferring them.
+  service_->FailNextReplaceForTesting();
+  base::test::TestFuture<TabSelectionOutcome> created;
+  service_->CreateSplit(view_->viewport_id(), proposed_split_tab,
+                        created.GetCallback());
+  EXPECT_EQ(created.Get(), TabSelectionOutcome::kPresentationFailed);
+  base::RunLoop().RunUntilIdle();
+
+  const ui::ListSelectionModel& restored =
+      model->selection_model().GetListSelectionModel();
+  EXPECT_EQ(restored, selection_receipt)
+      << "before: " << selection_receipt.ToString()
+      << " after: " << restored.ToString();
+  ASSERT_EQ(static_cast<size_t>(model->count()), order_receipt.size());
+  for (int index = 0; index < model->count(); ++index) {
+    EXPECT_FALSE(model->GetSplitForTab(index).has_value());
+    EXPECT_EQ(model->GetWebContentsAt(index), order_receipt[index].get());
+  }
+  ExpectSingle(space_id, displayed_tab, host);
   ExpectSystemInvariants();
 }
 
@@ -678,6 +758,53 @@ IN_PROC_BROWSER_TEST_F(
     EXPECT_FALSE(record->displayed);
     EXPECT_EQ(viewport->transplant_controller()->pane_count(), 0u);
   }
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    RemoveSpaceUnverifiedDetachQuarantinesHostUntilCheckedRecovery) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* old_host = AddBoundSpace(space_id);
+  ASSERT_NE(old_host, nullptr);
+  const std::string tab_id = AddTab(old_host, /*foreground=*/true);
+  SelectSpace(space_id);
+  ExpectSingle(space_id, tab_id, old_host);
+  base::WeakPtr<BrowserWindowInterface> old_host_lifetime =
+      old_host->GetWeakPtr();
+
+  service_->FailNextReplaceAndDetachForTesting();
+  base::test::TestFuture<Status> removed;
+  service_->RemoveSpace(space_id, removed.GetCallback());
+  EXPECT_EQ(removed.Get(), Status::kOk);
+
+  const ViewportRecord* degraded = Record();
+  ASSERT_NE(degraded, nullptr);
+  EXPECT_FALSE(degraded->committed_space_id);
+  EXPECT_FALSE(degraded->displayed);
+  EXPECT_EQ(degraded->native_presentation_verification,
+            workspace::NativePresentationVerification::kUnverified);
+  EXPECT_EQ(view_->transplant_controller()->pane_count(), 1u);
+  EXPECT_TRUE(old_host_lifetime)
+      << "the host must outlive its unverified native attachment";
+  const TangentInvariantResult unverified = TangentInvariants::Check();
+  EXPECT_FALSE(unverified.ok());
+  EXPECT_TRUE(std::ranges::any_of(
+      unverified.errors, [](const std::string& error) {
+        return error.find("native presentation is unverified") !=
+               std::string::npos;
+      }));
+
+  base::test::TestFuture<RefreshOutcome> refreshed;
+  service_->RefreshPresentation(view_->viewport_id(),
+                                refreshed.GetCallback());
+  EXPECT_EQ(refreshed.Get(), RefreshOutcome::kRefreshed);
+  EXPECT_EQ(Record()->native_presentation_verification,
+            workspace::NativePresentationVerification::kVerified);
+  EXPECT_EQ(view_->transplant_controller()->pane_count(), 0u);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&old_host_lifetime] { return !old_host_lifetime; }));
   ExpectSystemInvariants();
 }
 

@@ -100,8 +100,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         // make the selected pane active, and atomically install RemoteActive
         // at the loser. Invalid/uncommitted winners are ordinary rejections.
         const TabId selected_id = TabFor(a);
-        const ViewportRecord* claimant = state.DisplayingViewport(selected_id);
         const ViewportRecord* winner = state.FindViewport(viewport);
+        const SpaceRecord* winner_space = state.CommittedSpace(viewport);
+        const ViewportRecord* claimant =
+            winner_space
+                ? state.DisplayingViewport(winner_space->profile_key,
+                                           selected_id)
+                : nullptr;
         if (!claimant || !winner || claimant->id == viewport ||
             !claimant->displayed) {
           break;
@@ -186,8 +191,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         } else {
           const Status status = state.SetDisplayedTab(viewport, tab);
           if (status == Status::kOk) {
+            const SpaceRecord* committed = state.CommittedSpace(viewport);
+            CHECK(committed);
             const ViewportRecord* claimant =
-                state.DisplayingViewport(tab.tab_id);
+                state.DisplayingViewport(committed->profile_key, tab.tab_id);
             CHECK(claimant && claimant->id == viewport);
             const ViewportRecord* record = state.FindViewport(viewport);
             CHECK(record && record->committed_space_id);
@@ -216,9 +223,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             static_cast<int>(provider.ConsumeIntegral<uint8_t>() % 3);
         const Status status = state.SetDisplayedSplit(viewport, split);
         if (status == Status::kOk) {
+          const SpaceRecord* committed = state.CommittedSpace(viewport);
+          CHECK(committed);
           for (const DisplayedTab& pane : split.panes) {
             const ViewportRecord* claimant =
-                state.DisplayingViewport(pane.tab_id);
+                state.DisplayingViewport(committed->profile_key, pane.tab_id);
             CHECK(claimant && claimant->id == viewport);
           }
           const ViewportRecord* record = state.FindViewport(viewport);

@@ -541,6 +541,9 @@ pub struct Theme {
     pub overlay: Hsla,
     /// Base shadow tint (island + palette shadows derive from it).
     pub shadow_color: Hsla,
+    /// The space's four identity tones. Small identity marks consume this
+    /// through its named roles instead of deriving themselves from the seed.
+    pub identity: IdentityRamp,
     /// The space's identity color, normalized for legibility (focus rings,
     /// selection tint, active-space dot).
     pub accent: Hsla,
@@ -599,7 +602,7 @@ impl Theme {
         // through them at even offsets. Every reachable seed is already a
         // livable surface.
         let seeds = input.manifold_seeds();
-        let (seed, _s) = seeds[0];
+        let (seed, seed_s) = seeds[0];
 
         // 1b) Ink polarity, derived from the EFFECTIVE surface — never from
         //     appearance alone. The stored appearance is the PRIOR (it is
@@ -650,8 +653,12 @@ impl Theme {
         // oklch contrast module is for ink polarity (1b above).
         let frame_alpha = 1.0 - 0.82 * translucency;
 
-        let frame_stops: Vec<Hsla> = tinted_stops
-            .iter()
+        // The painted stop list is the perceptual path between the seeds, not
+        // the seeds alone — see [`perceptual_knots`]. Every knot carries the
+        // one frame alpha, so the gradient's alpha is constant and the
+        // renderer's linear alpha blend along it is exact.
+        let frame_stops: Vec<Hsla> = perceptual_knots(&tinted_stops)
+            .into_iter()
             .map(|stop| stop.alpha(frame_alpha))
             .collect();
         let frame_offsets = even_offsets(frame_stops.len());
@@ -731,16 +738,12 @@ impl Theme {
         //     baseline recipe alphas.
         let palette_tint_alpha: f32 = if ink_light { 0.62 } else { 0.55 };
 
-        // 5) Accent: the PRIMARY (first) seed's hue lifted into a legible
-        //    band with a floored chroma boost (oklch::accent).
-        // Soft accent: floor saturation, lift lightness — for ghost slots and
-        // low-emphasis identity marks (review #3 P1-4).
-        let accent_soft = hsla(
-            accent.h,
-            accent.s.max(0.45),
-            (accent.l + 0.10).min(0.72),
-            1.0,
-        );
+        // 5) Accent: the PRIMARY (first) seed's hue lifted into a legible band
+        // with a floored chroma boost (oklch::accent). 5b) The identity ramp:
+        // the space's four tones, resolved once here so no consumer re-derives
+        // one from the seed. The soft accent is the first of the roles.
+        let identity = IdentityRamp::resolve(seed, seed_s);
+        let accent_soft = identity.mark(Oklch::from_hsla(frame_base).l);
         // Ink that sits ON the accent: pick by the accent's own luminance so
         // the Save label / filled chips stay legible on any space color.
         let on_accent = if relative_luminance(accent) > 0.5 {
@@ -777,6 +780,7 @@ impl Theme {
             border_strong: ink.alpha(border_strong_a),
             overlay: black().alpha(if ink_light { 0.45 } else { 0.25 }),
             shadow_color: black().alpha(if ink_light { 0.40 } else { 0.22 }),
+            identity,
             accent,
             accent_hover: hsla(accent.h, accent.s, (accent.l + 0.06).min(0.8), 1.0),
             accent_soft,
@@ -799,6 +803,14 @@ impl Theme {
         }
     }
 
+    /// The oklch lightness of the frame surface — the argument every identity
+    /// role takes. One accessor so no caller re-derives it (and so a caller
+    /// painting a mark on a DIFFERENT surface has an obvious signature telling
+    /// it to pass that surface's lightness instead).
+    pub fn surface_l(&self) -> f32 {
+        Oklch::from_hsla(self.frame_base).l
+    }
+
     /// True when the frame has more than one stop, so one solid color cannot
     /// paint it.
     pub fn has_gradient(&self) -> bool {
@@ -812,13 +824,11 @@ impl Theme {
     /// color mixing is OKLCH via [`lerp_hsla`]; geometry scales come from `to`
     /// (they are constant defaults).
     ///
-    /// Gradient fidelity: the stops blend at the
-    /// RICHER of the two stop counts, each endpoint resampled with the
-    /// renderer's own sRGB mix ([`resample_stops_srgb`]) so inserted knots
-    /// are collinear with what the GPU already paints — at t=0 the output is
-    /// pixel-identical to `from`'s full gradient and at t=1 to `to`'s. (The
-    /// old to-count resample collapsed a gradient source to a single stop
-    /// the moment a swipe toward a flat theme began.)
+    /// Gradient fidelity: the stops blend at the RICHER of the two stop counts,
+    /// each endpoint resampled with the renderer's own mix ([`sample_stops`])
+    /// so inserted knots are collinear with what the GPU already paints: at t=0
+    /// the output is pixel-identical to `from`'s full gradient and at t=1 to
+    /// `to`'s.
     ///
     /// Ink travels too: the text ramp, borders, and interaction overlays
     /// interpolate on the same `t` instead of snapping to `to`. At swipe
@@ -839,8 +849,8 @@ impl Theme {
                     i as f32 / (n - 1) as f32
                 };
                 lerp_hsla(
-                    resample_stops_srgb(&from.frame_stops, frac),
-                    resample_stops_srgb(&to.frame_stops, frac),
+                    sample_stops(&from.frame_stops, frac),
+                    sample_stops(&to.frame_stops, frac),
                     t,
                 )
             })
@@ -880,6 +890,15 @@ impl Theme {
         out.border_strong = lerp_hsla(from.border_strong, to.border_strong, t);
         out.overlay = lerp_hsla(from.overlay, to.overlay, t);
         out.shadow_color = lerp_hsla(from.shadow_color, to.shadow_color, t);
+        // Identity ramp: every tone travels, so a mark held at one role stays
+        // at that role for the whole transition instead of jumping at the
+        // midpoint with the polarity flip.
+        out.identity = IdentityRamp {
+            tinted_light: lerp_hsla(from.identity.tinted_light, to.identity.tinted_light, t),
+            mid_tone: lerp_hsla(from.identity.mid_tone, to.identity.mid_tone, t),
+            shaded: lerp_hsla(from.identity.shaded, to.identity.shaded, t),
+            shaded_dark: lerp_hsla(from.identity.shaded_dark, to.identity.shaded_dark, t),
+        };
         // Accent family.
         out.accent = lerp_hsla(from.accent, to.accent, t);
         out.accent_hover = lerp_hsla(from.accent_hover, to.accent_hover, t);
@@ -902,10 +921,9 @@ impl Theme {
     pub fn frame_background(&self) -> Background {
         match self.frame_stops.as_slice() {
             [only] => (*only).into(),
-            stops => linear_gradient(
-                180.0,
-                linear_color_stop(stops[0], 0.0),
-                linear_color_stop(*stops.last().expect("non-empty"), 1.0),
+            stops => vertical_gradient(
+                (stops[0], 0.0),
+                (*stops.last().expect("non-empty"), 1.0),
             ),
         }
     }
@@ -930,14 +948,7 @@ impl Theme {
             .enumerate()
             .map(|(i, pair)| {
                 let weight = (self.frame_offsets[i + 1] - self.frame_offsets[i]).max(0.0001);
-                (
-                    linear_gradient(
-                        180.0,
-                        linear_color_stop(pair[0], 0.0),
-                        linear_color_stop(pair[1], 1.0),
-                    ),
-                    weight,
-                )
+                (vertical_gradient((pair[0], 0.0), (pair[1], 1.0)), weight)
             })
             .collect()
     }
@@ -1007,7 +1018,7 @@ impl Theme {
         } else {
             ((t - offsets[i]) / span).clamp(0.0, 1.0)
         };
-        mix_srgb(self.frame_stops[i], self.frame_stops[i + 1], u)
+        mix_oklab(self.frame_stops[i], self.frame_stops[i + 1], u)
     }
 
     /// A single-`Background` slice of the window-space frame gradient for a
@@ -1106,11 +1117,7 @@ impl Theme {
 
     fn slice_background(&self, a: f32, b: f32, offsets: &[f32]) -> Background {
         let [(color0, p0), (color1, p1)] = self.slice_stops(a, b, offsets);
-        linear_gradient(
-            180.0,
-            linear_color_stop(color0, p0),
-            linear_color_stop(color1, p1),
-        )
+        vertical_gradient((color0, p0), (color1, p1))
     }
 
     /// Tangent's XS elevation token: a one-step lift with no ambient layer or
@@ -1144,6 +1151,237 @@ impl Theme {
             spread_radius: px(-4.0),
             inset: false,
         }]
+    }
+}
+
+// --- The gradient contract ---------------------------------------------------
+
+/// The interpolation space EVERY Tangent gradient is painted in.
+///
+/// Constraining beautiful endpoints and then handing them to a renderer that
+/// walks between them in non-linear sRGB — the least perceptual space
+/// available — is the classic muddy-midpoint defect: two vivid stops meet in a
+/// desaturated sag no one chose. The seeds
+/// are constrained in OKLCH; the path between them must live in the same
+/// family, so the gradient contract is Oklab.
+///
+/// This constant is the whole contract. It is referenced by BOTH sides —
+/// [`vertical_gradient`] (what the GPU paints) and [`mix_oklab`] (what the CPU
+/// samples for surfaces that can only carry one color) — because the frame is
+/// painted as separate regions that must resolve the identical color at any
+/// shared window-y. Changing it here without changing `mix_oklab` to match
+/// reintroduces seams at every region boundary; the `frame_regions_are_seamless`
+/// test is what holds the two together.
+pub const GRADIENT_SPACE: gpui::ColorSpace = gpui::ColorSpace::Oklab;
+
+/// Maximum hue travel, in degrees, the renderer is asked to cover in ONE hop.
+///
+/// Oklab is a RECTANGULAR space: interpolating it walks a straight chord
+/// through the (a, b) plane, and a chord between two well-separated hues
+/// passes close to the neutral axis — the midpoint desaturates. That is
+/// better than sRGB's sag in lightness, but it is not the perceptual travel
+/// the color system promises, and the harmony constraint makes the bad case
+/// REACHABLE ON PURPOSE: a soft-complement arrangement puts adjacent seeds
+/// up to 170° apart.
+///
+/// So the frame gradient does not hand the renderer a long hop at all. The
+/// stop list it paints is the POLAR OKLCH path ([`oklch::lerp`], which holds
+/// chroma and rotates hue) sampled at knots no further apart than this, and
+/// the renderer's job between knots is a short Oklab hop whose chord error is
+/// negligible (a 20° hop's chord sits within 1.5% of the arc). Perceptual
+/// travel where it matters, one cheap GPU interpolation where it doesn't.
+const MAX_HUE_HOP_DEG: f32 = 30.0;
+
+/// Expand a seed list into the knot list the frame actually paints: the polar
+/// OKLCH path between consecutive seeds, sampled densely enough that no single
+/// renderer hop exceeds [`MAX_HUE_HOP_DEG`]. Returns the seeds unchanged when
+/// one hop already suffices (the common analogous case), so a flat or gently
+/// stepped theme carries no extra stops.
+///
+/// Every segment gets the SAME subdivision count, which keeps the expanded
+/// list evenly spaced. That is load bearing: [`sample_stops`] — the resampler
+/// behind `frame_base` and the swipe morph — reads a stop list as evenly
+/// spaced, and a piecewise-even list would silently mis-sample it.
+fn perceptual_knots(seeds: &[Hsla]) -> Vec<Hsla> {
+    if seeds.len() < 2 {
+        return seeds.to_vec();
+    }
+    let widest = seeds
+        .windows(2)
+        .map(|pair| {
+            let (a, b) = (Oklch::from_hsla(pair[0]), Oklch::from_hsla(pair[1]));
+            // An achromatic endpoint contributes no hue travel: `oklch::lerp`
+            // holds the other end's hue rather than sweeping through a stored
+            // hue that is quantization noise.
+            if a.c < oklch::ACHROMATIC_EPS || b.c < oklch::ACHROMATIC_EPS {
+                0.0
+            } else {
+                oklch::hue_delta(b.h_deg, a.h_deg).abs()
+            }
+        })
+        .fold(0.0_f32, f32::max);
+    let hops = (widest / MAX_HUE_HOP_DEG).ceil().max(1.0) as usize;
+    if hops == 1 {
+        return seeds.to_vec();
+    }
+    let mut knots = Vec::with_capacity((seeds.len() - 1) * hops + 1);
+    knots.push(seeds[0]);
+    for pair in seeds.windows(2) {
+        let (from, to) = (Oklch::from_hsla(pair[0]), Oklch::from_hsla(pair[1]));
+        for hop in 1..=hops {
+            let knot = oklch::lerp(from, to, hop as f32 / hops as f32);
+            // Interior knots are SURFACES the user looks at, so they answer to
+            // the aesthetic budget, not merely to the sRGB gamut. Holding
+            // chroma across a long travel would otherwise smuggle a color past
+            // the constraint curve: a violet -> green sweep crosses the yellows,
+            // where the budget is at its harshest (k = 0.55), and a midpoint
+            // carrying the endpoints' chroma there is precisely the neon the
+            // curve exists to make unreachable. The travel holds chroma as far
+            // as the budget allows and no further.
+            knots.push(
+                Oklch {
+                    c: knot.c.min(oklch::c_max(knot.l, knot.h_deg)),
+                    ..knot
+                }
+                .to_hsla()
+                .alpha(pair[1].a),
+            );
+        }
+    }
+    knots
+}
+
+/// A top-to-bottom gradient in [`GRADIENT_SPACE`] between two placed stops.
+/// The single constructor for frame fills — stop percentages may fall outside
+/// 0..=1 (the re-parameterized region slices rely on that; the shader resolves
+/// `(t - p0) / (p1 - p0)` and clamps only the result).
+fn vertical_gradient((color0, p0): (Hsla, f32), (color1, p1): (Hsla, f32)) -> Background {
+    linear_gradient(
+        180.0,
+        linear_color_stop(color0, p0),
+        linear_color_stop(color1, p1),
+    )
+    .color_space(GRADIENT_SPACE)
+}
+
+// --- The identity ramp -------------------------------------------------------
+
+/// A space's four identity tones.
+///
+/// A small identity mark that derives itself from the raw seed holds a private
+/// opinion about chroma ceilings and lightness that no other element shares,
+/// and they drift. A ramp resolved ONCE per theme and consumed through named
+/// roles is how every button and label stays coherent.
+///
+/// Tones come from [`oklch::identity_ramp`], so each one carries the aesthetic
+/// chroma budget at ITS own lightness rather than the seed's chroma dragged
+/// somewhere it would go neon.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IdentityRamp {
+    pub tinted_light: Hsla,
+    pub mid_tone: Hsla,
+    pub shaded: Hsla,
+    pub shaded_dark: Hsla,
+}
+
+impl IdentityRamp {
+    /// Resolve the ramp for a seed at manifold position `(seed, s)`.
+    pub fn resolve(seed: Oklch, s: f32) -> Self {
+        let [tinted_light, mid_tone, shaded, shaded_dark] = oklch::identity_ramp(seed, s);
+        Self {
+            tinted_light: tinted_light.to_hsla(),
+            mid_tone: mid_tone.to_hsla(),
+            shaded: shaded.to_hsla(),
+            shaded_dark: shaded_dark.to_hsla(),
+        }
+    }
+
+    /// The four tones, light to dark.
+    pub fn tones(&self) -> [Hsla; 4] {
+        [
+            self.tinted_light,
+            self.mid_tone,
+            self.shaded,
+            self.shaded_dark,
+        ]
+    }
+
+    /// **Role: prominent identity mark.** The active space's rail icon, a ghost
+    /// slot's identity tint, any small element whose job is "this belongs to
+    /// THIS space" at full emphasis. The tone FURTHEST from the surface it will
+    /// be painted on.
+    ///
+    /// `surface_l` is the oklch lightness of that surface, usually
+    /// [`Theme::surface_l`]. Roles are selected against the MEASURED surface
+    /// rather than against a light/dark flag, because the flag says nothing in
+    /// the mid band: Slate's frame sits at L 0.55, where a role that assumed a
+    /// polarity would pick a tone scoring Lc 17 against its own frame.
+    pub fn mark(&self, surface_l: f32) -> Hsla {
+        self.side(surface_l)
+            .into_iter()
+            .max_by(|a, b| {
+                Self::separation(*a, surface_l).total_cmp(&Self::separation(*b, surface_l))
+            })
+            .expect("side is never empty")
+    }
+
+    /// **Role: recessive identity mark.** The same element at rest: an inactive
+    /// rail dot, a low-emphasis identity wash. The NEAREST tone ON THE SAME
+    /// SIDE that still clears the UI-component contrast bar, so "quiet" costs
+    /// emphasis and never legibility. Where the surface leaves only one legible
+    /// tone (a mid-band frame), this IS [`Self::mark`], and the rest/active
+    /// distinction is carried by the element's size and shape.
+    pub fn mark_quiet(&self, surface_l: f32) -> Hsla {
+        let side = self.side(surface_l);
+        side.iter()
+            .copied()
+            .filter(|tone| {
+                oklch::worst_case_lc(surface_l, 1.0, Oklch::from_hsla(*tone).l)
+                    >= oklch::LC_UI_MIN
+            })
+            .min_by(|a, b| {
+                Self::separation(*a, surface_l).total_cmp(&Self::separation(*b, surface_l))
+            })
+            .unwrap_or_else(|| self.mark(surface_l))
+    }
+
+    /// The tones lying on ONE side of the surface, the side with the most room.
+    /// Both roles must come from the same side or the morph between them
+    /// crosses the surface itself, and an element mid-transition disappears
+    /// into its own background.
+    fn side(&self, surface_l: f32) -> Vec<Hsla> {
+        let (lighter, darker): (Vec<Hsla>, Vec<Hsla>) = self
+            .tones()
+            .into_iter()
+            .partition(|tone| Oklch::from_hsla(*tone).l >= surface_l);
+        let reach = |side: &[Hsla]| {
+            side.iter()
+                .map(|tone| Self::separation(*tone, surface_l))
+                .fold(0.0_f32, f32::max)
+        };
+        if darker.is_empty() || (!lighter.is_empty() && reach(&lighter) >= reach(&darker)) {
+            lighter
+        } else {
+            darker
+        }
+    }
+
+    /// **Role: identity mark at a continuous emphasis** `prominence` (0 =
+    /// [`Self::mark_quiet`], 1 = [`Self::mark`]). For elements that MORPH
+    /// between the two states rather than switching, like the rail's dot↔icon
+    /// transition. Travels in OKLCH, the same path every other Tangent color
+    /// transition takes.
+    pub fn mark_at(&self, surface_l: f32, prominence: f32) -> Hsla {
+        lerp_hsla(
+            self.mark_quiet(surface_l),
+            self.mark(surface_l),
+            prominence.clamp(0.0, 1.0),
+        )
+    }
+
+    /// How far a tone sits from the surface, in oklch lightness.
+    fn separation(tone: Hsla, surface_l: f32) -> f32 {
+        (Oklch::from_hsla(tone).l - surface_l).abs()
     }
 }
 
@@ -1215,21 +1453,47 @@ fn segment_index(offsets: &[f32], t: f32) -> usize {
     }
 }
 
-/// Component-wise mix in non-linear sRGB — the renderer's gradient
-/// interpolation (sRGB color space) — so CPU samples of the frame gradient
-/// match GPU-painted gradient neighbors. Endpoints return the stop exactly
-/// (no RGB round-trip).
-fn mix_srgb(a: Hsla, b: Hsla, t: f32) -> Hsla {
+/// Component-wise mix in **rectangular Oklab** — the renderer's gradient
+/// interpolation under [`GRADIENT_SPACE`] — so CPU samples of the frame
+/// gradient match GPU-painted gradient neighbors. Endpoints return the stop
+/// exactly (no round-trip).
+///
+/// This mirrors gpui_wgpu `shaders.wgsl` step for step, and the steps are load
+/// bearing: HSL -> non-linear sRGB -> LINEAR sRGB -> Oklab, mix all four
+/// components (alpha included, exactly as the shader's `mix(color0, color1,
+/// t)` does), then back. Interpolating in the shader's space is the whole
+/// point of the exercise — a midpoint computed any other way would be a
+/// different color from the one the GPU paints two pixels away, which is
+/// precisely the seam [`Theme::frame_color_at`] exists to prevent.
+///
+/// Rectangular (not polar) is deliberate: it is what the shader does, and what
+/// CSS `in oklab` does. Polar OKLCH ([`lerp_hsla`]) holds chroma across the arc
+/// and belongs to color TRAVEL (the space-transition morph), where the eye
+/// tracks one moving color rather than a static ramp.
+fn mix_oklab(a: Hsla, b: Hsla, t: f32) -> Hsla {
     if t <= 0.0 {
         return a;
     }
     if t >= 1.0 {
         return b;
     }
-    let (ar, ag, ab) = hsl_to_rgb(a.h, a.s, a.l);
-    let (br, bg, bb) = hsl_to_rgb(b.h, b.s, b.l);
+    let to_oklab = |color: Hsla| {
+        let (r, g, bl) = hsl_to_rgb(color.h, color.s, color.l);
+        oklch::linear_srgb_to_oklab(
+            oklch::srgb_to_linear(r),
+            oklch::srgb_to_linear(g),
+            oklch::srgb_to_linear(bl),
+        )
+    };
+    let (al, aa, ab) = to_oklab(a);
+    let (bl, ba, bb) = to_oklab(b);
     let mix = |x: f32, y: f32| x + (y - x) * t;
-    let (h, s, l) = rgb_to_hsl(mix(ar, br), mix(ag, bg), mix(ab, bb));
+    let (lr, lg, lb) = oklch::oklab_to_linear_srgb(mix(al, bl), mix(aa, ba), mix(ab, bb));
+    let (h, s, l) = rgb_to_hsl(
+        oklch::linear_to_srgb(lr.clamp(0.0, 1.0)),
+        oklch::linear_to_srgb(lg.clamp(0.0, 1.0)),
+        oklch::linear_to_srgb(lb.clamp(0.0, 1.0)),
+    );
     Hsla {
         h,
         s,
@@ -1238,38 +1502,27 @@ fn mix_srgb(a: Hsla, b: Hsla, t: f32) -> Hsla {
     }
 }
 
-/// Resample a stop list at `frac` (0..=1, stops evenly spaced) with the
-/// RENDERER's mix — component-wise non-linear sRGB ([`mix_srgb`]), the same
-/// interpolation gpui_wgpu applies between gradient stops. A knot inserted
-/// this way is collinear with the painted gradient, so a stop list resampled
-/// to a higher count renders pixel-identically to the original. This is what
-/// lets [`Theme::lerp`] carry BOTH endpoint gradients at full fidelity from
-/// frame zero of a swipe. (Contrast [`sample_stops`], the perceptual-space
-/// sampler used at resolve time for the representative `frame_base`.)
-fn resample_stops_srgb(stops: &[Hsla], frac: f32) -> Hsla {
-    match stops {
-        [] => gpui::hsla(0.0, 0.0, 0.0, 1.0),
-        [only] => *only,
-        _ => {
-            let x = frac.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
-            let i = (x.floor() as usize).min(stops.len() - 2);
-            mix_srgb(stops[i], stops[i + 1], x - i as f32)
-        }
-    }
-}
-
-/// Sample a gradient-stop list at `frac` (0..=1) with linear interpolation, so
-/// two stop-lists of different lengths can be blended by resampling the shorter
-/// one against the target's stop count.
+/// Sample a stop list at `frac` (0..=1, stops evenly spaced) with the
+/// RENDERER's mix ([`mix_oklab`]). A knot inserted this way is collinear with
+/// the painted gradient, so a stop list resampled to a higher count renders
+/// pixel-identically to the original — which is what lets [`Theme::lerp`]
+/// carry BOTH endpoint gradients at full fidelity from frame zero of a swipe,
+/// and what makes the representative `frame_base` the color the GPU actually
+/// paints at the frame's midpoint.
+///
+/// There is exactly ONE resampler because there is exactly one gradient
+/// interpolation space. The former split (a perceptual sampler for
+/// `frame_base`, an sRGB one for the swipe) existed only because the renderer
+/// disagreed with the color system; moving the gradient contract to Oklab
+/// ([`GRADIENT_SPACE`]) removed the disagreement, so the two collapsed.
 fn sample_stops(stops: &[Hsla], frac: f32) -> Hsla {
     match stops {
         [] => gpui::hsla(0.0, 0.0, 0.0, 1.0),
         [only] => *only,
         _ => {
             let x = frac.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
-            let i = x.floor() as usize;
-            let j = (i + 1).min(stops.len() - 1);
-            lerp_hsla(stops[i], stops[j], x - i as f32)
+            let i = (x.floor() as usize).min(stops.len() - 2);
+            mix_oklab(stops[i], stops[i + 1], x - i as f32)
         }
     }
 }
@@ -1427,7 +1680,30 @@ impl HslaExt for Hsla {
 mod tests {
     use super::*;
 
+    /// The painted stop list is evenly spaced, spans the full sweep, and lands
+    /// each of the `seed_count` seeds exactly on its own even offset with the
+    /// expected color. Every knot between them is interior travel.
     #[track_caller]
+    fn assert_seed_anchored(theme: &Theme, seed_count: usize, seed_hexes: &[&str]) {
+        let stops = theme.frame_stops.len();
+        assert_eq!(theme.frame_offsets.len(), stops);
+        assert_eq!(theme.frame_offsets, even_offsets(stops), "knots stay even");
+        assert_eq!(
+            (stops - 1) % (seed_count - 1),
+            0,
+            "{stops} stops cannot anchor {seed_count} seeds"
+        );
+        let hops = (stops - 1) / (seed_count - 1);
+        for (index, hex) in seed_hexes.iter().enumerate() {
+            assert_hexish(theme.frame_stops[index * hops], hex);
+            let expected_offset = index as f32 / (seed_count - 1) as f32;
+            assert!(
+                (theme.frame_offsets[index * hops] - expected_offset).abs() < 1e-5,
+                "seed {index} drifted off its offset"
+            );
+        }
+    }
+
     fn assert_hexish(color: Hsla, expected: &str) {
         let got = hsla_to_rgb_hex(color);
         let bytes = |s: &str| -> [i16; 3] {
@@ -1502,19 +1778,19 @@ mod tests {
             sidebar_glass: 0.0,
             palette_glass: 0.0,
         });
-        assert_eq!(two.frame_stops.len(), 2);
-        assert_eq!(two.frame_offsets, vec![0.0, 1.0]);
-        assert_hexish(two.frame_stops[0], "#1a1535");
-        assert_hexish(two.frame_stops[1], "#082a3b");
+        // The SEEDS are the endpoints and the interior anchors of the painted
+        // stop list; the list itself carries the perceptual knots between them
+        // ([`perceptual_knots`]), so its length is a function of how far the
+        // hues travel, not of the seed count. What must hold is that the list
+        // is evenly spaced and that each seed still lands exactly on its own
+        // even offset — that is what makes the gradient pass THROUGH the
+        // colors the user picked.
+        assert_seed_anchored(&two, 2, &["#1a1535", "#082a3b"]);
         assert!(two.has_gradient());
 
-        // Three seeds: offsets [0, 0.5, 1]; the middle seed is frame_base.
+        // Three seeds: the middle seed sits at 0.5 and is frame_base.
         let three = Theme::resolve(&three_seed_theme());
-        assert_eq!(three.frame_stops.len(), 3);
-        assert_eq!(three.frame_offsets, vec![0.0, 0.5, 1.0]);
-        assert_hexish(three.frame_stops[0], "#1a1535");
-        assert_hexish(three.frame_stops[1], "#0c3119");
-        assert_hexish(three.frame_stops[2], "#3f1319");
+        assert_seed_anchored(&three, 3, &["#1a1535", "#0c3119", "#3f1319"]);
         assert_hexish(three.frame_base, "#0c3119");
         // Every stop individually satisfies the constraint manifold.
         for stop in &three.frame_stops {
@@ -1536,9 +1812,10 @@ mod tests {
             sidebar_glass: 0.0,
             palette_glass: 0.0,
         });
-        assert_eq!(four.frame_stops.len(), 4);
-        assert_eq!(four.frame_offsets, even_offsets(4));
-        assert!((four.frame_offsets[1] - 1.0 / 3.0).abs() < 1e-6);
+        assert_seed_anchored(&four, 4, &[]);
+        // Four seeds put the interior anchors at thirds.
+        let hops = (four.frame_stops.len() - 1) / 3;
+        assert!((four.frame_offsets[hops] - 1.0 / 3.0).abs() < 1e-6);
     }
 
     /// Every preset seed keeps its hex (±1/255).
@@ -1726,7 +2003,6 @@ mod tests {
         let mut multi = three_seed_theme();
         multi.appearance = Appearance::Light;
         let resolved = Theme::resolve(&multi);
-        assert_eq!(resolved.frame_stops.len(), 3);
         for stop in &resolved.frame_stops {
             let seed = Oklch::from_hsla(*stop);
             assert!(
@@ -2074,15 +2350,15 @@ mod tests {
     }
 
     /// Replicates the renderer's per-pixel gradient resolve for a slice
-    /// (gpui_wgpu shaders.wgsl `gradient_color`, sRGB color space): local
-    /// element fraction `u` -> stop re-parameterization -> clamp -> sRGB
-    /// mix. Evaluating a slice here at a window-y must equal evaluating any
-    /// OTHER region's slice at the same window-y.
+    /// (gpui_wgpu shaders.wgsl `gradient_color` under [`GRADIENT_SPACE`]):
+    /// local element fraction `u` -> stop re-parameterization -> clamp ->
+    /// Oklab mix. Evaluating a slice here at a window-y must equal evaluating
+    /// any OTHER region's slice at the same window-y.
     fn eval_slice(stops: &[(Hsla, f32); 2], u: f32) -> Hsla {
         let (c0, p0) = stops[0];
         let (c1, p1) = stops[1];
         let s = ((u - p0) / (p1 - p0)).clamp(0.0, 1.0);
-        mix_srgb(c0, c1, s)
+        mix_oklab(c0, c1, s)
     }
 
     #[track_caller]
@@ -2096,16 +2372,229 @@ mod tests {
         );
     }
 
+    /// Component-wise mix in non-linear sRGB, for comparison only: the thing
+    /// `mix_oklab` must measurably beat.
+    fn mix_srgb_legacy(a: Hsla, b: Hsla, t: f32) -> Hsla {
+        let (ar, ag, ab) = hsl_to_rgb(a.h, a.s, a.l);
+        let (br, bg, bb) = hsl_to_rgb(b.h, b.s, b.l);
+        let mix = |x: f32, y: f32| x + (y - x) * t;
+        let (h, s, l) = rgb_to_hsl(mix(ar, br), mix(ag, bg), mix(ab, bb));
+        Hsla { h, s, l, a: mix(a.a, b.a) }
+    }
+
+    /// EVERY frame gradient declares [`GRADIENT_SPACE`]. The CPU mirror
+    /// ([`mix_oklab`]) assumes it; a gradient that shipped without it would
+    /// paint a different color from the one the adjacent solid region samples,
+    /// which is the exact seam the whole window-space slicing scheme exists to
+    /// prevent. Compared by value against the same stops constructed with the
+    /// contract, so a dropped `.color_space(..)` anywhere fails here.
+    #[test]
+    fn every_frame_gradient_declares_the_contract() {
+        let theme = Theme::resolve(&three_seed_theme());
+        let stops = &theme.frame_stops;
+        let expected = |c0: Hsla, p0: f32, c1: Hsla, p1: f32| {
+            linear_gradient(
+                180.0,
+                linear_color_stop(c0, p0),
+                linear_color_stop(c1, p1),
+            )
+            .color_space(GRADIENT_SPACE)
+        };
+
+        assert_eq!(
+            theme.frame_background(),
+            expected(stops[0], 0.0, *stops.last().unwrap(), 1.0)
+        );
+        for (i, (segment, _weight)) in theme.sidebar_segments().iter().enumerate() {
+            assert_eq!(*segment, expected(stops[i], 0.0, stops[i + 1], 1.0));
+        }
+        let offsets = theme.window_offsets();
+        let [(c0, p0), (c1, p1)] = theme.slice_stops(0.0, 0.3, &offsets);
+        assert_eq!(
+            theme.slice_background(0.0, 0.3, &offsets),
+            expected(c0, p0, c1, p1)
+        );
+    }
+
+    /// Two vivid, well-separated stops meet in a DESATURATED SAG when walked in
+    /// non-linear sRGB: a color no one picked, sitting in the middle of a
+    /// gradient theme.
+    ///
+    /// A single Oklab hop does NOT fix the sag: Oklab is rectangular, so a
+    /// chord between opposite hues still passes near the neutral axis. The fix
+    /// is the KNOT PATH, the polar OKLCH travel sampled at hops the renderer
+    /// can cover without visible chord error. So the comparison is against what
+    /// the frame actually paints, not against `mix_oklab` in isolation.
+    #[test]
+    fn the_painted_path_does_not_sag_the_way_srgb_does() {
+        // The worst case the harmony constraint can actually produce: a
+        // soft-complement pair at maximum vividness.
+        let a = oklch::constrain(0.42, 0.95, 25.0).to_hsla();
+        let b = oklch::constrain(0.42, 0.95, 25.0 + 170.0).to_hsla();
+        let knots = perceptual_knots(&[a, b]);
+        assert!(knots.len() > 2, "a 170 deg travel must be subdivided");
+
+        let painted_mid = Oklch::from_hsla(sample_stops(&knots, 0.5));
+        let srgb_mid = Oklch::from_hsla(mix_srgb_legacy(a, b, 0.5));
+        let ends_c = Oklch::from_hsla(a).c;
+        assert!(
+            painted_mid.c > srgb_mid.c * 2.0,
+            "painted midpoint C {} should dominate sRGB's {}",
+            painted_mid.c,
+            srgb_mid.c
+        );
+        // "Holds chroma" means holds every bit the AESTHETIC BUDGET allows at
+        // the hue it is passing through — not the endpoints' chroma verbatim.
+        // This travel crosses the limes, where the budget is at its harshest
+        // (k = 0.55), so the honest guarantee is that the midpoint sits ON the
+        // ceiling rather than sagging below it. (Endpoint chroma is `ends_c`;
+        // the ceiling here is materially lower, and that is by design.)
+        let ceiling = oklch::c_max(painted_mid.l, painted_mid.h_deg);
+        assert!(
+            painted_mid.c > ceiling * 0.95,
+            "midpoint C {} sagged below its budget ceiling {ceiling} (endpoints {ends_c})",
+            painted_mid.c
+        );
+        // Lightness stays level too: the endpoints share an L, so the midpoint
+        // has no business dipping toward black.
+        let ends_l = Oklch::from_hsla(a).l;
+        assert!(
+            (painted_mid.l - ends_l).abs() < 0.02,
+            "painted midpoint L {painted_mid:?} drifted from {ends_l}"
+        );
+
+        // And the renderer's own short hop between adjacent knots must track
+        // the perceptual path closely — that is what buys the right to let the
+        // GPU interpolate at all.
+        for pair in knots.windows(2) {
+            let gpu = Oklch::from_hsla(mix_oklab(pair[0], pair[1], 0.5));
+            let perceptual = Oklch::from_hsla(lerp_hsla(pair[0], pair[1], 0.5));
+            assert!(
+                (gpu.c - perceptual.c).abs() < perceptual.c * 0.05,
+                "hop chord error too large: {gpu:?} vs {perceptual:?}"
+            );
+        }
+    }
+
+    /// The representative solid IS the color the GPU paints at the frame's
+    /// midpoint. It backs every single-color fallback, so any disagreement
+    /// shows up as an element that does not match the frame it is cut into.
+    #[test]
+    fn frame_base_is_the_painted_midpoint() {
+        for theme in [
+            Theme::resolve(&three_seed_theme()),
+            Theme::default_dark(),
+            Theme::resolve(&SpaceTheme::preset_sand()),
+        ] {
+            assert_close(theme.frame_base, theme.frame_color_at(0.5));
+        }
+    }
+
+    /// The identity ramp is ordered light-to-dark, stays inside the aesthetic
+    /// budget at each of its own lightnesses, and carries the space's hue —
+    /// checked across every preset, because a role that breaks on one theme
+    /// breaks the space that chose it.
+    #[test]
+    fn identity_ramp_is_ordered_budgeted_and_on_hue() {
+        for preset in PRESETS {
+            let space = preset.space_theme();
+            let (seed, s) = space.manifold_seed();
+            let ramp = IdentityRamp::resolve(seed, s);
+            let tones = [
+                ramp.tinted_light,
+                ramp.mid_tone,
+                ramp.shaded,
+                ramp.shaded_dark,
+            ]
+            .map(Oklch::from_hsla);
+
+            for pair in tones.windows(2) {
+                assert!(
+                    pair[0].l > pair[1].l,
+                    "{} ramp is not ordered light-to-dark",
+                    preset.name
+                );
+            }
+            for tone in tones {
+                assert!(
+                    tone.c <= oklch::c_max(tone.l, tone.h_deg) + 1e-4,
+                    "{} tone escaped the aesthetic budget",
+                    preset.name
+                );
+                assert!(
+                    oklch::hue_delta(tone.h_deg, seed.h_deg).abs() < 1.0,
+                    "{} tone drifted off the seed hue",
+                    preset.name
+                );
+                assert!(tone.c > 0.0, "{} tone lost the identity", preset.name);
+            }
+        }
+    }
+
+    /// A role must resolve to a tone that READS on the surface it is painted
+    /// on, in both polarities and at both emphases. Measured on the opaque
+    /// frame at the UI-component bar.
+    #[test]
+    fn identity_roles_stay_legible_on_every_preset_frame() {
+        for preset in PRESETS {
+            let theme = Theme::resolve(&preset.space_theme());
+            let frame_l = Oklch::from_hsla(theme.frame_base).l;
+            for prominence in [0.0, 0.5, 1.0] {
+                let mark = Oklch::from_hsla(theme.identity.mark_at(theme.surface_l(), prominence));
+                let lc = oklch::worst_case_lc(frame_l, 1.0, mark.l);
+                assert!(
+                    lc >= oklch::LC_UI_MIN,
+                    "{} identity mark at {prominence} scores only {lc}",
+                    preset.name
+                );
+            }
+            // Emphasis must be MONOTONE: a mark never gets closer to its
+            // surface as prominence rises, and the morph between the two roles
+            // never crosses the surface (which would make an element vanish
+            // mid-transition). Distinguishability itself is not asserted —
+            // Slate's frame sits at L 0.55, where the ramp genuinely has only
+            // one legible step and rest/active are carried by the element's
+            // size and shape instead.
+            let frame_l = theme.surface_l();
+            let separation = |p: f32| {
+                (Oklch::from_hsla(theme.identity.mark_at(frame_l, p)).l - frame_l).abs()
+            };
+            let mut previous = separation(0.0);
+            for step in 1..=10 {
+                let next = separation(step as f32 / 10.0);
+                assert!(
+                    next >= previous - 1e-4,
+                    "{} emphasis is not monotone at {step}",
+                    preset.name
+                );
+                previous = next;
+            }
+            let side_of = |p: f32| {
+                Oklch::from_hsla(theme.identity.mark_at(frame_l, p)).l >= frame_l
+            };
+            assert_eq!(
+                side_of(0.0),
+                side_of(1.0),
+                "{} roles straddle the surface",
+                preset.name
+            );
+        }
+    }
+
     /// The seamless-frame invariant: two adjacent regions slicing the same
     /// window-space gradient resolve IDENTICAL colors at their shared
     /// boundary y — checked for the 8px edge strips against a full-height
     /// column, for a boundary inside a segment, and for a boundary exactly
-    /// on the interior stop (even offsets put a 3-seed theme's at 0.5).
+    /// on an interior stop (the theme's middle seed sits at 0.5).
     #[test]
     fn adjacent_region_slices_agree_at_shared_boundaries() {
         let theme = Theme::resolve(&three_seed_theme());
         let offsets = theme.window_offsets();
-        assert_eq!(offsets, vec![0.0, 0.5, 1.0]);
+        assert_eq!(offsets, even_offsets(theme.frame_stops.len()));
+        // The interior seed's index in the knot list — the stop the
+        // half-window boundary lands exactly on.
+        let middle = (theme.frame_stops.len() - 1) / 2;
+        assert!((offsets[middle] - 0.5).abs() < 1e-5);
         let h = 900.0_f32;
         let edge = 8.0 / h;
 
@@ -2121,32 +2610,39 @@ mod tests {
         assert_close(at_boundary, theme.frame_color_at(edge));
 
         // Bottom strip [1 - edge, 1] against the column's last segment.
+        let last = offsets.len() - 1;
         let bottom = theme.slice_stops(1.0 - edge, 1.0, &offsets);
-        let last_segment = theme.slice_stops(offsets[1], offsets[2], &offsets);
+        let last_segment = theme.slice_stops(offsets[last - 1], offsets[last], &offsets);
         let at_boundary = eval_slice(&bottom, 0.0);
         assert_close(
             at_boundary,
             eval_slice(
                 &last_segment,
-                (1.0 - edge - offsets[1]) / (offsets[2] - offsets[1]),
+                (1.0 - edge - offsets[last - 1]) / (offsets[last] - offsets[last - 1]),
             ),
         );
         assert_close(at_boundary, theme.frame_color_at(1.0 - edge));
 
-        // A boundary INSIDE a segment: regions [0, 0.3] and [0.3, 0.5].
-        let above = theme.slice_stops(0.0, 0.3, &offsets);
-        let below = theme.slice_stops(0.3, 0.5, &offsets);
+        // A boundary INSIDE one segment: two regions splitting the first
+        // segment in half meet exactly.
+        let mid_first = offsets[1] * 0.5;
+        let above = theme.slice_stops(0.0, mid_first, &offsets);
+        let below = theme.slice_stops(mid_first, offsets[1], &offsets);
         assert_close(eval_slice(&above, 1.0), eval_slice(&below, 0.0));
-        assert_close(eval_slice(&above, 1.0), theme.frame_color_at(0.3));
+        assert_close(eval_slice(&above, 1.0), theme.frame_color_at(mid_first));
 
-        // A boundary exactly ON the interior stop (0.5): both sides resolve
-        // the stop color itself.
-        let stack = theme.frame_fill_stack(px(0.3 * h), px(0.7 * h), px(h));
+        // A boundary exactly ON an interior stop: both sides resolve the stop
+        // color itself, and a band spanning one stop splits in two.
+        let stack = theme.frame_fill_stack(
+            px(offsets[middle - 1] * h),
+            px(offsets[middle + 1] * h),
+            px(h),
+        );
         assert_eq!(stack.len(), 2, "band crossing one stop splits in two");
-        let above = theme.slice_stops(0.3, 0.5, &offsets);
-        let below = theme.slice_stops(0.5, 0.7, &offsets);
-        assert_close(eval_slice(&above, 1.0), theme.frame_stops[1]);
-        assert_close(eval_slice(&below, 0.0), theme.frame_stops[1]);
+        let above = theme.slice_stops(offsets[middle - 1], offsets[middle], &offsets);
+        let below = theme.slice_stops(offsets[middle], offsets[middle + 1], &offsets);
+        assert_close(eval_slice(&above, 1.0), theme.frame_stops[middle]);
+        assert_close(eval_slice(&below, 0.0), theme.frame_stops[middle]);
     }
 
     /// A single-seed (flat) theme — the default — slices to the solid
@@ -2176,7 +2672,10 @@ mod tests {
         let from = Theme::resolve(&three_seed_theme());
         let to = Theme::resolve(&SpaceTheme::preset_sand()); // flat, light
         let out = Theme::lerp(&from, &to, 0.0);
-        assert_eq!(out.frame_stops.len(), 3);
+        assert_eq!(
+            out.frame_stops.len(),
+            from.frame_stops.len().max(to.frame_stops.len())
+        );
         for (blended, original) in out.frame_stops.iter().zip(&from.frame_stops) {
             assert_close(*blended, *original);
         }
@@ -2209,12 +2708,15 @@ mod tests {
             palette_glass: 0.0,
         });
         let out = Theme::lerp(&from, &to, 1.0);
-        assert_eq!(out.frame_stops.len(), 3, "max stop count wins");
+        let n = from.frame_stops.len().max(to.frame_stops.len());
+        assert_eq!(out.frame_stops.len(), n, "max stop count wins");
         assert_close(out.frame_stops[0], to.frame_stops[0]);
-        // The inserted middle knot = the renderer's own mix at 0.5, so the
-        // 3-stop list paints pixel-identically to the 2-stop original.
-        assert_close(out.frame_stops[1], to.frame_color_at(0.5));
-        assert_close(out.frame_stops[2], to.frame_stops[1]);
+        assert_close(*out.frame_stops.last().unwrap(), *to.frame_stops.last().unwrap());
+        // Every inserted knot IS the renderer's own sample at that fraction,
+        // so the up-resampled list paints pixel-identically to the original.
+        for (i, stop) in out.frame_stops.iter().enumerate() {
+            assert_close(*stop, to.frame_color_at(i as f32 / (n - 1) as f32));
+        }
         assert_eq!(out.text_primary, to.text_primary);
         assert_eq!(out.appearance, to.appearance);
     }
@@ -2248,17 +2750,21 @@ mod tests {
     }
 
     /// Full-band slice weights partition the band (they drive flex grow
-    /// factors) around the even interior stop (0.5 for three seeds).
+    /// factors): one slice per painted segment, each weighted by its share of
+    /// the sweep, summing to exactly 1.
     #[test]
     fn window_gradient_weights_partition() {
         let theme = Theme::resolve(&three_seed_theme());
         assert_close(theme.frame_color_at(0.0), theme.frame_stops[0]);
-        assert_close(theme.frame_color_at(1.0), theme.frame_stops[2]);
+        assert_close(theme.frame_color_at(1.0), *theme.frame_stops.last().unwrap());
+        let segments = theme.frame_stops.len() - 1;
         let stack = theme.frame_fill_stack(px(0.0), px(900.0), px(900.0));
         let total: f32 = stack.iter().map(|(_, weight)| weight).sum();
         assert!((total - 1.0).abs() < 1e-5);
-        assert_eq!(stack.len(), 2);
-        assert!((stack[0].1 - 0.5).abs() < 1e-5);
-        assert_eq!(theme.sidebar_segments().len(), 2);
+        assert_eq!(stack.len(), segments);
+        for (_, weight) in &stack {
+            assert!((weight - 1.0 / segments as f32).abs() < 1e-5);
+        }
+        assert_eq!(theme.sidebar_segments().len(), segments);
     }
 }

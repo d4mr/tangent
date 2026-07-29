@@ -29,6 +29,7 @@ class Widget;
 namespace tangent {
 
 class TangentBrowserView;
+enum class SpaceSelectionRequestOutcome : uint8_t;
 
 // Global tab info for the GPUI sidebar (tabs are process-global; which tab is
 // active is per-window).
@@ -357,6 +358,10 @@ void SetAccountGpuiMac(uintptr_t handle,
                        const std::vector<uint8_t>& avatar_png,
                        uint8_t sync_state);
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
+void WindowSetSpaceSelectionRequestResultGpuiMac(
+    uintptr_t handle,
+    const std::string& space_id,
+    SpaceSelectionRequestOutcome outcome);
 void SetSidebarWidthGpuiMac(uintptr_t handle, double width);
 void SetNavStateGpuiMac(uintptr_t handle,
                         bool can_go_back,

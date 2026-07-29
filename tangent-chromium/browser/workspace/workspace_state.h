@@ -5,6 +5,7 @@
 #define TANGENT_BROWSER_WORKSPACE_WORKSPACE_STATE_H_
 
 #include <array>
+#include <compare>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -24,6 +25,19 @@ using HostHandle = base::StrongAlias<class HostHandleTag, uint64_t>;
 // state never resolves it against a live model; only presentation backends
 // do.
 using TabId = base::StrongAlias<class TabIdTag, std::string>;
+
+// Runtime tab identity is profile-scoped. The durable UUID remains unchanged
+// on disk and on the wire; every claim/index that spans profiles must use this
+// composite so equal UUIDs in different profiles remain independent.
+struct ProfileScopedTabId {
+  ProfileKey profile_key;
+  TabId tab_id;
+
+  friend bool operator==(const ProfileScopedTabId&,
+                         const ProfileScopedTabId&) = default;
+  friend auto operator<=>(const ProfileScopedTabId&,
+                          const ProfileScopedTabId&) = default;
+};
 
 // Receipt state for the viewport's native presentation effect. kUnverified is
 // an explicit fail-closed recovery state: logical claims are released, but a
@@ -107,12 +121,14 @@ struct SpaceSeed {
   friend bool operator==(const SpaceSeed&, const SpaceSeed&) = default;
 };
 
-// What a viewport presents. Tab ids are unique across hosts, so the id alone
-// identifies the instance; `is_favorite` records WHICH host kind the backend
-// resolved it in. The state never resolves either — the flag exists so activation
-// gating, refresh preference, and projections stay checkable without a live
-// model: a favorite display does NOT require the tab to be in the committed
-// space's host, and the space host's active tab must never follow it.
+// What a viewport presents. Tab ids are unique across hosts WITHIN the
+// committed space's profile; the profile namespace is derived from that
+// commitment rather than duplicated here. `is_favorite` records WHICH host kind
+// the backend resolved it in (the favorites host or the committed space host).
+// The state never resolves either — the flag exists so activation gating,
+// refresh preference, and projections stay checkable without a live model: a
+// favorite display does NOT require the tab to be in the committed space's
+// host, and the space host's active tab must never follow it.
 struct DisplayedTab {
   TabId tab_id;
   bool is_favorite = false;
@@ -236,7 +252,12 @@ class WorkspaceState {
       bool profile_exists,
       const ViewportId& viewport_id,
       std::optional<HostHandle> host) const;
-  Status RemoveSpace(const SpaceId& space_id);
+  // Atomic catalog/presentation removal. `unverified_viewports` is the exact
+  // checked-effect receipt set from the coordinator; those viewports commit
+  // fail-closed Landing without falsely verifying native attachment.
+  Status RemoveSpace(
+      const SpaceId& space_id,
+      const std::vector<ViewportId>& unverified_viewports = {});
   // Dry-run validation for the rebind transaction. The coordinator calls
   // this before releasing native presentations or retiring the old host.
   Status ValidateRebindSpaceProfile(const SpaceId& space_id,
@@ -362,13 +383,15 @@ class WorkspaceState {
   const ViewportRecord* FindViewport(const ViewportId& viewport_id) const;
   const SpaceRecord* CommittedSpace(const ViewportId& viewport_id) const;
 
-  // Returns the viewport displaying `tab_id` — scanning ALL panes of every
-  // viewport's presentation — or null. This derived scan is the exclusive
-  // presentation claim (a tab renders in at most one viewport); there is
-  // intentionally no reverse lease table. Spaces themselves are NOT
-  // exclusively claimed: any number of viewports may commit the same space
-
-  const ViewportRecord* DisplayingViewport(const TabId& tab_id) const;
+  // Returns the viewport displaying `tab_id` in `profile_key` — scanning ALL
+  // panes of only that profile's committed viewports — or null. This derived
+  // scan is the exclusive presentation claim (a profile-scoped tab renders in
+  // at most one viewport); there is intentionally no reverse lease table. Equal
+  // durable UUIDs in other profiles are distinct runtime identities. Spaces
+  // themselves are NOT exclusively claimed: any number of viewports may commit
+  // the same space.
+  const ViewportRecord* DisplayingViewport(const ProfileKey& profile_key,
+                                           const TabId& tab_id) const;
 
   WorkspaceSnapshot Snapshot() const;
   bool CheckInvariants(std::string* error) const;

@@ -477,6 +477,44 @@ pub fn menu_row(
 // Rows, buttons, headers
 // =============================================================================
 
+fn primary_button_colors(theme: &Theme, enabled: bool) -> (Hsla, Hsla) {
+    if enabled {
+        (theme.accent, theme.on_accent)
+    } else {
+        (theme.surface_active, theme.text_disabled)
+    }
+}
+
+/// The app-wide filled primary-button treatment. Disabled primaries are
+/// neutral, muted, cursor-default, and carry no hover/pressed state; enabled
+/// primaries keep the space accent and its resolved contrast ink.
+///
+/// Geometry stays composable so full-width FTUX buttons and compact dialog
+/// buttons cannot fork the state treatment just to use different padding.
+pub fn primary_button(
+    id: impl Into<ElementId>,
+    theme: &Theme,
+    enabled: bool,
+) -> Stateful<Div> {
+    let (fill, ink) = primary_button_colors(theme, enabled);
+    let button = div()
+        .id(id)
+        .rounded(theme.radius.sm)
+        .bg(fill)
+        .text_color(ink)
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .flex()
+        .items_center()
+        .justify_center();
+    if enabled {
+        button
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.accent_hover))
+    } else {
+        button
+    }
+}
+
 /// The one group name every sidebar row carries. Rows used to set their own
 /// per-caller groups ("saved-row", "tab-row"); the squircle hover plate below
 /// keys off the row's group, so the name is unified here and callers' hover
@@ -1393,6 +1431,23 @@ pub fn mono_emoji(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_primary_button_has_one_neutral_token_treatment() {
+        for theme in [
+            Theme::default_dark(),
+            Theme::resolve(&crate::theme::SpaceTheme::preset_sand()),
+        ] {
+            assert_eq!(
+                primary_button_colors(&theme, false),
+                (theme.surface_active, theme.text_disabled)
+            );
+            assert_eq!(
+                primary_button_colors(&theme, true),
+                (theme.accent, theme.on_accent)
+            );
+        }
+    }
 
     #[test]
     fn noise_asset_is_a_png() {

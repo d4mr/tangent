@@ -501,10 +501,14 @@ using WindowSetAccountFn = void (*)(void* window,
                                     size_t avatar_len,
                                     uint8_t sync_state);
 using WindowSetActiveSpaceFn = void (*)(void* window, const uint8_t* space_id);
-using WindowSetSpaceDraftResultFn =
-    void (*)(void* window, uint64_t generation, const char* error);
+using WindowSetSpaceSelectionRequestResultFn = void (*)(void* window,
+                                                        const char* space_id,
+                                                        uint8_t outcome);
+using WindowSetSpaceDraftResultFn = void (*)(void* window,
+                                             uint64_t generation,
+                                             const char* error);
 using WindowOpenProfileCreationFn = void (*)(void* window,
-                                              const char* space_id);
+                                             const char* space_id);
 using WindowSetProfileCreationResultFn =
     void (*)(void* window,
              uint64_t generation,
@@ -641,6 +645,8 @@ struct TangentGpuiApi {
   WindowSetReadingListFn window_set_reading_list = nullptr;
   WindowSetAccountFn window_set_account = nullptr;
   WindowSetActiveSpaceFn window_set_active_space = nullptr;
+  WindowSetSpaceSelectionRequestResultFn
+      window_set_space_selection_request_result = nullptr;
   WindowSetSpaceDraftResultFn window_set_space_draft_result = nullptr;
   WindowOpenProfileCreationFn window_open_profile_creation = nullptr;
   WindowSetProfileCreationResultFn window_set_profile_creation_result = nullptr;
@@ -844,6 +850,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_reading_list, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_account, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_active_space, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_set_space_selection_request_result,
+                          /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_space_draft_result,
                           /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_open_profile_creation,
@@ -1947,6 +1955,17 @@ void SetAccountGpuiMac(uintptr_t handle,
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
   if (handle && g_api.window_set_active_space && space_id) {
     g_api.window_set_active_space(reinterpret_cast<void*>(handle), space_id);
+  }
+}
+
+void WindowSetSpaceSelectionRequestResultGpuiMac(
+    uintptr_t handle,
+    const std::string& space_id,
+    SpaceSelectionRequestOutcome outcome) {
+  if (handle && g_api.window_set_space_selection_request_result) {
+    g_api.window_set_space_selection_request_result(
+        reinterpret_cast<void*>(handle), space_id.c_str(),
+        static_cast<uint8_t>(outcome));
   }
 }
 

@@ -76,7 +76,7 @@ impl BrowserFrame {
     /// `tangent_gpui_window_open_palette` (lib.rs) and the chrome's URL-bar /
     /// New Tab click paths all call through the frame.
     pub fn open_palette(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
-        if self.space_draft.borrow().is_open() {
+        if self.space_draft.borrow().is_presented() {
             return;
         }
         // Cmd+T on Landing focuses the page's inline affordance. The modal

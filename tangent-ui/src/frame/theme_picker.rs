@@ -11,7 +11,7 @@
 
 use super::*;
 use crate::host_event::{HapticPattern, HostEvent};
-use crate::oklch::{self, Oklch};
+use crate::oklch::{self};
 use crate::theme::{preset_snap_hues, ThemePreset, PRESETS};
 use std::time::Instant;
 
@@ -82,9 +82,6 @@ const PREVIEW_H: f32 = 44.0;
 /// support four legacy seeds; opening a four-seed theme projects its first
 /// three into this UI and the next edit persists that visible arrangement.
 const UI_MAX_SEEDS: usize = 3;
-/// One-to-two color derivation uses an analogous interval: distinct enough to
-/// read as a gradient while staying calmer than a complementary jump.
-const NEW_SEED_ANALOGOUS_DEG: f32 = 36.0;
 
 /// Window-space bounds of the picker's drag surfaces, captured each paint by
 /// [`ThemePickerView::picker_bounds_probe`]. Behind an `Rc<RefCell<..>>`
@@ -102,25 +99,10 @@ struct PickerBounds {
     translucency: Option<Bounds<gpui::Pixels>>,
 }
 
-/// One seed's manifold position.
-#[derive(Clone, Copy)]
-struct SeedPos {
-    /// Seed lightness.
-    l: f32,
-    /// Saturation dial value 0..=1 — this seed's OWN dial position (per-seed
-    /// `s` is what the stored per-seed hex recovers; a theme-wide shared `s`
-    /// could not round-trip through storage).
-    s: f32,
-    /// OKLCH hue, degrees.
-    h_deg: f32,
-}
-
-impl SeedPos {
-    /// The constrained seed color at this position.
-    fn seed(&self) -> Oklch {
-        oklch::constrain(self.l, self.s, self.h_deg)
-    }
-}
+/// One seed's manifold position (the controls for that seed). The type lives in
+/// `oklch` with the harmony constraint that shapes ARRANGEMENTS of them: the
+/// picker moves pucks, it does not own color math.
+use crate::oklch::ManifoldSeed as SeedPos;
 
 /// The picker's working manifold positions for the active space, kept locally
 /// while the popover is open. The stored seeds are a lossy projection of
@@ -163,15 +145,12 @@ impl Working {
     }
 }
 
-/// Shortest circular distance from hue `a` to hue `b`, degrees in [-180, 180).
-fn hue_delta(a: f32, b: f32) -> f32 {
-    (a - b + 180.0).rem_euclid(360.0) - 180.0
-}
+use crate::oklch::hue_delta;
 
 /// Translate a linked seed arrangement toward one dragged pointer position.
 /// One group-wide L delta is bounded by the first seed that reaches the puck
 /// band, preserving every pairwise delta-L; one circular H delta rotates all
-/// hues exactly. Chroma is intentionally re-derived by [`SeedPos::seed`]
+/// hues exactly. Chroma is intentionally re-derived by [`SeedPos::color`]
 /// through Tangent's gamut-aware constraint.
 fn translate_linked_seeds(
     seeds: &mut [SeedPos],
@@ -198,35 +177,16 @@ fn translate_linked_seeds(
     }
 }
 
-/// Color-theory derivation for the + control. Mean L and mean chroma
-/// percentage (`s`) keep the new hue perceptually level with its peers.
+/// The + control's derivation: the arrangement's harmony step carried one
+/// place further ([`oklch::derive_harmonic_seed`]), gated by the picker's own
+/// product cap. A new color is DERIVED from the primary rather than picked, so
+/// the second and third seeds are related to the first by construction — the
+/// whole point of the harmony constraint.
 fn derive_new_seed(seeds: &[SeedPos]) -> Option<SeedPos> {
     if seeds.is_empty() || seeds.len() >= UI_MAX_SEEDS {
         return None;
     }
-    let count = seeds.len() as f32;
-    let l = seeds.iter().map(|seed| seed.l).sum::<f32>() / count;
-    let s = seeds.iter().map(|seed| seed.s).sum::<f32>() / count;
-    let h_deg = if seeds.len() == 1 {
-        seeds[0].h_deg + NEW_SEED_ANALOGOUS_DEG
-    } else {
-        let a = seeds[seeds.len() - 2].h_deg;
-        let b = seeds[seeds.len() - 1].h_deg;
-        let delta = hue_delta(b, a);
-        let step = if (18.0..=120.0).contains(&delta.abs()) {
-            delta
-        } else if delta < 0.0 {
-            -60.0
-        } else {
-            60.0
-        };
-        b + step
-    };
-    Some(SeedPos {
-        l: l.clamp(oklch::PUCK_L_MIN, oklch::PUCK_L_MAX),
-        s: s.clamp(0.0, 1.0),
-        h_deg: h_deg.rem_euclid(360.0),
-    })
+    oklch::derive_harmonic_seed(seeds)
 }
 
 /// The nearest knob detent to a continuous grain value.
@@ -568,13 +528,31 @@ impl ThemePickerView {
     /// (never collapsed to its primary). Does NOT emit to the host — live
     /// drags persist on release, discrete edits emit via the returned
     /// `(space id, theme)` themselves.
+    ///
+    /// **This is the harmony gateway.** Every path that changes a seed — puck
+    /// drag, saturation dial, appearance flip, the + control — funnels here,
+    /// so projecting the arrangement onto the harmony constraint at this one
+    /// point is what makes "no stored arrangement is disharmonic" true rather
+    /// than hopeful. The projection writes back into `working` before deriving
+    /// the colors, so the pucks the user is watching and the bytes we persist
+    /// are the same arrangement; a puck that snapped is visible feedback, not
+    /// a hidden correction. The ACTIVE seed anchors the projection: whichever
+    /// puck the user is holding keeps the hue they put it at, and the others
+    /// move to stay in relation to it.
+    ///
+    /// Enforced on WRITE only, never on read: [`SpaceTheme::manifold_seeds`]
+    /// still reports stored arrangements faithfully. Retro-harmonizing on read
+    /// would silently rewrite deliberate arrangements authored before this
+    /// constraint existed — the same policy `project_stored` follows for the
+    /// per-seed manifold, for the same reason.
     fn write_working_seeds(&mut self) -> Option<(Option<uuid::Uuid>, SpaceTheme)> {
-        let seeds: Vec<gpui::Hsla> = self
-            .working
-            .as_ref()?
+        let working = self.working.as_mut()?;
+        let anchor = working.active;
+        oklch::harmonize_seeds(&mut working.seeds, anchor);
+        let seeds: Vec<gpui::Hsla> = working
             .seeds
             .iter()
-            .map(|pos| pos.seed().to_hsla())
+            .map(|pos| pos.color().to_hsla())
             .collect();
         self.edit_target_space_theme(|theme| theme.seed_colors = seeds)
     }
@@ -588,7 +566,7 @@ impl ThemePickerView {
         self.appearance_overridden = true;
         if let Some(working) = self.working.as_mut() {
             for pos in &mut working.seeds {
-                let reprojected = oklch::seed_for_appearance(pos.seed(), pos.s, appearance);
+                let reprojected = oklch::seed_for_appearance(pos.color(), pos.s, appearance);
                 pos.l = reprojected.l;
             }
         }
@@ -1392,7 +1370,7 @@ impl ThemePickerView {
                 .top(px(y - FIELD_PUCK * 0.5))
                 .size(px(FIELD_PUCK))
                 .rounded_full()
-                .bg(seed.seed().to_hsla())
+                .bg(seed.color().to_hsla())
                 .border_2()
                 .border_color(if selected {
                     gpui::white().alpha(0.94)
@@ -2035,7 +2013,7 @@ mod tests {
                 hue_delta(before[ix].h_deg, before[0].h_deg),
             );
             close(seeds[ix].s, before[ix].s);
-            let color = seeds[ix].seed();
+            let color = seeds[ix].color();
             assert!(color.c <= oklch::gamut_max_chroma(color.l, color.h_deg) + 1e-5);
         }
         close(seeds[1].l, 0.58);
@@ -2054,17 +2032,139 @@ mod tests {
         close(hue_delta(seeds[1].h_deg, seeds[0].h_deg), 60.0);
     }
 
+    /// The + control derives from the PRIMARY at the arrangement's own harmony
+    /// step, and stops at the product cap. A new color is never picked freely.
     #[test]
-    fn added_seed_extends_a_pleasant_hue_step_at_mean_l_and_s() {
+    fn added_seed_extends_the_arrangement_harmony_step() {
         let first = SeedPos { l: 0.30, s: 0.60, h_deg: 350.0 };
         let second = derive_new_seed(&[first]).expect("second seed");
-        close(hue_delta(second.h_deg, first.h_deg), NEW_SEED_ANALOGOUS_DEG);
+        close(
+            hue_delta(second.h_deg, first.h_deg),
+            oklch::HARMONY_DEFAULT_STEP,
+        );
+        // The primary's depth and vividness carry forward — the new stop is a
+        // sibling of the identity color, not an independent pick.
+        close(second.l, first.l);
+        close(second.s, first.s);
 
-        let adjusted_second = SeedPos { l: 0.50, s: 0.80, ..second };
-        let third = derive_new_seed(&[first, adjusted_second]).expect("third seed");
-        close(hue_delta(third.h_deg, adjusted_second.h_deg), NEW_SEED_ANALOGOUS_DEG);
-        close(third.l, 0.40);
-        close(third.s, 0.70);
-        assert!(derive_new_seed(&[first, adjusted_second, third]).is_none());
+        let third = derive_new_seed(&[first, second]).expect("third seed");
+        close(
+            hue_delta(third.h_deg, second.h_deg),
+            oklch::HARMONY_DEFAULT_STEP,
+        );
+        assert!(derive_new_seed(&[first, second, third]).is_none());
+    }
+
+    /// Every write of a seed arrangement projects it onto the harmony
+    /// constraint — this is the property the picker's whole gateway exists to
+    /// hold, so assert it directly on arrangements a user could produce.
+    #[test]
+    fn harmony_projection_binds_hue_depth_and_vividness() {
+        // A deliberately incoherent arrangement: unrelated hues, one stop far
+        // brighter than the primary, one far more vivid.
+        let mut seeds = vec![
+            SeedPos { l: 0.30, s: 0.55, h_deg: 20.0 },
+            SeedPos { l: 0.85, s: 1.00, h_deg: 200.0 },
+            SeedPos { l: 0.20, s: 0.05, h_deg: 95.0 },
+        ];
+        oklch::harmonize_seeds(&mut seeds, 0);
+
+        // The primary is untouched: it is the space's identity.
+        close(seeds[0].l, 0.30);
+        close(seeds[0].s, 0.55);
+        close(seeds[0].h_deg, 20.0);
+
+        let step = hue_delta(seeds[1].h_deg, seeds[0].h_deg);
+        assert!(
+            (oklch::HARMONY_ANALOGOUS.0..=oklch::HARMONY_ANALOGOUS.1).contains(&step.abs())
+                || (oklch::HARMONY_SOFT_COMPLEMENT.0..=oklch::HARMONY_SOFT_COMPLEMENT.1)
+                    .contains(&step.abs()),
+            "adjacent step {step} is not a legal harmony interval"
+        );
+        // One step, applied uniformly — not a per-seed hue free-for-all.
+        close(hue_delta(seeds[2].h_deg, seeds[1].h_deg), step);
+
+        for seed in &seeds[1..] {
+            assert!(
+                (seed.l - seeds[0].l).abs() <= oklch::HARMONY_L_BAND + 1e-5,
+                "depth {} escaped the band around {}",
+                seed.l,
+                seeds[0].l
+            );
+            assert!(
+                (seed.s - seeds[0].s).abs() <= oklch::HARMONY_S_BAND + 1e-5,
+                "vividness {} escaped the band around {}",
+                seed.s,
+                seeds[0].s
+            );
+        }
+    }
+
+    /// Dragging ANY puck sets the arrangement's step, not just the primary's —
+    /// otherwise the third puck's hue control would do nothing (its hue would
+    /// be recomputed from a step it had no say in and snap straight back).
+    #[test]
+    fn any_dragged_puck_redefines_the_harmony_step() {
+        let arrangement = || {
+            vec![
+                SeedPos { l: 0.30, s: 0.55, h_deg: 0.0 },
+                SeedPos { l: 0.30, s: 0.55, h_deg: 36.0 },
+                SeedPos { l: 0.30, s: 0.55, h_deg: 72.0 },
+            ]
+        };
+
+        // The user widens the arrangement by dragging the LAST puck. Its
+        // offset is two steps from the primary, so the step it implies is half
+        // the distance it travelled.
+        let mut seeds = arrangement();
+        seeds[2].h_deg = 140.0;
+        oklch::harmonize_seeds(&mut seeds, 2);
+        let step = hue_delta(seeds[1].h_deg, seeds[0].h_deg);
+        close(step, oklch::HARMONY_ANALOGOUS.1);
+        close(hue_delta(seeds[2].h_deg, seeds[1].h_deg), step);
+
+        // Reaching the soft-complement family means asking for a step no
+        // analogous clamp can absorb. Only the SECOND puck can express one
+        // directly: it sits a single step out, so its offset IS the step,
+        // while later pucks divide their travel by their index and top out
+        // near 90°.
+        let mut seeds = arrangement();
+        seeds[1].h_deg = 160.0;
+        oklch::harmonize_seeds(&mut seeds, 1);
+        let step = hue_delta(seeds[1].h_deg, seeds[0].h_deg);
+        assert!(
+            (oklch::HARMONY_SOFT_COMPLEMENT.0..=oklch::HARMONY_SOFT_COMPLEMENT.1)
+                .contains(&step.abs()),
+            "step {step} should have snapped to the soft-complement interval"
+        );
+        close(hue_delta(seeds[2].h_deg, seeds[1].h_deg), step);
+    }
+
+    /// Hue travel is signed by the shortest arc, so a puck dragged
+    /// counter-clockwise builds a counter-clockwise arrangement rather than
+    /// being flipped to the long way round.
+    #[test]
+    fn harmony_preserves_the_direction_the_user_dragged() {
+        let mut seeds = vec![
+            SeedPos { l: 0.30, s: 0.55, h_deg: 0.0 },
+            SeedPos { l: 0.30, s: 0.55, h_deg: 36.0 },
+        ];
+        seeds[1].h_deg = 330.0;
+        oklch::harmonize_seeds(&mut seeds, 1);
+        assert!(
+            hue_delta(seeds[1].h_deg, seeds[0].h_deg) < 0.0,
+            "a counter-clockwise drag must not resolve clockwise"
+        );
+    }
+
+    /// A single-seed theme has no relationship to constrain, and presets are
+    /// single-seed: harmonizing must leave them exactly alone.
+    #[test]
+    fn single_seed_arrangements_pass_through_untouched() {
+        let mut seeds = vec![SeedPos { l: 0.41, s: 0.63, h_deg: 271.0 }];
+        oklch::harmonize_seeds(&mut seeds, 0);
+        close(seeds[0].l, 0.41);
+        close(seeds[0].s, 0.63);
+        close(seeds[0].h_deg, 271.0);
     }
 }
