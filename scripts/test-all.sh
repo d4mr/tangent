@@ -38,6 +38,18 @@ cd "$TANGENT_PROJECT_ROOT"
     RUSTC="$TANGENT_RUSTC_BIN" "$TANGENT_CARGO_BIN" test
 )
 
+# BUILD the C++ targets before running them.
+#
+# This script used to rebuild only the Rust dylib and then execute whatever
+# `unit_tests` / `tangent_browser_tests` binaries happened to be sitting in
+# out/Tangent. So a C++ production regression -- or a newly added C++ test that
+# would fail -- could be introduced, this runner invoked, the STALE binaries
+# pass, and line "PASS: Tangent full test pyramid completed" printed. The
+# pyramid reported on code it had never compiled.
+for target in chrome unit_tests tangent_browser_tests; do
+    "$TANGENT_SCRIPT_DIR/build-chromium.sh" "$target"
+done
+
 "$TANGENT_OUT_DIR/unit_tests" \
     --gtest_filter='Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*'
 
