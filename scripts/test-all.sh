@@ -29,7 +29,6 @@ if [ -n "$TANGENT_RUNNING_PIDS" ]; then
 fi
 
 cd "$TANGENT_PROJECT_ROOT"
-./scripts/build-ui.sh
 
 (
     cd tangent-ui
@@ -38,7 +37,9 @@ cd "$TANGENT_PROJECT_ROOT"
     RUSTC="$TANGENT_RUSTC_BIN" "$TANGENT_CARGO_BIN" test
 )
 
-# BUILD the C++ targets before running them.
+# BUILD the C++ targets before running them. The chrome gateway builds and
+# stages the release Rust dylib first, so this runner does not maintain a
+# second human-ordered Rust/Chromium sequence.
 #
 # This script used to rebuild only the Rust dylib and then execute whatever
 # `unit_tests` / `tangent_browser_tests` binaries happened to be sitting in
@@ -51,7 +52,7 @@ for target in chrome unit_tests tangent_browser_tests; do
 done
 
 "$TANGENT_OUT_DIR/unit_tests" \
-    --gtest_filter='BoostRegistry*:Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*'
+    --gtest_filter='BoostRegistry*:Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*:SpaceSelectionRequestReceipt*'
 
 # Not higher: per-test time rose from ~6s to ~17s under contention, so the
 # return is already flattening and more jobs mostly buys flakiness risk. Raise

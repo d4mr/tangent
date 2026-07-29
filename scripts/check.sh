@@ -40,6 +40,10 @@ git diff --check
 
 python3 scripts/check-wiring-complete.py
 
+# An allowlist filter silently omits any suite nobody remembered to add,
+# and the omission looks exactly like a passing suite. Checked, not trusted.
+python3 scripts/check-test-filter.py
+
 if [ "$#" -eq 1 ]; then
     "$SCRIPT_DIR/build-chromium.sh" chrome
 fi
