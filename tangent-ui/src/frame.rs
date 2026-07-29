@@ -2024,6 +2024,44 @@ impl Render for BrowserFrame {
                     .top_0()
                     .right(edge)
                     .h(edge + bar_height)
+                    // The card's TOP corner notches, painted BEHIND the strip.
+                    //
+                    // The URL strip is the card's cap and rounds its own outer
+                    // top corners (frame/top_bar.rs). Rounding leaves the
+                    // little square-minus-quarter-circle OUTSIDE each arc
+                    // unpainted, and nothing else covers it — so the window
+                    // stayed transparent there and the desktop showed through
+                    // the top two corners. It only
+                    // became visible when the strip stopped being frame-
+                    // coloured and became PAGE-coloured: before that the gap
+                    // was frame-on-frame and invisible.
+                    //
+                    // Only the notches are filled, deliberately — a full-width
+                    // backing behind the strip would sit between the strip and
+                    // the blur backdrop, and on the empty state and the new-
+                    // space draft (where the card is Glass) that would cancel
+                    // exactly the transparency those surfaces are supposed to
+                    // pick up. Outside the card is frame in every state; inside
+                    // it is whatever the card is.
+                    //
+                    // Each square is `radius` on a side at the strip's top
+                    // edge; the strip's own arc paints over the quarter-circle,
+                    // leaving precisely the notch. The fill is sliced from the
+                    // window-space frame gradient at those exact window-ys, so
+                    // it matches the gutter above and the sidebar beside it
+                    // rather than approximating them.
+                    .children([true, false].map(|left| {
+                        let notch = div()
+                            .absolute()
+                            .top(edge)
+                            .size(radius)
+                            .bg(theme.frame_fill_band(edge, edge + radius, viewport_height));
+                        if left {
+                            notch.left_0()
+                        } else {
+                            notch.right_0()
+                        }
+                    }))
                     .child(self.top_bar.clone())
                     .children(draft_open.then(|| {
                         div()
