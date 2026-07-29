@@ -73,7 +73,7 @@ impl Default for SpaceTheme {
 }
 
 impl SpaceTheme {
-    /// The default space look: **Midnight** — velvet indigo, seed `#1a1535`,
+    /// The default space look: **Midnight** — velvet indigo, seed `#12092e`,
     /// no grain, dark ink.
     pub fn default_dark() -> Self {
         PRESETS[0].space_theme()
@@ -253,10 +253,13 @@ impl ThemePreset {
 /// neutrals (Graphite, Fog) are cool-tinted, never grey-brown, which is what
 /// keeps them out of mud.
 pub const PRESETS: [ThemePreset; 12] = [
+    // Midnight is the default, so its depth sets the impression of the whole
+    // product. It used to sit at L 0.22 taking only 70% of its chroma budget,
+    // which is a mid-dark violet reading closer to slate than to velvet.
     ThemePreset {
         name: "Midnight",
-        l: 0.22,
-        s: 0.70,
+        l: 0.18,
+        s: 1.00,
         h_deg: 288.0,
         grain: 0.00,
         appearance: Appearance::Dark,
@@ -638,10 +641,13 @@ impl Theme {
         // The accent depends on the polarity, which was decided on the raw
         // seeds.
         let accent = oklch::accent(seed, ink_light).to_hsla();
-        let accent_tint = 0.16 * translucency;
+        // THE MATERIAL KNOB CHANGES OPACITY, NEVER COLOR. The stops are the
+        // seeds, exactly as the manifold resolved them, so the frame is as deep
+        // at 100% glass as at 0%. Legibility on glass comes from the blur (the
+        // host's colourless gaussian backdrop), not from a tint.
         let tinted_stops: Vec<Hsla> = seeds
             .iter()
-            .map(|(seed, _)| lerp_hsla(seed.to_hsla(), accent, accent_tint))
+            .map(|(seed, _)| seed.to_hsla())
             .collect();
 
         // 1c) Frame glass: ONE unclamped tint curve. Zero translucency is
@@ -1751,18 +1757,18 @@ mod tests {
     }
 
     /// §4 (corrected model): the default theme is Midnight — ONE seed, so the
-    /// frame is FLAT `#1a1535` everywhere (no derived top/bottom stops),
-    /// accent `#a19be0`.
+    /// frame is FLAT `#12092e` everywhere (no derived top/bottom stops),
+    /// accent `#a199e7`.
     #[test]
     fn default_dark_is_flat_midnight() {
         let theme = Theme::default_dark();
-        assert_hexish(theme.frame_base, "#1a1535");
+        assert_hexish(theme.frame_base, "#12092e");
         assert_eq!(theme.frame_stops.len(), 1);
-        assert_hexish(theme.frame_stops[0], "#1a1535");
-        assert_hexish(theme.top_bar_bg, "#1a1535");
-        assert_hexish(theme.edge_bg, "#1a1535");
+        assert_hexish(theme.frame_stops[0], "#12092e");
+        assert_hexish(theme.top_bar_bg, "#12092e");
+        assert_hexish(theme.edge_bg, "#12092e");
         assert_eq!(theme.frame_offsets, vec![0.0]);
-        assert_hexish(theme.accent, "#a19be0");
+        assert_hexish(theme.accent, "#a199e7");
         assert_eq!(theme.grain, 0.0);
         // Interaction overlays retain the established neutral recipe.
         assert_eq!(theme.surface_hover, hsla(0.0, 0.0, 1.0, 0.06));
@@ -1837,7 +1843,7 @@ mod tests {
     #[test]
     fn presets_keep_their_hexes() {
         let expected: [(&str, &str); 12] = [
-            ("Midnight", "#1a1535"),
+            ("Midnight", "#12092e"),
             ("Deep Sea", "#082a3b"),
             ("Pine", "#0c3119"),
             ("Merlot", "#3f1319"),
@@ -1910,7 +1916,7 @@ mod tests {
         // host-stored bytes are #211d2a. Both must upgrade.
         assert_eq!(hsla_to_rgb_hex(legacy.seed_colors[0]), "#201d2a");
         let theme = Theme::resolve(&legacy);
-        assert_hexish(theme.frame_base, "#1a1535");
+        assert_hexish(theme.frame_base, "#12092e");
 
         // The stored-bytes spelling (what the host actually pushes).
         let stored = hsla_from_rgba_u32(0x211d2aff).unwrap();
@@ -1919,7 +1925,7 @@ mod tests {
             seed_colors: vec![stored],
             ..legacy.clone()
         });
-        assert_hexish(theme.frame_base, "#1a1535");
+        assert_hexish(theme.frame_base, "#12092e");
 
         // Multi-seed: no upgrade — the first seed projects faithfully.
         let multi = SpaceTheme {
@@ -2003,7 +2009,7 @@ mod tests {
         let mut midnight = SpaceTheme::default_dark();
         midnight.appearance = Appearance::Light;
         let theme = Theme::resolve(&midnight);
-        assert_hexish(theme.frame_base, "#dad9ef");
+        assert_hexish(theme.frame_base, "#e4e2fd");
         assert_eq!(theme.frame_stops.len(), 1, "still flat under Light");
         assert!(relative_luminance(theme.frame_base) > 0.5);
         // Overlays become black-based; text ink darkens.
@@ -2063,10 +2069,13 @@ mod tests {
             .frame_stops
             .iter()
             .all(|stop| (stop.a - 0.18).abs() < 1e-6));
-        assert_ne!(
+        // The material knob moves ALPHA and nothing else: a deep theme stays
+        // exactly as deep at full glass, so the RGB is required to be identical
+        // and only `a` differs.
+        assert_eq!(
             hsla_to_rgb_hex(glass.frame_base),
             hsla_to_rgb_hex(opaque.frame_base),
-            "glass surface must carry the derived accent tint"
+            "the material knob must change opacity only, never colour"
         );
     }
 
