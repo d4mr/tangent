@@ -161,11 +161,10 @@ class TangentBrowserView : public BrowserView,
   uint64_t profile_projection_revision_for_testing() const {
     return profile_projection_revision_;
   }
-  void InvokeDraftProfileCreationCallbackForTesting(
-      uint64_t sheet_generation,
-      uint64_t draft_generation,
-      Profile* profile,
-      bool close_before_callback);
+  void InvokeDraftProfileCreationCallbackForTesting(uint64_t sheet_generation,
+                                                    uint64_t draft_generation,
+                                                    Profile* profile,
+                                                    bool close_before_callback);
   void OpenRebindProfileCreationForTesting(const std::string& space_id);
   bool ProfileCreationCallbackActiveForTesting() const {
     return active_profile_creation_generation_.has_value();
@@ -327,8 +326,7 @@ class TangentBrowserView : public BrowserView,
   // handle here.
   ui::Cursor GetCursor(const ui::MouseEvent& event) override;
   void OnKeyEvent(ui::KeyEvent* event) override;
-  bool HandleKeyboardEvent(
-      const input::NativeWebKeyboardEvent& event) override;
+  bool HandleKeyboardEvent(const input::NativeWebKeyboardEvent& event) override;
   void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
   // Mirror NSWindow key-state into the embedded gpui window (caret blink,
   // hover states); without it gpui believes the window is always active.
@@ -607,6 +605,7 @@ class TangentBrowserView : public BrowserView,
   void HandleBoostSaved(const base::DictValue& event);
   void HandleBoostToggled(const base::DictValue& event);
   void HandleBoostDeleted(const base::DictValue& event);
+  void SurfaceBoostPersistenceFailure(const std::string& error);
 
   // OnGpuiEvent dispatch-table targets, one per GPUI event type (uniform
   // `const base::DictValue&` signature). Thin: extract fields, then

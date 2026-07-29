@@ -22,9 +22,26 @@ BoostRegistry* BoostRegistry::GetInstance() {
   return instance.get();
 }
 
+// static
+std::unique_ptr<BoostRegistry> BoostRegistry::CreateForTesting(
+    base::FilePath storage_path,
+    WriteCallback write_callback) {
+  return std::unique_ptr<BoostRegistry>(
+      new BoostRegistry(std::move(storage_path), std::move(write_callback)));
+}
+
 BoostRegistry::BoostRegistry() {
   Load();
 }
+
+BoostRegistry::BoostRegistry(base::FilePath storage_path,
+                             WriteCallback write_callback)
+    : storage_path_for_testing_(std::move(storage_path)),
+      write_callback_for_testing_(std::move(write_callback)) {
+  Load();
+}
+
+BoostRegistry::~BoostRegistry() = default;
 
 const Boost* BoostRegistry::FindByOrigin(const std::string& origin) const {
   for (const Boost& boost : boosts_) {
@@ -35,17 +52,22 @@ const Boost* BoostRegistry::FindByOrigin(const std::string& origin) const {
   return nullptr;
 }
 
-void BoostRegistry::SetBoost(const std::string& origin,
-                             const std::string& css,
-                             const std::string& js,
-                             bool enabled) {
+BoostMutationReceipt BoostRegistry::SetBoost(const std::string& origin,
+                                             const std::string& css,
+                                             const std::string& js,
+                                             bool enabled) {
+  std::vector<Boost> previous = boosts_;
   for (Boost& boost : boosts_) {
     if (boost.origin == origin) {
       boost.css = css;
       boost.js = js;
       boost.enabled = enabled;
-      Save();
-      return;
+      std::string error;
+      if (!Save(&error)) {
+        boosts_ = std::move(previous);
+        return {BoostMutationStatus::kFailed, std::move(error)};
+      }
+      return {BoostMutationStatus::kCommitted, std::string()};
     }
   }
   Boost boost;
@@ -54,30 +76,51 @@ void BoostRegistry::SetBoost(const std::string& origin,
   boost.js = js;
   boost.enabled = enabled;
   boosts_.push_back(std::move(boost));
-  Save();
+  std::string error;
+  if (!Save(&error)) {
+    boosts_ = std::move(previous);
+    return {BoostMutationStatus::kFailed, std::move(error)};
+  }
+  return {BoostMutationStatus::kCommitted, std::string()};
 }
 
-void BoostRegistry::SetEnabled(const std::string& origin, bool enabled) {
+BoostMutationReceipt BoostRegistry::SetEnabled(const std::string& origin,
+                                               bool enabled) {
+  std::vector<Boost> previous = boosts_;
   for (Boost& boost : boosts_) {
     if (boost.origin == origin) {
       boost.enabled = enabled;
-      Save();
-      return;
+      std::string error;
+      if (!Save(&error)) {
+        boosts_ = std::move(previous);
+        return {BoostMutationStatus::kFailed, std::move(error)};
+      }
+      return {BoostMutationStatus::kCommitted, std::string()};
     }
   }
+  return {BoostMutationStatus::kUnchanged, std::string()};
 }
 
-void BoostRegistry::RemoveBoost(const std::string& origin) {
+BoostMutationReceipt BoostRegistry::RemoveBoost(const std::string& origin) {
+  std::vector<Boost> previous = boosts_;
   for (auto it = boosts_.begin(); it != boosts_.end(); ++it) {
     if (it->origin == origin) {
       boosts_.erase(it);
-      Save();
-      return;
+      std::string error;
+      if (!Save(&error)) {
+        boosts_ = std::move(previous);
+        return {BoostMutationStatus::kFailed, std::move(error)};
+      }
+      return {BoostMutationStatus::kCommitted, std::string()};
     }
   }
+  return {BoostMutationStatus::kUnchanged, std::string()};
 }
 
 base::FilePath BoostRegistry::StoragePath() const {
+  if (!storage_path_for_testing_.empty()) {
+    return storage_path_for_testing_;
+  }
   base::FilePath user_data_dir;
   if (!base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
     return base::FilePath();
@@ -126,10 +169,11 @@ void BoostRegistry::Load() {
   }
 }
 
-void BoostRegistry::Save() {
+bool BoostRegistry::Save(std::string* error) {
   base::FilePath path = StoragePath();
   if (path.empty()) {
-    return;
+    *error = "Boost storage is unavailable.";
+    return false;
   }
 
   base::ListValue boosts;
@@ -144,12 +188,21 @@ void BoostRegistry::Save() {
   base::DictValue root;
   root.Set("boosts", std::move(boosts));
 
-  std::optional<std::string> json = base::WriteJsonWithOptions(
-      root, base::JSONWriter::OPTIONS_PRETTY_PRINT);
-  if (json &&
-      !base::ImportantFileWriter::WriteFileAtomically(path, *json)) {
-    LOG(ERROR) << "Failed to persist Tangent boosts to " << path;
+  std::optional<std::string> json =
+      base::WriteJsonWithOptions(root, base::JSONWriter::OPTIONS_PRETTY_PRINT);
+  if (!json) {
+    *error = "Boost data could not be serialized.";
+    return false;
   }
+  const bool wrote =
+      write_callback_for_testing_
+          ? write_callback_for_testing_.Run(path, *json)
+          : base::ImportantFileWriter::WriteFileAtomically(path, *json);
+  if (!wrote) {
+    *error = "Boost changes could not be saved.";
+    return false;
+  }
+  return true;
 }
 
 }  // namespace tangent

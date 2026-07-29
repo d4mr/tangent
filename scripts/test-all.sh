@@ -51,11 +51,14 @@ for target in chrome unit_tests tangent_browser_tests; do
 done
 
 "$TANGENT_OUT_DIR/unit_tests" \
-    --gtest_filter='Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*'
+    --gtest_filter='BoostRegistry*:Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*'
 
+# Not higher: per-test time rose from ~6s to ~17s under contention, so the
+# return is already flattening and more jobs mostly buys flakiness risk. Raise
+# it only with a measurement, not a guess.
 "$TANGENT_OUT_DIR/tangent_browser_tests" \
     --gtest_filter='Tangent*' \
-    --test-launcher-jobs=1 \
+    --test-launcher-jobs=6 \
     --tangent-dylib="$TANGENT_DYLIB"
 
 echo "PASS: Tangent full test pyramid completed."

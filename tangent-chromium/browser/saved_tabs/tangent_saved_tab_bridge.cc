@@ -13,6 +13,7 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/bookmarks/browser/bookmark_node.h"
@@ -39,6 +40,10 @@ const char kFlagValue[] = "1";
 int g_favorite_projection_suppression_count = 0;
 constexpr size_t kMaxBookmarkTraversalDepth = 64;
 constexpr size_t kMaxBookmarkTraversalNodes = 4096;
+// Durable identity validation is deliberately separate from the bounded UI
+// projection. Reaching this defensive ceiling fails writes closed; it never
+// licenses a duplicate merely because an existing row is outside kMax...Nodes.
+constexpr size_t kMaxBookmarkIdentityTraversalNodes = 1024 * 1024;
 
 std::optional<base::Uuid> TabUuidOf(const bookmarks::BookmarkNode* node) {
   std::string value;
@@ -59,13 +64,11 @@ BoundaryLocation LocationOf(const bookmarks::BookmarkNode* node) {
   for (const bookmarks::BookmarkNode* current = node; current;
        current = current->parent()) {
     std::string value;
-    if (current->is_folder() &&
-        current->GetMetaInfo(kFavoritesKey, &value) &&
+    if (current->is_folder() && current->GetMetaInfo(kFavoritesKey, &value) &&
         value == kFlagValue) {
       return {BoundaryLocation::Kind::kFavorites, base::Uuid()};
     }
-    if (current->is_folder() &&
-        current->GetMetaInfo(kSpaceUuidKey, &value)) {
+    if (current->is_folder() && current->GetMetaInfo(kSpaceUuidKey, &value)) {
       base::Uuid space_id = base::Uuid::ParseLowercase(value);
       return space_id.is_valid()
                  ? BoundaryLocation{BoundaryLocation::Kind::kSpace, space_id}
@@ -213,6 +216,16 @@ std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForSavedId(
   return node ? std::optional<Row>(MakeRow(node, is_favorite)) : std::nullopt;
 }
 
+std::optional<TangentSavedTabBridge::Row>
+TangentSavedTabBridge::RowForSavedIdForMutation(
+    const base::Uuid& space_id,
+    const base::Uuid& saved_id) const {
+  bool is_favorite = false;
+  const bookmarks::BookmarkNode* node =
+      NodeForSavedId(space_id, saved_id, &is_favorite);
+  return node ? std::optional<Row>(MakeRow(node, is_favorite)) : std::nullopt;
+}
+
 std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForTabId(
     const base::Uuid& space_id,
     const base::Uuid& tab_id) const {
@@ -226,15 +239,19 @@ std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForTabId(
     return std::nullopt;
   }
   std::vector<std::pair<const bookmarks::BookmarkNode*, bool>> matches;
+  bool complete = true;
   if (favorites.state == LookupState::kFound) {
-    CollectTabIdMatches(favorites.node, tab_id, /*is_favorite=*/true, &matches);
+    complete &= CollectTabIdMatches(favorites.node, tab_id,
+                                    /*is_favorite=*/true, &matches);
   }
   if (space.state == LookupState::kFound) {
-    CollectTabIdMatches(space.node, tab_id, /*is_favorite=*/false, &matches);
+    complete &= CollectTabIdMatches(space.node, tab_id, /*is_favorite=*/false,
+                                    &matches);
   }
-  // A live tab may back at most one durable row. Two rows claiming one
-  // identity is the multi-active bug in data form — fail closed.
-  if (matches.size() != 1) {
+  // A live tab may back at most one durable row. Two rows claiming one identity
+  // would both show as active — fail closed, including when the identity scan
+  // cannot prove it inspected the whole subtree.
+  if (!complete || matches.size() != 1) {
     return std::nullopt;
   }
   return MakeRow(matches[0].first, matches[0].second);
@@ -260,12 +277,14 @@ std::optional<base::Uuid> TangentSavedTabBridge::AddRow(
     return std::nullopt;
   }
   if (root.state == LookupState::kFound) {
-    std::vector<Row> all;
-    AppendRowsDepthFirst(root.node, /*is_favorite=*/false,
-                         /*emit_folders=*/false, /*depth=*/0, &all);
-    for (const Row& row : all) {
-      if (row.tab_id != tab_id) {
-        continue;
+    std::vector<std::pair<const bookmarks::BookmarkNode*, bool>> matches;
+    if (!CollectTabIdMatches(root.node, tab_id, /*is_favorite=*/false,
+                             &matches)) {
+      return std::nullopt;
+    }
+    if (!matches.empty()) {
+      if (matches.size() != 1) {
+        return std::nullopt;
       }
       std::optional<Row> scoped = RowForTabId(space_id, tab_id);
       return scoped ? std::optional<base::Uuid>(scoped->saved_id)
@@ -389,8 +408,7 @@ bool TangentSavedTabBridge::RenameFolder(const base::Uuid& space_id,
 std::optional<TangentSavedTabBridge::FolderInfo>
 TangentSavedTabBridge::GetFolderInfo(const base::Uuid& space_id,
                                      const base::Uuid& folder_id) const {
-  const bookmarks::BookmarkNode* node =
-      NodeInSpaceTree(space_id, folder_id);
+  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, folder_id);
   if (!node || !node->is_folder()) {
     return std::nullopt;
   }
@@ -404,8 +422,7 @@ TangentSavedTabBridge::GetFolderInfo(const base::Uuid& space_id,
 bool TangentSavedTabBridge::SetFolderIcon(const base::Uuid& space_id,
                                           const base::Uuid& folder_id,
                                           const std::string& icon) {
-  const bookmarks::BookmarkNode* node =
-      NodeInSpaceTree(space_id, folder_id);
+  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, folder_id);
   if (!node || !node->is_folder() || !model_) {
     return false;
   }
@@ -420,8 +437,7 @@ bool TangentSavedTabBridge::SetFolderIcon(const base::Uuid& space_id,
 bool TangentSavedTabBridge::DeleteFolderPromotingChildren(
     const base::Uuid& space_id,
     const base::Uuid& folder_id) {
-  const bookmarks::BookmarkNode* node =
-      NodeInSpaceTree(space_id, folder_id);
+  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, folder_id);
   if (!node || !node->is_folder() || !node->parent() || !model_) {
     return false;
   }
@@ -446,8 +462,7 @@ bool TangentSavedTabBridge::DeleteFolderPromotingChildren(
 bool TangentSavedTabBridge::DeleteFolderWithContents(
     const base::Uuid& space_id,
     const base::Uuid& folder_id) {
-  const bookmarks::BookmarkNode* node =
-      NodeInSpaceTree(space_id, folder_id);
+  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, folder_id);
   if (!node || !node->is_folder() || !model_) {
     return false;
   }
@@ -619,54 +634,135 @@ void TangentSavedTabBridge::BookmarkNodeMoved(
       new_parent->children()[new_index].get();
   const BoundaryLocation old_location = LocationOf(old_parent);
   const BoundaryLocation new_location = LocationOf(new_parent);
+  const bool externally_initiated =
+      !favorite_projection_suppressed_ && !bookmark_mutation_in_progress_;
   const bool crosses_favorite_boundary =
       moved->is_url() && old_location.kind != new_location.kind &&
       (old_location.kind == BoundaryLocation::Kind::kFavorites ||
        new_location.kind == BoundaryLocation::Kind::kFavorites) &&
       (old_location.kind == BoundaryLocation::Kind::kSpace ||
        new_location.kind == BoundaryLocation::Kind::kSpace);
-  if (crosses_favorite_boundary && !favorite_projection_suppressed_ &&
-      !bookmark_mutation_in_progress_) {
+  const bool crosses_space_boundary =
+      moved->is_url() && old_location.kind == BoundaryLocation::Kind::kSpace &&
+      new_location.kind == BoundaryLocation::Kind::kSpace &&
+      old_location.space_id != new_location.space_id;
+  if ((crosses_favorite_boundary || crosses_space_boundary) &&
+      externally_initiated) {
     const std::optional<base::Uuid> tab_id = TabUuidOf(moved);
-    const base::Uuid space_id =
-        new_location.kind == BoundaryLocation::Kind::kSpace
-            ? new_location.space_id
-            : old_location.space_id;
-    if (!tab_id || !space_id.is_valid()) {
-      projection_invalid_ = true;
-      LOG(ERROR) << "tangent-diag: external favorite-boundary move lacked "
-                    "valid Tangent identity; publishing empty saved projection";
-      NotifyChanged();
+    projection_invalid_ = true;
+    const base::Uuid saved_id = moved->uuid();
+    const base::Uuid old_parent_id = old_parent->uuid();
+    const base::Uuid expected_parent_id = new_parent->uuid();
+    if (!tab_id) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&TangentSavedTabBridge::CompleteExternalBookmarkMove,
+                         weak_factory_.GetWeakPtr(), saved_id, old_parent_id,
+                         old_index, expected_parent_id, /*committed=*/false));
       return;
     }
-    const bool favorite =
-        new_location.kind == BoundaryLocation::Kind::kFavorites;
-    TangentWorkspaceService::GetInstance()->SetFavorite(
-        space_id.AsLowercaseString(), moved->uuid().AsLowercaseString(),
-        tab_id->AsLowercaseString(), favorite,
+    if (crosses_favorite_boundary) {
+      const base::Uuid space_id =
+          new_location.kind == BoundaryLocation::Kind::kSpace
+              ? new_location.space_id
+              : old_location.space_id;
+      const bool favorite =
+          new_location.kind == BoundaryLocation::Kind::kFavorites;
+      TangentWorkspaceService::GetInstance()->SetFavorite(
+          space_id.AsLowercaseString(), saved_id.AsLowercaseString(),
+          tab_id->AsLowercaseString(), favorite,
+          base::BindOnce(
+              [](base::WeakPtr<TangentSavedTabBridge> bridge,
+                 base::Uuid saved_id, base::Uuid old_parent_id,
+                 size_t old_index, base::Uuid expected_parent_id,
+                 workspace::FavoriteMutationOutcome outcome) {
+                base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                    FROM_HERE,
+                    base::BindOnce(
+                        &TangentSavedTabBridge::CompleteExternalBookmarkMove,
+                        bridge, saved_id, old_parent_id, old_index,
+                        expected_parent_id,
+                        outcome ==
+                            workspace::FavoriteMutationOutcome::kCommitted));
+              },
+              weak_factory_.GetWeakPtr(), saved_id, old_parent_id, old_index,
+              expected_parent_id));
+      return;
+    }
+    TangentWorkspaceService::GetInstance()->ReconcileExternalSavedRowMove(
+        old_location.space_id.AsLowercaseString(),
+        new_location.space_id.AsLowercaseString(), tab_id->AsLowercaseString(),
         base::BindOnce(
-            [](base::WeakPtr<TangentSavedTabBridge> bridge,
-               workspace::FavoriteMutationOutcome outcome) {
-              if (!bridge) {
-                return;
-              }
-              const bool committed =
-                  outcome == workspace::FavoriteMutationOutcome::kCommitted;
-              bridge->projection_invalid_ = !committed;
-              if (!committed) {
-                LOG(ERROR) << "tangent-diag: external favorite-boundary "
-                              "transaction failed outcome="
-                           << static_cast<int>(outcome)
-                           << "; publishing empty saved projection";
-              }
-              bridge->NotifyChanged();
+            [](base::WeakPtr<TangentSavedTabBridge> bridge, base::Uuid saved_id,
+               base::Uuid old_parent_id, size_t old_index,
+               base::Uuid expected_parent_id,
+               workspace::ExternalSavedRowMoveOutcome outcome) {
+              base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                  FROM_HERE,
+                  base::BindOnce(
+                      &TangentSavedTabBridge::CompleteExternalBookmarkMove,
+                      bridge, saved_id, old_parent_id, old_index,
+                      expected_parent_id,
+                      outcome ==
+                          workspace::ExternalSavedRowMoveOutcome::kCommitted));
             },
-            weak_factory_.GetWeakPtr()));
+            weak_factory_.GetWeakPtr(), saved_id, old_parent_id, old_index,
+            expected_parent_id));
     return;
   }
   if (IsInTangentSubtree(old_parent) || IsInTangentSubtree(new_parent)) {
     NotifyChanged();
   }
+}
+
+void TangentSavedTabBridge::CompleteExternalBookmarkMove(
+    const base::Uuid& saved_id,
+    const base::Uuid& old_parent_id,
+    size_t old_index,
+    const base::Uuid& expected_parent_id,
+    bool committed) {
+  if (committed) {
+    projection_invalid_ = false;
+    NotifyChanged();
+    return;
+  }
+  if (!RestoreExternalBookmarkMove(saved_id, old_parent_id, old_index,
+                                   expected_parent_id)) {
+    projection_invalid_ = true;
+    LOG(ERROR) << "tangent-diag: external saved-row move rollback failed "
+               << saved_id;
+    NotifyChanged();
+  }
+}
+
+bool TangentSavedTabBridge::RestoreExternalBookmarkMove(
+    const base::Uuid& saved_id,
+    const base::Uuid& old_parent_id,
+    size_t old_index,
+    const base::Uuid& expected_parent_id) {
+  const bookmarks::BookmarkNode* node = NodeByUuid(saved_id);
+  const bookmarks::BookmarkNode* old_parent = NodeByUuid(old_parent_id);
+  const bookmarks::BookmarkNode* expected_parent =
+      NodeByUuid(expected_parent_id);
+  if (!node || !old_parent || !old_parent->is_folder() || !expected_parent ||
+      node->parent() != expected_parent ||
+      old_index > old_parent->children().size()) {
+    return false;
+  }
+  BeginProjectionSuppression();
+  {
+    // Rollback replays the exact observed parent/index receipt and marks the
+    // observer feedback internal so it cannot start a second transaction.
+    base::AutoReset<bool> internal_move(&bookmark_mutation_in_progress_, true);
+    model_->Move(node, old_parent, old_index);
+  }
+  const bool restored =
+      node->parent() == old_parent &&
+      old_parent->GetIndexOf(node) == std::optional<size_t>(old_index);
+  projection_invalid_ = !restored;
+  NotifyChanged();
+  EndProjectionSuppression();
+  return restored;
 }
 
 void TangentSavedTabBridge::BookmarkNodeChanged(
@@ -916,6 +1012,19 @@ const bookmarks::BookmarkNode* TangentSavedTabBridge::NodeInSpaceTree(
   return nullptr;
 }
 
+const bookmarks::BookmarkNode* TangentSavedTabBridge::NodeByUuid(
+    const base::Uuid& uuid) const {
+  if (!ready() || !uuid.is_valid() || !model_) {
+    return nullptr;
+  }
+  const bookmarks::BookmarkNode* node = model_->GetNodeByUuid(
+      uuid, bookmarks::BookmarkModel::NodeTypeForUuidLookup::kAccountNodes);
+  return node ? node
+              : model_->GetNodeByUuid(
+                    uuid, bookmarks::BookmarkModel::NodeTypeForUuidLookup::
+                              kLocalOrSyncableNodes);
+}
+
 // static
 TangentSavedTabBridge::Row TangentSavedTabBridge::MakeRow(
     const bookmarks::BookmarkNode* node,
@@ -983,7 +1092,7 @@ void TangentSavedTabBridge::AppendRowsDepthFirst(
   }
 }
 
-void TangentSavedTabBridge::CollectTabIdMatches(
+bool TangentSavedTabBridge::CollectTabIdMatches(
     const bookmarks::BookmarkNode* folder,
     const base::Uuid& tab_id,
     bool is_favorite,
@@ -999,7 +1108,8 @@ void TangentSavedTabBridge::CollectTabIdMatches(
     stack.push_back({it->get(), 1});
   }
   size_t visited = 0;
-  while (!stack.empty() && visited < kMaxBookmarkTraversalNodes) {
+  bool complete = true;
+  while (!stack.empty() && visited < kMaxBookmarkIdentityTraversalNodes) {
     Pending pending = stack.back();
     stack.pop_back();
     ++visited;
@@ -1011,6 +1121,7 @@ void TangentSavedTabBridge::CollectTabIdMatches(
       if (pending.depth >= kMaxBookmarkTraversalDepth) {
         VLOG(1) << "tangent-diag: saved bookmark match traversal depth "
                    "bound reached; subtree omitted";
+        complete = false;
         continue;
       }
       for (auto it = pending.node->children().rbegin();
@@ -1020,9 +1131,11 @@ void TangentSavedTabBridge::CollectTabIdMatches(
     }
   }
   if (!stack.empty()) {
-    VLOG(1) << "tangent-diag: saved bookmark match traversal node bound "
-               "reached; remaining subtree omitted";
+    VLOG(1) << "tangent-diag: saved bookmark identity traversal node bound "
+               "reached; write/lookup will fail closed";
+    complete = false;
   }
+  return complete;
 }
 
 void TangentSavedTabBridge::NormalizeSubtree() {

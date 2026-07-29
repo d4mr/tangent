@@ -74,6 +74,8 @@ class TangentWorkspaceService {
   using RefreshCallback = workspace::WorkspaceCoordinator::RefreshCallback;
   using FavoriteMutationCallback =
       workspace::WorkspaceCoordinator::FavoriteMutationCallback;
+  using ExternalSavedRowMoveCallback =
+      workspace::WorkspaceCoordinator::ExternalSavedRowMoveCallback;
   using RebindCallback = workspace::WorkspaceCoordinator::RebindCallback;
   using StatusCallback = workspace::WorkspaceCoordinator::StatusCallback;
 
@@ -86,8 +88,7 @@ class TangentWorkspaceService {
   // committed degradation is explicit when any native receipt is unverified.
   void EnsureCatalogInitialized(const std::string& default_profile_key);
   void OnProfileRestoreComplete(const std::string& profile_key, bool success);
-  bool IsProfileRestoreCompleteForTesting(
-      const std::string& profile_key) const;
+  bool IsProfileRestoreCompleteForTesting(const std::string& profile_key) const;
   void FailNextReplaceForTesting();
   void FailNextReplaceAndDetachForTesting();
   void AddSpace(const std::string& space_id,
@@ -101,20 +102,19 @@ class TangentWorkspaceService {
                 double theme_sidebar_glass = 0.0,
                 double theme_palette_glass = 0.0,
                 StatusCallback callback = {});
-  void CreateSpaceForViewport(
-      const std::string& viewport_id,
-      uint64_t generation,
-      const std::string& space_id,
-      const std::string& profile_key,
-      const std::string& name,
-      const std::string& icon,
-      std::vector<std::string> theme_colors,
-      double theme_grain,
-      int theme_appearance,
-      double theme_translucency,
-      double theme_sidebar_glass,
-      double theme_palette_glass,
-      CreateSpaceCallback callback = {});
+  void CreateSpaceForViewport(const std::string& viewport_id,
+                              uint64_t generation,
+                              const std::string& space_id,
+                              const std::string& profile_key,
+                              const std::string& name,
+                              const std::string& icon,
+                              std::vector<std::string> theme_colors,
+                              double theme_grain,
+                              int theme_appearance,
+                              double theme_translucency,
+                              double theme_sidebar_glass,
+                              double theme_palette_glass,
+                              CreateSpaceCallback callback = {});
   void CancelCreateSpaceForViewport(const std::string& viewport_id,
                                     uint64_t generation);
   void RemoveSpace(const std::string& space_id, StatusCallback callback = {});
@@ -204,6 +204,11 @@ class TangentWorkspaceService {
                       const std::string& saved_id,
                       const std::string& tab_id,
                       FavoriteMutationCallback callback = {});
+  void ReconcileExternalSavedRowMove(
+      const std::string& source_space_id,
+      const std::string& target_space_id,
+      const std::string& tab_id,
+      ExternalSavedRowMoveCallback callback = {});
 
   // Read facades over the runtime authority. All fail closed (empty/null).
   std::optional<workspace::SpaceRecord> FindSpace(

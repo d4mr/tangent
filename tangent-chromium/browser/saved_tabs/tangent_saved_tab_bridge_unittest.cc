@@ -431,8 +431,7 @@ TEST_F(TangentSavedTabBridgeTest,
   const bookmarks::BookmarkNode* shallow_row = nullptr;
   const bookmarks::BookmarkNode* deep_row = nullptr;
   for (int depth = 0; depth < 70; ++depth) {
-    parent = model()->AddFolder(parent, parent->children().size(),
-                                u"deep");
+    parent = model()->AddFolder(parent, parent->children().size(), u"deep");
     ASSERT_NE(nullptr, parent);
     const bookmarks::BookmarkNode* row =
         model()->AddURL(parent, parent->children().size(), u"row",
@@ -472,6 +471,18 @@ TEST_F(TangentSavedTabBridgeTest,
   bridge()->BookmarkModelLoaded(/*ids_reassigned=*/false);
   EXPECT_TRUE(first_wide->GetMetaInfo(kTabUuidKey, &value));
   EXPECT_FALSE(last_wide->GetMetaInfo(kTabUuidKey, &value));
+
+  // Visibility/normalization intentionally stop at 4,096 nodes, but durable
+  // identity uniqueness cannot share that cutoff. A synced tail row already
+  // claiming the live UUID must make AddRow fail closed, never mint a second
+  // bookmark with the same identity.
+  const base::Uuid tail_identity = NewUuid();
+  model()->SetNodeMetaInfo(last_wide, kTabUuidKey,
+                           tail_identity.AsLowercaseString());
+  const size_t direct_children_before = space->children().size();
+  EXPECT_FALSE(
+      AddRow(tail_identity, "https://duplicate-tail.example/").has_value());
+  EXPECT_EQ(direct_children_before, space->children().size());
 }
 
 TEST_F(TangentSavedTabBridgeTest, RowsForSpaceEmitsFoldersDepthFirst) {
@@ -606,8 +617,7 @@ TEST_F(TangentSavedTabBridgeTest,
   CountingObserver observer;
   bridge()->AddObserver(&observer);
   ASSERT_EQ(1, observer.changed);
-  ASSERT_TRUE(
-      bridge()->DeleteFolderPromotingChildren(space_id_, *folder_id));
+  ASSERT_TRUE(bridge()->DeleteFolderPromotingChildren(space_id_, *folder_id));
   EXPECT_EQ(2, observer.changed);
   bridge()->RemoveObserver(&observer);
 
@@ -775,6 +785,43 @@ TEST_F(TangentSavedTabBridgeTest, UnloadBookkeepingValidatesBinding) {
   row = bridge()->RowForSavedId(space_id_, *saved);
   ASSERT_TRUE(row.has_value());
   EXPECT_TRUE(row->is_favorite);
+}
+
+TEST_F(TangentSavedTabBridgeTest,
+       FailedExternalFavoriteMoveRestoresExactBookmarkReceipt) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  const std::optional<base::Uuid> saved =
+      AddRow(tab_id, "https://external-move.example/");
+  ASSERT_TRUE(saved);
+  const std::optional<base::Uuid> favorite_seed =
+      AddRow(NewUuid(), "https://favorite-seed.example/");
+  ASSERT_TRUE(favorite_seed);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *favorite_seed, true));
+
+  const bookmarks::BookmarkNode* original_parent = FindSpaceFolder(space_id_);
+  const bookmarks::BookmarkNode* favorites = FindFavoritesFolder();
+  ASSERT_NE(original_parent, nullptr);
+  ASSERT_NE(favorites, nullptr);
+  const bookmarks::BookmarkNode* row = model()->GetNodeByUuid(
+      *saved,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(row, nullptr);
+  const std::optional<size_t> original_index = original_parent->GetIndexOf(row);
+  ASSERT_TRUE(original_index);
+
+  // The workspace service has no catalog entry for this isolated test space,
+  // so the externally initiated favorite transaction deterministically fails.
+  model()->Move(row, favorites, favorites->children().size());
+  task_environment_.RunUntilIdle();
+
+  EXPECT_EQ(row->parent(), original_parent);
+  EXPECT_EQ(original_parent->GetIndexOf(row), original_index);
+  const std::optional<TangentSavedTabBridge::Row> resolved =
+      bridge()->RowForSavedId(space_id_, *saved);
+  ASSERT_TRUE(resolved);
+  EXPECT_FALSE(resolved->is_favorite);
+  EXPECT_EQ(resolved->tab_id, tab_id);
 }
 
 TEST_F(TangentSavedTabBridgeTest,

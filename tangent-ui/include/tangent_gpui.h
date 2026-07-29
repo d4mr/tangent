@@ -242,15 +242,10 @@ void tangent_gpui_set_spaces(const TangentSpaceInfo* spaces, size_t count);
 /* Bridge version string (static, never freed). */
 const char* tangent_gpui_version(void);
 
-/* ABI fingerprint: FNV-1a over an explicit schema revision followed by
- * (sizeof, alignof) of every row struct in this header, in fixed ABI order
- * (TabInfo, SpaceInfo, SavedTabInfo,
- * ArchivedTabInfo, ReadingListEntry, PaletteSuggestion,
- * ExtensionAction, HistoryEntry, DownloadRow, BoostRow, ProfileInfo). The
- * host computes the same fold over its POD mirrors at dlopen and refuses to
- * bridge on mismatch — a stale dylib/host pair logs loudly instead of
- * segfaulting on the first list push. Increment the revision for fields
- * added inside tail padding; append new structs at the END and never reorder. */
+/* ABI fingerprint: FNV-1a over reviewed struct/function schema hashes and
+ * every row struct's size/alignment plus every named field's actual offset and
+ * type tag, in fixed ABI order. Same-size field/type drift therefore rejects
+ * at dlopen. Append new structs/fields at the END and update the goldens. */
 uint64_t tangent_gpui_abi_fingerprint(void);
 
 /* ===== Window lifecycle ===== */

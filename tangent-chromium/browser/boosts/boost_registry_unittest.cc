@@ -1,0 +1,92 @@
+// Copyright 2026 The Tangent Authors
+
+#include "tangent/browser/boosts/boost_registry.h"
+
+#include <string>
+
+#include "base/files/file_util.h"
+#include "base/files/scoped_temp_dir.h"
+#include "base/functional/bind.h"
+#include "base/test/scoped_path_override.h"
+#include "chrome/common/chrome_paths.h"
+#include "testing/gtest/include/gtest/gtest.h"
+
+namespace tangent {
+namespace {
+
+TEST(BoostRegistryTest, FailedWriteKeepsLastDurableState) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath user_data_dir = temp_dir.GetPath().Append("user-data");
+  ASSERT_TRUE(base::CreateDirectory(user_data_dir));
+  base::ScopedPathOverride user_data_override(chrome::DIR_USER_DATA,
+                                              user_data_dir);
+
+  BoostRegistry* registry = BoostRegistry::GetInstance();
+  BoostMutationReceipt receipt = registry->SetBoost(
+      "https://example.com", "body { color: green; }", "", true);
+  ASSERT_EQ(receipt.status, BoostMutationStatus::kCommitted);
+  ASSERT_NE(registry->FindByOrigin("https://example.com"), nullptr);
+
+  // A regular file at DIR_USER_DATA makes the atomic child-file write fail
+  // deterministically without depending on platform permission behavior.
+  ASSERT_TRUE(base::DeletePathRecursively(user_data_dir));
+  ASSERT_TRUE(base::WriteFile(user_data_dir, "not a directory"));
+
+  receipt = registry->SetBoost("https://example.com", "body { color: red; }",
+                               "", false);
+
+  EXPECT_EQ(receipt.status, BoostMutationStatus::kFailed);
+  EXPECT_FALSE(receipt.error.empty());
+  const Boost* boost = registry->FindByOrigin("https://example.com");
+  ASSERT_NE(boost, nullptr);
+  EXPECT_EQ(boost->css, "body { color: green; }");
+  EXPECT_TRUE(boost->enabled);
+}
+
+TEST(BoostRegistryTest, FailedCreatePublishesNoDurableIdentity) {
+  std::unique_ptr<BoostRegistry> registry = BoostRegistry::CreateForTesting(
+      base::FilePath(FILE_PATH_LITERAL("TangentBoosts-test.json")),
+      base::BindRepeating(
+          [](const base::FilePath&, std::string_view) { return false; }));
+
+  const BoostMutationReceipt receipt =
+      registry->SetBoost("https://new.example", "body {}", "", true);
+
+  EXPECT_EQ(receipt.status, BoostMutationStatus::kFailed);
+  EXPECT_EQ(registry->FindByOrigin("https://new.example"), nullptr);
+  EXPECT_TRUE(registry->boosts().empty());
+}
+
+TEST(BoostRegistryTest, FailedToggleAndDeleteReplayExactPriorVector) {
+  bool fail_writes = false;
+  std::unique_ptr<BoostRegistry> registry = BoostRegistry::CreateForTesting(
+      base::FilePath(FILE_PATH_LITERAL("TangentBoosts-test.json")),
+      base::BindRepeating([](bool* fail_writes, const base::FilePath&,
+                             std::string_view) { return !*fail_writes; },
+                          &fail_writes));
+  ASSERT_EQ(registry->SetBoost("https://one.example", "one", "script-one", true)
+                .status,
+            BoostMutationStatus::kCommitted);
+  ASSERT_EQ(
+      registry->SetBoost("https://two.example", "two", "script-two", false)
+          .status,
+      BoostMutationStatus::kCommitted);
+
+  fail_writes = true;
+  EXPECT_EQ(registry->SetEnabled("https://one.example", false).status,
+            BoostMutationStatus::kFailed);
+  EXPECT_EQ(registry->RemoveBoost("https://two.example").status,
+            BoostMutationStatus::kFailed);
+
+  ASSERT_EQ(registry->boosts().size(), 2u);
+  EXPECT_EQ(registry->boosts()[0].origin, "https://one.example");
+  EXPECT_TRUE(registry->boosts()[0].enabled);
+  EXPECT_EQ(registry->boosts()[1].origin, "https://two.example");
+  EXPECT_EQ(registry->boosts()[1].css, "two");
+  EXPECT_EQ(registry->boosts()[1].js, "script-two");
+  EXPECT_FALSE(registry->boosts()[1].enabled);
+}
+
+}  // namespace
+}  // namespace tangent

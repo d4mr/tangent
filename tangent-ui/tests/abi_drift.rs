@@ -18,6 +18,238 @@ use std::mem::{align_of, offset_of, size_of};
 
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
+const CPP_BRIDGE: &str =
+    include_str!("../../tangent-chromium/browser/ui/views/tangent_browser_view_mac.mm");
+
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x023e_7479_f591_ea37;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x24e2_00df_b082_84c1;
+const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0x686d_59e7_8b27_9c85;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x096f_b706_fbfb_45cc;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xab67_1a20_4cf9_09a3;
+
+fn fnv1a(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+fn normalize_schema(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn matching_delimiter(src: &str, open: usize, left: u8, right: u8) -> Option<usize> {
+    let bytes = src.as_bytes();
+    let mut depth = 0usize;
+    for (index, byte) in bytes.iter().enumerate().skip(open) {
+        if *byte == left {
+            depth += 1;
+        } else if *byte == right {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some(index);
+            }
+        }
+    }
+    None
+}
+
+fn header_struct_schema(header: &str) -> String {
+    let src = strip_c_comments(header);
+    let mut rows = Vec::new();
+    let mut at = 0;
+    while let Some(relative) = src[at..].find("typedef struct") {
+        let start = at + relative;
+        let Some(open) = src[start..].find('{').map(|value| start + value) else {
+            break;
+        };
+        let Some(close) = matching_delimiter(&src, open, b'{', b'}') else {
+            break;
+        };
+        let tail = &src[close + 1..];
+        let name: String = tail
+            .trim_start()
+            .chars()
+            .take_while(|character| is_ident_char(*character))
+            .collect();
+        at = close + 1;
+        if name.starts_with("Tangent") {
+            rows.push(normalize_schema(&format!("{name} {}", &src[open..=close])));
+        }
+    }
+    rows.join("\n")
+}
+
+fn rust_struct_schema(src: &str) -> String {
+    let src = strip_c_comments(src);
+    let names = [
+        "TabInfo",
+        "SpaceInfo",
+        "ProfileInfo",
+        "SavedTabInfo",
+        "ArchivedTabInfo",
+        "ReadingListEntryInfo",
+        "HistoryEntryInfo",
+        "DownloadRowInfo",
+        "BoostRowInfo",
+        "ExtensionActionInfo",
+        "PaletteSuggestionInfo",
+    ];
+    names
+        .iter()
+        .map(|name| {
+            let needle = format!("pub struct {name}");
+            let start = src
+                .find(&needle)
+                .unwrap_or_else(|| panic!("missing {needle}"));
+            let open = src[start..]
+                .find('{')
+                .map(|value| start + value)
+                .expect("Rust struct has no body");
+            let close =
+                matching_delimiter(&src, open, b'{', b'}').expect("unclosed Rust struct body");
+            normalize_schema(&format!("{name} {}", &src[open..=close]))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn cpp_mirror_schema(src: &str) -> String {
+    let src = strip_c_comments(src);
+    let mut rows = Vec::new();
+    let mut at = 0;
+    while let Some(relative) = src[at..].find("struct FFI") {
+        let start = at + relative;
+        let name: String = src[start + "struct ".len()..]
+            .chars()
+            .take_while(|character| is_ident_char(*character))
+            .collect();
+        let Some(open) = src[start..].find('{').map(|value| start + value) else {
+            break;
+        };
+        let Some(close) = matching_delimiter(&src, open, b'{', b'}') else {
+            break;
+        };
+        rows.push(normalize_schema(&format!("{name} {}", &src[open..=close])));
+        at = close + 1;
+    }
+    for statement in src.split(';') {
+        let normalized = normalize_schema(statement);
+        if normalized.starts_with("using ") && normalized.contains("Fn =") {
+            rows.push(format!("{normalized};"));
+        }
+    }
+    rows.join("\n")
+}
+
+fn header_function_schema(header: &str) -> String {
+    let src = strip_c_comments(header);
+    src.split(';')
+        .filter(|statement| statement.contains("tangent_gpui_") && statement.contains('('))
+        .map(|statement| format!("{};", normalize_schema(statement)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn rust_function_schema(src: &str) -> String {
+    let src = strip_c_comments(src);
+    let mut rows = Vec::new();
+    let mut at = 0;
+    while let Some(relative) = src[at..].find("fn tangent_gpui_") {
+        let start = at + relative;
+        let open = src[start..]
+            .find('(')
+            .map(|value| start + value)
+            .expect("Rust FFI function has no parameters");
+        let close =
+            matching_delimiter(&src, open, b'(', b')').expect("unclosed Rust FFI parameters");
+        let suffix = &src[close + 1..];
+        let end = suffix
+            .find(['{', '='])
+            .map(|value| close + 1 + value)
+            .unwrap_or(close + 1);
+        rows.push(normalize_schema(&src[start..end]));
+        at = close + 1;
+    }
+    rows.join("\n")
+}
+
+fn assert_schema_hash(label: &str, schema: String, expected: u64) {
+    let actual = fnv1a(&schema);
+    assert_eq!(
+        actual, expected,
+        "{label} ABI schema drifted: actual hash = 0x{actual:016x}\n\
+         Review the field/function names, order, and types below. ABI changes \
+         are append-only; after a legitimate append, update the matching \
+         golden hash and the runtime fingerprint on both sides.\n\n{schema}"
+    );
+}
+
+#[test]
+fn struct_field_names_order_and_types_are_frozen_on_all_three_sides() {
+    assert_schema_hash(
+        "C header structs",
+        header_struct_schema(HEADER),
+        EXPECTED_HEADER_STRUCT_SCHEMA_HASH,
+    );
+    assert_schema_hash(
+        "Rust repr(C) structs",
+        rust_struct_schema(LIB_RS),
+        EXPECTED_RUST_STRUCT_SCHEMA_HASH,
+    );
+    assert_schema_hash(
+        "C++ POD mirrors and function pointer aliases",
+        cpp_mirror_schema(CPP_BRIDGE),
+        EXPECTED_CPP_MIRROR_SCHEMA_HASH,
+    );
+}
+
+#[test]
+fn function_parameter_names_order_and_types_are_frozen() {
+    assert_schema_hash(
+        "C header functions",
+        header_function_schema(HEADER),
+        EXPECTED_HEADER_FUNCTION_SCHEMA_HASH,
+    );
+    assert_schema_hash(
+        "Rust exported functions",
+        rust_function_schema(LIB_RS),
+        EXPECTED_RUST_FUNCTION_SCHEMA_HASH,
+    );
+}
+
+fn cpp_runtime_schema_hashes(src: &str) -> Vec<u64> {
+    let marker = "kAbiSourceSchemaHashes[] =";
+    let start = src.find(marker).expect("missing C++ ABI source hash array");
+    let open = src[start..]
+        .find('{')
+        .map(|value| start + value)
+        .expect("C++ ABI source hash array has no body");
+    let close =
+        matching_delimiter(src, open, b'{', b'}').expect("C++ ABI source hash array is unclosed");
+    src[open + 1..close]
+        .split(',')
+        .filter_map(|value| {
+            let value = value.trim().trim_end_matches("ull");
+            (!value.is_empty()).then(|| {
+                u64::from_str_radix(value.trim_start_matches("0x"), 16)
+                    .expect("invalid C++ ABI source hash")
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn runtime_fingerprint_source_hashes_track_all_reviewed_schemas() {
+    let actual = [
+        fnv1a(&header_struct_schema(HEADER)),
+        fnv1a(&rust_struct_schema(LIB_RS)),
+        fnv1a(&cpp_mirror_schema(CPP_BRIDGE)),
+        fnv1a(&header_function_schema(HEADER)),
+        fnv1a(&rust_function_schema(LIB_RS)),
+    ];
+    assert_eq!(tangent_ui::ABI_SOURCE_SCHEMA_HASHES, actual);
+    assert_eq!(cpp_runtime_schema_hashes(CPP_BRIDGE), actual);
+}
 
 /// True for characters valid inside a C/Rust identifier.
 fn is_ident_char(c: char) -> bool {

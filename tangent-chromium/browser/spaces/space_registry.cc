@@ -157,9 +157,14 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
           !read_double("palette_glass", 0.0, &space.theme_palette_glass)) {
         return {};
       }
+      // Appearance is a two-value wire enum. Validate the double while it is
+      // still representable so hostile finite JSON cannot reach an undefined
+      // floating-to-integral conversion.
+      if (appearance != 0.0 && appearance != 1.0) {
+        return {};
+      }
       space.theme_appearance = static_cast<int>(appearance);
-      space.theme_translucency =
-          std::clamp(space.theme_translucency, 0.0, 1.0);
+      space.theme_translucency = std::clamp(space.theme_translucency, 0.0, 1.0);
       space.theme_sidebar_glass =
           std::clamp(space.theme_sidebar_glass, 0.0, 1.0);
       space.theme_palette_glass =
@@ -359,11 +364,10 @@ void SpaceRegistry::ProjectSnapshot(
                                    : snapshot.spaces.front().id.value();
   }
   UpdateProfileKeepAlives();
-  pending_snapshot_ =
-      std::make_unique<workspace::WorkspaceSnapshot>(snapshot);
+  pending_snapshot_ = std::make_unique<workspace::WorkspaceSnapshot>(snapshot);
   persistence_attempts_ = 0;
-  persistence_receipt_ = {
-      PersistenceStatus::kDirty, snapshot.revision, 0, std::string()};
+  persistence_receipt_ = {PersistenceStatus::kDirty, snapshot.revision, 0,
+                          std::string()};
   if (persistence_retry_timer_.IsRunning()) {
     persistence_retry_timer_.Stop();
     persistence_write_pending_ = false;
@@ -378,9 +382,8 @@ void SpaceRegistry::ScheduleFlush(base::TimeDelta delay) {
   persistence_write_pending_ = true;
   if (delay.is_zero()) {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(&SpaceRegistry::FlushPendingSnapshot,
-                       weak_factory_.GetWeakPtr()));
+        FROM_HERE, base::BindOnce(&SpaceRegistry::FlushPendingSnapshot,
+                                  weak_factory_.GetWeakPtr()));
     return;
   }
   persistence_retry_timer_.Start(
@@ -397,18 +400,18 @@ void SpaceRegistry::FlushPendingSnapshot() {
   ++persistence_attempts_;
   std::string error;
   if (Save(*pending_snapshot_, &error)) {
-    persistence_receipt_ = {
-        PersistenceStatus::kClean, pending_snapshot_->revision,
-        persistence_attempts_, std::string()};
+    persistence_receipt_ = {PersistenceStatus::kClean,
+                            pending_snapshot_->revision, persistence_attempts_,
+                            std::string()};
     pending_snapshot_.reset();
     return;
   }
 
-  persistence_receipt_ = {
-      persistence_attempts_ < kMaxPersistenceAttempts
-          ? PersistenceStatus::kRetrying
-          : PersistenceStatus::kFailed,
-      pending_snapshot_->revision, persistence_attempts_, error};
+  persistence_receipt_ = {persistence_attempts_ < kMaxPersistenceAttempts
+                              ? PersistenceStatus::kRetrying
+                              : PersistenceStatus::kFailed,
+                          pending_snapshot_->revision, persistence_attempts_,
+                          error};
   if (persistence_attempts_ < kMaxPersistenceAttempts) {
     ScheduleFlush(kPersistenceRetryDelays[persistence_attempts_ - 1]);
     return;

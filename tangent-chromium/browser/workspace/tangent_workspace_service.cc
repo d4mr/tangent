@@ -75,6 +75,8 @@ using workspace::NativePresentationVerification;
 using workspace::PreparedHost;
 using workspace::PresentationReplaceResult;
 using workspace::ProfileKey;
+using workspace::SavedSpaceLiveMoveReceipt;
+using workspace::SavedSpaceLiveResolution;
 using workspace::SpaceId;
 using workspace::SpaceRecord;
 using workspace::SpaceSeed;
@@ -193,10 +195,9 @@ bool RestoreSelection(TabStripModel* model,
          CaptureSelection(model) == receipt;
 }
 
-bool UndoTabModelBetweenFavoriteHosts(
-    Browser* original_source,
-    Browser* original_target,
-    const FavoriteLiveMoveReceipt& receipt) {
+bool UndoTabModelBetweenFavoriteHosts(Browser* original_source,
+                                      Browser* original_target,
+                                      const FavoriteLiveMoveReceipt& receipt) {
   if (!original_source || !original_target ||
       original_source == original_target ||
       original_source->profile() != original_target->profile()) {
@@ -260,15 +261,14 @@ std::optional<FavoriteLiveMoveReceipt> MoveTabModelBetweenFavoriteHosts(
       ResolveTabInHost(target, tab_id)) {
     return std::nullopt;
   }
-  FavoriteLiveMoveReceipt receipt{
-      space_id,
-      profile_key,
-      tab_id,
-      favorite,
-      static_cast<size_t>(source_index),
-      static_cast<size_t>(target_model->count()),
-      CaptureSelection(source_model),
-      CaptureSelection(target_model)};
+  FavoriteLiveMoveReceipt receipt{space_id,
+                                  profile_key,
+                                  tab_id,
+                                  favorite,
+                                  static_cast<size_t>(source_index),
+                                  static_cast<size_t>(target_model->count()),
+                                  CaptureSelection(source_model),
+                                  CaptureSelection(target_model)};
   std::unique_ptr<tabs::TabModel> tab =
       source_model->DetachTabAtForInsertion(source_index);
   if (!tab) {
@@ -286,12 +286,101 @@ std::optional<FavoriteLiveMoveReceipt> MoveTabModelBetweenFavoriteHosts(
   if (target_index != TabStripModel::kNoTab &&
       ResolveTabInHost(target, tab_id) == contents &&
       !ResolveTabInHost(source, tab_id) &&
-      (!activate_target ||
-       target_model->GetActiveWebContents() == contents)) {
+      (!activate_target || target_model->GetActiveWebContents() == contents)) {
     return receipt;
   }
   if (!UndoTabModelBetweenFavoriteHosts(source, target, receipt)) {
     LOG(ERROR) << "tangent-diag: favorite live-move rollback failed tab="
+               << tab_id.value();
+  }
+  return std::nullopt;
+}
+
+bool UndoTabModelBetweenSpaceHosts(Browser* original_source,
+                                   Browser* original_target,
+                                   const SavedSpaceLiveMoveReceipt& receipt) {
+  if (!original_source || !original_target ||
+      original_source == original_target ||
+      original_source->profile() != original_target->profile()) {
+    return false;
+  }
+  TabStripModel* source_model = original_source->tab_strip_model();
+  TabStripModel* target_model = original_target->tab_strip_model();
+  content::WebContents* contents =
+      ResolveTabInHost(original_target, receipt.tab_id);
+  if (!contents) {
+    return false;
+  }
+  const int current_target_index =
+      target_model->GetIndexOfWebContents(contents);
+  if (current_target_index == TabStripModel::kNoTab ||
+      current_target_index != static_cast<int>(receipt.target_index) ||
+      receipt.source_index > static_cast<size_t>(source_model->count()) ||
+      ResolveTabInHost(original_source, receipt.tab_id)) {
+    return false;
+  }
+  std::unique_ptr<tabs::TabModel> tab =
+      target_model->DetachTabAtForInsertion(current_target_index);
+  if (!tab) {
+    return false;
+  }
+  source_model->InsertDetachedTabAt(static_cast<int>(receipt.source_index),
+                                    std::move(tab), AddTabTypes::ADD_NONE);
+  return source_model->GetIndexOfWebContents(contents) ==
+             static_cast<int>(receipt.source_index) &&
+         ResolveTabInHost(original_source, receipt.tab_id) == contents &&
+         !ResolveTabInHost(original_target, receipt.tab_id) &&
+         RestoreSelection(source_model, receipt.source_selection) &&
+         RestoreSelection(target_model, receipt.target_selection);
+}
+
+std::optional<SavedSpaceLiveMoveReceipt> MoveTabModelBetweenSpaceHosts(
+    Browser* source,
+    Browser* target,
+    const SpaceId& source_space_id,
+    const SpaceId& target_space_id,
+    const ProfileKey& profile_key,
+    const TabId& tab_id) {
+  if (!source || !target || source == target ||
+      source->profile() != target->profile()) {
+    return std::nullopt;
+  }
+  TabStripModel* source_model = source->tab_strip_model();
+  TabStripModel* target_model = target->tab_strip_model();
+  content::WebContents* contents = ResolveTabInHost(source, tab_id);
+  if (!contents || ResolveTabInHost(target, tab_id)) {
+    return std::nullopt;
+  }
+  const int source_index = source_model->GetIndexOfWebContents(contents);
+  if (source_index == TabStripModel::kNoTab) {
+    return std::nullopt;
+  }
+  SavedSpaceLiveMoveReceipt receipt{source_space_id,
+                                    target_space_id,
+                                    profile_key,
+                                    tab_id,
+                                    static_cast<size_t>(source_index),
+                                    static_cast<size_t>(target_model->count()),
+                                    CaptureSelection(source_model),
+                                    CaptureSelection(target_model)};
+  std::unique_ptr<tabs::TabModel> tab =
+      source_model->DetachTabAtForInsertion(source_index);
+  if (!tab) {
+    return std::nullopt;
+  }
+  target_model->InsertDetachedTabAt(target_model->count(), std::move(tab),
+                                    AddTabTypes::ADD_NONE);
+  const int target_index = target_model->GetIndexOfWebContents(contents);
+  if (target_index != TabStripModel::kNoTab) {
+    receipt.target_index = static_cast<size_t>(target_index);
+  }
+  if (target_index != TabStripModel::kNoTab &&
+      ResolveTabInHost(target, tab_id) == contents &&
+      !ResolveTabInHost(source, tab_id)) {
+    return receipt;
+  }
+  if (!UndoTabModelBetweenSpaceHosts(source, target, receipt)) {
+    LOG(ERROR) << "tangent-diag: saved space live-move rollback failed tab="
                << tab_id.value();
   }
   return std::nullopt;
@@ -381,8 +470,7 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
       std::move(callback).Run(HostPreparationResult{false, std::nullopt});
       return;
     }
-    const bool known_attempt =
-        restore_gate_.has_profile(profile_key);
+    const bool known_attempt = restore_gate_.has_profile(profile_key);
     if (!known_attempt && profile->restored_last_session() &&
         !SessionRestore::IsRestoring(profile)) {
       restore_gate_.MarkCompleted(profile_key);
@@ -401,8 +489,7 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
         profile_key,
         base::BindOnce(&ProductionSpaceHostBackend::OnRestoreReady,
                        weak_factory_.GetWeakPtr(), space_id, profile_key,
-                       allow_candidate_rebind,
-                       std::move(callback)));
+                       allow_candidate_rebind, std::move(callback)));
     if (disposition ==
             workspace::ProfileRestoreGate::RequestDisposition::kQueued ||
         SessionRestore::IsRestoring(profile)) {
@@ -411,9 +498,8 @@ class ProductionSpaceHostBackend : public workspace::SpaceHostBackend {
 
     // Restore pumps a nested run loop, so unwind any GPUI dispatch first.
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(&ProductionSpaceHostBackend::StartRestore,
-                       weak_factory_.GetWeakPtr(), profile_key));
+        FROM_HERE, base::BindOnce(&ProductionSpaceHostBackend::StartRestore,
+                                  weak_factory_.GetWeakPtr(), profile_key));
   }
 
  public:
@@ -653,7 +739,7 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
       return {};
     }
     std::optional<TangentSavedTabBridge::Row> row =
-        bridge->RowForSavedId(space_uuid, saved_uuid);
+        bridge->RowForSavedIdForMutation(space_uuid, saved_uuid);
     if (!row || row->is_folder || row->tab_id != tab_uuid) {
       return {};
     }
@@ -736,8 +822,7 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     Profile* profile = LoadedProfileForKey(profile_key.value());
     TangentSavedTabBridge* bridge =
         TangentSavedTabBridge::GetForProfile(profile);
-    if (!bridge ||
-        !bridge->BeginFavoriteTransactionProjectionSuppression()) {
+    if (!bridge || !bridge->BeginFavoriteTransactionProjectionSuppression()) {
       return false;
     }
     ExtensionTopology::GetInstance()->BeginEmitSuppression();
@@ -765,8 +850,7 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     return Move(space_id, profile_key, tab_id, favorite, activate_target);
   }
 
-  bool UndoLiveInstanceMove(
-      const FavoriteLiveMoveReceipt& receipt) override {
+  bool UndoLiveInstanceMove(const FavoriteLiveMoveReceipt& receipt) override {
     Profile* profile = LoadedProfileForKey(receipt.profile_key.value());
     if (!profile) {
       return false;
@@ -824,17 +908,62 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     return true;
   }
 
+  SavedSpaceLiveResolution ResolveSavedSpaceLiveInstance(
+      const SpaceId& source_space_id,
+      const SpaceId& target_space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id) override {
+    Profile* profile = LoadedProfileForKey(profile_key.value());
+    TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+    Browser* source = service->SpaceHostBrowser(source_space_id.value());
+    Browser* target = service->SpaceHostBrowser(target_space_id.value());
+    if (!profile || !source || !target || source == target ||
+        source->profile() != profile || target->profile() != profile) {
+      return {};
+    }
+    Browser* live_host = nullptr;
+    size_t matches = 0;
+    for (const auto& [space_id, host] : service->LiveSpaceHosts()) {
+      if (host->profile() == profile && ResolveTabInHost(host, tab_id)) {
+        live_host = host;
+        ++matches;
+      }
+    }
+    Browser* favorites =
+        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
+    if (ResolveTabInHost(favorites, tab_id)) {
+      live_host = favorites;
+      ++matches;
+    }
+    if (matches > 1 ||
+        (matches == 1 && live_host != source && live_host != target)) {
+      return {};
+    }
+    return {true, matches == 1, live_host == target};
+  }
+
+  std::optional<SavedSpaceLiveMoveReceipt> MoveSavedLiveInstanceBetweenSpaces(
+      const SpaceId& source_space_id,
+      const SpaceId& target_space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id) override {
+    TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+    return MoveTabModelBetweenSpaceHosts(
+        service->SpaceHostBrowser(source_space_id.value()),
+        service->SpaceHostBrowser(target_space_id.value()), source_space_id,
+        target_space_id, profile_key, tab_id);
+  }
+
   void SyncSavedTabs(const ProfileKey& profile_key) override {
     SyncSavedTabsToViewportViews();
   }
 
  private:
-  std::optional<FavoriteLiveMoveReceipt> Move(
-      const SpaceId& space_id,
-      const ProfileKey& profile_key,
-      const TabId& tab_id,
-      bool favorite,
-      bool activate_target) {
+  std::optional<FavoriteLiveMoveReceipt> Move(const SpaceId& space_id,
+                                              const ProfileKey& profile_key,
+                                              const TabId& tab_id,
+                                              bool favorite,
+                                              bool activate_target) {
     Profile* profile = LoadedProfileForKey(profile_key.value());
     if (!profile) {
       return std::nullopt;
@@ -846,9 +975,9 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
         TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
     Browser* source = favorite ? space_host : favorites_host;
     Browser* target = favorite ? favorites_host : space_host;
-    return MoveTabModelBetweenFavoriteHosts(
-        source, target, space_id, profile_key, tab_id, favorite,
-        activate_target);
+    return MoveTabModelBetweenFavoriteHosts(source, target, space_id,
+                                            profile_key, tab_id, favorite,
+                                            activate_target);
   }
 };
 
@@ -1007,8 +1136,9 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
             << (target_tab ? target_tab->value() : std::string("none"))
             << " require_target=" << require_target
             << " resolved_contents=" << contents
-            << " resolved_favorite=" << resolved_favorite << " target_session="
-            << (target ? target->session_id().id() : -1) << " host_tabs="
+            << " resolved_favorite=" << resolved_favorite
+            << " target_session=" << (target ? target->session_id().id() : -1)
+            << " host_tabs="
             << (target ? target->tab_strip_model()->count() : -1)
             << " host_active="
             << (target ? target->tab_strip_model()->GetActiveWebContents()
@@ -1064,8 +1194,7 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
         if (!transplant->ReplaceAttachedSplit(
                 {TransplantPane{first, target}, TransplantPane{second, target}},
                 /*active_pane=*/contents == first ? 0 : 1,
-                split_data->visual_data()->split_ratio(),
-                &previous_restored)) {
+                split_data->visual_data()->split_ratio(), &previous_restored)) {
           // Both-or-nothing: the transplant restored the previous
           // presentation whole; fail the replace.
           PresentationReplaceResult failed;
@@ -1123,9 +1252,8 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
       const std::vector<TabId>& excluded_tabs) override {
     Browser* browser =
         TangentPresenterManager::GetInstance()->ResolveHostBrowser(host);
-    if (!browser ||
-        browser->profile()->GetBaseName().AsUTF8Unsafe() !=
-            profile_key.value()) {
+    if (!browser || browser->profile()->GetBaseName().AsUTF8Unsafe() !=
+                        profile_key.value()) {
       return {};
     }
     TabStripModel* model = browser->tab_strip_model();
@@ -1147,8 +1275,7 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
     TangentBrowserView* view = ResolveViewportView(viewport_id.value());
     TransplantController* transplant =
         view ? view->transplant_controller() : nullptr;
-    if (!transplant ||
-        std::exchange(fail_next_replace_for_testing_, false)) {
+    if (!transplant || std::exchange(fail_next_replace_for_testing_, false)) {
       return {};
     }
 
@@ -1174,8 +1301,7 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
         transplant->active_pane() != active_pane ||
         transplant->pane_contents(0) != panes[0].contents ||
         transplant->pane_contents(1) != panes[1].contents ||
-        !transplant->pane_is_attached(0) ||
-        !transplant->pane_is_attached(1)) {
+        !transplant->pane_is_attached(0) || !transplant->pane_is_attached(1)) {
       PresentationReplaceResult failed;
       failed.previous_restored =
           transplant->ReplaceAttached(displayed, browser) &&
@@ -1190,8 +1316,8 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
     // RecordSplitTabCreated/LogSplitViewCreatedUKM to successful creates.
     const split_tabs::SplitTabId split_id = model->AddToNewSplit(
         {other_index},
-        split_tabs::SplitTabVisualData(
-            split_tabs::SplitTabLayout::kSideBySide, kInitialSplitRatio),
+        split_tabs::SplitTabVisualData(split_tabs::SplitTabLayout::kSideBySide,
+                                       kInitialSplitRatio),
         split_tabs::SplitTabCreatedSource::kTabContextMenu);
     split_tabs::SplitTabData* committed = model->GetSplitData(split_id);
     CHECK(committed);
@@ -1213,8 +1339,7 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
     result.success = true;
     result.displayed_split = DisplayedSplit{
         TabId(split_id.ToString()),
-        {displayed_for(panes[0].contents),
-         displayed_for(panes[1].contents)},
+        {displayed_for(panes[0].contents), displayed_for(panes[1].contents)},
         active_pane};
     return result;
   }
@@ -1250,15 +1375,12 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
         split_id ? model->GetSplitData(*split_id) : nullptr;
     if (!split_id || split_id->ToString() != displayed_split.split_id.value() ||
         !split_data || !first || !second || first == second ||
-        std::ranges::contains(excluded_tabs,
-                              displayed_split.panes[0].tab_id) ||
-        std::ranges::contains(excluded_tabs,
-                              displayed_split.panes[1].tab_id)) {
+        std::ranges::contains(excluded_tabs, displayed_split.panes[0].tab_id) ||
+        std::ranges::contains(excluded_tabs, displayed_split.panes[1].tab_id)) {
       return {};
     }
     const std::vector<tabs::TabInterface*> split_tabs = split_data->ListTabs();
-    if (split_tabs.size() != 2 ||
-        split_tabs[0]->GetContents() != first ||
+    if (split_tabs.size() != 2 || split_tabs[0]->GetContents() != first ||
         split_tabs[1]->GetContents() != second) {
       return {};
     }
@@ -1266,8 +1388,7 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
     TangentBrowserView* view = ResolveViewportView(viewport_id.value());
     TransplantController* transplant =
         view ? view->transplant_controller() : nullptr;
-    if (!transplant ||
-        std::exchange(fail_next_replace_for_testing_, false)) {
+    if (!transplant || std::exchange(fail_next_replace_for_testing_, false)) {
       return {};
     }
     bool previous_restored = true;
@@ -1278,8 +1399,7 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
     }
     if (transplant->pane_count() != 1 || transplant->active_pane() != 0 ||
         transplant->pane_contents(0) != active ||
-        transplant->pane_contents(1) ||
-        !transplant->pane_is_attached(0)) {
+        transplant->pane_contents(1) || !transplant->pane_is_attached(0)) {
       const std::array<TransplantPane, 2> prior_panes{
           TransplantPane{first, browser}, TransplantPane{second, browser}};
       PresentationReplaceResult failed;
@@ -1291,8 +1411,7 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
           transplant->active_pane() == displayed_split.active_pane &&
           transplant->pane_contents(0) == first &&
           transplant->pane_contents(1) == second &&
-          transplant->pane_is_attached(0) &&
-          transplant->pane_is_attached(1);
+          transplant->pane_is_attached(0) && transplant->pane_is_attached(1);
       return failed;
     }
 
@@ -1305,8 +1424,7 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
 
     PresentationReplaceResult result;
     result.success = true;
-    result.displayed_tab =
-        displayed_split.panes[displayed_split.active_pane];
+    result.displayed_tab = displayed_split.panes[displayed_split.active_pane];
     return result;
   }
 
@@ -1346,9 +1464,8 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
       const std::optional<DisplayedPresentation> old_displayed =
           previous ? previous->displayed : std::nullopt;
       const NativePresentationVerification old_native_verification =
-          previous
-              ? previous->native_presentation_verification
-              : NativePresentationVerification::kVerified;
+          previous ? previous->native_presentation_verification
+                   : NativePresentationVerification::kVerified;
       if (old_committed != viewport.committed_space_id) {
         ProjectCommittedChange(viewport);
       } else if (old_displayed != viewport.displayed) {
@@ -1607,8 +1724,7 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
     seeds.push_back(SpaceSeed{SpaceId(SpaceRegistry::IdToString(space.id)),
                               ProfileKey(space.profile_key), space.name,
                               space.icon, space.theme_colors, space.theme_grain,
-                              space.theme_appearance,
-                              space.theme_translucency,
+                              space.theme_appearance, space.theme_translucency,
                               space.theme_sidebar_glass,
                               space.theme_palette_glass});
   }
@@ -1653,13 +1769,12 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
                 base::Uuid::GenerateRandomV4().AsLowercaseString();
             service->coordinator_->InitializeCatalog(
                 {SpaceSeed{SpaceId(clean_id),
-                           ProfileKey(effective_default_profile),
-                           "Personal", "\xF0\x9F\x8F\xA0"}},
+                           ProfileKey(effective_default_profile), "Personal",
+                           "\xF0\x9F\x8F\xA0"}},
                 base::BindOnce(
                     [](TangentWorkspaceService* service,
                        std::string effective_default_profile,
-                       std::string clean_id,
-                       Status fallback_status) {
+                       std::string clean_id, Status fallback_status) {
                       if (fallback_status == Status::kOk) {
                         service->startup_default_space_id_ =
                             std::move(clean_id);
@@ -1675,11 +1790,10 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
                       service->catalog_initialization_pending_ = false;
                       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
                           FROM_HERE,
-                          base::BindOnce(
-                              &TangentWorkspaceService::
-                                  EnsureCatalogInitialized,
-                              base::Unretained(service),
-                              std::move(effective_default_profile)));
+                          base::BindOnce(&TangentWorkspaceService::
+                                             EnsureCatalogInitialized,
+                                         base::Unretained(service),
+                                         std::move(effective_default_profile)));
                     },
                     service, std::move(effective_default_profile), clean_id));
           },
@@ -1725,8 +1839,7 @@ void TangentWorkspaceService::CreateSpaceForViewport(
       ViewportId(viewport_id), generation,
       SpaceSeed{SpaceId(space_id), ProfileKey(profile_key), name, icon,
                 std::move(theme_colors), theme_grain, theme_appearance,
-                theme_translucency, theme_sidebar_glass,
-                theme_palette_glass},
+                theme_translucency, theme_sidebar_glass, theme_palette_glass},
       std::move(callback));
 }
 
@@ -1735,7 +1848,7 @@ void TangentWorkspaceService::CancelCreateSpaceForViewport(
     uint64_t generation) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->CancelCreateSpaceForViewport(ViewportId(viewport_id),
-                                              generation);
+                                             generation);
 }
 
 void TangentWorkspaceService::RenameSpace(const std::string& space_id,
@@ -1852,10 +1965,9 @@ void TangentWorkspaceService::SelectSpace(const std::string& viewport_id,
                             std::move(callback));
 }
 
-void TangentWorkspaceService::SelectStartupSpace(
-    const std::string& viewport_id,
-    const std::string& space_id,
-    SelectionCallback callback) {
+void TangentWorkspaceService::SelectStartupSpace(const std::string& viewport_id,
+                                                 const std::string& space_id,
+                                                 SelectionCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (!coordinator_->state().FindSpace(SpaceId(space_id))) {
     if (callback) {
@@ -1912,18 +2024,16 @@ void TangentWorkspaceService::SelectTab(const std::string& viewport_id,
                           std::move(callback));
 }
 
-void TangentWorkspaceService::CreateSplit(
-    const std::string& viewport_id,
-    const std::string& other_tab_id,
-    TabSelectionCallback callback) {
+void TangentWorkspaceService::CreateSplit(const std::string& viewport_id,
+                                          const std::string& other_tab_id,
+                                          TabSelectionCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->CreateSplit(ViewportId(viewport_id), TabId(other_tab_id),
                             std::move(callback));
 }
 
-void TangentWorkspaceService::CloseSplit(
-    const std::string& viewport_id,
-    TabSelectionCallback callback) {
+void TangentWorkspaceService::CloseSplit(const std::string& viewport_id,
+                                         TabSelectionCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->CloseSplit(ViewportId(viewport_id), std::move(callback));
 }
@@ -1954,6 +2064,17 @@ void TangentWorkspaceService::RemoveSavedRow(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->RemoveSavedRow(SpaceId(space_id), saved_id, TabId(tab_id),
                                std::move(callback));
+}
+
+void TangentWorkspaceService::ReconcileExternalSavedRowMove(
+    const std::string& source_space_id,
+    const std::string& target_space_id,
+    const std::string& tab_id,
+    ExternalSavedRowMoveCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->ReconcileExternalSavedRowMove(
+      SpaceId(source_space_id), SpaceId(target_space_id), TabId(tab_id),
+      std::move(callback));
 }
 
 std::string TangentWorkspaceService::CommittedSpaceId(
@@ -2107,8 +2228,7 @@ TangentWorkspaceService::DisplayedSplitContents(
   for (size_t pane = 0; pane < contents.size(); ++pane) {
     const DisplayedTab& displayed = split->panes[pane];
     contents[pane] = ResolveTabInHost(
-        displayed.is_favorite ? favorites_host : space_host,
-        displayed.tab_id);
+        displayed.is_favorite ? favorites_host : space_host, displayed.tab_id);
     if (!contents[pane]) {
       return std::nullopt;
     }
@@ -2120,9 +2240,8 @@ std::string TangentWorkspaceService::DisplayingViewportId(
     const std::string& profile_key,
     const std::string& tab_id) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  const ViewportRecord* viewport =
-      coordinator_->state().DisplayingViewport(ProfileKey(profile_key),
-                                                TabId(tab_id));
+  const ViewportRecord* viewport = coordinator_->state().DisplayingViewport(
+      ProfileKey(profile_key), TabId(tab_id));
   return viewport ? viewport->id.value() : std::string();
 }
 

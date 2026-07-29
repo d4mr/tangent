@@ -1964,47 +1964,164 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
     })
 }
 
-/// ABI fingerprint: FNV-1a over an explicit schema revision followed by the
-/// (size, align) of every FFI row struct, in a FIXED order the host mirrors at
-/// load time. The revision catches fields appended inside existing tail
-/// padding, where size/alignment alone cannot detect the semantic change. A
-/// version string does not move when a struct grows; this does — a
-/// mismatched dylib/host pair refuses to bridge with a loud log line instead
-/// of reading past row boundaries and segfaulting on the first push.
-/// Append new structs at the END; never reorder.
+// Reviewed by tests/abi_drift.rs against the actual header, Rust exports, and
+// C++ mirror source. Any field/type/signature edit changes at least one value,
+// which in turn changes the runtime fingerprint and rejects a stale peer.
+pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
+    0x023e_7479_f591_ea37,
+    0x24e2_00df_b082_84c1,
+    0x686d_59e7_8b27_9c85,
+    0x096f_b706_fbfb_45cc,
+    0xab67_1a20_4cf9_09a3,
+];
+
+trait AbiFingerprintType {
+    const TAG: u64;
+}
+
+macro_rules! abi_type_tag {
+    ($tag:expr, $($ty:ty),+ $(,)?) => {
+        $(impl AbiFingerprintType for $ty {
+            const TAG: u64 = $tag;
+        })+
+    };
+}
+
+abi_type_tag!(1, [u8; 16]);
+abi_type_tag!(2, *const c_char);
+abi_type_tag!(3, *const u8);
+abi_type_tag!(4, usize);
+abi_type_tag!(5, bool);
+abi_type_tag!(6, u32);
+abi_type_tag!(7, f32);
+abi_type_tag!(8, u8);
+abi_type_tag!(9, i64);
+abi_type_tag!(10, [u32; 4]);
+
+fn abi_field_type_tag<Struct, Field: AbiFingerprintType>(
+    _field: fn(&Struct) -> &Field,
+) -> u64 {
+    Field::TAG
+}
+
+/// ABI fingerprint: FNV-1a over an explicit schema revision, the reviewed
+/// source-schema hashes, and every FFI row's size/alignment plus each NAMED
+/// field's actual offset and automatically derived type tag. A same-size field
+/// swap or pointer-type drift therefore changes the fingerprint even when
+/// total layout does not. Append new structs/fields at the END; never reorder.
 #[no_mangle]
 pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
     ffi_guard(
         "tangent_gpui_abi_fingerprint",
         || 0,
         || {
-            use std::mem::{align_of, size_of};
-            const fn pair<T>() -> (usize, usize) {
-                (size_of::<T>(), align_of::<T>())
-            }
-            let layout: [(usize, usize); 11] = [
-                pair::<TabInfo>(),
-                pair::<SpaceInfo>(),
-                pair::<SavedTabInfo>(),
-                pair::<ArchivedTabInfo>(),
-                pair::<ReadingListEntryInfo>(),
-                pair::<PaletteSuggestionInfo>(),
-                pair::<ExtensionActionInfo>(),
-                pair::<HistoryEntryInfo>(),
-                pair::<DownloadRowInfo>(),
-                pair::<BoostRowInfo>(),
-                pair::<ProfileInfo>(),
-            ];
+            use std::mem::{align_of, offset_of, size_of};
             let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-            const ABI_SCHEMA_REVISION: u64 = 3;
-            hash ^= ABI_SCHEMA_REVISION;
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            for (size, align) in layout {
-                for value in [size as u64, align as u64] {
-                    hash ^= value;
-                    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-                }
+            let mut fold = |value: u64| {
+                hash ^= value;
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            };
+            fold(4);
+            for schema_hash in ABI_SOURCE_SCHEMA_HASHES {
+                fold(schema_hash);
             }
+            macro_rules! abi_struct {
+                ($ty:ty { $($field:ident),+ $(,)? }) => {{
+                    fold(size_of::<$ty>() as u64);
+                    fold(align_of::<$ty>() as u64);
+                    $(
+                        fold(offset_of!($ty, $field) as u64);
+                        fold(abi_field_type_tag::<$ty, _>(|value| &value.$field));
+                    )+
+                }};
+            }
+            abi_struct!(TabInfo {
+                id,
+                title,
+                url,
+                favicon_url,
+                favicon_png,
+                favicon_png_len,
+                is_pinned,
+                is_loading,
+                is_audible,
+                is_muted,
+                split_group,
+                is_reader,
+                space_id,
+            });
+            abi_struct!(SpaceInfo {
+                id,
+                name,
+                icon,
+                profile_id,
+                profile_name,
+                seed_colors,
+                grain,
+                appearance,
+                translucency,
+                sidebar_glass,
+                palette_glass,
+            });
+            abi_struct!(SavedTabInfo {
+                id,
+                title,
+                url,
+                favicon_png,
+                favicon_png_len,
+                space_id,
+                is_loaded,
+                is_active,
+                is_favorite,
+                favorite_index,
+                is_folder,
+                depth,
+                icon,
+            });
+            abi_struct!(ArchivedTabInfo {
+                title,
+                url,
+                favicon_png,
+                favicon_png_len,
+            });
+            abi_struct!(ReadingListEntryInfo {
+                url,
+                title,
+                is_read,
+                added_time_unix_sec,
+            });
+            abi_struct!(PaletteSuggestionInfo { title, url, kind });
+            abi_struct!(ExtensionActionInfo {
+                id,
+                title,
+                icon_png,
+                icon_png_len,
+                badge,
+                has_popup,
+                pinned,
+            });
+            abi_struct!(HistoryEntryInfo {
+                url,
+                title,
+                host,
+                visit_time_unix_sec,
+            });
+            abi_struct!(DownloadRowInfo {
+                filename,
+                kind,
+                host,
+                path,
+                time_unix_sec,
+                id,
+                icon_png,
+                icon_png_len,
+            });
+            abi_struct!(BoostRowInfo {
+                origin,
+                enabled,
+                css_preview,
+            });
+            abi_struct!(ProfileInfo { key, name });
             hash
         },
     )

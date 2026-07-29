@@ -80,15 +80,15 @@ TEST(TangentGpuiEventRouterTest, KnownTypeDispatchesOnceWithPayload) {
 }
 
 TEST(TangentGpuiEventRouterTest, EveryGeneratedNameRoutes) {
-  // The generated kAll array is the dispatch-name authority: every name the
-  // Rust side can emit must classify as dispatched, so a renamed variant
-  // fails here instead of silently dropping events at runtime.
+  // Recognition alone is insufficient: every generated name must also occur
+  // in the declaration list that constructs BrowserView's real handler map.
   RecordingSink sink;
   for (std::string_view name : events::kAll) {
     const std::string json = "{\"type\":\"" + std::string(name) + "\"}";
     EXPECT_EQ(ParseAndRouteGpuiEvent(json, &sink),
               GpuiEventRouteResult::kDispatched)
         << name;
+    EXPECT_TRUE(HasGpuiEventHandler(name)) << name;
   }
   EXPECT_EQ(sink.types.size(), events::kAll.size());
 }

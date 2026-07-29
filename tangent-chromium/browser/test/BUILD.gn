@@ -10,7 +10,7 @@ source_set("browser_tests") {
   defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
 
   sources = [
-    "tangent_browser_test_base.cc",
+    "tangent_browser_test_base.mm",
     "tangent_browser_test_base.h",
     "tangent_discard_identity_browsertest.mm",
     "tangent_devtools_dock_browsertest.mm",

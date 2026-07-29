@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include "base/command_line.h"
@@ -459,6 +461,26 @@ struct FFIBoostRow {
   const char* css_preview;
 };
 
+template <typename T>
+struct AbiFingerprintType;
+
+#define TANGENT_ABI_TYPE_TAG(type, tag)    \
+  template <>                              \
+  struct AbiFingerprintType<type> {        \
+    static constexpr uint64_t value = tag; \
+  }
+TANGENT_ABI_TYPE_TAG(uint8_t[16], 1);
+TANGENT_ABI_TYPE_TAG(const char*, 2);
+TANGENT_ABI_TYPE_TAG(const uint8_t*, 3);
+TANGENT_ABI_TYPE_TAG(size_t, 4);
+TANGENT_ABI_TYPE_TAG(bool, 5);
+TANGENT_ABI_TYPE_TAG(uint32_t, 6);
+TANGENT_ABI_TYPE_TAG(float, 7);
+TANGENT_ABI_TYPE_TAG(uint8_t, 8);
+TANGENT_ABI_TYPE_TAG(int64_t, 9);
+TANGENT_ABI_TYPE_TAG(uint32_t[4], 10);
+#undef TANGENT_ABI_TYPE_TAG
+
 // Mouse kinds / modifier bits per the FFI contract.
 enum : uint32_t {
   kMouseDown = 0,
@@ -509,12 +531,11 @@ using WindowSetSpaceDraftResultFn = void (*)(void* window,
                                              const char* error);
 using WindowOpenProfileCreationFn = void (*)(void* window,
                                              const char* space_id);
-using WindowSetProfileCreationResultFn =
-    void (*)(void* window,
-             uint64_t generation,
-             const char* profile_key,
-             const char* profile_name,
-             const char* error);
+using WindowSetProfileCreationResultFn = void (*)(void* window,
+                                                  uint64_t generation,
+                                                  const char* profile_key,
+                                                  const char* profile_name,
+                                                  const char* error);
 using WindowSetSidebarWidthFn = void (*)(void* window, double width);
 using WindowSetUrlBarColorFn = void (*)(void* window, uint32_t rgba);
 using WindowSetFullscreenFn = void (*)(void* window, bool fullscreen);
@@ -942,37 +963,114 @@ bool LoadGpuiBridgeDylib() {
     }
   }
 
-  // ABI fingerprint handshake: fold an explicit schema revision, then
-  // (sizeof, alignof) of every FFI row struct in declaration order. The
-  // revision detects fields added inside tail padding, where size/alignment
-  // do not change. The version STRING doesn't move when a struct grows; this
-  // does. A mismatched pair (stale dylib or stale host)
-  // refuses to bridge instead of reading past row boundaries and
-  // segfaulting on the first list push.
+  // ABI fingerprint handshake: source-schema goldens plus actual named-field
+  // offsets/type tags detect same-size semantic drift as well as stride drift.
+  // A mismatched pair refuses to bridge before its first state push.
   if (g_api.abi_fingerprint) {
-    constexpr std::pair<uint64_t, uint64_t> kLayout[] = {
-        {sizeof(FFITabInfo), alignof(FFITabInfo)},
-        {sizeof(FFISpaceInfo), alignof(FFISpaceInfo)},
-        {sizeof(FFISavedTabInfo), alignof(FFISavedTabInfo)},
-        {sizeof(FFIArchivedTabInfo), alignof(FFIArchivedTabInfo)},
-        {sizeof(FFIReadingListEntry), alignof(FFIReadingListEntry)},
-        {sizeof(FFIPaletteSuggestion), alignof(FFIPaletteSuggestion)},
-        {sizeof(FFIExtensionActionInfo), alignof(FFIExtensionActionInfo)},
-        {sizeof(FFIHistoryEntry), alignof(FFIHistoryEntry)},
-        {sizeof(FFIDownloadRow), alignof(FFIDownloadRow)},
-        {sizeof(FFIBoostRow), alignof(FFIBoostRow)},
-        {sizeof(FFIProfileInfo), alignof(FFIProfileInfo)},
+    constexpr uint64_t kAbiSourceSchemaHashes[] = {
+        0x023e7479f591ea37ull, 0x24e200dfb08284c1ull, 0x686d59e78b279c85ull,
+        0x096fb706fbfb45ccull, 0xab671a204cf909a3ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
-    constexpr uint64_t kAbiSchemaRevision = 3;
-    expected ^= kAbiSchemaRevision;
-    expected *= 0x00000100000001b3ull;
-    for (const auto& [size, align] : kLayout) {
-      for (uint64_t value : {size, align}) {
-        expected ^= value;
-        expected *= 0x00000100000001b3ull;
-      }
+    const auto fold = [&expected](uint64_t value) {
+      expected ^= value;
+      expected *= 0x00000100000001b3ull;
+    };
+    fold(4);
+    for (uint64_t schema_hash : kAbiSourceSchemaHashes) {
+      fold(schema_hash);
     }
+#define TANGENT_ABI_STRUCT(type) \
+  fold(sizeof(type));            \
+  fold(alignof(type))
+#define TANGENT_ABI_FIELD(type, field) \
+  fold(offsetof(type, field));         \
+  fold(AbiFingerprintType<decltype(type::field)>::value)
+    TANGENT_ABI_STRUCT(FFITabInfo);
+    TANGENT_ABI_FIELD(FFITabInfo, id);
+    TANGENT_ABI_FIELD(FFITabInfo, title);
+    TANGENT_ABI_FIELD(FFITabInfo, url);
+    TANGENT_ABI_FIELD(FFITabInfo, favicon_url);
+    TANGENT_ABI_FIELD(FFITabInfo, favicon_png);
+    TANGENT_ABI_FIELD(FFITabInfo, favicon_png_len);
+    TANGENT_ABI_FIELD(FFITabInfo, is_pinned);
+    TANGENT_ABI_FIELD(FFITabInfo, is_loading);
+    TANGENT_ABI_FIELD(FFITabInfo, is_audible);
+    TANGENT_ABI_FIELD(FFITabInfo, is_muted);
+    TANGENT_ABI_FIELD(FFITabInfo, split_group);
+    TANGENT_ABI_FIELD(FFITabInfo, is_reader);
+    TANGENT_ABI_FIELD(FFITabInfo, space_id);
+    TANGENT_ABI_STRUCT(FFISpaceInfo);
+    TANGENT_ABI_FIELD(FFISpaceInfo, id);
+    TANGENT_ABI_FIELD(FFISpaceInfo, name);
+    TANGENT_ABI_FIELD(FFISpaceInfo, icon);
+    TANGENT_ABI_FIELD(FFISpaceInfo, profile_id);
+    TANGENT_ABI_FIELD(FFISpaceInfo, profile_name);
+    TANGENT_ABI_FIELD(FFISpaceInfo, seed_colors);
+    TANGENT_ABI_FIELD(FFISpaceInfo, grain);
+    TANGENT_ABI_FIELD(FFISpaceInfo, appearance);
+    TANGENT_ABI_FIELD(FFISpaceInfo, translucency);
+    TANGENT_ABI_FIELD(FFISpaceInfo, sidebar_glass);
+    TANGENT_ABI_FIELD(FFISpaceInfo, palette_glass);
+    TANGENT_ABI_STRUCT(FFISavedTabInfo);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, id);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, title);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, url);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, favicon_png);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, favicon_png_len);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, space_id);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, is_loaded);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, is_active);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, is_favorite);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, favorite_index);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, is_folder);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, depth);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, icon);
+    TANGENT_ABI_STRUCT(FFIArchivedTabInfo);
+    TANGENT_ABI_FIELD(FFIArchivedTabInfo, title);
+    TANGENT_ABI_FIELD(FFIArchivedTabInfo, url);
+    TANGENT_ABI_FIELD(FFIArchivedTabInfo, favicon_png);
+    TANGENT_ABI_FIELD(FFIArchivedTabInfo, favicon_png_len);
+    TANGENT_ABI_STRUCT(FFIReadingListEntry);
+    TANGENT_ABI_FIELD(FFIReadingListEntry, url);
+    TANGENT_ABI_FIELD(FFIReadingListEntry, title);
+    TANGENT_ABI_FIELD(FFIReadingListEntry, is_read);
+    TANGENT_ABI_FIELD(FFIReadingListEntry, added_time_unix_sec);
+    TANGENT_ABI_STRUCT(FFIPaletteSuggestion);
+    TANGENT_ABI_FIELD(FFIPaletteSuggestion, title);
+    TANGENT_ABI_FIELD(FFIPaletteSuggestion, url);
+    TANGENT_ABI_FIELD(FFIPaletteSuggestion, kind);
+    TANGENT_ABI_STRUCT(FFIExtensionActionInfo);
+    TANGENT_ABI_FIELD(FFIExtensionActionInfo, id);
+    TANGENT_ABI_FIELD(FFIExtensionActionInfo, title);
+    TANGENT_ABI_FIELD(FFIExtensionActionInfo, icon_png);
+    TANGENT_ABI_FIELD(FFIExtensionActionInfo, icon_png_len);
+    TANGENT_ABI_FIELD(FFIExtensionActionInfo, badge);
+    TANGENT_ABI_FIELD(FFIExtensionActionInfo, has_popup);
+    TANGENT_ABI_FIELD(FFIExtensionActionInfo, pinned);
+    TANGENT_ABI_STRUCT(FFIHistoryEntry);
+    TANGENT_ABI_FIELD(FFIHistoryEntry, url);
+    TANGENT_ABI_FIELD(FFIHistoryEntry, title);
+    TANGENT_ABI_FIELD(FFIHistoryEntry, host);
+    TANGENT_ABI_FIELD(FFIHistoryEntry, visit_time_unix_sec);
+    TANGENT_ABI_STRUCT(FFIDownloadRow);
+    TANGENT_ABI_FIELD(FFIDownloadRow, filename);
+    TANGENT_ABI_FIELD(FFIDownloadRow, kind);
+    TANGENT_ABI_FIELD(FFIDownloadRow, host);
+    TANGENT_ABI_FIELD(FFIDownloadRow, path);
+    TANGENT_ABI_FIELD(FFIDownloadRow, time_unix_sec);
+    TANGENT_ABI_FIELD(FFIDownloadRow, id);
+    TANGENT_ABI_FIELD(FFIDownloadRow, icon_png);
+    TANGENT_ABI_FIELD(FFIDownloadRow, icon_png_len);
+    TANGENT_ABI_STRUCT(FFIBoostRow);
+    TANGENT_ABI_FIELD(FFIBoostRow, origin);
+    TANGENT_ABI_FIELD(FFIBoostRow, enabled);
+    TANGENT_ABI_FIELD(FFIBoostRow, css_preview);
+    TANGENT_ABI_STRUCT(FFIProfileInfo);
+    TANGENT_ABI_FIELD(FFIProfileInfo, key);
+    TANGENT_ABI_FIELD(FFIProfileInfo, name);
+#undef TANGENT_ABI_FIELD
+#undef TANGENT_ABI_STRUCT
     const uint64_t actual = g_api.abi_fingerprint();
     if (actual != expected) {
       LOG(ERROR) << "GPUI bridge ABI fingerprint mismatch: dylib reports 0x"
@@ -1432,11 +1530,10 @@ void WindowSetGhostGpuiMac(uintptr_t handle,
   }
 }
 
-void WindowSetRemoteActiveGpuiMac(
-    uintptr_t handle,
-    const std::string& tab_uuid,
-    const std::string& title,
-    const std::vector<uint8_t>& favicon_png) {
+void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
+                                  const std::string& tab_uuid,
+                                  const std::string& title,
+                                  const std::vector<uint8_t>& favicon_png) {
   if (handle && g_api.window_set_remote_active) {
     g_api.window_set_remote_active(
         reinterpret_cast<void*>(handle), tab_uuid.c_str(), title.c_str(),
@@ -1511,12 +1608,10 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
     return;
   }
   const bool valid_geometry =
-      std::isfinite(rect_top_down.x()) &&
-      std::isfinite(rect_top_down.y()) &&
+      std::isfinite(rect_top_down.x()) && std::isfinite(rect_top_down.y()) &&
       std::isfinite(rect_top_down.width()) &&
-      std::isfinite(rect_top_down.height()) &&
-      std::isfinite(corner_radius) && rect_top_down.width() > 0.0f &&
-      rect_top_down.height() > 0.0f;
+      std::isfinite(rect_top_down.height()) && std::isfinite(corner_radius) &&
+      rect_top_down.width() > 0.0f && rect_top_down.height() > 0.0f;
   if (!visible || !valid_geometry) {
     [panel setHidden:YES];
     return;
@@ -1524,10 +1619,10 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
 
   const NSRect host_bounds = [host_view bounds];
   const CGFloat x = NSMinX(host_bounds) + rect_top_down.x();
-  const CGFloat y = NSMaxY(host_bounds) - rect_top_down.y() -
-                    rect_top_down.height();
-  const NSRect frame = NSMakeRect(x, y, rect_top_down.width(),
-                                  rect_top_down.height());
+  const CGFloat y =
+      NSMaxY(host_bounds) - rect_top_down.y() - rect_top_down.height();
+  const NSRect frame =
+      NSMakeRect(x, y, rect_top_down.width(), rect_top_down.height());
   const CGFloat radius = std::max(0.0, corner_radius);
   [panel setFrame:frame];
   [[panel layer] setCornerRadius:radius];
@@ -1545,9 +1640,9 @@ void WindowSetOverlayGlassGpuiMac(uintptr_t handle,
   VLOG(1) << "Overlay glass show path="
           << (host_view.overlayUsesGlassEffect ? "glassEffect"
                                                : "withinWindow fallback")
-          << " rect_top_down=(" << rect_top_down.x() << ","
-          << rect_top_down.y() << " " << rect_top_down.width() << "x"
-          << rect_top_down.height() << ") radius=" << radius;
+          << " rect_top_down=(" << rect_top_down.x() << "," << rect_top_down.y()
+          << " " << rect_top_down.width() << "x" << rect_top_down.height()
+          << ") radius=" << radius;
 }
 
 void WindowToggleSidebarGpuiMac(uintptr_t handle) {
@@ -2067,9 +2162,9 @@ void WindowSetSpaceDraftResultGpuiMac(uintptr_t handle,
                                       uint64_t generation,
                                       const std::string* error) {
   if (handle && g_api.window_set_space_draft_result) {
-    g_api.window_set_space_draft_result(
-        reinterpret_cast<void*>(handle), generation,
-        error ? error->c_str() : nullptr);
+    g_api.window_set_space_draft_result(reinterpret_cast<void*>(handle),
+                                        generation,
+                                        error ? error->c_str() : nullptr);
   }
 }
 
@@ -2081,12 +2176,11 @@ void WindowOpenProfileCreationGpuiMac(uintptr_t handle,
   }
 }
 
-void WindowSetProfileCreationResultGpuiMac(
-    uintptr_t handle,
-    uint64_t generation,
-    const std::string* profile_key,
-    const std::string* profile_name,
-    const std::string* error) {
+void WindowSetProfileCreationResultGpuiMac(uintptr_t handle,
+                                           uint64_t generation,
+                                           const std::string* profile_key,
+                                           const std::string* profile_name,
+                                           const std::string* error) {
   if (handle && g_api.window_set_profile_creation_result) {
     g_api.window_set_profile_creation_result(
         reinterpret_cast<void*>(handle), generation,
@@ -2151,8 +2245,8 @@ void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& folder_id) {
   if (handle && g_api.window_begin_saved_folder_icon_picker) {
-    g_api.window_begin_saved_folder_icon_picker(
-        reinterpret_cast<void*>(handle), folder_id.c_str());
+    g_api.window_begin_saved_folder_icon_picker(reinterpret_cast<void*>(handle),
+                                                folder_id.c_str());
   }
 }
 

@@ -3,6 +3,7 @@
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 
 #include <algorithm>
+#include <array>
 #include <optional>
 #include <string>
 
@@ -10,6 +11,15 @@
 #include "tangent/browser/ui/tangent_event_names.h"
 
 namespace tangent {
+
+bool HasGpuiEventHandler(std::string_view type) {
+  static constexpr auto kHandledNames = std::to_array<std::string_view>({
+#define TANGENT_GPUI_EVENT_HANDLER(event, method) events::event,
+#include "tangent/browser/ui/views/tangent_gpui_event_handlers.inc"
+#undef TANGENT_GPUI_EVENT_HANDLER
+  });
+  return std::ranges::find(kHandledNames, type) != kHandledNames.end();
+}
 
 GpuiEventRouteResult ParseAndRouteGpuiEvent(std::string_view event_json,
                                             GpuiEventSink* sink) {

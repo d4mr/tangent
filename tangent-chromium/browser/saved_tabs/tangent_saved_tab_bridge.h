@@ -120,6 +120,11 @@ class TangentSavedTabBridge final
   // of its profile).
   std::optional<Row> RowForSavedId(const base::Uuid& space_id,
                                    const base::Uuid& saved_id) const;
+  // Transaction-only authority lookup. Unlike the projection read above,
+  // this remains available while an external BookmarkModel move is awaiting
+  // checked live-state completion or exact durable rollback.
+  std::optional<Row> RowForSavedIdForMutation(const base::Uuid& space_id,
+                                              const base::Uuid& saved_id) const;
 
   // Resolves the row bound to a durable tab id: the space folder subtree
   // plus the Favorites folder. Duplicate bindings fail closed.
@@ -277,6 +282,16 @@ class TangentSavedTabBridge final
   // folder subtree — the space folder itself never resolves. Null otherwise.
   const bookmarks::BookmarkNode* NodeInSpaceTree(const base::Uuid& space_id,
                                                  const base::Uuid& uuid) const;
+  const bookmarks::BookmarkNode* NodeByUuid(const base::Uuid& uuid) const;
+  void CompleteExternalBookmarkMove(const base::Uuid& saved_id,
+                                    const base::Uuid& old_parent_id,
+                                    size_t old_index,
+                                    const base::Uuid& expected_parent_id,
+                                    bool committed);
+  bool RestoreExternalBookmarkMove(const base::Uuid& saved_id,
+                                   const base::Uuid& old_parent_id,
+                                   size_t old_index,
+                                   const base::Uuid& expected_parent_id);
   static Row MakeRow(const bookmarks::BookmarkNode* node, bool is_favorite);
   // `emit_folders`: the space walk emits folder rows (with `depth`); the
   // Favorites walk flattens and skips them (favorites are tiles).
@@ -285,7 +300,7 @@ class TangentSavedTabBridge final
                             bool emit_folders,
                             int depth,
                             std::vector<Row>* rows) const;
-  void CollectTabIdMatches(
+  bool CollectTabIdMatches(
       const bookmarks::BookmarkNode* folder,
       const base::Uuid& tab_id,
       bool is_favorite,

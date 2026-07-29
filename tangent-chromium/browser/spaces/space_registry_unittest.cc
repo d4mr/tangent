@@ -54,6 +54,24 @@ TEST(SpaceRegistryTest, EmptyProfileDiscardsCatalogWholesale) {
   EXPECT_TRUE(parsed.spaces.empty());
 }
 
+TEST(SpaceRegistryTest, OutOfRangeAppearanceDiscardsCatalogBeforeIntegerCast) {
+  const std::string out_of_range_catalog = R"json({
+    "spaces": [{
+      "id": "33333333-3333-4333-8333-333333333333",
+      "name": "Invalid appearance",
+      "profile": "Default",
+      "theme": {
+        "appearance": 1e100
+      }
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::LoadedCatalog parsed =
+      SpaceRegistry::ParseCatalogForTesting(out_of_range_catalog, &valid);
+  EXPECT_FALSE(valid);
+  EXPECT_TRUE(parsed.spaces.empty());
+}
+
 TEST(SpaceRegistryTest,
      DirtySnapshotRetriesWithBackoffAndSurfacesPermanentFailureReceipt) {
   base::test::TaskEnvironment task_environment(
@@ -74,8 +92,16 @@ TEST(SpaceRegistryTest,
   snapshot.revision = 7;
   snapshot.spaces.push_back(
       {workspace::SpaceId("11111111-1111-4111-8111-111111111111"),
-       workspace::ProfileKey("Default"), "Durable", "phosphor:house",
-       {"#112233"}, 0.0, 0, 0.0, 0.0, 0.0, std::nullopt});
+       workspace::ProfileKey("Default"),
+       "Durable",
+       "phosphor:house",
+       {"#112233"},
+       0.0,
+       0,
+       0.0,
+       0.0,
+       0.0,
+       std::nullopt});
   registry->ProjectSnapshot(snapshot);
   task_environment.RunUntilIdle();
 

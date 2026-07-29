@@ -9,6 +9,7 @@ import("//testing/libfuzzer/fuzzer_test.gni")
 source_set("gpui_boundary") {
   sources = [
     "space_selection_request_receipt.h",
+    "tangent_gpui_event_handlers.inc",
     "tangent_gpui_event_router.cc",
     "tangent_gpui_event_router.h",
     "tangent_image_ingest.cc",

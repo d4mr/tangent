@@ -36,6 +36,11 @@ class GpuiEventSink {
 GpuiEventRouteResult ParseAndRouteGpuiEvent(std::string_view event_json,
                                             GpuiEventSink* sink);
 
+// Uses the same declaration list that constructs TangentBrowserView's actual
+// member-function map. This is intentionally distinct from generated-name
+// recognition: a known HostEvent without a browser handler must fail tests.
+bool HasGpuiEventHandler(std::string_view type);
+
 }  // namespace tangent
 
 #endif  // TANGENT_BROWSER_UI_VIEWS_TANGENT_GPUI_EVENT_ROUTER_H_
