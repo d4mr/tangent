@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tangent.place/updates/manifest.schema.json",
+  "title": "Tangent release manifest",
+  "description": "THE authority for what the current release is. Every update mechanism (Sparkle, Chromium Updater, or a manual download page) is a PROJECTION of this document -- which is why the schema is settled even though D4, the choice of mechanism, is not. Serving a manifest is the act of releasing; nothing else is.",
+  "type": "object",
+  "required": ["schema_version", "channel", "generated_at", "current", "artifacts"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Bumped only for incompatible changes. A client that does not recognise the value MUST refuse to act on the manifest rather than guess -- an updater that misparses its instructions is worse than one that does nothing."
+    },
+    "channel": {
+      "enum": ["stable", "beta", "dev"],
+      "description": "Channels are separate bundle IDs and separate manifests, never a field a single install switches on at runtime. A build reads the manifest for the channel it IS."
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When this manifest was produced. Clients use it to detect a stale or replayed manifest; it is not a release date."
+    },
+    "current": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "The version this channel is currently serving. Matches TANGENT_VERSION (scripts/tangent-version.py)."
+    },
+    "minimum": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "Below this, an install MUST update before it is considered supported -- the lever for forcing off a build with a security hole or a sync-corrupting bug. Omit when there is no floor. Never set it above `current`."
+    },
+    "halted": {
+      "type": "boolean",
+      "default": false,
+      "description": "THE KILL SWITCH. True means clients must not install `current`, even if they already downloaded it. Deliberately a flag rather than deleting the artifact: pulling the file breaks in-flight downloads and destroys the evidence needed to diagnose why the release was bad. Halting is reversible; deletion is not."
+    },
+    "halted_reason": {
+      "type": "string",
+      "description": "Why it is halted. Written for the person who finds this at 3am, not for a changelog."
+    },
+    "rollout": {
+      "type": "object",
+      "description": "Staged rollout. Absent means 100%.",
+      "required": ["fraction", "salt"],
+      "additionalProperties": false,
+      "properties": {
+        "fraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Share of installs eligible for `current`."
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 8,
+          "description": "Per-release salt. The client decides eligibility as hash(install_id + salt) < fraction -- DETERMINISTIC per install, never a coin flip. A random draw would let an install win the lottery, update, then lose it on the next poll and be offered a downgrade; determinism also means a widened rollout is strictly additive, so nobody is ever pulled back out of it."
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "minItems": 1,
+      "description": "One entry per architecture. A client picks the entry matching its own arch and must refuse if none matches, rather than falling back to a build it cannot run.",
+      "items": {
+        "type": "object",
+        "required": ["arch", "url", "size", "sha256"],
+        "additionalProperties": false,
+        "properties": {
+          "arch": { "enum": ["arm64", "x86_64", "universal"] },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Immutable per release. Never overwrite a published URL: caches and in-flight downloads would then disagree about what the bytes are."
+          },
+          "size": { "type": "integer", "minimum": 1 },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "Verified after download and BEFORE install. This is the integrity check that does not depend on TLS having been honest."
+          },
+          "signature": {
+            "type": "string",
+            "description": "Detached signature over the artifact, for mechanisms that verify independently of Apple's notarisation (Sparkle EdDSA). Distinct from `sha256`: the hash proves the bytes match the manifest, the signature proves the manifest's author is us."
+          }
+        }
+      }
+    },
+    "notes_url": {
+      "type": "string",
+      "format": "uri",
+      "description": "Release notes shown before installing."
+    }
+  }
+}
