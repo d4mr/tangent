@@ -38,6 +38,8 @@ for script in scripts/*.sh scripts/lib/*.sh; do
 done
 git diff --check
 
+python3 scripts/check-wiring-complete.py
+
 if [ "$#" -eq 1 ]; then
     "$SCRIPT_DIR/build-chromium.sh" chrome
 fi
