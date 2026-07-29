@@ -14,6 +14,7 @@
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/views/controls/native/native_view_host.h"
 #include "ui/views/view.h"
 
 namespace tangent {
@@ -36,7 +37,6 @@ void TangentBrowserViewLayout::SetContentBounds(const gfx::Rect& bounds) {
 void TangentBrowserViewLayout::SetContentCornerRadius(int radius) {
   if (content_corner_radius_ != radius) {
     content_corner_radius_ = radius;
-    corner_radius_applied_ = false;
   }
 }
 
@@ -66,7 +66,6 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
 
   if (views::View* contents_container = browser_view_->contents_container()) {
     contents_container->SetBoundsRect(content_rect);
-    ApplyContentCornerRadius();
   }
 
   // Transplant pane hosts (Phase 1 view-transplant, generalized to two panes
@@ -114,6 +113,11 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
       }
     }
   }
+  // Corner ownership follows the composite page card, not whichever native
+  // child happens to host the page. Apply after pane topology is known so a
+  // Single gets both outer bottom corners and a Split gives only the left
+  // pane's outer-left and right pane's outer-right corner.
+  ApplyContentCornerRadius();
 
   // 3. Whitelist sweep: every direct child we do not explicitly place gets zero
   //    bounds. Chrome keeps growing new UI children (150 added a vertical tab
@@ -168,28 +172,60 @@ gfx::Size TangentBrowserViewLayout::GetMinimumSize(
 }
 
 void TangentBrowserViewLayout::ApplyContentCornerRadius() {
-  if (corner_radius_applied_) {
-    return;
-  }
   views::View* contents_container = browser_view_->contents_container();
   if (!contents_container) {
     return;
   }
-  if (!contents_container->layer()) {
-    contents_container->SetPaintToLayer();
-  }
-  if (ui::Layer* layer = contents_container->layer()) {
-    layer->SetRoundedCornerRadius(gfx::RoundedCornersF(
-        0.0f, 0.0f, static_cast<float>(content_corner_radius_),
-        static_cast<float>(content_corner_radius_)));
-    layer->SetIsFastRoundedCorner(true);
-    layer->SetMasksToBounds(true);
-    // Must not clear opaquely: in the zero-tab empty state there is no web
-    // content here, and an opaque layer blocks the desktop showthrough the
-    // transparent window (GPUI's frost renders over the see-through hole).
-    layer->SetFillsBoundsOpaquely(false);
-    contents_container->SetBackground(nullptr);
-    corner_radius_applied_ = true;
+  const float radius = static_cast<float>(content_corner_radius_);
+  const gfx::RoundedCornersF both_bottom(0.0f, 0.0f, radius, radius);
+  const gfx::RoundedCornersF bottom_left(0.0f, 0.0f, 0.0f, radius);
+  const gfx::RoundedCornersF bottom_right(0.0f, 0.0f, radius, 0.0f);
+  const gfx::RoundedCornersF square(0.0f, 0.0f, 0.0f, 0.0f);
+
+  // GPU-accelerated rounded corners (Brave's technique). The page-coloured
+  // URL strip owns both top corners; every native content surface is square
+  // at that seam and owns only its outer bottom card corner(s).
+  auto apply_layer = [](views::View* view,
+                        const gfx::RoundedCornersF& corners) {
+    if (!view) {
+      return;
+    }
+    if (!view->layer()) {
+      view->SetPaintToLayer();
+    }
+    if (ui::Layer* layer = view->layer()) {
+      layer->SetRoundedCornerRadius(corners);
+      layer->SetIsFastRoundedCorner(true);
+      layer->SetMasksToBounds(true);
+      layer->SetFillsBoundsOpaquely(false);
+      view->SetBackground(nullptr);
+    }
+  };
+
+  apply_layer(contents_container, both_bottom);
+
+  TransplantController* transplant = browser_view_->transplant_controller();
+  views::View* pane0 = transplant ? transplant->pane_host_view(0) : nullptr;
+  views::View* pane1 = transplant ? transplant->pane_host_view(1) : nullptr;
+  auto apply_native_pane = [&apply_layer](
+                               views::View* pane,
+                               const gfx::RoundedCornersF& corners) {
+    if (!pane) {
+      return;
+    }
+    // NativeViewHost owns the platform clip for the hosted WebContents NSView;
+    // clipping only the ordinary Views layer leaves that transplanted child
+    // square (the source of the discoloured corner wedge).
+    auto* native_host = static_cast<views::NativeViewHost*>(pane);
+    native_host->SetCornerRadii(corners);
+    apply_layer(pane, corners);
+  };
+  if (transplant && transplant->is_split() && pane1) {
+    apply_native_pane(pane0, bottom_left);
+    apply_native_pane(pane1, bottom_right);
+  } else {
+    apply_native_pane(pane0, both_bottom);
+    apply_native_pane(pane1, square);
   }
 }
 

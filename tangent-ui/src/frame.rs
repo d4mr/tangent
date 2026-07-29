@@ -630,6 +630,17 @@ pub fn create_window(
                                 favicon_cache.clone(),
                             )
                         });
+                        let landing_input_subscription = cx.subscribe(
+                            &landing_input,
+                            |_this: &mut BrowserFrame,
+                             _input,
+                             _event: &landing::LandingInputEvent,
+                             cx| {
+                                // Landing's launcher/result projection follows
+                                // the child-owned input query.
+                                cx.notify();
+                            },
+                        );
                         // Window-aware subscription: opening the palette moves
                         // focus into its input, which needs `&mut Window`.
                         let top_bar_subscription = cx.subscribe_in(
@@ -805,6 +816,7 @@ pub fn create_window(
                                 theme_picker_subscription,
                                 history_panel_subscription,
                                 palette_subscription,
+                                landing_input_subscription,
                                 icon_picker_input_subscription,
                                 space_name_input_subscription,
                                 profile_name_input_subscription,
@@ -1243,7 +1255,7 @@ pub(crate) fn frame_fill_children(
         })
 }
 
-/// The content-cutout shadow's clip-band geometry: four window-space rects
+/// The page-card shadow's clip-band geometry: four window-space rects
 /// tiling the frame region around the island EXACTLY, in the order above /
 /// below / left of / right of the island. Pure math, factored out of `render`
 /// so the invariants are unit-tested (`island_shadow_band_tests`):
@@ -1261,8 +1273,7 @@ pub(crate) fn frame_fill_children(
 /// precisely at the island's top/bottom edges.
 ///
 /// The `island` rect the renderer passes is [`island_shadow_surface`] — the
-/// actual web-content cutout. The URL row is frame material and belongs to the
-/// band above the island.
+/// complete page card, from the top of its URL strip through content.
 pub(crate) fn island_shadow_bands(
     viewport: gpui::Size<gpui::Pixels>,
     island: gpui::Bounds<gpui::Pixels>,
@@ -1293,22 +1304,19 @@ pub(crate) fn island_shadow_bands(
     ]
 }
 
-/// The rect the island shadow wraps: the actual web-content cutout — x from
-/// the sidebar's right edge to the right frame gutter, y below the frame's URL
-/// row to the bottom gutter. The URL row now belongs to the continuous frame
-/// material, so the content shadow starts at the real content boundary.
+/// The rect the island shadow wraps: the complete page card — x from the
+/// sidebar's right edge to the right frame gutter, y from the top of the
+/// page-coloured URL strip through the content's bottom edge.
 pub(crate) fn island_shadow_surface(
     viewport: gpui::Size<gpui::Pixels>,
     sidebar_width: gpui::Pixels,
     edge: gpui::Pixels,
-    bar_height: gpui::Pixels,
 ) -> gpui::Bounds<gpui::Pixels> {
-    let content_top = edge + bar_height;
     gpui::Bounds::new(
-        gpui::point(sidebar_width, content_top),
+        gpui::point(sidebar_width, edge),
         gpui::size(
             px(f32::from(viewport.width - sidebar_width - edge).max(0.0)),
-            px(f32::from(viewport.height - content_top - edge).max(0.0)),
+            px(f32::from(viewport.height - edge - edge).max(0.0)),
         ),
     )
 }
@@ -1824,31 +1832,20 @@ impl Render for BrowserFrame {
                         .bottom(edge),
                 )
             })
-            // Rounded-corner ring around the content hole, painted FIRST: the
-            // hole is a rectangle but the web-content layer clips to rounded
-            // corners, so the four corner notches would otherwise show the
-            // desktop through the transparent window. A border ring inflated
-            // by the radius has its inner edge exactly on the island's rounded
-            // outline and paints those notches frame-color.
+            // Bottom-corner mask around the content hole, painted FIRST. The
+            // card's top corners belong to the page-coloured URL strip; the
+            // content seam is square, so only the two bottom notches exist.
+            // A border ring inflated by the radius has its inner edge exactly
+            // on the native circular clip and paints those notches frame-color.
             //
-            // The ring is CLIPPED TO THE ISLAND RECT: its border bands
-            // extend `radius` px past the island on every side, under the
-            // gutter/sidebar/edge strips that repaint the same color there.
-            // With an opaque frame that overlap was invisible; with window
-            // glass (frame alpha < 1) the same translucent color composited
-            // TWICE reads as a denser band hugging the island — the
-            // continuity-frame seam. Clipping keeps
-            // exactly the corner-notch wedges inside the island rect, which
-            // nothing else paints, so every frame pixel is painted once at
-            // every translucency. It still paints BELOW the sidebar/top bar
-            // (the "cut off corners" hover-clip bug stays fixed).
+            // The ring geometry uses the SAME integer rect sent to native
+            // layout (floor origin / ceil far edges), while an outer clip uses
+            // the real fractional content rect so the mask never double-paints
+            // translucent frame gutters. This removes the stale-rect wedge at
+            // the bottom-right on fractional window/sidebar geometry.
             .child({
                 let r: f32 = radius.into();
                 let make_ring = |color: gpui::Hsla| {
-                    // Island-local coordinates: the clip container IS the
-                    // island rect; the ring's outer rect overhangs it by
-                    // `radius` on every side so only the notch wedges
-                    // survive the clip.
                     let mut ring = div()
                         .absolute()
                         .left(-radius)
@@ -1865,52 +1862,49 @@ impl Render for BrowserFrame {
                     style.border_widths.right = Some(border_width);
                     ring
                 };
-                // The content rect: x from the sidebar's right edge to the
-                // right frame gutter, y below the URL row to the bottom one.
-                let island_clip = || {
-                    div()
-                        .absolute()
-                        .left(sidebar_width)
-                        .right(edge)
-                        .top(edge + bar_height)
-                        .bottom(edge)
-                        .overflow_hidden()
-                };
-                if theme.has_gradient() {
-                    // Gradient frame: the top and bottom notches sit at
-                    // opposite ends of the window-space gradient, so one
-                    // border color would seam against the adjacent strips.
-                    // Two half-height clips of the island rect, each colored
-                    // by the gradient sampled at its island edge (top
-                    // notches at y = edge, bottom at y = H - edge) — exact
-                    // along the gutter/bottom-strip seams. The mid-height
-                    // clip seam only crosses the island interior, where the
-                    // ring paints nothing.
-                    let h = f32::from(viewport_height).max(1.0);
-                    let top_color =
-                        theme.frame_color_at(f32::from(edge + bar_height) / h);
-                    let bottom_color = theme.frame_color_at((h - f32::from(edge)) / h);
-                    let content_top = edge + bar_height;
-                    let island_height = viewport_height - content_top - edge;
-                    let half = island_height * 0.5;
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(
-                            island_clip()
-                                .bottom(edge + (island_height - half))
-                                .child(make_ring(top_color).bottom(-(radius + (island_height - half)))),
-                        )
-                        .child(
-                            island_clip()
-                                .top(content_top + half)
-                                .child(make_ring(bottom_color).top(-(radius + half))),
-                        )
-                        .into_any_element()
-                } else {
-                    // Solid frame: the single ring, exactly as always.
-                    island_clip().child(make_ring(theme.frame_base)).into_any_element()
-                }
+                let content_top = edge + bar_height;
+                let (native_x, native_y, native_w, native_h) =
+                    crate::state::content_hole_rect(
+                        f32::from(viewport_size.width),
+                        f32::from(viewport_size.height),
+                        f32::from(sidebar_width),
+                    );
+                let native_x = px(native_x as f32);
+                let native_y = px(native_y as f32);
+                let native_w = px(native_w as f32);
+                let native_h = px(native_h as f32);
+                let native_bottom_slice_top = native_h - radius;
+                let h = f32::from(viewport_height).max(1.0);
+                let bottom_color = theme.frame_color_at((h - f32::from(edge)) / h);
+
+                // Outer: real content rect, excluding every frame pixel.
+                // Inner: native integer rect, then only its bottom-radius slice.
+                div()
+                    .absolute()
+                    .left(sidebar_width)
+                    .right(edge)
+                    .top(content_top)
+                    .bottom(edge)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .left(native_x - sidebar_width)
+                            .top(native_y - content_top + native_bottom_slice_top)
+                            .w(native_w)
+                            .h(radius)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(-native_bottom_slice_top)
+                                    .w(native_w)
+                                    .h(native_h)
+                                    .child(make_ring(bottom_color)),
+                            ),
+                    )
+                    .into_any_element()
             })
             // Collapsed left frame edge: with symmetric island insets the
             // collapsed state reserves the same 8px on the left as the right
@@ -2063,10 +2057,8 @@ impl Render for BrowserFrame {
                     )),
             )
             .when(!draft_open, |root| root.child({
-                // The URL row is frame material; elevation belongs only to the
-                // actual web-content island below it.
-                let island =
-                    island_shadow_surface(viewport_size, sidebar_width, edge, bar_height);
+                // Elevation wraps the whole [URL strip][content] page card.
+                let island = island_shadow_surface(viewport_size, sidebar_width, edge);
                 let bands = island_shadow_bands(viewport_size, island);
                 let shadows = theme.island_shadow();
                 div().absolute().inset_0().children(
@@ -2186,7 +2178,10 @@ impl Render for BrowserFrame {
                     .right(edge)
                     .top(edge + bar_height)
                     .bottom(edge)
-                    .bg(draft_canvas_fill(&theme))
+                    .bg(page_card_surface(&theme, PageCardSurface::Glass))
+                    .rounded_bl(radius)
+                    .rounded_br(radius)
+                    .overflow_hidden()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation()),
             );
@@ -2201,7 +2196,7 @@ impl Render for BrowserFrame {
             ));
         }
         // Landing arrival edge: when the empty state first appears, arm the
-        // arrival clock (frost condense + greeting settle + tile stagger).
+        // arrival clock (greeting settle + tile stagger).
         if empty_state && !self.prev_empty_state {
             self.landing_clock.stamp();
         }
@@ -2406,11 +2401,24 @@ fn resolved_frame_target_theme(
         .unwrap_or_else(Theme::default_dark)
 }
 
-/// The draft canvas is Landing's resolved seed material, including its glass
-/// alpha. Native page suppression is a separate host effect keyed on draft
-/// mode; opacity here must never be used as content-leak prevention.
-fn draft_canvas_fill(theme: &Theme) -> gpui::Hsla {
-    theme.frame_base
+/// The one paint authority for the complete [URL strip][content] page card.
+/// Real pages are opaque; Landing and the new-space draft use the resolved
+/// space material byte-for-byte, including its glass alpha. Both the top-bar
+/// cap and the painted island call this function, so their material cannot
+/// drift.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum PageCardSurface {
+    Web(Option<gpui::Hsla>),
+    Glass,
+}
+
+pub(super) fn page_card_surface(theme: &Theme, surface: PageCardSurface) -> gpui::Hsla {
+    match surface {
+        PageCardSurface::Web(page_color) => page_color
+            .unwrap_or(theme.viewport_top_bg)
+            .alpha(1.0),
+        PageCardSurface::Glass => theme.frame_base,
+    }
 }
 
 fn format_url(url: &str) -> String {
@@ -2429,7 +2437,7 @@ fn format_url(url: &str) -> String {
 #[cfg(test)]
 mod draft_presentation_tests {
     use super::{
-        draft_canvas_fill, resolved_frame_target_theme,
+        page_card_surface, resolved_frame_target_theme, PageCardSurface,
         space_ftux::SpaceDraftController,
     };
     use crate::state::{ProfileOption, Space};
@@ -2508,23 +2516,28 @@ mod draft_presentation_tests {
     }
 
     #[test]
-    fn draft_canvas_preserves_the_resolved_landing_glass_alpha() {
+    fn landing_and_draft_share_the_resolved_space_glass_at_ruled_levels() {
         let mut controller = SpaceDraftController::default();
         controller.open(profile(), "phosphor:books".into());
-        controller.edit(|draft| {
-            draft.theme.seed_colors =
-                vec![crate::theme::hsla_from_rgba_u32(0x287a65ff).unwrap()];
-            draft.theme.translucency = 0.9;
-        });
-        let resolved = Theme::resolve(&controller.draft().unwrap().theme);
-        assert!(resolved.frame_base.a < 1.0);
-
-        let canvas = draft_canvas_fill(&resolved);
-        assert_eq!(canvas.h, resolved.frame_base.h);
-        assert_eq!(canvas.s, resolved.frame_base.s);
-        assert_eq!(canvas.l, resolved.frame_base.l);
-        assert_eq!(canvas.a, resolved.frame_base.a);
-        assert!(canvas.a < 1.0);
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            for glass in [0.0, 0.37, 1.0] {
+                controller.edit(|draft| {
+                    draft.theme.seed_colors =
+                        vec![crate::theme::hsla_from_rgba_u32(0x287a65ff).unwrap()];
+                    draft.theme.appearance = appearance;
+                    draft.theme.translucency = glass;
+                });
+                let resolved = Theme::resolve(&controller.draft().unwrap().theme);
+                let island = page_card_surface(&resolved, PageCardSurface::Glass);
+                let strip = page_card_surface(&resolved, PageCardSurface::Glass);
+                assert_eq!(strip, island);
+                assert_eq!(island, resolved.frame_base);
+                assert!(
+                    (island.a - (1.0 - 0.82 * glass)).abs() < 1e-6,
+                    "{appearance:?} at glass {glass}"
+                );
+            }
+        }
     }
 }
 
@@ -2539,32 +2552,27 @@ mod island_shadow_band_tests {
 
     /// Representative window geometry: 240px sidebar, 8px edge padding and a
     /// 36px URL row (the `FrameMetrics` defaults). The shadowed rect is the
-    /// actual content cutout, so it starts at y = 44.
+    /// complete page card, so it starts at the strip's y = 8.
     fn island() -> Bounds<Pixels> {
-        island_shadow_surface(
-            gpui::size(px(W), px(H)),
-            px(240.0),
-            px(8.0),
-            px(36.0),
-        )
+        island_shadow_surface(gpui::size(px(W), px(H)), px(240.0), px(8.0))
     }
 
-    /// Ruled frame material: the URL row belongs to the frame, so the content
-    /// shadow starts below it and its top falloff lands on that same material.
+    /// The page-coloured URL row is the card's top, so the shadow begins above
+    /// it and wraps one continuous [strip][content] surface.
     #[test]
-    fn shadow_surface_starts_at_the_content_cutout() {
+    fn shadow_surface_wraps_the_complete_page_card() {
         let surface = island();
         assert_eq!(
             f32::from(surface.top()),
-            44.0,
-            "surface starts below the frame URL row"
+            8.0,
+            "surface starts at the page-coloured URL row"
         );
         assert_eq!(f32::from(surface.left()), 240.0);
         assert_eq!(f32::from(surface.right()), W - 8.0);
         assert_eq!(f32::from(surface.bottom()), H - 8.0);
-        // The band above the content contains the 8px gutter and 36px URL row.
+        // The band above the card contains only the 8px outer gutter.
         let [above, ..] = island_shadow_bands(gpui::size(px(W), px(H)), surface);
-        assert_eq!(f32::from(above.size.height), 44.0);
+        assert_eq!(f32::from(above.size.height), 8.0);
     }
 
     fn bands_for(island: Bounds<Pixels>) -> [Bounds<Pixels>; 4] {

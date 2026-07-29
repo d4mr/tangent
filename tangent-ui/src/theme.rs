@@ -449,12 +449,6 @@ impl Default for TypeScale {
     }
 }
 
-/// Empty-state ("Landing") glass has exactly two intensities — the color IS
-/// `frame_base`, only the strength varies, so these are f32 alphas not tokens.
-pub const FROST_REST: f32 = 0.55;
-/// Reached as the palette query grows (typing sharpens the glass).
-pub const FROST_FOCUS: f32 = 0.72;
-
 /// Fixed chrome metrics shared by rendering and content-bounds reporting
 /// (frame.rs draws with these; state.rs `report_content_bounds` mirrors them
 /// — keep the two in sync).
@@ -1119,44 +1113,26 @@ impl Theme {
         )
     }
 
-    /// Strength is calibrated for SUBTLE depth, not a vignette. Combined edge intensity is now ≈0.13 black on
-    /// dark themes / ≈0.07 on light (each layer contributes ~half its alpha
-    /// at the outline), roughly a third of the old value, and the largest
-    /// blur is small enough that most of the falloff completes within the
-    /// visible gutters.
-    ///
-    /// The y offsets must stay well under [`FrameMetrics::edge_padding`]
-    /// (8px): the cutout's bottom/right frame margins are exactly that
-    /// strip, so an offset that pushes the shadow BODY past the island edge
-    /// saturates the whole strip — a flat dark border "beyond the content's
-    /// bottom edge" instead of a falloff that hugs it.
+    /// Tangent's XS elevation token: a one-step lift with no ambient layer or
+    /// spread. Geometry comes from the spacing scale (2px blur, 1px y offset);
+    /// strength is a restrained 0.16 of the appearance-resolved shadow tint.
+    /// It is deliberately independent of [`Theme::translucency`].
+    pub fn shadow_xs(&self) -> BoxShadow {
+        BoxShadow {
+            color: self.shadow_color.alpha(self.shadow_color.a * 0.16),
+            offset: point(Pixels::default(), self.space.xs / 2.0),
+            blur_radius: self.space.xs,
+            spread_radius: Pixels::default(),
+            inset: false,
+        }
+    }
+
+    /// Elevation for the complete page card. The former three-layer recipe
+    /// (24px ambient + 10px drop + 2px contact) made an 8px frame gutter read
+    /// as a broad dark gradient. A page card needs only the XS contact lift.
+    /// Painted by the frame's clip bands and by miniature island previews.
     pub fn island_shadow(&self) -> Vec<BoxShadow> {
-        vec![
-            // Barely-there ambient wash.
-            BoxShadow {
-                color: self.shadow_color.alpha(self.shadow_color.a * 0.16),
-                offset: point(px(0.0), px(0.0)),
-                blur_radius: px(24.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            // Soft drop.
-            BoxShadow {
-                color: self.shadow_color.alpha(self.shadow_color.a * 0.30),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(10.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-            // A whisper of contact hugging the outline.
-            BoxShadow {
-                color: self.shadow_color.alpha(self.shadow_color.a * 0.18),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(2.0),
-                spread_radius: px(0.0),
-                inset: false,
-            },
-        ]
+        vec![self.shadow_xs()]
     }
 
     /// Elevation for floating panels (command palette, menus).
@@ -1330,14 +1306,14 @@ impl Theme {
                 active_fill: gpui::hsla(0.0, 0.0, 0.0, 0.09),
             }
         } else {
-            // Light ink is pinned to the effective material pole. Values
-            // Primary stays at L 0.95. The URL-rest/placeholder step is L 0.84:
-            // stronger than the frame's ordinary secondary so it clears the
-            // normal-text bar at the default 0.35 Glass value over a bright
-            // backdrop. Hover/active remain white at 0.06/0.14.
+            // Light ink is pinned to the effective material pole. Primary stays
+            // at L 0.95. The URL-rest/placeholder step is L 0.86: strong enough
+            // to clear the normal-text bar on saturated mid-L page colours as
+            // well as the default Glass material over a bright backdrop.
+            // Hover/active remain white at 0.06/0.14.
             StripInk {
                 text: gpui::hsla(0.0, 0.0, 0.95, 1.0),
-                muted: gpui::hsla(0.0, 0.0, 0.84, 1.0),
+                muted: gpui::hsla(0.0, 0.0, 0.86, 1.0),
                 hover_fill: gpui::hsla(0.0, 0.0, 1.0, 0.06),
                 active_fill: gpui::hsla(0.0, 0.0, 1.0, 0.14),
             }
@@ -1842,6 +1818,47 @@ mod tests {
     }
 
     #[test]
+    fn xs_page_card_shadow_is_crisp_and_glass_invariant_in_both_appearances() {
+        for appearance in [Appearance::Dark, Appearance::Light] {
+            let mut reference = None;
+            for glass in [0.0, 0.37, 1.0] {
+                let mut input = SpaceTheme::default_dark();
+                input.appearance = appearance;
+                input.translucency = glass;
+                let theme = Theme::resolve(&input);
+                let shadows = theme.island_shadow();
+                assert_eq!(shadows.len(), 1, "{appearance:?} at glass {glass}");
+                let shadow = &shadows[0];
+                assert_eq!(shadow.offset.x, Pixels::default());
+                assert_eq!(f32::from(shadow.offset.y), 1.0);
+                assert_eq!(f32::from(shadow.blur_radius), 2.0);
+                assert_eq!(shadow.spread_radius, Pixels::default());
+                assert!(!shadow.inset);
+                assert_eq!(
+                    shadow.color,
+                    theme.shadow_color.alpha(theme.shadow_color.a * 0.16)
+                );
+
+                let value = (
+                    shadow.color,
+                    shadow.offset,
+                    shadow.blur_radius,
+                    shadow.spread_radius,
+                    shadow.inset,
+                );
+                if let Some(reference) = reference {
+                    assert_eq!(
+                        value, reference,
+                        "{appearance:?} shadow changed at glass {glass}"
+                    );
+                } else {
+                    reference = Some(value);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn mid_band_seeds_use_the_same_unclamped_curve() {
         let slate = PRESETS
             .iter()
@@ -1929,6 +1946,26 @@ mod tests {
                 lc >= oklch::LC_NORMAL_TEXT,
                 "{label} Lc {lc} below normal-text threshold over bright backdrop"
             );
+        }
+    }
+
+    #[test]
+    fn page_strip_ink_clears_normal_text_threshold_on_bright_and_saturated_pages() {
+        let theme = Theme::default_dark();
+        let pages = [
+            ("white", gpui::hsla(0.0, 0.0, 1.0, 1.0)),
+            ("saturated blue", gpui::hsla(0.61, 0.92, 0.46, 1.0)),
+        ];
+        for (page_name, page) in pages {
+            let page_l = Oklch::from_hsla(page).l;
+            let ink = theme.strip_ink(page);
+            for (ink_name, color) in [("primary", ink.text), ("muted", ink.muted)] {
+                let lc = oklch::lc_approx(Oklch::from_hsla(color).l, page_l).abs();
+                assert!(
+                    lc >= oklch::LC_NORMAL_TEXT,
+                    "{ink_name} strip ink Lc {lc} below normal-text threshold on {page_name}"
+                );
+            }
         }
     }
 

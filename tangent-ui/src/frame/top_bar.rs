@@ -1,4 +1,4 @@
-//! The top bar: frame gutter (loading pill) + URL strip.
+//! The top bar: frame gutter (loading pill) + page-coloured URL strip.
 //!
 //! The bar is its own child entity ([`TopBar`], E4 of the entity split): it
 //! owns the loading-pill clock/fade state that used to live on
@@ -36,6 +36,8 @@ pub(super) enum TopBarEvent {
 
 impl gpui::EventEmitter<TopBarEvent> for TopBar {}
 
+/// The top bar: the frame gutter with the floating loading pill, and the URL
+/// row that caps the page-coloured content card.
 pub(super) struct TopBar {
     /// Shared per-window state — read for the host-pushed URL/nav/zoom/tab
     /// data the bar displays. Never the root entity handle: the root may
@@ -313,10 +315,16 @@ impl Render for TopBar {
         // gradient's top band).
         let viewport_height = window.viewport_size().height;
         let draft_open = self.space_draft.borrow().is_open();
-        let (projection, host_loading_generation, host_reload_generation) = {
+        let (projection, strip_surface, host_loading_generation, host_reload_generation) = {
             let state = self.state.borrow();
+            let surface = if draft_open || state.empty_state {
+                PageCardSurface::Glass
+            } else {
+                PageCardSurface::Web(state.url_bar_color)
+            };
             (
                 project_top_bar(&state, draft_open),
+                page_card_surface(&theme, surface),
                 state.displayed_loading_generation,
                 state.displayed_reload_generation,
             )
@@ -381,12 +389,10 @@ impl Render for TopBar {
 
         let edge = theme.metrics.edge_padding;
         let bar_height = theme.metrics.top_bar_height;
-        // Both top bands are slices of ONE window-space frame material. Ink is
-        // resolved against the material at the URL row's midpoint (including
-        // its glass alpha), so the backdrop cannot silently flip its pole.
-        let window_height = f32::from(viewport_height).max(1.0);
-        let strip_mid = f32::from(edge + bar_height * 0.5) / window_height;
-        let ink = theme.strip_ink(theme.frame_color_at(strip_mid));
+        // The gutter remains frame. The strip is the opaque page surface or
+        // the exact Landing/draft glass material, and that resolved surface
+        // alone selects the ink pole.
+        let ink = theme.strip_ink(strip_surface);
 
         // Top frame gutter above the strip; the loading pill floats inside
         // it. Full width inside the parent's right-frame-edge inset.
@@ -419,12 +425,14 @@ impl Render for TopBar {
             );
         }
 
-        // The URL row is frame chrome, not a page-colored island cap. It paints
-        // the adjacent window-space slice with no border or rounded cutout, so
-        // gutter, row, sidebar, and right continuity band meet as one material.
+        // The URL row is the page card's cap. Only its outer top corners round;
+        // its bottom edge meets content as one square, gapless seam.
         let strip = div()
             .h(bar_height)
-            .bg(theme.frame_fill_band(edge, edge + bar_height, viewport_height))
+            .bg(strip_surface)
+            .rounded_tl(theme.metrics.island_radius)
+            .rounded_tr(theme.metrics.island_radius)
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap(theme.space.sm)
@@ -881,7 +889,9 @@ impl Render for TopBar {
 #[cfg(test)]
 mod tests {
     use super::project_top_bar;
+    use crate::frame::{page_card_surface, PageCardSurface};
     use crate::state::{ExtensionAction, Tab, WindowState};
+    use crate::theme::Theme;
 
     #[test]
     fn draft_projection_exposes_no_committed_page_state() {
@@ -942,5 +952,16 @@ mod tests {
         assert!(!draft.page_actions_visible);
         assert!(!draft.url_interactive);
         assert!(!draft.reload_enabled);
+    }
+
+    #[test]
+    fn real_page_surface_forces_host_colour_opaque() {
+        let theme = Theme::default_dark();
+        let page = gpui::hsla(0.61, 0.84, 0.42, 0.37);
+        let actual_page = page_card_surface(&theme, PageCardSurface::Web(Some(page)));
+        assert_eq!(actual_page.h, page.h);
+        assert_eq!(actual_page.s, page.s);
+        assert_eq!(actual_page.l, page.l);
+        assert_eq!(actual_page.a, 1.0, "real-page strip is always opaque");
     }
 }

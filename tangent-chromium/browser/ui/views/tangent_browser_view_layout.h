@@ -48,7 +48,6 @@ class TangentBrowserViewLayout : public views::LayoutManager {
   raw_ptr<TangentBrowserView> browser_view_;
   gfx::Rect content_bounds_;
   int content_corner_radius_ = 8;
-  bool corner_radius_applied_ = false;
 };
 
 }  // namespace tangent

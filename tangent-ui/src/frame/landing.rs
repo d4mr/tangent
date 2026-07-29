@@ -4,6 +4,12 @@ use super::*;
 use crate::host_event::HostEvent;
 use gpui_component::input::Input;
 
+pub(super) enum LandingInputEvent {
+    Changed,
+}
+
+impl gpui::EventEmitter<LandingInputEvent> for LandingInputView {}
+
 /// The Landing page's first-class new-tab field. This deliberately does not
 /// reuse `PaletteView`: focusing it must never make the modal palette open (or
 /// suppress window-drag zones), but it does reuse the palette's established
@@ -34,6 +40,7 @@ impl LandingInputView {
             |this: &mut LandingInputView, input, event, window, cx| match event {
                 InputEvent::Change => {
                     this.input = input.read(cx).value().to_string();
+                    cx.emit(LandingInputEvent::Changed);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.submit(window, cx),
@@ -78,6 +85,7 @@ impl LandingInputView {
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
+        cx.emit(LandingInputEvent::Changed);
         cx.notify();
     }
 
@@ -346,17 +354,10 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = &self.theme;
-        let seed = theme.frame_base;
         let edge = theme.metrics.edge_padding;
         let bar_height = theme.metrics.top_bar_height;
         let radius = theme.metrics.island_radius;
 
-        // Focus frost: typing deepens the glass 0.55 → 0.72 across 8 chars.
-        // Glass v2 has no per-theme contrast clamp; the one colorless native
-        // blur is the legibility mechanism beneath this tint.
-        let q = input.chars().count().min(8) as f32;
-        let frost = crate::theme::FROST_REST
-            + (crate::theme::FROST_FOCUS - crate::theme::FROST_REST) * (q / 8.0);
         // Launcher strata recede the moment intent is typed (results cover them);
         // the greeting never flinches.
         let launcher_op = if input.is_empty() { 1.0 } else { 0.0 };
@@ -414,14 +415,15 @@ impl BrowserFrame {
             .rounded_br(radius)
             .overflow_hidden()
             // Visibility is state, never animation. The embedded host can
-            // delay a cold-start timer tick; keeping the surface opaque makes
-            // a missed decorative frame harmless instead of a blank page.
+            // delay a cold-start timer tick; painting the resolved material
+            // immediately makes a missed decorative frame harmless instead
+            // of a blank page.
             // Flat tinted glass, nothing else. The old 160° sheen
             // (surface_hover white → seed — a CROSS-COLOR fade whose sRGB
             // midpoints run through muddy gray) and the 210px top veil both
             // painted a smeary white-gray wash over the blur. Greeting legibility over hostile
             // desktops now rides the flat tint alone.
-            .bg(seed.alpha(frost));
+            .bg(page_card_surface(theme, PageCardSurface::Glass));
 
         // Top group: kicker (space, in accent_soft caps) + greeting.
         frost_div = frost_div.child(
