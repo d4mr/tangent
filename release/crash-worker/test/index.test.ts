@@ -27,10 +27,12 @@ type Row = Record<string, unknown> & {
   expires_at: string;
 };
 
-const MIGRATION = readFileSync(
-  new NodeURL("../migrations/0001_crash_index.sql", import.meta.url),
-  "utf8",
-);
+const MIGRATION = [
+  "0001_crash_index.sql",
+  "0002_maintenance_cursors.sql",
+].map((name) =>
+  readFileSync(new NodeURL(`../migrations/${name}`, import.meta.url), "utf8")
+).join("\n");
 
 function sqlValues(values: unknown[]): SQLInputValue[] {
   return values.map((value) => {
@@ -50,6 +52,8 @@ function sqlValues(values: unknown[]): SQLInputValue[] {
 class SqliteD1 {
   private readonly database = new DatabaseSync(":memory:");
   failFinalizeOnce = false;
+  queryCount = 0;
+  private queryLimit = Number.POSITIVE_INFINITY;
 
   constructor() {
     this.database.exec(MIGRATION);
@@ -60,6 +64,20 @@ class SqliteD1 {
       this.database.prepare("SELECT COUNT(*) AS count FROM crash_reports")
         .get()!.count,
     );
+  }
+
+  beginInvocation(queryLimit: number): void {
+    this.queryCount = 0;
+    this.queryLimit = queryLimit;
+  }
+
+  private recordQuery(): void {
+    this.queryCount += 1;
+    if (this.queryCount > this.queryLimit) {
+      throw new Error(
+        `D1 query limit exceeded: ${this.queryCount} > ${this.queryLimit}`,
+      );
+    }
   }
 
   rows(): Row[] {
@@ -131,6 +149,7 @@ class SqliteD1 {
         return this;
       },
       async run() {
+        database.recordQuery();
         if (sql === SQL.finalize && database.failFinalizeOnce) {
           database.failFinalizeOnce = false;
           throw new Error("injected finalize failure");
@@ -145,12 +164,16 @@ class SqliteD1 {
         };
       },
       async first<T>() {
-        if (sql !== SQL.select) throw new Error(`unexpected first SQL: ${sql}`);
+        database.recordQuery();
+        if (sql !== SQL.select && sql !== SQL.cursorSelect) {
+          throw new Error(`unexpected first SQL: ${sql}`);
+        }
         return (
           database.database.prepare(sql).get(...sqlValues(values)) ?? null
         ) as T | null;
       },
       async all<T>() {
+        database.recordQuery();
         if (sql !== SQL.expired && sql !== SQL.prepared) {
           throw new Error(`unexpected all SQL: ${sql}`);
         }
@@ -296,6 +319,9 @@ describe("Crashpad ingestion gateway", () => {
       .bind(
         "2001-01-01T00:00:00.000Z",
         "2001-01-01T00:00:00.000Z",
+        "",
+        "",
+        "",
         100,
       )
       .all<Row>();
@@ -489,7 +515,7 @@ describe("Crashpad ingestion gateway", () => {
     expect(database.size).toBe(0);
   });
 
-  it("drains every row expired at the start of a retention run", async () => {
+  it("paginates retention across invocations within the free-plan D1 limit", async () => {
     const bindings = env();
     const database = bindings.CRASH_INDEX as unknown as SqliteD1;
     const bucket = bindings.MINIDUMPS as unknown as FakeR2;
@@ -516,9 +542,29 @@ describe("Crashpad ingestion gateway", () => {
       });
     }
 
-    await handleScheduled(bindings);
+    let invocations = 0;
+    let retentionComplete = false;
+    while (!retentionComplete) {
+      database.beginInvocation(50);
+      const result = await handleScheduled(bindings);
+      expect(result.retention.selected).toBeLessThanOrEqual(8);
+      retentionComplete = result.retention.complete;
+      expect(database.queryCount).toBeLessThanOrEqual(50);
+      invocations += 1;
+      expect(invocations).toBeLessThan(100);
+    }
+    expect(invocations).toBeGreaterThan(1);
     expect(database.size).toBe(0);
     expect(bucket.objects.size).toBe(0);
+  });
+
+  it("query-limit fixture rejects a maintenance invocation over budget", async () => {
+    const bindings = env();
+    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+    database.beginInvocation(1);
+    await expect(handleScheduled(bindings)).rejects.toThrow(
+      "D1 query limit exceeded",
+    );
   });
 
   it("retires expired prepared rows even when their object receipt is corrupt", async () => {

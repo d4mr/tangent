@@ -63,13 +63,38 @@ interface CrashRow {
   expires_at: string;
 }
 
+interface MaintenanceCursor {
+  job: "retention" | "reconcile_prepared";
+  generation: string;
+  eligible_before: string;
+  active_after: string;
+  cursor_value: string;
+  cursor_report_id: string;
+}
+
+export interface MaintenancePage {
+  selected: number;
+  complete: boolean;
+}
+
+export interface MaintenanceResult {
+  retention: MaintenancePage;
+  reconciliation: MaintenancePage;
+}
+
 const MAX_WIRE_BYTES = 25 * 1024 * 1024;
 const MAX_DECOMPRESSED_BYTES = 21 * 1024 * 1024;
 const MAX_MINIDUMP_BYTES = 20 * 1024 * 1024;
 const MAX_FORM_FIELDS = 64;
 const MAX_FIELD_BYTES = 4096;
 const MAX_RETENTION_DAYS = 365;
-const CLEANUP_BATCH_SIZE = 100;
+// Worst case per scheduled invocation:
+//   retention:     5 cursor/page queries + 8 * 4 row queries = 37
+//   reconciliation: 5 cursor/page queries + 3 * 2 row queries = 11
+// Total: 48 when both overlapping-cursor verifications fire, leaving two
+// queries of headroom below D1 Free's limit of 50.
+const RETENTION_BATCH_SIZE = 8;
+const RECONCILE_BATCH_SIZE = 3;
 const MINIDUMP_FIELD = "upload_file_minidump";
 const NOT_SET = "not-set";
 
@@ -115,6 +140,10 @@ export const SQL = {
         state IN ('stored', 'retiring')
         OR (state = 'prepared' AND last_received_at <= ?)
       )
+      AND (
+        expires_at > ?
+        OR (expires_at = ? AND report_id > ?)
+      )
     ORDER BY expires_at, report_id
     LIMIT ?`,
   claimRetention: `UPDATE crash_reports
@@ -143,6 +172,20 @@ export const SQL = {
     WHERE report_id = ?
       AND state = 'retiring'
       AND transition_generation = ?`,
+  cursorInit: `INSERT OR IGNORE INTO crash_maintenance_cursors (
+      job, generation, eligible_before, active_after,
+      cursor_value, cursor_report_id
+    ) VALUES (?, ?, ?, ?, '', '')`,
+  cursorSelect: `SELECT * FROM crash_maintenance_cursors WHERE job = ?`,
+  cursorAdvance: `UPDATE crash_maintenance_cursors
+    SET cursor_value = ?, cursor_report_id = ?
+    WHERE job = ? AND generation = ?
+      AND (
+        cursor_value < ?
+        OR (cursor_value = ? AND cursor_report_id < ?)
+      )`,
+  cursorComplete: `DELETE FROM crash_maintenance_cursors
+    WHERE job = ? AND generation = ?`,
 } as const;
 
 class HttpError extends Error {
@@ -560,130 +603,245 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
   }
 }
 
-async function reconcilePrepared(env: Env, before: string): Promise<void> {
-  const now = new Date().toISOString();
-  let cursorReceivedAt = "";
-  let cursorReportId = "";
-  while (true) {
-    const result = await env.CRASH_INDEX
-      .prepare(SQL.prepared)
-      .bind(
-        before,
-        now,
-        cursorReceivedAt,
-        cursorReceivedAt,
-        cursorReportId,
-        CLEANUP_BATCH_SIZE,
-      )
-      .all<CrashRow>();
-    if (result.results.length === 0) {
-      return;
-    }
-    for (const row of result.results) {
-      const object = await env.MINIDUMPS.head(row.object_key);
-      if (object === null) {
-        // The generation is the exact receipt observed before HEAD. A retry
-        // increments it before touching R2, so this rollback cannot delete the
-        // authority row underneath a concurrent upload.
-        const removed = await env.CRASH_INDEX
-          .prepare(SQL.removePrepared)
-          .bind(row.report_id, row.transition_generation)
-          .run();
-        if (removed.meta.changes === 1) {
-          const receipt = await env.CRASH_INDEX
-            .prepare(SQL.select)
-            .bind(row.dump_sha256)
-            .first<CrashRow>();
-          if (receipt !== null) {
-            throw new Error("D1 did not receipt prepared-row rollback");
-          }
-        }
-      } else if (objectMatches(row, object)) {
-        await finalizeStored(env, row);
-      } else {
-        // Preserve both sides for investigation until policy expiry. Retention
-        // still retires the bytes after expiry regardless of this mismatch.
-        console.error("crash_reconcile_integrity_mismatch");
-      }
-    }
-    const last = result.results[result.results.length - 1];
-    cursorReceivedAt = last.last_received_at;
-    cursorReportId = last.report_id;
+async function loadMaintenanceCursor(
+  env: Env,
+  job: MaintenanceCursor["job"],
+  eligibleBefore: string,
+  activeAfter: string,
+): Promise<MaintenanceCursor> {
+  const initialized = await env.CRASH_INDEX
+    .prepare(SQL.cursorInit)
+    .bind(job, crypto.randomUUID(), eligibleBefore, activeAfter)
+    .run();
+  if (!initialized.success) {
+    throw new Error(`D1 ${job} cursor initialization failed`);
   }
+  const cursor = await env.CRASH_INDEX
+    .prepare(SQL.cursorSelect)
+    .bind(job)
+    .first<MaintenanceCursor>();
+  if (cursor === null) {
+    throw new Error(`D1 ${job} cursor has no readable receipt`);
+  }
+  return cursor;
 }
 
-async function enforceRetention(
-  env: Env,
-  now: string,
-  stalePrepare: string,
-): Promise<void> {
-  // `now` fixes the eligible set at run start. Every successful iteration
-  // removes at least one member of that finite set; interrupted `retiring`
-  // rows remain visible for the next run. There is no per-day row ceiling.
-  while (true) {
-    const result = await env.CRASH_INDEX
-      .prepare(SQL.expired)
-      .bind(now, stalePrepare, CLEANUP_BATCH_SIZE)
-      .all<CrashRow>();
-    if (result.results.length === 0) {
-      return;
-    }
-    for (const selected of result.results) {
-      let row = selected;
-      if (row.state !== "retiring") {
-        const claimed = await env.CRASH_INDEX
-          .prepare(SQL.claimRetention)
-          .bind(
-            row.report_id,
-            row.state,
-            row.transition_generation,
-            now,
-            stalePrepare,
-          )
-          .run();
-        if (claimed.meta.changes !== 1) {
-          continue;
-        }
-        const receipt = await env.CRASH_INDEX
-          .prepare(SQL.select)
-          .bind(row.dump_sha256)
-          .first<CrashRow>();
-        if (receipt?.state !== "retiring") {
-          throw new Error("D1 did not receipt retention ownership");
-        }
-        row = receipt;
-      }
+function cursorAtOrAfter(
+  cursor: MaintenanceCursor,
+  value: string,
+  reportId: string,
+): boolean {
+  return cursor.cursor_value > value ||
+    (cursor.cursor_value === value && cursor.cursor_report_id >= reportId);
+}
 
-      // D1 claims retirement before the R2 effect. Ingestion cannot write or
-      // answer 2xx through `retiring`. The D1 row remains until a HEAD receipt
-      // proves the private bytes are gone, so interruption stays recoverable.
-      await env.MINIDUMPS.delete(row.object_key);
-      if (await env.MINIDUMPS.head(row.object_key) !== null) {
-        throw new Error("R2 did not receipt minidump deletion");
-      }
+async function finishMaintenancePage(
+  env: Env,
+  cursor: MaintenanceCursor,
+  selected: number,
+  pageSize: number,
+  value: string,
+  reportId: string,
+): Promise<MaintenancePage> {
+  const complete = selected < pageSize;
+  const statement = complete ? SQL.cursorComplete : SQL.cursorAdvance;
+  const bound = complete
+    ? [cursor.job, cursor.generation]
+    : [
+      value,
+      reportId,
+      cursor.job,
+      cursor.generation,
+      value,
+      value,
+      reportId,
+    ];
+  const result = await env.CRASH_INDEX.prepare(statement).bind(...bound).run();
+  if (!result.success) {
+    throw new Error(`D1 ${cursor.job} cursor write failed`);
+  }
+  if (result.meta.changes === 0) {
+    // An overlapping invocation may already have completed this generation or
+    // advanced it farther. Verify that benign stale-writer case; never let an
+    // old invocation move a newly-created generation.
+    const receipt = await env.CRASH_INDEX
+      .prepare(SQL.cursorSelect)
+      .bind(cursor.job)
+      .first<MaintenanceCursor>();
+    if (
+      receipt !== null &&
+      receipt.generation === cursor.generation &&
+      (!complete && !cursorAtOrAfter(receipt, value, reportId))
+    ) {
+      throw new Error(`D1 ${cursor.job} cursor did not advance`);
+    }
+    if (
+      receipt !== null &&
+      receipt.generation === cursor.generation &&
+      complete
+    ) {
+      throw new Error(`D1 ${cursor.job} cursor did not complete`);
+    }
+  }
+  return { selected, complete };
+}
+
+async function reconcilePreparedPage(
+  env: Env,
+  before: string,
+  now: string,
+): Promise<MaintenancePage> {
+  const cursor = await loadMaintenanceCursor(
+    env,
+    "reconcile_prepared",
+    before,
+    now,
+  );
+  const result = await env.CRASH_INDEX
+    .prepare(SQL.prepared)
+    .bind(
+      cursor.eligible_before,
+      cursor.active_after,
+      cursor.cursor_value,
+      cursor.cursor_value,
+      cursor.cursor_report_id,
+      RECONCILE_BATCH_SIZE,
+    )
+    .all<CrashRow>();
+
+  for (const row of result.results) {
+    const object = await env.MINIDUMPS.head(row.object_key);
+    if (object === null) {
+      // The generation is the exact receipt observed before HEAD. A retry
+      // increments it before touching R2, so this rollback cannot delete the
+      // authority row underneath a concurrent upload.
       const removed = await env.CRASH_INDEX
-        .prepare(SQL.removeRetiring)
+        .prepare(SQL.removePrepared)
         .bind(row.report_id, row.transition_generation)
         .run();
-      if (removed.meta.changes === 0) {
+      if (removed.meta.changes === 1) {
         const receipt = await env.CRASH_INDEX
           .prepare(SQL.select)
           .bind(row.dump_sha256)
           .first<CrashRow>();
         if (receipt !== null) {
-          throw new Error("D1 retention receipt changed unexpectedly");
+          throw new Error("D1 did not receipt prepared-row rollback");
         }
+      }
+    } else if (objectMatches(row, object)) {
+      await finalizeStored(env, row);
+    } else {
+      // Preserve both sides for investigation until policy expiry. Retention
+      // still retires the bytes after expiry regardless of this mismatch.
+      console.error("crash_reconcile_integrity_mismatch");
+    }
+  }
+
+  const last = result.results.at(-1);
+  return finishMaintenancePage(
+    env,
+    cursor,
+    result.results.length,
+    RECONCILE_BATCH_SIZE,
+    last?.last_received_at ?? cursor.cursor_value,
+    last?.report_id ?? cursor.cursor_report_id,
+  );
+}
+
+async function enforceRetentionPage(
+  env: Env,
+  now: string,
+  stalePrepare: string,
+): Promise<MaintenancePage> {
+  const cursor = await loadMaintenanceCursor(
+    env,
+    "retention",
+    now,
+    stalePrepare,
+  );
+  const result = await env.CRASH_INDEX
+    .prepare(SQL.expired)
+    .bind(
+      cursor.eligible_before,
+      cursor.active_after,
+      cursor.cursor_value,
+      cursor.cursor_value,
+      cursor.cursor_report_id,
+      RETENTION_BATCH_SIZE,
+    )
+    .all<CrashRow>();
+
+  for (const selected of result.results) {
+    let row = selected;
+    if (row.state !== "retiring") {
+      const claimed = await env.CRASH_INDEX
+        .prepare(SQL.claimRetention)
+        .bind(
+          row.report_id,
+          row.state,
+          row.transition_generation,
+          cursor.eligible_before,
+          cursor.active_after,
+        )
+        .run();
+      if (claimed.meta.changes !== 1) {
+        continue;
+      }
+      const receipt = await env.CRASH_INDEX
+        .prepare(SQL.select)
+        .bind(row.dump_sha256)
+        .first<CrashRow>();
+      if (receipt?.state !== "retiring") {
+        throw new Error("D1 did not receipt retention ownership");
+      }
+      row = receipt;
+    }
+
+    // D1 claims retirement before the R2 effect. Ingestion cannot write or
+    // answer 2xx through `retiring`. The D1 row remains until a HEAD receipt
+    // proves the private bytes are gone, so interruption stays recoverable.
+    await env.MINIDUMPS.delete(row.object_key);
+    if (await env.MINIDUMPS.head(row.object_key) !== null) {
+      throw new Error("R2 did not receipt minidump deletion");
+    }
+    const removed = await env.CRASH_INDEX
+      .prepare(SQL.removeRetiring)
+      .bind(row.report_id, row.transition_generation)
+      .run();
+    if (removed.meta.changes === 0) {
+      const receipt = await env.CRASH_INDEX
+        .prepare(SQL.select)
+        .bind(row.dump_sha256)
+        .first<CrashRow>();
+      if (receipt !== null) {
+        throw new Error("D1 retention receipt changed unexpectedly");
       }
     }
   }
+
+  const last = result.results.at(-1);
+  return finishMaintenancePage(
+    env,
+    cursor,
+    result.results.length,
+    RETENTION_BATCH_SIZE,
+    last?.expires_at ?? cursor.cursor_value,
+    last?.report_id ?? cursor.cursor_report_id,
+  );
 }
 
-export async function handleScheduled(env: Env): Promise<void> {
+export async function handleScheduled(env: Env): Promise<MaintenanceResult> {
   assertPrivacyConfig(env);
   const now = new Date();
   const stalePrepare = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
-  await enforceRetention(env, now.toISOString(), stalePrepare);
-  await reconcilePrepared(env, stalePrepare);
+  const nowText = now.toISOString();
+  const retention = await enforceRetentionPage(env, nowText, stalePrepare);
+  const reconciliation = await reconcilePreparedPage(
+    env,
+    stalePrepare,
+    nowText,
+  );
+  return { retention, reconciliation };
 }
 
 export default {

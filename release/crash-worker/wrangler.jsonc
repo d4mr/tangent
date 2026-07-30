@@ -37,9 +37,9 @@
     "ABUSE_CONTROLS_ACKNOWLEDGED": "TODO-OWNER-D9"
   },
   "triggers": {
-    // Enforces the chosen retention period and repairs interrupted
-    // prepared -> stored transitions. It is inert while D9 is unresolved.
-    "crons": ["17 3 * * *"]
+    // Each invocation advances small persisted maintenance pages below D1
+    // Free's 50-query ceiling. It is inert while D9 remains unresolved.
+    "crons": ["* * * * *"]
   },
   "routes": [
     {
