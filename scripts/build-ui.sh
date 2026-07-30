@@ -5,6 +5,29 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+TANGENT_OUT_DIR="$PROJECT_ROOT/chromium/src/out/Tangent"
+TANGENT_APP="$TANGENT_OUT_DIR/Chromium.app/Contents/MacOS/Chromium"
+TANGENT_DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
+
+# This is the shared Rust-build gateway used directly and by check.sh,
+# test-all.sh, and Chromium staging. Replacing/re-signing an mmap'd dylib can
+# SIGBUS the live process, so reject before rustup or cargo can mutate it.
+TANGENT_LSOF_BIN="$(command -v lsof || true)"
+if [ -z "$TANGENT_LSOF_BIN" ]; then
+    echo "ERROR: lsof is required for the live-instance safety gate." >&2
+    exit 1
+fi
+TANGENT_RUNNING_PIDS="$(
+    {
+        "$TANGENT_LSOF_BIN" -n -t "$TANGENT_APP" 2>/dev/null || true
+        "$TANGENT_LSOF_BIN" -n -t "$TANGENT_DYLIB" 2>/dev/null || true
+    } | sort -u
+)"
+if [ -n "$TANGENT_RUNNING_PIDS" ]; then
+    echo "ERROR: Tangent is running (PID(s): ${TANGENT_RUNNING_PIDS//$'\n'/, })." >&2
+    echo "       Quit it before building: rebuilding/re-signing its mmapped GPUI dylib can SIGBUS the live process." >&2
+    exit 1
+fi
 
 # shellcheck source=scripts/lib/xcode-env.sh
 source "$SCRIPT_DIR/lib/xcode-env.sh"

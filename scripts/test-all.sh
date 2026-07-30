@@ -7,26 +7,7 @@ set -euo pipefail
 TANGENT_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TANGENT_PROJECT_ROOT="$(dirname "$TANGENT_SCRIPT_DIR")"
 TANGENT_OUT_DIR="$TANGENT_PROJECT_ROOT/chromium/src/out/Tangent"
-TANGENT_APP="$TANGENT_OUT_DIR/Chromium.app/Contents/MacOS/Chromium"
 TANGENT_DYLIB="$TANGENT_PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
-
-TANGENT_LSOF_BIN="$(command -v lsof || true)"
-if [ -z "$TANGENT_LSOF_BIN" ]; then
-    echo "ERROR: lsof is required for the live-instance safety gate." >&2
-    exit 1
-fi
-
-TANGENT_RUNNING_PIDS="$(
-    {
-        "$TANGENT_LSOF_BIN" -n -t "$TANGENT_APP" 2>/dev/null || true
-        "$TANGENT_LSOF_BIN" -n -t "$TANGENT_DYLIB" 2>/dev/null || true
-    } | sort -u
-)"
-if [ -n "$TANGENT_RUNNING_PIDS" ]; then
-    echo "ERROR: Tangent is running (PID(s): ${TANGENT_RUNNING_PIDS//$'\n'/, })." >&2
-    echo "       Quit it before testing: rebuilding/re-signing its mmapped GPUI dylib can SIGBUS the live process." >&2
-    exit 1
-fi
 
 cd "$TANGENT_PROJECT_ROOT"
 
