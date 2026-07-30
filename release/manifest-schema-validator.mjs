@@ -79,20 +79,64 @@ export function validateSchema(value, schema, path = "$") {
     }
   }
 
-  // JSON Schema cannot compare two version fields. This module validates only
-  // release manifests, so keep the fleet-safety invariant in the shared root
-  // gateway used by both the publication checker and serving Worker.
+  // JSON Schema cannot express every cross-field release invariant. This
+  // module validates only release manifests, so the root call is the sole
+  // shared serve-safety gateway used by both the offline checker and Worker.
+  // Direct KV writers therefore cannot bypass these rules.
+  if (path === "$" && problems.length === 0) {
+    problems.push(...validateReleaseSafety(value));
+  }
+
+  return problems;
+}
+
+function validateReleaseSafety(manifest) {
+  const problems = [];
+
   if (
-    path === "$" &&
-    problems.length === 0 &&
-    Object.hasOwn(value, "minimum") &&
-    compareVersions(value.minimum, value.current) > 0
+    Object.hasOwn(manifest, "minimum") &&
+    compareVersions(manifest.minimum, manifest.current) > 0
   ) {
     problems.push(
-      `$.minimum: ${value.minimum} is above current ${value.current}; ` +
+      `$.minimum: ${manifest.minimum} is above current ${manifest.current}; ` +
       "every install would be unsupported with nothing newer to move to",
     );
   }
+
+  if (
+    manifest.halted === true &&
+    (
+      typeof manifest.halted_reason !== "string" ||
+      manifest.halted_reason.trim().length === 0
+    )
+  ) {
+    problems.push(
+      "$.halted_reason: is required and must be non-empty when halted is true",
+    );
+  }
+
+  if (manifest.rollout?.fraction === 0) {
+    problems.push(
+      "$.rollout.fraction: must be above 0; use halted for an intentional stop",
+    );
+  }
+
+  const architectures = new Set();
+  manifest.artifacts.forEach((artifact, index) => {
+    if (architectures.has(artifact.arch)) {
+      problems.push(
+        `$.artifacts[${index}].arch: duplicate architecture ${artifact.arch}`,
+      );
+    }
+    architectures.add(artifact.arch);
+
+    const protocol = new URL(artifact.url).protocol;
+    if (protocol !== "https:" && protocol !== "http:") {
+      problems.push(
+        `$.artifacts[${index}].url: protocol must be https: or http:`,
+      );
+    }
+  });
 
   return problems;
 }

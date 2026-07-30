@@ -62,6 +62,78 @@ describe("release manifest projection", () => {
     });
   });
 
+  it.each([
+    [
+      "halted without a reason",
+      { ...validManifest, halted: true },
+    ],
+    [
+      "zero rollout",
+      {
+        ...validManifest,
+        rollout: { fraction: 0, salt: "release-salt" },
+      },
+    ],
+    [
+      "duplicate architecture",
+      {
+        ...validManifest,
+        artifacts: [
+          validManifest.artifacts[0],
+          {
+            ...validManifest.artifacts[0],
+            url: "https://updates.tangent.place/duplicate.dmg",
+          },
+        ],
+      },
+    ],
+    [
+      "non-HTTP artifact URL",
+      {
+        ...validManifest,
+        artifacts: [{
+          ...validManifest.artifacts[0],
+          url: "file:///tmp/Tangent.dmg",
+        }],
+      },
+    ],
+  ])("fails closed for direct-KV release-policy bypass: %s", async (
+    _name,
+    manifest,
+  ) => {
+    const response = await worker.fetch(
+      new Request("https://tangent.place/updates/stable.json"),
+      env({ stable: JSON.stringify(manifest) }),
+    );
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error: "stored manifest violates release policy",
+    });
+  });
+
+  it("serves the valid boundary cases for every shared release rule", async () => {
+    const manifest = {
+      ...validManifest,
+      halted: true,
+      halted_reason: "Known bad release",
+      rollout: { fraction: 0.01, salt: "release-salt" },
+      artifacts: [
+        validManifest.artifacts[0],
+        {
+          ...validManifest.artifacts[0],
+          arch: "x86_64",
+          url: "http://localhost/Tangent-x86_64.dmg",
+        },
+      ],
+    };
+    const response = await worker.fetch(
+      new Request("https://tangent.place/updates/stable.json"),
+      env({ stable: JSON.stringify(manifest) }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(manifest);
+  });
+
   it("fails closed when the manifest stored under a channel key names another channel", async () => {
     const response = await worker.fetch(
       new Request("https://tangent.place/updates/stable.json"),
