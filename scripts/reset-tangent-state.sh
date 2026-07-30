@@ -10,7 +10,8 @@
 #   - TangentNotes.json       (per-space notes)
 #   - <profile>/Sessions/     (Chromium session restore — where stray
 #                              about:blank tabs come back from)
-#   - resets last_active_profiles -> ["Default"] in Local State
+#   - resets last_active_profiles -> ["Default"] in Local State after saving an
+#     exact, durable Local State backup
 # and PRESERVES: TangentSpaces.json, cookies, history, logins, extensions
 # state, saved tabs (SavedTabGroups DB), site data. The space catalog is part
 # of that saved-tab guarantee: its UUIDs are how the preserved folders remain
@@ -79,22 +80,73 @@ for sessions in "$PROFILE_DIR"/*/Sessions; do
 done
 
 # Sanitize startup bookkeeping so only Default reopens (belt and braces —
-# the in-code startup gate filters this anyway).
-python3 - "$PROFILE_DIR/Local State" <<'EOF'
-import json, sys
-path = sys.argv[1]
+# the in-code startup gate filters this anyway). Local State is profile-wide
+# Chromium state, so the exact original bytes are durably backed up before an
+# atomic replacement. At every interruption point either the original is still
+# live or that complete receipt can be copied back.
+python3 - "$PROFILE_DIR/Local State" "$BACKUP_DIR/Local State" <<'EOF'
+import json
+import os
+import stat
+import sys
+import tempfile
+
+path, backup = sys.argv[1:]
 try:
-    with open(path) as f:
-        state = json.load(f)
+    with open(path, "rb") as file:
+        original = file.read()
 except FileNotFoundError:
     sys.exit(0)
+state = json.loads(original)
 profile = state.setdefault("profile", {})
 if profile.get("last_active_profiles") != ["Default"]:
     profile["last_active_profiles"] = ["Default"]
-    with open(path, "w") as f:
-        json.dump(state, f)
+    original_mode = stat.S_IMODE(os.stat(path).st_mode)
+
+    # O_EXCL refuses to overwrite a receipt if two resets share a timestamp.
+    backup_fd = os.open(
+        backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, original_mode
+    )
+    with os.fdopen(backup_fd, "wb") as file:
+        file.write(original)
+        file.flush()
+        os.fsync(file.fileno())
+    backup_dir_fd = os.open(os.path.dirname(backup), os.O_RDONLY)
+    try:
+        os.fsync(backup_dir_fd)
+    finally:
+        os.close(backup_dir_fd)
+
+    replacement = json.dumps(state).encode()
+    temporary_fd, temporary = tempfile.mkstemp(
+        prefix=".Local State.", dir=os.path.dirname(path)
+    )
+    try:
+        os.fchmod(temporary_fd, original_mode)
+        temporary_file = os.fdopen(temporary_fd, "wb")
+        temporary_fd = -1
+        with temporary_file as file:
+            file.write(replacement)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+        profile_dir_fd = os.open(os.path.dirname(path), os.O_RDONLY)
+        try:
+            os.fsync(profile_dir_fd)
+        finally:
+            os.close(profile_dir_fd)
+    finally:
+        if temporary_fd >= 0:
+            os.close(temporary_fd)
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
     print("reset: Local State last_active_profiles -> ['Default']")
 EOF
+if [ -f "$BACKUP_DIR/Local State" ]; then
+    moved=$((moved + 1))
+fi
 
 if [ "$moved" -eq 0 ]; then
     rmdir "$BACKUP_DIR" 2>/dev/null || true

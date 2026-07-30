@@ -2,6 +2,7 @@
 """Behavior tests for reset-tangent-state.sh's preservation contract."""
 
 from pathlib import Path
+import json
 import os
 import subprocess
 import tempfile
@@ -13,6 +14,24 @@ SCRIPT = ROOT / "scripts" / "reset-tangent-state.sh"
 
 
 class ResetTangentStateTest(unittest.TestCase):
+    def run_reset(
+        self, profile: Path, backup: Path, *arguments: str
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env["TANGENT_RESET_PROFILE_DIR"] = str(profile)
+        env["TANGENT_RESET_BACKUP_ROOT"] = str(backup)
+        return subprocess.run(
+            [str(SCRIPT), *arguments],
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+
+    def only_backup(self, backup_root: Path) -> Path:
+        backups = list(backup_root.iterdir())
+        self.assertEqual(len(backups), 1, backups)
+        return backups[0]
+
     def test_default_keeps_catalog_that_makes_saved_tabs_reachable(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -38,6 +57,57 @@ class ResetTangentStateTest(unittest.TestCase):
             self.assertTrue((profile / "Default" / "SavedTabGroups").is_file())
             self.assertFalse((profile / "TangentNotes.json").exists())
             self.assertFalse((profile / "Default" / "Sessions").exists())
+
+    def test_local_state_reset_keeps_an_exact_undo_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            profile = root / "profile"
+            backup = root / "backups"
+            profile.mkdir()
+            original = (
+                '{\n  "profile": {"last_active_profiles": '
+                '["Profile 7"], "other": true},\n  "unrelated": 42\n}\n'
+            )
+            (profile / "Local State").write_text(original)
+
+            result = self.run_reset(profile, backup)
+
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            state = json.loads((profile / "Local State").read_text())
+            self.assertEqual(
+                state["profile"]["last_active_profiles"], ["Default"]
+            )
+            receipt = self.only_backup(backup) / "Local State"
+            self.assertEqual(receipt.read_text(), original)
+
+    def test_local_state_write_failure_preserves_original_and_exact_backup(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            profile = root / "profile"
+            backup = root / "backups"
+            profile.mkdir()
+            local_state = profile / "Local State"
+            original = (
+                '{"profile":{"last_active_profiles":["Profile 9"]},'
+                '"browser":{"enabled_labs_experiments":["keep-me"]}}\n'
+            )
+            local_state.write_text(original)
+            local_state.chmod(0o444)
+            profile.chmod(0o555)
+            try:
+                result = self.run_reset(profile, backup)
+            finally:
+                profile.chmod(0o755)
+                local_state.chmod(0o644)
+
+            self.assertNotEqual(
+                result.returncode, 0, result.stdout + result.stderr
+            )
+            self.assertEqual(local_state.read_text(), original)
+            receipt = self.only_backup(backup) / "Local State"
+            self.assertEqual(receipt.read_text(), original)
 
     def test_catalog_reset_is_explicit_and_warns_about_reachability(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
