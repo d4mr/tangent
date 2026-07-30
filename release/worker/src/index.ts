@@ -74,7 +74,7 @@ export default {
     }
 
     if (validateSchema(manifest, manifestSchema).length !== 0) {
-      return json({ error: "stored manifest violates the release schema" }, 500);
+      return json({ error: "stored manifest violates release policy" }, 500);
     }
 
     if (

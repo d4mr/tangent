@@ -1,9 +1,9 @@
 /**
  * Validate the JSON-Schema subset used by release/manifest.schema.json.
  *
- * This module is the single shape-validation implementation for both the
- * offline publish gate and the manifest Worker. Policy rules that compare
- * fields (for example minimum <= current) remain in the publish gate.
+ * This module is the shared validity gateway for both the offline publication
+ * gate and the serving Worker. Rules required for a manifest to be safe to
+ * serve belong here; publication-only policy remains in the offline gate.
  */
 export function validateSchema(value, schema, path = "$") {
   const problems = [];
@@ -79,7 +79,32 @@ export function validateSchema(value, schema, path = "$") {
     }
   }
 
+  // JSON Schema cannot compare two version fields. This module validates only
+  // release manifests, so keep the fleet-safety invariant in the shared root
+  // gateway used by both the publication checker and serving Worker.
+  if (
+    path === "$" &&
+    problems.length === 0 &&
+    Object.hasOwn(value, "minimum") &&
+    compareVersions(value.minimum, value.current) > 0
+  ) {
+    problems.push(
+      `$.minimum: ${value.minimum} is above current ${value.current}; ` +
+      "every install would be unsupported with nothing newer to move to",
+    );
+  }
+
   return problems;
+}
+
+function compareVersions(left, right) {
+  const leftParts = left.split(".").map(BigInt);
+  const rightParts = right.split(".").map(BigInt);
+  for (let index = 0; index < leftParts.length; index += 1) {
+    if (leftParts[index] < rightParts[index]) return -1;
+    if (leftParts[index] > rightParts[index]) return 1;
+  }
+  return 0;
 }
 
 function matchesType(value, type) {

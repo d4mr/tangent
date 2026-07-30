@@ -39,6 +39,29 @@ describe("release manifest projection", () => {
     expect(reads).toEqual(["stable"]);
   });
 
+  it("serves a support floor equal to the offered current release", async () => {
+    const manifest = { ...validManifest, minimum: validManifest.current };
+    const response = await worker.fetch(
+      new Request("https://tangent.place/updates/stable.json"),
+      env({ stable: JSON.stringify(manifest) }),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual(manifest);
+  });
+
+  it("fails closed when the support floor exceeds the offered release", async () => {
+    const response = await worker.fetch(
+      new Request("https://tangent.place/updates/stable.json"),
+      env({
+        stable: JSON.stringify({ ...validManifest, minimum: "1.2.4" }),
+      }),
+    );
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error: "stored manifest violates release policy",
+    });
+  });
+
   it("fails closed when the manifest stored under a channel key names another channel", async () => {
     const response = await worker.fetch(
       new Request("https://tangent.place/updates/stable.json"),
@@ -63,7 +86,7 @@ describe("release manifest projection", () => {
     );
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({
-      error: "stored manifest violates the release schema",
+      error: "stored manifest violates release policy",
     });
   });
 });

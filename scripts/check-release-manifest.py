@@ -92,16 +92,6 @@ def validate(manifest, shipped):
     require(current is not None,
             f"current must be MAJOR.MINOR.PATCH, got {manifest.get('current')!r}")
 
-    if "minimum" in manifest:
-        minimum = triple(manifest["minimum"])
-        require(minimum is not None,
-                f"minimum must be MAJOR.MINOR.PATCH, got {manifest['minimum']!r}")
-        if minimum and current and minimum > current:
-            problems.append(
-                f"minimum {manifest['minimum']} is ABOVE current "
-                f"{manifest['current']}: every install would be told it is "
-                f"unsupported with nothing newer to move to")
-
     require(shipped is not None,
             "last shipped version is required; monotonicity cannot be inferred")
     if shipped is not None and current is not None and current <= shipped:
