@@ -46,10 +46,6 @@ fn appearance_code<S: serde::Serializer>(
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostEvent {
-    // --- Account ---
-    AccountSettings,
-    AccountSignin,
-
     // --- Boosts (per-site CSS) ---
     BoostDeleted {
         origin: String,

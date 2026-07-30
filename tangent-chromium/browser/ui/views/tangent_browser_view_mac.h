@@ -354,17 +354,6 @@ void SetArchivedTabsGpuiMac(uintptr_t handle,
 void SetReadingListGpuiMac(
     uintptr_t handle,
     const std::vector<GpuiReadingListEntryInfo>& entries);
-// Push this window's Google account state (signed-in identity + a coarse sync
-// state) to GPUI. `avatar_png` is the profile photo (empty -> GPUI draws a
-// monogram); `sync_state`: 0=off 1=on 2=paused 3=error. Mirrors the scalar
-// pushes but carries strings + one optional PNG blob (like set_reading_list's
-// blob, not an array).
-void SetAccountGpuiMac(uintptr_t handle,
-                       bool signed_in,
-                       const std::string& email,
-                       const std::string& name,
-                       const std::vector<uint8_t>& avatar_png,
-                       uint8_t sync_state);
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
 void WindowSetSealedSpaceGpuiMac(uintptr_t handle,
                                  const uint8_t* space_id,

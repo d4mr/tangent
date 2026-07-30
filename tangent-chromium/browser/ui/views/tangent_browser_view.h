@@ -63,7 +63,6 @@ enum class SelectionOutcome;
 enum class TabSelectionOutcome;
 }  // namespace workspace
 
-class TangentAccountController;
 class TangentBrowserViewLayout;
 class TangentDownloadsController;
 class TangentDevToolsDockPresenter;
@@ -680,8 +679,6 @@ class TangentBrowserView : public BrowserView,
   void OnEventSiteSettingsRequested(const base::DictValue& event);
   void OnEventExtensionContextRequested(const base::DictValue& event);
   void OnEventExtensionPinToggled(const base::DictValue& event);
-  void OnEventAccountSignin(const base::DictValue& event);
-  void OnEventAccountSettings(const base::DictValue& event);
   void OnEventHistoryOpened(const base::DictValue& event);
   void OnEventHistoryClosed(const base::DictValue& event);
   void OnEventHistoryQuery(const base::DictValue& event);
@@ -925,7 +922,6 @@ class TangentBrowserView : public BrowserView,
   // raw_ptr back-reference into this view), created in InitGpuiBridge once
   // the bridge is live. Each owns its feature's observers/state and pushes
   // its own GPUI state; the OnEvent* dispatch methods forward to them.
-  std::unique_ptr<TangentAccountController> account_controller_;
   std::unique_ptr<TangentDownloadsController> downloads_controller_;
   // Hi-res favicon supply for the tab/saved-tab pushes: per-host async
   // FaviconService lookup + page icon download, cached; created just before

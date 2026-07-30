@@ -458,16 +458,6 @@ void tangent_gpui_window_set_profile_creation_result(
 /* URL bar text (e.g. while a navigation is in flight). */
 void tangent_gpui_window_set_url_text(void* window, const char* url);
 
-/* Set ONE window's Google account state (host-pushed per profile). Strings
- * only valid for the call. sync_state: 0=off, 1=on, 2=paused, 3=error. */
-void tangent_gpui_window_set_account(void* window,
-                                     bool signed_in,
-                                     const char* email,
-                                     const char* name,
-                                     const uint8_t* avatar_png,
-                                     size_t avatar_len,
-                                     uint8_t sync_state);
-
 /* Update a window's nav-cluster state (active tab's back/forward stack). */
 void tangent_gpui_window_set_nav_state(void* window,
                                        bool can_go_back,

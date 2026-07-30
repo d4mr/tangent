@@ -35,8 +35,6 @@ source_set("tangent_browser_ui") {
     "browser/ui/tangent_startup.h",
     "browser/ui/tangent_toasts.cc",
     "browser/ui/tangent_toasts.h",
-    "browser/ui/views/tangent_account_controller.cc",
-    "browser/ui/views/tangent_account_controller.h",
     "browser/ui/views/tangent_browser_view.cc",
     "browser/ui/views/tangent_browser_view.h",
     "browser/ui/views/tangent_browser_view_layout.cc",

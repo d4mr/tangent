@@ -19,6 +19,7 @@
 #include <variant>
 
 #include "base/check.h"
+#include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/functional/callback.h"
 #include "base/json/json_writer.h"
@@ -44,9 +45,12 @@
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
+#include "chrome/browser/signin/account_consistency_mode_manager.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/sessions/session_service_factory.h"
 #include "chrome/browser/sessions/session_service_test_helper.h"
+#include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
@@ -54,10 +58,16 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/profiles/avatar_toolbar_button.h"
+#include "chrome/browser/ui/views/profiles/profile_picker_view.h"
+#include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/chrome_paths.h"
+#include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/ui_test_utils.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/prefs/pref_service.h"
@@ -66,8 +76,13 @@
 #include "components/sessions/core/session_command.h"
 #include "components/sessions/core/session_service_commands.h"
 #include "components/split_tabs/split_tab_id.h"
+#include "components/sync/base/command_line_switches.h"
+#include "components/sync/base/sync_util.h"
+#include "components/version_info/channel.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/webui_config_map.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
 #include "extensions/browser/api_test_utils.h"
 #include "extensions/browser/extension_action.h"
 #include "extensions/browser/extension_action_manager.h"
@@ -96,6 +111,7 @@
 #include "ui/base/models/list_selection_model.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 #include "url/url_constants.h"
 
 namespace tangent {
@@ -2472,6 +2488,229 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(switched.Get(), nullptr);
   EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), browser_count);
   base::RunLoop().RunUntilIdle();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ChromiumProfilePickerAndMacMenuAreUnreachable) {
+  base::RunLoop().RunUntilIdle();
+  ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
+      ProfilePicker::EntryPoint::kProfileMenuManageProfiles));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(ProfilePicker::IsOpen());
+  EXPECT_EQ([NSApp.mainMenu itemWithTag:IDC_PROFILE_MAIN_MENU], nil);
+  ProfilePicker::Hide();
+  base::RunLoop().RunUntilIdle();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ChromiumProfileAndGoogleAccountCommandsAreDisabled) {
+  base::RunLoop().RunUntilIdle();
+  for (int command : {
+           IDC_PROFILE_MENU_IN_APP_MENU,
+           IDC_SHOW_AVATAR_MENU,
+           IDC_CLOSE_PROFILE,
+           IDC_ADD_NEW_PROFILE,
+           IDC_MANAGE_CHROME_PROFILES,
+           IDC_MANAGE_GOOGLE_ACCOUNT,
+           IDC_SHOW_SIGNIN,
+           IDC_SHOW_SIGNIN_WHEN_PAUSED,
+           IDC_TURN_ON_SYNC,
+           IDC_SHOW_SYNC_SETTINGS,
+           IDC_SHOW_SYNC_PASSPHRASE_DIALOG,
+           IDC_RECENT_TABS_LOGIN_FOR_DEVICE_TABS,
+           IDC_SHOW_SAVE_LOCAL_CARD_SIGN_IN_PROMO_IF_APPLICABLE,
+           IDC_CLOSE_SIGN_IN_PROMO,
+       }) {
+    EXPECT_FALSE(chrome::IsCommandEnabled(browser(), command)) << command;
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ChromiumProfileMenusAndAvatarButtonAreAbsent) {
+  base::RunLoop().RunUntilIdle();
+  AppMenuModel app_menu(/*accelerator_provider=*/nullptr, browser());
+  app_menu.Init();
+  EXPECT_FALSE(
+      app_menu.GetIndexOfCommandId(IDC_PROFILE_MENU_IN_APP_MENU).has_value());
+
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  ASSERT_NE(browser_view, nullptr);
+  ASSERT_NE(browser_view->toolbar(), nullptr);
+  AvatarToolbarButton* avatar =
+      browser_view->toolbar()->avatar_toolbar_button();
+  ASSERT_NE(avatar, nullptr);
+  EXPECT_FALSE(avatar->GetVisible());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       OpenLinkInProfileContextMenuIsUnreachable) {
+  base::RunLoop().RunUntilIdle();
+  base::test::TestFuture<Profile*> profile_created;
+  ProfileManager::CreateMultiProfileAsync(u"Context Menu Target",
+                                          /*icon_index=*/0,
+                                          /*is_hidden=*/false,
+                                          profile_created.GetCallback());
+  Profile* secondary = profile_created.Get();
+  ASSERT_NE(secondary, nullptr);
+  ProfileAttributesEntry* entry =
+      g_browser_process->profile_manager()
+          ->GetProfileAttributesStorage()
+          .GetProfileAttributesWithPath(secondary->GetPath());
+  ASSERT_NE(entry, nullptr);
+  entry->SetActiveTimeToNow();
+  Browser* secondary_browser = CreateBrowser(secondary);
+  ASSERT_NE(secondary_browser, nullptr);
+  secondary_browser->window()->Show();
+  secondary_browser->window()->Activate();
+  base::RunLoop().RunUntilIdle();
+
+  content::ContextMenuParams params;
+  params.page_url = GURL("https://example.test/");
+  params.frame_url = params.page_url;
+  params.link_url = GURL("https://linked.example/");
+  params.unfiltered_link_url = params.link_url;
+  std::unique_ptr<TestRenderViewContextMenu> menu =
+      std::make_unique<TestRenderViewContextMenu>(
+          *browser()
+               ->tab_strip_model()
+               ->GetActiveWebContents()
+               ->GetPrimaryMainFrame(),
+          params);
+  menu->Init();
+  EXPECT_FALSE(menu->IsItemPresent(IDC_CONTENT_CONTEXT_OPENLINKINPROFILE));
+  EXPECT_FALSE(menu->IsItemInRangePresent(IDC_OPEN_LINK_IN_PROFILE_FIRST,
+                                          IDC_OPEN_LINK_IN_PROFILE_LAST));
+
+  NSMenu* dock_menu = [NSApp.delegate applicationDockMenu:NSApp];
+  for (NSMenuItem* item in dock_menu.itemArray) {
+    EXPECT_NE(item.action, @selector(switchToProfileFromDock:));
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ChromiumProfileSigninAndSyncWebUIsAreUnregistered) {
+  base::RunLoop().RunUntilIdle();
+  content::WebUIConfigMap& configs =
+      content::WebUIConfigMap::GetInstance();
+  const std::vector<content::WebUIConfigInfo> registered_configs =
+      configs.GetWebUIConfigList(browser()->profile());
+  auto is_registered = [&registered_configs](const char* url) {
+    const url::Origin origin = url::Origin::Create(GURL(url));
+    return std::any_of(
+        registered_configs.begin(), registered_configs.end(),
+        [&origin](const content::WebUIConfigInfo& config) {
+          return config.origin == origin;
+        });
+  };
+  for (const char* url : {
+           "chrome://profile-picker/",
+           "chrome://profile-internals/",
+           "chrome://profile-customization/",
+           "chrome://intro/",
+           "chrome://managed-user-profile-notice/",
+           "chrome://signin-error/",
+           "chrome://signin-email-confirmation/",
+           "chrome://signin-internals/",
+           "chrome://dice-web-signin-intercept/",
+           "chrome://feature-showcase/",
+           "chrome://signout-confirmation/",
+           "chrome://sync-confirmation/",
+           "chrome://history-sync-optin/",
+           "chrome://batch-upload/",
+           "chrome://sync-internals/",
+       }) {
+    EXPECT_FALSE(is_registered(url)) << url;
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ChromiumSettingsProfileAndSyncRoutesAreRejected) {
+  base::RunLoop().RunUntilIdle();
+  content::WebUIConfigMap& configs =
+      content::WebUIConfigMap::GetInstance();
+  EXPECT_NE(configs.GetConfig(browser()->profile(),
+                              GURL(chrome::kChromeUISettingsURL)),
+            nullptr);
+  for (const char* url : {
+           "chrome://settings/people",
+           "chrome://settings/manageProfile",
+           "chrome://settings/account",
+           "chrome://settings/googleServices",
+           "chrome://settings/signOut",
+           "chrome://settings/syncSetup",
+           "chrome://settings/syncSetup/advanced",
+       }) {
+    EXPECT_EQ(configs.GetConfig(browser()->profile(), GURL(url)), nullptr)
+        << url;
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       GoogleAccountConsistencyIsDisabled) {
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(AccountConsistencyModeManager::GetMethodForProfile(
+                browser()->profile()),
+            signin::AccountConsistencyMethod::kDisabled);
+  EXPECT_FALSE(AccountConsistencyModeManager::IsDiceEnabledForProfile(
+      browser()->profile()));
+  EXPECT_FALSE(AccountConsistencyModeManager::IsMirrorEnabledForProfile(
+      browser()->profile()));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       HistorySyncPromoIsNotRegistered) {
+  base::RunLoop().RunUntilIdle();
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL(chrome::kChromeUIHistoryURL)));
+  content::WebContents* contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_NE(contents, nullptr);
+  EXPECT_EQ(content::EvalJs(
+                contents,
+                R"JS(
+                  (() => {
+                    if (customElements.get('history-sync-promo') !==
+                        undefined) {
+                      return false;
+                    }
+                    const manager =
+                        customElements.get('history-synced-device-manager');
+                    return manager !== undefined &&
+                        manager.prototype.onTurnOnSyncClick_ === undefined &&
+                        manager.prototype.onTurnOnHistorySyncClick_ ===
+                            undefined;
+                  })()
+                )JS"),
+            true);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SyncRequiresAnExplicitNonGoogleTransport) {
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(base::CommandLine::ForCurrentProcess()->HasSwitch(
+      syncer::kSyncServiceURL));
+  EXPECT_FALSE(syncer::IsSyncAllowedByFlag());
+  EXPECT_TRUE(syncer::GetSyncServiceURL(
+                  *base::CommandLine::ForCurrentProcess(),
+                  version_info::Channel::UNKNOWN)
+                  .is_empty());
+  EXPECT_EQ(SyncServiceFactory::GetForProfile(browser()->profile()), nullptr);
+
+  base::CommandLine google_transport(base::CommandLine::NO_PROGRAM);
+  google_transport.AppendSwitchASCII(
+      syncer::kSyncServiceURL,
+      "https://clients4.google.com/chrome-sync/command/");
+  EXPECT_TRUE(syncer::GetSyncServiceURL(google_transport,
+                                        version_info::Channel::UNKNOWN)
+                  .is_empty());
+
+  base::CommandLine future_transport(base::CommandLine::NO_PROGRAM);
+  future_transport.AppendSwitchASCII(
+      syncer::kSyncServiceURL,
+      "https://sync.example.test/chrome-sync/command/");
+  EXPECT_EQ(syncer::GetSyncServiceURL(future_transport,
+                                      version_info::Channel::UNKNOWN),
+            GURL("https://sync.example.test/chrome-sync/command/"));
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

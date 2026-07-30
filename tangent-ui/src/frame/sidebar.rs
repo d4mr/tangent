@@ -192,10 +192,6 @@ pub(super) struct SidebarView {
     /// Library enter/exit slide clock (the strip sliding over/off the
     /// library beneath); the exit drains `WindowState::library` at t=1.
     lib_clock: AnimClock,
-    /// Account popover (rail avatar chip) open-latched. The chip is parked
-    /// (dead code) so this is currently never set; if the chip returns, note
-    /// the popover's dismiss backdrop now clips to the sidebar.
-    pub(super) acct_popover: bool,
     /// Root-written mirrors, refreshed (dedup) every root render: the active
     /// space's brightened seed accent (split-pair rail — the accent math
     /// lives on the root, `BrowserFrame::active_space_accent` in
@@ -397,7 +393,6 @@ impl SidebarView {
             dl_sheet_hover: Transient::new(library::DL_HOVER_HOLD),
             dl_hover_gone: Transient::new(library::DL_HOVER_GRACE),
             lib_clock: AnimClock::new(),
-            acct_popover: false,
             space_accent: None,
             palette_mode: PaletteMode::Closed,
             swipe_ui,
@@ -439,14 +434,12 @@ impl SidebarView {
     /// (the `dl_hover_gone` bug; before it, 37315f5).
     pub(super) fn drag_zone_suppressed(&self) -> bool {
         // `downloads_panel` is an explicit open/close state machine (user
-        // click to open, Esc/close to drain); `acct_popover` is a latch with
-        // a dismiss backdrop (account.rs) and is currently parked. The three
-        // hover terms are Transients: TTL-bounded by construction.
+        // click to open, Esc/close to drain). The three hover terms are
+        // Transients: TTL-bounded by construction.
         self.downloads_panel.is_some()
             || self.dl_zone_hover.is_live()
             || self.dl_sheet_hover.is_live()
             || self.dl_hover_gone.is_live()
-            || self.acct_popover
     }
 
     /// The tokens for the surface being rendered RIGHT NOW: the per-column
@@ -2762,7 +2755,7 @@ impl Render for SidebarView {
             } else {
                 0.0
             };
-        let mut root = div()
+        let root = div()
             .id("sidebar-view")
             .relative()
             .size_full()
@@ -3122,20 +3115,6 @@ impl Render for SidebarView {
             // Downloads hover sheet: sidebar-level so it occludes the
             // strip rows and stays interactive under the pointer.
             .children(self.render_downloads_sheet(cx));
-
-        // Account popover (rail avatar chip): a context-menu panel over a
-        // dismiss backdrop. NOTE: now that it renders inside this view, the
-        // backdrop clips to the sidebar (the chip itself is parked dead code,
-        // so this surface is currently unreachable).
-        if self.acct_popover {
-            let account = self.state.borrow().account.clone();
-            match account {
-                Some(account) if account.signed_in => {
-                    root = root.child(self.render_account_popover(&account, cx));
-                }
-                _ => self.acct_popover = false,
-            }
-        }
 
         root
     }

@@ -16,8 +16,6 @@
 
 namespace tangent::events {
 
-inline constexpr std::string_view kAccountSettings = "account_settings";
-inline constexpr std::string_view kAccountSignin = "account_signin";
 inline constexpr std::string_view kBoostDeleted = "boost_deleted";
 inline constexpr std::string_view kBoostEditorRequested = "boost_editor_requested";
 inline constexpr std::string_view kBoostSaved = "boost_saved";
@@ -98,9 +96,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 81> kAll = {
-    kAccountSettings,
-    kAccountSignin,
+inline constexpr std::array<std::string_view, 79> kAll = {
     kBoostDeleted,
     kBoostEditorRequested,
     kBoostSaved,

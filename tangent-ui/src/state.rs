@@ -417,36 +417,6 @@ pub struct DownloadsPanel {
     pub filter_open: bool,
 }
 
-/// The window profile's sync engine state (host pushes u8: 0=off 1=on 2=paused
-/// 3=error). Only Paused/Error surface a tell on the rail chip.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum SyncState {
-    Off,
-    On,
-    Paused,
-    Error,
-}
-
-impl SyncState {
-    pub fn from_u8(n: u8) -> Self {
-        match n {
-            1 => SyncState::On,
-            2 => SyncState::Paused,
-            3 => SyncState::Error,
-            _ => SyncState::Off,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Account {
-    pub signed_in: bool,
-    pub name: String,
-    pub email: String,
-    pub avatar_png: Option<Arc<Vec<u8>>>,
-    pub sync_state: SyncState,
-}
-
 /// What kind of omnibox match a [`PaletteSuggestion`] is (drives the row's
 /// leading glyph). Maps the FFI `kind` byte: 0 url, 1 search, 2 history.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -618,8 +588,6 @@ pub struct WindowState {
     /// The profile's Reading List entries (newest-first), pushed by the host's
     /// ReadingListBridge. Rendered as a collapsible sidebar section.
     pub reading_list: Vec<ReadingListEntry>,
-    /// The window profile's Google account (None = not yet pushed / loading).
-    pub account: Option<Account>,
     /// The last-pushed History result set (newest-first) + the open browse panel.
     pub history: Vec<HistoryEntry>,
     /// Start of local today (unix secs) + today's packed yyyymmdd, for the
@@ -791,7 +759,6 @@ impl WindowState {
             zoom_percent: 100,
             local_hour: 255,
             reading_list: Vec::new(),
-            account: None,
             history: Vec::new(),
             history_midnight_unix_sec: 0,
             history_today_ymd: 0,

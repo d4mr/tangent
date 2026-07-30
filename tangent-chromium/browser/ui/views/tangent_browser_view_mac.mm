@@ -518,15 +518,6 @@ using WindowSetArchivedTabsFn = void (*)(void* window,
 using WindowSetReadingListFn = void (*)(void* window,
                                         const FFIReadingListEntry* entries,
                                         size_t count);
-// Fixed scalars + strings + one optional PNG blob (NOT an array). Natural
-// alignment; Rust's extern "C" fn mirrors the argument list field-for-field.
-using WindowSetAccountFn = void (*)(void* window,
-                                    bool signed_in,
-                                    const char* email,
-                                    const char* name,
-                                    const uint8_t* avatar_png,
-                                    size_t avatar_len,
-                                    uint8_t sync_state);
 using WindowSetActiveSpaceFn = void (*)(void* window, const uint8_t* space_id);
 using WindowSetSealedSpaceFn =
     void (*)(void* window, const uint8_t* space_id, bool sealed);
@@ -677,7 +668,6 @@ struct TangentGpuiApi {
   WindowSetSavedTabsFn window_set_saved_tabs = nullptr;
   WindowSetArchivedTabsFn window_set_archived_tabs = nullptr;
   WindowSetReadingListFn window_set_reading_list = nullptr;
-  WindowSetAccountFn window_set_account = nullptr;
   WindowSetActiveSpaceFn window_set_active_space = nullptr;
   WindowSetSealedSpaceFn window_set_sealed_space = nullptr;
   WindowSetSpaceSelectionRequestResultFn
@@ -899,7 +889,6 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_archived_tabs, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_reading_list, /*is_required=*/false),
-      TANGENT_GPUI_SYMBOL(window_set_account, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_active_space, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_sealed_space, /*is_required=*/true),
       TANGENT_GPUI_SYMBOL(window_set_space_selection_request_result,
@@ -1002,8 +991,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x023e7479f591ea37ull, 0x24e200dfb08284c1ull, 0x0c1a9afb167c7345ull,
-        0xdaeb64ec90a2ea6bull, 0x31c8f22b0e75aa6eull,
+        0x023e7479f591ea37ull, 0x24e200dfb08284c1ull, 0x5446114b616109f9ull,
+        0xfa114d75d5fb1dc3ull, 0x0a2601cc7fe86377ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2091,25 +2080,6 @@ void SetReadingListGpuiMac(
   g_api.window_set_reading_list(
       reinterpret_cast<void*>(handle),
       ffi_entries.empty() ? nullptr : ffi_entries.data(), ffi_entries.size());
-}
-
-void SetAccountGpuiMac(uintptr_t handle,
-                       bool signed_in,
-                       const std::string& email,
-                       const std::string& name,
-                       const std::vector<uint8_t>& avatar_png,
-                       uint8_t sync_state) {
-  if (!handle || !g_api.window_set_account) {
-    return;
-  }
-  // email/name are always valid C strings ("" when signed out; the Rust side
-  // maps null/"" to an empty String either way). The PNG bytes point directly
-  // at the caller's std::vector, which outlives this call; Rust copies during
-  // the call.
-  g_api.window_set_account(reinterpret_cast<void*>(handle), signed_in,
-                           email.c_str(), name.c_str(),
-                           avatar_png.empty() ? nullptr : avatar_png.data(),
-                           avatar_png.size(), sync_state);
 }
 
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {

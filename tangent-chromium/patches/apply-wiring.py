@@ -18,6 +18,42 @@ import sys
 
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
+PROFILE_SIGNIN_SYNC_STOCK_PATHS = [
+    "chrome/browser/app_controller_mac.mm",
+    "chrome/browser/renderer_context_menu/render_view_context_menu.cc",
+    "chrome/browser/resources/history/BUILD.gn",
+    "chrome/browser/resources/history/app.html.ts",
+    "chrome/browser/resources/history/app.ts",
+    "chrome/browser/resources/history/browser_service.ts",
+    "chrome/browser/resources/history/synced_device_manager.html.ts",
+    "chrome/browser/resources/history/synced_device_manager.ts",
+    "chrome/browser/resources/settings/ai_page/ai_suggestions_page.html",
+    "chrome/browser/resources/settings/ai_page/ai_suggestions_page.ts",
+    "chrome/browser/resources/settings/page_visibility.ts",
+    "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.html",
+    "chrome/browser/resources/settings/privacy_page/privacy_guide/privacy_guide_page.ts",
+    "chrome/browser/resources/settings/route.ts",
+    "chrome/browser/resources/settings/your_saved_info_page/your_saved_info_page.html",
+    "chrome/browser/resources/settings/your_saved_info_page/your_saved_info_page.ts",
+    "chrome/browser/signin/account_consistency_mode_manager.cc",
+    "chrome/browser/signin/signin_promo_util.cc",
+    "chrome/browser/ui/browser_command_controller.cc",
+    "chrome/browser/ui/cocoa/main_menu_builder.mm",
+    "chrome/browser/ui/toolbar/app_menu_model.cc",
+    "chrome/browser/ui/views/profiles/profile_picker_view.cc",
+    "chrome/browser/ui/views/toolbar/toolbar_view.cc",
+    "chrome/browser/ui/webui/chrome_web_ui_configs.cc",
+    "chrome/browser/ui/webui/history/browsing_history_handler.cc",
+    "chrome/browser/ui/webui/history/history_login_handler.cc",
+    "chrome/browser/ui/webui/history/history_login_handler.h",
+    "chrome/browser/ui/webui/settings/settings_ui.cc",
+    "chrome/browser/ui/webui/settings/settings_ui.h",
+    "chrome/test/data/webui/history/history_synced_tabs_test.ts",
+    "components/sync/base/command_line_switches.cc",
+    "components/sync/base/command_line_switches.h",
+    "components/sync/base/sync_util.cc",
+]
+
 # Cohesive Chromium-component extensions are kept as normal unified patches
 # instead of dozens of string replacements. Each patch has a durable marker,
 # is applied exactly once, and fails closed if the pinned upstream tree no
@@ -1601,8 +1637,6 @@ EDITS = [
         "chrome/browser/ui/BUILD.gn",
         '      "//tangent/browser/ui/views/tangent_browser_view_layout.h",\n',
         '      "//tangent/browser/ui/views/tangent_browser_view_layout.h",\n'
-        '      "//tangent/browser/ui/views/tangent_account_controller.cc",\n'
-        '      "//tangent/browser/ui/views/tangent_account_controller.h",\n'
         '      "//tangent/browser/ui/views/tangent_downloads_controller.cc",\n'
         '      "//tangent/browser/ui/views/tangent_downloads_controller.h",\n'
         '      "//tangent/browser/ui/views/tangent_history_controller.cc",\n'
@@ -4358,6 +4392,19 @@ def main() -> int:
             return 1
         path.write_text(text.replace(anchor, insertion, 1))
         print(f"patched: {rel_path}")
+
+    removal_script = pathlib.Path(__file__).resolve().parent / (
+        "remove-profile-signin-sync-surfaces.py")
+    result = subprocess.run(
+        [sys.executable, str(removal_script), str(src)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        return result.returncode
+    print(result.stdout, end="")
     print("done — rebuild with: autoninja -C out/Tangent chrome")
     return 0
 

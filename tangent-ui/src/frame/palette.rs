@@ -592,21 +592,6 @@ impl PaletteView {
                 label != "New Space" && label != "Boost This Site" && label != "Add to Reading List"
             });
         }
-        if let Some(account) = self.state.borrow().account.as_ref() {
-            if account.signed_in {
-                commands.push((
-                    "Account Settings".into(),
-                    "account settings sync google profile sign out".into(),
-                    crate::icons::USER_ROUND,
-                ));
-            } else {
-                commands.push((
-                    "Sign in to Google".into(),
-                    "sign in account google sync login".into(),
-                    crate::icons::USER_ROUND,
-                ));
-            }
-        }
         commands
     }
 
@@ -737,8 +722,6 @@ impl PaletteView {
             "Boost This Site" => self.bridge.emit(HostEvent::BoostEditorRequested),
             // Host adds the active tab's URL+title to the profile's ReadingList.
             "Add to Reading List" => self.bridge.emit(HostEvent::ReadingListAdd),
-            "Sign in to Google" => self.bridge.emit(HostEvent::AccountSignin),
-            "Account Settings" => self.bridge.emit(HostEvent::AccountSettings),
             "Picture in Picture" => self.bridge.emit(HostEvent::PipToggle),
             // Chromium's own WebUI pages carry the deep settings surface; the
             // host resolves these through the same navigate path as typed URLs.

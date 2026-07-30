@@ -29,7 +29,6 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 
-mod account;
 mod anim;
 mod drag;
 mod drag_regions;

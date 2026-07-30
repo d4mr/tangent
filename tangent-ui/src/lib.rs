@@ -763,28 +763,6 @@ ffi_window_list_setter! {
         }
 }
 
-ffi_window_setter! {
-    /// Set ONE window's Google account state (host-pushed per profile). Strings
-    /// only valid for the call — copy. `sync_state`: 0=off 1=on 2=paused 3=error.
-    fn tangent_gpui_window_set_account(
-        signed_in: bool,
-        email: *const c_char,
-        name: *const c_char,
-        avatar_png: *const u8,
-        avatar_len: usize,
-        sync_state: u8,
-    ) => |state| {
-        state.account = Some(crate::state::Account {
-            signed_in,
-            name: c_str_to_string(name),
-            email: c_str_to_string(email),
-            avatar_png: copy_png(avatar_png, avatar_len),
-            sync_state: crate::state::SyncState::from_u8(sync_state),
-        });
-        true
-    }
-}
-
 ffi_window_list_setter! {
     /// Replace ONE window's extension toolbar actions (host-pushed for the active
     /// tab). Storage + copy only; the URL strip renders the action buttons.
@@ -2039,9 +2017,9 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
     0x023e_7479_f591_ea37,
     0x24e2_00df_b082_84c1,
-    0x0c1a_9afb_167c_7345,
-    0xdaeb_64ec_90a2_ea6b,
-    0x31c8_f22b_0e75_aa6e,
+    0x5446_114b_6161_09f9,
+    0xfa11_4d75_d5fb_1dc3,
+    0x0a26_01cc_7fe8_6377,
 ];
 
 trait AbiFingerprintType {

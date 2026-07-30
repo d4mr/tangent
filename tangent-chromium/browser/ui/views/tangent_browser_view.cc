@@ -130,7 +130,6 @@
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/tangent_event_names.h"
 #include "tangent/browser/ui/views/space_selection_request_receipt.h"
-#include "tangent/browser/ui/views/tangent_account_controller.h"
 #include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
@@ -3196,23 +3195,6 @@ void TangentBrowserView::SurfaceBoostPersistenceFailure(
                                      base::UTF8ToUTF16(error));
 }
 
-void TangentBrowserView::OnEventAccountSignin(const base::DictValue&) {
-  // Signed-out chip click, or the "sync paused — sign in again" row: open a
-  // real Chrome sign-in / re-auth surface for this window's profile. The
-  // eventual account push flips the chip (no optimistic state here).
-  if (account_controller_) {
-    account_controller_->HandleAccountSignin();
-  }
-}
-
-void TangentBrowserView::OnEventAccountSettings(const base::DictValue&) {
-  // "Account settings" row / sync-error row: open chrome://settings/people in
-  // a new tab of this window's profile.
-  if (account_controller_) {
-    account_controller_->HandleAccountSettings();
-  }
-}
-
 void TangentBrowserView::OnEventHistoryOpened(const base::DictValue&) {
   // History browse panel opened: grab keys + island mouse, then run the
   // initial empty-query fetch.
@@ -5067,10 +5049,6 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   // This method is the profile-bound feature seam for a viewport. A space
   // switch does not recreate the visible Browser, so every per-profile service
   // observation must follow the displayed context explicitly.
-  if (account_controller_) {
-    account_controller_->RebindProfile(profile);
-    account_controller_->SyncAccountToGpui();
-  }
   if (downloads_controller_) {
     downloads_controller_->RebindProfile(profile);
   }
@@ -7047,12 +7025,9 @@ bool TangentBrowserView::InitGpuiBridge() {
     // extension accelerator registry) is still under construction here. The
     // viewport Browser's profile is not necessarily displayed.
     // Per-feature controllers (the ReadingListBridge shape: owned here, each
-    // holding a raw_ptr back-reference). The account controller observes the
-    // profile's IdentityManager + SyncService and pushes the chip once at
-    // construction; the downloads controller observes the DownloadManager and
-    // warms DownloadHistory. History / palette controllers are passive until
-    // their GPUI events arrive.
-    account_controller_ = std::make_unique<TangentAccountController>(this);
+    // holding a raw_ptr back-reference). The downloads controller observes the
+    // DownloadManager and warms DownloadHistory. History / palette controllers
+    // are passive until their GPUI events arrive.
     downloads_controller_ = std::make_unique<TangentDownloadsController>(this);
     history_controller_ = std::make_unique<TangentHistoryController>(this);
     palette_controller_ =
