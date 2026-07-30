@@ -96,6 +96,24 @@ def wired_files(root: Path) -> set[str]:
     return wired
 
 
+def linked_paths(root: Path) -> set[str]:
+    """Paths link-tangent.sh materializes as symlinks into the checkout.
+
+    Branding is wired by SYMLINK, not by editing a stock file: Chromium
+    resolves branded assets through literal directories named `tangent` at
+    four fixed locations, and owning them as links keeps one owner and avoids
+    committing binaries into the Chromium checkout. link-tangent.sh is
+    therefore a wiring script too, and its targets are reproducible on any
+    machine that runs it -- so they must not be reported as local-only edits.
+    Without this the branding links and this gate flatly contradict each other,
+    and the contradiction only appears once both exist.
+    """
+    script = root / "scripts" / "link-tangent.sh"
+    if not script.is_file():
+        return set()
+    return set(re.findall(r'link_into\s+"([^"]+)"', script.read_text()))
+
+
 def replay_wiring(root: Path,
                   chromium_src: Path,
                   wired: set[str]) -> Path:
@@ -187,7 +205,10 @@ def main() -> int:
 
     modified, untracked = checkout_stock_changes(chromium_src)
     wired = wired_files(root)
-    uncaptured = [path for path in modified if path not in wired]
+    linked = linked_paths(root)
+    uncaptured = [path for path in modified
+                  if path not in wired and path not in linked]
+    untracked = [path for path in untracked if path not in linked]
 
     if uncaptured or untracked:
         print(

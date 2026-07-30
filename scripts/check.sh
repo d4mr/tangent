@@ -41,6 +41,23 @@ cd "$PROJECT_ROOT"
 for script in scripts/*.sh scripts/lib/*.sh; do
     bash -n "$script"
 done
+
+# `bash -n` is a PARSER. It happily accepts a reference to a variable that is
+# never assigned, so under `set -u` the script dies at runtime instead. In a
+# build script that can happen after Chromium has compiled. Only these two
+# checks are enabled, so this stays a gate for that failure and not a style
+# cleanup. Its limit:
+# shellcheck assumes an ALL-CAPS unassigned name is an environment variable, so
+# SC2154 covers lowercase locals and an all-caps typo is caught only when a
+# similar name is assigned nearby (SC2153). check_shellcheck_gate_test.py pins
+# both halves and that boundary.
+if ! command -v shellcheck >/dev/null 2>&1; then
+    echo "ERROR: shellcheck is required (brew install shellcheck)." >&2
+    exit 1
+fi
+shellcheck --include=SC2153,SC2154 scripts/*.sh scripts/lib/*.sh
+python3 scripts/check_shellcheck_gate_test.py
+
 git diff --check
 
 python3 scripts/check_wiring_complete_test.py

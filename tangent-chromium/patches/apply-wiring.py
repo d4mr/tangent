@@ -12,6 +12,7 @@ Revert with:  git checkout -- chrome/browser/ui/BUILD.gn \
 """
 
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -3726,6 +3727,28 @@ EDITS = [
 ]
 
 
+def reflowed_marker_present(marker: str, text: str) -> bool:
+    """Whether `marker` is present once line wrapping is ignored.
+
+    A wired tree gets clang-formatted, and the formatter reflows our inserted
+    calls: `"group", &error` becomes `"group",\\n            &error`. An exact
+    containment test then reports NOT-applied on a tree that is in fact fully
+    wired, and since the anchor is gone too the run dies with a misleading
+    "Upstream changed". That made this script single-shot -- it could wire a
+    pristine checkout but not re-run to add newly captured hunks, which is
+    exactly what you do after pulling wiring from another branch.
+
+    This is deliberately consulted ONLY when the exact marker is absent AND the
+    anchor is absent. Several markers are quotations of stock code that the
+    replacement merely relocates, so a whitespace-insensitive test applied
+    up front matches pristine input and silently skips real work -- exactly
+    the false "already applied" that would leave a hunk unwired. Anchors are
+    always matched exactly, because insertion is a literal substitution.
+    """
+    collapse = lambda value: re.sub(r"\s+", " ", value).strip()
+    return collapse(marker) in collapse(text)
+
+
 def main() -> int:
     if len(sys.argv) > 2:
         print(f"usage: {pathlib.Path(sys.argv[0]).name} [chromium-src]", file=sys.stderr)
@@ -3777,6 +3800,10 @@ def main() -> int:
             print(f"already applied: {rel_path} ({applied_marker})")
             continue
         if anchor not in text:
+            if reflowed_marker_present(applied_marker, text):
+                print(f"already applied (reflowed): {rel_path} "
+                      f"({applied_marker})")
+                continue
             print(f"ERROR: anchor not found in {rel_path}:\n{anchor!r}")
             print("Upstream changed; update this script's anchors.")
             return 1

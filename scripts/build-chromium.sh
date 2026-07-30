@@ -46,7 +46,16 @@ fi
 # Versions/<version>/Libraries directory. A standalone Rust build remains
 # available for fast dev iteration, but it cannot silently change the dylib
 # already captured in an app bundle.
-if [ "$BUILD_TARGET" = "chrome" ]; then
+# Multi-target invocations (test-all.sh builds chrome, unit_tests and
+# tangent_browser_tests in one pass) must still take this path when chrome is
+# among the targets, so match the array rather than a single value.
+building_chrome=0
+for target in "${BUILD_TARGETS[@]}"; do
+    if [ "$target" = "chrome" ]; then
+        building_chrome=1
+    fi
+done
+if [ "$building_chrome" -eq 1 ]; then
     TANGENT_APP_PATTERN="$CHROMIUM_SRC/$BUILD_DIR/Chromium.app"
     wait_reported=0
     while pgrep -f "$TANGENT_APP_PATTERN" >/dev/null 2>&1; do
