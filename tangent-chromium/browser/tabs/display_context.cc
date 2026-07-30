@@ -125,6 +125,8 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   // deactivation. BrowserWindowInterface::IsActive() is only the input event
   // observed by TangentBrowserView; projections never read it directly.
   result.focused = viewport_record && viewport_record->focused;
+  result.last_focus_rank =
+      viewport_record ? viewport_record->last_focus_rank : 0;
   if (!result.viewport_browser) {
     return result;
   }
@@ -144,12 +146,12 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
     return result;
   }
   result.profile_key = space->profile_key.value();
-  // The committed space host. With space_id derived from the same committed
-  // record, the old IsCommittedPresentation cross-check is tautological; a
-  // hostless committed space (empty space, Landing pending its first tab)
-  // fails closed with a null owner, as before.
+  // The committed space host is optional: a favorite may be displayed from a
+  // hostless committed space. Space-scoped semantics retain owner_browser
+  // when present; generic tab/page semantics resolve the displayed instance's
+  // physical host independently below.
   result.owner_browser = service->CommittedSpaceBrowser(result.viewport_id);
-  if (!result.owner_browser ||
+  if (result.owner_browser &&
       result.owner_browser->profile()->GetBaseName().AsUTF8Unsafe() !=
           result.profile_key) {
     result.owner_browser = nullptr;
@@ -162,7 +164,6 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
     result.owner_browser = nullptr;
     return result;
   }
-  result.profile = result.owner_browser->profile();
   // What this viewport displays is its own DISPLAYED tab, not the host's single active tab: several
   // viewports may project the same owner with different tabs. The service
   // resolves the recorded displayed tab in the host model (falling back to
@@ -172,11 +173,38 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   // the committed space host normally, the profile's FAVORITES host for a
   // displayed favorite. Generic tab/page commands route here.
   if (result.contents) {
-    result.contents_host =
-        service->DisplayedTabIsFavorite(result.viewport_id)
-            ? service->FavoritesHostBrowser(result.viewport_id)
-            : result.owner_browser.get();
+    const std::string displayed_tab_id =
+        service->DisplayedTabId(result.viewport_id);
+    if (!displayed_tab_id.empty()) {
+      // Reuse the one viewport-scoped host-resolution gateway introduced for
+      // context commands. It spans the committed space and favorites hosts,
+      // detects duplicate live identity, and remains valid when the space
+      // itself has no host.
+      const TangentWorkspaceService::TabContextTarget target =
+          service->ResolveTabContextTarget(result.viewport_id,
+                                           displayed_tab_id);
+      if (!target.host || target.contents != result.contents ||
+          target.is_favorite !=
+              service->DisplayedTabIsFavorite(result.viewport_id)) {
+        result.owner_browser = nullptr;
+        result.contents = nullptr;
+        return result;
+      }
+      result.contents_host = target.host;
+    } else {
+      result.contents_host = result.owner_browser;
+    }
   }
+  Browser* profile_host = result.contents_host ? result.contents_host.get()
+                                               : result.owner_browser.get();
+  if (!profile_host || profile_host->profile()->GetBaseName().AsUTF8Unsafe() !=
+                           result.profile_key) {
+    result.owner_browser = nullptr;
+    result.contents_host = nullptr;
+    result.contents = nullptr;
+    return result;
+  }
+  result.profile = profile_host->profile();
   return result;
 }
 
@@ -212,18 +240,30 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
   // Validate the caller-held snapshot's own coherence first (cheap checks
   // that need no re-derivation).
   if (context.viewport_id.empty() || context.space_id.empty() ||
-      !context.viewport_browser || !context.owner_browser || !context.profile ||
-      context.owner_browser->IsDeleteScheduled() ||
-      context.owner_browser->IsAttemptingToCloseBrowser() ||
-      context.owner_browser->profile() != context.profile ||
+      !context.viewport_browser || !context.profile ||
       context.profile->GetBaseName().AsUTF8Unsafe() != context.profile_key ||
-      GetInternalBrowserRole(context.owner_browser->session_id().id()) !=
-          InternalBrowserRole::kSpace) {
+      (!context.owner_browser && !context.contents_host)) {
     return false;
   }
-  const InternalBrowserInfo* info =
-      GetInternalBrowserInfo(context.owner_browser->session_id().id());
-  if (!info || info->space_id != context.space_id) {
+  if (context.owner_browser) {
+    if (context.owner_browser->IsDeleteScheduled() ||
+        context.owner_browser->IsAttemptingToCloseBrowser() ||
+        context.owner_browser->profile() != context.profile ||
+        GetInternalBrowserRole(context.owner_browser->session_id().id()) !=
+            InternalBrowserRole::kSpace) {
+      return false;
+    }
+    const InternalBrowserInfo* info =
+        GetInternalBrowserInfo(context.owner_browser->session_id().id());
+    if (!info || info->space_id != context.space_id) {
+      return false;
+    }
+  } else if (!context.contents ||
+             !TangentWorkspaceService::GetInstance()->DisplayedTabIsFavorite(
+                 context.viewport_id) ||
+             context.contents_host->profile() != context.profile ||
+             GetInternalBrowserRole(context.contents_host->session_id().id()) !=
+                 InternalBrowserRole::kFavoritesHost) {
     return false;
   }
   // Resolve() derives commitment on every query (committed space, catalog
@@ -239,7 +279,8 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
       current.space_id != context.space_id ||
       current.owner_browser != context.owner_browser ||
       current.contents_host != context.contents_host ||
-      current.contents != context.contents) {
+      current.contents != context.contents ||
+      current.profile != context.profile) {
     return false;
   }
   if (!context.contents) {
@@ -311,15 +352,12 @@ DisplayContext DisplayContextRegistry::ForOwner(Browser* owner_browser) {
     return context.owner_browser == owner_browser ||
            context.contents_host == owner_browser;
   };
-  auto it = std::ranges::find_if(entries_, [&](const Entry& entry) {
-    const DisplayContext context = Resolve(entry);
-    return presents(context) && context.focused;
-  });
-  if (it == entries_.end()) {
-    it = std::ranges::find_if(
-        entries_, [&](const Entry& entry) { return presents(Resolve(entry)); });
+  for (DisplayContext& context : AllByFocusRecency()) {
+    if (presents(context)) {
+      return context;
+    }
   }
-  return it == entries_.end() ? DisplayContext() : Resolve(*it);
+  return {};
 }
 
 std::vector<DisplayContext> DisplayContextRegistry::ForProfile(
@@ -342,6 +380,18 @@ std::vector<DisplayContext> DisplayContextRegistry::All() {
   for (const Entry& entry : entries_) {
     contexts.push_back(Resolve(entry));
   }
+  return contexts;
+}
+
+std::vector<DisplayContext> DisplayContextRegistry::AllByFocusRecency() {
+  std::vector<DisplayContext> contexts = All();
+  std::ranges::stable_sort(
+      contexts, [](const DisplayContext& left, const DisplayContext& right) {
+        if (left.focused != right.focused) {
+          return left.focused;
+        }
+        return left.last_focus_rank > right.last_focus_rank;
+      });
   return contexts;
 }
 

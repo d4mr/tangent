@@ -4,6 +4,7 @@
 #ifndef TANGENT_BROWSER_TABS_DISPLAY_CONTEXT_H_
 #define TANGENT_BROWSER_TABS_DISPLAY_CONTEXT_H_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -31,7 +32,9 @@ struct DisplayContext {
   std::string profile_key;
   raw_ptr<Browser> viewport_browser = nullptr;
   // The committed SPACE host: space-scoped semantics (space membership,
-  // empty state, new-tab target) key off it.
+  // empty state, new-tab target) key off it. Null is valid only for a
+  // hostless committed space; a displayed favorite then resolves entirely
+  // through `contents_host`.
   raw_ptr<Browser> owner_browser = nullptr;
   // The Browser whose TabStripModel physically holds the displayed contents:
   // the committed space host normally, the profile's FAVORITES host when the
@@ -41,6 +44,7 @@ struct DisplayContext {
   raw_ptr<Profile> profile = nullptr;
   raw_ptr<content::WebContents> contents = nullptr;
   bool focused = false;
+  uint64_t last_focus_rank = 0;
 };
 
 // UI-thread registry for physical viewport identity, and a PURE derived lookup
@@ -82,14 +86,17 @@ class DisplayContextRegistry {
   // Resolves the viewport context presenting `owner_browser` — as its
   // committed space host, or as its physical contents host (the profile's
   // favorites host during a favorite display). When multiple viewports
-  // present it, resolves the focused viewport first. This preserves the
-  // originating user context after generic command routing has crossed into
-  // the presented Browser (the redirect seam re-enters the routing gate on
-  // the target's own command controller, so the favorites host must resolve
-  // here or every command routed to it would fail closed).
+  // present it, resolves the focused or most recently focused viewport first.
+  // This preserves the originating user context after generic command routing
+  // has crossed into the presented Browser (the redirect seam re-enters the
+  // routing gate on the target's own command controller, so the favorites
+  // host must resolve here or every command routed to it would fail closed).
   DisplayContext ForOwner(Browser* owner_browser);
   std::vector<DisplayContext> ForProfile(Profile* profile);
   std::vector<DisplayContext> All();
+  // Current focus first, then historical activation rank descending; stable
+  // registration order is only the tie-break for never-focused viewports.
+  std::vector<DisplayContext> AllByFocusRecency();
 
  private:
   friend class base::NoDestructor<DisplayContextRegistry>;

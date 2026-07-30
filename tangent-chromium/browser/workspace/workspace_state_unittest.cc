@@ -209,12 +209,16 @@ TEST(WorkspaceStateTest, FocusActivationMovesAndExpectedDeactivationClears) {
   ASSERT_EQ(state.SetFocusedViewport(Viewport(1)), Status::kOk);
   EXPECT_TRUE(state.FindViewport(Viewport(1))->focused);
   EXPECT_FALSE(state.FindViewport(Viewport(2))->focused);
+  const uint64_t first_rank = state.FindViewport(Viewport(1))->last_focus_rank;
+  EXPECT_GT(first_rank, 0u);
   EXPECT_EQ(state.ClearFocusedViewport(Viewport(2)), Status::kStaleRequest);
   EXPECT_TRUE(state.FindViewport(Viewport(1))->focused);
 
   ASSERT_EQ(state.SetFocusedViewport(Viewport(2)), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->focused);
   EXPECT_TRUE(state.FindViewport(Viewport(2))->focused);
+  const uint64_t second_rank = state.FindViewport(Viewport(2))->last_focus_rank;
+  EXPECT_GT(second_rank, first_rank);
   // A delayed deactivation from viewport 1 cannot clear viewport 2.
   EXPECT_EQ(state.ClearFocusedViewport(Viewport(1)), Status::kStaleRequest);
   EXPECT_TRUE(state.FindViewport(Viewport(2))->focused);
@@ -222,6 +226,8 @@ TEST(WorkspaceStateTest, FocusActivationMovesAndExpectedDeactivationClears) {
   ASSERT_EQ(state.ClearFocusedViewport(Viewport(2)), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->focused);
   EXPECT_FALSE(state.FindViewport(Viewport(2))->focused);
+  EXPECT_EQ(state.FindViewport(Viewport(1))->last_focus_rank, first_rank);
+  EXPECT_EQ(state.FindViewport(Viewport(2))->last_focus_rank, second_rank);
   ExpectValid(state);
 }
 

@@ -27,10 +27,11 @@
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
+#include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
@@ -41,6 +42,7 @@
 #include "chrome/browser/sessions/session_service_test_helper.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -70,6 +72,7 @@
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/test/tangent_invariants.h"
+#include "tangent/browser/ui/tangent_commands.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -1082,6 +1085,64 @@ IN_PROC_BROWSER_TEST_F(
       TangentExtensionApi::LogicalWindowId(favorite_contents);
   EXPECT_GT(logical_tab_id, 0);
   EXPECT_GT(logical_window_id, 0);
+  Browser* favorites_host =
+      TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+          browser()->profile());
+  ASSERT_NE(favorites_host, nullptr);
+  const DisplayContext context =
+      DisplayContextRegistry::GetInstance()->ForViewport(browser());
+  EXPECT_TRUE(DisplayContextRegistry::GetInstance()->IsCommitted(context));
+  EXPECT_EQ(context.contents, favorite_contents);
+  EXPECT_EQ(context.contents_host, favorites_host);
+  EXPECT_EQ(BrowserForUnhandledCommand(browser(), IDC_RELOAD), favorites_host);
+  EXPECT_TRUE(chrome::SupportsCommand(browser(), IDC_RELOAD));
+  EXPECT_TRUE(chrome::IsCommandEnabled(browser(), IDC_RELOAD));
+  EXPECT_TRUE(chrome::ExecuteCommand(browser(), IDC_RELOAD));
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    CurrentExtensionWindowRemainsMostRecentlyFocusedAfterDeactivation) {
+  const std::string first_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string second_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* first_host = AddBoundSpace(first_space);
+  Browser* second_host = AddBoundSpace(second_space);
+  ASSERT_NE(first_host, nullptr);
+  ASSERT_NE(second_host, nullptr);
+  const std::string first_tab = AddTab(first_host, /*foreground=*/true);
+  const std::string second_tab = AddTab(second_host, /*foreground=*/true);
+  SelectSpace(first_space);
+  SelectTab(first_tab);
+
+  TangentBrowserView* second_view = AddViewport();
+  base::test::TestFuture<SelectionOutcome> second_selected;
+  service_->SelectSpace(second_view->viewport_id(), second_space,
+                        second_selected.GetCallback());
+  ASSERT_EQ(second_selected.Get(), SelectionOutcome::kCommitted);
+  base::test::TestFuture<TabSelectionOutcome> second_tab_selected;
+  service_->SelectTab(second_view->viewport_id(), second_tab,
+                      second_tab_selected.GetCallback());
+  ASSERT_EQ(second_tab_selected.Get(), TabSelectionOutcome::kSelected);
+
+  base::test::TestFuture<Status> focused;
+  service_->SetFocusedViewport(second_view->viewport_id(),
+                               focused.GetCallback());
+  ASSERT_EQ(focused.Get(), Status::kOk);
+  base::test::TestFuture<Status> deactivated;
+  service_->ClearFocusedViewport(second_view->viewport_id(),
+                                 deactivated.GetCallback());
+  ASSERT_EQ(deactivated.Get(), Status::kOk);
+
+  extensions::WindowController* current =
+      TangentExtensionApi::ResolveCurrentWindow(browser()->profile(),
+                                                /*include_incognito=*/false);
+  ASSERT_NE(current, nullptr);
+  EXPECT_EQ(TangentExtensionApi::LogicalWindowId(current),
+            TangentExtensionApi::LogicalWindowId(
+                second_host->tab_strip_model()->GetActiveWebContents()));
   ExpectSystemInvariants();
 }
 

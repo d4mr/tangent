@@ -321,9 +321,9 @@ Browser* LiveSpaceHostById(const std::string& space_id) {
 
 Profile* LoadedProfileForKey(const std::string& profile_key);
 
-// The viewports committed to `space_id`, workspace-focused first, then
-// registration order. WorkspaceState is the only focus writer/read source;
-// DisplayContext::focused is its projection, never a direct IsActive() read.
+// The viewports committed to `space_id`, workspace-focused first, then most
+// recently focused. WorkspaceState is the only focus writer/read source;
+// DisplayContext focus/rank are projections, never direct IsActive() reads.
 // This is the physical-proxy order and the tiebreak for the appended displayed
 // favorite.
 std::vector<DisplayContext> CommittedContextsForSpace(
@@ -334,7 +334,7 @@ std::vector<DisplayContext> CommittedContextsForSpace(
     return result;
   }
   for (const DisplayContext& context :
-       DisplayContextRegistry::GetInstance()->All()) {
+       DisplayContextRegistry::GetInstance()->AllByFocusRecency()) {
     if (IsUnmountingViewport(context.viewport_id)) {
       continue;
     }
@@ -343,10 +343,6 @@ std::vector<DisplayContext> CommittedContextsForSpace(
     }
     result.push_back(context);
   }
-  std::ranges::stable_sort(
-      result, [](const DisplayContext& left, const DisplayContext& right) {
-        return left.focused && !right.focused;
-      });
   return result;
 }
 
@@ -627,11 +623,7 @@ std::optional<LogicalWindowSnapshot> CurrentWindowSnapshot(
   ExtensionTopology* topology = ExtensionTopology::GetInstance();
   TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
   std::vector<DisplayContext> contexts =
-      DisplayContextRegistry::GetInstance()->All();
-  std::ranges::stable_sort(
-      contexts, [](const DisplayContext& left, const DisplayContext& right) {
-        return left.focused && !right.focused;
-      });
+      DisplayContextRegistry::GetInstance()->AllByFocusRecency();
   for (const DisplayContext& context : contexts) {
     if (IsUnmountingViewport(context.viewport_id)) {
       continue;

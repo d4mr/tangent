@@ -187,6 +187,10 @@ struct ViewportRecord {
   std::map<SpaceId, DisplayedTab> last_displayed_by_space;
   std::optional<PendingSelection> pending;
   bool focused = false;
+  // Monotonic activation rank retained when app deactivation clears
+  // `focused`. This is the WorkspaceState-owned "most recently focused"
+  // product fact used by physical-proxy/current-window routing.
+  uint64_t last_focus_rank = 0;
   NativePresentationVerification native_presentation_verification =
       NativePresentationVerification::kVerified;
 
@@ -423,6 +427,7 @@ class WorkspaceState {
   std::map<ViewportId, ViewportRecord> viewports_;
   std::map<HostHandle, SpaceId> space_by_host_;
   uint64_t next_generation_ = 0;
+  uint64_t next_focus_rank_ = 0;
   uint64_t revision_ = 0;
   bool catalog_initialized_ = false;
 };

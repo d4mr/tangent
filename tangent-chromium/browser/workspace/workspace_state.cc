@@ -4,10 +4,13 @@
 #include "tangent/browser/workspace/workspace_state.h"
 
 #include <algorithm>
+#include <limits>
 #include <set>
 #include <utility>
 #include <variant>
 #include <vector>
+
+#include "base/check.h"
 
 namespace tangent::workspace {
 
@@ -548,13 +551,20 @@ Status WorkspaceState::SetFocusedViewport(const ViewportId& viewport_id) {
   if (it == viewports_.end()) {
     return Status::kNotFound;
   }
+  const bool newly_focused = !it->second.focused;
+  if (newly_focused) {
+    // Exhausting a process-local 64-bit activation sequence is a programmer
+    // impossibility, not an environmental recovery condition.
+    CHECK(next_focus_rank_ < std::numeric_limits<uint64_t>::max());
+    it->second.last_focus_rank = ++next_focus_rank_;
+  }
   bool changed = false;
   for (auto& [candidate_id, candidate] : viewports_) {
     const bool should_focus = candidate_id == viewport_id;
     changed |= candidate.focused != should_focus;
     candidate.focused = should_focus;
   }
-  if (changed) {
+  if (changed || newly_focused) {
     BumpRevision();
   }
   return Status::kOk;
