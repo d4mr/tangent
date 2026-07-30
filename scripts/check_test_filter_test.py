@@ -11,11 +11,56 @@ CHECKER = Path(__file__).with_name("check-test-filter.py")
 
 
 class TestFilterCoverageTest(unittest.TestCase):
+    def make_fixture(
+        self,
+        *,
+        source_suite: str = "FooTangentTest",
+        unit_suites: tuple[str, ...] = (),
+        browser_suites: tuple[str, ...] = (),
+    ) -> Path:
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        (root / "scripts").mkdir()
+        (root / "tangent-chromium" / "browser").mkdir(parents=True)
+        (root / "chromium" / "src" / "out" / "Tangent").mkdir(parents=True)
+        shutil.copy2(CHECKER, root / "scripts" / CHECKER.name)
+        (root / "scripts" / "test-all.sh").write_text(
+            "\n".join(
+                [
+                    "out/unit_tests --gtest_filter='*Tangent*'",
+                    "out/tangent_browser_tests --gtest_filter='*Tangent*'",
+                ]
+            )
+        )
+        (
+            root / "tangent-chromium" / "browser" / "foo_tangent_unittest.cc"
+        ).write_text(f"TEST({source_suite}, IsRegistered) {{}}")
+        self.write_fake_gtest(root, "unit_tests", unit_suites)
+        self.write_fake_gtest(root, "tangent_browser_tests", browser_suites)
+        return root
+
+    def write_fake_gtest(
+        self, root: Path, binary: str, suites: tuple[str, ...]
+    ) -> None:
+        path = root / "chromium" / "src" / "out" / "Tangent" / binary
+        listing = "".join(f"{suite}.\\n  IsRegistered\\n" for suite in suites)
+        path.write_text("#!/bin/sh\nprintf '%b' '" + listing + "'\n")
+        path.chmod(0o755)
+
+    def run_checker(self, root: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["python3", str(root / "scripts" / CHECKER.name)],
+            cwd=root,
+            text=True,
+            capture_output=True,
+        )
+
     def test_browser_suite_cannot_be_covered_by_the_unit_binary_filter(self) -> None:
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
         (root / "scripts").mkdir()
         (root / "tangent-chromium" / "browser").mkdir(parents=True)
+        (root / "chromium" / "src" / "out" / "Tangent").mkdir(parents=True)
         shutil.copy2(CHECKER, root / "scripts" / CHECKER.name)
         (root / "scripts" / "test-all.sh").write_text(
             "\n".join(
@@ -33,15 +78,46 @@ class TestFilterCoverageTest(unittest.TestCase):
         ).write_text(
             "IN_PROC_BROWSER_TEST_F(FooTangentBar, RunsOnlyInBrowserBinary) {}"
         )
+        self.write_fake_gtest(root, "unit_tests", ())
+        self.write_fake_gtest(root, "tangent_browser_tests", ("FooTangentBar",))
 
-        result = subprocess.run(
-            ["python3", str(root / "scripts" / CHECKER.name)],
-            cwd=root,
-            text=True,
-            capture_output=True,
-        )
+        result = self.run_checker(root)
 
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("runner never", result.stderr)
+
+    def test_source_suite_missing_from_built_binary_is_rejected(self) -> None:
+        root = self.make_fixture(unit_suites=("SomeOtherTangentTest",))
+
+        result = self.run_checker(root)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FooTangentTest", result.stderr)
+        self.assertIn("not registered", result.stderr)
+
+    def test_missing_built_binary_is_rejected_cleanly(self) -> None:
+        root = self.make_fixture(unit_suites=("FooTangentTest",))
+        (
+            root
+            / "chromium"
+            / "src"
+            / "out"
+            / "Tangent"
+            / "tangent_browser_tests"
+        ).unlink()
+
+        result = self.run_checker(root)
+
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("built test binary is missing", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_source_suite_present_in_built_binary_and_filter_passes(self) -> None:
+        root = self.make_fixture(unit_suites=("FooTangentTest",))
+
+        result = self.run_checker(root)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
