@@ -75,6 +75,9 @@
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/clipboard/clipboard.h"
+#include "ui/base/clipboard/scoped_clipboard_writer.h"
+#include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/models/list_selection_model.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
@@ -208,11 +211,25 @@ class TangentWorkspacePresentationTest : public TangentBrowserTestBase {
     return registered->browser.get();
   }
 
-  static std::string AddTab(Browser* host, bool foreground) {
-    chrome::AddTabAt(host, GURL(url::kAboutBlankURL), -1, foreground);
+  static std::string AddTab(Browser* host,
+                            bool foreground,
+                            const GURL& url = GURL(url::kAboutBlankURL)) {
+    chrome::AddTabAt(host, url, -1, foreground);
     content::WebContents* contents = host->tab_strip_model()->GetWebContentsAt(
         host->tab_strip_model()->count() - 1);
     return TangentTabId::GetOrCreate(contents).AsLowercaseString();
+  }
+
+  TangentBrowserView* AddViewport() {
+    Browser* second_browser = CreateBrowser(browser()->profile());
+    BrowserView* second_browser_view =
+        BrowserView::GetBrowserViewForBrowser(second_browser);
+    auto* second_view =
+        views::AsViewClass<TangentBrowserView>(second_browser_view);
+    if (second_view->viewport_id().empty()) {
+      second_view->InitializeWorkspaceViewportForTesting();
+    }
+    return second_view;
   }
 
   void SelectSpace(const std::string& space_id) {
@@ -421,6 +438,81 @@ IN_PROC_BROWSER_TEST_F(
   SelectSpace(first_space);
   ExpectSingle(first_space, second_tab, first_host);
   ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    FavoriteContextCommandsResolveOwningHostFromNonDisplayingViewport) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* space_host = AddBoundSpace(space_id);
+  const GURL favorite_url("https://favorite-context.example/");
+  const std::string favorite_tab =
+      AddTab(space_host, /*foreground=*/true, favorite_url);
+  const std::string other_tab = AddTab(space_host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(favorite_tab);
+
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->profile());
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+  const base::Uuid favorite_uuid = base::Uuid::ParseLowercase(favorite_tab);
+  const base::Uuid saved_id =
+      bridge
+          ->AddRow(space_uuid, "Test space", favorite_url,
+                   u"Favorite context target", std::nullopt, favorite_uuid)
+          .value();
+  base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+  service_->SetFavorite(space_id, saved_id.AsLowercaseString(), favorite_tab,
+                        /*favorite=*/true, favorited.GetCallback());
+  (void)favorited.Get();
+
+  Browser* favorites_host =
+      TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+          browser()->profile());
+
+  // Transfer the favorite's display claim to a second viewport, then leave
+  // this first viewport showing the ordinary space-host tab. The context
+  // commands below are deliberately raised from the NON-displaying viewport.
+  TangentBrowserView* displaying_view = AddViewport();
+  base::test::TestFuture<SelectionOutcome> second_space_selected;
+  service_->SelectSpace(displaying_view->viewport_id(), space_id,
+                        second_space_selected.GetCallback());
+  (void)second_space_selected.Get();
+  base::test::TestFuture<TabSelectionOutcome> favorite_selected;
+  service_->SelectTab(displaying_view->viewport_id(), favorite_tab,
+                      favorite_selected.GetCallback());
+  (void)favorite_selected.Get();
+  SelectTab(other_tab);
+  EXPECT_EQ(service_->DisplayingViewportId(profile_key_, favorite_tab),
+            displaying_view->viewport_id());
+
+  base::DictValue renamed;
+  renamed.Set("type", "tab_renamed");
+  renamed.Set("tab_id", favorite_tab);
+  renamed.Set("name", "Renamed favorite");
+  view_->OnGpuiEvent(EventJson(std::move(renamed)));
+  EXPECT_EQ(view_->CustomTabTitleForTesting(favorite_tab), u"Renamed favorite");
+
+  {
+    ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
+    writer.WriteText(u"context-copy-sentinel");
+  }
+  view_->CopyTabContextLinkForTesting(favorite_tab);
+  const std::u16string copied = ui::clipboard_test_util::ReadText(
+      ui::Clipboard::GetForCurrentThread(), ui::ClipboardBuffer::kCopyPaste,
+      /*data_dst=*/nullptr);
+
+  view_->CloseTabContextTargetForTesting(favorite_tab);
+  base::RunLoop().RunUntilIdle();
+
+  EXPECT_EQ(copied, u"https://favorite-context.example/");
+  EXPECT_EQ(TangentTabId::FindInModel(favorites_host->tab_strip_model(),
+                                      favorite_uuid),
+            nullptr);
+  const std::optional<TangentSavedTabBridge::Row> row_after_close =
+      bridge->RowForSavedId(space_uuid, saved_id);
+  EXPECT_TRUE(row_after_close && row_after_close->is_favorite);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

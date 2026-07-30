@@ -1045,6 +1045,29 @@ void TangentBrowserView::InitializeWorkspaceViewportForTesting() {
   InitializeWorkspaceViewport(/*allow_missing_gpui_for_testing=*/true);
 }
 
+void TangentBrowserView::CopyTabContextLinkForTesting(
+    const std::string& tab_id) {
+  menu_target_tab_id_ = tab_id;
+  ExecuteCommand(kTabMenuCopyLink, /*event_flags=*/0);
+}
+
+void TangentBrowserView::CloseTabContextTargetForTesting(
+    const std::string& tab_id) {
+  menu_target_tab_id_ = tab_id;
+  ExecuteCommand(kTabMenuClose, /*event_flags=*/0);
+}
+
+std::u16string TangentBrowserView::CustomTabTitleForTesting(
+    const std::string& tab_id) {
+  const Profile* profile = DisplayedProfile();
+  if (!profile) {
+    return std::u16string();
+  }
+  const auto it = TabCustomTitles().find(ProfileScopedProjectionKey(
+      profile->GetBaseName().AsUTF8Unsafe(), tab_id));
+  return it == TabCustomTitles().end() ? std::u16string() : it->second;
+}
+
 void TangentBrowserView::InitializeWorkspaceViewport(
     bool allow_missing_gpui_for_testing) {
   // Prepare only removable host views before asking the foreign GPUI bridge
@@ -2665,11 +2688,10 @@ void TangentBrowserView::OnEventTabRenameRequested(
   // and {"type":"rename_ended"} on commit/cancel/blur (rename_ended is shared
   // with space rename).
   if (const std::string* tab_id = event.FindString("tab_id")) {
-    Browser* host =
-        TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
-            viewport_id_);
-    if (host &&
-        FindTabByUuidInModel(host->tab_strip_model(), ParseTabUuid(*tab_id))) {
+    const auto target =
+        TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
+            viewport_id_, *tab_id);
+    if (target) {
       BeginTabRenameGpuiMac(gpui_handle_, *tab_id);
       GrabKeyboardForGpui();
     }
@@ -2683,12 +2705,12 @@ void TangentBrowserView::OnEventTabRenamed(const base::DictValue& event) {
   const std::string* name = event.FindString("name");
   if (tab_id && name) {
     const base::Uuid uuid = ParseTabUuid(*tab_id);
-    Browser* host =
-        TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
-            viewport_id_);
-    if (host && FindTabByUuidInModel(host->tab_strip_model(), uuid)) {
+    const auto target =
+        TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
+            viewport_id_, *tab_id);
+    if (target) {
       const std::string key = ProfileScopedProjectionKey(
-          host->profile()->GetBaseName().AsUTF8Unsafe(),
+          target.host->profile()->GetBaseName().AsUTF8Unsafe(),
           uuid.AsLowercaseString());
       if (name->empty()) {
         TabCustomTitles().erase(key);
@@ -2885,8 +2907,7 @@ void TangentBrowserView::OnEventTabContextRequested(
     // OnEventSpaceMenuRequested).
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&TangentBrowserView::ShowTabContextMenu,
-                                  weak_factory_.GetWeakPtr(), *tab_id,
-                                  event.FindBool("favorite").value_or(false)));
+                                  weak_factory_.GetWeakPtr(), *tab_id));
   }
 }
 
@@ -3767,18 +3788,14 @@ void TangentBrowserView::OnTabPinnedStateChanged(tabs::TabInterface* tab,
 }
 
 void TangentBrowserView::HandleTabClosed(const std::string& tab_id) {
-  const base::Uuid tab_uuid = ParseTabUuid(tab_id);
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  Browser* home = service->CommittedSpaceBrowser(viewport_id_);
-  if (!tab_uuid.is_valid() || !home ||
-      !service->IsCommittedPresentation(viewport_id_, ActiveSpaceIdString(),
-                                        home)) {
+  const auto target = service->ResolveTabContextTarget(viewport_id_, tab_id);
+  if (!target) {
     return;
   }
-  TabStripModel* model = home->tab_strip_model();
-  content::WebContents* contents = FindTabByUuidInModel(model, tab_uuid);
-  const int index = model->GetIndexOfWebContents(contents);
-  if (!contents || index == TabStripModel::kNoTab) {
+  TabStripModel* model = target.host->tab_strip_model();
+  const int index = model->GetIndexOfWebContents(target.contents);
+  if (index == TabStripModel::kNoTab) {
     return;
   }
   // Detach before destruction. The host's deferred TabStripModel observer is
@@ -3790,28 +3807,11 @@ void TangentBrowserView::HandleTabClosed(const std::string& tab_id) {
 }
 
 void TangentBrowserView::HandleTabPinToggled(const std::string& tab_id) {
-  Browser* host = TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
-      viewport_id_);
-  TabStripModel* model = host ? host->tab_strip_model() : nullptr;
-  content::WebContents* contents =
-      FindTabByUuidInModel(model, ParseTabUuid(tab_id));
-  if (!contents) {
-    // A live FAVORITE instance lives in the profile's favorites host
-    // — the un-favorite direction of this
-    // toggle must find it there.
-    Profile* displayed_profile = DisplayedProfile();
-    Browser* favorites_host =
-        displayed_profile
-            ? TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
-                  displayed_profile)
-            : nullptr;
-    if (favorites_host) {
-      model = favorites_host->tab_strip_model();
-      contents = FindTabByUuidInModel(model, ParseTabUuid(tab_id));
-    }
-  }
-  if (!contents ||
-      model->GetIndexOfWebContents(contents) == TabStripModel::kNoTab) {
+  const auto target =
+      TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
+          viewport_id_, tab_id);
+  if (!target || target.host->tab_strip_model()->GetIndexOfWebContents(
+                     target.contents) == TabStripModel::kNoTab) {
     return;
   }
   // Pinning IS favoriting (P4B invariant): a favorite is a row in the
@@ -3828,7 +3828,7 @@ void TangentBrowserView::HandleTabPinToggled(const std::string& tab_id) {
   if (!bridge || !bridge->ready() || !space_id.is_valid()) {
     return;
   }
-  const base::Uuid tab_uuid = TangentTabId::GetOrCreate(contents);
+  const base::Uuid tab_uuid = TangentTabId::GetOrCreate(target.contents);
   std::optional<TangentSavedTabBridge::Row> row =
       bridge->RowForTabId(space_id, tab_uuid);
   if (!row) {
@@ -5892,16 +5892,20 @@ void TangentBrowserView::ShowSavedFolderContextMenu(
                                 ui::mojom::MenuSourceType::kMouse);
 }
 
-void TangentBrowserView::ShowTabContextMenu(const std::string& tab_id,
-                                            bool favorite) {
+void TangentBrowserView::ShowTabContextMenu(const std::string& tab_id) {
+  const auto target =
+      TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
+          viewport_id_, tab_id);
+  if (!target) {
+    return;
+  }
   menu_target_tab_id_ = tab_id;
-  menu_target_tab_is_favorite_ = favorite;
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
   model->AddItem(kTabMenuRename, u"Rename…");
   model->AddItem(kTabMenuCopyLink, u"Copy Link");
   model->AddSeparator(ui::NORMAL_SEPARATOR);
   model->AddItem(kTabMenuClose, u"Close Tab");
-  if (favorite) {
+  if (target.is_favorite) {
     model->AddSeparator(ui::NORMAL_SEPARATOR);
     model->AddItem(kTabMenuRemoveFavorite, u"Remove Favorite");
   }
@@ -6051,33 +6055,39 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
               profile->GetWeakPtr(), space_id, folder_id));
       return;
     }
-    case kTabMenuRename:
-      BeginTabRenameGpuiMac(gpui_handle_, menu_target_tab_id_);
-      GrabKeyboardForGpui();
+    case kTabMenuRename: {
+      const auto target =
+          TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
+              viewport_id_, menu_target_tab_id_);
+      if (target) {
+        BeginTabRenameGpuiMac(gpui_handle_, menu_target_tab_id_);
+        GrabKeyboardForGpui();
+      }
       return;
+    }
     case kTabMenuCopyLink: {
-      Browser* host =
-          TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
-              viewport_id_);
-      content::WebContents* contents =
-          host ? FindTabByUuidInModel(host->tab_strip_model(),
-                                      ParseTabUuid(menu_target_tab_id_))
-               : nullptr;
-      if (contents) {
+      const auto target =
+          TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
+              viewport_id_, menu_target_tab_id_);
+      if (target) {
         ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
-        writer.WriteText(
-            base::UTF8ToUTF16(TangentDisplayUrl(contents->GetVisibleURL())));
+        writer.WriteText(base::UTF8ToUTF16(
+            TangentDisplayUrl(target.contents->GetVisibleURL())));
       }
       return;
     }
     case kTabMenuClose:
       HandleTabClosed(menu_target_tab_id_);
       return;
-    case kTabMenuRemoveFavorite:
-      if (menu_target_tab_is_favorite_) {
+    case kTabMenuRemoveFavorite: {
+      const auto target =
+          TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
+              viewport_id_, menu_target_tab_id_);
+      if (target && target.is_favorite) {
         HandleTabPinToggled(menu_target_tab_id_);
       }
       return;
+    }
     case kSpaceMenuRename:
       // Start the GPUI inline rename editor for this space. GPUI replies with
       // {"type":"space_renamed", space_id, name} on commit and

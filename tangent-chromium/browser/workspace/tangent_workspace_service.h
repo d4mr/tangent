@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/sequence_checker.h"
 #include "tangent/browser/workspace/workspace_coordinator.h"
@@ -66,6 +67,18 @@ void CompleteTangentSessionRestore(Profile* profile, bool success);
 // All methods are UI-sequence only.
 class TangentWorkspaceService {
  public:
+  // One synchronous, read-only routing decision for a tab-context command.
+  // The target is resolved only in the requesting viewport's committed space
+  // host and that space profile's favorites host. Callers must not retain
+  // these pointers across tasks.
+  struct TabContextTarget {
+    raw_ptr<Browser> host = nullptr;
+    raw_ptr<content::WebContents> contents = nullptr;
+    bool is_favorite = false;
+
+    explicit operator bool() const { return host && contents; }
+  };
+
   using SelectionCallback = workspace::WorkspaceCoordinator::SelectionCallback;
   using CreateSpaceCallback =
       workspace::WorkspaceCoordinator::CreateSpaceCallback;
@@ -239,6 +252,8 @@ class TangentWorkspaceService {
   bool HasPendingSelection(const std::string& viewport_id) const;
   Browser* CommittedSpaceBrowser(const std::string& viewport_id) const;
   Browser* SpaceHostBrowser(const std::string& space_id) const;
+  TabContextTarget ResolveTabContextTarget(const std::string& viewport_id,
+                                           const std::string& tab_id) const;
   bool IsCommittedPresentation(const std::string& viewport_id,
                                const std::string& space_id,
                                Browser* space_browser) const;

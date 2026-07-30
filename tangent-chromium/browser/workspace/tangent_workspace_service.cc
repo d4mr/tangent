@@ -2428,6 +2428,39 @@ Browser* TangentWorkspaceService::SpaceHostBrowser(
       *space->host);
 }
 
+TangentWorkspaceService::TabContextTarget
+TangentWorkspaceService::ResolveTabContextTarget(
+    const std::string& viewport_id,
+    const std::string& tab_id) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const TabId typed_tab_id(tab_id);
+  Browser* space_host = CommittedSpaceBrowser(viewport_id);
+  Browser* favorites_host = FavoritesHostBrowser(viewport_id);
+  content::WebContents* space_contents =
+      ResolveTabInHost(space_host, typed_tab_id);
+  content::WebContents* favorite_contents =
+      ResolveTabInHost(favorites_host, typed_tab_id);
+  if (space_contents && favorite_contents) {
+    // A profile-scoped TangentTabId may have one live instance. An external
+    // or restore-time identity violation fails this command closed instead of
+    // choosing one of two authorities by lookup order.
+    LOG(ERROR) << "Tangent: duplicate live tab identity while resolving "
+                  "context target "
+               << tab_id;
+    return {};
+  }
+  if (favorite_contents) {
+    return {.host = favorites_host,
+            .contents = favorite_contents,
+            .is_favorite = true};
+  }
+  if (space_contents) {
+    return {
+        .host = space_host, .contents = space_contents, .is_favorite = false};
+  }
+  return {};
+}
+
 bool TangentWorkspaceService::IsCommittedPresentation(
     const std::string& viewport_id,
     const std::string& space_id,

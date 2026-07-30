@@ -141,6 +141,13 @@ class TangentBrowserView : public BrowserView,
   void HandleSavedTabActivatedForTesting(const std::string& saved_id) {
     HandleSavedTabActivated(saved_id);
   }
+  // Production tab-context command entries for the favorite-context browser
+  // test. These set the same durable menu target and dispatch the same private
+  // paths as SimpleMenuModel; opening a real native context menu would block
+  // the non-interactive test launcher.
+  void CopyTabContextLinkForTesting(const std::string& tab_id);
+  void CloseTabContextTargetForTesting(const std::string& tab_id);
+  std::u16string CustomTabTitleForTesting(const std::string& tab_id);
 
   // Called from the FFI callback when GPUI reports where web content goes.
   void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
@@ -711,7 +718,7 @@ class TangentBrowserView : public BrowserView,
   void ShowSpaceContextMenu(const std::string& space_id);
   void ShowSavedFolderContextMenu(const std::string& folder_id);
   void ShowExtensionContextMenu(const std::string& extension_id);
-  void ShowTabContextMenu(const std::string& tab_id, bool favorite);
+  void ShowTabContextMenu(const std::string& tab_id);
 
   // ui::SimpleMenuModel::Delegate:
   bool IsCommandIdChecked(int command_id) const override;
@@ -952,7 +959,6 @@ class TangentBrowserView : public BrowserView,
   std::string menu_target_extension_id_;
   base::WeakPtr<Profile> menu_target_extension_profile_;
   std::string menu_target_tab_id_;
-  bool menu_target_tab_is_favorite_ = false;
   // Maps a profile-submenu command id -> profile_key (directory basename).
   std::map<int, std::string> menu_profile_targets_;
   // BrowserFrame owns the draft itself. The host stores only its opaque
