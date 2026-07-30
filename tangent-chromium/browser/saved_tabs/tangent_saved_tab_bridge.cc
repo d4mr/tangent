@@ -40,11 +40,15 @@ const char kFlagValue[] = "1";
 // at a time; a count keeps the seam fail-safe if bridge teardown overlaps.
 int g_favorite_projection_suppression_count = 0;
 constexpr size_t kMaxBookmarkTraversalDepth = 64;
+// Bounded UI projection work may omit an over-budget tail; projections are
+// disposable and a later complete refresh remains safe.
 constexpr size_t kMaxBookmarkTraversalNodes = 4096;
-// Durable identity validation is deliberately separate from the bounded UI
-// projection. Reaching this defensive ceiling fails writes closed; it never
-// licenses a duplicate merely because an existing row is outside kMax...Nodes.
-constexpr size_t kMaxBookmarkIdentityTraversalNodes = 1024 * 1024;
+// Durable identity validation and rollback receipts are two halves of one
+// bookmark transaction. They deliberately share this larger ceiling: if
+// identity collection succeeds, exact receipt capture is structurally
+// guaranteed to traverse the same complete subtree. Reaching the defensive
+// ceiling fails the transaction closed; it never licenses a duplicate.
+constexpr size_t kMaxBookmarkTransactionTraversalNodes = 1024 * 1024;
 
 std::optional<base::Uuid> TabUuidOf(const bookmarks::BookmarkNode* node) {
   std::string value;
@@ -908,7 +912,7 @@ bool TangentSavedTabBridge::CaptureRemovedSubtree(
     size_t* visited,
     RemovedSubtreeNodeReceipt* receipt) const {
   if (!node || !visited || !receipt || depth > kMaxBookmarkTraversalDepth ||
-      *visited >= kMaxBookmarkTraversalNodes) {
+      *visited >= kMaxBookmarkTransactionTraversalNodes) {
     return false;
   }
   ++*visited;
@@ -940,9 +944,8 @@ bool TangentSavedTabBridge::CollectRemovedFavoriteTabIds(
     size_t depth,
     size_t* visited,
     std::vector<std::string>* tab_ids) const {
-  if (!node || !visited || !tab_ids ||
-      depth > kMaxBookmarkTraversalDepth ||
-      *visited >= kMaxBookmarkIdentityTraversalNodes) {
+  if (!node || !visited || !tab_ids || depth > kMaxBookmarkTraversalDepth ||
+      *visited >= kMaxBookmarkTransactionTraversalNodes) {
     return false;
   }
   ++*visited;
@@ -1401,7 +1404,7 @@ bool TangentSavedTabBridge::CollectTabIdMatches(
   }
   size_t visited = 0;
   bool complete = true;
-  while (!stack.empty() && visited < kMaxBookmarkIdentityTraversalNodes) {
+  while (!stack.empty() && visited < kMaxBookmarkTransactionTraversalNodes) {
     Pending pending = stack.back();
     stack.pop_back();
     ++visited;

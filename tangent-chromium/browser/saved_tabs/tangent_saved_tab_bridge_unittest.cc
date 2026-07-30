@@ -922,6 +922,48 @@ TEST_F(TangentSavedTabBridgeTest,
 }
 
 TEST_F(TangentSavedTabBridgeTest,
+       LargeExternalFavoritesDeletionRestoresOneExactSubtreeReceipt) {
+  WaitForModelLoad();
+  const base::Uuid live_tab = NewUuid();
+  const std::optional<base::Uuid> live_saved =
+      AddRow(live_tab, "https://large-removal-live.example/");
+  ASSERT_TRUE(live_saved);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *live_saved, true));
+  const bookmarks::BookmarkNode* favorites = FindFavoritesFolder();
+  ASSERT_NE(favorites, nullptr);
+  const bookmarks::BookmarkNode* wide =
+      model()->AddFolder(favorites, favorites->children().size(), u"wide");
+  ASSERT_NE(wide, nullptr);
+  for (int i = 0; i < 4200; ++i) {
+    ASSERT_NE(model()->AddURL(
+                  wide, wide->children().size(), u"wide row",
+                  GURL("https://large-removal.example/" + std::to_string(i))),
+              nullptr);
+  }
+  const base::Uuid favorites_id = favorites->uuid();
+
+  // The isolated fixture has no workspace catalog target, so reconciliation
+  // rejects the hostile deletion. A 4,200-node child folder is deliberately
+  // beyond the UI projection budget: rollback capture and identity collection
+  // must nevertheless share the larger transaction bound and restore the
+  // complete Favorites authority before publishing.
+  model()->Remove(favorites, bookmarks::metrics::BookmarkEditSource::kOther,
+                  FROM_HERE);
+  task_environment_.RunUntilIdle();
+
+  const bookmarks::BookmarkNode* restored = FindFavoritesFolder();
+  ASSERT_NE(restored, nullptr);
+  EXPECT_EQ(restored->uuid(), favorites_id);
+  ASSERT_EQ(restored->children().size(), 2u);
+  EXPECT_EQ(restored->children()[1]->children().size(), 4200u);
+  const std::optional<TangentSavedTabBridge::Row> restored_live =
+      bridge()->RowForSavedId(space_id_, *live_saved);
+  ASSERT_TRUE(restored_live);
+  EXPECT_TRUE(restored_live->is_favorite);
+  EXPECT_EQ(restored_live->tab_id, live_tab);
+}
+
+TEST_F(TangentSavedTabBridgeTest,
        OverlappingExternalMovesPublishOnlyAfterEveryReceiptCompletes) {
   WaitForModelLoad();
   const std::optional<base::Uuid> first =
