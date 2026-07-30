@@ -1,9 +1,11 @@
 // Copyright 2026 The Tangent Authors
 
-// Restart proof for the production workspace/session stack. PRE_ writes
-// through WorkspaceCoordinator, permanent Browser hosts, SessionService, and
-// BookmarkModel; the paired test relaunches on the same profile directory and
-// verifies restore/adoption receipts rather than a parallel test serializer.
+// Restart proofs for each Tangent persistence channel in the foundation
+// inventory. Every PRE_ test writes only through a production mutation
+// gateway. Its paired test runs in a fresh process over the same user-data
+// directory and compares the newly parsed authority with exact constants
+// (plus a test-only sidecar for UUIDs minted by Chromium). A same-process
+// write/read is not restart evidence.
 
 #include <algorithm>
 #include <map>
@@ -12,11 +14,13 @@
 #include <string>
 #include <vector>
 
+#include "base/files/file_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
+#include "base/strings/string_split.h"
+#include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
-#include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
@@ -30,6 +34,7 @@
 #include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
+#include "tangent/browser/boosts/boost_registry.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -60,6 +65,53 @@ constexpr char kSecondSpaceName[] = "Restore Beta";
 constexpr char kFirstSpaceIcon[] = "phosphor:planet";
 constexpr char kSecondSpaceIcon[] = "🧭";
 constexpr char kFolderIcon[] = "phosphor:folder-open";
+constexpr char kQuoteSpaceId[] = "30000000-0000-4000-8000-000000000003";
+constexpr char kBackslashSpaceId[] = "40000000-0000-4000-8000-000000000004";
+constexpr char kNewlineSpaceId[] = "50000000-0000-4000-8000-000000000005";
+constexpr char kUnicodeSpaceId[] = "60000000-0000-4000-8000-000000000006";
+constexpr char kPathSpaceId[] = "70000000-0000-4000-8000-000000000007";
+constexpr char kLongSpaceId[] = "80000000-0000-4000-8000-000000000008";
+constexpr char kEmptySpaceId[] = "90000000-0000-4000-8000-000000000009";
+
+constexpr char kSavedTabA[] = "a0000000-0000-4000-8000-000000000001";
+constexpr char kSavedTabB[] = "b0000000-0000-4000-8000-000000000002";
+constexpr char kSavedTabC[] = "c0000000-0000-4000-8000-000000000003";
+constexpr char kSavedTabD[] = "d0000000-0000-4000-8000-000000000004";
+constexpr char kSavedTabE[] = "e0000000-0000-4000-8000-000000000005";
+
+constexpr char kCatalogIcon[] = "emoji:\"🧭\"\\path/\nicon";
+constexpr char kBoostOneOrigin[] = "https://restart-one.example";
+constexpr char kBoostTwoOrigin[] = "https://restart-two.example";
+
+struct AdversarialSpaceCase {
+  const char* id;
+  std::string name;
+};
+
+std::vector<AdversarialSpaceCase> AdversarialSpaceCases() {
+  return {
+      {kQuoteSpaceId, "Quotes: \"double\" and 'single'"},
+      {kBackslashSpaceId, R"(Backslashes: \\server\share\Tangent)"},
+      {kNewlineSpaceId, "Line one\nLine two\r\nLine three"},
+      {kUnicodeSpaceId, "東京 🧭 café Ελληνικά"},
+      {kPathSpaceId, "../../Library/Application Support/Tangent\\Profile"},
+      // The startup parser's valid boundary is 1024 bytes. This is long
+      // enough to exercise the encoded representation without testing a
+      // rejected value.
+      {kLongSpaceId, std::string(1024, 'L')},
+      {kEmptySpaceId, std::string()},
+  };
+}
+
+std::string BoostOneCss() {
+  return "body::before { content: \"quote\\\\slash\\n東京\"; }\n"
+         "a[href^=\"/path/\"] { color: rebeccapurple; }";
+}
+
+std::string BoostOneJs() {
+  return "globalThis.__tangent = \"line one\\nline two\\\\東京\";\n" +
+         std::string(64 * 1024, 'x');
+}
 
 class TangentRestoreBrowserTest : public TangentBrowserTestBase {
  protected:
@@ -111,6 +163,39 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
     ASSERT_EQ(result.Get(), Status::kOk);
   }
 
+  void RenameSpace(const std::string& space_id, const std::string& name) {
+    base::test::TestFuture<Status> result;
+    service_->RenameSpace(space_id, name, result.GetCallback());
+    ASSERT_EQ(result.Get(), Status::kOk) << space_id;
+  }
+
+  void SetSpaceIcon(const std::string& space_id, const std::string& icon) {
+    base::test::TestFuture<Status> result;
+    service_->SetSpaceIcon(space_id, icon, result.GetCallback());
+    ASSERT_EQ(result.Get(), Status::kOk);
+  }
+
+  void SetSpaceTheme(const std::string& space_id) {
+    base::test::TestFuture<Status> result;
+    service_->SetSpaceTheme(
+        space_id, {"#012345", "#abcdef", "#Aa09Ff", "#000000"},
+        /*grain=*/0.125, /*appearance=*/1, /*translucency=*/0.375,
+        /*sidebar_glass=*/0.625, /*palette_glass=*/0.875, result.GetCallback());
+    ASSERT_EQ(result.Get(), Status::kOk);
+  }
+
+  void ReorderSpace(const std::string& space_id, size_t to_index) {
+    base::test::TestFuture<Status> result;
+    service_->ReorderSpace(space_id, to_index, result.GetCallback());
+    ASSERT_EQ(result.Get(), Status::kOk);
+  }
+
+  void FocusViewport() {
+    base::test::TestFuture<Status> result;
+    service_->SetFocusedViewport(view_->viewport_id(), result.GetCallback());
+    ASSERT_EQ(result.Get(), Status::kOk);
+  }
+
   Browser* CreateAndBindHost(const std::string& space_id) {
     std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
         TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
@@ -130,9 +215,9 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
     chrome::AddTabAt(host, url, -1, foreground);
     content::WebContents* contents = host->tab_strip_model()->GetWebContentsAt(
         host->tab_strip_model()->count() - 1);
-    // A transient WebContents with no committed NavigationEntry is not a
-    // restorable tab. Await the owned test-server receipt so PRE proves
-    // SessionService persistence, not merely in-memory strip occupancy.
+    // Session restore's AddTabsToWindows drops every SessionTab whose
+    // navigation vector is empty. Await the owned test-server receipt so PRE
+    // proves SessionService persistence, not merely in-memory strip occupancy.
     EXPECT_TRUE(content::WaitForLoadStop(contents));
     EXPECT_EQ(contents->GetLastCommittedURL(), url);
     return TangentTabId::GetOrCreate(contents).AsLowercaseString();
@@ -157,6 +242,94 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
     return it == snapshot.spaces.end() ? nullptr : &*it;
   }
 
+  base::FilePath OraclePath(const char* basename) const {
+    return browser()->profile()->GetPath().AppendASCII(basename);
+  }
+
+  void WriteOracle(const char* basename,
+                   const std::vector<std::string>& lines) {
+    std::string contents;
+    for (const std::string& line : lines) {
+      contents.append(line);
+      contents.push_back('\n');
+    }
+    ASSERT_TRUE(base::WriteFile(OraclePath(basename), contents));
+  }
+
+  std::vector<std::string> ReadOracle(const char* basename) {
+    std::string contents;
+    EXPECT_TRUE(base::ReadFileToString(OraclePath(basename), &contents));
+    return base::SplitString(contents, "\n", base::KEEP_WHITESPACE,
+                             base::SPLIT_WANT_NONEMPTY);
+  }
+
+  std::optional<base::Uuid> AddSavedRow(
+      const std::string& space_id,
+      const std::string& space_name,
+      const GURL& url,
+      const std::u16string& title,
+      const std::string& tab_id,
+      std::optional<size_t> position = std::nullopt) {
+    return saved_->AddRow(base::Uuid::ParseLowercase(space_id), space_name, url,
+                          title, position, base::Uuid::ParseLowercase(tab_id));
+  }
+
+  void SetFavorite(const std::string& space_id,
+                   const base::Uuid& saved_id,
+                   const std::string& tab_id) {
+    base::test::TestFuture<FavoriteMutationOutcome> favorited;
+    service_->SetFavorite(space_id, saved_id.AsLowercaseString(), tab_id, true,
+                          favorited.GetCallback());
+    ASSERT_EQ(favorited.Get(), FavoriteMutationOutcome::kCommitted);
+  }
+
+  void WaitForProfileRestore() {
+    SelectSpace(kFirstSpaceId);
+    SelectSpace(kSecondSpaceId);
+    base::RunLoop().RunUntilIdle();
+    ASSERT_TRUE(service_->IsProfileRestoreCompleteForTesting(profile_key_));
+  }
+
+  void WaitForInitialProfileRestore() {
+    const std::string initial = service_->InitialSpaceId(profile_key_);
+    ASSERT_FALSE(initial.empty());
+    SelectSpace(initial);
+    base::RunLoop().RunUntilIdle();
+    ASSERT_TRUE(service_->IsProfileRestoreCompleteForTesting(profile_key_));
+  }
+
+  std::vector<std::string> TabPaths(Browser* host) {
+    std::vector<std::string> paths;
+    if (!host) {
+      return paths;
+    }
+    for (int index = 0; index < host->tab_strip_model()->count(); ++index) {
+      paths.emplace_back(host->tab_strip_model()
+                             ->GetWebContentsAt(index)
+                             ->GetLastCommittedURL()
+                             .path());
+    }
+    return paths;
+  }
+
+  std::map<std::string, std::string> TabIdsByPath(Browser* host) {
+    std::map<std::string, std::string> ids;
+    if (!host) {
+      return ids;
+    }
+    for (int index = 0; index < host->tab_strip_model()->count(); ++index) {
+      content::WebContents* contents =
+          host->tab_strip_model()->GetWebContentsAt(index);
+      const base::Uuid* tab_id = TangentTabId::Get(contents);
+      EXPECT_NE(tab_id, nullptr);
+      if (tab_id) {
+        ids[std::string(contents->GetLastCommittedURL().path())] =
+            tab_id->AsLowercaseString();
+      }
+    }
+    return ids;
+  }
+
   void ExpectCleanInvariants() {
     const TangentInvariantResult result = TangentInvariants::Check();
     EXPECT_TRUE(result.ok())
@@ -170,12 +343,221 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
 };
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
-                       PRE_ProductionWorkspaceRoundTrips) {
-  // Persist this session across the PRE_ relaunch: without the LAST startup
-  // pref, the session file is not treated as restorable and the replayed
-  // hosts come back tabless (standard Chromium PRE_ restore-test pattern).
-  SessionStartupPref::SetStartupPref(
-      browser()->profile(), SessionStartupPref(SessionStartupPref::LAST));
+                       PRE_CatalogRoundTripsAdversarialValues) {
+  const std::vector<AdversarialSpaceCase> cases = AdversarialSpaceCases();
+  for (const AdversarialSpaceCase& entry : cases) {
+    AddSpace(entry.id, "before restart", "phosphor:circle");
+    // Every adversarial value goes through rename, the production transaction
+    // it would arrive by.
+    RenameSpace(entry.id, entry.name);
+  }
+  SetSpaceIcon(kPathSpaceId, kCatalogIcon);
+  SetSpaceTheme(kQuoteSpaceId);
+  ReorderSpace(kLongSpaceId, 0);
+
+  // Runtime windows have independent selections, but startup policy persists
+  // only the focused viewport's committed space as the next process's single
+  // default. Pin that documented fact down separately from catalog ordering.
+  FocusViewport();
+  SelectSpace(kPathSpaceId);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(service_->CommittedSpaceId(view_->viewport_id()), kPathSpaceId);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       CatalogRoundTripsAdversarialValues) {
+  const WorkspaceSnapshot hydrated = service_->CatalogSnapshot();
+  const std::vector<AdversarialSpaceCase> cases = AdversarialSpaceCases();
+  for (const AdversarialSpaceCase& expected : cases) {
+    const SpaceRecord* restored = FindSpace(hydrated, expected.id);
+    ASSERT_NE(restored, nullptr) << expected.id;
+    EXPECT_EQ(restored->name, expected.name) << expected.id;
+    EXPECT_EQ(restored->profile_key.value(), profile_key_) << expected.id;
+  }
+
+  const SpaceRecord* themed = FindSpace(hydrated, kQuoteSpaceId);
+  ASSERT_NE(themed, nullptr);
+  EXPECT_EQ(
+      themed->theme_colors,
+      (std::vector<std::string>{"#012345", "#abcdef", "#Aa09Ff", "#000000"}));
+  EXPECT_EQ(themed->theme_grain, 0.125);
+  EXPECT_EQ(themed->theme_appearance, 1);
+  EXPECT_EQ(themed->theme_translucency, 0.375);
+  EXPECT_EQ(themed->theme_sidebar_glass, 0.625);
+  EXPECT_EQ(themed->theme_palette_glass, 0.875);
+  const SpaceRecord* icon = FindSpace(hydrated, kPathSpaceId);
+  ASSERT_NE(icon, nullptr);
+  EXPECT_EQ(icon->icon, kCatalogIcon);
+
+  const std::set<std::string> tested_ids = {
+      kQuoteSpaceId, kBackslashSpaceId, kNewlineSpaceId, kUnicodeSpaceId,
+      kPathSpaceId,  kLongSpaceId,      kEmptySpaceId,
+  };
+  std::vector<std::string> restored_order;
+  for (const SpaceRecord& space : hydrated.spaces) {
+    if (tested_ids.contains(space.id.value())) {
+      restored_order.push_back(space.id.value());
+    }
+  }
+  EXPECT_EQ(restored_order,
+            (std::vector<std::string>{
+                kLongSpaceId, kQuoteSpaceId, kBackslashSpaceId, kNewlineSpaceId,
+                kUnicodeSpaceId, kPathSpaceId, kEmptySpaceId}));
+
+  // FinishStartupInitialization must consume the freshly parsed startup hint
+  // through the yielding production selection gateway.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->CommittedSpaceId(view_->viewport_id()) == kPathSpaceId;
+  }));
+  EXPECT_EQ(service_->InitialSpaceId(profile_key_), kPathSpaceId);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       PRE_BoostsRoundTripExactRows) {
+  WaitForInitialProfileRestore();
+  BoostRegistry* boosts = BoostRegistry::GetInstance();
+  ASSERT_TRUE(boosts->boosts().empty());
+  BoostMutationReceipt first = boosts->SetBoost(
+      kBoostOneOrigin, BoostOneCss(), BoostOneJs(), /*enabled=*/false);
+  ASSERT_EQ(first.status, BoostMutationStatus::kCommitted) << first.error;
+  BoostMutationReceipt second =
+      boosts->SetBoost(kBoostTwoOrigin, std::string(), std::string(),
+                       /*enabled=*/true);
+  ASSERT_EQ(second.status, BoostMutationStatus::kCommitted) << second.error;
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest, BoostsRoundTripExactRows) {
+  WaitForInitialProfileRestore();
+  const std::vector<Boost>& boosts = BoostRegistry::GetInstance()->boosts();
+  ASSERT_EQ(boosts.size(), 2u);
+  EXPECT_EQ(boosts[0].origin, kBoostOneOrigin);
+  EXPECT_EQ(boosts[0].css, BoostOneCss());
+  EXPECT_EQ(boosts[0].js, BoostOneJs());
+  EXPECT_FALSE(boosts[0].enabled);
+  EXPECT_EQ(boosts[1].origin, kBoostTwoOrigin);
+  EXPECT_TRUE(boosts[1].css.empty());
+  EXPECT_TRUE(boosts[1].js.empty());
+  EXPECT_TRUE(boosts[1].enabled);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       PRE_SavedRowsAndFavoritesRoundTripExact) {
+  AddSpace(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  AddSpace(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
+  const base::Uuid first_space = base::Uuid::ParseLowercase(kFirstSpaceId);
+  const base::Uuid second_space = base::Uuid::ParseLowercase(kSecondSpaceId);
+
+  const std::optional<base::Uuid> outer = saved_->CreateFolder(
+      first_space, kFirstSpaceName, u"Folder \"quoted\" \\\\ path 東京");
+  const std::optional<base::Uuid> inner =
+      saved_->CreateFolder(first_space, kFirstSpaceName, u"Nested/Folder");
+  ASSERT_TRUE(outer);
+  ASSERT_TRUE(inner);
+  ASSERT_TRUE(saved_->SetFolderIcon(first_space, *outer, kFolderIcon));
+
+  const std::optional<base::Uuid> favorite_a =
+      AddSavedRow(kFirstSpaceId, kFirstSpaceName,
+                  GURL("https://saved.example/a?quote=%22&slash=%5C"),
+                  u"Favorite A \"quoted\" \\\\ 日本語", kSavedTabA);
+  const std::optional<base::Uuid> nested_b = AddSavedRow(
+      kFirstSpaceId, kFirstSpaceName, GURL("https://saved.example/b/path"),
+      u"Nested B", kSavedTabB);
+  const std::optional<base::Uuid> root_c = AddSavedRow(
+      kFirstSpaceId, kFirstSpaceName, GURL("https://saved.example/c"),
+      std::u16string(), kSavedTabC);
+  ASSERT_TRUE(favorite_a);
+  ASSERT_TRUE(nested_b);
+  ASSERT_TRUE(root_c);
+  ASSERT_TRUE(saved_->MoveRow(first_space, *inner, outer, std::nullopt));
+  ASSERT_TRUE(saved_->MoveRow(first_space, *nested_b, inner, std::nullopt));
+  SetFavorite(kFirstSpaceId, *favorite_a, kSavedTabA);
+
+  const std::optional<base::Uuid> favorite_d =
+      AddSavedRow(kSecondSpaceId, kSecondSpaceName,
+                  GURL("https://saved.example/d"), u"Favorite D", kSavedTabD);
+  const std::optional<base::Uuid> second_e = AddSavedRow(
+      kSecondSpaceId, kSecondSpaceName, GURL("https://saved.example/e"),
+      u"Second-space root", kSavedTabE);
+  ASSERT_TRUE(favorite_d);
+  ASSERT_TRUE(second_e);
+  SetFavorite(kSecondSpaceId, *favorite_d, kSavedTabD);
+  ASSERT_TRUE(saved_->ReorderFavorite(*favorite_d, 0));
+
+  WriteOracle("TangentSavedRestartOracle.txt",
+              {outer->AsLowercaseString(), inner->AsLowercaseString(),
+               favorite_a->AsLowercaseString(), nested_b->AsLowercaseString(),
+               root_c->AsLowercaseString(), favorite_d->AsLowercaseString(),
+               second_e->AsLowercaseString()});
+  WaitForProfileRestore();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       SavedRowsAndFavoritesRoundTripExact) {
+  WaitForProfileRestore();
+  const std::vector<std::string> ids =
+      ReadOracle("TangentSavedRestartOracle.txt");
+  ASSERT_EQ(ids.size(), 7u);
+  const std::vector<TangentSavedTabBridge::Row> first_rows =
+      saved_->RowsForSpace(base::Uuid::ParseLowercase(kFirstSpaceId));
+  ASSERT_EQ(first_rows.size(), 4u);
+
+  const auto expect_row = [](const TangentSavedTabBridge::Row& row,
+                             const std::string& saved_id,
+                             const std::string& tab_id, const GURL& url,
+                             const std::u16string& title, bool is_folder,
+                             int depth, const std::string& icon) {
+    EXPECT_EQ(row.saved_id.AsLowercaseString(), saved_id);
+    EXPECT_EQ(row.tab_id, tab_id.empty() ? base::Uuid()
+                                         : base::Uuid::ParseLowercase(tab_id));
+    EXPECT_EQ(row.url, url);
+    EXPECT_EQ(row.title, title);
+    EXPECT_FALSE(row.is_favorite);
+    EXPECT_EQ(row.is_folder, is_folder);
+    EXPECT_EQ(row.depth, depth);
+    EXPECT_EQ(row.icon, icon);
+  };
+  expect_row(first_rows[0], ids[0], std::string(), GURL(),
+             u"Folder \"quoted\" \\\\ path 東京", /*is_folder=*/true,
+             /*depth=*/0, kFolderIcon);
+  expect_row(first_rows[1], ids[1], std::string(), GURL(), u"Nested/Folder",
+             /*is_folder=*/true, /*depth=*/1, std::string());
+  expect_row(first_rows[2], ids[3], kSavedTabB,
+             GURL("https://saved.example/b/path"), u"Nested B",
+             /*is_folder=*/false, /*depth=*/2, std::string());
+  expect_row(first_rows[3], ids[4], kSavedTabC, GURL("https://saved.example/c"),
+             std::u16string(),
+             /*is_folder=*/false, /*depth=*/0, std::string());
+
+  const std::vector<TangentSavedTabBridge::Row> second_rows =
+      saved_->RowsForSpace(base::Uuid::ParseLowercase(kSecondSpaceId));
+  ASSERT_EQ(second_rows.size(), 1u);
+  expect_row(second_rows[0], ids[6], kSavedTabE,
+             GURL("https://saved.example/e"), u"Second-space root",
+             /*is_folder=*/false, /*depth=*/0, std::string());
+
+  const std::vector<TangentSavedTabBridge::Row> favorites =
+      saved_->FavoriteRows();
+  ASSERT_EQ(favorites.size(), 2u);
+  EXPECT_EQ(favorites[0].saved_id.AsLowercaseString(), ids[5]);
+  EXPECT_EQ(favorites[0].tab_id, base::Uuid::ParseLowercase(kSavedTabD));
+  EXPECT_EQ(favorites[0].url, GURL("https://saved.example/d"));
+  EXPECT_EQ(favorites[0].title, u"Favorite D");
+  EXPECT_TRUE(favorites[0].is_favorite);
+  EXPECT_EQ(favorites[1].saved_id.AsLowercaseString(), ids[2]);
+  EXPECT_EQ(favorites[1].tab_id, base::Uuid::ParseLowercase(kSavedTabA));
+  EXPECT_EQ(favorites[1].url,
+            GURL("https://saved.example/a?quote=%22&slash=%5C"));
+  EXPECT_EQ(favorites[1].title, u"Favorite A \"quoted\" \\\\ 日本語");
+  EXPECT_TRUE(favorites[1].is_favorite);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
+                       PRE_PermanentHostsAndTabsRoundTripExact) {
+  // Tangent's production prepare gate explicitly restores the profile session
+  // when the paired process selects either space. The load-bearing harness
+  // condition is therefore not a startup preference: every tab must have a
+  // committed NavigationEntry before PRE_ exits. AddTab waits for that exact
+  // receipt; the session parser discards a tab with no persisted navigation.
   AddSpace(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
   AddSpace(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
   Browser* first_host = CreateAndBindHost(kFirstSpaceId);
@@ -183,87 +565,69 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   ASSERT_NE(first_host, nullptr);
   ASSERT_NE(second_host, nullptr);
 
-  const std::string first_tab =
+  const std::string alpha_one =
       AddTab(first_host, embedded_test_server()->GetURL("/alpha/one"),
              /*foreground=*/true);
-  AddTab(first_host, embedded_test_server()->GetURL("/alpha/two"),
-         /*foreground=*/false);
-  const std::string second_tab =
+  const std::string alpha_two =
+      AddTab(first_host, embedded_test_server()->GetURL("/alpha/two"),
+             /*foreground=*/false);
+  const std::string alpha_three =
+      AddTab(first_host, embedded_test_server()->GetURL("/alpha/three"),
+             /*foreground=*/false);
+  const std::string beta_one =
       AddTab(second_host, embedded_test_server()->GetURL("/beta/one"),
              /*foreground=*/true);
-  AddTab(second_host, embedded_test_server()->GetURL("/beta/two"),
-         /*foreground=*/false);
+  const std::string beta_two =
+      AddTab(second_host, embedded_test_server()->GetURL("/beta/two"),
+             /*foreground=*/false);
+  const std::string beta_three =
+      AddTab(second_host, embedded_test_server()->GetURL("/beta/three"),
+             /*foreground=*/false);
 
-  SelectSpace(kFirstSpaceId);
-  SelectTab(first_tab);
+  const std::optional<base::Uuid> alpha_favorite =
+      AddSavedRow(kFirstSpaceId, kFirstSpaceName,
+                  embedded_test_server()->GetURL("/alpha/one"),
+                  u"Alpha favorite carrier", alpha_one);
+  const std::optional<base::Uuid> beta_favorite =
+      AddSavedRow(kSecondSpaceId, kSecondSpaceName,
+                  embedded_test_server()->GetURL("/beta/one"),
+                  u"Beta favorite carrier", beta_one);
+  ASSERT_TRUE(alpha_favorite);
+  ASSERT_TRUE(beta_favorite);
+  SetFavorite(kFirstSpaceId, *alpha_favorite, alpha_one);
+  SetFavorite(kSecondSpaceId, *beta_favorite, beta_one);
 
-  const base::Uuid first_space_uuid = base::Uuid::ParseLowercase(kFirstSpaceId);
-  const base::Uuid first_tab_uuid = base::Uuid::ParseLowercase(first_tab);
-  const std::optional<base::Uuid> saved_id =
-      saved_->AddRow(first_space_uuid, kFirstSpaceName,
-                     embedded_test_server()->GetURL("/alpha/one"),
-                     u"Favorite across restart", std::nullopt, first_tab_uuid);
-  ASSERT_TRUE(saved_id);
-  base::test::TestFuture<FavoriteMutationOutcome> favorited;
-  service_->SetFavorite(kFirstSpaceId, saved_id->AsLowercaseString(), first_tab,
-                        true, favorited.GetCallback());
-  ASSERT_EQ(favorited.Get(), FavoriteMutationOutcome::kCommitted);
+  Browser* favorites_host =
+      TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+          browser()->profile());
+  ASSERT_NE(favorites_host, nullptr);
+  ASSERT_EQ(first_host->tab_strip_model()->count(), 2);
+  ASSERT_EQ(second_host->tab_strip_model()->count(), 2);
+  ASSERT_EQ(favorites_host->tab_strip_model()->count(), 2);
+  first_host->tab_strip_model()->SetTabPinned(0, true);
+  first_host->tab_strip_model()->ActivateTabAt(1);
+  second_host->tab_strip_model()->ActivateTabAt(0);
+  favorites_host->tab_strip_model()->ActivateTabAt(1);
 
-  const base::Uuid second_space_uuid =
-      base::Uuid::ParseLowercase(kSecondSpaceId);
-  const std::optional<base::Uuid> folder = saved_->CreateFolder(
-      second_space_uuid, kSecondSpaceName, u"Restore Folder");
-  ASSERT_TRUE(folder);
-  ASSERT_TRUE(saved_->SetFolderIcon(second_space_uuid, *folder, kFolderIcon));
-
-  // Drive the second host through the same production presentation stack.
-  SelectSpace(kSecondSpaceId);
-  SelectTab(second_tab);
-  base::RunLoop().RunUntilIdle();
-
-  ASSERT_NE(TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
-                browser()->profile()),
-            nullptr);
+  WriteOracle("TangentSessionRestartOracle.txt",
+              {"/alpha/one", alpha_one, "/alpha/two", alpha_two, "/alpha/three",
+               alpha_three, "/beta/one", beta_one, "/beta/two", beta_two,
+               "/beta/three", beta_three});
   ExpectCleanInvariants();
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
-                       ProductionWorkspaceRoundTrips) {
-  const WorkspaceSnapshot hydrated = service_->CatalogSnapshot();
-  const SpaceRecord* first = FindSpace(hydrated, kFirstSpaceId);
-  const SpaceRecord* second = FindSpace(hydrated, kSecondSpaceId);
-  ASSERT_NE(first, nullptr);
-  ASSERT_NE(second, nullptr);
-  EXPECT_EQ(first->name, kFirstSpaceName);
-  EXPECT_EQ(first->icon, kFirstSpaceIcon);
-  EXPECT_EQ(second->name, kSecondSpaceName);
-  EXPECT_EQ(second->icon, kSecondSpaceIcon);
-
-  // A normal selection is the production lazy-restore gateway. Its terminal
-  // commit proves adoption and host preparation completed before attachment.
-  SelectSpace(kFirstSpaceId);
-  SelectSpace(kSecondSpaceId);
-  base::RunLoop().RunUntilIdle();
-  ASSERT_TRUE(service_->IsProfileRestoreCompleteForTesting(profile_key_));
-
+                       PermanentHostsAndTabsRoundTripExact) {
+  WaitForProfileRestore();
   Browser* first_host = service_->SpaceHostBrowser(kFirstSpaceId);
   Browser* second_host = service_->SpaceHostBrowser(kSecondSpaceId);
   ASSERT_NE(first_host, nullptr);
   ASSERT_NE(second_host, nullptr);
-  // The favorites HOST is a runtime effect, materialized on demand — only
-  // favorite MEMBERSHIP (BookmarkModel) must survive restart. Adoption
-  // covers the case where Chromium's restore rematerialized the host; when
-  // it did not, the production saved-row activation lazily creates it.
-  // Assert the real contract: membership survived, and activation yields
-  // exactly one live instance in exactly one favorites host.
-  {
-    const std::vector<TangentSavedTabBridge::Row> restored_favorites =
-        saved_->FavoriteRows();
-    ASSERT_EQ(restored_favorites.size(), 1u);
-    view_->HandleSavedTabActivatedForTesting(
-        restored_favorites.front().saved_id.AsLowercaseString());
-    base::RunLoop().RunUntilIdle();
-  }
+
+  // This lookup happens before any saved-row activation. A non-null host here
+  // is evidence that SessionService restored and Tangent adopted the PRE_
+  // favorites host itself; lazy materialization cannot make the assertion
+  // pass.
   Browser* favorites_host =
       TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
           browser()->profile());
@@ -304,37 +668,48 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   }
   EXPECT_EQ(space_host_count[kFirstSpaceId], 1);
   EXPECT_EQ(space_host_count[kSecondSpaceId], 1);
-  for (const auto& [space_id, count] : space_host_count) {
-    EXPECT_EQ(count, 1) << "duplicate restored host for " << space_id;
-  }
+  EXPECT_EQ(space_host_count.size(), 2u);
   EXPECT_EQ(favorites_host_count, 1);
-  // PRE created four live tabs. Favoriting moved one from the first space
-  // host into the favorites host, so exact post-restart ownership is 1+2+1.
-  // Counts are the non-vacuous persistence receipt; iterating surviving tabs
-  // alone would pass after losing every original space tab.
-  EXPECT_EQ(first_host->tab_strip_model()->count(), 1);
-  EXPECT_EQ(second_host->tab_strip_model()->count(), 2);
-  EXPECT_EQ(favorites_host->tab_strip_model()->count(), 1);
-  EXPECT_EQ(live_tab_count, 4u);
+  EXPECT_EQ(live_tab_count, 6u);
 
-  const std::vector<TangentSavedTabBridge::Row> favorites =
-      saved_->FavoriteRows();
-  ASSERT_EQ(favorites.size(), 1u);
-  ASSERT_TRUE(favorites.front().tab_id.is_valid());
-  EXPECT_NE(TangentTabId::FindInModel(favorites_host->tab_strip_model(),
-                                      favorites.front().tab_id),
-            nullptr);
+  EXPECT_EQ(TabPaths(first_host),
+            (std::vector<std::string>{"/alpha/two", "/alpha/three"}));
+  EXPECT_EQ(TabPaths(second_host),
+            (std::vector<std::string>{"/beta/two", "/beta/three"}));
+  EXPECT_EQ(TabPaths(favorites_host),
+            (std::vector<std::string>{"/alpha/one", "/beta/one"}));
+  EXPECT_EQ(first_host->tab_strip_model()
+                ->GetActiveWebContents()
+                ->GetLastCommittedURL()
+                .path(),
+            "/alpha/three");
+  EXPECT_EQ(second_host->tab_strip_model()
+                ->GetActiveWebContents()
+                ->GetLastCommittedURL()
+                .path(),
+            "/beta/two");
+  EXPECT_EQ(favorites_host->tab_strip_model()
+                ->GetActiveWebContents()
+                ->GetLastCommittedURL()
+                .path(),
+            "/beta/one");
+  EXPECT_TRUE(first_host->tab_strip_model()->IsTabPinned(0));
+  EXPECT_FALSE(first_host->tab_strip_model()->IsTabPinned(1));
 
-  const std::vector<TangentSavedTabBridge::Row> rows =
-      saved_->RowsForSpace(base::Uuid::ParseLowercase(kSecondSpaceId));
-  auto folder =
-      std::ranges::find_if(rows, [](const TangentSavedTabBridge::Row& row) {
-        return row.is_folder && row.title == u"Restore Folder";
-      });
-  ASSERT_NE(folder, rows.end());
-  EXPECT_EQ(folder->icon, kFolderIcon);
-
-  // Active-space choice is deliberately absent: it is not session-persisted.
+  const std::vector<std::string> oracle =
+      ReadOracle("TangentSessionRestartOracle.txt");
+  ASSERT_EQ(oracle.size(), 12u);
+  std::map<std::string, std::string> expected_ids;
+  for (size_t index = 0; index < oracle.size(); index += 2) {
+    expected_ids[oracle[index]] = oracle[index + 1];
+  }
+  std::map<std::string, std::string> restored_ids = TabIdsByPath(first_host);
+  std::map<std::string, std::string> second_ids = TabIdsByPath(second_host);
+  std::map<std::string, std::string> favorite_ids =
+      TabIdsByPath(favorites_host);
+  restored_ids.merge(second_ids);
+  restored_ids.merge(favorite_ids);
+  EXPECT_EQ(restored_ids, expected_ids);
   ExpectCleanInvariants();
 }
 
