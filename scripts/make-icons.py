@@ -34,6 +34,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -197,11 +198,23 @@ class Rasterizer:
                 if shutil.which(tool):
                     self.svg_tool = tool
                     break
+            if not self.svg_tool and self._sips_reads_svg():
+                # Current macOS rasterizes SVG through ImageIO, so sips renders
+                # natively at each requested size exactly as rsvg-convert would.
+                # Preferred last because sips reports success on a malformed
+                # SVG while writing no file at all -- hence the probe, which
+                # checks for the OUTPUT rather than the exit status.
+                self.svg_tool = "sips"
             if not self.svg_tool:
                 fail(
-                    "SVG source needs a rasterizer. Install one:\n"
+                    "SVG source needs a rasterizer. This macOS cannot render "
+                    "the source through sips, so install one:\n"
                     "    brew install librsvg      # provides rsvg-convert\n"
-                    "  or supply a PNG source of at least 1024x1024 instead."
+                    "  or supply a PNG source of at least 1024x1024 instead.\n"
+                    "  A malformed SVG also lands here: sips fails silently on "
+                    "one, so check that the file parses as XML (a double "
+                    "hyphen inside a comment is invalid and is the usual "
+                    "cause)."
                 )
         else:
             probe = subprocess.run(
@@ -218,15 +231,39 @@ class Rasterizer:
                     "largest icon layer is never upscaled."
                 )
 
+    def _sips_reads_svg(self) -> bool:
+        """Whether sips can actually rasterize this source.
+
+        sips exits 0 and prints the paths even when it understood nothing, so
+        the only trustworthy signal is whether a file appeared.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            probe = Path(tmp) / "probe.png"
+            subprocess.run(
+                ["sips", "-s", "format", "png",
+                 "--resampleHeightWidth", "32", "32",
+                 str(self.source), "--out", str(probe)],
+                capture_output=True, text=True,
+            )
+            return probe.is_file() and probe.stat().st_size > 0
+
     def render(self, dest: Path, size: int) -> None:
         dest.parent.mkdir(parents=True, exist_ok=True)
         if self.is_svg:
             if self.svg_tool == "rsvg-convert":
                 run(["rsvg-convert", "-w", str(size), "-h", str(size),
                      "-o", str(dest), str(self.source)])
-            else:
+            elif self.svg_tool == "resvg":
                 run(["resvg", "-w", str(size), "-h", str(size),
                      str(self.source), str(dest)])
+            else:
+                dest.unlink(missing_ok=True)
+                run(["sips", "-s", "format", "png",
+                     "--resampleHeightWidth", str(size), str(size),
+                     str(self.source), "--out", str(dest)])
+                # sips cannot be trusted to have failed loudly.
+                if not dest.is_file():
+                    fail(f"sips rendered no output for {self.source} at {size}px")
         else:
             shutil.copyfile(self.source, dest)
             run(["sips", "-z", str(size), str(size), str(dest)])

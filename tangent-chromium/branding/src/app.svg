@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Tangent app icon.
+
+       The mark is the one on tangent.place: a tangent line resting on a
+       circle, with the stem falling to the amber point of tangency. Same
+       geometry as the site favicon with its sticker treatment removed. The
+       favicon has a 5 degree tilt and a heavy white keyline because it is a
+       decal applied to a surface; an app icon IS the surface, so both go.
+
+       Source of record for scripts/make-icons.py. The rounded rect is a plain
+       approximation of the macOS squircle, and is the part most worth
+       replacing in an Icon Composer pass.
+
+       Note for editors: XML forbids a double hyphen inside a comment, and
+       sips fails silently on a malformed SVG, writing no file and reporting
+       no error. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5760D4"/>
+      <stop offset="1" stop-color="#3B44A6"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="64" y="64" width="896" height="896" rx="200" ry="200" fill="url(#body)"/>
+
+  <!-- The favicon's 64 unit grid scaled by 9.5 is 608 wide, so x = 208
+       centres it. The mark spans grid y 10 to 58.5 (bar top to dot bottom),
+       which is 461 tall at this scale; y = 186 centres that span rather than
+       centring the grid, so the empty top of the grid does not push the mark
+       low. -->
+  <g transform="translate(208 186) scale(9.5)" fill="#FBFAF6">
+    <path d="M6 10 L58 10 L58 23.4 A40 40 0 0 0 32 13.5 A40 40 0 0 0 6 23.4 Z"/>
+    <path d="M29.4 14 L34.6 14 L32.8 45 L31.2 45 Z"/>
+  </g>
+  <circle cx="512" cy="694" r="47.5" fill="#E9A23B"/>
+</svg>
