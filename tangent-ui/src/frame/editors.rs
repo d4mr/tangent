@@ -3,6 +3,16 @@
 use super::*;
 use crate::host_event::HostEvent;
 
+fn begin_boost_save(editor: &mut crate::state::BoostEditor) -> Option<(u64, String, String, bool)> {
+    let generation = editor.begin_save()?;
+    Some((
+        generation,
+        editor.origin.clone(),
+        editor.css.clone(),
+        editor.enabled,
+    ))
+}
+
 impl BrowserFrame {
     /// Keystrokes while the boost (per-site CSS) editor is open. Cmd+Enter or
     /// Cmd+S saves; Escape closes without saving; Enter inserts a newline;
@@ -48,14 +58,11 @@ impl BrowserFrame {
     pub(super) fn save_boost(&mut self, cx: &mut Context<Self>) {
         let payload = {
             let mut state = self.state.borrow_mut();
-            state.boost_editor.as_mut().map(|b| {
-                b.seeded_css = b.css.clone();
-                b.saved_flash = Some(std::time::Instant::now());
-                (b.origin.clone(), b.css.clone(), b.enabled)
-            })
+            state.boost_editor.as_mut().and_then(begin_boost_save)
         };
-        if let Some((origin, css, enabled)) = payload {
+        if let Some((generation, origin, css, enabled)) = payload {
             self.emit(HostEvent::BoostSaved {
+                generation,
                 origin,
                 css,
                 enabled,
@@ -81,6 +88,7 @@ impl BrowserFrame {
         let top = edge + theme.metrics.top_bar_height + px(12.0);
         let origin = editor.origin.clone();
         let enabled = editor.enabled;
+        let mutation_pending = editor.pending_mutation.is_some();
         let caret_on = self.blink_on;
         // §1.6 open bloom: fade 0→1 and rise 8px over 140ms EASE_OUT_CUBIC; the
         // identity bar unfurls its insets from the panel's mid-line to 12px.
@@ -165,7 +173,7 @@ impl BrowserFrame {
                             .h(px(18.0))
                             .p(px(2.0))
                             .rounded(theme.radius.full)
-                            .cursor_pointer()
+                            .when(!mutation_pending, |toggle| toggle.cursor_pointer())
                             .when(enabled, |s| s.justify_end().bg(theme.accent))
                             .when(!enabled, |s| {
                                 s.bg(theme.input_bg)
@@ -178,16 +186,19 @@ impl BrowserFrame {
                                     let origin = origin.clone();
                                     move |this, _, _, cx| {
                                         cx.stop_propagation();
-                                        let now = !enabled;
-                                        if let Some(b) =
-                                            this.state.borrow_mut().boost_editor.as_mut()
-                                        {
-                                            b.enabled = now;
+                                        let mutation = this
+                                            .state
+                                            .borrow_mut()
+                                            .boost_editor
+                                            .as_mut()
+                                            .and_then(crate::state::BoostEditor::begin_toggle);
+                                        if let Some((generation, enabled)) = mutation {
+                                            this.emit(HostEvent::BoostToggled {
+                                                generation: Some(generation),
+                                                origin: origin.clone(),
+                                                enabled,
+                                            });
                                         }
-                                        this.emit(HostEvent::BoostToggled {
-                                            origin: origin.clone(),
-                                            enabled: now,
-                                        });
                                         cx.notify();
                                     }
                                 }),
@@ -307,25 +318,79 @@ impl BrowserFrame {
                                 // Save is the sole filled button; inert when
                                 // there's nothing to persist (pristine), and it
                                 // flashes "Saved" for 800ms after a commit.
-                                let active = dirty || saved_flash;
+                                let active = (dirty && !mutation_pending) || saved_flash;
                                 let mut save =
                                     components::primary_button("boost-save", theme, active)
-                                    .h(px(28.0))
-                                    .px(px(14.0))
-                                    .rounded(theme.radius.md)
-                                    .text_size(theme.text.sidebar_row);
+                                        .h(px(28.0))
+                                        .px(px(14.0))
+                                        .rounded(theme.radius.md)
+                                        .text_size(theme.text.sidebar_row);
                                 if active {
-                                    save = save
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(|this, _, _, cx| {
-                                                this.save_boost(cx);
-                                            }),
-                                        );
+                                    save = save.on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            this.save_boost(cx);
+                                        }),
+                                    );
                                 }
                                 save.child(if saved_flash { "Saved" } else { "Save" })
                             }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_intent_stays_dirty_until_the_host_returns_a_receipt() {
+        let mut editor = crate::state::BoostEditor {
+            origin: "https://example.test".into(),
+            css: "body { color: red; }".into(),
+            enabled: true,
+            seeded_css: "body {}".into(),
+            opened_at: std::time::Instant::now(),
+            saved_flash: None,
+            next_mutation_generation: 0,
+            pending_mutation: None,
+        };
+
+        let payload = begin_boost_save(&mut editor);
+
+        assert!(payload.is_some());
+        assert_eq!(editor.seeded_css, "body {}");
+        assert!(editor.saved_flash.is_none());
+        assert_ne!(editor.css, editor.seeded_css);
+        let generation = payload.unwrap().0;
+        assert!(editor.finish_mutation(generation, true));
+        assert_eq!(editor.seeded_css, editor.css);
+        assert!(editor.saved_flash.is_some());
+    }
+
+    #[test]
+    fn rejected_save_and_toggle_keep_the_last_committed_editor_state() {
+        let mut editor = crate::state::BoostEditor {
+            origin: "https://example.test".into(),
+            css: "body { color: red; }".into(),
+            enabled: true,
+            seeded_css: "body {}".into(),
+            opened_at: std::time::Instant::now(),
+            saved_flash: None,
+            next_mutation_generation: 0,
+            pending_mutation: None,
+        };
+
+        let save_generation = editor.begin_save().unwrap();
+        assert!(editor.finish_mutation(save_generation, false));
+        assert_eq!(editor.seeded_css, "body {}");
+        assert!(editor.saved_flash.is_none());
+
+        let (toggle_generation, requested_enabled) = editor.begin_toggle().unwrap();
+        assert!(!requested_enabled);
+        assert!(editor.enabled);
+        assert!(editor.finish_mutation(toggle_generation, false));
+        assert!(editor.enabled);
     }
 }

@@ -224,11 +224,7 @@ impl BrowserFrame {
     /// The existing empty-state FFI setter calls this when Landing disappears,
     /// covering non-submit transitions (favorite activation, space switch,
     /// external tab creation) so a hidden input can never retain key routing.
-    pub(crate) fn release_landing_input(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn release_landing_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.landing_input
             .update(cx, |input, cx| input.release_focus(window, cx));
     }

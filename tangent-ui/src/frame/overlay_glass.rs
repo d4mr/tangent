@@ -119,10 +119,7 @@ fn push_if_changed(cell: &RefCell<OverlayGlassUi>, bridge: &HostBridge) {
 
 /// Last child of the root: runs after the panel probes and emits only when the
 /// frontmost surface's rect (or visibility) changed, never merely per paint.
-pub(super) fn assembler(
-    cell: Rc<RefCell<OverlayGlassUi>>,
-    bridge: HostBridge,
-) -> impl IntoElement {
+pub(super) fn assembler(cell: Rc<RefCell<OverlayGlassUi>>, bridge: HostBridge) -> impl IntoElement {
     gpui::canvas(
         |_bounds, _window, _cx| {},
         move |_bounds, _prepaint, _window, _cx| push_if_changed(&cell, &bridge),

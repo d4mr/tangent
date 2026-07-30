@@ -388,6 +388,7 @@ void WindowSetDownloadGpuiMac(uintptr_t handle,
                               uint8_t state);
 void WindowSetMediaGpuiMac(uintptr_t handle,
                            const std::array<uint8_t, 16>* tab_id,
+                           const std::string& profile_key,
                            const std::string& title,
                            bool playing,
                            bool can_previous,
@@ -424,6 +425,10 @@ void OpenBoostEditorGpuiMac(uintptr_t handle,
                             const std::string& origin,
                             const std::string& css,
                             bool enabled);
+void WindowSetBoostMutationResultGpuiMac(uintptr_t handle,
+                                         const std::string& origin,
+                                         uint64_t generation,
+                                         bool succeeded);
 // Open the GPUI Boost editor for `origin`, seeded with the origin's current
 // boost CSS + enabled flag (empty css / enabled=true when none exists). GPUI
 // replies with boost_saved / boost_toggled events.

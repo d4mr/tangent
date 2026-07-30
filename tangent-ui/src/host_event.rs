@@ -52,11 +52,14 @@ pub enum HostEvent {
     },
     BoostEditorRequested,
     BoostSaved {
+        generation: u64,
         origin: String,
         css: String,
         enabled: bool,
     },
     BoostToggled {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        generation: Option<u64>,
         origin: String,
         enabled: bool,
     },
@@ -98,10 +101,12 @@ pub enum HostEvent {
         pattern: HapticPattern,
     },
     MediaControl {
+        profile_key: String,
         tab_id: String,
         control: &'static str,
     },
     MediaTabSelected {
+        profile_key: String,
         tab_id: String,
     },
     PipToggle,
@@ -490,6 +495,21 @@ mod tests {
             .to_json()
             .unwrap(),
             r##"{"type":"space_theme_changed","space_id":"s","colors":["#aabbcc"],"grain":0.5,"appearance":0,"translucency":0.4,"sidebar_glass":0.7,"palette_glass":0.2}"##
+        );
+    }
+
+    #[test]
+    fn media_commands_carry_the_profile_namespace_of_the_projected_tab() {
+        let json = HostEvent::MediaControl {
+            profile_key: "Profile 1".into(),
+            tab_id: "11111111-1111-4111-8111-111111111111".into(),
+            control: "pause",
+        }
+        .to_json()
+        .unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"media_control","profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111","control":"pause"}"#
         );
     }
 }

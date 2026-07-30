@@ -491,11 +491,7 @@ fn primary_button_colors(theme: &Theme, enabled: bool) -> (Hsla, Hsla) {
 ///
 /// Geometry stays composable so full-width FTUX buttons and compact dialog
 /// buttons cannot fork the state treatment just to use different padding.
-pub fn primary_button(
-    id: impl Into<ElementId>,
-    theme: &Theme,
-    enabled: bool,
-) -> Stateful<Div> {
+pub fn primary_button(id: impl Into<ElementId>, theme: &Theme, enabled: bool) -> Stateful<Div> {
     let (fill, ink) = primary_button_colors(theme, enabled);
     let button = div()
         .id(id)
@@ -1568,7 +1564,11 @@ mod tests {
             );
         }
         let first = crate::oklch::Oklch::from_hsla(palette[0]);
-        assert!(first.h_deg < 50.0 || first.h_deg > 340.0, "top hue {}", first.h_deg);
+        assert!(
+            first.h_deg < 50.0 || first.h_deg > 340.0,
+            "top hue {}",
+            first.h_deg
+        );
     }
 
     #[test]

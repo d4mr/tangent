@@ -2,27 +2,32 @@
 # Reset Tangent's persisted model state in the dev profile — for recovering
 # from fuzz runs / experiments that left spaces and tabs in a bad state.
 #
-#   scripts/reset-tangent-state.sh          # reset Tangent state + sessions
-#   scripts/reset-tangent-state.sh --full   # nuke the ENTIRE dev profile
+#   scripts/reset-tangent-state.sh           # reset notes + sessions
+#   scripts/reset-tangent-state.sh --catalog # also reset the space catalog
+#   scripts/reset-tangent-state.sh --full    # move the ENTIRE dev profile aside
 #
 # Default mode removes (after backing up):
-#   - TangentSpaces.json      (space registry — names/icons/themes/profiles)
 #   - TangentNotes.json       (per-space notes)
 #   - <profile>/Sessions/     (Chromium session restore — where stray
 #                              about:blank tabs come back from)
 #   - resets last_active_profiles -> ["Default"] in Local State
-# and PRESERVES: cookies, history, logins, extensions state, saved tabs
-# (SavedTabGroups DB), site data.
+# and PRESERVES: TangentSpaces.json, cookies, history, logins, extensions
+# state, saved tabs (SavedTabGroups DB), site data. The space catalog is part
+# of that saved-tab guarantee: its UUIDs are how the preserved folders remain
+# reachable.
 #
+# --catalog additionally moves TangentSpaces.json. Saved rows remain in the
+# BookmarkModel but are unreachable until that catalog backup is restored.
 # --full moves the whole .dev-profile aside: complete factory reset.
 # Everything goes to a timestamped backup dir, nothing is deleted.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-PROFILE_DIR="$PROJECT_ROOT/.dev-profile"
+PROFILE_DIR="${TANGENT_RESET_PROFILE_DIR:-$PROJECT_ROOT/.dev-profile}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-BACKUP_DIR="$PROJECT_ROOT/.dev-profile-backups/$STAMP"
+BACKUP_ROOT="${TANGENT_RESET_BACKUP_ROOT:-$PROJECT_ROOT/.dev-profile-backups}"
+BACKUP_DIR="$BACKUP_ROOT/$STAMP"
 
 if pgrep -f "out/Tangent/Chromium.app/Contents/MacOS/Chromium" >/dev/null; then
     echo "ERROR: Tangent is running — quit it first (state files are live)." >&2
@@ -34,9 +39,15 @@ if [ ! -d "$PROFILE_DIR" ]; then
     exit 0
 fi
 
+mode="${1:-}"
+if [ -n "$mode" ] && [ "$mode" != "--catalog" ] && [ "$mode" != "--full" ]; then
+    echo "Usage: $0 [--catalog|--full]" >&2
+    exit 2
+fi
+
 mkdir -p "$BACKUP_DIR"
 
-if [ "${1:-}" = "--full" ]; then
+if [ "$mode" = "--full" ]; then
     mv "$PROFILE_DIR" "$BACKUP_DIR/dev-profile"
     echo "FULL reset: entire dev profile moved to $BACKUP_DIR/dev-profile"
     echo "Next launch starts factory-fresh."
@@ -44,7 +55,11 @@ if [ "${1:-}" = "--full" ]; then
 fi
 
 moved=0
-for f in "$PROFILE_DIR/TangentSpaces.json" "$PROFILE_DIR/TangentNotes.json"; do
+state_files=("$PROFILE_DIR/TangentNotes.json")
+if [ "$mode" = "--catalog" ]; then
+    state_files+=("$PROFILE_DIR/TangentSpaces.json")
+fi
+for f in "${state_files[@]}"; do
     if [ -f "$f" ]; then
         mv "$f" "$BACKUP_DIR/"
         echo "reset: $(basename "$f")"
@@ -87,6 +102,13 @@ if [ "$moved" -eq 0 ]; then
 else
     echo
     echo "Done. Backup: $BACKUP_DIR"
-    echo "Preserved: cookies, history, logins, extensions, saved tabs."
-    echo "Next launch: one Default space, fresh Landing."
+    if [ "$mode" = "--catalog" ]; then
+        echo "WARNING: saved-tab rows were preserved, but their space UUIDs"
+        echo "are unreachable until TangentSpaces.json is restored from backup."
+        echo "Next launch: one Default space, fresh Landing."
+    else
+        echo "Preserved: space catalog, cookies, history, logins, extensions,"
+        echo "saved tabs, and the UUID links that make saved tabs reachable."
+        echo "Next launch: existing spaces with fresh sessions."
+    fi
 fi

@@ -645,10 +645,7 @@ impl Theme {
         // seeds, exactly as the manifold resolved them, so the frame is as deep
         // at 100% glass as at 0%. Legibility on glass comes from the blur (the
         // host's colourless gaussian backdrop), not from a tint.
-        let tinted_stops: Vec<Hsla> = seeds
-            .iter()
-            .map(|(seed, _)| seed.to_hsla())
-            .collect();
+        let tinted_stops: Vec<Hsla> = seeds.iter().map(|(seed, _)| seed.to_hsla()).collect();
 
         // 1c) Frame glass: ONE unclamped tint curve. Zero translucency is
         // exactly alpha 1, preserving the opaque render byte-for-byte; the
@@ -927,10 +924,7 @@ impl Theme {
     pub fn frame_background(&self) -> Background {
         match self.frame_stops.as_slice() {
             [only] => (*only).into(),
-            stops => vertical_gradient(
-                (stops[0], 0.0),
-                (*stops.last().expect("non-empty"), 1.0),
-            ),
+            stops => vertical_gradient((stops[0], 0.0), (*stops.last().expect("non-empty"), 1.0)),
         }
     }
 
@@ -1342,8 +1336,7 @@ impl IdentityRamp {
         side.iter()
             .copied()
             .filter(|tone| {
-                oklch::worst_case_lc(surface_l, 1.0, Oklch::from_hsla(*tone).l)
-                    >= oklch::LC_UI_MIN
+                oklch::worst_case_lc(surface_l, 1.0, Oklch::from_hsla(*tone).l) >= oklch::LC_UI_MIN
             })
             .min_by(|a, b| {
                 Self::separation(*a, surface_l).total_cmp(&Self::separation(*b, surface_l))
@@ -1510,11 +1503,7 @@ fn mix_oklab(a: Hsla, b: Hsla, t: f32) -> Hsla {
     let (bl, ba, bb) = to_oklab(b);
     let mix = |x: f32, y: f32| x + (y - x) * t;
     let (r, g, bl) = oklch::oklab_to_linear_srgb(mix(al, bl), mix(aa, ba), mix(ab, bb));
-    let (h, s, l) = rgb_to_hsl(
-        r.clamp(0.0, 1.0),
-        g.clamp(0.0, 1.0),
-        bl.clamp(0.0, 1.0),
-    );
+    let (h, s, l) = rgb_to_hsl(r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), bl.clamp(0.0, 1.0));
     Hsla {
         h,
         s,
@@ -2234,13 +2223,9 @@ mod tests {
         // The default is flat, so this is the exact material painted by both
         // top bands. Composite it over the hostile bright-wallpaper pole.
         let material = theme.frame_color_at(0.03);
-        let effective_bg_l =
-            oklch::effective_l(Oklch::from_hsla(material).l, material.a, 1.0);
+        let effective_bg_l = oklch::effective_l(Oklch::from_hsla(material).l, material.a, 1.0);
         let ink = theme.strip_ink(material);
-        for (label, color) in [
-            ("top-bar ink", ink.text),
-            ("URL placeholder", ink.muted),
-        ] {
+        for (label, color) in [("top-bar ink", ink.text), ("URL placeholder", ink.muted)] {
             let lc = oklch::lc_approx(Oklch::from_hsla(color).l, effective_bg_l).abs();
             assert!(
                 lc >= oklch::LC_NORMAL_TEXT,
@@ -2505,11 +2490,8 @@ mod tests {
             };
             let (al, aa, ab) = to_oklab(na);
             let (bl, ba, bb) = to_oklab(nb);
-            let (r, _, _) = oklch::oklab_to_linear_srgb(
-                (al + bl) * 0.5,
-                (aa + ba) * 0.5,
-                (ab + bb) * 0.5,
-            );
+            let (r, _, _) =
+                oklch::oklab_to_linear_srgb((al + bl) * 0.5, (aa + ba) * 0.5, (ab + bb) * 0.5);
             oklch::linear_to_srgb(r.clamp(0.0, 1.0))
         };
         let (shader_mid_r, _, _, _) = shader_oklab_mix(na, nb, 0.5);
@@ -2528,9 +2510,12 @@ mod tests {
                 let (gr, gg, gb) = hsl_to_rgb(got.h, got.s, got.l);
                 // Endpoints return the stop verbatim, which the shader also
                 // does (t clamps), so they must agree there too.
-                for (label, actual, expected) in
-                    [("r", gr, er), ("g", gg, eg), ("b", gb, eb), ("a", got.a, ea)]
-                {
+                for (label, actual, expected) in [
+                    ("r", gr, er),
+                    ("g", gg, eg),
+                    ("b", gb, eb),
+                    ("a", got.a, ea),
+                ] {
                     assert!(
                         (actual - expected.clamp(0.0, 1.0)).abs() < 1e-5,
                         "channel {label} at t={t}: cpu {actual} != shader {expected} \
@@ -2548,7 +2533,12 @@ mod tests {
         let (br, bg, bb) = hsl_to_rgb(b.h, b.s, b.l);
         let mix = |x: f32, y: f32| x + (y - x) * t;
         let (h, s, l) = rgb_to_hsl(mix(ar, br), mix(ag, bg), mix(ab, bb));
-        Hsla { h, s, l, a: mix(a.a, b.a) }
+        Hsla {
+            h,
+            s,
+            l,
+            a: mix(a.a, b.a),
+        }
     }
 
     /// EVERY frame gradient declares [`GRADIENT_SPACE`]. The CPU mirror
@@ -2562,12 +2552,8 @@ mod tests {
         let theme = Theme::resolve(&three_seed_theme());
         let stops = &theme.frame_stops;
         let expected = |c0: Hsla, p0: f32, c1: Hsla, p1: f32| {
-            linear_gradient(
-                180.0,
-                linear_color_stop(c0, p0),
-                linear_color_stop(c1, p1),
-            )
-            .color_space(GRADIENT_SPACE)
+            linear_gradient(180.0, linear_color_stop(c0, p0), linear_color_stop(c1, p1))
+                .color_space(GRADIENT_SPACE)
         };
 
         assert_eq!(
@@ -2753,9 +2739,8 @@ mod tests {
             // one legible step and rest/active are carried by the element's
             // size and shape instead.
             let frame_l = theme.surface_l();
-            let separation = |p: f32| {
-                (Oklch::from_hsla(theme.identity.mark_at(frame_l, p)).l - frame_l).abs()
-            };
+            let separation =
+                |p: f32| (Oklch::from_hsla(theme.identity.mark_at(frame_l, p)).l - frame_l).abs();
             let mut previous = separation(0.0);
             for step in 1..=10 {
                 let next = separation(step as f32 / 10.0);
@@ -2766,9 +2751,8 @@ mod tests {
                 );
                 previous = next;
             }
-            let side_of = |p: f32| {
-                Oklch::from_hsla(theme.identity.mark_at(frame_l, p)).l >= frame_l
-            };
+            let side_of =
+                |p: f32| Oklch::from_hsla(theme.identity.mark_at(frame_l, p)).l >= frame_l;
             assert_eq!(
                 side_of(0.0),
                 side_of(1.0),
@@ -2908,7 +2892,10 @@ mod tests {
         let n = from.frame_stops.len().max(to.frame_stops.len());
         assert_eq!(out.frame_stops.len(), n, "max stop count wins");
         assert_close(out.frame_stops[0], to.frame_stops[0]);
-        assert_close(*out.frame_stops.last().unwrap(), *to.frame_stops.last().unwrap());
+        assert_close(
+            *out.frame_stops.last().unwrap(),
+            *to.frame_stops.last().unwrap(),
+        );
         // Every inserted knot IS the renderer's own sample at that fraction,
         // so the up-resampled list paints pixel-identically to the original.
         for (i, stop) in out.frame_stops.iter().enumerate() {
@@ -2953,7 +2940,10 @@ mod tests {
     fn window_gradient_weights_partition() {
         let theme = Theme::resolve(&three_seed_theme());
         assert_close(theme.frame_color_at(0.0), theme.frame_stops[0]);
-        assert_close(theme.frame_color_at(1.0), *theme.frame_stops.last().unwrap());
+        assert_close(
+            theme.frame_color_at(1.0),
+            *theme.frame_stops.last().unwrap(),
+        );
         let segments = theme.frame_stops.len() - 1;
         let stack = theme.frame_fill_stack(px(0.0), px(900.0), px(900.0));
         let total: f32 = stack.iter().map(|(_, weight)| weight).sum();

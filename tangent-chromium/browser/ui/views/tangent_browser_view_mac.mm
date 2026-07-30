@@ -597,6 +597,10 @@ using WindowOpenBoostEditorFn = void (*)(void* window,
                                          const char* origin,
                                          const char* css,
                                          bool enabled);
+using WindowSetBoostMutationResultFn = void (*)(void* window,
+                                                const char* origin,
+                                                uint64_t generation,
+                                                bool succeeded);
 using WindowOpenPaletteFn = void (*)(void* window, uint8_t mode);
 using WindowClosePaletteFn = void (*)(void* window);
 using WindowCloseTransientUiFn = void (*)(void* window);
@@ -618,6 +622,7 @@ using WindowSetExtensionActionsFn =
     void (*)(void* window, const FFIExtensionActionInfo* actions, size_t count);
 using WindowSetMediaFn = void (*)(void* window,
                                   const uint8_t* tab_id,
+                                  const char* profile_key,
                                   const char* title,
                                   bool playing,
                                   bool can_previous,
@@ -696,6 +701,7 @@ struct TangentGpuiApi {
   WindowBeginTabRenameFn window_begin_tab_rename = nullptr;
   WindowBeginSavedFolderRenameFn window_begin_saved_folder_rename = nullptr;
   WindowOpenBoostEditorFn window_open_boost_editor = nullptr;
+  WindowSetBoostMutationResultFn window_set_boost_mutation_result = nullptr;
   WindowOpenPaletteFn window_open_palette = nullptr;
   WindowClosePaletteFn window_close_palette = nullptr;
   WindowCloseTransientUiFn window_close_transient_ui = nullptr;
@@ -919,6 +925,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_rename,
                           /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_open_boost_editor, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_set_boost_mutation_result,
+                          /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_open_palette, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_close_palette, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_close_transient_ui, /*is_required=*/false),
@@ -982,8 +990,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x023e7479f591ea37ull, 0x24e200dfb08284c1ull, 0x686d59e78b279c85ull,
-        0x096fb706fbfb45ccull, 0xab671a204cf909a3ull,
+        0x023e7479f591ea37ull, 0x24e200dfb08284c1ull, 0xcaab8847b5f7f5f1ull,
+        0x04a6d6fa6c2b098aull, 0xa447ff7017ce2f18ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -2139,6 +2147,7 @@ void WindowSetDownloadGpuiMac(uintptr_t handle,
 
 void WindowSetMediaGpuiMac(uintptr_t handle,
                            const std::array<uint8_t, 16>* tab_id,
+                           const std::string& profile_key,
                            const std::string& title,
                            bool playing,
                            bool can_previous,
@@ -2149,7 +2158,7 @@ void WindowSetMediaGpuiMac(uintptr_t handle,
   }
   g_api.window_set_media(
       reinterpret_cast<void*>(handle), tab_id ? tab_id->data() : nullptr,
-      title.c_str(), playing, can_previous, can_next,
+      profile_key.c_str(), title.c_str(), playing, can_previous, can_next,
       artwork_png.empty() ? nullptr : artwork_png.data(), artwork_png.size());
 }
 
@@ -2226,6 +2235,16 @@ void OpenBoostEditorGpuiMac(uintptr_t handle,
   if (handle && g_api.window_open_boost_editor) {
     g_api.window_open_boost_editor(reinterpret_cast<void*>(handle),
                                    origin.c_str(), css.c_str(), enabled);
+  }
+}
+
+void WindowSetBoostMutationResultGpuiMac(uintptr_t handle,
+                                         const std::string& origin,
+                                         uint64_t generation,
+                                         bool succeeded) {
+  if (handle && g_api.window_set_boost_mutation_result) {
+    g_api.window_set_boost_mutation_result(
+        reinterpret_cast<void*>(handle), origin.c_str(), generation, succeeded);
   }
 }
 

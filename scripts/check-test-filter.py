@@ -33,42 +33,51 @@ SUITE_RE = re.compile(
     re.MULTILINE,
 )
 # The runner's filter lives in one place; read it rather than duplicating it.
-FILTER_RE = re.compile(r"--gtest_filter='([^']+)'")
+FILTER_RE = re.compile(
+    r"(unit_tests|tangent_browser_tests).*?--gtest_filter='([^']+)'",
+    re.DOTALL,
+)
 
 
 def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def source_suites(root: Path) -> dict[str, str]:
-    """Suite name -> the file that declares it, across our own test sources."""
-    suites: dict[str, str] = {}
+def source_suites(root: Path) -> dict[str, tuple[str, str]]:
+    """Suite name -> (file, binary), across our own test sources."""
+    suites: dict[str, tuple[str, str]] = {}
     for path in (root / "tangent-chromium").rglob("*"):
         if path.suffix not in {".cc", ".mm"}:
             continue
         name = path.name
         if "unittest" not in name and "browsertest" not in name:
             continue
+        binary = (
+            "tangent_browser_tests" if "browsertest" in name else "unit_tests"
+        )
         for match in SUITE_RE.finditer(path.read_text(errors="replace")):
-            suites.setdefault(match.group(1), str(path.relative_to(root)))
+            suites.setdefault(
+                match.group(1), (str(path.relative_to(root)), binary)
+            )
     return suites
 
 
-def runner_filters(root: Path) -> list[str]:
-    """Every gtest_filter pattern the runner uses, flattened."""
+def runner_filters(root: Path) -> dict[str, list[str]]:
+    """gtest_filter patterns keyed by the binary that actually receives them."""
     runner = root / "scripts" / "test-all.sh"
-    patterns: list[str] = []
+    patterns: dict[str, list[str]] = {}
     for match in FILTER_RE.finditer(runner.read_text()):
-        patterns.extend(match.group(1).split(":"))
+        patterns[match.group(1)] = match.group(2).split(":")
     return patterns
 
 
 def main() -> int:
     root = repo_root()
     patterns = runner_filters(root)
-    if not patterns:
+    if set(patterns) != {"unit_tests", "tangent_browser_tests"}:
         print("ERROR: found no --gtest_filter in scripts/test-all.sh; this gate "
-              "cannot verify anything", file=sys.stderr)
+              "must verify both unit_tests and tangent_browser_tests",
+              file=sys.stderr)
         return 1
 
     suites = source_suites(root)
@@ -82,10 +91,10 @@ def main() -> int:
     # against the suite name with a trailing dot to mirror that.
     unmatched = sorted(
         f"{name}  ({where})"
-        for name, where in suites.items()
+        for name, (where, binary) in suites.items()
         if not any(
             fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(f"{name}.", pattern)
-            for pattern in patterns
+            for pattern in patterns[binary]
         )
     )
 

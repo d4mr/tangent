@@ -500,10 +500,12 @@ void tangent_gpui_window_set_download(void* window,
                                       float progress,
                                       uint8_t state);
 
-/* Set or clear the latest controllable media session. tab_id is a 16-byte
- * Tangent UUID; NULL clears the chip. Strings/image bytes are copied. */
+/* Set or clear the latest controllable media session. Identity is the
+ * profile_key + 16-byte Tangent UUID pair; NULL tab_id clears the chip.
+ * Strings/image bytes are copied. */
 void tangent_gpui_window_set_media(void* window,
                                    const uint8_t* tab_id,
+                                   const char* profile_key,
                                    const char* title,
                                    bool playing,
                                    bool can_previous,
@@ -587,6 +589,10 @@ void tangent_gpui_window_open_boost_editor(void* window,
                                            const char* origin,
                                            const char* css,
                                            bool enabled);
+void tangent_gpui_window_set_boost_mutation_result(void* window,
+                                                   const char* origin,
+                                                   uint64_t generation,
+                                                   bool succeeded);
 
 
 void tangent_gpui_window_toggle_sidebar(void* window);

@@ -49,26 +49,26 @@ pub(crate) fn linear_to_srgb(c: f32) -> f32 {
 // --- Oklab <-> linear sRGB (Ottosson's published matrices) -------------------
 
 pub(crate) fn oklab_to_linear_srgb(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
-    let l_ = l + 0.396_337_777_4 * a + 0.215_803_757_3 * b;
-    let m_ = l - 0.105_561_345_8 * a - 0.063_854_172_8 * b;
-    let s_ = l - 0.089_484_177_5 * a - 1.291_485_548_0 * b;
+    let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
+    let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
+    let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
     let (l3, m3, s3) = (l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
     (
-        4.076_741_662_1 * l3 - 3.307_711_591_3 * m3 + 0.230_969_929_2 * s3,
-        -1.268_438_004_6 * l3 + 2.609_757_401_1 * m3 - 0.341_319_396_5 * s3,
-        -0.004_196_086_3 * l3 - 0.703_418_614_7 * m3 + 1.707_614_701_0 * s3,
+        4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_94 * s3,
+        -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_38 * s3,
+        -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3,
     )
 }
 
 pub(crate) fn linear_srgb_to_oklab(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
-    let l = 0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b;
-    let m = 0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b;
-    let s = 0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b;
+    let l = 0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b;
+    let m = 0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b;
+    let s = 0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b;
     let (l_, m_, s_) = (l.cbrt(), m.cbrt(), s.cbrt());
     (
-        0.210_454_255_3 * l_ + 0.793_617_785_0 * m_ - 0.004_072_046_8 * s_,
-        1.977_998_495_1 * l_ - 2.428_592_205_0 * m_ + 0.450_593_709_9 * s_,
-        0.025_904_037_1 * l_ + 0.782_771_766_2 * m_ - 0.808_675_766_0 * s_,
+        0.210_454_26 * l_ + 0.793_617_8 * m_ - 0.004_072_047 * s_,
+        1.977_998_5 * l_ - 2.428_592_2 * m_ + 0.450_593_7 * s_,
+        0.025_904_037 * l_ + 0.782_771_77 * m_ - 0.808_675_77 * s_,
     )
 }
 
@@ -368,7 +368,11 @@ fn arrangement_step(seeds: &[ManifoldSeed], anchor: usize) -> f32 {
     if seeds.len() < 2 {
         return HARMONY_DEFAULT_STEP;
     }
-    let (from, index) = if anchor == 0 { (1, 1.0) } else { (anchor, anchor as f32) };
+    let (from, index) = if anchor == 0 {
+        (1, 1.0)
+    } else {
+        (anchor, anchor as f32)
+    };
     snap_harmony_step(hue_delta(seeds[from].h_deg, seeds[0].h_deg) / index)
 }
 
@@ -513,9 +517,10 @@ pub fn lerp(a: Oklch, b: Oklch, t: f32) -> Oklch {
     let b_achromatic = b.c < ACHROMATIC_EPS;
     let h_deg = if a_achromatic && !b_achromatic {
         b.h_deg
-    } else if b_achromatic && !a_achromatic {
-        a.h_deg
-    } else if a_achromatic && b_achromatic {
+    } else if b_achromatic {
+        // Two distinct reasons, one expression: if only `b` is achromatic then
+        // `a`'s hue is the meaningful one; if BOTH are, neither hue means
+        // anything and `a`'s is kept arbitrarily.
         a.h_deg
     } else {
         let mut dh = (b.h_deg - a.h_deg).rem_euclid(360.0);
@@ -675,7 +680,10 @@ mod tests {
             [0, 2, 4].map(|i| i16::from_str_radix(&s[i..i + 2], 16).unwrap())
         };
         let (a, b) = (bytes(a), bytes(b));
-        (0..3).map(|i| (a[i] - b[i]).unsigned_abs() as u8).max().unwrap()
+        (0..3)
+            .map(|i| (a[i] - b[i]).unsigned_abs() as u8)
+            .max()
+            .unwrap()
     }
 
     #[track_caller]
@@ -707,7 +715,9 @@ mod tests {
     /// sRGB -> OKLCH -> sRGB round trip is byte-stable.
     #[test]
     fn srgb_round_trip() {
-        for hex in ["#000000", "#ffffff", "#1a1535", "#e3ddd2", "#ff0000", "#00ff88"] {
+        for hex in [
+            "#000000", "#ffffff", "#1a1535", "#e3ddd2", "#ff0000", "#00ff88",
+        ] {
             assert_hex(from_hex(hex), hex);
         }
     }
@@ -756,8 +766,14 @@ mod tests {
 
         // Mid-band seeds stay put; appearance only switches the ink.
         let mid_seed = constrain(0.55, 0.80, 265.0);
-        assert_eq!(seed_for_appearance(mid_seed, 0.80, Appearance::Light), mid_seed);
-        assert_eq!(seed_for_appearance(mid_seed, 0.80, Appearance::Dark), mid_seed);
+        assert_eq!(
+            seed_for_appearance(mid_seed, 0.80, Appearance::Light),
+            mid_seed
+        );
+        assert_eq!(
+            seed_for_appearance(mid_seed, 0.80, Appearance::Dark),
+            mid_seed
+        );
     }
 
     /// §5.2 accent examples.
@@ -919,11 +935,25 @@ mod tests {
     /// the short way round.
     #[test]
     fn lerp_hue_takes_shortest_arc() {
-        let a = Oklch { l: 0.5, c: 0.08, h_deg: 350.0 };
-        let b = Oklch { l: 0.5, c: 0.08, h_deg: 10.0 };
+        let a = Oklch {
+            l: 0.5,
+            c: 0.08,
+            h_deg: 350.0,
+        };
+        let b = Oklch {
+            l: 0.5,
+            c: 0.08,
+            h_deg: 10.0,
+        };
         let mid = lerp(a, b, 0.5);
-        assert!((mid.h_deg - 0.0).rem_euclid(360.0).min(360.0 - (mid.h_deg).rem_euclid(360.0)) < 1e-3,
-            "midpoint hue {} should wrap through 0", mid.h_deg);
+        assert!(
+            (mid.h_deg - 0.0)
+                .rem_euclid(360.0)
+                .min(360.0 - (mid.h_deg).rem_euclid(360.0))
+                < 1e-3,
+            "midpoint hue {} should wrap through 0",
+            mid.h_deg
+        );
         // And never through the far side.
         let quarter = lerp(a, b, 0.25);
         let d = (quarter.h_deg - 355.0).abs();
@@ -936,14 +966,22 @@ mod tests {
     /// NaN).
     #[test]
     fn lerp_achromatic_endpoints_hold_the_others_hue() {
-        let grey = Oklch { l: 0.30, c: 0.001, h_deg: 123.0 };
+        let grey = Oklch {
+            l: 0.30,
+            c: 0.001,
+            h_deg: 123.0,
+        };
         let color = constrain(0.85, 0.85, 295.0);
         for i in 1..20 {
             let t = i as f32 / 20.0;
             assert_eq!(lerp(grey, color, t).h_deg, color.h_deg);
             assert_eq!(lerp(color, grey, t).h_deg, color.h_deg);
         }
-        let grey2 = Oklch { l: 0.90, c: 0.0, h_deg: 41.0 };
+        let grey2 = Oklch {
+            l: 0.90,
+            c: 0.0,
+            h_deg: 41.0,
+        };
         let mid = lerp(grey, grey2, 0.5);
         assert!(mid.h_deg.is_finite() && mid.c < ACHROMATIC_EPS);
         assert!((mid.l - 0.60).abs() < 1e-6);

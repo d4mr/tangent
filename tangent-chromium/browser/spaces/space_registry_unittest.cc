@@ -72,6 +72,59 @@ TEST(SpaceRegistryTest, OutOfRangeAppearanceDiscardsCatalogBeforeIntegerCast) {
   EXPECT_TRUE(parsed.spaces.empty());
 }
 
+TEST(SpaceRegistryTest, OversizedCatalogIsRejectedBeforeJsonParsing) {
+  std::string oversized(4 * 1024 * 1024 + 1, ' ');
+  oversized.append(R"json({"spaces":[]})json");
+  bool valid = true;
+
+  SpaceRegistry::LoadedCatalog parsed =
+      SpaceRegistry::ParseCatalogForTesting(oversized, &valid);
+
+  EXPECT_FALSE(valid);
+  EXPECT_TRUE(parsed.spaces.empty());
+}
+
+TEST(SpaceRegistryTest,
+     DefaultDeletionUsesAnAvailableProfileEvenWhenNoSpaceReferencesIt) {
+  workspace::WorkspaceSnapshot snapshot;
+  snapshot.spaces.push_back(
+      {workspace::SpaceId("11111111-1111-4111-8111-111111111111"),
+       workspace::ProfileKey("Default"),
+       "Only space",
+       "phosphor:house",
+       {"#112233"},
+       0.0,
+       0,
+       0.0,
+       0.0,
+       0.0,
+       std::nullopt});
+
+  EXPECT_EQ(SpaceRegistry::ProfileDeletionTargetForTesting(
+                "Default", snapshot, {"Default", "Profile 1"}),
+            "Profile 1");
+}
+
+TEST(SpaceRegistryTest,
+     ProfileDeletionRebindRetriesARejectedDurableTransaction) {
+  base::test::TaskEnvironment task_environment(
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+  size_t calls = 0;
+  ProfileDeletionRebindQueue queue(base::BindRepeating(
+      [](size_t* calls, const std::string&, const std::string&,
+         ProfileDeletionRebindQueue::Completion completion) {
+        ++*calls;
+        std::move(completion).Run(*calls > 1);
+      },
+      &calls));
+
+  queue.Start({"11111111-1111-4111-8111-111111111111"}, "Profile 1");
+  task_environment.RunUntilIdle();
+  task_environment.FastForwardBy(base::Seconds(1));
+
+  EXPECT_EQ(calls, 2u);
+}
+
 TEST(SpaceRegistryTest,
      DirtySnapshotRetriesWithBackoffAndSurfacesPermanentFailureReceipt) {
   base::test::TaskEnvironment task_environment(

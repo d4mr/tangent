@@ -7,6 +7,7 @@
 #include <array>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -44,6 +45,14 @@ class TangentBrowserView;
 std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
                                              bool dark_background);
 
+inline std::string FaviconCacheKey(std::string_view profile_key,
+                                   std::string_view host) {
+  std::string key(profile_key);
+  key.push_back('\0');
+  key.append(host);
+  return key;
+}
+
 // Hi-res favicon supply for one Tangent window's GPUI pushes, split off
 // TangentBrowserView (the ReadingListBridge shape: owned unique_ptr, raw_ptr
 // back-reference). The NavigationEntry favicon Chromium tracks on desktop is
@@ -59,7 +68,8 @@ std::vector<uint8_t> FaviconPngForAppearance(const gfx::Image& image,
 //      rel=icon) via WebContents::DownloadImage — the WebAppIconDownloader
 //      shape, no Google favicon server involved.
 //
-// Results are cached per host (raw icon + per-appearance processed PNG,
+// Results are cached per profile + host (raw icon + per-appearance processed
+// PNG,
 // lazily encoded once per appearance); when a better icon lands the
 // controller re-runs the tab/saved-tab syncs, which pick the bytes up on
 // their normal pull path. A host whose NavigationEntry favicon URL changes
@@ -124,12 +134,14 @@ class TangentFaviconController {
   };
 
   // Kicks stage 1 for `host`. `contents` may be null (no stage 2 then).
-  void StartLookup(const std::string& host,
+  void StartLookup(const std::string& cache_key,
+                   const std::string& host,
                    const GURL& page_url,
                    Profile* profile,
                    content::WebContents* contents);
 
   void OnFaviconServiceResult(
+      const std::string& cache_key,
       const std::string& host,
       base::WeakPtr<content::WebContents> contents,
       const favicon_base::FaviconRawBitmapResult& result);
@@ -138,10 +150,12 @@ class TangentFaviconController {
   // rel=icon link) when its declared size should beat what stage 1 found.
   // Returns true when a download started (the round stays running until
   // OnPageIconDownloaded).
-  bool MaybeStartPageDownload(const std::string& host,
+  bool MaybeStartPageDownload(const std::string& cache_key,
+                              const std::string& host,
                               content::WebContents* contents);
 
-  void OnPageIconDownloaded(const std::string& host,
+  void OnPageIconDownloaded(const std::string& cache_key,
+                            const std::string& host,
                             int id,
                             int http_status_code,
                             const GURL& image_url,
@@ -154,8 +168,9 @@ class TangentFaviconController {
 
   raw_ptr<TangentBrowserView> view_;
 
-  // Host (page_url.host()) -> best-known icon. Session-scoped; favicons per
-  // distinct host are small and bounded by browsing, so no eviction.
+  // Profile key + host -> best-known icon. TangentTabId and authenticated
+  // page state are profile-scoped; equal hosts in two profiles must never
+  // share bytes or an in-flight lookup. Session-scoped and bounded by browsing.
   std::map<std::string, HostIcon> cache_;
 
   // Cancels in-flight FaviconService lookups on destruction.

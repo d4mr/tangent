@@ -34,11 +34,7 @@ pub struct SpaceSlide {
 }
 
 impl SpaceSlide {
-    pub fn new(
-        direction: f32,
-        from: SpaceSlideSurface,
-        to: SpaceSlideSurface,
-    ) -> Self {
+    pub fn new(direction: f32, from: SpaceSlideSurface, to: SpaceSlideSurface) -> Self {
         Self {
             direction,
             started: std::time::Instant::now(),
@@ -191,9 +187,83 @@ pub struct BoostEditor {
     pub seeded_css: String,
     /// When the panel opened; drives the 140ms open bloom.
     pub opened_at: std::time::Instant,
-    /// Set on Save; the button reads "Saved" for 800ms, then reverts. The page
-    /// updating live is the real confirmation — this is just closure.
+    /// Set only after the host returns a durable Save receipt; the button
+    /// reads "Saved" for 800ms, then reverts.
     pub saved_flash: Option<std::time::Instant>,
+    pub next_mutation_generation: u64,
+    pub pending_mutation: Option<BoostPendingMutation>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BoostPendingMutation {
+    pub generation: u64,
+    pub kind: BoostMutationKind,
+    pub css: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoostMutationKind {
+    Save,
+    Toggle,
+}
+
+impl BoostEditor {
+    fn next_generation(&mut self) -> u64 {
+        self.next_mutation_generation = self.next_mutation_generation.wrapping_add(1).max(1);
+        self.next_mutation_generation
+    }
+
+    pub fn begin_save(&mut self) -> Option<u64> {
+        if self.pending_mutation.is_some() || self.css == self.seeded_css {
+            return None;
+        }
+        let generation = self.next_generation();
+        self.pending_mutation = Some(BoostPendingMutation {
+            generation,
+            kind: BoostMutationKind::Save,
+            css: self.css.clone(),
+            enabled: self.enabled,
+        });
+        Some(generation)
+    }
+
+    pub fn begin_toggle(&mut self) -> Option<(u64, bool)> {
+        if self.pending_mutation.is_some() {
+            return None;
+        }
+        let generation = self.next_generation();
+        let enabled = !self.enabled;
+        self.pending_mutation = Some(BoostPendingMutation {
+            generation,
+            kind: BoostMutationKind::Toggle,
+            css: self.css.clone(),
+            enabled,
+        });
+        Some((generation, enabled))
+    }
+
+    pub fn finish_mutation(&mut self, generation: u64, succeeded: bool) -> bool {
+        let Some(pending) = self.pending_mutation.as_ref() else {
+            return false;
+        };
+        if pending.generation != generation {
+            return false;
+        }
+        let pending = self.pending_mutation.take().expect("checked above");
+        if succeeded {
+            match pending.kind {
+                BoostMutationKind::Save => {
+                    self.seeded_css = pending.css;
+                    self.saved_flash = Some(std::time::Instant::now());
+                }
+                BoostMutationKind::Toggle => {
+                    self.enabled = pending.enabled;
+                }
+            }
+        }
+        true
+    }
 }
 
 /// An extension toolbar action to surface in the URL strip.
@@ -425,6 +495,7 @@ pub struct DownloadStatus {
 /// Chromium remains authoritative; this is a per-window read-only projection.
 #[derive(Clone, Debug)]
 pub struct MediaStatus {
+    pub profile_key: String,
     pub tab_id: Uuid,
     pub title: String,
     pub playing: bool,
@@ -1203,8 +1274,7 @@ mod space_draft_layout_tests {
             (false, true, true, false),
             (true, true, true, true),
         ] {
-            let mut state =
-                WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+            let mut state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
             state.sidebar_width = px(263.0);
             state.sidebar_collapsed = collapsed;
             state.sidebar_autohide = autohide;

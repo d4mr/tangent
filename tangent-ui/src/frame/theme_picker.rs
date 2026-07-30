@@ -583,10 +583,13 @@ impl ThemePickerView {
     /// seed list, so the result is a flat frame in the preset's color.
     fn apply_preset(&mut self, preset: ThemePreset, cx: &mut Context<Self>) {
         let target = self.target;
-        if let (Some(target), Some((id, theme))) = (target, self.edit_target_space_theme(|t| {
-            // Presets replace the COLOR; the one material strength survives.
-            t.apply_preset(preset);
-        })) {
+        if let (Some(target), Some((id, theme))) = (
+            target,
+            self.edit_target_space_theme(|t| {
+                // Presets replace the COLOR; the one material strength survives.
+                t.apply_preset(preset);
+            }),
+        ) {
             self.working = Some(Working {
                 target,
                 seeds: vec![SeedPos {
@@ -968,9 +971,9 @@ impl ThemePickerView {
         }
         if let (Some(theme), Some(id)) = (
             self.target_space_theme(),
-            self.working.as_ref().and_then(|working| match working.target {
-                ThemePickerTarget::Space(id) => Some(Some(id)),
-                ThemePickerTarget::Draft => Some(None),
+            self.working.as_ref().map(|working| match working.target {
+                ThemePickerTarget::Space(id) => Some(id),
+                ThemePickerTarget::Draft => None,
             }),
         ) {
             self.emit_active_space_theme(id, &theme);
@@ -1958,9 +1961,7 @@ impl Render for ThemePickerView {
         // closes first; the next animation paint consumes that tombstone and
         // drops every picker-local transient before it can target a later
         // draft generation.
-        if self.target == Some(ThemePickerTarget::Draft)
-            && !self.space_draft.borrow().is_open()
-        {
+        if self.target == Some(ThemePickerTarget::Draft) && !self.space_draft.borrow().is_open() {
             self.open = false;
             self.target = None;
             self.reset_transients();
@@ -1999,9 +2000,21 @@ mod tests {
     #[test]
     fn linked_translation_preserves_oklch_relationships() {
         let mut seeds = vec![
-            SeedPos { l: 0.28, s: 0.7, h_deg: 350.0 },
-            SeedPos { l: 0.38, s: 0.6, h_deg: 15.0 },
-            SeedPos { l: 0.48, s: 0.8, h_deg: 55.0 },
+            SeedPos {
+                l: 0.28,
+                s: 0.7,
+                h_deg: 350.0,
+            },
+            SeedPos {
+                l: 0.38,
+                s: 0.6,
+                h_deg: 15.0,
+            },
+            SeedPos {
+                l: 0.48,
+                s: 0.8,
+                h_deg: 55.0,
+            },
         ];
         let before = seeds.clone();
         translate_linked_seeds(&mut seeds, 1, 0.58, 85.0);
@@ -2023,8 +2036,16 @@ mod tests {
     #[test]
     fn linked_translation_clamps_as_a_group_at_the_puck_band() {
         let mut seeds = vec![
-            SeedPos { l: 0.40, s: 0.5, h_deg: 10.0 },
-            SeedPos { l: 0.88, s: 0.5, h_deg: 70.0 },
+            SeedPos {
+                l: 0.40,
+                s: 0.5,
+                h_deg: 10.0,
+            },
+            SeedPos {
+                l: 0.88,
+                s: 0.5,
+                h_deg: 70.0,
+            },
         ];
         translate_linked_seeds(&mut seeds, 0, 0.90, 40.0);
         close(seeds[1].l, oklch::PUCK_L_MAX);
@@ -2036,7 +2057,11 @@ mod tests {
     /// step, and stops at the product cap. A new color is never picked freely.
     #[test]
     fn added_seed_extends_the_arrangement_harmony_step() {
-        let first = SeedPos { l: 0.30, s: 0.60, h_deg: 350.0 };
+        let first = SeedPos {
+            l: 0.30,
+            s: 0.60,
+            h_deg: 350.0,
+        };
         let second = derive_new_seed(&[first]).expect("second seed");
         close(
             hue_delta(second.h_deg, first.h_deg),
@@ -2063,9 +2088,21 @@ mod tests {
         // A deliberately incoherent arrangement: unrelated hues, one stop far
         // brighter than the primary, one far more vivid.
         let mut seeds = vec![
-            SeedPos { l: 0.30, s: 0.55, h_deg: 20.0 },
-            SeedPos { l: 0.85, s: 1.00, h_deg: 200.0 },
-            SeedPos { l: 0.20, s: 0.05, h_deg: 95.0 },
+            SeedPos {
+                l: 0.30,
+                s: 0.55,
+                h_deg: 20.0,
+            },
+            SeedPos {
+                l: 0.85,
+                s: 1.00,
+                h_deg: 200.0,
+            },
+            SeedPos {
+                l: 0.20,
+                s: 0.05,
+                h_deg: 95.0,
+            },
         ];
         oklch::harmonize_seeds(&mut seeds, 0);
 
@@ -2107,9 +2144,21 @@ mod tests {
     fn any_dragged_puck_redefines_the_harmony_step() {
         let arrangement = || {
             vec![
-                SeedPos { l: 0.30, s: 0.55, h_deg: 0.0 },
-                SeedPos { l: 0.30, s: 0.55, h_deg: 36.0 },
-                SeedPos { l: 0.30, s: 0.55, h_deg: 72.0 },
+                SeedPos {
+                    l: 0.30,
+                    s: 0.55,
+                    h_deg: 0.0,
+                },
+                SeedPos {
+                    l: 0.30,
+                    s: 0.55,
+                    h_deg: 36.0,
+                },
+                SeedPos {
+                    l: 0.30,
+                    s: 0.55,
+                    h_deg: 72.0,
+                },
             ]
         };
 
@@ -2146,8 +2195,16 @@ mod tests {
     #[test]
     fn harmony_preserves_the_direction_the_user_dragged() {
         let mut seeds = vec![
-            SeedPos { l: 0.30, s: 0.55, h_deg: 0.0 },
-            SeedPos { l: 0.30, s: 0.55, h_deg: 36.0 },
+            SeedPos {
+                l: 0.30,
+                s: 0.55,
+                h_deg: 0.0,
+            },
+            SeedPos {
+                l: 0.30,
+                s: 0.55,
+                h_deg: 36.0,
+            },
         ];
         seeds[1].h_deg = 330.0;
         oklch::harmonize_seeds(&mut seeds, 1);
@@ -2161,7 +2218,11 @@ mod tests {
     /// single-seed: harmonizing must leave them exactly alone.
     #[test]
     fn single_seed_arrangements_pass_through_untouched() {
-        let mut seeds = vec![SeedPos { l: 0.41, s: 0.63, h_deg: 271.0 }];
+        let mut seeds = vec![SeedPos {
+            l: 0.41,
+            s: 0.63,
+            h_deg: 271.0,
+        }];
         oklch::harmonize_seeds(&mut seeds, 0);
         close(seeds[0].l, 0.41);
         close(seeds[0].s, 0.63);

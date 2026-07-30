@@ -29,11 +29,17 @@ const FTUX_ROW_HEIGHT: f32 = components::MENU_ROW_HEIGHT;
 /// the draft: presets remain color/appearance/grain recipes and applying one
 /// must preserve the target's independently chosen Glass value.
 fn default_draft_theme() -> crate::theme::SpaceTheme {
-    let mut theme = crate::theme::SpaceTheme::default();
-    theme.translucency = DRAFT_DEFAULT_TRANSLUCENCY;
-    theme.sidebar_glass = DRAFT_DEFAULT_TRANSLUCENCY;
-    theme.palette_glass = DRAFT_DEFAULT_TRANSLUCENCY;
-    theme
+    // All three carry the same value: `translucency` is authoritative and the
+    // other two are its append-only ABI/persistence mirrors, so they are
+    // normalized from it at every write boundary. Built in one expression
+    // rather than default-then-assign (clippy::field_reassign_with_default),
+    // which also makes it visibly impossible to set one and forget the others.
+    crate::theme::SpaceTheme {
+        translucency: DRAFT_DEFAULT_TRANSLUCENCY,
+        sidebar_glass: DRAFT_DEFAULT_TRANSLUCENCY,
+        palette_glass: DRAFT_DEFAULT_TRANSLUCENCY,
+        ..crate::theme::SpaceTheme::default()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -150,10 +156,7 @@ impl ProfileCreationController {
         generation
     }
 
-    pub(crate) fn submit(
-        &mut self,
-        name: &str,
-    ) -> Option<(u64, ProfileCreationTarget, String)> {
+    pub(crate) fn submit(&mut self, name: &str) -> Option<(u64, ProfileCreationTarget, String)> {
         let name = name.trim();
         if name.is_empty()
             || !matches!(
@@ -164,19 +167,14 @@ impl ProfileCreationController {
             return None;
         }
         let ProfileCreationState::Editing {
-            generation,
-            target,
-            ..
+            generation, target, ..
         } = self.state.take()?
         else {
             unreachable!("the state was checked as Editing above");
         };
         let event_target = target.clone();
         let name = name.to_string();
-        self.state = Some(ProfileCreationState::Creating {
-            generation,
-            target,
-        });
+        self.state = Some(ProfileCreationState::Creating { generation, target });
         Some((generation, event_target, name))
     }
 
@@ -238,17 +236,16 @@ impl SpaceDraftController {
 
     pub(crate) fn draft(&self) -> Option<&SpaceDraft> {
         match self.state.as_ref()? {
-            SpaceDraftState::Editing { draft, .. }
-            | SpaceDraftState::Submitting { draft, .. } => Some(draft),
+            SpaceDraftState::Editing { draft, .. } | SpaceDraftState::Submitting { draft, .. } => {
+                Some(draft)
+            }
         }
     }
 
     pub(crate) fn presentation(&self) -> Option<SpaceDraftPresentation> {
         if let Some(state) = self.state.as_ref() {
             let (draft, submitting, error) = match state {
-                SpaceDraftState::Editing { draft, error } => {
-                    (draft, false, error.clone())
-                }
+                SpaceDraftState::Editing { draft, error } => (draft, false, error.clone()),
                 SpaceDraftState::Submitting { draft, .. } => (draft, true, None),
             };
             return Some(SpaceDraftPresentation {
@@ -436,9 +433,7 @@ impl SpaceDraftController {
 }
 
 fn canonical_preset_identity(value: &str) -> Option<&'static str> {
-    let crate::space_icon::SpaceIconValue::Phosphor(name) =
-        crate::space_icon::parse(value)
-    else {
+    let crate::space_icon::SpaceIconValue::Phosphor(name) = crate::space_icon::parse(value) else {
         return None;
     };
     PRESET_ICONS.iter().copied().find(|preset| {
@@ -477,10 +472,7 @@ pub(crate) fn validated_default_profile() -> Option<crate::state::ProfileOption>
 /// Native window-drag zones are incompatible with either FTUX modal surface.
 /// This predicate is intentionally state-machine-only: cached paint probes
 /// never participate in the decision.
-pub(crate) fn ftux_allows_drag_zones(
-    draft_open: bool,
-    profile_creation_open: bool,
-) -> bool {
+pub(crate) fn ftux_allows_drag_zones(draft_open: bool, profile_creation_open: bool) -> bool {
     !draft_open && !profile_creation_open
 }
 
@@ -506,10 +498,7 @@ fn submit_parent_draft(
     draft.submit()
 }
 
-fn submitted_space_event(
-    generation: u64,
-    draft: SpaceDraft,
-) -> crate::host_event::HostEvent {
+fn submitted_space_event(generation: u64, draft: SpaceDraft) -> crate::host_event::HostEvent {
     crate::host_event::HostEvent::SpaceCreateSubmitted {
         generation,
         name: draft.name,
@@ -560,14 +549,7 @@ fn emoji_ramp(
                 if grayscale {
                     let _ = line.paint_emoji_grayscale(origin, font_size, window, cx);
                 } else {
-                    let _ = line.paint(
-                        origin,
-                        font_size,
-                        gpui::TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
+                    let _ = line.paint(origin, font_size, gpui::TextAlign::Left, None, window, cx);
                 }
             },
         )
@@ -581,7 +563,13 @@ fn emoji_ramp(
         // The color glyph is painted over the full-alpha grayscale glyph.
         // Element opacity therefore produces a real continuous saturation
         // ramp without fading the emoji silhouette away.
-        .child(div().absolute().inset_0().opacity(color_alpha).child(layer(false)))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .opacity(color_alpha)
+                .child(layer(false)),
+        )
         .into_any_element()
 }
 
@@ -667,7 +655,11 @@ impl SidebarView {
             (self.illustration_hover_started.elapsed().as_secs_f32() * 1000.0 / 200.0)
                 .clamp(0.0, 1.0),
         );
-        let open = if self.illustration_hovered { t } else { 1.0 - t };
+        let open = if self.illustration_hovered {
+            t
+        } else {
+            1.0 - t
+        };
         // Rest is already partially open; hover completes the fan. Keep
         // `open` itself unchanged for the grayscale-under-color ramp and the
         // centre-card lift.
@@ -677,11 +669,7 @@ impl SidebarView {
         let illustration_center = illustration_width / 2.0;
         let side_card_size = px(components::FAVORITE_TILE_HEIGHT);
         let center_card_size = side_card_size + theme.space.sm;
-        let card = |emoji,
-                    size: gpui::Pixels,
-                    x: gpui::Pixels,
-                    y: gpui::Pixels,
-                    angle: f32| {
+        let card = |emoji, size: gpui::Pixels, x: gpui::Pixels, y: gpui::Pixels, angle: f32| {
             div()
                 .absolute()
                 .left(illustration_center + x * spread - size / 2.0)
@@ -692,11 +680,7 @@ impl SidebarView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(rotated_card_plate(
-                    angle,
-                    theme.badge_text,
-                    theme.radius.lg,
-                ))
+                .child(rotated_card_plate(angle, theme.badge_text, theme.radius.lg))
                 .child(emoji_ramp(
                     emoji,
                     theme.text.greeting,
@@ -1175,15 +1159,12 @@ impl BrowserFrame {
 
     pub(crate) fn submit_profile_creation(&mut self, cx: &mut Context<Self>) {
         let name = self.profile_name_input.read(cx).value().to_string();
-        let Some((generation, target, name)) =
-            self.profile_creation.borrow_mut().submit(&name)
+        let Some((generation, target, name)) = self.profile_creation.borrow_mut().submit(&name)
         else {
             return;
         };
         let (draft_generation, rebind_space_id) = match target {
-            ProfileCreationTarget::Draft { draft_generation } => {
-                (Some(draft_generation), None)
-            }
+            ProfileCreationTarget::Draft { draft_generation } => (Some(draft_generation), None),
             ProfileCreationTarget::Rebind { space_id } => (None, Some(space_id)),
         };
         self.emit(crate::host_event::HostEvent::ProfileCreateRequested {
@@ -1216,13 +1197,11 @@ impl BrowserFrame {
                     ProfileCreationTarget::Draft { draft_generation },
                     Some(profile_key),
                     Some(profile_name),
-                ) => {
-                    if self.space_draft.borrow().generation() == Some(draft_generation) {
-                        self.space_draft.borrow_mut().edit(|draft| {
-                            draft.profile_key = profile_key;
-                            draft.profile_name = profile_name;
-                        });
-                    }
+                ) if self.space_draft.borrow().generation() == Some(draft_generation) => {
+                    self.space_draft.borrow_mut().edit(|draft| {
+                        draft.profile_key = profile_key;
+                        draft.profile_name = profile_name;
+                    });
                 }
                 (ProfileCreationTarget::Rebind { .. }, _, notice) => {
                     self.rebind_notice = notice;
@@ -1234,10 +1213,7 @@ impl BrowserFrame {
         cx.notify();
     }
 
-    pub(crate) fn render_rebind_notice(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    pub(crate) fn render_rebind_notice(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(notice) = self.rebind_notice.clone() else {
             return gpui::Empty.into_any_element();
         };
@@ -1270,10 +1246,7 @@ impl BrowserFrame {
             .into_any_element()
     }
 
-    pub(crate) fn render_profile_creation_sheet(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    pub(crate) fn render_profile_creation_sheet(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let controller = self.profile_creation.borrow();
         if !controller.is_open() {
             return gpui::Empty.into_any_element();
@@ -1414,11 +1387,7 @@ impl BrowserFrame {
             .into_any_element()
     }
 
-    pub(crate) fn open_space_draft(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_space_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.space_draft.borrow().is_presented() {
             return;
         }
@@ -1545,12 +1514,9 @@ impl BrowserFrame {
             // Wheel-silence swipe completion runs from AnimClock without a
             // Context. Draft profile sheets cannot survive the gateway even
             // on that path; their next late callback is generation-stale.
-            let closes_profile_sheet =
-                self.profile_creation.borrow().targets_draft();
+            let closes_profile_sheet = self.profile_creation.borrow().targets_draft();
             if closes_profile_sheet && self.profile_creation.borrow_mut().close() {
-                self.emit(
-                    crate::host_event::HostEvent::ProfileCreationSheetClosed,
-                );
+                self.emit(crate::host_event::HostEvent::ProfileCreationSheetClosed);
             }
             self.state.borrow_mut().icon_picker_target = None;
             self.begin_space_draft_exit(!selects_current);
@@ -1863,10 +1829,7 @@ mod tests {
 
         let resolved = crate::theme::Theme::resolve(&draft.theme);
         assert_eq!(resolved.translucency, DRAFT_DEFAULT_TRANSLUCENCY);
-        assert!(
-            (resolved.frame_base.a - (1.0 - 0.82 * DRAFT_DEFAULT_TRANSLUCENCY)).abs()
-                < 1e-6
-        );
+        assert!((resolved.frame_base.a - (1.0 - 0.82 * DRAFT_DEFAULT_TRANSLUCENCY)).abs() < 1e-6);
     }
 
     #[test]
@@ -1999,14 +1962,12 @@ mod tests {
         controller.open(profile(), "phosphor:briefcase".into());
         controller.edit(|draft| {
             draft.name = "Exact".into();
-            draft.theme.seed_colors =
-                vec![crate::theme::hsla_from_rgba_u32(0x123456ff).unwrap()];
+            draft.theme.seed_colors = vec![crate::theme::hsla_from_rgba_u32(0x123456ff).unwrap()];
             draft.theme.grain = 0.25;
             draft.theme.translucency = 0.4;
         });
         let (generation, draft) = controller.submit().unwrap();
-        let value =
-            serde_json::to_value(submitted_space_event(generation, draft)).unwrap();
+        let value = serde_json::to_value(submitted_space_event(generation, draft)).unwrap();
         assert_eq!(value["type"], "space_create_submitted");
         assert_eq!(value["generation"], generation);
         assert_eq!(value["name"], "Exact");
@@ -2062,8 +2023,7 @@ mod tests {
         let mut controller = SpaceDraftController::default();
         controller.open(profile(), "phosphor:house".into());
         controller.edit(|draft| {
-            draft.theme.seed_colors =
-                vec![crate::theme::hsla_from_rgba_u32(0x3d8f57ff).unwrap()];
+            draft.theme.seed_colors = vec![crate::theme::hsla_from_rgba_u32(0x3d8f57ff).unwrap()];
             draft.theme.grain = 0.75;
             draft.theme.appearance = crate::theme::Appearance::Light;
         });
@@ -2114,10 +2074,7 @@ mod tests {
             Some(target)
         );
         assert!(!controller.is_creating());
-        assert_eq!(
-            controller.error(),
-            Some("Couldn’t create that profile.")
-        );
+        assert_eq!(controller.error(), Some("Couldn’t create that profile."));
     }
 
     #[test]
@@ -2139,8 +2096,7 @@ mod tests {
             space_id: "space-1".into(),
         };
         controller.open(target.clone());
-        let (generation, submitted_target, _) =
-            controller.submit("Work").unwrap();
+        let (generation, submitted_target, _) = controller.submit("Work").unwrap();
         assert_eq!(submitted_target, target);
         assert_eq!(controller.finish(generation, None), Some(target));
         assert!(!controller.is_open());
@@ -2151,20 +2107,40 @@ mod tests {
     fn ftux_modal_states_suppress_drag_zones_for_their_whole_lifetime() {
         let mut draft = SpaceDraftController::default();
         let mut profile_creation = ProfileCreationController::default();
-        assert!(ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        assert!(ftux_allows_drag_zones(
+            draft.is_open(),
+            profile_creation.is_open()
+        ));
 
         draft.open(profile(), "phosphor:house".into());
-        assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        assert!(!ftux_allows_drag_zones(
+            draft.is_open(),
+            profile_creation.is_open()
+        ));
         profile_creation.open(ProfileCreationTarget::Draft {
             draft_generation: draft.generation().unwrap(),
         });
-        assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        assert!(!ftux_allows_drag_zones(
+            draft.is_open(),
+            profile_creation.is_open()
+        ));
         let (generation, _, _) = profile_creation.submit("Nested").unwrap();
-        assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
-        assert!(profile_creation.finish(generation, Some("retry".into())).is_some());
-        assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        assert!(!ftux_allows_drag_zones(
+            draft.is_open(),
+            profile_creation.is_open()
+        ));
+        assert!(profile_creation
+            .finish(generation, Some("retry".into()))
+            .is_some());
+        assert!(!ftux_allows_drag_zones(
+            draft.is_open(),
+            profile_creation.is_open()
+        ));
         assert!(profile_creation.close());
-        assert!(!ftux_allows_drag_zones(draft.is_open(), profile_creation.is_open()));
+        assert!(!ftux_allows_drag_zones(
+            draft.is_open(),
+            profile_creation.is_open()
+        ));
         draft.begin_exit();
         assert!(!draft.is_open());
         assert!(draft.is_presented());

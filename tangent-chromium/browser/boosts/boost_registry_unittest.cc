@@ -109,6 +109,22 @@ TEST(BoostRegistryTest, DuplicateOriginsCannotSurviveOneDeleteReceipt) {
   EXPECT_TRUE(registry->boosts().empty());
 }
 
+TEST(BoostRegistryTest, OversizedFileIsRejectedBeforeJsonParsing) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path = temp_dir.GetPath().Append("TangentBoosts.json");
+  std::string oversized(4 * 1024 * 1024 + 1, ' ');
+  oversized.append(
+      R"json({"boosts":[{"origin":"https://private.example"}]})json");
+  ASSERT_TRUE(base::WriteFile(path, oversized));
+
+  std::unique_ptr<BoostRegistry> registry = BoostRegistry::CreateForTesting(
+      path, base::BindRepeating(
+                [](const base::FilePath&, std::string_view) { return true; }));
+
+  EXPECT_TRUE(registry->boosts().empty());
+}
+
 TEST(BoostRegistryOriginRoutingTest,
      MutationNeverTargetsAnotherOriginsActivePage) {
   EXPECT_TRUE(BoostOriginMatchesUrl("https://target.example",

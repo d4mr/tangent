@@ -139,6 +139,7 @@
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 #include "tangent/browser/ui/views/tangent_history_controller.h"
 #include "tangent/browser/ui/views/tangent_image_ingest.h"
+#include "tangent/browser/ui/views/tangent_profile_scoped_key.h"
 #include "tangent/browser/ui/views/tangent_palette_autocomplete_controller.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_projection.h"
@@ -245,8 +246,8 @@ ProfileLiveTabMatch FindProfileLiveTab(Profile* profile,
   return result;
 }
 
-std::map<base::Uuid, std::u16string>& TabCustomTitles() {
-  static base::NoDestructor<std::map<base::Uuid, std::u16string>> titles;
+std::map<std::string, std::u16string>& TabCustomTitles() {
+  static base::NoDestructor<std::map<std::string, std::u16string>> titles;
   return *titles;
 }
 
@@ -586,7 +587,9 @@ class TangentMediaController {
   ~TangentMediaController() = default;
 
   void RefreshTabs();
-  void Control(const std::string& tab_id, const std::string& control);
+  void Control(const std::string& profile_key,
+               const std::string& tab_id,
+               const std::string& control);
 
  private:
   class SessionObserver : public content::WebContentsObserver,
@@ -596,6 +599,10 @@ class TangentMediaController {
                     content::WebContents* contents)
         : content::WebContentsObserver(contents), controller_(controller) {
       tab_id_ = TangentTabId::GetOrCreate(contents).AsLowercaseString();
+      profile_key_ =
+          Profile::FromBrowserContext(contents->GetBrowserContext())
+              ->GetBaseName()
+              .AsUTF8Unsafe();
       title_ = base::UTF16ToUTF8(contents->GetTitle());
       if (content::MediaSession* session =
               content::MediaSession::GetIfExists(contents)) {
@@ -683,6 +690,7 @@ class TangentMediaController {
     bool can_previous() const { return can_previous_; }
     bool can_next() const { return can_next_; }
     uint64_t recency() const { return recency_; }
+    const std::string& profile_key() const { return profile_key_; }
     const std::string& tab_id() const { return tab_id_; }
     std::string display_title() const {
       return metadata_title_.empty() ? title_ : metadata_title_;
@@ -728,6 +736,7 @@ class TangentMediaController {
 
     raw_ptr<TangentMediaController> controller_;
     mojo::Receiver<media_session::mojom::MediaSessionObserver> receiver_{this};
+    std::string profile_key_;
     std::string tab_id_;
     std::string title_;
     std::string metadata_title_;
@@ -756,8 +765,8 @@ class TangentMediaController {
       return;
     }
     if (!latest) {
-      WindowSetMediaGpuiMac(owner_->gpui_handle_, nullptr, "", false, false,
-                            false, {});
+      WindowSetMediaGpuiMac(owner_->gpui_handle_, nullptr, "", "", false,
+                            false, false, {});
       return;
     }
     const base::Uuid uuid = ParseTabUuid(latest->tab_id());
@@ -765,9 +774,10 @@ class TangentMediaController {
       return;
     }
     const std::array<uint8_t, 16> bytes = TangentTabId::ToBytes(uuid);
-    WindowSetMediaGpuiMac(owner_->gpui_handle_, &bytes, latest->display_title(),
-                          latest->playing(), latest->can_previous(),
-                          latest->can_next(), latest->artwork_or_favicon());
+    WindowSetMediaGpuiMac(
+        owner_->gpui_handle_, &bytes, latest->profile_key(),
+        latest->display_title(), latest->playing(), latest->can_previous(),
+        latest->can_next(), latest->artwork_or_favicon());
 #endif
   }
 
@@ -809,10 +819,12 @@ void TangentMediaController::RefreshTabs() {
   Recompute();
 }
 
-void TangentMediaController::Control(const std::string& tab_id,
+void TangentMediaController::Control(const std::string& profile_key,
+                                     const std::string& tab_id,
                                      const std::string& control) {
   for (const auto& [contents, observer] : observers_) {
-    if (observer->tab_id() != tab_id) {
+    if (observer->profile_key() != profile_key ||
+        observer->tab_id() != tab_id) {
       continue;
     }
     content::MediaSession* session = observer->session();
@@ -1675,7 +1687,9 @@ void TangentBrowserView::OnTabStripModelChanged(
         if (removed.contents &&
             TabRemoveReasonUtils::WillDeleteTab(removed.remove_reason)) {
           if (const base::Uuid* tab_id = TangentTabId::Get(removed.contents)) {
-            TabCustomTitles().erase(*tab_id);
+            TabCustomTitles().erase(ProfileScopedProjectionKey(
+                browser()->profile()->GetBaseName().AsUTF8Unsafe(),
+                tab_id->AsLowercaseString()));
           }
         }
       }
@@ -2673,10 +2687,13 @@ void TangentBrowserView::OnEventTabRenamed(const base::DictValue& event) {
         TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
             viewport_id_);
     if (host && FindTabByUuidInModel(host->tab_strip_model(), uuid)) {
+      const std::string key = ProfileScopedProjectionKey(
+          host->profile()->GetBaseName().AsUTF8Unsafe(),
+          uuid.AsLowercaseString());
       if (name->empty()) {
-        TabCustomTitles().erase(uuid);
+        TabCustomTitles().erase(key);
       } else {
-        TabCustomTitles()[uuid] = base::UTF8ToUTF16(*name);
+        TabCustomTitles()[key] = base::UTF8ToUTF16(*name);
       }
       SyncTabsToAllWindows();
     }
@@ -2983,22 +3000,29 @@ void TangentBrowserView::HandleBoostEditorRequested(const base::DictValue&) {
 }
 
 void TangentBrowserView::HandleBoostSaved(const base::DictValue& event) {
-  // {"type":"boost_saved","origin":..,"css":..,"enabled":..} — persist and
-  // re-inject the active tab so the edit shows without a reload. (Phase 1 is
-  // CSS-only; js is left empty.)
+  // {"type":"boost_saved","generation":..,"origin":..,"css":..,"enabled":..}
+  // — persist, return the exact generation receipt, then re-inject the active
+  // tab so the edit shows without a reload. (Phase 1 is CSS-only; js is left
+  // empty.)
   const std::string* origin = event.FindString("origin");
   const std::string* css = event.FindString("css");
+  const std::optional<uint64_t> generation =
+      FindGeneration(event, "generation");
   std::optional<bool> enabled = event.FindBool("enabled");
-  if (!origin) {
+  if (!origin || !generation) {
     return;
   }
   const BoostMutationReceipt receipt = BoostRegistry::GetInstance()->SetBoost(
       *origin, css ? *css : std::string(), std::string(),
       enabled.value_or(true));
   if (!receipt.succeeded()) {
+    WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation,
+                                        false);
     SurfaceBoostPersistenceFailure(receipt.error);
     return;
   }
+  WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation,
+                                      true);
   if (content::WebContents* wc = EffectiveActiveWebContents();
       wc && BoostOriginMatchesUrl(*origin, wc->GetLastCommittedURL())) {
     if (BoostTabHelper* helper = BoostTabHelper::FromWebContents(wc)) {
@@ -3016,6 +3040,8 @@ void TangentBrowserView::HandleBoostToggled(const base::DictValue& event) {
   // re-injects live; disabling reloads (the injected <style> persists in the
   // DOM until the document is torn down).
   const std::string* origin = event.FindString("origin");
+  const std::optional<uint64_t> generation =
+      FindGeneration(event, "generation");
   std::optional<bool> enabled = event.FindBool("enabled");
   if (!origin || !enabled) {
     return;
@@ -3023,9 +3049,17 @@ void TangentBrowserView::HandleBoostToggled(const base::DictValue& event) {
   const BoostMutationReceipt receipt =
       BoostRegistry::GetInstance()->SetEnabled(*origin, *enabled);
   if (!receipt.succeeded()) {
+    if (generation) {
+      WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation,
+                                          false);
+    }
     SurfaceBoostPersistenceFailure(receipt.error);
     PushBoostsToGpui();
     return;
+  }
+  if (generation) {
+    WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation,
+                                        true);
   }
   if (content::WebContents* wc = EffectiveActiveWebContents();
       wc && BoostOriginMatchesUrl(*origin, wc->GetLastCommittedURL())) {
@@ -3243,24 +3277,28 @@ void TangentBrowserView::OnEventPipToggle(const base::DictValue&) {
 }
 
 void TangentBrowserView::OnEventMediaControl(const base::DictValue& event) {
+  const std::string* profile_key = event.FindString("profile_key");
   const std::string* tab_id = event.FindString("tab_id");
   const std::string* control = event.FindString("control");
-  if (tab_id && control && media_controller_) {
-    media_controller_->Control(*tab_id, *control);
+  if (profile_key && tab_id && control && media_controller_) {
+    media_controller_->Control(*profile_key, *tab_id, *control);
   }
 }
 
 void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
+  const std::string* profile_key = event.FindString("profile_key");
   const std::string* tab_id = event.FindString("tab_id");
   const base::Uuid uuid = tab_id ? ParseTabUuid(*tab_id) : base::Uuid();
-  if (!tab_id || !uuid.is_valid() || viewport_id_.empty()) {
+  if (!profile_key || profile_key->empty() || !tab_id || !uuid.is_valid() ||
+      viewport_id_.empty()) {
     return;
   }
 
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   std::string target_space;
   for (const auto& [space_id, host] : service->LiveSpaceHosts()) {
-    if (TangentTabId::FindInModel(host->tab_strip_model(), uuid)) {
+    if (host && host->profile()->GetBaseName().AsUTF8Unsafe() == *profile_key &&
+        TangentTabId::FindInModel(host->tab_strip_model(), uuid)) {
       target_space = space_id;
       break;
     }
@@ -3271,29 +3309,17 @@ void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
   // the first catalog space bound to it; the final tab selection still goes
   // through HandleTabSelected/workspace authority.
   if (target_space.empty()) {
-    std::string favorite_profile_key;
     const workspace::WorkspaceSnapshot snapshot = service->CatalogSnapshot();
-    std::set<std::string> checked_profiles;
-    for (const workspace::SpaceRecord& space : snapshot.spaces) {
-      const std::string& profile_key = space.profile_key.value();
-      if (!checked_profiles.insert(profile_key).second) {
-        continue;
-      }
-      Browser* host = TangentPresenterManager::GetInstance()
-                          ->GetFavoritesBrowserForProfileKey(profile_key);
-      if (host && TangentTabId::FindInModel(host->tab_strip_model(), uuid)) {
-        favorite_profile_key = profile_key;
-        break;
-      }
-    }
-    if (!favorite_profile_key.empty()) {
+    Browser* host = TangentPresenterManager::GetInstance()
+                        ->GetFavoritesBrowserForProfileKey(*profile_key);
+    if (host && TangentTabId::FindInModel(host->tab_strip_model(), uuid)) {
       const std::optional<workspace::SpaceRecord> current =
           service->FindSpace(ActiveSpaceIdString());
-      if (current && current->profile_key.value() == favorite_profile_key) {
+      if (current && current->profile_key.value() == *profile_key) {
         target_space = current->id.value();
       } else {
         for (const workspace::SpaceRecord& space : snapshot.spaces) {
-          if (space.profile_key.value() == favorite_profile_key) {
+          if (space.profile_key.value() == *profile_key) {
             target_space = space.id.value();
             break;
           }
@@ -4639,9 +4665,10 @@ void TangentBrowserView::SyncTabsToGpui() {
       // The owning space: GPUI filters its renders to the active space and
       // feeds the swipe's neighbor columns from the other tags.
       tab.space_id = UuidBytesFromString(space.id.value());
-      const std::map<base::Uuid, std::u16string>& custom_titles =
+      const std::map<std::string, std::u16string>& custom_titles =
           TabCustomTitles();
-      auto custom_it = custom_titles.find(tab_uuid);
+      auto custom_it = custom_titles.find(ProfileScopedProjectionKey(
+          space.profile_key.value(), tab_uuid.AsLowercaseString()));
       if (custom_it != custom_titles.end() && !custom_it->second.empty()) {
         tab.title = base::UTF16ToUTF8(custom_it->second);
       } else {

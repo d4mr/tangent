@@ -361,11 +361,9 @@ impl Render for TopBar {
         } else {
             // Loading pill: while the ACTIVE tab loads, a thin pill floats in
             // the top frame gutter — fades in, oscillates, then fades out.
-            let new_load_cycles =
-                loading_generation.wrapping_sub(self.seen_loading_generation);
+            let new_load_cycles = loading_generation.wrapping_sub(self.seen_loading_generation);
             self.seen_loading_generation = loading_generation;
-            let new_reload_cycles =
-                reload_generation.wrapping_sub(self.seen_reload_generation);
+            let new_reload_cycles = reload_generation.wrapping_sub(self.seen_reload_generation);
             self.seen_reload_generation = reload_generation;
             let pill = self.pill_frame(active_is_loading, new_load_cycles > 0, cx);
             let (copy_glyph, copy_toast) = self.copy_frame(cx);
@@ -602,9 +600,7 @@ impl Render for TopBar {
                         if url_interactive {
                             url_bar = url_bar
                                 .cursor_pointer()
-                                .hover(move |s| {
-                                    s.bg(ink.hover_fill).text_color(ink.text)
-                                })
+                                .hover(move |s| s.bg(ink.hover_fill).text_color(ink.text))
                                 .on_mouse_down(
                                     MouseButton::Left,
                                     cx.listener(|_, _, _, cx| {
@@ -895,8 +891,7 @@ mod tests {
 
     #[test]
     fn draft_projection_exposes_no_committed_page_state() {
-        let mut state =
-            WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+        let mut state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
         let tab_id = uuid::Uuid::new_v4();
         state.active_tab_id = Some(tab_id);
         state.tabs.push(Tab {

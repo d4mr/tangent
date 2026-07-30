@@ -15,6 +15,9 @@
 
 use std::collections::BTreeSet;
 use std::mem::{align_of, offset_of, size_of};
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::SystemTime;
 
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
@@ -23,9 +26,9 @@ const CPP_BRIDGE: &str =
 
 const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x023e_7479_f591_ea37;
 const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x24e2_00df_b082_84c1;
-const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0x686d_59e7_8b27_9c85;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x096f_b706_fbfb_45cc;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xab67_1a20_4cf9_09a3;
+const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0xcaab_8847_b5f7_f5f1;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x04a6_d6fa_6c2b_098a;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xa447_ff70_17ce_2f18;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -384,6 +387,63 @@ fn header_declares_exactly_the_exported_symbols() {
          Declared in the header but NOT exported by lib.rs: {extra:#?}\n\
          The header is the contract-of-record: declare every exported \
          `tangent_gpui_*` function there (and delete stale declarations)."
+    );
+}
+
+#[test]
+fn release_dylib_exports_every_exact_unmangled_symbol() {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let dylib = manifest.join("target/release/libtangent_ui.dylib");
+    assert!(
+        dylib.is_file(),
+        "missing release dylib at {}. Build the artifact under test first: \
+         ./scripts/build-ui.sh",
+        dylib.display()
+    );
+
+    // A stale artifact can preserve yesterday's good export after today's
+    // `#[no_mangle]` removal. Timestamp freshness is part of the receipt:
+    // this test reports only on bytes built from the current FFI source.
+    let dylib_mtime = dylib
+        .metadata()
+        .and_then(|metadata| metadata.modified())
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let source_mtime = manifest
+        .join("src/lib.rs")
+        .metadata()
+        .and_then(|metadata| metadata.modified())
+        .expect("read src/lib.rs mtime");
+    assert!(
+        dylib_mtime >= source_mtime,
+        "{} is older than src/lib.rs. Rebuild it with ./scripts/build-ui.sh",
+        dylib.display()
+    );
+
+    let output = Command::new("nm")
+        .args(["-gjU"])
+        .arg(&dylib)
+        .output()
+        .expect("run nm on release dylib");
+    assert!(
+        output.status.success(),
+        "nm failed for {}: {}",
+        dylib.display(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let exported: BTreeSet<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|symbol| symbol.strip_prefix('_'))
+        .filter(|symbol| symbol.starts_with("tangent_gpui_"))
+        .map(str::to_owned)
+        .collect();
+    let declared = header_declared_fns(HEADER);
+
+    assert_eq!(
+        exported, declared,
+        "the built release dylib's exact unmangled tangent_gpui_* exports \
+         differ from the C header. A source-level function-name parser cannot \
+         prove this contract; restore #[no_mangle] and extern \"C\", rebuild, \
+         and inspect the nm diff above"
     );
 }
 

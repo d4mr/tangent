@@ -599,29 +599,33 @@ pub unsafe extern "C" fn tangent_gpui_set_profiles(
     count: usize,
     default_profile_key: *const c_char,
 ) {
-    ffi_guard("tangent_gpui_set_profiles", || (), || {
-        if profiles.is_null() && count > 0 {
-            return;
-        }
-        let slice = if count == 0 {
-            &[]
-        } else {
-            unsafe { std::slice::from_raw_parts(profiles, count) }
-        };
-        let profiles = slice
-            .iter()
-            .map(|profile| crate::state::ProfileOption {
-                key: c_str_to_string(profile.key),
-                name: c_str_to_string(profile.name),
-            })
-            .collect();
-        BROWSER.with(|browser| {
-            let mut browser = browser.borrow_mut();
-            browser.profiles = profiles;
-            browser.default_profile_key = c_str_to_string(default_profile_key);
-        });
-        frame::notify_all_windows();
-    })
+    ffi_guard(
+        "tangent_gpui_set_profiles",
+        || (),
+        || {
+            if profiles.is_null() && count > 0 {
+                return;
+            }
+            let slice = if count == 0 {
+                &[]
+            } else {
+                unsafe { std::slice::from_raw_parts(profiles, count) }
+            };
+            let profiles = slice
+                .iter()
+                .map(|profile| crate::state::ProfileOption {
+                    key: c_str_to_string(profile.key),
+                    name: c_str_to_string(profile.name),
+                })
+                .collect();
+            BROWSER.with(|browser| {
+                let mut browser = browser.borrow_mut();
+                browser.profiles = profiles;
+                browser.default_profile_key = c_str_to_string(default_profile_key);
+            });
+            frame::notify_all_windows();
+        },
+    )
 }
 
 ffi_window_list_setter! {
@@ -815,8 +819,28 @@ ffi_window_setter! {
             enabled,
             opened_at: std::time::Instant::now(),
             saved_flash: None,
+            next_mutation_generation: 0,
+            pending_mutation: None,
         });
         true
+    }
+}
+
+ffi_window_setter! {
+    /// Complete one Boost editor mutation only after the host has a durable
+    /// registry receipt. Stale generations and closed/different editors no-op.
+    fn tangent_gpui_window_set_boost_mutation_result(
+        origin: *const c_char,
+        generation: u64,
+        succeeded: bool,
+    ) => |state| {
+        let origin = c_str_to_string(origin);
+        match state.boost_editor.as_mut() {
+            Some(editor) if editor.origin == origin => {
+                editor.finish_mutation(generation, succeeded)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -868,69 +892,73 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
     handle: *mut c_void,
     space_id: *const u8,
 ) {
-    ffi_guard("tangent_gpui_window_set_active_space", || (), || {
-        let Some(handle) = window_from(handle) else {
-            return;
-        };
-        if space_id.is_null() {
-            return;
-        }
-        let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
-        let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-        let new_id = bytes_to_uuid(id);
-        let old_id = {
-            let mut state = handle.state.borrow_mut();
-            let old_id = state.active_space_id;
-            if old_id != Some(new_id) {
-                // Swipe-commit suppression: a matching push means the
-                // continuous gesture already moved the sheet.
-                let swipe_committed = state.suppress_space_slide_for == Some(new_id);
-                if swipe_committed {
-                    state.suppress_space_slide_for = None;
-                }
-                if let Some(old_id) = old_id {
-                    if !swipe_committed {
-                        let dir = BROWSER.with(|browser| {
-                            let browser = browser.borrow();
-                            let pos = |id: uuid::Uuid| {
-                                browser.spaces.iter().position(|space| space.id == id)
-                            };
-                            match (pos(old_id), pos(new_id)) {
-                                (Some(from), Some(to)) if to > from => 1.0,
-                                (Some(from), Some(to)) if to < from => -1.0,
-                                _ => 0.0,
+    ffi_guard(
+        "tangent_gpui_window_set_active_space",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            if space_id.is_null() {
+                return;
+            }
+            let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
+            let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+            let new_id = bytes_to_uuid(id);
+            let old_id = {
+                let mut state = handle.state.borrow_mut();
+                let old_id = state.active_space_id;
+                if old_id != Some(new_id) {
+                    // Swipe-commit suppression: a matching push means the
+                    // continuous gesture already moved the sheet.
+                    let swipe_committed = state.suppress_space_slide_for == Some(new_id);
+                    if swipe_committed {
+                        state.suppress_space_slide_for = None;
+                    }
+                    if let Some(old_id) = old_id {
+                        if !swipe_committed {
+                            let dir = BROWSER.with(|browser| {
+                                let browser = browser.borrow();
+                                let pos = |id: uuid::Uuid| {
+                                    browser.spaces.iter().position(|space| space.id == id)
+                                };
+                                match (pos(old_id), pos(new_id)) {
+                                    (Some(from), Some(to)) if to > from => 1.0,
+                                    (Some(from), Some(to)) if to < from => -1.0,
+                                    _ => 0.0,
+                                }
+                            });
+                            if dir != 0.0 {
+                                state.space_slide = Some(SpaceSlide::new(
+                                    dir,
+                                    SpaceSlideSurface::Space,
+                                    SpaceSlideSurface::Space,
+                                ));
                             }
-                        });
-                        if dir != 0.0 {
-                            state.space_slide = Some(SpaceSlide::new(
-                                dir,
-                                SpaceSlideSurface::Space,
-                                SpaceSlideSurface::Space,
-                            ));
                         }
                     }
+                    state.active_space_id = Some(new_id);
                 }
-                state.active_space_id = Some(new_id);
-            }
-            old_id
-        };
-        // The callback also receives same-space confirmations. A failed
-        // requested switch republishes the unchanged committed space; that
-        // receipt resolves an inert draft-exit snapshot back to the current
-        // space instead of leaving it presented indefinitely.
-        let gpui_window = handle.gpui_window;
-        frame::run_or_defer(move || {
-            frame::with_app(|cx| {
-                gpui_window
-                    .update(cx, |frame, _, cx| {
-                        frame.on_active_space_pushed(old_id, new_id, cx)
-                    })
-                    .ok();
+                old_id
+            };
+            // The callback also receives same-space confirmations. A failed
+            // requested switch republishes the unchanged committed space; that
+            // receipt resolves an inert draft-exit snapshot back to the current
+            // space instead of leaving it presented indefinitely.
+            let gpui_window = handle.gpui_window;
+            frame::run_or_defer(move || {
+                frame::with_app(|cx| {
+                    gpui_window
+                        .update(cx, |frame, _, cx| {
+                            frame.on_active_space_pushed(old_id, new_id, cx)
+                        })
+                        .ok();
+                });
             });
-        });
-        // Repaint even on a same-space push (matches the previous behavior).
-        frame::notify_window(&handle);
-    })
+            // Repaint even on a same-space push.
+            frame::notify_window(&handle);
+        },
+    )
 }
 
 /// Terminal receipt for one chrome `SpaceSelected` command. Hand-written
@@ -1024,9 +1052,7 @@ pub unsafe extern "C" fn tangent_gpui_window_open_profile_creation(
                     gpui_window
                         .update(cx, |frame, window, cx| {
                             frame.open_profile_creation(
-                                frame::ProfileCreationTarget::Rebind {
-                                    space_id,
-                                },
+                                frame::ProfileCreationTarget::Rebind { space_id },
                                 window,
                                 cx,
                             )
@@ -1057,10 +1083,8 @@ pub unsafe extern "C" fn tangent_gpui_window_set_profile_creation_result(
             let Some(handle) = window_from(handle) else {
                 return;
             };
-            let profile_key =
-                (!profile_key.is_null()).then(|| c_str_to_string(profile_key));
-            let profile_name =
-                (!profile_name.is_null()).then(|| c_str_to_string(profile_name));
+            let profile_key = (!profile_key.is_null()).then(|| c_str_to_string(profile_key));
+            let profile_name = (!profile_name.is_null()).then(|| c_str_to_string(profile_name));
             let error = (!error.is_null()).then(|| c_str_to_string(error));
             let gpui_window = handle.gpui_window;
             frame::run_or_defer(move || {
@@ -1535,6 +1559,7 @@ ffi_window_setter! {
     /// are copied before returning; null `tab_id` clears the chip.
     fn tangent_gpui_window_set_media(
         tab_id: *const u8,
+        profile_key: *const c_char,
         title: *const c_char,
         playing: bool,
         can_previous: bool,
@@ -1549,6 +1574,7 @@ ffi_window_setter! {
         let id_bytes = unsafe { std::slice::from_raw_parts(tab_id, 16) };
         let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
         state.media = Some(crate::state::MediaStatus {
+            profile_key: c_str_to_string(profile_key),
             tab_id: bytes_to_uuid(id),
             title: c_str_to_string(title),
             playing,
@@ -1970,9 +1996,9 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
     0x023e_7479_f591_ea37,
     0x24e2_00df_b082_84c1,
-    0x686d_59e7_8b27_9c85,
-    0x096f_b706_fbfb_45cc,
-    0xab67_1a20_4cf9_09a3,
+    0xcaab_8847_b5f7_f5f1,
+    0x04a6_d6fa_6c2b_098a,
+    0xa447_ff70_17ce_2f18,
 ];
 
 trait AbiFingerprintType {
@@ -1998,9 +2024,7 @@ abi_type_tag!(8, u8);
 abi_type_tag!(9, i64);
 abi_type_tag!(10, [u32; 4]);
 
-fn abi_field_type_tag<Struct, Field: AbiFingerprintType>(
-    _field: fn(&Struct) -> &Field,
-) -> u64 {
+fn abi_field_type_tag<Struct, Field: AbiFingerprintType>(_field: fn(&Struct) -> &Field) -> u64 {
     Field::TAG
 }
 

@@ -826,6 +826,30 @@ TEST_F(TangentSavedTabBridgeTest,
 }
 
 TEST_F(TangentSavedTabBridgeTest,
+       BookmarkDeletionCancelsPendingExternalRemovalCompletion) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  const std::optional<base::Uuid> saved =
+      AddRow(tab_id, "https://teardown-removal.example/");
+  ASSERT_TRUE(saved);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+  const bookmarks::BookmarkNode* favorite = model()->GetNodeByUuid(
+      *saved,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(favorite, nullptr);
+
+  // Removing a favorite starts an async workspace reconciliation and posts a
+  // bridge completion. Model teardown may happen before that posted receipt;
+  // the completion must not drain a suppression barrier that teardown retired.
+  model()->Remove(favorite, bookmarks::metrics::BookmarkEditSource::kOther,
+                  FROM_HERE);
+  bridge()->BookmarkModelBeingDeleted();
+  task_environment_.RunUntilIdle();
+
+  EXPECT_EQ(bridge()->state(), TangentSavedTabBridge::State::kDestroyed);
+}
+
+TEST_F(TangentSavedTabBridgeTest,
        ExternalFolderMoveAcrossSpacesRestoresWholeSubtreeReceipt) {
   WaitForModelLoad();
   const std::optional<base::Uuid> folder_id =

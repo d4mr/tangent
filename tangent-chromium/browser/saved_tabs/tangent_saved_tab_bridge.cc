@@ -579,9 +579,14 @@ void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
 }
 
 void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
+  // Every external move/removal completion is posted through this factory.
+  // Retiring suppression depth while leaving those weak receipts live lets a
+  // teardown-racing completion drain an already-retired barrier and CHECK.
+  weak_factory_.InvalidateWeakPtrs();
   projection_pending_ = false;
   projection_suppression_depth_ = 0;
   pending_external_move_count_ = 0;
+  pending_external_removal_count_ = 0;
   if (favorite_projection_suppressed_) {
     favorite_projection_suppressed_ = false;
     CHECK_GT(g_favorite_projection_suppression_count, 0);

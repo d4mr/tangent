@@ -18,6 +18,16 @@
 
 namespace tangent {
 
+namespace {
+
+constexpr size_t kMaxBoostFileBytes = 4 * 1024 * 1024;
+constexpr size_t kMaxBoostRows = 2048;
+constexpr size_t kMaxBoostOriginBytes = 2048;
+constexpr size_t kMaxBoostCssBytes = 1024 * 1024;
+constexpr size_t kMaxBoostJsBytes = 1024 * 1024;
+
+}  // namespace
+
 bool BoostOriginMatchesUrl(std::string_view boost_origin,
                            const GURL& page_url) {
   const std::string page_origin = url::Origin::Create(page_url).Serialize();
@@ -142,7 +152,12 @@ void BoostRegistry::Load() {
     return;
   }
   std::string contents;
-  if (!base::ReadFileToString(path, &contents)) {
+  if (!base::ReadFileToStringWithMaxSize(path, &contents,
+                                         kMaxBoostFileBytes)) {
+    if (!contents.empty()) {
+      LOG(WARNING) << "TangentBoosts.json exceeds " << kMaxBoostFileBytes
+                   << " bytes; starting fresh";
+    }
     return;  // First run.
   }
   std::optional<base::Value> parsed =
@@ -153,7 +168,7 @@ void BoostRegistry::Load() {
   }
   const base::DictValue& root = parsed->GetDict();
   const base::ListValue* boosts = root.FindList("boosts");
-  if (!boosts) {
+  if (!boosts || boosts->size() > kMaxBoostRows) {
     return;
   }
   for (const base::Value& entry : *boosts) {
@@ -162,7 +177,11 @@ void BoostRegistry::Load() {
     }
     const base::DictValue& dict = entry.GetDict();
     const std::string* origin = dict.FindString("origin");
-    if (!origin) {
+    const std::string* css = dict.FindString("css");
+    const std::string* js = dict.FindString("js");
+    if (!origin || origin->size() > kMaxBoostOriginBytes ||
+        (css && css->size() > kMaxBoostCssBytes) ||
+        (js && js->size() > kMaxBoostJsBytes)) {
       continue;
     }
     if (FindByOrigin(*origin)) {
@@ -173,8 +192,6 @@ void BoostRegistry::Load() {
                    << *origin << "; keeping the first entry";
       continue;
     }
-    const std::string* css = dict.FindString("css");
-    const std::string* js = dict.FindString("js");
     Boost boost;
     boost.origin = *origin;
     boost.css = css ? *css : std::string();

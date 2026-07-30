@@ -33,6 +33,41 @@ namespace workspace {
 struct WorkspaceSnapshot;
 }
 
+// Serialized, coalescing forward-recovery state for profile deletion. Chromium
+// owns the deletion and cannot be rolled back, so each affected space remains
+// queued until the workspace gateway durably commits its replacement binding.
+class ProfileDeletionRebindQueue {
+ public:
+  using Completion = base::OnceCallback<void(bool)>;
+  using Operation = base::RepeatingCallback<void(
+      const std::string&,
+      const std::string&,
+      Completion)>;
+
+  explicit ProfileDeletionRebindQueue(Operation operation);
+  ~ProfileDeletionRebindQueue();
+
+  void Start(std::vector<std::string> space_ids, std::string profile_key);
+
+ private:
+  struct Pending {
+    std::string profile_key;
+    size_t failures = 0;
+  };
+
+  void Pump();
+  void OnComplete(std::string space_id,
+                  std::string profile_key,
+                  bool committed);
+  void SchedulePump(base::TimeDelta delay);
+
+  Operation operation_;
+  std::map<std::string, Pending> pending_;
+  bool in_flight_ = false;
+  base::OneShotTimer retry_timer_;
+  base::WeakPtrFactory<ProfileDeletionRebindQueue> weak_factory_{this};
+};
+
 // A space (workspace): a named set of tabs pinned to exactly one Chrome
 // profile. Profiles give full isolation (storage, cookies, extensions) and
 // per-profile Chrome sync — which is how multi-profile cross-device sync
@@ -115,6 +150,10 @@ class SpaceRegistry : public ProfileManagerObserver {
   LoadedCatalog TakeLoadedCatalogForHydration();
   static LoadedCatalog ParseCatalogForTesting(const std::string& contents,
                                                bool* structurally_valid);
+  static std::string ProfileDeletionTargetForTesting(
+      std::string_view deleted_key,
+      const workspace::WorkspaceSnapshot& snapshot,
+      const std::vector<std::string>& available_profile_keys);
 
   // Write-behind subscriber invoked by the production projection sink for
   // every coordinator publication. Saves catalog rows in snapshot order,
@@ -175,6 +214,7 @@ class SpaceRegistry : public ProfileManagerObserver {
   PersistenceReceipt persistence_receipt_;
   uint64_t synchronously_persisted_revision_ = 0;
   base::OneShotTimer persistence_retry_timer_;
+  std::unique_ptr<ProfileDeletionRebindQueue> profile_deletion_rebind_queue_;
   base::FilePath storage_path_for_testing_;
   WriteCallback write_callback_for_testing_;
 

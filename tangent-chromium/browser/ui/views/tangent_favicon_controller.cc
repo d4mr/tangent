@@ -163,7 +163,9 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
     return {};
   }
 
-  auto [it, inserted] = cache_.try_emplace(host);
+  const std::string cache_key = FaviconCacheKey(
+      profile->GetBaseName().AsUTF8Unsafe(), host);
+  auto [it, inserted] = cache_.try_emplace(cache_key);
   HostIcon& entry = it->second;
   const GURL signal = FaviconSignalUrl(contents);
   // A DownloadImage whose WebContents died mid-flight never runs its
@@ -186,7 +188,7 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
             ? 0
             : std::min(entry.image.Width(), entry.image.Height());
     entry.signal_icon_url = signal;
-    StartLookup(host, page_url, profile, contents);
+    StartLookup(cache_key, host, page_url, profile, contents);
   }
 
   if (entry.image.IsEmpty()) {
@@ -201,11 +203,12 @@ std::vector<uint8_t> TangentFaviconController::HiResFaviconPngFor(
   return entry.processed_png.at(appearance);
 }
 
-void TangentFaviconController::StartLookup(const std::string& host,
+void TangentFaviconController::StartLookup(const std::string& cache_key,
+                                           const std::string& host,
                                            const GURL& page_url,
                                            Profile* profile,
                                            content::WebContents* contents) {
-  HostIcon& entry = cache_[host];
+  HostIcon& entry = cache_[cache_key];
   entry.lookup_running = true;
   entry.lookup_started = base::TimeTicks::Now();
   // Fresh round: stages compare against each other, not the retiring icon
@@ -217,7 +220,7 @@ void TangentFaviconController::StartLookup(const std::string& host,
   if (!service) {
     // No favicon DB (e.g. OTR): the page's own declared icons are still
     // reachable when the tab is live.
-    if (!contents || !MaybeStartPageDownload(host, contents)) {
+    if (!contents || !MaybeStartPageDownload(cache_key, host, contents)) {
       entry.lookup_running = false;
     }
     return;
@@ -234,17 +237,18 @@ void TangentFaviconController::StartLookup(const std::string& host,
        {favicon_base::IconType::kFavicon}},
       kDesiredPixelSize,
       base::BindOnce(&TangentFaviconController::OnFaviconServiceResult,
-                     weak_factory_.GetWeakPtr(), host,
+                     weak_factory_.GetWeakPtr(), cache_key, host,
                      contents ? contents->GetWeakPtr()
                               : base::WeakPtr<content::WebContents>()),
       &tracker_);
 }
 
 void TangentFaviconController::OnFaviconServiceResult(
+    const std::string& cache_key,
     const std::string& host,
     base::WeakPtr<content::WebContents> contents,
     const favicon_base::FaviconRawBitmapResult& result) {
-  auto it = cache_.find(host);
+  auto it = cache_.find(cache_key);
   if (it == cache_.end()) {
     return;
   }
@@ -269,7 +273,7 @@ void TangentFaviconController::OnFaviconServiceResult(
   // Below the hi-res bar: chase the page's own declared large icon while the
   // tab is still alive. The DB result (if any) keeps serving meanwhile.
   if (entry.pixel_size < kDesiredPixelSize && contents &&
-      MaybeStartPageDownload(host, contents.get())) {
+      MaybeStartPageDownload(cache_key, host, contents.get())) {
     entry.lookup_started = base::TimeTicks::Now();
   } else {
     entry.lookup_running = false;
@@ -280,6 +284,7 @@ void TangentFaviconController::OnFaviconServiceResult(
 }
 
 bool TangentFaviconController::MaybeStartPageDownload(
+    const std::string& cache_key,
     const std::string& host,
     content::WebContents* contents) {
   // Best declared candidate: touch icons win (180px by convention when
@@ -314,7 +319,7 @@ bool TangentFaviconController::MaybeStartPageDownload(
       best_url = candidate->icon_url;
     }
   }
-  const HostIcon& entry = cache_[host];
+  const HostIcon& entry = cache_[cache_key];
   const int have = std::max(entry.pixel_size, entry.min_accept);
   if (best_declared < kMinUpgradePixelSize || best_declared <= have) {
     return false;
@@ -325,18 +330,19 @@ bool TangentFaviconController::MaybeStartPageDownload(
       best_url, /*is_favicon=*/true, /*preferred_size=*/gfx::Size(),
       kMaxDownloadPixelSize, /*bypass_cache=*/false,
       base::BindOnce(&TangentFaviconController::OnPageIconDownloaded,
-                     weak_factory_.GetWeakPtr(), host));
+                     weak_factory_.GetWeakPtr(), cache_key, host));
   return true;
 }
 
 void TangentFaviconController::OnPageIconDownloaded(
+    const std::string& cache_key,
     const std::string& host,
     int id,
     int http_status_code,
     const GURL& image_url,
     const std::vector<SkBitmap>& bitmaps,
     const std::vector<gfx::Size>& sizes) {
-  auto it = cache_.find(host);
+  auto it = cache_.find(cache_key);
   if (it == cache_.end()) {
     return;
   }

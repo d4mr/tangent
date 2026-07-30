@@ -180,7 +180,9 @@ impl BrowserFrame {
                 let over_saved_header = ui
                     .saved_header_bounds
                     .is_some_and(|bounds| bounds.contains(&position));
-                let over_saved_rows = ui.saved_zone_bounds.is_some_and(|bounds| in_viewport(&bounds));
+                let over_saved_rows = ui
+                    .saved_zone_bounds
+                    .is_some_and(|bounds| in_viewport(&bounds));
                 let over_saved = over_saved_header || over_saved_rows;
                 // Today: the zone is content-sized now that it scrolls, so
                 // everything BELOW its top (still clipped by the viewport)
@@ -251,15 +253,13 @@ impl BrowserFrame {
                     if over_saved_rows {
                         ui.saved_zone_bounds
                             .map(|zone_bounds| {
-                                let row_h: f32 =
-                                    f32::from(self.theme.metrics.sidebar_row_height);
+                                let row_h: f32 = f32::from(self.theme.metrics.sidebar_row_height);
                                 // The zone is the rows themselves (the header
                                 // is fixed chrome above the scroll region).
                                 let y: f32 = (position.y - zone_bounds.top()).into();
                                 let row_ix = (y / row_h).floor().max(0.0) as usize;
                                 let frac = (y / row_h - (y / row_h).floor()).clamp(0.0, 1.0);
-                                let into_folders =
-                                    drag.source != crate::state::DragSource::List;
+                                let into_folders = drag.source != crate::state::DragSource::List;
                                 match visible_saved.get(row_ix) {
                                     Some((true, folder_id))
                                         if into_folders && (0.3..0.7).contains(&frac) =>
@@ -311,18 +311,16 @@ impl BrowserFrame {
                         let available = f32::from(sidebar_width)
                             - 2.0 * f32::from(self.theme.space.md)
                             - 2.0 * inset;
-                        let rows =
-                            components::favorites_grid_rows(favorite_count, available, gap);
+                        let rows = components::favorites_grid_rows(favorite_count, available, gap);
                         let cell_h = components::FAVORITE_TILE_HEIGHT
-                            + 2.0 * (components::FAVORITE_RING_GAP
-                                + components::FAVORITE_RING_WIDTH);
+                            + 2.0
+                                * (components::FAVORITE_RING_GAP + components::FAVORITE_RING_WIDTH);
                         let pitch = cell_h + gap;
                         let y: f32 = f32::from(position.y - zone_bounds.top()) - inset;
                         let row_ix = ((y / pitch).floor().max(0.0) as usize)
                             .min(rows.len().saturating_sub(1));
                         let row_len = rows[row_ix].max(1);
-                        let cell_w = (available - (row_len as f32 - 1.0) * gap)
-                            / row_len as f32;
+                        let cell_w = (available - (row_len as f32 - 1.0) * gap) / row_len as f32;
                         let x: f32 = f32::from(position.x - zone_bounds.left()) - inset;
                         let col = ((x / (cell_w + gap).max(1.0)).floor().max(0.0) as usize)
                             .min(row_len - 1);
@@ -375,11 +373,21 @@ impl BrowserFrame {
                 let over_saved = ui
                     .saved_header_bounds
                     .is_some_and(|bounds| bounds.contains(&position))
-                    || (ui.saved_zone_bounds.is_some_and(|bounds| bounds.contains(&position))
+                    || (ui
+                        .saved_zone_bounds
+                        .is_some_and(|bounds| bounds.contains(&position))
                         && ui
                             .scroll_viewport_bounds
                             .is_none_or(|viewport| viewport.contains(&position)));
-                (drag, slot, saved_slot, fav_slot, folder_target, over_favorites, over_saved)
+                (
+                    drag,
+                    slot,
+                    saved_slot,
+                    fav_slot,
+                    folder_target,
+                    over_favorites,
+                    over_saved,
+                )
             };
             // Union-index map for reorders, read from the host-pushed
             // WindowState under its own scoped borrow. Indices are within

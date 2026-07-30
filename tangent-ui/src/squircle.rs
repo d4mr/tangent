@@ -23,8 +23,8 @@
 
 use gpui::{
     canvas, div, linear_color_stop, linear_gradient, point, px, Bounds, ContentMask, Div, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Path, PathBuilder, Pixels, Point,
-    SharedString, Styled,
+    InteractiveElement, IntoElement, ParentElement, Path, PathBuilder, Pixels, Point, SharedString,
+    Styled,
 };
 
 /// One corner-smoothing constant for the whole chrome. 0 is a plain rounded
@@ -96,7 +96,11 @@ fn pt(x: f32, y: f32) -> Point<Pixels> {
 /// Build the smoothed rounded-rect outline for `bounds` into `builder`
 /// (fill or stroke style) and tessellate it. `None` for degenerate bounds or
 /// a failed build — callers simply paint nothing.
-fn build_path(bounds: Bounds<Pixels>, radius: Pixels, mut builder: PathBuilder) -> Option<Path<Pixels>> {
+fn build_path(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    mut builder: PathBuilder,
+) -> Option<Path<Pixels>> {
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
     if width <= 0.0 || height <= 0.0 {
@@ -120,7 +124,11 @@ fn build_path(bounds: Bounds<Pixels>, radius: Pixels, mut builder: PathBuilder) 
     // Clockwise walk. Each corner is (corner point, unit edge direction INTO
     // the corner, unit edge direction OUT of it); the corner construction is
     // expressed in that local (e1, e2) basis so one body serves all four.
-    let corners: [(Point<Pixels>, (f32, f32), (f32, f32)); 4] = [
+    // (corner point, unit edge direction INTO the corner, unit direction OUT).
+    // Named because the bare tuple tripped clippy::type_complexity, and the
+    // alias is more readable than the tuple was anyway.
+    type Corner = (Point<Pixels>, (f32, f32), (f32, f32));
+    let corners: [Corner; 4] = [
         (pt(x1, y0), (1.0, 0.0), (0.0, 1.0)),   // top-right
         (pt(x1, y1), (0.0, 1.0), (-1.0, 0.0)),  // bottom-right
         (pt(x0, y1), (-1.0, 0.0), (0.0, -1.0)), // bottom-left
@@ -191,7 +199,8 @@ fn plate_canvas(
                         size: gpui::size(bounds.size.width - width, bounds.size.height - width),
                     };
                     let inner_radius = px((f32::from(radius) - w / 2.0).max(0.0));
-                    if let Some(path) = build_path(inner, inner_radius, PathBuilder::stroke(width)) {
+                    if let Some(path) = build_path(inner, inner_radius, PathBuilder::stroke(width))
+                    {
                         window.paint_path(path, color);
                     }
                 }
@@ -247,10 +256,7 @@ pub fn palette_stroke(radius: Pixels, width: Pixels, colors: Vec<Hsla>) -> Div {
                     let from = index as f32 / segment_count as f32;
                     let to = (index + 1) as f32 / segment_count as f32;
                     let clip = Bounds {
-                        origin: point(
-                            bounds.origin.x + bounds.size.width * from,
-                            bounds.origin.y,
-                        ),
+                        origin: point(bounds.origin.x + bounds.size.width * from, bounds.origin.y),
                         size: gpui::size(bounds.size.width * (to - from), bounds.size.height),
                     };
                     window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
@@ -314,7 +320,11 @@ mod tests {
         for (radius, budget) in [(4.0, 14.0), (8.0, 32.0), (9.0, 20.0), (10.0, 200.0)] {
             let m = corner_math(radius, CORNER_SMOOTHING, budget);
             let span = m.a + m.b + m.c + m.d + m.arc_len;
-            assert!((span - m.p).abs() < 1e-3, "span {span} != p {} (r {radius})", m.p);
+            assert!(
+                (span - m.p).abs() < 1e-3,
+                "span {span} != p {} (r {radius})",
+                m.p
+            );
             for value in [m.a, m.b, m.c, m.d, m.p, m.arc_len] {
                 assert!(value >= 0.0);
             }

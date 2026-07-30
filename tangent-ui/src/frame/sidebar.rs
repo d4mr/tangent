@@ -38,7 +38,9 @@ pub(super) enum SidebarEvent {
     /// `close_transient_ui` runs BEFORE the host event is queued — same
     /// relative order (TransientUiClosed then TabContextRequested) as when
     /// the row lived on the root.
-    TabContextRequested { tab_id: String },
+    TabContextRequested {
+        tab_id: String,
+    },
     /// A row/tile mouse-down armed a drag candidate. The drag state machine
     /// (drag.rs) is root-owned — its window-level move/up listeners live on
     /// the root hitbox — so the rows hand the payload up and the parent calls
@@ -1617,7 +1619,11 @@ impl SidebarView {
             .map(|tile| {
                 let radius = px(components::FAVORITE_TILE_RADIUS);
                 let tile = if is_active {
-                    tile.child(crate::squircle::plate(radius, Some(style.fill_active), None))
+                    tile.child(crate::squircle::plate(
+                        radius,
+                        Some(style.fill_active),
+                        None,
+                    ))
                 } else {
                     tile.child(crate::squircle::rest_plate(
                         "favorite-tile",
@@ -1845,7 +1851,8 @@ impl SidebarView {
                     || view.hairline_bottom.1.elapsed().as_millis() < HAIRLINE_FADE_MS as u128 + 20
             };
             if fading(self) {
-                self.hairline_clock.ensure_running(cx, move |view| fading(view));
+                self.hairline_clock
+                    .ensure_running(cx, move |view| fading(view));
             }
             (fade(self.hairline_top), fade(self.hairline_bottom))
         } else {
@@ -2052,14 +2059,17 @@ impl SidebarView {
                         .rounded(theme.radius.md)
                         .children(row_sizes.into_iter().map(|row_len| {
                             div().flex().gap(theme.space.xs).children(
-                                tiles.by_ref().take(row_len).map(|(ix, (favorite, palette))| {
-                                    self.render_favorite_tab(
-                                        favorite,
-                                        palette,
-                                        favorite_preview_ix == Some(ix),
-                                        cx,
-                                    )
-                                }),
+                                tiles
+                                    .by_ref()
+                                    .take(row_len)
+                                    .map(|(ix, (favorite, palette))| {
+                                        self.render_favorite_tab(
+                                            favorite,
+                                            palette,
+                                            favorite_preview_ix == Some(ix),
+                                            cx,
+                                        )
+                                    }),
                             )
                         }));
                     // No armed outline on the grid: it simply
@@ -2258,168 +2268,167 @@ impl SidebarView {
     ) -> impl IntoElement {
         let theme = self.theme_tokens();
         {
-                // Today list. While a List drag hovers it, a
-                // thin line marks the insertion slot.
-                // Split members render ADJACENT (registry
-                // order doesn't track the native tab-strip
-                // reorder): the group's second member is
-                // pulled up under the first.
-                let regular: Vec<&crate::state::Tab> = {
-                    let mut ordered = Vec::with_capacity(regular.len());
-                    let mut used: std::collections::HashSet<uuid::Uuid> =
-                        std::collections::HashSet::new();
-                    for tab in regular.iter().copied() {
-                        if used.contains(&tab.id) {
-                            continue;
-                        }
-                        used.insert(tab.id);
-                        ordered.push(tab);
-                        if tab.split_group != 0 {
-                            if let Some(partner) = regular.iter().copied().find(|t| {
-                                t.split_group == tab.split_group
-                                    && t.id != tab.id
-                                    && !used.contains(&t.id)
-                            }) {
-                                used.insert(partner.id);
-                                ordered.push(partner);
-                            }
+            // Today list. While a List drag hovers it, a
+            // thin line marks the insertion slot.
+            // Split members render ADJACENT (registry
+            // order doesn't track the native tab-strip
+            // reorder): the group's second member is
+            // pulled up under the first.
+            let regular: Vec<&crate::state::Tab> = {
+                let mut ordered = Vec::with_capacity(regular.len());
+                let mut used: std::collections::HashSet<uuid::Uuid> =
+                    std::collections::HashSet::new();
+                for tab in regular.iter().copied() {
+                    if used.contains(&tab.id) {
+                        continue;
+                    }
+                    used.insert(tab.id);
+                    ordered.push(tab);
+                    if tab.split_group != 0 {
+                        if let Some(partner) = regular.iter().copied().find(|t| {
+                            t.split_group == tab.split_group
+                                && t.id != tab.id
+                                && !used.contains(&t.id)
+                        }) {
+                            used.insert(partner.id);
+                            ordered.push(partner);
                         }
                     }
-                    ordered
-                };
-                let mut rows: Vec<gpui::AnyElement> = Vec::new();
-                // §3.1 departures: rows that just closed
-                // collapse shut at their former index — the
-                // reverse of the arrival breathe (100ms
-                // EASE_IN_CUBIC, ink leads out).
-                let mut dying: Vec<(usize, f32, crate::state::Tab)> = self
-                    .row_dying
-                    .values()
-                    .map(|(died, ix, tab)| {
-                        let t = (died.elapsed().as_secs_f32() * 1000.0 / 100.0).min(1.0);
-                        (*ix, t, tab.clone())
-                    })
-                    .collect();
-                dying.sort_by_key(|(ix, _, _)| *ix);
-                let row_h = f32::from(theme.metrics.sidebar_row_height);
-                let push_ghost =
-                    |rows: &mut Vec<gpui::AnyElement>, t: f32, tab: &crate::state::Tab| {
-                        let e = t * t * t;
-                        let op = (1.0 - t / 0.4).clamp(0.0, 1.0);
-                        rows.push(
+                }
+                ordered
+            };
+            let mut rows: Vec<gpui::AnyElement> = Vec::new();
+            // §3.1 departures: rows that just closed
+            // collapse shut at their former index — the
+            // reverse of the arrival breathe (100ms
+            // EASE_IN_CUBIC, ink leads out).
+            let mut dying: Vec<(usize, f32, crate::state::Tab)> = self
+                .row_dying
+                .values()
+                .map(|(died, ix, tab)| {
+                    let t = (died.elapsed().as_secs_f32() * 1000.0 / 100.0).min(1.0);
+                    (*ix, t, tab.clone())
+                })
+                .collect();
+            dying.sort_by_key(|(ix, _, _)| *ix);
+            let row_h = f32::from(theme.metrics.sidebar_row_height);
+            let push_ghost = |rows: &mut Vec<gpui::AnyElement>, t: f32, tab: &crate::state::Tab| {
+                let e = t * t * t;
+                let op = (1.0 - t / 0.4).clamp(0.0, 1.0);
+                rows.push(
+                    div()
+                        .h(px(row_h * (1.0 - e)))
+                        .overflow_hidden()
+                        .opacity(op)
+                        .child(
                             div()
-                                .h(px(row_h * (1.0 - e)))
-                                .overflow_hidden()
-                                .opacity(op)
+                                .flex()
+                                .items_center()
+                                .h(px(row_h))
+                                // Same CONTENT inset as the live rows
+                                // (their mx gutter + px sums to md)
+                                // so the ghost never shifts during
+                                // its collapse.
+                                .px(theme.space.md)
+                                .text_size(theme.text.sidebar_row)
+                                .text_color(theme.text_secondary)
+                                .child(self.render_favicon_slot(tab, true))
                                 .child(
                                     div()
-                                        .flex()
-                                        .items_center()
-                                        .h(px(row_h))
-                                        // Same CONTENT inset as the live rows
-                                        // (their mx gutter + px sums to md)
-                                        // so the ghost never shifts during
-                                        // its collapse.
-                                        .px(theme.space.md)
-                                        .text_size(theme.text.sidebar_row)
-                                        .text_color(theme.text_secondary)
-                                        .child(self.render_favicon_slot(tab, true))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .child(tab.title.clone()),
-                                        ),
-                                )
-                                .into_any_element(),
-                        );
-                    };
-                let mut skip_next = false;
-                for (ix, tab) in regular.iter().enumerate() {
-                    while dying.first().is_some_and(|(dix, _, _)| *dix <= ix) {
-                        let (_, t, dead) = dying.remove(0);
-                        push_ghost(&mut rows, t, &dead);
-                    }
-                    if skip_next {
-                        skip_next = false;
-                        continue;
-                    }
-                    if drag_insert_slot == Some(ix) {
-                        rows.push(self.render_insert_line().into_any_element());
-                    }
-                    let viewed_elsewhere = other_active_tabs.contains(&tab.id);
-                    // Split pair: two contiguous same-group
-                    // rows fuse into one plate+rail object; the
-                    // top row is the LEFT pane.
-                    if tab.split_group != 0
-                        && regular
-                            .get(ix + 1)
-                            .is_some_and(|next| next.split_group == tab.split_group)
-                    {
-                        let next = regular[ix + 1];
-                        let top = self
-                            .render_tab(tab, active_tab_id, viewed_elsewhere, ix, cx)
-                            .into_any_element();
-                        let bottom_viewed = other_active_tabs.contains(&next.id);
-                        let bottom = self
-                            .render_tab(next, active_tab_id, bottom_viewed, ix + 1, cx)
-                            .into_any_element();
-                        rows.push(self.render_split_pair(tab.split_group, top, bottom, cx));
-                        skip_next = true;
-                        continue;
-                    }
-                    let row = self
-                        .render_tab(tab, active_tab_id, viewed_elsewhere, ix, cx)
-                        .into_any_element();
-                    // §3.1: a freshly-arrived row breathes open —
-                    // height 0→28 (eased), ink fades in on the
-                    // back 60% so structure leads, title follows.
-                    let born = self
-                        .row_born
-                        .get(&tab.id)
-                        .map(|born| (born.elapsed().as_secs_f32() * 1000.0 / 140.0).min(1.0));
-                    match born {
-                        Some(t) if t < 1.0 => {
-                            let e = eased_out_cubic(t);
-                            let row_h = f32::from(theme.metrics.sidebar_row_height);
-                            let op = ((e - 0.4) / 0.6).clamp(0.0, 1.0);
-                            rows.push(
-                                div()
-                                    .h(px(row_h * e))
-                                    .overflow_hidden()
-                                    .opacity(op)
-                                    .child(row)
-                                    .into_any_element(),
-                            );
-                        }
-                        _ => rows.push(row),
-                    }
-                }
-                for (_, t, dead) in dying {
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(tab.title.clone()),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+            };
+            let mut skip_next = false;
+            for (ix, tab) in regular.iter().enumerate() {
+                while dying.first().is_some_and(|(dix, _, _)| *dix <= ix) {
+                    let (_, t, dead) = dying.remove(0);
                     push_ghost(&mut rows, t, &dead);
                 }
-                if drag_insert_slot == Some(regular.len()) {
+                if skip_next {
+                    skip_next = false;
+                    continue;
+                }
+                if drag_insert_slot == Some(ix) {
                     rows.push(self.render_insert_line().into_any_element());
                 }
-                // Content-sized inside the scroll region (flex_none: scroll
-                // children must never compress to fit the viewport). Drops in
-                // the empty run beneath the last row still append — drag.rs
-                // treats everything below the zone's top, clipped by the
-                // scroll viewport, as the Today target.
-                div()
-                    .relative()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    // Leading pad = the list's own inter-row gap: New Tab is
-                    // a row of this list rhythm-wise, so its distance to the
-                    // first tab row equals the tab rows' spacing (the HR's
-                    // my(sm) above New Tab is the section break).
-                    .pt(px(1.0))
-                    .gap(px(1.0))
-                    .when(interactive, |el| el.child(self.drop_zone_probe(3)))
-                    .children(rows)
+                let viewed_elsewhere = other_active_tabs.contains(&tab.id);
+                // Split pair: two contiguous same-group
+                // rows fuse into one plate+rail object; the
+                // top row is the LEFT pane.
+                if tab.split_group != 0
+                    && regular
+                        .get(ix + 1)
+                        .is_some_and(|next| next.split_group == tab.split_group)
+                {
+                    let next = regular[ix + 1];
+                    let top = self
+                        .render_tab(tab, active_tab_id, viewed_elsewhere, ix, cx)
+                        .into_any_element();
+                    let bottom_viewed = other_active_tabs.contains(&next.id);
+                    let bottom = self
+                        .render_tab(next, active_tab_id, bottom_viewed, ix + 1, cx)
+                        .into_any_element();
+                    rows.push(self.render_split_pair(tab.split_group, top, bottom, cx));
+                    skip_next = true;
+                    continue;
+                }
+                let row = self
+                    .render_tab(tab, active_tab_id, viewed_elsewhere, ix, cx)
+                    .into_any_element();
+                // §3.1: a freshly-arrived row breathes open —
+                // height 0→28 (eased), ink fades in on the
+                // back 60% so structure leads, title follows.
+                let born = self
+                    .row_born
+                    .get(&tab.id)
+                    .map(|born| (born.elapsed().as_secs_f32() * 1000.0 / 140.0).min(1.0));
+                match born {
+                    Some(t) if t < 1.0 => {
+                        let e = eased_out_cubic(t);
+                        let row_h = f32::from(theme.metrics.sidebar_row_height);
+                        let op = ((e - 0.4) / 0.6).clamp(0.0, 1.0);
+                        rows.push(
+                            div()
+                                .h(px(row_h * e))
+                                .overflow_hidden()
+                                .opacity(op)
+                                .child(row)
+                                .into_any_element(),
+                        );
+                    }
+                    _ => rows.push(row),
+                }
+            }
+            for (_, t, dead) in dying {
+                push_ghost(&mut rows, t, &dead);
+            }
+            if drag_insert_slot == Some(regular.len()) {
+                rows.push(self.render_insert_line().into_any_element());
+            }
+            // Content-sized inside the scroll region (flex_none: scroll
+            // children must never compress to fit the viewport). Drops in
+            // the empty run beneath the last row still append — drag.rs
+            // treats everything below the zone's top, clipped by the
+            // scroll viewport, as the Today target.
+            div()
+                .relative()
+                .flex_none()
+                .flex()
+                .flex_col()
+                // Leading pad = the list's own inter-row gap: New Tab is
+                // a row of this list rhythm-wise, so its distance to the
+                // first tab row equals the tab rows' spacing (the HR's
+                // my(sm) above New Tab is the section break).
+                .pt(px(1.0))
+                .gap(px(1.0))
+                .when(interactive, |el| el.child(self.drop_zone_probe(3)))
+                .children(rows)
         }
     }
 }
@@ -2579,8 +2588,7 @@ impl Render for SidebarView {
                 if slide.from == slide.to {
                     return None;
                 }
-                let t = (slide.started.elapsed().as_secs_f32() * 1000.0
-                    / super::SPACE_SLIDE_MS)
+                let t = (slide.started.elapsed().as_secs_f32() * 1000.0 / super::SPACE_SLIDE_MS)
                     .min(1.0);
                 (t < 1.0).then(|| (slide, eased_out_cubic(t)))
             })
@@ -2819,14 +2827,12 @@ impl Render for SidebarView {
                                     div()
                                         .absolute()
                                         .inset_0()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            |_, _, cx| cx.stop_propagation(),
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            |_, _, cx| cx.stop_propagation(),
-                                        ),
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        }),
                                 ),
                             );
                             sheet = sheet.child(
@@ -2847,24 +2853,19 @@ impl Render for SidebarView {
                             Some(presentation),
                         ) => {
                             sheet = sheet.child(
-                                draft_column_slot(
-                                    sidebar_width,
-                                    -slide.direction * eased * w,
-                                )
-                                .child(self.render_space_draft(presentation, false, cx))
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .inset_0()
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            |_, _, cx| cx.stop_propagation(),
-                                        )
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            |_, _, cx| cx.stop_propagation(),
-                                        ),
-                                ),
+                                draft_column_slot(sidebar_width, -slide.direction * eased * w)
+                                    .child(self.render_space_draft(presentation, false, cx))
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .inset_0()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            }),
+                                    ),
                             );
                             sheet = sheet.child(
                                 column_slot(
@@ -2883,95 +2884,56 @@ impl Render for SidebarView {
                         _ => {}
                     }
                 } else if let Some(presentation) = draft_presentation.clone() {
-                    sheet = sheet.child(self.render_space_draft(
-                        presentation,
-                        draft_command_open,
-                        cx,
-                    ));
+                    sheet =
+                        sheet.child(self.render_space_draft(presentation, draft_command_open, cx));
                 } else {
-                let swipe_columns = sheet_swipe.and_then(|(anchor_id, p)| {
-                    let pos = spaces.iter().position(|space| space.id == anchor_id)?;
-                    let sign: f32 = if p >= 0.0 { 1.0 } else { -1.0 };
-                    let neighbor = if sign > 0.0 {
-                        spaces.get(pos + 1)
-                    } else {
-                        pos.checked_sub(1).and_then(|i| spaces.get(i))
-                    };
-                    Some((spaces[pos].clone(), p, sign, neighbor.cloned()))
-                });
-                match swipe_columns {
-                    Some((anchor, p, sign, neighbor)) => {
-                        sheet = sheet.child(column_slot(anchor.id, sidebar_width, -p * w).child(
-                            self.render_space_column(Some(&anchor), ColumnRole::Active, window, cx),
-                        ));
-                        if let Some(neighbor) = neighbor {
-                            // Cross-profile neighbors render the SAME column
-                            // as same-profile ones: the host pushes every
-                            // loaded profile's rows space-tagged (spec rule
-                            // 9), so tabs/favorites/saved appear mid-drag. A
-                            // genuinely unloaded profile simply has no rows
-                            // yet — the column degrades to header + empty
-                            // sections (identity) on its own.
-                            let column: gpui::AnyElement = self
-                                .render_space_column(
-                                    Some(&neighbor),
-                                    ColumnRole::Neighbor,
-                                    window,
-                                    cx,
-                                )
-                                .into_any_element();
-                            sheet = sheet.child(
-                                column_slot(neighbor.id, sidebar_width, (sign - p) * w)
-                                    .child(column)
-                                    // Event shield: painted last in the
-                                    // column, so its stop_propagation runs
-                                    // before any row listener beneath — the
-                                    // display column is inert. Deliberately
-                                    // NOT occlude(): an opaque hitbox would
-                                    // also swallow the root wrapper's swipe
-                                    // scroll stream mid-gesture.
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .inset_0()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            }),
+                    let swipe_columns = sheet_swipe.and_then(|(anchor_id, p)| {
+                        let pos = spaces.iter().position(|space| space.id == anchor_id)?;
+                        let sign: f32 = if p >= 0.0 { 1.0 } else { -1.0 };
+                        let neighbor = if sign > 0.0 {
+                            spaces.get(pos + 1)
+                        } else {
+                            pos.checked_sub(1).and_then(|i| spaces.get(i))
+                        };
+                        Some((spaces[pos].clone(), p, sign, neighbor.cloned()))
+                    });
+                    match swipe_columns {
+                        Some((anchor, p, sign, neighbor)) => {
+                            sheet =
+                                sheet.child(column_slot(anchor.id, sidebar_width, -p * w).child(
+                                    self.render_space_column(
+                                        Some(&anchor),
+                                        ColumnRole::Active,
+                                        window,
+                                        cx,
                                     ),
-                            );
-                        }
-                    }
-                    None => {
-                        let active_space = spaces
-                            .iter()
-                            .find(|space| Some(space.id) == active_space_id)
-                            .cloned();
-                        match discrete_slide {
-                            // Discrete switch mid-slide: the SAME two-column
-                            // sheet a swipe renders, on the shared eased
-                            // clock — outgoing column exits opposite the
-                            // travel direction, the new active column rides
-                            // in from the target's side (dir = rail order,
-                            // +1 when the target sits right of the outgoing
-                            // space — matching the swipe's offset math).
-                            Some((from_space, dir, eased)) => {
-                                let outgoing: gpui::AnyElement = self
+                                ));
+                            if let Some(neighbor) = neighbor {
+                                // Cross-profile neighbors render the SAME column
+                                // as same-profile ones: the host pushes every
+                                // loaded profile's rows space-tagged (spec rule
+                                // 9), so tabs/favorites/saved appear mid-drag. A
+                                // genuinely unloaded profile simply has no rows
+                                // yet — the column degrades to header + empty
+                                // sections (identity) on its own.
+                                let column: gpui::AnyElement = self
                                     .render_space_column(
-                                        Some(&from_space),
+                                        Some(&neighbor),
                                         ColumnRole::Neighbor,
                                         window,
                                         cx,
                                     )
                                     .into_any_element();
                                 sheet = sheet.child(
-                                    column_slot(from_space.id, sidebar_width, -dir * eased * w)
-                                        .child(outgoing)
-                                        // Same event shield as the swipe's
-                                        // display column: the outgoing rows
-                                        // are inert for the slide's 200ms.
+                                    column_slot(neighbor.id, sidebar_width, (sign - p) * w)
+                                        .child(column)
+                                        // Event shield: painted last in the
+                                        // column, so its stop_propagation runs
+                                        // before any row listener beneath — the
+                                        // display column is inert. Deliberately
+                                        // NOT occlude(): an opaque hitbox would
+                                        // also swallow the root wrapper's swipe
+                                        // scroll stream mid-gesture.
                                         .child(
                                             div()
                                                 .absolute()
@@ -2984,38 +2946,85 @@ impl Render for SidebarView {
                                                 }),
                                         ),
                                 );
-                                sheet = sheet.child(
-                                    column_slot(
-                                        active_space_id.unwrap_or_else(uuid::Uuid::nil),
-                                        sidebar_width,
-                                        dir * (1.0 - eased) * w,
-                                    )
-                                    .child(self.render_space_column(
-                                        active_space.as_ref(),
-                                        ColumnRole::Active,
-                                        window,
-                                        cx,
-                                    )),
-                                );
                             }
-                            None => {
-                                sheet = sheet.child(
-                                    column_slot(
-                                        active_space_id.unwrap_or_else(uuid::Uuid::nil),
-                                        sidebar_width,
-                                        0.0,
-                                    )
-                                    .child(self.render_space_column(
-                                        active_space.as_ref(),
-                                        ColumnRole::Active,
-                                        window,
-                                        cx,
-                                    )),
-                                );
+                        }
+                        None => {
+                            let active_space = spaces
+                                .iter()
+                                .find(|space| Some(space.id) == active_space_id)
+                                .cloned();
+                            match discrete_slide {
+                                // Discrete switch mid-slide: the SAME two-column
+                                // sheet a swipe renders, on the shared eased
+                                // clock — outgoing column exits opposite the
+                                // travel direction, the new active column rides
+                                // in from the target's side (dir = rail order,
+                                // +1 when the target sits right of the outgoing
+                                // space — matching the swipe's offset math).
+                                Some((from_space, dir, eased)) => {
+                                    let outgoing: gpui::AnyElement = self
+                                        .render_space_column(
+                                            Some(&from_space),
+                                            ColumnRole::Neighbor,
+                                            window,
+                                            cx,
+                                        )
+                                        .into_any_element();
+                                    sheet = sheet.child(
+                                        column_slot(from_space.id, sidebar_width, -dir * eased * w)
+                                            .child(outgoing)
+                                            // Same event shield as the swipe's
+                                            // display column: the outgoing rows
+                                            // are inert for the slide's 200ms.
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation()
+                                                    })
+                                                    .on_mouse_down(
+                                                        MouseButton::Right,
+                                                        |_, _, cx| cx.stop_propagation(),
+                                                    ),
+                                            ),
+                                    );
+                                    sheet = sheet.child(
+                                        column_slot(
+                                            active_space_id.unwrap_or_else(uuid::Uuid::nil),
+                                            sidebar_width,
+                                            dir * (1.0 - eased) * w,
+                                        )
+                                        .child(
+                                            self.render_space_column(
+                                                active_space.as_ref(),
+                                                ColumnRole::Active,
+                                                window,
+                                                cx,
+                                            ),
+                                        ),
+                                    );
+                                }
+                                None => {
+                                    sheet = sheet.child(
+                                        column_slot(
+                                            active_space_id.unwrap_or_else(uuid::Uuid::nil),
+                                            sidebar_width,
+                                            0.0,
+                                        )
+                                        .child(
+                                            self.render_space_column(
+                                                active_space.as_ref(),
+                                                ColumnRole::Active,
+                                                window,
+                                                cx,
+                                            ),
+                                        ),
+                                    );
+                                }
                             }
                         }
                     }
-                }
                 }
 
                 div()

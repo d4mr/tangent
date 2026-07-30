@@ -924,8 +924,7 @@ impl PaletteView {
                             let hint_icon = |name: &'static str| {
                                 crate::icons::icon(name, px(11.0), theme.text_muted)
                             };
-                            let mut hints =
-                                div().flex().items_center().gap(theme.space.lg);
+                            let mut hints = div().flex().items_center().gap(theme.space.lg);
                             if !suggestions.is_empty() {
                                 hints = hints.child(
                                     div()
@@ -956,11 +955,7 @@ impl PaletteView {
                                     .flex()
                                     .items_center()
                                     .gap(theme.space.sm)
-                                    .child(
-                                        div()
-                                            .text_size(theme.text.section_header)
-                                            .child("esc"),
-                                    )
+                                    .child(div().text_size(theme.text.section_header).child("esc"))
                                     .child("Close"),
                             );
                             hints

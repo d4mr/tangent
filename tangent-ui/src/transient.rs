@@ -76,9 +76,7 @@ impl<T> Transient<T> {
     /// the value is still live or the slot is already empty.
     pub(crate) fn take_expired(&mut self) -> Option<T> {
         match &self.slot {
-            Some((_, at)) if at.elapsed() >= self.ttl => {
-                self.slot.take().map(|(value, _)| value)
-            }
+            Some((_, at)) if at.elapsed() >= self.ttl => self.slot.take().map(|(value, _)| value),
             _ => None,
         }
     }

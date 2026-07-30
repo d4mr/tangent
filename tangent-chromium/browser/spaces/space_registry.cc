@@ -22,6 +22,8 @@
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
 #include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
@@ -32,11 +34,24 @@ namespace tangent {
 namespace {
 
 constexpr size_t kMaxPersistenceAttempts = 4;
+constexpr size_t kMaxCatalogBytes = 4 * 1024 * 1024;
+constexpr size_t kMaxSpaces = 512;
+constexpr size_t kMaxSpaceNameBytes = 1024;
+constexpr size_t kMaxProfileKeyBytes = 255;
+constexpr size_t kMaxIconBytes = 1024;
+constexpr size_t kMaxThemeColors = 4;
+constexpr size_t kMaxThemeColorBytes = 64;
 constexpr std::array<base::TimeDelta, kMaxPersistenceAttempts - 1>
     kPersistenceRetryDelays = {
         base::Milliseconds(100),
         base::Seconds(1),
         base::Seconds(10),
+};
+constexpr std::array<base::TimeDelta, 4> kProfileDeletionRetryDelays = {
+    base::Milliseconds(100),
+    base::Seconds(1),
+    base::Seconds(10),
+    base::Minutes(1),
 };
 
 std::string UuidToString(const std::array<uint8_t, 16>& id) {
@@ -71,10 +86,36 @@ std::optional<std::array<uint8_t, 16>> UuidFromString(
   return id;
 }
 
+std::string ProfileDeletionTarget(
+    std::string_view deleted_key,
+    const workspace::WorkspaceSnapshot& snapshot,
+    const std::vector<std::string>& available_profile_keys) {
+  const std::set<std::string> available(available_profile_keys.begin(),
+                                        available_profile_keys.end());
+  if (deleted_key != chrome::kInitialProfile &&
+      available.contains(chrome::kInitialProfile)) {
+    return chrome::kInitialProfile;
+  }
+  for (const workspace::SpaceRecord& space : snapshot.spaces) {
+    if (space.profile_key.value() != deleted_key &&
+        available.contains(space.profile_key.value())) {
+      return space.profile_key.value();
+    }
+  }
+  auto target = std::ranges::find_if(
+      available_profile_keys, [&](const std::string& profile_key) {
+        return profile_key != deleted_key;
+      });
+  return target == available_profile_keys.end() ? std::string() : *target;
+}
+
 SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
                                           bool* structurally_valid) {
   *structurally_valid = false;
   SpaceRegistry::LoadedCatalog catalog;
+  if (contents.size() > kMaxCatalogBytes) {
+    return catalog;
+  }
   std::optional<base::Value> parsed =
       base::JSONReader::Read(contents, base::JSON_PARSE_RFC);
   if (!parsed || !parsed->is_dict()) {
@@ -92,7 +133,7 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     catalog.startup_active_space_id = UuidToString(*id);
   }
   const base::ListValue* spaces = root.FindList("spaces");
-  if (!spaces) {
+  if (!spaces || spaces->size() > kMaxSpaces) {
     return catalog;
   }
   std::set<std::string> ids;
@@ -106,7 +147,10 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     const std::string* profile_key = dict.FindString("profile");
     const base::Value* icon_value = dict.Find("icon");
     if (!id_string || !name || !profile_key || profile_key->empty() ||
-        (icon_value && !icon_value->is_string())) {
+        name->size() > kMaxSpaceNameBytes ||
+        profile_key->size() > kMaxProfileKeyBytes ||
+        (icon_value && (!icon_value->is_string() ||
+                        icon_value->GetString().size() > kMaxIconBytes))) {
       return {};
     }
     auto id = UuidFromString(*id_string);
@@ -126,11 +170,13 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
       }
       const base::DictValue& theme = theme_value->GetDict();
       if (const base::Value* colors_value = theme.Find("colors")) {
-        if (!colors_value->is_list()) {
+        if (!colors_value->is_list() ||
+            colors_value->GetList().size() > kMaxThemeColors) {
           return {};
         }
         for (const base::Value& color : colors_value->GetList()) {
-          if (!color.is_string()) {
+          if (!color.is_string() ||
+              color.GetString().size() > kMaxThemeColorBytes) {
             return {};
           }
           space.theme_colors.push_back(color.GetString());
@@ -178,6 +224,64 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
 
 }  // namespace
 
+ProfileDeletionRebindQueue::ProfileDeletionRebindQueue(Operation operation)
+    : operation_(std::move(operation)) {}
+
+ProfileDeletionRebindQueue::~ProfileDeletionRebindQueue() = default;
+
+void ProfileDeletionRebindQueue::Start(std::vector<std::string> space_ids,
+                                       std::string profile_key) {
+  for (const std::string& space_id : space_ids) {
+    auto [it, inserted] =
+        pending_.try_emplace(space_id, Pending{profile_key, 0});
+    if (!inserted && it->second.profile_key != profile_key) {
+      it->second = Pending{profile_key, 0};
+    }
+  }
+  SchedulePump(base::TimeDelta());
+}
+
+void ProfileDeletionRebindQueue::Pump() {
+  if (in_flight_ || pending_.empty()) {
+    return;
+  }
+  const auto& [space_id, pending] = *pending_.begin();
+  in_flight_ = true;
+  operation_.Run(
+      space_id, pending.profile_key,
+      base::BindOnce(&ProfileDeletionRebindQueue::OnComplete,
+                     weak_factory_.GetWeakPtr(), space_id,
+                     pending.profile_key));
+}
+
+void ProfileDeletionRebindQueue::OnComplete(std::string space_id,
+                                            std::string profile_key,
+                                            bool committed) {
+  in_flight_ = false;
+  auto found = pending_.find(space_id);
+  if (found == pending_.end() || found->second.profile_key != profile_key) {
+    SchedulePump(base::TimeDelta());
+    return;
+  }
+  if (committed) {
+    pending_.erase(found);
+    SchedulePump(base::TimeDelta());
+    return;
+  }
+  const size_t failure = found->second.failures++;
+  SchedulePump(kProfileDeletionRetryDelays[std::min(
+      failure, kProfileDeletionRetryDelays.size() - 1)]);
+}
+
+void ProfileDeletionRebindQueue::SchedulePump(base::TimeDelta delay) {
+  if (in_flight_ || retry_timer_.IsRunning()) {
+    return;
+  }
+  retry_timer_.Start(FROM_HERE, delay,
+                     base::BindOnce(&ProfileDeletionRebindQueue::Pump,
+                                    weak_factory_.GetWeakPtr()));
+}
+
 Space::Space() = default;
 Space::~Space() = default;
 Space::Space(const Space&) = default;
@@ -222,6 +326,14 @@ SpaceRegistry::LoadedCatalog SpaceRegistry::ParseCatalogForTesting(
     const std::string& contents,
     bool* structurally_valid) {
   return ParseCatalog(contents, structurally_valid);
+}
+
+// static
+std::string SpaceRegistry::ProfileDeletionTargetForTesting(
+    std::string_view deleted_key,
+    const workspace::WorkspaceSnapshot& snapshot,
+    const std::vector<std::string>& available_profile_keys) {
+  return ProfileDeletionTarget(deleted_key, snapshot, available_profile_keys);
 }
 
 void SpaceRegistry::UpdateProfileKeepAlives() {
@@ -284,29 +396,28 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
   // lifetime"): spaces still bound to the deleted key re-bind to the default
   // profile. Without this, stale profile_key values linger forever: switches
   // to those spaces try to load a profile directory that no longer exists.
-  std::string target_key = chrome::kInitialProfile;  // "Default"
-  if (deleted_key == target_key) {
-    // Deleting the default profile itself (possible once another profile
-    // exists): re-bind to the first profile some OTHER space references, so
-    // the spaces stay on a real directory. If none exists the keys are left
-    // as-is — Chromium recreates "Default" on next use.
-    const workspace::WorkspaceSnapshot snapshot =
-        TangentWorkspaceService::GetInstance()->CatalogSnapshot();
-    for (const workspace::SpaceRecord& space : snapshot.spaces) {
-      if (space.profile_key.value() != deleted_key) {
-        target_key = space.profile_key.value();
-        break;
-      }
-    }
-    if (target_key == deleted_key) {
-      VLOG(1) << "Tangent spaces: default profile deleted with no other "
-                 "referenced profile; leaving space bindings for recreation";
-      return;
-    }
-  }
-  std::vector<std::string> rebound_space_ids;
   const workspace::WorkspaceSnapshot snapshot =
       TangentWorkspaceService::GetInstance()->CatalogSnapshot();
+  std::vector<std::string> available_profile_keys;
+  if (ProfileManager* manager =
+          g_browser_process ? g_browser_process->profile_manager() : nullptr) {
+    for (ProfileAttributesEntry* entry :
+         manager->GetProfileAttributesStorage().GetAllProfilesAttributes()) {
+      if (!entry || entry->IsOmitted() || entry->IsSigninRequired()) {
+        continue;
+      }
+      available_profile_keys.push_back(
+          entry->GetPath().BaseName().AsUTF8Unsafe());
+    }
+  }
+  const std::string target_key =
+      ProfileDeletionTarget(deleted_key, snapshot, available_profile_keys);
+  if (target_key.empty()) {
+    LOG(ERROR) << "Tangent spaces: profile '" << deleted_key
+               << "' deleted with no surviving regular profile";
+    return;
+  }
+  std::vector<std::string> rebound_space_ids;
   for (const workspace::SpaceRecord& space : snapshot.spaces) {
     if (space.profile_key.value() != deleted_key) {
       continue;
@@ -322,16 +433,26 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
   // re-presents affected viewports, falling back to checked Landing) —
   // DEFERRED: this notification fires inside the profile-deletion flow, and
   // host retirement walks Browsers that are mid-teardown right now.
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE,
-      base::BindOnce(
-          [](std::vector<std::string> space_ids, std::string profile_key) {
-            for (const std::string& space_id : space_ids) {
+  if (!profile_deletion_rebind_queue_) {
+    profile_deletion_rebind_queue_ =
+        std::make_unique<ProfileDeletionRebindQueue>(base::BindRepeating(
+            [](const std::string& space_id, const std::string& profile_key,
+               ProfileDeletionRebindQueue::Completion completion) {
               TangentWorkspaceService::GetInstance()->RebindSpaceProfile(
-                  space_id, profile_key);
-            }
-          },
-          rebound_space_ids, target_key));
+                  space_id, profile_key,
+                  base::BindOnce(
+                      [](ProfileDeletionRebindQueue::Completion completion,
+                         workspace::RebindSpaceProfileResult result) {
+                        const bool committed =
+                            result.status == workspace::Status::kOk &&
+                            result.profile_binding_committed;
+                        std::move(completion).Run(committed);
+                      },
+                      std::move(completion)));
+            }));
+  }
+  profile_deletion_rebind_queue_->Start(std::move(rebound_space_ids),
+                                        target_key);
 }
 
 void SpaceRegistry::OnProfileManagerDestroying() {
@@ -495,7 +616,11 @@ void SpaceRegistry::Load() {
     return;
   }
   std::string contents;
-  if (!base::ReadFileToString(path, &contents)) {
+  if (!base::ReadFileToStringWithMaxSize(path, &contents, kMaxCatalogBytes)) {
+    if (!contents.empty()) {
+      LOG(ERROR) << "tangent-diag: TangentSpaces.json exceeds "
+                 << kMaxCatalogBytes << " bytes; discarding the catalog";
+    }
     return;  // First run.
   }
   bool structurally_valid = false;

@@ -54,10 +54,7 @@ impl SidebarView {
     /// Immediate foreign displacement for the create-Space command. The FTUX
     /// must use the ordinary sidebar width, not Library's animated 300px
     /// projection, and no downloads input may keep the host keyboard grab.
-    pub(super) fn force_close_library_for_space_draft(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn force_close_library_for_space_draft(&mut self, cx: &mut Context<Self>) {
         let was_open = {
             let mut state = self.state.borrow_mut();
             state.library.take().is_some()
@@ -774,173 +771,173 @@ impl SidebarView {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
 
-        let search_row =
-            div()
-                .flex()
-                .items_center()
-                .gap(theme.space.sm)
-                .h(px(44.0))
-                .child(
-                    // min_w(0) + overflow_hidden: the pill yields to the
-                    // Filter chip at narrow widths and its text truncates
-                    // instead of painting past the rounded edge.
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .items_center()
-                        .gap(theme.space.sm)
-                        .h(theme.metrics.sidebar_row_height)
-                        .px(theme.space.md)
-                        .rounded(theme.radius.full)
-                        .bg(theme.input_bg)
-                        .overflow_hidden()
-                        .child(crate::icons::icon(
-                            crate::icons::SEARCH,
-                            px(13.0),
-                            theme.text_muted,
-                        ))
-                        .child(if input.is_empty() {
-                            div()
-                                .min_w(px(0.0))
-                                .flex()
-                                .items_center()
-                                .text_size(theme.text.sidebar_row)
-                                .text_color(theme.text_muted)
-                                .child(
-                                    div().flex_none().w(px(2.0)).h(px(13.0)).rounded(px(1.0)).bg(
-                                        if caret_on {
-                                            theme.text_primary
-                                        } else {
-                                            theme.text_primary.alpha(0.0)
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .child("Search Downloads…"),
-                                )
-                        } else {
-                            div()
-                                .min_w(px(0.0))
-                                .flex()
-                                .items_center()
-                                .text_size(theme.text.sidebar_row)
-                                .text_color(theme.text_primary)
-                                .child(
-                                    div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .child(input.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .w(px(2.0))
-                                        .h(px(13.0))
-                                        .ml(px(1.0))
-                                        .rounded(px(1.0))
-                                        .bg(if caret_on {
-                                            theme.text_primary
-                                        } else {
-                                            theme.text_primary.alpha(0.0)
-                                        }),
-                                )
-                        }),
-                )
-                // Filter chip: click opens a kind menu; an active filter tints
-                // the chip and shows its name.
-                .child({
-                    let kind_filter = panel.map(|p| p.kind_filter).unwrap_or(0);
-                    let filter_open = panel.map(|p| p.filter_open).unwrap_or(false);
-                    let label = kind_filter_label(kind_filter);
-                    let active = kind_filter != 0;
-                    let mut chip = div()
-                        .id("lib-filter")
-                        .relative()
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(theme.space.sm)
-                        .h(theme.metrics.sidebar_row_height)
-                        .px(theme.space.md)
-                        .rounded(theme.radius.full)
-                        .cursor_pointer()
-                        .whitespace_nowrap()
-                        .text_size(theme.text.sidebar_row)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(p) = this.downloads_panel.as_mut() {
-                                    p.filter_open = !p.filter_open;
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .child(crate::icons::icon(
-                            crate::icons::SLIDERS,
-                            px(12.0),
-                            if active {
-                                theme.on_accent
-                            } else {
-                                theme.text_secondary
-                            },
-                        ))
-                        .child(label.to_string());
-                    if active {
-                        chip = chip.bg(theme.accent).text_color(theme.on_accent);
+        let search_row = div()
+            .flex()
+            .items_center()
+            .gap(theme.space.sm)
+            .h(px(44.0))
+            .child(
+                // min_w(0) + overflow_hidden: the pill yields to the
+                // Filter chip at narrow widths and its text truncates
+                // instead of painting past the rounded edge.
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .h(theme.metrics.sidebar_row_height)
+                    .px(theme.space.md)
+                    .rounded(theme.radius.full)
+                    .bg(theme.input_bg)
+                    .overflow_hidden()
+                    .child(crate::icons::icon(
+                        crate::icons::SEARCH,
+                        px(13.0),
+                        theme.text_muted,
+                    ))
+                    .child(if input.is_empty() {
+                        div()
+                            .min_w(px(0.0))
+                            .flex()
+                            .items_center()
+                            .text_size(theme.text.sidebar_row)
+                            .text_color(theme.text_muted)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(2.0))
+                                    .h(px(13.0))
+                                    .rounded(px(1.0))
+                                    .bg(if caret_on {
+                                        theme.text_primary
+                                    } else {
+                                        theme.text_primary.alpha(0.0)
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child("Search Downloads…"),
+                            )
                     } else {
-                        chip = chip.bg(theme.input_bg).text_color(theme.text_secondary);
-                    }
-                    if filter_open {
-                        chip = chip.child(
-                            components::menu_surface(theme)
-                                .absolute()
-                                .top(px(34.0))
-                                .right_0()
-                                .w(px(130.0))
-                                .flex()
-                                .flex_col()
-                                .p(theme.space.xs)
-                                .children((0u8..=5).map(|k| {
-                                    let selected = k == kind_filter;
-                                    div()
-                                        .id(ElementId::Name(format!("lib-filter-{k}").into()))
-                                        .flex()
-                                        .items_center()
-                                        .h(px(components::MENU_ROW_HEIGHT))
-                                        .px(theme.space.md)
-                                        .rounded(theme.radius.sm)
-                                        .text_size(px(components::MENU_ROW_TEXT))
-                                        .cursor_pointer()
-                                        .text_color(if selected {
-                                            theme.text_primary
-                                        } else {
-                                            theme.text_secondary
-                                        })
-                                        .when(selected, |el| el.bg(theme.surface_active))
-                                        .when(!selected, |el| {
-                                            el.hover(|s| s.bg(theme.surface_hover))
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Left,
-                                            cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                if let Some(p) = this.downloads_panel.as_mut() {
-                                                    p.kind_filter = k;
-                                                    p.filter_open = false;
-                                                }
-                                                cx.notify();
-                                            }),
-                                        )
-                                        .child(kind_filter_label(k))
-                                })),
-                        );
-                    }
-                    chip
-                });
+                        div()
+                            .min_w(px(0.0))
+                            .flex()
+                            .items_center()
+                            .text_size(theme.text.sidebar_row)
+                            .text_color(theme.text_primary)
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(input.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(2.0))
+                                    .h(px(13.0))
+                                    .ml(px(1.0))
+                                    .rounded(px(1.0))
+                                    .bg(if caret_on {
+                                        theme.text_primary
+                                    } else {
+                                        theme.text_primary.alpha(0.0)
+                                    }),
+                            )
+                    }),
+            )
+            // Filter chip: click opens a kind menu; an active filter tints
+            // the chip and shows its name.
+            .child({
+                let kind_filter = panel.map(|p| p.kind_filter).unwrap_or(0);
+                let filter_open = panel.map(|p| p.filter_open).unwrap_or(false);
+                let label = kind_filter_label(kind_filter);
+                let active = kind_filter != 0;
+                let mut chip = div()
+                    .id("lib-filter")
+                    .relative()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .h(theme.metrics.sidebar_row_height)
+                    .px(theme.space.md)
+                    .rounded(theme.radius.full)
+                    .cursor_pointer()
+                    .whitespace_nowrap()
+                    .text_size(theme.text.sidebar_row)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(p) = this.downloads_panel.as_mut() {
+                                p.filter_open = !p.filter_open;
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(crate::icons::icon(
+                        crate::icons::SLIDERS,
+                        px(12.0),
+                        if active {
+                            theme.on_accent
+                        } else {
+                            theme.text_secondary
+                        },
+                    ))
+                    .child(label.to_string());
+                if active {
+                    chip = chip.bg(theme.accent).text_color(theme.on_accent);
+                } else {
+                    chip = chip.bg(theme.input_bg).text_color(theme.text_secondary);
+                }
+                if filter_open {
+                    chip = chip.child(
+                        components::menu_surface(theme)
+                            .absolute()
+                            .top(px(34.0))
+                            .right_0()
+                            .w(px(130.0))
+                            .flex()
+                            .flex_col()
+                            .p(theme.space.xs)
+                            .children((0u8..=5).map(|k| {
+                                let selected = k == kind_filter;
+                                div()
+                                    .id(ElementId::Name(format!("lib-filter-{k}").into()))
+                                    .flex()
+                                    .items_center()
+                                    .h(px(components::MENU_ROW_HEIGHT))
+                                    .px(theme.space.md)
+                                    .rounded(theme.radius.sm)
+                                    .text_size(px(components::MENU_ROW_TEXT))
+                                    .cursor_pointer()
+                                    .text_color(if selected {
+                                        theme.text_primary
+                                    } else {
+                                        theme.text_secondary
+                                    })
+                                    .when(selected, |el| el.bg(theme.surface_active))
+                                    .when(!selected, |el| el.hover(|s| s.bg(theme.surface_hover)))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(p) = this.downloads_panel.as_mut() {
+                                                p.kind_filter = k;
+                                                p.filter_open = false;
+                                            }
+                                            cx.notify();
+                                        }),
+                                    )
+                                    .child(kind_filter_label(k))
+                            })),
+                    );
+                }
+                chip
+            });
 
         // Age-grouped rows.
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
@@ -1238,6 +1235,7 @@ impl SidebarView {
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.bridge.emit(HostEvent::BoostToggled {
+                                        generation: None,
                                         origin: origin_toggle.clone(),
                                         enabled: !enabled,
                                     });

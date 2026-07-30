@@ -462,9 +462,8 @@ pub fn create_window(
                         // BrowserFrame owns the ephemeral create-space command
                         // controller. Children receive only a shared view/edit
                         // reference; it never enters WindowState/BROWSER.
-                        let space_draft = Rc::new(RefCell::new(
-                            space_ftux::SpaceDraftController::default(),
-                        ));
+                        let space_draft =
+                            Rc::new(RefCell::new(space_ftux::SpaceDraftController::default()));
                         let profile_creation = Rc::new(RefCell::new(
                             space_ftux::ProfileCreationController::default(),
                         ));
@@ -559,12 +558,10 @@ pub fn create_window(
                         let icon_picker_input = cx.new(|cx| {
                             InputState::new(window, cx).placeholder("Search 1,500+ icons…")
                         });
-                        let space_name_input = cx.new(|cx| {
-                            InputState::new(window, cx).placeholder("Space name…")
-                        });
-                        let profile_name_input = cx.new(|cx| {
-                            InputState::new(window, cx).placeholder("Profile name…")
-                        });
+                        let space_name_input =
+                            cx.new(|cx| InputState::new(window, cx).placeholder("Space name…"));
+                        let profile_name_input =
+                            cx.new(|cx| InputState::new(window, cx).placeholder("Profile name…"));
                         let profile_name_input_subscription = cx.subscribe(
                             &profile_name_input,
                             |this: &mut BrowserFrame, _input, event, cx| match event {
@@ -575,23 +572,20 @@ pub fn create_window(
                                 InputEvent::Focus | InputEvent::Blur => {}
                             },
                         );
-                        let space_name_input_subscription = cx.subscribe(
-                            &space_name_input,
-                            {
-                                let space_draft = space_draft.clone();
-                                move |_this: &mut BrowserFrame, input, event, cx| match event {
-                                    InputEvent::Change => {
-                                        let value = input.read(cx).value().to_string();
-                                        space_draft.borrow_mut().edit(|draft| draft.name = value);
-                                        cx.notify();
-                                    }
-                                    InputEvent::PressEnter { .. } => {
-                                        _this.submit_space_draft(cx);
-                                    }
-                                    InputEvent::Focus | InputEvent::Blur => {}
+                        let space_name_input_subscription = cx.subscribe(&space_name_input, {
+                            let space_draft = space_draft.clone();
+                            move |_this: &mut BrowserFrame, input, event, cx| match event {
+                                InputEvent::Change => {
+                                    let value = input.read(cx).value().to_string();
+                                    space_draft.borrow_mut().edit(|draft| draft.name = value);
+                                    cx.notify();
                                 }
-                            },
-                        );
+                                InputEvent::PressEnter { .. } => {
+                                    _this.submit_space_draft(cx);
+                                }
+                                InputEvent::Focus | InputEvent::Blur => {}
+                            }
+                        });
                         let icon_picker_input_subscription = cx.subscribe(
                             &icon_picker_input,
                             |this: &mut BrowserFrame, input, event, cx| match event {
@@ -753,28 +747,21 @@ pub fn create_window(
                                     );
                                     cx.notify();
                                 }
-                                SidebarEvent::OpenSpaceDraft => {
-                                    this.open_space_draft(window, cx)
-                                }
+                                SidebarEvent::OpenSpaceDraft => this.open_space_draft(window, cx),
                                 SidebarEvent::CancelSpaceDraft => {
                                     this.discard_space_draft(cx);
                                 }
-                                SidebarEvent::SubmitSpaceDraft => {
-                                    this.submit_space_draft(cx)
-                                }
-                                SidebarEvent::OpenDraftIconPicker => {
-                                    this.open_icon_picker(
-                                        crate::state::IconPickerTarget::Draft,
-                                        window,
-                                        cx,
-                                    )
-                                }
+                                SidebarEvent::SubmitSpaceDraft => this.submit_space_draft(cx),
+                                SidebarEvent::OpenDraftIconPicker => this.open_icon_picker(
+                                    crate::state::IconPickerTarget::Draft,
+                                    window,
+                                    cx,
+                                ),
                                 SidebarEvent::OpenDraftThemePicker => {
                                     this.open_theme_picker_for_draft(cx)
                                 }
                                 SidebarEvent::OpenNewProfile => {
-                                    let draft_generation =
-                                        this.space_draft.borrow().generation();
+                                    let draft_generation = this.space_draft.borrow().generation();
                                     if let Some(draft_generation) = draft_generation {
                                         this.open_profile_creation(
                                             space_ftux::ProfileCreationTarget::Draft {
@@ -785,10 +772,9 @@ pub fn create_window(
                                         );
                                     }
                                 }
-                                SidebarEvent::RequestSpaceSwitch {
-                                    space_id,
-                                    source,
-                                } => this.request_space_switch(*space_id, *source, Some(cx)),
+                                SidebarEvent::RequestSpaceSwitch { space_id, source } => {
+                                    this.request_space_switch(*space_id, *source, Some(cx))
+                                }
                             },
                         );
                         BrowserFrame {
@@ -1169,9 +1155,7 @@ impl BrowserFrame {
             self.discard_space_draft(cx);
             return;
         }
-        if event.keystroke.key.as_str() == "escape"
-            && self.profile_creation.borrow().is_open()
-        {
+        if event.keystroke.key.as_str() == "escape" && self.profile_creation.borrow().is_open() {
             // Chromium profile creation is not cancellable. Closing only
             // abandons this rebind-sheet generation; any late profile stays
             // created and its callback cannot target this window command.
@@ -1351,9 +1335,7 @@ impl Render for BrowserFrame {
         } else {
             None
         };
-        self.overlay_glass
-            .borrow_mut()
-            .begin_frame(frontmost_glass);
+        self.overlay_glass.borrow_mut().begin_frame(frontmost_glass);
         // Library exit-slide drain FIRST, before any other state borrow this
         // frame: at t>=1 the library is gone and this very frame paints the
         // plain sidebar at the snapped-back width. This stays ROOT-side even
@@ -1403,8 +1385,7 @@ impl Render for BrowserFrame {
             match state.space_slide {
                 Some(slide) => {
                     let t =
-                        (slide.started.elapsed().as_secs_f32() * 1000.0 / SPACE_SLIDE_MS)
-                            .min(1.0);
+                        (slide.started.elapsed().as_secs_f32() * 1000.0 / SPACE_SLIDE_MS).min(1.0);
                     if t >= 1.0 {
                         state.space_slide = None;
                         (
@@ -1590,8 +1571,7 @@ impl Render for BrowserFrame {
         // library width even though the sidebar proper is put away.
         let sidebar_hidden = fullscreen
             || (!library_open
-                && ((collapsed_flag && !sidebar_animating)
-                    || (sidebar_autohide && !sidebar_peek)));
+                && ((collapsed_flag && !sidebar_animating) || (sidebar_autohide && !sidebar_peek)));
 
         // Window-drag dead zones (frame/drag_regions.rs): write this frame's
         // enable/geometry flags into the probe cell; the assembler (the LAST
@@ -1638,10 +1618,7 @@ impl Render for BrowserFrame {
                 && !palette_open
                 && !history_open
                 && !theme_open
-                && space_ftux::ftux_allows_drag_zones(
-                    draft_open,
-                    profile_creation_open,
-                )
+                && space_ftux::ftux_allows_drag_zones(draft_open, profile_creation_open)
                 && swipe_none
                 && tab_drag_none
                 && !sidebar_sup;
@@ -1652,11 +1629,21 @@ impl Render for BrowserFrame {
                     "drag zones gate -> {}: state_ok={} resize={} lib={} \
                      slide={} site={} spaceMenu={} palette={} history={} \
                      theme={} draft={} profile={} swipeNone={} tabDragNone={} sidebarSup={}",
-                    zones_enabled, state_terms_ok, resizing, library_open,
-                    slide_live, self.site_menu_open,
-                    self.space_menu_pos.is_some(), palette_open, history_open,
-                    theme_open, draft_open, profile_creation_open, swipe_none,
-                    tab_drag_none, sidebar_sup,
+                    zones_enabled,
+                    state_terms_ok,
+                    resizing,
+                    library_open,
+                    slide_live,
+                    self.site_menu_open,
+                    self.space_menu_pos.is_some(),
+                    palette_open,
+                    history_open,
+                    theme_open,
+                    draft_open,
+                    profile_creation_open,
+                    swipe_none,
+                    tab_drag_none,
+                    sidebar_sup,
                 );
             }
             dz.enabled = zones_enabled;
@@ -1717,12 +1704,13 @@ impl Render for BrowserFrame {
                     // anchor flip is invisible.
                     .child({
                         let inner = div().absolute().top_0().h_full();
-                        let inner = if library_open {
-                            inner.left_0().w(px(f32::from(real_sidebar_width)
-                                .max(crate::state::LIBRARY_MIN_WIDTH)))
-                        } else {
-                            inner.right_0().w(real_sidebar_width)
-                        };
+                        let inner =
+                            if library_open {
+                                inner.left_0().w(px(f32::from(real_sidebar_width)
+                                    .max(crate::state::LIBRARY_MIN_WIDTH)))
+                            } else {
+                                inner.right_0().w(real_sidebar_width)
+                            };
                         inner.child(self.sidebar.clone())
                     }),
             )
@@ -1875,12 +1863,11 @@ impl Render for BrowserFrame {
                     ring
                 };
                 let content_top = edge + bar_height;
-                let (native_x, native_y, native_w, native_h) =
-                    crate::state::content_hole_rect(
-                        f32::from(viewport_size.width),
-                        f32::from(viewport_size.height),
-                        f32::from(sidebar_width),
-                    );
+                let (native_x, native_y, native_w, native_h) = crate::state::content_hole_rect(
+                    f32::from(viewport_size.width),
+                    f32::from(viewport_size.height),
+                    f32::from(sidebar_width),
+                );
                 let native_x = px(native_x as f32);
                 let native_y = px(native_y as f32);
                 let native_w = px(native_w as f32);
@@ -2067,9 +2054,7 @@ impl Render for BrowserFrame {
                         div()
                             .absolute()
                             .inset_0()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     })),
             )
             // Right frame edge (full height): the exact window-space
@@ -2106,40 +2091,42 @@ impl Render for BrowserFrame {
                         viewport_height,
                     )),
             )
-            .when(!draft_open, |root| root.child({
-                // Elevation wraps the whole [URL strip][content] page card.
-                let island = island_shadow_surface(viewport_size, sidebar_width, edge);
-                let bands = island_shadow_bands(viewport_size, island);
-                let shadows = theme.island_shadow();
-                div().absolute().inset_0().children(
-                    bands
-                        .into_iter()
-                        .filter(|band| !band.is_empty())
-                        .map(|band| {
-                            // The carrier in band-local space: identical
-                            // island geometry in every band, so the four
-                            // clipped falloff fields meet seamlessly.
-                            let local = island.origin - band.origin;
-                            div()
-                                .absolute()
-                                .left(band.origin.x)
-                                .top(band.origin.y)
-                                .w(band.size.width)
-                                .h(band.size.height)
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left(local.x)
-                                        .top(local.y)
-                                        .w(island.size.width)
-                                        .h(island.size.height)
-                                        .rounded(radius)
-                                        .shadow(shadows.clone()),
-                                )
-                        }),
-                )
-            }))
+            .when(!draft_open, |root| {
+                root.child({
+                    // Elevation wraps the whole [URL strip][content] page card.
+                    let island = island_shadow_surface(viewport_size, sidebar_width, edge);
+                    let bands = island_shadow_bands(viewport_size, island);
+                    let shadows = theme.island_shadow();
+                    div().absolute().inset_0().children(
+                        bands
+                            .into_iter()
+                            .filter(|band| !band.is_empty())
+                            .map(|band| {
+                                // The carrier in band-local space: identical
+                                // island geometry in every band, so the four
+                                // clipped falloff fields meet seamlessly.
+                                let local = island.origin - band.origin;
+                                div()
+                                    .absolute()
+                                    .left(band.origin.x)
+                                    .top(band.origin.y)
+                                    .w(band.size.width)
+                                    .h(band.size.height)
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(local.x)
+                                            .top(local.y)
+                                            .w(island.size.width)
+                                            .h(island.size.height)
+                                            .rounded(radius)
+                                            .shadow(shadows.clone()),
+                                    )
+                            }),
+                    )
+                })
+            })
             // Sidebar control lives beside the traffic lights, not inside the
             // active space header. The lights and this button form ONE fixed
             // cluster on a shared horizontal axis: the host pins the lights
@@ -2324,9 +2311,7 @@ impl Render for BrowserFrame {
         }
 
         if self.profile_creation.borrow().is_open() {
-            root = root.child(
-                self.render_profile_creation_sheet(cx),
-            );
+            root = root.child(self.render_profile_creation_sheet(cx));
         }
         if self.rebind_notice.is_some() {
             root = root.child(self.render_rebind_notice(cx));
@@ -2464,9 +2449,7 @@ pub(super) enum PageCardSurface {
 
 pub(super) fn page_card_surface(theme: &Theme, surface: PageCardSurface) -> gpui::Hsla {
     match surface {
-        PageCardSurface::Web(page_color) => page_color
-            .unwrap_or(theme.viewport_top_bg)
-            .alpha(1.0),
+        PageCardSurface::Web(page_color) => page_color.unwrap_or(theme.viewport_top_bg).alpha(1.0),
         PageCardSurface::Glass => theme.frame_base,
     }
 }
@@ -2487,8 +2470,8 @@ fn format_url(url: &str) -> String {
 #[cfg(test)]
 mod draft_presentation_tests {
     use super::{
-        page_card_surface, resolved_frame_target_theme, PageCardSurface,
-        space_ftux::SpaceDraftController,
+        page_card_surface, resolved_frame_target_theme, space_ftux::SpaceDraftController,
+        PageCardSurface,
     };
     use crate::state::{ProfileOption, Space};
     use crate::theme::{Appearance, SpaceTheme, Theme};
@@ -2513,10 +2496,11 @@ mod draft_presentation_tests {
 
     #[test]
     fn open_edit_and_discard_project_draft_then_exact_active_theme() {
-        let mut active_theme = SpaceTheme::default();
-        active_theme.seed_colors =
-            vec![crate::theme::hsla_from_rgba_u32(0x17345fff).unwrap()];
-        active_theme.grain = 0.25;
+        let active_theme = SpaceTheme {
+            seed_colors: vec![crate::theme::hsla_from_rgba_u32(0x17345fff).unwrap()],
+            grain: 0.25,
+            ..SpaceTheme::default()
+        };
         let space = active_space(active_theme);
         let spaces = vec![space.clone()];
         let active_resolved = Theme::resolve(&space.theme);
@@ -2524,39 +2508,29 @@ mod draft_presentation_tests {
         let mut controller = SpaceDraftController::default();
         controller.open(profile(), "phosphor:briefcase".into());
         controller.edit(|draft| {
-            draft.theme.seed_colors =
-                vec![crate::theme::hsla_from_rgba_u32(0xd9822bff).unwrap()];
+            draft.theme.seed_colors = vec![crate::theme::hsla_from_rgba_u32(0xd9822bff).unwrap()];
             draft.theme.appearance = Appearance::Light;
             draft.theme.translucency = 0.15;
         });
         let first_draft = Theme::resolve(&controller.draft().unwrap().theme);
-        let first_presented = resolved_frame_target_theme(
-            &spaces,
-            Some(space.id),
-            controller.draft(),
-        );
+        let first_presented =
+            resolved_frame_target_theme(&spaces, Some(space.id), controller.draft());
         assert_eq!(first_presented.frame_stops, first_draft.frame_stops);
         assert_eq!(first_presented.text_primary, first_draft.text_primary);
         assert_ne!(first_presented.frame_base, active_resolved.frame_base);
 
         controller.edit(|draft| {
-            draft.theme.seed_colors =
-                vec![crate::theme::hsla_from_rgba_u32(0x4e2b8fff).unwrap()];
+            draft.theme.seed_colors = vec![crate::theme::hsla_from_rgba_u32(0x4e2b8fff).unwrap()];
             draft.theme.appearance = Appearance::Dark;
             draft.theme.translucency = 0.82;
         });
-        let edited = resolved_frame_target_theme(
-            &spaces,
-            Some(space.id),
-            controller.draft(),
-        );
+        let edited = resolved_frame_target_theme(&spaces, Some(space.id), controller.draft());
         assert_ne!(edited.frame_base, first_presented.frame_base);
         assert_ne!(edited.text_primary, first_presented.text_primary);
         assert_ne!(edited.translucency, first_presented.translucency);
 
         controller.discard();
-        let restored =
-            resolved_frame_target_theme(&spaces, Some(space.id), controller.draft());
+        let restored = resolved_frame_target_theme(&spaces, Some(space.id), controller.draft());
         assert_eq!(restored.frame_stops, active_resolved.frame_stops);
         assert_eq!(restored.frame_base, active_resolved.frame_base);
         assert_eq!(restored.text_primary, active_resolved.text_primary);

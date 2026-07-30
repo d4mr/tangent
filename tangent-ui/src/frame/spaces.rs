@@ -497,6 +497,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = self.theme.borrow().clone();
+        let profile_key = media.profile_key.clone();
         let tab_id = media.tab_id.to_string();
         let image = media.artwork_png.as_ref().map(|png| self.cached_image(png));
         let control_button = |id: String,
@@ -505,6 +506,7 @@ impl SidebarView {
                               enabled: bool,
                               cx: &mut Context<Self>| {
             let tab_id = tab_id.clone();
+            let profile_key = profile_key.clone();
             let mut button = div()
                 .id(ElementId::Name(id.into()))
                 .flex()
@@ -530,6 +532,7 @@ impl SidebarView {
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.bridge.emit(HostEvent::MediaControl {
+                                profile_key: profile_key.clone(),
                                 tab_id: tab_id.clone(),
                                 control,
                             });
@@ -569,10 +572,12 @@ impl SidebarView {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener({
+                                    let profile_key = profile_key.clone();
                                     let tab_id = tab_id.clone();
                                     move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.bridge.emit(HostEvent::MediaTabSelected {
+                                            profile_key: profile_key.clone(),
                                             tab_id: tab_id.clone(),
                                         });
                                     }
@@ -1029,23 +1034,21 @@ impl BrowserFrame {
             )
         };
         let (selected, rail_position, rail_count) = match picker_target {
-            Some(crate::state::IconPickerTarget::Space(space_id)) => {
-                BROWSER.with(|browser| {
-                    let browser = browser.borrow();
-                    let position = browser
-                        .spaces
-                        .iter()
-                        .position(|space| space.id == space_id)
-                        .unwrap_or(0);
-                    let selected = browser
-                        .spaces
-                        .iter()
-                        .find(|space| space.id == space_id)
-                        .map(|space| space.icon.clone())
-                        .unwrap_or_default();
-                    (selected, position, browser.spaces.len().max(1))
-                })
-            }
+            Some(crate::state::IconPickerTarget::Space(space_id)) => BROWSER.with(|browser| {
+                let browser = browser.borrow();
+                let position = browser
+                    .spaces
+                    .iter()
+                    .position(|space| space.id == space_id)
+                    .unwrap_or(0);
+                let selected = browser
+                    .spaces
+                    .iter()
+                    .find(|space| space.id == space_id)
+                    .map(|space| space.icon.clone())
+                    .unwrap_or_default();
+                (selected, position, browser.spaces.len().max(1))
+            }),
             Some(crate::state::IconPickerTarget::SavedFolder(folder_id)) => {
                 let selected = self
                     .state

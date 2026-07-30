@@ -78,6 +78,30 @@ class ExtensionContractWiringTest(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_all_gateway_names_as_sentinels_without_callsites_fail(self) -> None:
+        root = self.make_fixture()
+        wiring = root / "tangent-chromium" / "patches" / "apply-wiring.py"
+        wiring.write_text(
+            "\n".join(
+                [
+                    'sentinel = "ShouldRejectWindowCreate"',
+                    'sentinel = "ShouldRejectWindowUpdate"',
+                    'sentinel = "ShouldRejectWindowRemove"',
+                    'sentinel = "MoveWithinLogicalWindow"',
+                    'sentinel = "PreflightLogicalTabMoves"',
+                    'sentinel = "CreateAllWindowValues"',
+                    'sentinel = "MaterializeLogicalWindow"',
+                ]
+            )
+        )
+        result = subprocess.run(
+            ["python3", str(root / "scripts" / CHECKER.name)],
+            cwd=root,
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
