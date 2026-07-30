@@ -17,22 +17,26 @@ will refuse to replace, on every machine, silently. So:
   * `CFBundleVersion` is DERIVED here, never authored. It is the version triple
     packed into one integer, so it is monotonic exactly when the version is,
     and there is no separate counter to drift.
-  * Monotonicity is ENFORCED, not assumed (`--check`). The comparison is
-    against the highest release tag in git, which is the only record of what
-    was actually shipped.
+  * Monotonicity is ENFORCED, not assumed (`--check`). The release gateway
+    supplies the last version served by the channel manifest. Local release
+    tags are an additional consistency receipt, never assumed complete.
 
 Usage:
   tangent-version.py                  # 0.1.0
   tangent-version.py --bundle-version # 1000 (the CFBundleVersion integer)
   tangent-version.py --gn-args        # tangent_version="0.1.0" ...
-  tangent-version.py --check          # exit 1 if malformed or not ahead of tags
+  tangent-version.py --check --shipped 0.1.0
+                                      # exit 1 unless the version increases
   tangent-version.py --self-test      # verify the derivation's own properties
 """
 
 import argparse
+import contextlib
+import io
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 VERSION_FILE = "TANGENT_VERSION"
@@ -85,15 +89,21 @@ def bundle_version(triple: tuple[int, int, int]) -> int:
 
 
 def released_versions(root: Path) -> list[tuple[int, int, int]]:
-    """Every version git records as released. Tags are the only durable record
-    of what actually shipped; the working tree is not evidence."""
+    """Every locally available version git records as released.
+
+    Tags are useful consistency receipts, but a shallow or --no-tags clone
+    cannot prove it has the complete release history. The production gateway
+    therefore supplies the last served manifest version independently.
+    """
     try:
         out = subprocess.run(
             ["git", "-C", str(root), "tag", "--list", "v*"],
             capture_output=True, text=True, check=True,
         ).stdout
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        return []
+    except (subprocess.CalledProcessError, FileNotFoundError) as error:
+        raise RuntimeError(
+            f"cannot inspect release tags in {root}; monotonicity is unknown"
+        ) from error
     found = []
     for line in out.split():
         match = VERSION_RE.match(line.lstrip("v"))
@@ -102,31 +112,59 @@ def released_versions(root: Path) -> list[tuple[int, int, int]]:
     return found
 
 
-def check(root: Path) -> int:
+def check(
+    root: Path,
+    shipped: tuple[int, int, int] | None = None,
+) -> int:
     triple = read_version(root)
-    released = released_versions(root)
-    if released:
-        highest = max(released)
-        if triple <= highest:
-            version = ".".join(str(part) for part in triple)
-            shipped = ".".join(str(part) for part in highest)
-            print(
-                f"ERROR: {VERSION_FILE} is {version}, which is not ahead of the "
-                f"highest released tag v{shipped}.\n"
-                f"       Releasing it would hand the updater a version that does "
-                f"not increase, and every installed copy would refuse the "
-                f"update — silently.",
-                file=sys.stderr,
-            )
-            return 1
+    try:
+        released = released_versions(root)
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+
+    highest = max(released) if released else None
+    if shipped is None:
+        print(
+            "ERROR: no last-shipped version was supplied.\n"
+            "       Monotonicity is unknown. Pass --shipped with the currently "
+            "served channel-manifest version; locally available tags cannot "
+            "prove that release history is complete.",
+            file=sys.stderr,
+        )
+        return 1
+    elif highest is not None and shipped != highest:
+        supplied = ".".join(str(part) for part in shipped)
+        tagged = ".".join(str(part) for part in highest)
+        print(
+            f"ERROR: --shipped {supplied} disagrees with the highest locally "
+            f"available release tag v{tagged}.\n"
+            "       Fetch the complete release tags and reconcile the served "
+            "channel manifest before packaging.",
+            file=sys.stderr,
+        )
+        return 1
+
+    if triple <= shipped:
+        version = ".".join(str(part) for part in triple)
+        shipped_text = ".".join(str(part) for part in shipped)
+        print(
+            f"ERROR: {VERSION_FILE} is {version}, which is not ahead of the "
+            f"last shipped version {shipped_text}.\n"
+            f"       Releasing it would hand the updater a version that does "
+            f"not increase, and every installed copy would refuse the "
+            f"update — silently.",
+            file=sys.stderr,
+        )
+        return 1
     print(f"OK: {'.'.join(str(p) for p in triple)} "
-          f"(CFBundleVersion {bundle_version(triple)})")
+          f"(CFBundleVersion {bundle_version(triple)}; ahead of "
+          f"{'.'.join(str(p) for p in shipped)})")
     return 0
 
 
 def self_test() -> int:
-    """The derivation has exactly one property worth proving: it preserves
-    order. Assert it directly rather than trusting the arithmetic by eye."""
+    """Prove packing and the fail-closed monotonicity gateway."""
     ordered = [
         (0, 0, 1), (0, 0, 2), (0, 0, 999),
         (0, 1, 0), (0, 1, 1), (0, 999, 999),
@@ -149,7 +187,65 @@ def self_test() -> int:
             print(f"FAIL: {triple} packed to {packed} unpacks as {unpacked}",
                   file=sys.stderr)
             return 1
-    print(f"OK: {len(ordered)} versions preserve order and round-trip")
+
+    with tempfile.TemporaryDirectory(prefix="tangent-version-self-test.") as raw:
+        root = Path(raw)
+        (root / VERSION_FILE).write_text("0.2.0\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(root)], check=True)
+
+        cases = [
+            ("missing release history fails closed", None, 1),
+            ("explicit older shipped version passes", (0, 1, 0), 0),
+            ("unchanged shipped version fails", (0, 2, 0), 1),
+        ]
+        for name, shipped, expected in cases:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                actual = check(root, shipped)
+            if actual != expected:
+                print(
+                    f"FAIL: {name}: expected exit {expected}, got {actual}: "
+                    f"{output.getvalue().strip()}",
+                    file=sys.stderr,
+                )
+                return 1
+
+        subprocess.run(
+            ["git", "-C", str(root), "config", "user.name", "Tangent Self-Test"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(root), "config", "user.email", "self-test@invalid"],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(root), "add", VERSION_FILE], check=True)
+        subprocess.run(
+            ["git", "-C", str(root), "-c", "commit.gpgsign=false",
+             "commit", "-qm", "fixture"],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(root), "tag", "v0.1.0"], check=True)
+        tag_cases = [
+            ("matching tag and shipped receipt pass", (0, 1, 0), 0),
+            ("tag and shipped receipt disagreement fails", (0, 1, 1), 1),
+            ("tags alone never prove complete history", None, 1),
+        ]
+        for name, shipped, expected in tag_cases:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+                actual = check(root, shipped)
+            if actual != expected:
+                print(
+                    f"FAIL: {name}: expected exit {expected}, got {actual}: "
+                    f"{output.getvalue().strip()}",
+                    file=sys.stderr,
+                )
+                return 1
+
+    print(
+        f"OK: {len(ordered)} versions preserve order and round-trip; "
+        f"{len(cases) + len(tag_cases)} monotonicity gateway fixtures fire"
+    )
     return 0
 
 
@@ -161,17 +257,25 @@ def main() -> int:
     group.add_argument("--gn-args", action="store_true",
                        help="print the GN args a release build needs")
     group.add_argument("--check", action="store_true",
-                       help="validate format and monotonicity against git tags")
+                       help="validate format and monotonicity")
     group.add_argument("--self-test", action="store_true",
-                       help="verify the CFBundleVersion derivation's properties")
+                       help="verify derivation and monotonicity gates")
+    parser.add_argument(
+        "--shipped",
+        help="last version served by this channel's authoritative manifest",
+    )
     args = parser.parse_args()
 
     if args.self_test:
+        if args.shipped:
+            parser.error("--shipped cannot be combined with --self-test")
         return self_test()
+    if args.shipped and not args.check:
+        parser.error("--shipped is only valid with --check")
 
     root = repo_root()
     if args.check:
-        return check(root)
+        return check(root, parse(args.shipped) if args.shipped else None)
 
     triple = read_version(root)
     version = ".".join(str(part) for part in triple)

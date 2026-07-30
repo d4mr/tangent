@@ -19,12 +19,12 @@ failure rather than an error anyone sees:
   * A duplicate arch means which build a client gets depends on list order.
 
 Deliberately NOT checked here: that the artifact URLs resolve and their hashes
-match. That is a network act belonging to the publish step, not to a validator
-that must run offline in CI. This script gates SHAPE and INTERNAL CONSISTENCY;
-the publisher gates BYTES.
+match. This script gates a LOCAL CANDIDATE'S shape and internal consistency so
+it can run offline in CI. A successful result is not publication evidence; the
+repository has no artifact uploader or manifest-KV writer.
 
 Usage:
-  check-release-manifest.py release/manifest.stable.json
+  check-release-manifest.py release/manifest.stable.json --shipped 0.1.0
   check-release-manifest.py --self-test
 """
 
@@ -33,6 +33,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -70,8 +71,8 @@ def schema_problems(manifest):
     return problems
 
 
-def validate(manifest, shipped=None):
-    """Return a list of human-readable problems. Empty means publishable."""
+def validate(manifest, shipped):
+    """Return candidate problems. Empty means internally valid, not published."""
     problems = schema_problems(manifest)
     if problems:
         return problems
@@ -101,6 +102,8 @@ def validate(manifest, shipped=None):
                 f"{manifest['current']}: every install would be told it is "
                 f"unsupported with nothing newer to move to")
 
+    require(shipped is not None,
+            "last shipped version is required; monotonicity cannot be inferred")
     if shipped is not None and current is not None and current <= shipped:
         problems.append(
             f"current {manifest['current']} is not ahead of the last shipped "
@@ -169,25 +172,28 @@ def self_test():
         }],
     }
     cases = [
-        ("baseline is publishable", good, None, 0),
+        ("baseline candidate is valid", good, (0, 1, 0), 0),
         ("minimum above current",
-         {**good, "minimum": "0.3.0"}, None, 1),
+         {**good, "minimum": "0.3.0"}, (0, 1, 0), 1),
         ("current not ahead of shipped", good, (0, 2, 0), 1),
-        ("halted without a reason", {**good, "halted": True}, None, 1),
+        ("missing shipped authority", good, None, 1),
+        ("halted without a reason", {**good, "halted": True}, (0, 1, 0), 1),
         ("rollout of zero",
-         {**good, "rollout": {"fraction": 0, "salt": "abcdefgh"}}, None, 1),
+         {**good, "rollout": {"fraction": 0, "salt": "abcdefgh"}},
+         (0, 1, 0), 1),
         ("short salt",
-         {**good, "rollout": {"fraction": 0.5, "salt": "abc"}}, None, 1),
+         {**good, "rollout": {"fraction": 0.5, "salt": "abc"}},
+         (0, 1, 0), 1),
         ("duplicate arch",
-         {**good, "artifacts": good["artifacts"] * 2}, None, 1),
+         {**good, "artifacts": good["artifacts"] * 2}, (0, 1, 0), 1),
         ("bad hash",
          {**good, "artifacts": [{**good["artifacts"][0], "sha256": "nope"}]},
-         None, 1),
-        ("wrong schema version", {**good, "schema_version": 2}, None, 1),
+         (0, 1, 0), 1),
+        ("wrong schema version", {**good, "schema_version": 2}, (0, 1, 0), 1),
         ("schema rejects unknown properties",
-         {**good, "surprise": True}, None, 1),
+         {**good, "surprise": True}, (0, 1, 0), 1),
         ("schema enforces date-time format",
-         {**good, "generated_at": "eventually"}, None, 1),
+         {**good, "generated_at": "eventually"}, (0, 1, 0), 1),
     ]
     failures = 0
     for name, manifest, shipped, expected in cases:
@@ -198,15 +204,48 @@ def self_test():
             failures += 1
     if failures:
         return 1
-    print(f"OK: {len(cases)} manifest rules each fire exactly when they should")
+
+    with tempfile.TemporaryDirectory(
+            prefix="tangent-manifest-self-test.") as raw:
+        path = Path(raw) / "manifest.json"
+        path.write_text(json.dumps(good), encoding="utf-8")
+        gateway_cases = [
+            ("CLI rejects missing shipped authority", [], 2),
+            ("CLI accepts an increasing candidate",
+             ["--shipped", "0.1.0"], 0),
+            ("CLI rejects an unchanged candidate",
+             ["--shipped", "0.2.0"], 1),
+        ]
+        for name, extra, expected in gateway_cases:
+            result = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), str(path), *extra],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if result.returncode != expected:
+                print(
+                    f"FAIL: {name}: expected exit {expected}, got "
+                    f"{result.returncode}: {result.stdout}{result.stderr}",
+                    file=sys.stderr,
+                )
+                failures += 1
+    if failures:
+        return 1
+    print(
+        f"OK: {len(cases)} manifest rules and {len(gateway_cases)} CLI "
+        "gateway fixtures each fire exactly when they should"
+    )
     return 0
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", nargs="?", type=Path)
-    parser.add_argument("--shipped", help="last shipped version, for the "
-                                          "monotonicity check")
+    parser.add_argument(
+        "--shipped",
+        help="last version served by this channel's authoritative manifest",
+    )
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
 
@@ -214,16 +253,24 @@ def main():
         return self_test()
     if not args.manifest:
         parser.error("a manifest path is required (or --self-test)")
+    if not args.shipped:
+        parser.error(
+            "--shipped is required; monotonicity cannot be inferred from a "
+            "candidate manifest"
+        )
 
     manifest = json.loads(args.manifest.read_text())
-    problems = validate(manifest, triple(args.shipped) if args.shipped else None)
+    shipped = triple(args.shipped)
+    if shipped is None:
+        parser.error("--shipped must be MAJOR.MINOR.PATCH")
+    problems = validate(manifest, shipped)
     if problems:
-        print(f"ERROR: {args.manifest} is not publishable:", file=sys.stderr)
+        print(f"ERROR: {args.manifest} is not a valid candidate:", file=sys.stderr)
         for problem in problems:
             print(f"  - {problem}", file=sys.stderr)
         return 1
-    print(f"OK: {args.manifest} is publishable "
-          f"({manifest['channel']} {manifest['current']})")
+    print(f"OK: {args.manifest} is an internally valid candidate "
+          f"({manifest['channel']} {manifest['current']}; not published)")
     return 0
 
 

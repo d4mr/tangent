@@ -1,15 +1,16 @@
 #!/bin/bash
-# The sole source-to-DMG release gateway.
+# The sole source-to-DMG release-candidate gateway.
 #
 # Fixed transition:
 #
 #   validate -> Rust + Chromium build -> prepare/stamp bundle -> sign ->
-#   notarise + staple -> verify -> DMG -> manifest -> atomic publish
+#   notarise + staple -> verify -> DMG -> manifest -> local candidate commit
 #
 # There are intentionally no skip/resume flags. Chromium's signing driver owns
 # sign -> notarise -> staple -> DMG internally; this gateway owns everything
-# around it and refuses to expose that driver's output until every receipt has
-# been checked.
+# around it and refuses to expose that driver's output until every local receipt
+# has been checked. It does not upload artifact bytes or write the manifest KV,
+# so its successful terminal state is explicitly NOT PUBLISHED.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,6 +24,7 @@ Usage:
   scripts/package-release.sh \
     --arch arm64|x86_64 \
     --channel stable|beta|dev \
+    --shipped-version MAJOR.MINOR.PATCH \
     --artifact-base-url https://updates.example/releases \
     [--source-root /path/to/tangent]
 
@@ -46,6 +48,7 @@ fail() {
 
 ARCH=""
 CHANNEL=""
+SHIPPED_VERSION=""
 ARTIFACT_BASE_URL=""
 SOURCE_ROOT="$PIPELINE_ROOT"
 SELF_TEST=0
@@ -60,6 +63,11 @@ while [ "$#" -gt 0 ]; do
         --channel)
             [ "$#" -ge 2 ] || { usage >&2; exit 2; }
             CHANNEL="$2"
+            shift 2
+            ;;
+        --shipped-version)
+            [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+            SHIPPED_VERSION="$2"
             shift 2
             ;;
         --artifact-base-url)
@@ -259,10 +267,11 @@ PY
 
 install_signing_config() {
     local packaging_dir="$1"
+    local source_root="$2"
     local signing_dir="$packaging_dir/signing"
     [ -f "$signing_dir/config_factory.py" ] \
         || fail "generated signing/config_factory.py is missing from $packaging_dir"
-    cp "$PIPELINE_ROOT/tangent-chromium/branding/tangent_config.py" \
+    cp "$source_root/tangent-chromium/branding/tangent_config.py" \
         "$signing_dir/tangent_config.py"
     python3 - "$signing_dir/config_factory.py" <<'PY'
 import sys
@@ -338,6 +347,7 @@ PY
 }
 
 require_signing_authority() {
+    local source_root="$1"
     # This check belongs here, after bundle preparation. A missing certificate must not
     # turn the preceding build into an apparently releasable unsigned app.
     if [ -z "${TANGENT_SIGNING_IDENTITY:-}" ]; then
@@ -348,7 +358,7 @@ require_signing_authority() {
         fail "no notary profile: signing identity was supplied, but TANGENT_NOTARY_KEYCHAIN_PROFILE is unset. Notarisation is mandatory and cannot be skipped."
         return 1
     fi
-    python3 "$SCRIPT_DIR/check-branding.py" --require-team-id || {
+    python3 "$source_root/scripts/check-branding.py" --require-team-id || {
         fail "no team ID: BRANDING.MAC_TEAM_ID must come from the Apple Developer account before signing."
         return 1
     }
@@ -413,6 +423,64 @@ require_clean_revision() {
     fi
 }
 
+require_shipped_version() {
+    local shipped="$1"
+    if [ -z "$shipped" ]; then
+        fail "--shipped-version is required. Copy the exact current version from the authoritative manifest served for this channel; a missing comparator cannot prove monotonicity."
+        return 1
+    fi
+}
+
+run_source_authority_gates() {
+    local source_root="$1"
+    local shipped="$2"
+    python3 "$source_root/scripts/check-branding.py" || return
+    python3 "$source_root/scripts/tangent-version.py" \
+        --check --shipped "$shipped"
+}
+
+validate_candidate_manifest() {
+    local source_root="$1"
+    local manifest="$2"
+    local shipped="$3"
+    python3 "$source_root/scripts/check-release-manifest.py" \
+        "$manifest" --shipped "$shipped"
+}
+
+write_publication_notice() {
+    local candidate_dir="$1"
+    cat >"$candidate_dir/PUBLICATION_REQUIRED.txt" <<'EOF'
+NOT PUBLISHED.
+
+This directory is a locally verified release candidate. This repository has
+not uploaded the DMG and has not written the manifest to the Worker's
+MANIFESTS KV.
+
+Publication requires a separately authorized operator transition:
+1. Upload the DMG to the exact immutable HTTPS URL in the candidate manifest.
+2. Resolve that URL and verify the remote byte count and SHA-256 receipt.
+3. Write the exact manifest to the matching MANIFESTS channel key.
+4. Fetch /updates/<channel>.json and verify channel, version, URL, size, and hash.
+
+Until all four external effects have receipts, no release has been published.
+EOF
+}
+
+verify_publication_notice() {
+    local candidate_dir="$1"
+    local notice="$candidate_dir/PUBLICATION_REQUIRED.txt"
+    [ -f "$notice" ] \
+        || { fail "candidate is missing PUBLICATION_REQUIRED.txt"; return 1; }
+    grep -Fx "NOT PUBLISHED." "$notice" >/dev/null \
+        || { fail "candidate notice does not say NOT PUBLISHED"; return 1; }
+    grep -F "Upload the DMG" "$notice" >/dev/null \
+        || { fail "candidate notice omits artifact upload"; return 1; }
+    grep -F "MANIFESTS channel key" "$notice" >/dev/null \
+        || { fail "candidate notice omits the manifest KV write"; return 1; }
+    grep -F "verify channel, version, URL, size, and hash" "$notice" >/dev/null \
+        || { fail "candidate notice omits end-to-end publication verification"; return 1; }
+}
+
 check_gateway_preconditions() {
     local root="$1"
     [ -d "$root/chromium/src" ] \
@@ -421,6 +489,16 @@ check_gateway_preconditions() {
         || { fail "build gateway missing at $root/scripts/build-chromium.sh"; return 1; }
     [ -f "$root/scripts/check-wiring-complete.py" ] \
         || { fail "captured-wiring gate missing at $root/scripts/check-wiring-complete.py"; return 1; }
+    [ -f "$root/scripts/check-branding.py" ] \
+        || { fail "branding authority gate missing at $root/scripts/check-branding.py"; return 1; }
+    [ -f "$root/scripts/tangent-version.py" ] \
+        || { fail "version authority gate missing at $root/scripts/tangent-version.py"; return 1; }
+    [ -f "$root/scripts/check-release-manifest.py" ] \
+        || { fail "manifest candidate gate missing at $root/scripts/check-release-manifest.py"; return 1; }
+    [ -f "$root/scripts/release-args.gn" ] \
+        || { fail "release GN configuration missing at $root/scripts/release-args.gn"; return 1; }
+    [ -f "$root/tangent-chromium/branding/tangent_config.py" ] \
+        || { fail "signing configuration missing from source tree"; return 1; }
     grep -F 'TANGENT_BUILD_DIR' "$root/scripts/build-chromium.sh" >/dev/null \
         || {
             fail "build-chromium.sh cannot select an isolated release output."
@@ -500,12 +578,18 @@ run_self_test() {
 
     local fake_source="$test_root/source"
     mkdir -p "$fake_source/chromium/src" "$fake_source/scripts" \
-        "$fake_source/tangent-chromium/crash"
+        "$fake_source/tangent-chromium/crash" \
+        "$fake_source/tangent-chromium/branding"
     touch "$fake_source/scripts/build-chromium.sh"
     chmod +x "$fake_source/scripts/build-chromium.sh"
     printf '%s\n' 'TANGENT_BUILD_DIR=1' 'BUILD_TARGETS=1' \
         >"$fake_source/scripts/build-chromium.sh"
     touch "$fake_source/tangent-chromium/crash/features.gni"
+    touch "$fake_source/scripts/check-branding.py" \
+        "$fake_source/scripts/tangent-version.py" \
+        "$fake_source/scripts/check-release-manifest.py" \
+        "$fake_source/scripts/release-args.gn" \
+        "$fake_source/tangent-chromium/branding/tangent_config.py"
     if check_gateway_preconditions "$fake_source" \
         2>"$test_root/preconditions.err"; then
         fail "self-test: gateway accepted a missing captured-wiring gate"
@@ -575,6 +659,37 @@ run_self_test() {
     touch "$fake_source/tangent-chromium/crash/features.gni"
     check_gateway_preconditions "$fake_source"
 
+    local authority_paths=(
+        "scripts/check-branding.py"
+        "scripts/tangent-version.py"
+        "scripts/check-release-manifest.py"
+        "scripts/release-args.gn"
+        "tangent-chromium/branding/tangent_config.py"
+    )
+    local authority_messages=(
+        "branding authority gate missing"
+        "version authority gate missing"
+        "manifest candidate gate missing"
+        "release GN configuration missing"
+        "signing configuration missing from source tree"
+    )
+    local authority_index
+    for authority_index in "${!authority_paths[@]}"; do
+        local authority_path="${authority_paths[$authority_index]}"
+        local authority_backup="$fake_source/$authority_path.self-test-missing"
+        mv "$fake_source/$authority_path" "$authority_backup"
+        if check_gateway_preconditions "$fake_source" \
+            2>"$test_root/source-authority-$authority_index.err"; then
+            fail "self-test: gateway accepted missing source authority $authority_path"
+            return 1
+        fi
+        grep -F "${authority_messages[$authority_index]}" \
+            "$test_root/source-authority-$authority_index.err" >/dev/null \
+            || fail "self-test: missing source authority was not named: $authority_path"
+        mv "$authority_backup" "$fake_source/$authority_path"
+    done
+    check_gateway_preconditions "$fake_source"
+
     local release_root="$test_root/releases"
     mkdir -p "$release_root"
     local transaction
@@ -609,7 +724,7 @@ run_self_test() {
 
     if (
         unset TANGENT_SIGNING_IDENTITY TANGENT_NOTARY_KEYCHAIN_PROFILE
-        require_signing_authority
+        require_signing_authority "$fake_source"
     ) 2>"$test_root/signing.err"; then
         fail "self-test: missing signing identity did not stop at signing"
         return 1
@@ -648,6 +763,55 @@ run_self_test() {
         "$test_root/dirty.err" >/dev/null \
         || fail "self-test: dirty-source failure did not explain its receipt"
 
+    if require_shipped_version "" 2>"$test_root/shipped-version.err"; then
+        fail "self-test: missing shipped-version authority was accepted"
+        return 1
+    fi
+    grep -F "missing comparator cannot prove monotonicity" \
+        "$test_root/shipped-version.err" >/dev/null \
+        || fail "self-test: missing shipped-version failure did not explain monotonicity"
+    require_shipped_version "1.2.2"
+
+    cat >"$fake_source/scripts/check-branding.py" <<'PY'
+import sys
+from pathlib import Path
+if (Path(__file__).parent / "reject-branding").exists():
+    sys.exit("SOURCE BRANDING REJECTED")
+PY
+    cat >"$fake_source/scripts/tangent-version.py" <<'PY'
+import sys
+if sys.argv[1:] != ["--check", "--shipped", "1.2.2"]:
+    sys.exit(f"wrong source version-gate arguments: {sys.argv[1:]!r}")
+PY
+    touch "$fake_source/scripts/reject-branding"
+    if run_source_authority_gates "$fake_source" "1.2.2" \
+        2>"$test_root/source-branding.err"; then
+        fail "self-test: --source-root ignored its failing branding authority"
+        return 1
+    fi
+    grep -F "SOURCE BRANDING REJECTED" \
+        "$test_root/source-branding.err" >/dev/null \
+        || fail "self-test: source branding failure did not reach the gateway"
+    rm "$fake_source/scripts/reject-branding"
+    run_source_authority_gates "$fake_source" "1.2.2"
+    cat >"$fake_source/scripts/check-release-manifest.py" <<'PY'
+import sys
+from pathlib import Path
+if (Path(__file__).parent / "reject-manifest").exists():
+    sys.exit("SOURCE MANIFEST REJECTED")
+PY
+    touch "$fake_source/scripts/reject-manifest"
+    if validate_candidate_manifest \
+        "$fake_source" "$test_root/not-used.json" "1.2.2" \
+        2>"$test_root/source-manifest.err"; then
+        fail "self-test: --source-root ignored its failing manifest policy"
+        return 1
+    fi
+    grep -F "SOURCE MANIFEST REJECTED" \
+        "$test_root/source-manifest.err" >/dev/null \
+        || fail "self-test: source manifest failure did not reach the gateway"
+    rm "$fake_source/scripts/reject-manifest"
+
     local fake_python="$test_root/python"
     mkdir -p "$fake_python/signing"
     touch "$fake_python/signing/__init__.py"
@@ -657,7 +821,27 @@ run_self_test() {
         "        pass" \
         >"$fake_python/signing/chromium_config.py"
     cp "$PIPELINE_ROOT/tangent-chromium/branding/tangent_config.py" \
+        "$fake_source/tangent-chromium/branding/tangent_config.py"
+    printf '%s\n' '# SELF_TEST_SOURCE_ROOT_SIGNING_CONFIG' \
+        >>"$fake_source/tangent-chromium/branding/tangent_config.py"
+    cp "$fake_source/tangent-chromium/branding/tangent_config.py" \
         "$fake_python/signing/tangent_config.py"
+    grep -F "SELF_TEST_SOURCE_ROOT_SIGNING_CONFIG" \
+        "$fake_python/signing/tangent_config.py" >/dev/null \
+        || fail "self-test: signing config did not come from --source-root"
+    local fake_packaging="$test_root/packaging"
+    mkdir -p "$fake_packaging/signing"
+    cat >"$fake_packaging/signing/config_factory.py" <<'PY'
+from signing.chromium_config import ChromiumCodeSignConfig
+    config_class = ChromiumCodeSignConfig
+PY
+    install_signing_config "$fake_packaging" "$fake_source"
+    grep -F "SELF_TEST_SOURCE_ROOT_SIGNING_CONFIG" \
+        "$fake_packaging/signing/tangent_config.py" >/dev/null \
+        || fail "self-test: signer installation ignored --source-root"
+    grep -F "TangentCodeSignConfig" \
+        "$fake_packaging/signing/config_factory.py" >/dev/null \
+        || fail "self-test: signer factory did not select Tangent config"
     if (
         unset TANGENT_RELEASE_VERSION TANGENT_RELEASE_BUNDLE_VERSION
         PYTHONPATH="$fake_python" python3 -c \
@@ -705,7 +889,16 @@ PY
     local manifest="$test_root/manifest.json"
     make_manifest "$fake_dmg" "$manifest" "1.2.3" "arm64" "stable" \
         "https://updates.tangent.place/releases"
-    python3 "$SCRIPT_DIR/check-release-manifest.py" "$manifest"
+    validate_candidate_manifest "$PIPELINE_ROOT" "$manifest" "1.2.2"
+    if validate_candidate_manifest "$PIPELINE_ROOT" "$manifest" "1.2.3" \
+        >"$test_root/nonmonotonic.out" \
+        2>"$test_root/nonmonotonic.err"; then
+        fail "self-test: unchanged candidate version passed the production manifest gateway"
+        return 1
+    fi
+    grep -F "not ahead of the last shipped version" \
+        "$test_root/nonmonotonic.err" >/dev/null \
+        || fail "self-test: monotonicity failure did not name the shipped version"
     python3 - "$manifest" <<'PY'
 import json
 import sys
@@ -715,21 +908,40 @@ data = json.loads(path.read_text())
 data["current"] = "not-a-version"
 path.write_text(json.dumps(data))
 PY
-    if python3 "$SCRIPT_DIR/check-release-manifest.py" "$manifest" \
+    if validate_candidate_manifest "$PIPELINE_ROOT" "$manifest" "1.2.2" \
         >"$test_root/manifest.out" 2>"$test_root/manifest.err"; then
-        fail "self-test: malformed candidate manifest passed the publish gate"
+        fail "self-test: malformed candidate manifest passed the candidate gate"
         return 1
     fi
+
+    local notice_dir="$test_root/candidate"
+    mkdir -p "$notice_dir"
+    write_publication_notice "$notice_dir"
+    verify_publication_notice "$notice_dir"
+    sed -i.bak '/NOT PUBLISHED/d' "$notice_dir/PUBLICATION_REQUIRED.txt"
+    if verify_publication_notice "$notice_dir" \
+        2>"$test_root/publication-notice.err"; then
+        fail "self-test: candidate without NOT PUBLISHED marker was accepted"
+        return 1
+    fi
+    grep -F "does not say NOT PUBLISHED" \
+        "$test_root/publication-notice.err" >/dev/null \
+        || fail "self-test: publication-notice mutation did not fire its gate"
+    mv "$notice_dir/PUBLICATION_REQUIRED.txt.bak" \
+        "$notice_dir/PUBLICATION_REQUIRED.txt"
+    verify_publication_notice "$notice_dir"
 
     echo "PASS: package-release self-test"
     echo "  - transaction, private-input, and DMG-mount cleanup are path-bounded"
     echo "  - missing Developer ID reaches and stops at signing"
     echo "  - universal and beta requests stop"
     echo "  - dirty source cannot acquire a commit-only release receipt"
-    echo "  - every source-tree precondition fails closed under mutation"
+    echo "  - every source-tree authority is selected from --source-root and fails under mutation"
+    echo "  - missing shipped history and an unchanged candidate version fail closed"
     echo "  - signer refuses a missing version and projects the supplied value"
     echo "  - both bundle version fields are stamped from supplied authority values"
-    echo "  - candidate manifests pass when valid and fail when malformed"
+    echo "  - candidate manifests pass only with an increasing shipped-version comparator"
+    echo "  - every local candidate is marked NOT PUBLISHED with external steps"
     cleanup_self_test
     trap - EXIT INT TERM
 }
@@ -739,16 +951,9 @@ if [ "$SELF_TEST" -eq 1 ]; then
     exit $?
 fi
 
-echo "==> Gate: branding authority"
-python3 "$SCRIPT_DIR/check-branding.py"
-
-echo "==> Gate: version authority"
-python3 "$SCRIPT_DIR/tangent-version.py" --check
-VERSION="$(python3 "$SCRIPT_DIR/tangent-version.py")"
-BUNDLE_VERSION="$(python3 "$SCRIPT_DIR/tangent-version.py" --bundle-version)"
-
 select_architecture "$ARCH"
 select_channel "$CHANNEL"
+require_shipped_version "$SHIPPED_VERSION"
 
 HOST_ARCH="$(uname -m)"
 if [ "$ARCH" = "arm64" ] && [ "$HOST_ARCH" != "arm64" ]; then
@@ -763,7 +968,7 @@ fi
 case "$ARTIFACT_BASE_URL" in
     https://*) ;;
     "")
-        fail "--artifact-base-url is required so the validated manifest describes the artifact this gateway would publish"
+        fail "--artifact-base-url is required so the candidate manifest describes the intended immutable artifact location"
         exit 2
         ;;
     *)
@@ -773,6 +978,13 @@ case "$ARTIFACT_BASE_URL" in
 esac
 
 check_gateway_preconditions "$SOURCE_ROOT"
+
+echo "==> Gate: built-tree branding and version authorities"
+run_source_authority_gates "$SOURCE_ROOT" "$SHIPPED_VERSION"
+VERSION="$(python3 "$SOURCE_ROOT/scripts/tangent-version.py")"
+BUNDLE_VERSION="$(
+    python3 "$SOURCE_ROOT/scripts/tangent-version.py" --bundle-version
+)"
 
 echo "==> Gate: committed source authority"
 require_clean_revision "$SOURCE_ROOT" "source tree"
@@ -795,17 +1007,17 @@ ARGS_FILE="$OUT_DIR/args.gn"
 APP_NAME="Tangent.app"
 PACKAGING_NAME="Tangent Packaging"
 UNSIGNED_MARKER="$OUT_DIR/$APP_NAME/Contents/Resources/THIS_IS_NOT_A_RELEASE.txt"
-RELEASE_ROOT="${TANGENT_RELEASE_OUTPUT_ROOT:-$PIPELINE_ROOT/release/out}"
-FINAL_DIR="$RELEASE_ROOT/$CHANNEL/$VERSION/$ARCH"
+CANDIDATE_ROOT="${TANGENT_RELEASE_CANDIDATE_ROOT:-$PIPELINE_ROOT/release/out/candidates}"
+CANDIDATE_DIR="$CANDIDATE_ROOT/$CHANNEL/$VERSION/$ARCH"
 
-[ ! -e "$FINAL_DIR" ] \
-    || { fail "immutable release output already exists: $FINAL_DIR"; exit 1; }
-mkdir -p "$OUT_DIR" "$RELEASE_ROOT"
-cp "$SCRIPT_DIR/release-args.gn" "$ARGS_FILE"
+[ ! -e "$CANDIDATE_DIR" ] \
+    || { fail "immutable release candidate already exists: $CANDIDATE_DIR"; exit 1; }
+mkdir -p "$OUT_DIR" "$CANDIDATE_ROOT"
+cp "$SOURCE_ROOT/scripts/release-args.gn" "$ARGS_FILE"
 printf '\ntarget_cpu = "%s"\ntangent_release_version = "%s"\n' \
     "$GN_ARCH" "$VERSION" >>"$ARGS_FILE"
 
-TRANSACTION_DIR="$(mktemp -d "$RELEASE_ROOT/.incomplete.XXXXXX")"
+TRANSACTION_DIR="$(mktemp -d "$CANDIDATE_ROOT/.incomplete.XXXXXX")"
 PRIVATE_INPUT_ROOT="$(mktemp -d "$TASK_TMP_ROOT/tangent-release-input.XXXXXX")"
 DMG_MOUNT=""
 DMG_ATTACHED=0
@@ -822,9 +1034,9 @@ cleanup() {
     }
     if [ "$mount_cleanup_ok" -eq 1 ] && \
         [ -n "${TRANSACTION_DIR:-}" ] && [ -d "$TRANSACTION_DIR" ]; then
-        safe_remove_transaction "$TRANSACTION_DIR" "$RELEASE_ROOT" || cleanup_status=$?
+        safe_remove_transaction "$TRANSACTION_DIR" "$CANDIDATE_ROOT" || cleanup_status=$?
         if [ "$status" -ne 0 ]; then
-            echo "ERROR: release transaction failed; removed all partial signing, notarisation, DMG, and manifest output." >&2
+            echo "ERROR: candidate transaction failed; removed all partial signing, notarisation, DMG, and manifest output." >&2
         fi
     elif [ "$mount_cleanup_ok" -eq 0 ]; then
         echo "ERROR: preserving hidden transaction because its DMG is still mounted: $TRANSACTION_DIR" >&2
@@ -837,7 +1049,7 @@ cleanup() {
     if [ -n "${UNSIGNED_MARKER:-}" ] && [ -d "$OUT_DIR/$APP_NAME" ]; then
         mkdir -p "$(dirname "$UNSIGNED_MARKER")"
         printf '%s\n' \
-            "NOT A RELEASE. This build did not complete the Tangent release gateway." \
+            "NOT A RELEASE. This build did not complete the Tangent candidate gateway." \
             >"$UNSIGNED_MARKER"
     fi
     if [ "$status" -ne 0 ]; then
@@ -884,11 +1096,11 @@ ditto "$OUT_DIR/$APP_NAME" "$INPUT_DIR/$APP_NAME"
 ditto "$OUT_DIR/$PACKAGING_NAME" "$INPUT_DIR/$PACKAGING_NAME"
 rm -f -- "$INPUT_DIR/$APP_NAME/Contents/Resources/THIS_IS_NOT_A_RELEASE.txt"
 stamp_bundle_versions "$INPUT_DIR/$APP_NAME" "$VERSION" "$BUNDLE_VERSION"
-install_signing_config "$INPUT_DIR/$PACKAGING_NAME"
+install_signing_config "$INPUT_DIR/$PACKAGING_NAME" "$SOURCE_ROOT"
 verify_w6_layout "$INPUT_DIR/$APP_NAME" "$INPUT_DIR/$PACKAGING_NAME"
 
 echo "==> Sign: Developer ID (D1 gate)"
-require_signing_authority
+require_signing_authority "$SOURCE_ROOT"
 export TANGENT_RELEASE_VERSION="$VERSION"
 export TANGENT_RELEASE_BUNDLE_VERSION="$BUNDLE_VERSION"
 "$INPUT_DIR/$PACKAGING_NAME/sign_chrome.py" \
@@ -947,21 +1159,31 @@ codesign --verify --strict --verbose=2 "${SIGNED_DYLIBS[0]}"
 
 cleanup_dmg_mount
 
-echo "==> Manifest: generate and validate the exact candidate publication"
+echo "==> Manifest: generate and validate the local candidate"
 MANIFEST="$SIGNED_DIR/manifest.$CHANNEL.json"
 make_manifest "$DMG" "$MANIFEST" "$VERSION" "$ARCH" "$CHANNEL" \
     "$ARTIFACT_BASE_URL"
-python3 "$SCRIPT_DIR/check-release-manifest.py" "$MANIFEST"
+validate_candidate_manifest \
+    "$SOURCE_ROOT" "$MANIFEST" "$SHIPPED_VERSION"
 
 python3 - "$SIGNED_DIR/RELEASE_RECEIPT.json" "$VERSION" "$BUNDLE_VERSION" \
-    "$ARCH" "$CHANNEL" "$SOURCE_ROOT" "$PIPELINE_ROOT" <<'PY'
+    "$ARCH" "$CHANNEL" "$SHIPPED_VERSION" "$SOURCE_ROOT" \
+    "$PIPELINE_ROOT" <<'PY'
 import json
 import subprocess
 import sys
 from pathlib import Path
 
 path = Path(sys.argv[1])
-version, bundle_version, arch, channel, source_root, pipeline_root = sys.argv[2:]
+(
+    version,
+    bundle_version,
+    arch,
+    channel,
+    shipped_version,
+    source_root,
+    pipeline_root,
+) = sys.argv[2:]
 def commit(root):
     return subprocess.run(
         ["git", "-C", root, "rev-parse", "HEAD"],
@@ -972,20 +1194,27 @@ path.write_text(json.dumps({
     "cf_bundle_version": bundle_version,
     "arch": arch,
     "channel": channel,
+    "last_shipped_version": shipped_version,
+    "state": "locally_verified_candidate_not_published",
     "source_commit": commit(source_root),
     "pipeline_commit": commit(pipeline_root),
 }, indent=2) + "\n")
 PY
 
-mkdir -p "$(dirname "$FINAL_DIR")"
+write_publication_notice "$SIGNED_DIR"
+verify_publication_notice "$SIGNED_DIR"
+
+mkdir -p "$(dirname "$CANDIDATE_DIR")"
 # Destroy the unsigned private input before making the complete transaction
-# visible. The hidden transaction contains only verified release output, so its
-# rename is the single publication transition.
+# visible. The hidden transaction contains only locally verified candidate
+# output. This rename is a local filesystem commit, not publication.
 safe_remove_private_input "$PRIVATE_INPUT_ROOT"
 PRIVATE_INPUT_ROOT=""
-mv "$TRANSACTION_DIR" "$FINAL_DIR"
+mv "$TRANSACTION_DIR" "$CANDIDATE_DIR"
 TRANSACTION_DIR=""
 trap - EXIT INT TERM
 
-echo "PASS: Tangent $VERSION (CFBundleVersion $BUNDLE_VERSION)"
-echo "Release artifact: $FINAL_DIR"
+echo "CANDIDATE READY: Tangent $VERSION (CFBundleVersion $BUNDLE_VERSION)"
+echo "NOT PUBLISHED: no artifact upload or MANIFESTS KV write was performed."
+echo "Candidate directory: $CANDIDATE_DIR"
+echo "Required external transition: $CANDIDATE_DIR/PUBLICATION_REQUIRED.txt"
