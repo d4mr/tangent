@@ -96,6 +96,55 @@ class WiringCompletenessTest(unittest.TestCase):
         result = self.run_checker(root)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    # ---- Declared links -------------------------------------------------
+    #
+    # These paths are EXEMPT from the divergence checks above, which is only
+    # sound while each one is exactly the symlink link-tangent.sh declares.
+    # Exempting by name alone means a link retargeted at an uncommitted tree
+    # carries unreviewed code through every gate and into a signed release,
+    # under a receipt that names only the clean outer commit.
+
+    def make_linked_fixture(self) -> Path:
+        """A fixture that PASSES, so a link test isolates the link."""
+        root = self.make_fixture()
+        # Apply the wiring locally so the checkout matches a pristine replay.
+        target = root / "chromium/src/chrome/browser/ui/browser.cc"
+        target.write_text("wired\n")
+        (root / "payload").mkdir()
+        (root / "scripts" / "link-tangent.sh").write_text(
+            'link_into "tangent" "../../payload"\n'
+        )
+        (root / "chromium" / "src" / "tangent").symlink_to("../../payload")
+        result = self.run_checker(root)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return root
+
+    def test_correctly_declared_link_passes(self) -> None:
+        # Guards the other two: a gate that rejected every link would "pass"
+        # them while making the checker useless.
+        self.make_linked_fixture()
+
+    def test_declared_link_retargeted_elsewhere_fails(self) -> None:
+        root = self.make_linked_fixture()
+        elsewhere = root / "uncommitted"
+        elsewhere.mkdir()
+        (elsewhere / "evil.cc").write_text("never reviewed\n")
+        link = root / "chromium" / "src" / "tangent"
+        link.unlink()
+        link.symlink_to(elsewhere)
+        result = self.run_checker(root)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("tangent", result.stderr)
+
+    def test_declared_link_replaced_by_real_directory_fails(self) -> None:
+        root = self.make_linked_fixture()
+        link = root / "chromium" / "src" / "tangent"
+        link.unlink()
+        link.mkdir()
+        (link / "evil.cc").write_text("never reviewed\n")
+        result = self.run_checker(root)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

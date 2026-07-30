@@ -96,6 +96,56 @@ def wired_files(root: Path) -> set[str]:
     return wired
 
 
+def declared_links(root: Path) -> dict[str, str]:
+    """Every `link_into <dest> <target>` pair link-tangent.sh declares.
+
+    Both halves matter. Exempting a destination by NAME alone says "a path
+    called `tangent` is fine here" -- which is an invitation to point that name
+    somewhere else. See verify_links().
+    """
+    script = root / "scripts" / "link-tangent.sh"
+    if not script.is_file():
+        return {}
+    pairs = re.findall(
+        r'link_into\s+"([^"]+)"\s*(?:\\\s*)?\n?\s*"([^"]+)"',
+        script.read_text(),
+    )
+    return {dest: target for dest, target in pairs}
+
+
+def verify_links(chromium_src: Path, links: dict[str, str]) -> list[str]:
+    """Confirm each declared path really is that symlink, pointing where stated.
+
+    A name-only exemption is a supply-chain hole, not a convenience: replace
+    `chromium/src/tangent` with a symlink to an uncommitted directory of
+    modified C++ and every gate downstream stays green. The nested checkout
+    reports it as untracked and the exemption discards it; the outer repository
+    is clean because /chromium/ is gitignored; the release gateway then signs
+    and ships code that its own receipt does not identify.
+
+    So the exemption is conditional on the link being exactly what
+    link-tangent.sh declares. Anything else -- a real directory, a dangling
+    link, or a link retargeted at another tree -- is reported.
+    """
+    problems: list[str] = []
+    for dest, target in sorted(links.items()):
+        path = chromium_src / dest
+        if not path.is_symlink():
+            problems.append(
+                f"{dest}: expected a symlink created by link-tangent.sh, "
+                f"found {'a real path' if path.exists() else 'nothing'}")
+            continue
+        actual = os.readlink(path)
+        if actual != target:
+            problems.append(
+                f"{dest}: symlink points at {actual!r}, but link-tangent.sh "
+                f"declares {target!r}")
+            continue
+        if not path.resolve().is_dir():
+            problems.append(f"{dest}: symlink resolves to nothing on disk")
+    return problems
+
+
 def linked_paths(root: Path) -> set[str]:
     """Paths link-tangent.sh materializes as symlinks into the checkout.
 
@@ -108,10 +158,7 @@ def linked_paths(root: Path) -> set[str]:
     Without this the branding links and this gate flatly contradict each other,
     and the contradiction only appears once both exist.
     """
-    script = root / "scripts" / "link-tangent.sh"
-    if not script.is_file():
-        return set()
-    return set(re.findall(r'link_into\s+"([^"]+)"', script.read_text()))
+    return set(declared_links(root))
 
 
 def replay_wiring(root: Path,
@@ -205,7 +252,28 @@ def main() -> int:
 
     modified, untracked = checkout_stock_changes(chromium_src)
     wired = wired_files(root)
-    linked = linked_paths(root)
+    links = declared_links(root)
+    linked = set(links)
+
+    # Run BEFORE the exemptions below are applied: those exemptions are only
+    # sound if each link is what it claims to be.
+    link_problems = verify_links(chromium_src, links)
+    if link_problems:
+        print(
+            "ERROR: a Tangent source/branding link is not what "
+            "link-tangent.sh declares.\n"
+            "       These paths are exempt from the divergence check below, so "
+            "a substituted\n"
+            "       link would put unreviewed code into a signed release under "
+            "a receipt that\n"
+            "       does not identify it.\n",
+            file=sys.stderr,
+        )
+        for problem in link_problems:
+            print(f"  - {problem}", file=sys.stderr)
+        print("\n       Fix: re-run ./scripts/link-tangent.sh.",
+              file=sys.stderr)
+        return 1
     uncaptured = [path for path in modified
                   if path not in wired and path not in linked]
     untracked = [path for path in untracked if path not in linked]
