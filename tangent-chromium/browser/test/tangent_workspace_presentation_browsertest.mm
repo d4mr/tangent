@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <set>
 #include <string>
@@ -18,10 +19,12 @@
 #include <variant>
 
 #include "base/check.h"
+#include "base/files/file_util.h"
 #include "base/functional/callback.h"
 #include "base/json/json_writer.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/run_until.h"
@@ -31,8 +34,12 @@
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
+#include "chrome/browser/extensions/browser_extension_window_controller.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
+#include "chrome/browser/extensions/window_controller_list.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_window.h"
+#include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -49,6 +56,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/pref_names.h"
+#include "chrome/common/chrome_paths.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
@@ -66,10 +74,13 @@
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension_builder.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
+#include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
+#include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/tangent_commands.h"
@@ -125,6 +136,15 @@ std::string DraftOpenedEvent(uint64_t generation) {
   event.Set("type", "space_draft_opened");
   event.Set("generation", static_cast<double>(generation));
   return EventJson(std::move(event));
+}
+
+std::optional<std::string> ReadOptionalFile(const base::FilePath& path) {
+  if (!base::PathExists(path)) {
+    return std::nullopt;
+  }
+  std::string contents;
+  CHECK(base::ReadFileToString(path, &contents));
+  return contents;
 }
 
 class SplitChangeRecorder : public TabStripModelObserver {
@@ -2276,31 +2296,182 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       OffTheRecordAndGuestWindowsKeepStockProfileViews) {
+                       IncognitoWindowUsesTangentChrome) {
+  base::RunLoop().RunUntilIdle();
+  size_t regular_tabs_before = std::numeric_limits<size_t>::max();
+  SetTabsPushCallbackForTesting(base::BindRepeating(
+      [](size_t* count, size_t pushed) { *count = pushed; },
+      &regular_tabs_before));
+  view_->SyncTabsToGpui();
+  SetTabsPushCallbackForTesting({});
+  ASSERT_NE(regular_tabs_before, std::numeric_limits<size_t>::max());
+
+  base::FilePath user_data_dir;
+  ASSERT_TRUE(
+      base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir));
+  const base::FilePath spaces_path =
+      user_data_dir.Append("TangentSpaces.json");
+  const base::FilePath boosts_path =
+      user_data_dir.Append("TangentBoosts.json");
+  const std::optional<std::string> spaces_before =
+      ReadOptionalFile(spaces_path);
+  const std::optional<std::string> boosts_before =
+      ReadOptionalFile(boosts_path);
+  bookmarks::BookmarkModel* durable_bookmarks =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  ASSERT_NE(durable_bookmarks, nullptr);
+  ASSERT_TRUE(durable_bookmarks->loaded());
+  const size_t bookmark_nodes_before =
+      durable_bookmarks
+          ->GetTotalNumberOfUrlsAndFoldersIncludingManagedNodes();
+  const size_t durable_space_count = service_->CatalogSnapshot().spaces.size();
+
   Browser* incognito = CreateIncognitoBrowser(browser()->profile());
   ASSERT_NE(incognito, nullptr);
   ASSERT_TRUE(incognito->profile()->IsOffTheRecord());
   BrowserView* incognito_view =
       BrowserView::GetBrowserViewForBrowser(incognito);
   ASSERT_NE(incognito_view, nullptr);
-  EXPECT_FALSE(views::IsViewClass<TangentBrowserView>(incognito_view));
+  TangentBrowserView* tangent_incognito_view =
+      views::AsViewClass<TangentBrowserView>(incognito_view);
+  ASSERT_NE(tangent_incognito_view, nullptr);
+  EXPECT_EQ(GetInternalBrowserRole(incognito->session_id().id()),
+            InternalBrowserRole::kEphemeralViewport);
+  extensions::BrowserExtensionWindowController* physical_controller =
+      extensions::BrowserExtensionWindowController::From(incognito);
+  ASSERT_NE(physical_controller, nullptr);
+  EXPECT_FALSE(std::ranges::any_of(
+      *extensions::WindowControllerList::GetInstance(),
+      [&](extensions::WindowController* controller) {
+        return controller == physical_controller;
+      }));
   ASSERT_NE(incognito->tab_strip_model()->GetActiveWebContents(), nullptr);
   EXPECT_EQ(incognito->tab_strip_model()
                 ->GetActiveWebContents()
                 ->GetBrowserContext(),
             incognito->profile());
+  tangent_incognito_view->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+  size_t incognito_tabs = std::numeric_limits<size_t>::max();
+  SetTabsPushCallbackForTesting(base::BindRepeating(
+      [](size_t* count, size_t pushed) { *count = pushed; },
+      &incognito_tabs));
+  tangent_incognito_view->SyncTabsToGpui();
+  SetTabsPushCallbackForTesting({});
+  EXPECT_EQ(incognito_tabs,
+            static_cast<size_t>(incognito->tab_strip_model()->count()));
+  size_t regular_tabs_while_incognito = std::numeric_limits<size_t>::max();
+  SetTabsPushCallbackForTesting(base::BindRepeating(
+      [](size_t* count, size_t pushed) { *count = pushed; },
+      &regular_tabs_while_incognito));
+  view_->SyncTabsToGpui();
+  SetTabsPushCallbackForTesting({});
+  EXPECT_EQ(regular_tabs_while_incognito, regular_tabs_before);
 
-  Browser* guest = CreateGuestBrowser();
-  ASSERT_NE(guest, nullptr);
-  ASSERT_TRUE(guest->profile()->IsGuestSession());
-  ASSERT_TRUE(guest->profile()->IsOffTheRecord());
-  BrowserView* guest_view = BrowserView::GetBrowserViewForBrowser(guest);
-  ASSERT_NE(guest_view, nullptr);
-  EXPECT_FALSE(views::IsViewClass<TangentBrowserView>(guest_view));
-  ASSERT_NE(guest->tab_strip_model()->GetActiveWebContents(), nullptr);
-  EXPECT_EQ(
-      guest->tab_strip_model()->GetActiveWebContents()->GetBrowserContext(),
-      guest->profile());
+  const std::string viewport_id = tangent_incognito_view->viewport_id();
+  const std::string space_id = service_->CommittedSpaceId(viewport_id);
+  ASSERT_FALSE(space_id.empty());
+  const std::optional<workspace::SpaceRecord> ephemeral =
+      service_->FindSpace(space_id);
+  ASSERT_TRUE(ephemeral);
+  EXPECT_EQ(ephemeral->lifetime, workspace::SpaceLifetime::kEphemeral);
+  EXPECT_EQ(ephemeral->ephemeral_owner, workspace::ViewportId(viewport_id));
+  EXPECT_EQ(ephemeral->profile_key.value(),
+            ProfileRuntimeKey(incognito->profile()));
+  EXPECT_NE(ephemeral->profile_key.value(), profile_key_);
+  ASSERT_TRUE(ephemeral->host);
+  EXPECT_EQ(TangentPresenterManager::GetInstance()->ResolveHostBrowser(
+                *ephemeral->host),
+            incognito);
+  EXPECT_EQ(service_->CatalogSnapshot().spaces.size(),
+            durable_space_count + 1);
+  const base::Uuid uuid = base::Uuid::ParseLowercase(space_id);
+  ASSERT_TRUE(uuid.is_valid());
+  TangentSavedTabBridge* otr_saved_bridge =
+      TangentSavedTabBridge::GetForProfile(incognito->profile());
+  EXPECT_EQ(otr_saved_bridge, nullptr);
+  // Adversarial probe: if the OTR gateway is accidentally opened, exercise
+  // the first durable mutation so the authority-count assertion below proves
+  // the no-write claim rather than passing vacuously.
+  if (otr_saved_bridge) {
+    EXPECT_TRUE(otr_saved_bridge->AddRow(
+        uuid, "Incognito", GURL("https://sealed-write.invalid/"),
+        u"forbidden", std::nullopt, base::Uuid::GenerateRandomV4()));
+  }
+  EXPECT_EQ(SessionServiceFactory::GetForProfile(incognito->profile()),
+            nullptr);
+  EXPECT_EQ(TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+                incognito->profile()),
+            nullptr);
+
+  const std::optional<LogicalWindowSnapshot> incognito_logical =
+      ExtensionTopology::GetInstance()->WindowForSpaceAndProfile(
+          SpaceUuid(uuid), incognito->profile());
+  ASSERT_TRUE(incognito_logical);
+  EXPECT_FALSE(ExtensionTopology::GetInstance()->WindowForSpaceAndProfile(
+      SpaceUuid(uuid), browser()->profile()));
+  const std::string regular_space_id =
+      service_->CommittedSpaceId(view_->viewport_id());
+  const base::Uuid regular_uuid =
+      base::Uuid::ParseLowercase(regular_space_id);
+  ASSERT_TRUE(regular_uuid.is_valid());
+  const std::optional<LogicalWindowSnapshot> regular_logical =
+      ExtensionTopology::GetInstance()->WindowForSpaceAndProfile(
+          SpaceUuid(regular_uuid), browser()->profile());
+  ASSERT_TRUE(regular_logical);
+
+  const auto contains_window = [](const base::ListValue& windows, int id) {
+    return std::ranges::any_of(windows, [id](const base::Value& value) {
+      return value.is_dict() &&
+             value.GetDict().FindInt(extension_misc::kId).value_or(-1) == id;
+    });
+  };
+  const auto window_values = [](Profile* profile, bool include_incognito) {
+    return TangentExtensionApi::CreateAllWindowValues(
+        profile, include_incognito, /*extension=*/nullptr,
+        extensions::WindowController::kDontPopulateTabs,
+        extensions::mojom::ContextType::kUnspecified);
+  };
+  const base::ListValue regular_split =
+      window_values(browser()->profile(), /*include_incognito=*/false);
+  const base::ListValue regular_spanning =
+      window_values(browser()->profile(), /*include_incognito=*/true);
+  const base::ListValue otr_split =
+      window_values(incognito->profile(), /*include_incognito=*/false);
+  EXPECT_FALSE(contains_window(regular_split, incognito_logical->id.value()));
+  EXPECT_TRUE(contains_window(regular_spanning, incognito_logical->id.value()));
+  EXPECT_TRUE(contains_window(otr_split, incognito_logical->id.value()));
+  EXPECT_FALSE(contains_window(otr_split, regular_logical->id.value()));
+  EXPECT_EQ(ReadOptionalFile(spaces_path), spaces_before);
+  EXPECT_EQ(ReadOptionalFile(boosts_path), boosts_before);
+  EXPECT_EQ(durable_bookmarks
+                ->GetTotalNumberOfUrlsAndFoldersIncludingManagedNodes(),
+            bookmark_nodes_before);
+
+  incognito->window()->Close();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return service_->FindSpace(space_id) == std::nullopt;
+  }));
+  EXPECT_FALSE(
+      ExtensionTopology::GetInstance()->WindowById(incognito_logical->id));
+  EXPECT_EQ(service_->CatalogSnapshot().spaces.size(), durable_space_count);
+  EXPECT_EQ(ReadOptionalFile(spaces_path), spaces_before);
+  EXPECT_EQ(ReadOptionalFile(boosts_path), boosts_before);
+  EXPECT_EQ(durable_bookmarks
+                ->GetTotalNumberOfUrlsAndFoldersIncludingManagedNodes(),
+            bookmark_nodes_before);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       GuestModeIsNotAProductEntryPoint) {
+  EXPECT_FALSE(profiles::IsGuestModeEnabled());
+  EXPECT_FALSE(profiles::IsGuestModeEnabled(*browser()->profile()));
+  const size_t browser_count = GetAllBrowserWindowInterfaces().size();
+  base::test::TestFuture<Browser*> switched;
+  profiles::SwitchToGuestProfile(switched.GetCallback());
+  EXPECT_EQ(switched.Get(), nullptr);
+  EXPECT_EQ(GetAllBrowserWindowInterfaces().size(), browser_count);
+  base::RunLoop().RunUntilIdle();
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,

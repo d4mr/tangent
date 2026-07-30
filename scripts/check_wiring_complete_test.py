@@ -90,6 +90,44 @@ class WiringCompletenessTest(unittest.TestCase):
         result = self.run_checker(root)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_typescript_wiring_target_is_owned(self) -> None:
+        root = self.make_fixture()
+        chromium = root / "chromium" / "src"
+        target = chromium / "chrome/browser/resources/picker.ts"
+        target.parent.mkdir(parents=True)
+        target.write_text("upstream ts\n")
+        subprocess.run(["git", "add", "."], cwd=chromium, check=True)
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Tangent Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "typescript baseline",
+            ],
+            cwd=chromium,
+            check=True,
+        )
+        wiring = root / "tangent-chromium" / "patches" / "apply-wiring.py"
+        wiring.write_text(
+            wiring.read_text()
+            + textwrap.dedent(
+                """\
+                path = src / "chrome/browser/resources/picker.ts"
+                text = path.read_text()
+                path.write_text(text.replace("upstream ts\\n", "wired ts\\n"))
+                """
+            )
+        )
+        (chromium / "chrome/browser/ui/browser.cc").write_text("wired\n")
+        target.write_text("wired ts\n")
+
+        result = self.run_checker(root)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_missing_checkout_fails(self) -> None:
         root = self.make_fixture()
         shutil.rmtree(root / "chromium")

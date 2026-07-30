@@ -50,6 +50,17 @@ InternalBrowserRole GetInternalBrowserRole(int32_t window_session_id) {
 }
 
 bool IsInternalBrowserWindowId(int32_t window_session_id) {
+  const InternalBrowserRole role = GetInternalBrowserRole(window_session_id);
+  return role != InternalBrowserRole::kNone &&
+         role != InternalBrowserRole::kEphemeralViewport;
+}
+
+bool IsEphemeralViewportWindowId(int32_t window_session_id) {
+  return GetInternalBrowserRole(window_session_id) ==
+         InternalBrowserRole::kEphemeralViewport;
+}
+
+bool IsTangentLogicalBrowserWindowId(int32_t window_session_id) {
   return GetInternalBrowserRole(window_session_id) !=
          InternalBrowserRole::kNone;
 }
@@ -74,6 +85,16 @@ bool IsHeadlessHomeBrowser(const BrowserWindowInterface* browser) {
 
 bool IsInternalBrowser(const BrowserWindowInterface* browser) {
   return browser && IsInternalBrowserWindowId(browser->GetSessionID().id());
+}
+
+bool IsEphemeralViewportBrowser(const BrowserWindowInterface* browser) {
+  return browser &&
+         IsEphemeralViewportWindowId(browser->GetSessionID().id());
+}
+
+bool IsTangentLogicalBrowser(const BrowserWindowInterface* browser) {
+  return browser &&
+         IsTangentLogicalBrowserWindowId(browser->GetSessionID().id());
 }
 
 }  // namespace tangent

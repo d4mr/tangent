@@ -26,9 +26,9 @@ const CPP_BRIDGE: &str =
 
 const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x023e_7479_f591_ea37;
 const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x24e2_00df_b082_84c1;
-const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0xcaab_8847_b5f7_f5f1;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x04a6_d6fa_6c2b_098a;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xa447_ff70_17ce_2f18;
+const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0x0c1a_9afb_167c_7345;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xdaeb_64ec_90a2_ea6b;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x31c8_f22b_0e75_aa6e;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -267,6 +267,10 @@ fn browser_loader_requires_and_enforces_the_abi_handshake() {
     assert!(
         CPP_BRIDGE.contains("TANGENT_GPUI_SYMBOL(abi_fingerprint, /*is_required=*/true)"),
         "the browser loader must reject a dylib without the ABI fingerprint"
+    );
+    assert!(
+        CPP_BRIDGE.contains("TANGENT_GPUI_SYMBOL(window_set_sealed_space, /*is_required=*/true)"),
+        "the browser loader must reject a dylib that cannot install the committed incognito seal"
     );
     assert!(
         CPP_BRIDGE.contains("if (!dylib_version || dylib_version != kExpectedVersion) {")

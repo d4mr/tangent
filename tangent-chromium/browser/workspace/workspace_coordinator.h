@@ -543,7 +543,19 @@ class WorkspaceCoordinator {
   // Concurrent requests for one host coalesce behind one profile/restore
   // transaction; extensions use this for the first tab in a hostless space.
   void EnsureSpaceHost(SpaceId space_id, EnsureSpaceHostCallback callback);
-  void RegisterViewport(ViewportId viewport_id, StatusCallback callback = {});
+  void RegisterViewport(ViewportId viewport_id,
+                        StatusCallback callback = {},
+                        bool sealed_ephemeral = false);
+  // Sealed OTR creation gateway. The caller has registered the visible
+  // Browser as a physical host; this operation validates the one-space
+  // lifetime, performs and verifies the native attach, then commits one
+  // runtime-only revision. It never calls PersistCatalogMutation.
+  void OpenEphemeralViewport(ViewportId viewport_id,
+                             SpaceId space_id,
+                             ProfileKey profile_key,
+                             HostHandle host,
+                             std::optional<TabId> target_tab,
+                             StatusCallback callback = {});
   void UnregisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void SetFocusedViewport(ViewportId viewport_id, StatusCallback callback = {});
   void ClearFocusedViewport(ViewportId expected_viewport_id,
@@ -711,7 +723,15 @@ class WorkspaceCoordinator {
   // retire-or-quarantine decision.
   std::vector<RebindViewportReceipt> ReleaseSpacePresentations(
       const SpaceId& space_id);
-  void ReduceRegisterViewport(ViewportId viewport_id, StatusCallback callback);
+  void ReduceRegisterViewport(ViewportId viewport_id,
+                              bool sealed_ephemeral,
+                              StatusCallback callback);
+  void ReduceOpenEphemeralViewport(ViewportId viewport_id,
+                                   SpaceId space_id,
+                                   ProfileKey profile_key,
+                                   HostHandle host,
+                                   std::optional<TabId> target_tab,
+                                   StatusCallback callback);
   void ReduceUnregisterViewport(ViewportId viewport_id,
                                 StatusCallback callback);
   void ReduceSetFocusedViewport(ViewportId viewport_id,

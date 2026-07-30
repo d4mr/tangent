@@ -779,6 +779,74 @@ TEST(WorkspaceStateTest, SupersededAndDestroyedViewportTokensStayStale) {
   ExpectValid(state);
 }
 
+TEST(WorkspaceStateTest,
+     EphemeralSpaceIsOwnedByOneViewportAndDiesWithIt) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2), /*sealed_ephemeral=*/true),
+            Status::kOk);
+
+  EXPECT_EQ(state.CreateEphemeralSpaceForViewport(
+                Space(2), Profile(2), Viewport(1), HostHandle(8)),
+            Status::kProfileMismatch);
+
+  ASSERT_EQ(state.CreateEphemeralSpaceForViewport(
+                Space(2), Profile(2), Viewport(2), HostHandle(8),
+                DisplayedPresentation(SpaceTab("otr-tab"))),
+            Status::kOk);
+  const SpaceRecord* ephemeral = state.FindSpace(Space(2));
+  ASSERT_NE(ephemeral, nullptr);
+  EXPECT_EQ(ephemeral->lifetime, SpaceLifetime::kEphemeral);
+  EXPECT_EQ(ephemeral->ephemeral_owner, Viewport(2));
+  EXPECT_EQ(state.CommittedSpace(Viewport(2))->id, Space(2));
+
+  EXPECT_EQ(state.BeginSelection(Viewport(1), Space(2)).status,
+            Status::kProfileMismatch);
+  EXPECT_EQ(state.BeginSelection(Viewport(2), Space(1)).status,
+            Status::kProfileMismatch);
+  EXPECT_EQ(state.RenameSpace(Space(2), "leak"), Status::kInvalidArgument);
+  EXPECT_EQ(state.SetSpaceIcon(Space(2), "leak"), Status::kInvalidArgument);
+  EXPECT_EQ(state.SetSpaceTheme(Space(2), {"#ffffff"}, 0.0, 0, 0.0, 0.0,
+                                0.0),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.RemoveSpace(Space(2)), Status::kInvalidArgument);
+
+  std::optional<HostHandle> retired;
+  ASSERT_EQ(state.UnregisterViewport(Viewport(2), &retired), Status::kOk);
+  EXPECT_EQ(retired, HostHandle(8));
+  EXPECT_EQ(state.FindSpace(Space(2)), nullptr);
+  EXPECT_NE(state.FindSpace(Space(1)), nullptr);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest,
+     DurableCatalogSnapshotOmitsEphemeralSpaceAndOwner) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2), /*sealed_ephemeral=*/true),
+            Status::kOk);
+
+  const WorkspaceSnapshot before_open =
+      DurableCatalogSnapshot(state.Snapshot());
+  ASSERT_EQ(before_open.viewports.size(), 1u);
+  EXPECT_EQ(before_open.viewports[0].id, Viewport(1));
+
+  ASSERT_EQ(state.CreateEphemeralSpaceForViewport(
+                Space(2), Profile(2), Viewport(2), HostHandle(8)),
+            Status::kOk);
+
+  const WorkspaceSnapshot runtime = state.Snapshot();
+  ASSERT_EQ(runtime.spaces.size(), 2u);
+  ASSERT_EQ(runtime.viewports.size(), 2u);
+  const WorkspaceSnapshot durable = DurableCatalogSnapshot(runtime);
+  ASSERT_EQ(durable.spaces.size(), 1u);
+  EXPECT_EQ(durable.spaces[0].id, Space(1));
+  ASSERT_EQ(durable.viewports.size(), 1u);
+  EXPECT_EQ(durable.viewports[0].id, Viewport(1));
+}
+
 TEST(WorkspaceStateTest, HostDestructionDoesNotInventPresentationState) {
   WorkspaceState state;
   ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);

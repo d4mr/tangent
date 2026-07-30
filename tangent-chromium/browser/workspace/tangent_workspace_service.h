@@ -167,6 +167,12 @@ class TangentWorkspaceService {
   // Viewport lifecycle.
   void RegisterViewport(const std::string& viewport_id,
                         StatusCallback callback = {});
+  // Opens the one runtime-only space owned by an incognito viewport. The
+  // Browser itself is its tab host; the callback reports only after native
+  // attachment is verified and WorkspaceState commits.
+  void OpenEphemeralViewport(const std::string& viewport_id,
+                             Browser* viewport_browser,
+                             StatusCallback callback = {});
   void UnregisterViewport(const std::string& viewport_id,
                           StatusCallback callback = {});
   void SetFocusedViewport(const std::string& viewport_id,

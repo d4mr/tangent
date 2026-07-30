@@ -23,6 +23,8 @@
 #include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/browser.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "ui/events/event.h"
@@ -526,6 +528,8 @@ using WindowSetAccountFn = void (*)(void* window,
                                     size_t avatar_len,
                                     uint8_t sync_state);
 using WindowSetActiveSpaceFn = void (*)(void* window, const uint8_t* space_id);
+using WindowSetSealedSpaceFn =
+    void (*)(void* window, const uint8_t* space_id, bool sealed);
 using WindowSetSpaceSelectionRequestResultFn = void (*)(void* window,
                                                         const char* space_id,
                                                         uint8_t outcome);
@@ -558,6 +562,7 @@ using CreateWindowFn = void* (*)(void* parent_view,
                                  double width,
                                  double height,
                                  double scale_factor,
+                                 bool sealed_ephemeral,
                                  void* user_data,
                                  EventCallbackFn event_callback,
                                  ContentBoundsCallbackFn bounds_callback);
@@ -674,6 +679,7 @@ struct TangentGpuiApi {
   WindowSetReadingListFn window_set_reading_list = nullptr;
   WindowSetAccountFn window_set_account = nullptr;
   WindowSetActiveSpaceFn window_set_active_space = nullptr;
+  WindowSetSealedSpaceFn window_set_sealed_space = nullptr;
   WindowSetSpaceSelectionRequestResultFn
       window_set_space_selection_request_result = nullptr;
   WindowSetSpaceDraftResultFn window_set_space_draft_result = nullptr;
@@ -725,6 +731,8 @@ void* g_dylib_handle = nullptr;
 TangentGpuiApi g_api;
 base::NoDestructor<base::RepeatingCallback<void(double)>>
     g_backing_scale_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(size_t)>>
+    g_tabs_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -893,6 +901,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_reading_list, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_account, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_active_space, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_set_sealed_space, /*is_required=*/true),
       TANGENT_GPUI_SYMBOL(window_set_space_selection_request_result,
                           /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_space_draft_result,
@@ -993,8 +1002,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x023e7479f591ea37ull, 0x24e200dfb08284c1ull, 0xcaab8847b5f7f5f1ull,
-        0x04a6d6fa6c2b098aull, 0xa447ff7017ce2f18ull,
+        0x023e7479f591ea37ull, 0x24e200dfb08284c1ull, 0x0c1a9afb167c7345ull,
+        0xdaeb64ec90a2ea6bull, 0x31c8f22b0e75aa6eull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1498,6 +1507,7 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
   void* handle =
       g_api.create_window((__bridge void*)gpui_view, frame.size.width,
                           frame.size.height, [ns_window backingScaleFactor],
+                          browser_view->browser()->profile()->IsOffTheRecord(),
                           browser_view, OnGpuiEvent, OnContentBoundsChanged);
   if (!handle) {
     LOG(ERROR) << "Failed to create GPUI window";
@@ -1878,9 +1888,18 @@ void SetBackingScaleCallbackForTesting(
   *g_backing_scale_callback_for_testing = std::move(callback);
 }
 
+void SetTabsPushCallbackForTesting(
+    base::RepeatingCallback<void(size_t)> callback) {
+  CHECK_IS_TEST();
+  *g_tabs_push_callback_for_testing = std::move(callback);
+}
+
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle || !g_api.window_set_tabs) {
     return;
+  }
+  if (*g_tabs_push_callback_for_testing) {
+    g_tabs_push_callback_for_testing->Run(tabs.size());
   }
 
   std::vector<std::string> titles;
@@ -2096,6 +2115,15 @@ void SetAccountGpuiMac(uintptr_t handle,
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
   if (handle && g_api.window_set_active_space && space_id) {
     g_api.window_set_active_space(reinterpret_cast<void*>(handle), space_id);
+  }
+}
+
+void WindowSetSealedSpaceGpuiMac(uintptr_t handle,
+                                 const uint8_t* space_id,
+                                 bool sealed) {
+  if (handle && g_api.window_set_sealed_space && (!sealed || space_id)) {
+    g_api.window_set_sealed_space(reinterpret_cast<void*>(handle), space_id,
+                                  sealed);
   }
 }
 

@@ -28,7 +28,10 @@ impl BrowserFrame {
     /// intra-section gaps read as 4px and section breaks as 8px, everywhere.
     pub(super) fn render_site_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = &self.theme;
-        let actions = self.state.borrow().extension_actions.clone();
+        let state = self.state.borrow();
+        let actions = state.extension_actions.clone();
+        let sealed = state.durable_surfaces_refused;
+        drop(state);
         let menu_row = components::menu_row;
         let tile_w = components::MENU_TILE_W;
         let tile_h = components::MENU_TILE_H;
@@ -180,22 +183,24 @@ impl BrowserFrame {
                     div()
                         .flex()
                         .gap(theme.space.sm)
-                        .child(
-                            components::menu_action_tile(
-                                "menu-boost",
-                                "Boost",
-                                crate::icons::SPARKLES,
-                                theme,
+                        .when(!sealed, |row| {
+                            row.child(
+                                components::menu_action_tile(
+                                    "menu-boost",
+                                    "Boost",
+                                    crate::icons::SPARKLES,
+                                    theme,
+                                )
+                                .flex_1()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.close_transient_ui(cx);
+                                        this.emit(HostEvent::BoostEditorRequested);
+                                    }),
+                                ),
                             )
-                            .flex_1()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.close_transient_ui(cx);
-                                    this.emit(HostEvent::BoostEditorRequested);
-                                }),
-                            ),
-                        )
+                        })
                         .child(
                             components::menu_action_tile(
                                 "menu-page-info",

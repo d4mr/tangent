@@ -354,6 +354,18 @@ pub const PRESETS: [ThemePreset; 12] = [
     },
 ];
 
+/// Fixed, non-user-selectable theme for sealed incognito windows. The
+/// near-black ultraviolet hue and high grain are intentionally outside the
+/// calmer user preset family, making the privacy boundary visible at a glance.
+pub const INCOGNITO_PRESET: ThemePreset = ThemePreset {
+    name: "Violet Vault",
+    l: 0.16,
+    s: 1.0,
+    h_deg: 318.0,
+    grain: 0.75,
+    appearance: Appearance::Dark,
+};
+
 /// Preset hues in degrees, deduplicated — the puck's hue snap set.
 pub fn preset_snap_hues() -> Vec<f32> {
     let mut hues: Vec<f32> = Vec::new();
@@ -1689,6 +1701,22 @@ impl HslaExt for Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incognito_theme_is_fixed_and_outside_user_presets() {
+        assert_eq!(INCOGNITO_PRESET.name, "Violet Vault");
+        assert_eq!(INCOGNITO_PRESET.appearance, Appearance::Dark);
+        assert!((INCOGNITO_PRESET.l - 0.16).abs() < f32::EPSILON);
+        assert!((INCOGNITO_PRESET.s - 1.0).abs() < f32::EPSILON);
+        assert!((INCOGNITO_PRESET.h_deg - 318.0).abs() < f32::EPSILON);
+        assert!((INCOGNITO_PRESET.grain - 0.75).abs() < f32::EPSILON);
+        assert!(
+            PRESETS
+                .iter()
+                .all(|preset| preset.name != INCOGNITO_PRESET.name),
+            "the sealed theme must not enter the user-selectable preset ring"
+        );
+    }
 
     /// The painted stop list is evenly spaced, spans the full sweep, and lands
     /// each of the `seed_count` seeds exactly on its own even offset with the

@@ -750,6 +750,7 @@ impl SidebarView {
         &self,
         space: &crate::state::Space,
         role: ColumnRole,
+        sealed: bool,
         has_saved: bool,
         drag_highlight: bool,
         cx: &mut Context<Self>,
@@ -778,26 +779,30 @@ impl SidebarView {
             .h(px(34.0))
             .px(theme.space.md)
             .rounded(theme.radius.md)
-            .cursor_pointer()
+            .when(!sealed, |el| el.cursor_pointer())
             // A dragged tab hovering the saved target lights the whole row
             // (the rows half lights in the scroll region beneath).
             .when(drag_highlight, |el| el.bg(theme.surface_active))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.toggle_saved_tabs(cx);
-                }),
-            )
+            .when(!sealed, |el| {
+                el.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_saved_tabs(cx);
+                    }),
+                )
+            })
             // Right-click anywhere on the row = the ellipsis menu (same host
             // event, so items and anchoring are identical by construction).
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, _, _| {
-                    this.bridge.emit(HostEvent::SpaceMenuRequested {
-                        space_id: menu_space_id.clone(),
-                    });
-                }),
-            )
+            .when(!sealed, |el| {
+                el.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, _| {
+                        this.bridge.emit(HostEvent::SpaceMenuRequested {
+                            space_id: menu_space_id.clone(),
+                        });
+                    }),
+                )
+            })
             .text_size(theme.text.space_title)
             .text_color(theme.text_primary)
             // Hover plate as an INSET layer (first child paints beneath the
@@ -1776,6 +1781,7 @@ impl SidebarView {
         self.column_theme = space.map(|space| Theme::resolve(&space.theme));
         let theme = self.theme_tokens();
         let interactive = role == ColumnRole::Active;
+        let sealed = self.state.borrow().durable_surfaces_refused;
         let bar_height = theme.metrics.top_bar_height;
         let space_id = space.map(|space| space.id);
 
@@ -1791,19 +1797,27 @@ impl SidebarView {
             // walk shared with the drag machine (state.rs), paired with row
             // clones for rendering.
             let visible_saved: Vec<(crate::state::VisibleSavedRow, crate::state::SavedTab)> =
-                space_id
-                    .map(|id| {
-                        state
-                            .visible_saved_rows(id)
-                            .into_iter()
-                            .map(|row| (row, state.saved_tabs[row.index].clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                if sealed {
+                    Vec::new()
+                } else {
+                    space_id
+                        .map(|id| {
+                            state
+                                .visible_saved_rows(id)
+                                .into_iter()
+                                .map(|row| (row, state.saved_tabs[row.index].clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
             (
                 state.active_tab_id,
                 tabs,
-                state.saved_tabs.clone(),
+                if sealed {
+                    Vec::new()
+                } else {
+                    state.saved_tabs.clone()
+                },
                 visible_saved,
                 // The PERSISTED width, never the effective/transition width:
                 // the column lays out at full width inside the root's
@@ -1936,7 +1950,11 @@ impl SidebarView {
             }
         };
 
-        let (pinned, regular): (Vec<_>, Vec<_>) = tabs.iter().partition(|tab| tab.is_pinned);
+        let (pinned, regular): (Vec<_>, Vec<_>) = if sealed {
+            (Vec::new(), tabs.iter().collect())
+        } else {
+            tabs.iter().partition(|tab| tab.is_pinned)
+        };
         let mut favorites: Vec<FavoriteItem> = pinned
             .into_iter()
             .map(|tab| FavoriteItem {
@@ -2014,7 +2032,7 @@ impl SidebarView {
             palettes
         };
         let favorites_card =
-            favorites.is_empty() && (!favorites_hint_dismissed || dragging_regular);
+            !sealed && favorites.is_empty() && (!favorites_hint_dismissed || dragging_regular);
         let show_favorites = !favorites.is_empty() || favorites_card;
 
         let column = div()
@@ -2092,6 +2110,7 @@ impl SidebarView {
                         .child(self.render_space_header(
                             &space,
                             role,
+                            sealed,
                             !visible_saved.is_empty(),
                             drag_over_saved && dragging_regular,
                             cx,
@@ -2127,76 +2146,81 @@ impl SidebarView {
                             scroll.overflow_hidden()
                         }
                     })
-                    .when_some(space.cloned(), |col, _space| {
-                        let mut rows: Vec<gpui::AnyElement> = Vec::new();
-                        // One house-grid step of plate inset per folder
-                        // depth; the row plates (and their gutter geometry)
-                        // shift right whole, keeping the shared gutter line
-                        // per level.
-                        let indent_step = f32::from(theme.space.md);
-                        for (ix, (fact, saved_tab)) in visible_saved.iter().enumerate() {
-                            if saved_insert_slot == Some(ix) {
+                    .when_some(
+                        (!sealed).then(|| space.cloned()).flatten(),
+                        |col, _space| {
+                            let mut rows: Vec<gpui::AnyElement> = Vec::new();
+                            // One house-grid step of plate inset per folder
+                            // depth; the row plates (and their gutter geometry)
+                            // shift right whole, keeping the shared gutter line
+                            // per level.
+                            let indent_step = f32::from(theme.space.md);
+                            for (ix, (fact, saved_tab)) in visible_saved.iter().enumerate() {
+                                if saved_insert_slot == Some(ix) {
+                                    rows.push(self.render_insert_line().into_any_element());
+                                }
+                                let row: gpui::AnyElement = if fact.is_folder {
+                                    self.render_saved_folder_row(
+                                        saved_tab,
+                                        fact.collapsed,
+                                        fact.child_count,
+                                        saved_folder_target == Some(saved_tab.id),
+                                        cx,
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    self.render_saved_tab_row(saved_tab, cx).into_any_element()
+                                };
+                                if fact.depth > 0 {
+                                    rows.push(
+                                        div()
+                                            .pl(px(fact.depth as f32 * indent_step))
+                                            .child(row)
+                                            .into_any_element(),
+                                    );
+                                } else {
+                                    rows.push(row);
+                                }
+                            }
+                            if saved_insert_slot == Some(visible_saved.len()) {
                                 rows.push(self.render_insert_line().into_any_element());
                             }
-                            let row: gpui::AnyElement = if fact.is_folder {
-                                self.render_saved_folder_row(
-                                    saved_tab,
-                                    fact.collapsed,
-                                    fact.child_count,
-                                    saved_folder_target == Some(saved_tab.id),
-                                    cx,
-                                )
-                                .into_any_element()
-                            } else {
-                                self.render_saved_tab_row(saved_tab, cx).into_any_element()
-                            };
-                            if fact.depth > 0 {
-                                rows.push(
+                            // No trailing padding on the zone: the divider's own
+                            // symmetric my(sm) is the ONLY spacing above the HR,
+                            // so the last-row→HR distance equals the HR→New Tab
+                            // distance in every state (expanded, collapsed,
+                            // empty) instead of stacking a zone pad on top.
+                            let mut zone = div()
+                                .relative()
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .rounded(theme.radius.md)
+                                .when(interactive, |el| el.child(self.drop_zone_probe(2)))
+                                .child({
+                                    let visibility = if dragging_regular {
+                                        1.0
+                                    } else {
+                                        saved_visibility
+                                    };
+                                    let row_height = f32::from(theme.metrics.sidebar_row_height);
                                     div()
-                                        .pl(px(fact.depth as f32 * indent_step))
-                                        .child(row)
-                                        .into_any_element(),
-                                );
-                            } else {
-                                rows.push(row);
+                                        .flex()
+                                        .flex_col()
+                                        .h(px(row_height * visible_saved.len() as f32 * visibility))
+                                        .opacity(visibility)
+                                        .overflow_hidden()
+                                        .children(rows)
+                                });
+                            if drag_over_saved && dragging_regular {
+                                zone = zone.bg(theme.surface_active);
                             }
-                        }
-                        if saved_insert_slot == Some(visible_saved.len()) {
-                            rows.push(self.render_insert_line().into_any_element());
-                        }
-                        // No trailing padding on the zone: the divider's own
-                        // symmetric my(sm) is the ONLY spacing above the HR,
-                        // so the last-row→HR distance equals the HR→New Tab
-                        // distance in every state (expanded, collapsed,
-                        // empty) instead of stacking a zone pad on top.
-                        let mut zone = div()
-                            .relative()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .rounded(theme.radius.md)
-                            .when(interactive, |el| el.child(self.drop_zone_probe(2)))
-                            .child({
-                                let visibility = if dragging_regular {
-                                    1.0
-                                } else {
-                                    saved_visibility
-                                };
-                                let row_height = f32::from(theme.metrics.sidebar_row_height);
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .h(px(row_height * visible_saved.len() as f32 * visibility))
-                                    .opacity(visibility)
-                                    .overflow_hidden()
-                                    .children(rows)
-                            });
-                        if drag_over_saved && dragging_regular {
-                            zone = zone.bg(theme.surface_active);
-                        }
-                        col.child(zone)
+                            col.child(zone)
+                        },
+                    )
+                    .when(!sealed, |col| {
+                        col.child(self.render_reading_list_section(cx))
                     })
-                    .child(self.render_reading_list_section(cx))
                     .child(
                         div()
                             .flex_none()
@@ -2482,15 +2506,25 @@ impl Render for SidebarView {
         // — tabs, saved, drag-zone flags, favorite tints — is read
         // inside [`Self::render_space_column`], once per column the sheet
         // shows this frame.
-        let (active_space_id, sidebar_width) = {
+        let (active_space_id, sidebar_width, sealed_space, durable_surfaces_refused) = {
             let state = self.state.borrow();
             // Persisted width, not effective: the view fills the root's
             // fixed full-width wrapper inside the animated collapse clip
             // (slide, never squish — frame.rs), so column layout must not
             // track the transition width.
-            (state.active_space_id, state.sidebar_width)
+            (
+                state.active_space_id,
+                state.sidebar_width,
+                state.sealed_space.clone(),
+                state.durable_surfaces_refused,
+            )
         };
-        let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
+        let sealed = durable_surfaces_refused;
+        let spaces = if sealed {
+            sealed_space.into_iter().collect()
+        } else {
+            BROWSER.with(|browser| browser.borrow().spaces.clone())
+        };
         let (draft_presentation, draft_command_open) = {
             let controller = self.space_draft.borrow();
             (controller.presentation(), controller.is_open())
@@ -2722,7 +2756,7 @@ impl Render for SidebarView {
         // self` for the column renders, so no state Ref may span it.
         let library = self.state.borrow().library.clone();
         let media = self.state.borrow().media.clone();
-        let fixed_footer_height = SPACES_RAIL_HEIGHT
+        let fixed_footer_height = if sealed { 0.0 } else { SPACES_RAIL_HEIGHT }
             + if media.is_some() && !draft_presented {
                 MEDIA_CHIP_HEIGHT
             } else {
@@ -3080,7 +3114,9 @@ impl Render for SidebarView {
                                     .filter(|_| !draft_presented)
                                     .map(|media| self.render_media_chip(media, cx)),
                             )
-                            .child(self.render_spaces_rail(&spaces, active_space_id, cx)),
+                            .when(!sealed, |footer| {
+                                footer.child(self.render_spaces_rail(&spaces, active_space_id, cx))
+                            }),
                     )
             })
             // Downloads hover sheet: sidebar-level so it occludes the

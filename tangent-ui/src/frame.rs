@@ -397,15 +397,26 @@ pub fn prepare_window_frame(entry: &WindowEntry) -> bool {
     })
 }
 
+pub struct CreateWindowOptions {
+    pub width: f64,
+    pub height: f64,
+    pub scale_factor: f32,
+    pub sealed_ephemeral: bool,
+}
+
 pub fn create_window(
     parent_view: NonNull<c_void>,
-    width: f64,
-    height: f64,
-    scale_factor: f32,
+    options: CreateWindowOptions,
     user_data: *mut c_void,
     event_callback: Option<EventCallback>,
     content_bounds_callback: Option<ContentBoundsCallback>,
 ) -> Result<u64, String> {
+    let CreateWindowOptions {
+        width,
+        height,
+        scale_factor,
+        sealed_ephemeral,
+    } = options;
     let state = Rc::new(RefCell::new(WindowState::new(
         width,
         height,
@@ -413,6 +424,9 @@ pub fn create_window(
         event_callback,
         content_bounds_callback,
     )));
+    if sealed_ephemeral {
+        state.borrow_mut().prepare_incognito_boundary();
+    }
 
     let entry = GPUI_APP.with(|app_slot| -> Result<WindowEntry, String> {
         let mut app_slot = app_slot.borrow_mut();
@@ -456,7 +470,12 @@ pub fn create_window(
                         let bridge = HostBridge {
                             state: state_for_view.clone(),
                         };
-                        let theme_shared = Rc::new(RefCell::new(Theme::default_dark()));
+                        let initial_theme = if sealed_ephemeral {
+                            Theme::resolve(&crate::theme::INCOGNITO_PRESET.space_theme())
+                        } else {
+                            Theme::default_dark()
+                        };
+                        let theme_shared = Rc::new(RefCell::new(initial_theme.clone()));
                         let overlay_glass =
                             Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
                         // BrowserFrame owns the ephemeral create-space command
@@ -784,7 +803,7 @@ pub fn create_window(
                             overlay_glass,
                             bridge,
                             focus_handle,
-                            theme: Theme::default_dark(),
+                            theme: initial_theme,
                             theme_shared,
                             theme_picker,
                             history_panel,
@@ -1463,8 +1482,19 @@ impl Render for BrowserFrame {
         };
         // The active space is PER-WINDOW (windows can host different
         // profiles); only the space list is global.
-        let active_space_id = self.state.borrow().active_space_id;
-        let spaces = BROWSER.with(|browser| browser.borrow().spaces.clone());
+        let (active_space_id, sealed_space, durable_surfaces_refused) = {
+            let state = self.state.borrow();
+            (
+                state.active_space_id,
+                state.sealed_space.clone(),
+                state.durable_surfaces_refused,
+            )
+        };
+        let spaces = if durable_surfaces_refused {
+            sealed_space.into_iter().collect()
+        } else {
+            BROWSER.with(|browser| browser.borrow().spaces.clone())
+        };
 
         // The slide destination chooses the target theme. At rest an inert
         // exit snapshot still presents the draft while a requested space is

@@ -82,7 +82,8 @@ def wired_files(root: Path) -> set[str]:
         root / "scripts" / "apply-chromium-compat.py",
     ]
     path_re = re.compile(
-        r"[\"']((?:[\w.+-]+/)+[\w.+-]+\.(?:cc|mm|h|gn|gni|py))[\"']"
+        r"[\"']((?:[\w.+-]+/)+[\w.+-]+\."
+        r"(?:cc|mm|h|gn|gni|py|ts|js|css|html|grd|grdp|json))[\"']"
     )
     for source in sources:
         if not source.is_file():

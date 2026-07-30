@@ -124,6 +124,8 @@ void ResizeGpuiBridgeMac(uintptr_t handle,
 // Browser-test receipt for the AppKit backing-properties observer.
 void SetBackingScaleCallbackForTesting(
     base::RepeatingCallback<void(double)> callback);
+void SetTabsPushCallbackForTesting(
+    base::RepeatingCallback<void(size_t)> callback);
 
 // While the palette overlay is open, the GPUI host NSView captures mouse
 // events itself (the web-content NSView underneath would swallow clicks on
@@ -364,6 +366,9 @@ void SetAccountGpuiMac(uintptr_t handle,
                        const std::vector<uint8_t>& avatar_png,
                        uint8_t sync_state);
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
+void WindowSetSealedSpaceGpuiMac(uintptr_t handle,
+                                 const uint8_t* space_id,
+                                 bool sealed);
 void WindowSetSpaceSelectionRequestResultGpuiMac(
     uintptr_t handle,
     const std::string& space_id,

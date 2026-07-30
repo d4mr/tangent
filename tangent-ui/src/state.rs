@@ -12,7 +12,7 @@ use core_video::pixel_buffer::CVPixelBuffer;
 use gpui::{px, Pixels, Point};
 use uuid::Uuid;
 
-use crate::theme::SpaceTheme;
+use crate::theme::{SpaceTheme, INCOGNITO_PRESET};
 
 /// One endpoint of the discrete space-sheet slide. The create-Space draft is
 /// presented as a virtual space column, so it travels on the same clock and
@@ -590,6 +590,13 @@ pub struct TabDrag {
 
 /// Per-window viewport state.
 pub struct WindowState {
+    /// Browser-profile boundary known at window construction. This is true
+    /// before the checked presentation transaction can publish its SpaceId,
+    /// preventing even the first frame from consulting durable projections.
+    pub durable_surfaces_refused: bool,
+    /// The sole logical space of a sealed incognito window. This per-window
+    /// projection replaces the durable global catalog completely.
+    pub sealed_space: Option<Space>,
     /// This window's tab pool: the union of the displayed profile's spaces'
     /// resolved tabs, space-tagged (pushed by the host per-window). Render
     /// sites filter to the active space via [`Self::tabs_for_space`]; the
@@ -775,6 +782,8 @@ impl WindowState {
         content_bounds_callback: Option<ContentBoundsCallback>,
     ) -> Self {
         Self {
+            durable_surfaces_refused: false,
+            sealed_space: None,
             tabs: Vec::new(),
             saved_tabs: Vec::new(),
             archived_tabs: Vec::new(),
@@ -833,6 +842,43 @@ impl WindowState {
             event_callback,
             content_bounds_callback,
             content_bounds_report_pending: false,
+        }
+    }
+
+    pub(crate) fn prepare_incognito_boundary(&mut self) {
+        self.durable_surfaces_refused = true;
+        self.saved_tabs.clear();
+        self.boosts_list.clear();
+        self.boost_editor = None;
+        self.reading_list.clear();
+        self.library = None;
+        self.space_slide = None;
+        self.suppress_space_slide_for = None;
+    }
+
+    /// Commit the one-space incognito projection and atomically discard every
+    /// durable-only surface that may have been pushed before the seal arrived.
+    pub(crate) fn install_incognito_seal(&mut self, id: Uuid) {
+        self.prepare_incognito_boundary();
+        self.sealed_space = Some(Space {
+            id,
+            name: "Incognito".to_string(),
+            icon: "phosphor:detective".to_string(),
+            profile_id: String::new(),
+            profile_name: "Incognito".to_string(),
+            theme: INCOGNITO_PRESET.space_theme(),
+        });
+        self.active_space_id = Some(id);
+    }
+
+    /// The single ingress policy for host-pushed rows backed by Tangent's
+    /// durable authorities. A sealed window cannot acquire such a projection
+    /// after startup races or delayed observer callbacks.
+    pub(crate) fn durable_only_rows<T>(&self, rows: Vec<T>) -> Vec<T> {
+        if self.durable_surfaces_refused {
+            Vec::new()
+        } else {
+            rows
         }
     }
 
@@ -1018,6 +1064,56 @@ impl WindowState {
         self.event_callback = None;
         self.content_bounds_callback = None;
         self.user_data = std::ptr::null_mut();
+    }
+}
+
+#[cfg(test)]
+mod sealed_window_tests {
+    use super::*;
+
+    #[test]
+    fn incognito_seal_drops_and_permanently_refuses_durable_surfaces() {
+        let mut state = WindowState::new(800.0, 600.0, std::ptr::null_mut(), None, None);
+        state.reading_list.push(ReadingListEntry {
+            url: "https://example.test".into(),
+            title: "durable".into(),
+            is_read: false,
+            added_time_unix_sec: 1,
+        });
+        state.boosts_list.push(BoostRow {
+            origin: "https://example.test".into(),
+            enabled: true,
+            css_preview: "x".into(),
+        });
+        state.library = Some(LibraryState {
+            section: LibrarySection::Boosts,
+            opened_at: std::time::Instant::now(),
+            closing: None,
+            from_width: 200.0,
+        });
+
+        state.prepare_incognito_boundary();
+        assert!(state.durable_surfaces_refused);
+        assert!(state.durable_only_rows(vec![1_u8]).is_empty());
+        assert!(state.sealed_space.is_none());
+
+        let space_id = Uuid::from_u128(42);
+        state.install_incognito_seal(space_id);
+
+        let sealed = state.sealed_space.as_ref().expect("seal installed");
+        assert_eq!(sealed.id, space_id);
+        assert_eq!(sealed.name, "Incognito");
+        assert!(sealed.theme.approx_eq(&INCOGNITO_PRESET.space_theme()));
+        assert_eq!(state.active_space_id, Some(space_id));
+        assert!(state.saved_tabs.is_empty());
+        assert!(state.reading_list.is_empty());
+        assert!(state.boosts_list.is_empty());
+        assert!(state.boost_editor.is_none());
+        assert!(state.library.is_none());
+        assert!(
+            state.durable_only_rows(vec![1_u8]).is_empty(),
+            "delayed durable projections remain structurally refused"
+        );
     }
 }
 

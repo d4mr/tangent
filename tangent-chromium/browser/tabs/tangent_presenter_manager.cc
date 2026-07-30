@@ -150,6 +150,27 @@ TangentPresenterManager::AdoptRestoredHost(const std::string& space_id,
   return RegisterSpaceHost(space_id, browser);
 }
 
+std::optional<TangentPresenterManager::RegisteredSpaceHost>
+TangentPresenterManager::RegisterEphemeralViewportHost(Browser* browser) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (!browser || !browser->window() || !browser->profile() ||
+      !browser->profile()->IsIncognitoProfile() ||
+      browser->profile()->IsGuestSession() ||
+      browser->IsAttemptingToCloseBrowser() || browser->IsDeleteScheduled() ||
+      GetInternalBrowserRole(browser->session_id().id()) !=
+          InternalBrowserRole::kEphemeralViewport) {
+    return std::nullopt;
+  }
+  CHECK_NE(next_host_handle_, std::numeric_limits<uint64_t>::max());
+  const workspace::HostHandle handle(++next_host_handle_);
+  HostEntry entry;
+  entry.browser = browser->GetWeakPtr();
+  entry.close_on_retire = false;
+  const bool inserted = hosts_.emplace(handle, std::move(entry)).second;
+  CHECK(inserted);
+  return RegisteredSpaceHost{handle, browser};
+}
+
 Browser* TangentPresenterManager::GetOrCreateFavoritesBrowser(
     Profile* profile) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -192,7 +213,7 @@ Browser* TangentPresenterManager::GetOrCreateFavoritesBrowser(
 
 Browser* TangentPresenterManager::GetFavoritesBrowser(Profile* profile) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!profile) {
+  if (!profile || !profile->IsRegularProfile()) {
     return nullptr;
   }
   auto it = favorites_hosts_.find(profile->GetBaseName().AsUTF8Unsafe());
@@ -261,11 +282,12 @@ void TangentPresenterManager::RetireHost(workspace::HostHandle handle) {
     return;
   }
   Browser* browser = ResolveBrowser(it->second.browser);
+  const bool close_on_retire = it->second.close_on_retire;
   // Destroying the subscription distinguishes coordinator-requested retire
   // from an external teardown. The coordinator has already cleared the
   // binding in the former case, so no redundant close notification is sent.
   hosts_.erase(it);
-  if (browser && browser->window()) {
+  if (close_on_retire && browser && browser->window()) {
     browser->window()->Close();
   }
 }

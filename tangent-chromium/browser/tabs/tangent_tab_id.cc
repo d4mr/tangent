@@ -12,6 +12,7 @@
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/profiles/profile.h"
+#include "tangent/browser/tangent_profile_domain.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/web_contents.h"
 
@@ -42,7 +43,7 @@ std::string ProfileKeyFor(content::WebContents* contents) {
       contents
           ? Profile::FromBrowserContext(contents->GetBrowserContext())
           : nullptr;
-  return profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
+  return ProfileRuntimeKey(profile);
 }
 
 }  // namespace

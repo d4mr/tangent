@@ -53,6 +53,7 @@
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/workspace/profile_restore_gate.h"
@@ -1704,8 +1705,10 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
 class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
  public:
   bool PersistCatalogMutation(const WorkspaceSnapshot& snapshot) override {
+    const WorkspaceSnapshot durable =
+        workspace::DurableCatalogSnapshot(snapshot);
     std::string error;
-    if (SpaceRegistry::GetInstance()->PersistSnapshotNow(snapshot, &error)) {
+    if (SpaceRegistry::GetInstance()->PersistSnapshotNow(durable, &error)) {
       return true;
     }
     LOG(ERROR) << "tangent-diag: rejecting workspace catalog transaction: "
@@ -1716,7 +1719,13 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
   void Publish(const WorkspaceSnapshot& snapshot) override {
     // Persistence and profile keep-alives are write-behind projections of the
     // coordinator publication. SpaceRegistry is never read back at runtime.
-    SpaceRegistry::GetInstance()->ProjectSnapshot(snapshot);
+    const WorkspaceSnapshot durable =
+        workspace::DurableCatalogSnapshot(snapshot);
+    if (durable.spaces != last_durable_snapshot_.spaces ||
+        durable.viewports != last_durable_snapshot_.viewports) {
+      SpaceRegistry::GetInstance()->ProjectSnapshot(durable);
+      last_durable_snapshot_ = durable;
+    }
     const bool catalog_changed = snapshot.spaces != last_snapshot_.spaces;
     for (const ViewportRecord& viewport : snapshot.viewports) {
       const ViewportRecord* previous =
@@ -1820,6 +1829,7 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
   }
 
   WorkspaceSnapshot last_snapshot_;
+  WorkspaceSnapshot last_durable_snapshot_;
 };
 
 // Deterministic discard for an invalid/duplicate restored internal host, off
@@ -2193,11 +2203,68 @@ void TangentWorkspaceService::RegisterViewport(const std::string& viewport_id,
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   Browser* viewport =
       DisplayContextRegistry::GetInstance()->ViewportBrowserById(viewport_id);
-  EnsureCatalogInitialized(
-      viewport && viewport->profile()
-          ? viewport->profile()->GetBaseName().AsUTF8Unsafe()
-          : chrome::kInitialProfile);
-  coordinator_->RegisterViewport(ViewportId(viewport_id), std::move(callback));
+  const bool sealed_ephemeral =
+      viewport && viewport->profile() &&
+      viewport->profile()->IsIncognitoProfile() &&
+      !viewport->profile()->IsGuestSession() &&
+      GetInternalBrowserRole(viewport->session_id().id()) ==
+          InternalBrowserRole::kEphemeralViewport;
+  if (!sealed_ephemeral) {
+    EnsureCatalogInitialized(
+        viewport && viewport->profile()
+            ? viewport->profile()->GetBaseName().AsUTF8Unsafe()
+            : chrome::kInitialProfile);
+  }
+  coordinator_->RegisterViewport(ViewportId(viewport_id), std::move(callback),
+                                 sealed_ephemeral);
+}
+
+void TangentWorkspaceService::OpenEphemeralViewport(
+    const std::string& viewport_id,
+    Browser* viewport_browser,
+    StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (viewport_id.empty() || !viewport_browser || !viewport_browser->profile() ||
+      !viewport_browser->profile()->IsIncognitoProfile() ||
+      viewport_browser->profile()->IsGuestSession() ||
+      GetInternalBrowserRole(viewport_browser->session_id().id()) !=
+          InternalBrowserRole::kEphemeralViewport) {
+    if (callback) {
+      std::move(callback).Run(Status::kInvalidArgument);
+    }
+    return;
+  }
+  std::optional<TangentPresenterManager::RegisteredSpaceHost> host =
+      TangentPresenterManager::GetInstance()->RegisterEphemeralViewportHost(
+          viewport_browser);
+  if (!host) {
+    if (callback) {
+      std::move(callback).Run(Status::kHostPreparationFailed);
+    }
+    return;
+  }
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  std::optional<TabId> target_tab;
+  if (content::WebContents* contents =
+          viewport_browser->tab_strip_model()->GetActiveWebContents()) {
+    target_tab =
+        TabId(TangentTabId::GetOrCreate(contents).AsLowercaseString());
+  }
+  coordinator_->OpenEphemeralViewport(
+      ViewportId(viewport_id), SpaceId(space_id),
+      ProfileKey(ProfileRuntimeKey(viewport_browser->profile())), host->handle,
+      std::move(target_tab),
+      base::BindOnce(
+          [](HostHandle host, StatusCallback callback, Status status) {
+            if (status != Status::kOk) {
+              TangentPresenterManager::GetInstance()->RetireHost(host);
+            }
+            if (callback) {
+              std::move(callback).Run(status);
+            }
+          },
+          host->handle, std::move(callback)));
 }
 
 void TangentWorkspaceService::UnregisterViewport(const std::string& viewport_id,

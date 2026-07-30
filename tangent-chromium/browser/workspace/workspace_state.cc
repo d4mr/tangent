@@ -87,6 +87,23 @@ std::vector<const DisplayedTab*> ViewportRecord::all_displayed_tabs() const {
   return tabs;
 }
 
+WorkspaceSnapshot DurableCatalogSnapshot(
+    const WorkspaceSnapshot& snapshot) {
+  WorkspaceSnapshot durable;
+  durable.revision = snapshot.revision;
+  for (const SpaceRecord& space : snapshot.spaces) {
+    if (space.lifetime == SpaceLifetime::kDurable) {
+      durable.spaces.push_back(space);
+    }
+  }
+  for (const ViewportRecord& viewport : snapshot.viewports) {
+    if (!viewport.sealed_ephemeral) {
+      durable.viewports.push_back(viewport);
+    }
+  }
+  return durable;
+}
+
 WorkspaceState::WorkspaceState() = default;
 WorkspaceState::~WorkspaceState() = default;
 WorkspaceState::WorkspaceState(const WorkspaceState&) = default;
@@ -213,12 +230,101 @@ Status WorkspaceState::ValidateCreateSpaceForViewport(
   if (viewport_it == viewports_.end()) {
     return Status::kNotFound;
   }
-  if (viewport_it->second.pending) {
+  if (viewport_it->second.sealed_ephemeral ||
+      viewport_it->second.pending) {
     return Status::kSpaceBusy;
   }
   if (host && space_by_host_.contains(*host)) {
     return Status::kHostConflict;
   }
+  return Status::kOk;
+}
+
+Status WorkspaceState::CreateEphemeralSpaceForViewport(
+    SpaceId space_id,
+    ProfileKey profile_key,
+    const ViewportId& viewport_id,
+    HostHandle host,
+    std::optional<DisplayedPresentation> displayed) {
+  if (IsEmpty(space_id) || IsEmpty(profile_key) || host.value() == 0 ||
+      spaces_.contains(space_id) || space_by_host_.contains(host)) {
+    return spaces_.contains(space_id) ? Status::kAlreadyExists
+                                     : Status::kInvalidArgument;
+  }
+  auto viewport_it = viewports_.find(viewport_id);
+  if (viewport_it == viewports_.end()) {
+    return Status::kNotFound;
+  }
+  ViewportRecord& viewport = viewport_it->second;
+  if (!viewport.sealed_ephemeral) {
+    return Status::kProfileMismatch;
+  }
+  if (viewport.pending || viewport.committed_space_id) {
+    return Status::kSpaceBusy;
+  }
+  if (displayed &&
+      std::ranges::any_of(viewports_, [&](const auto& candidate) {
+        if (candidate.first == viewport_id) {
+          return false;
+        }
+        if (!candidate.second.committed_space_id) {
+          return false;
+        }
+        const SpaceRecord* candidate_space =
+            FindSpace(*candidate.second.committed_space_id);
+        if (!candidate_space ||
+            candidate_space->profile_key != profile_key) {
+          return false;
+        }
+        const std::vector<const DisplayedTab*> incoming =
+            std::visit([](const auto& value) {
+              std::vector<const DisplayedTab*> tabs;
+              using T = std::decay_t<decltype(value)>;
+              if constexpr (std::is_same_v<T, DisplayedTab>) {
+                tabs.push_back(&value);
+              } else if constexpr (std::is_same_v<T, DisplayedSplit>) {
+                tabs.push_back(&value.panes[0]);
+                tabs.push_back(&value.panes[1]);
+              }
+              return tabs;
+            }, *displayed);
+        const std::vector<const DisplayedTab*> existing =
+            candidate.second.all_displayed_tabs();
+        return std::ranges::any_of(incoming, [&](const DisplayedTab* tab) {
+          return std::ranges::any_of(existing, [&](const DisplayedTab* other) {
+            return tab->tab_id == other->tab_id;
+          });
+        });
+      })) {
+    return Status::kClaimedByOtherViewport;
+  }
+
+  SpaceId committed_id = space_id;
+  spaces_.emplace(
+      committed_id,
+      SpaceRecord{std::move(space_id),
+                  std::move(profile_key),
+                  "Incognito",
+                  "phosphor:detective",
+                  {},
+                  0.0,
+                  1,
+                  0.0,
+                  0.0,
+                  0.0,
+                  host,
+                  SpaceLifetime::kEphemeral,
+                  viewport_id});
+  space_order_.push_back(committed_id);
+  space_by_host_.emplace(host, committed_id);
+  viewport.committed_space_id = committed_id;
+  viewport.displayed = std::move(displayed);
+  if (const DisplayedTab* active = viewport.active_displayed_tab()) {
+    viewport.last_displayed_by_space[committed_id] = *active;
+  }
+  viewport.native_presentation_verification =
+      NativePresentationVerification::kVerified;
+  BumpRevision();
   return Status::kOk;
 }
 
@@ -228,6 +334,9 @@ Status WorkspaceState::RemoveSpace(
   auto space_it = spaces_.find(space_id);
   if (space_it == spaces_.end()) {
     return Status::kNotFound;
+  }
+  if (space_it->second.lifetime == SpaceLifetime::kEphemeral) {
+    return Status::kInvalidArgument;
   }
   const std::set<ViewportId> unverified(unverified_viewports.begin(),
                                         unverified_viewports.end());
@@ -275,6 +384,9 @@ Status WorkspaceState::ValidateRebindSpaceProfile(
   const auto it = spaces_.find(space_id);
   if (it == spaces_.end()) {
     return Status::kNotFound;
+  }
+  if (it->second.lifetime == SpaceLifetime::kEphemeral) {
+    return Status::kInvalidArgument;
   }
   return Status::kOk;
 }
@@ -411,6 +523,9 @@ Status WorkspaceState::RenameSpace(const SpaceId& space_id, std::string name) {
   if (it == spaces_.end()) {
     return Status::kNotFound;
   }
+  if (it->second.lifetime == SpaceLifetime::kEphemeral) {
+    return Status::kInvalidArgument;
+  }
   if (it->second.name == name) {
     return Status::kOk;
   }
@@ -423,6 +538,9 @@ Status WorkspaceState::SetSpaceIcon(const SpaceId& space_id, std::string icon) {
   auto it = spaces_.find(space_id);
   if (it == spaces_.end()) {
     return Status::kNotFound;
+  }
+  if (it->second.lifetime == SpaceLifetime::kEphemeral) {
+    return Status::kInvalidArgument;
   }
   if (it->second.icon == icon) {
     return Status::kOk;
@@ -442,6 +560,9 @@ Status WorkspaceState::SetSpaceTheme(const SpaceId& space_id,
   auto it = spaces_.find(space_id);
   if (it == spaces_.end()) {
     return Status::kNotFound;
+  }
+  if (it->second.lifetime == SpaceLifetime::kEphemeral) {
+    return Status::kInvalidArgument;
   }
   translucency = std::clamp(translucency, 0.0, 1.0);
   sidebar_glass = std::clamp(sidebar_glass, 0.0, 1.0);
@@ -464,6 +585,10 @@ Status WorkspaceState::SetSpaceTheme(const SpaceId& space_id,
 }
 
 Status WorkspaceState::ReorderSpace(const SpaceId& space_id, size_t to_index) {
+  const SpaceRecord* space = FindSpace(space_id);
+  if (space && space->lifetime == SpaceLifetime::kEphemeral) {
+    return Status::kInvalidArgument;
+  }
   auto it = std::ranges::find(space_order_, space_id);
   if (it == space_order_.end()) {
     return Status::kNotFound;
@@ -491,6 +616,9 @@ Status WorkspaceState::BindHost(const SpaceId& space_id,
   auto space_it = spaces_.find(space_id);
   if (space_it == spaces_.end()) {
     return Status::kNotFound;
+  }
+  if (space_it->second.lifetime == SpaceLifetime::kEphemeral) {
+    return Status::kInvalidArgument;
   }
   if (space_it->second.profile_key != profile_key) {
     return Status::kProfileMismatch;
@@ -522,12 +650,16 @@ Status WorkspaceState::UnbindHost(const SpaceId& space_id,
   return Status::kOk;
 }
 
-Status WorkspaceState::RegisterViewport(ViewportId viewport_id) {
+Status WorkspaceState::RegisterViewport(ViewportId viewport_id,
+                                        bool sealed_ephemeral) {
   if (IsEmpty(viewport_id)) {
     return Status::kInvalidArgument;
   }
+  ViewportRecord record;
+  record.id = viewport_id;
+  record.sealed_ephemeral = sealed_ephemeral;
   auto [it, inserted] =
-      viewports_.emplace(viewport_id, ViewportRecord{viewport_id});
+      viewports_.emplace(viewport_id, std::move(record));
   if (!inserted) {
     return Status::kAlreadyExists;
   }
@@ -535,12 +667,37 @@ Status WorkspaceState::RegisterViewport(ViewportId viewport_id) {
   return Status::kOk;
 }
 
-Status WorkspaceState::UnregisterViewport(const ViewportId& viewport_id) {
+Status WorkspaceState::UnregisterViewport(
+    const ViewportId& viewport_id,
+    std::optional<HostHandle>* retired_ephemeral_host) {
   auto it = viewports_.find(viewport_id);
   if (it == viewports_.end()) {
     return Status::kNotFound;
   }
+  std::optional<SpaceId> ephemeral_space;
+  for (const auto& [space_id, space] : spaces_) {
+    if (space.lifetime == SpaceLifetime::kEphemeral &&
+        space.ephemeral_owner == viewport_id) {
+      CHECK(!ephemeral_space);
+      ephemeral_space = space_id;
+    }
+  }
   viewports_.erase(it);
+  if (ephemeral_space) {
+    auto space_it = spaces_.find(*ephemeral_space);
+    CHECK(space_it != spaces_.end());
+    if (space_it->second.host) {
+      if (retired_ephemeral_host) {
+        *retired_ephemeral_host = space_it->second.host;
+      }
+      space_by_host_.erase(*space_it->second.host);
+    }
+    spaces_.erase(space_it);
+    std::erase(space_order_, *ephemeral_space);
+    for (auto& [other_id, other] : viewports_) {
+      other.last_displayed_by_space.erase(*ephemeral_space);
+    }
+  }
   ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
@@ -588,8 +745,17 @@ BeginSelectionResult WorkspaceState::BeginSelection(
     const ViewportId& viewport_id,
     const SpaceId& target_space_id) {
   auto viewport_it = viewports_.find(viewport_id);
-  if (viewport_it == viewports_.end() || !spaces_.contains(target_space_id)) {
+  auto target_it = spaces_.find(target_space_id);
+  if (viewport_it == viewports_.end() || target_it == spaces_.end()) {
     return {Status::kNotFound, std::nullopt};
+  }
+  const SpaceRecord& target = target_it->second;
+  if ((target.lifetime == SpaceLifetime::kEphemeral &&
+       target.ephemeral_owner != viewport_id) ||
+      (viewport_it->second.sealed_ephemeral &&
+       (!viewport_it->second.committed_space_id ||
+        target.id != *viewport_it->second.committed_space_id))) {
+    return {Status::kProfileMismatch, std::nullopt};
   }
 
   // Deliberately NO space-exclusivity check: any number of viewports may
@@ -992,6 +1158,20 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
         return fail("host reverse binding mismatch");
       }
     }
+    if (space.lifetime == SpaceLifetime::kDurable) {
+      if (space.ephemeral_owner) {
+        return fail("durable space has ephemeral owner");
+      }
+    } else {
+      if (!space.ephemeral_owner || !space.host) {
+        return fail("ephemeral space lacks owner or host");
+      }
+      const auto owner = viewports_.find(*space.ephemeral_owner);
+      if (owner == viewports_.end() ||
+          owner->second.committed_space_id != space.id) {
+        return fail("ephemeral space is not sealed to its owner");
+      }
+    }
   }
   if (hosts.size() != space_by_host_.size()) {
     return fail("orphan host reverse binding");
@@ -1010,6 +1190,18 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
     if (viewport.committed_space_id &&
         !spaces_.contains(*viewport.committed_space_id)) {
       return fail("committed space missing from catalog");
+    }
+    if (viewport.committed_space_id) {
+      const SpaceRecord& committed =
+          spaces_.find(*viewport.committed_space_id)->second;
+      if (viewport.sealed_ephemeral !=
+          (committed.lifetime == SpaceLifetime::kEphemeral)) {
+        return fail("viewport and committed space lifetimes disagree");
+      }
+      if (committed.lifetime == SpaceLifetime::kEphemeral &&
+          committed.ephemeral_owner != viewport_id) {
+        return fail("viewport crossed ephemeral boundary");
+      }
     }
     if (viewport.native_presentation_verification ==
             NativePresentationVerification::kUnverified &&
@@ -1098,6 +1290,11 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
       if (token.viewport_id != viewport_id || token.generation == 0 ||
           !spaces_.contains(token.target_space_id)) {
         return fail("invalid pending selection");
+      }
+      const SpaceRecord& target = spaces_.find(token.target_space_id)->second;
+      if (target.lifetime == SpaceLifetime::kEphemeral &&
+          target.ephemeral_owner != viewport_id) {
+        return fail("pending selection crossed ephemeral boundary");
       }
     }
   }

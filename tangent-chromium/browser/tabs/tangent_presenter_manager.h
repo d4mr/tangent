@@ -81,6 +81,11 @@ class TangentPresenterManager {
   std::optional<RegisteredSpaceHost> AdoptRestoredHost(
       const std::string& space_id,
       Browser* browser);
+  // Registers the visible OTR viewport Browser as its own ephemeral space
+  // host. Retirement only drops this incidental handle; the native window is
+  // already closing and must never be recursively closed here.
+  std::optional<RegisteredSpaceHost> RegisterEphemeralViewportHost(
+      Browser* browser);
 
   // Per-profile favorites host. Lazy: the host Browser is created on the
   // profile's first favorite materialization, with kFavoritesHost creation-time
@@ -118,6 +123,7 @@ class TangentPresenterManager {
   struct HostEntry {
     base::WeakPtr<BrowserWindowInterface> browser;
     base::CallbackListSubscription close_subscription;
+    bool close_on_retire = true;
   };
 
   struct FavoritesHostEntry {

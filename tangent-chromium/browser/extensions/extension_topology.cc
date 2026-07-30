@@ -16,6 +16,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
+#include "tangent/browser/tangent_profile_domain.h"
 
 namespace tangent {
 
@@ -30,7 +31,7 @@ bool IsValid(LogicalWindowId id) {
 }
 
 std::string ProfileKeyFor(Profile* profile) {
-  return profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
+  return ProfileRuntimeKey(profile);
 }
 
 }  // namespace

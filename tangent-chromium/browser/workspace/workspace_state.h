@@ -88,6 +88,11 @@ struct PendingSelection {
                          const PendingSelection&) = default;
 };
 
+enum class SpaceLifetime {
+  kDurable,
+  kEphemeral,
+};
+
 struct SpaceRecord {
   SpaceId id;
   ProfileKey profile_key;
@@ -101,6 +106,11 @@ struct SpaceRecord {
   double theme_sidebar_glass = 0.0;
   double theme_palette_glass = 0.0;
   std::optional<HostHandle> host;
+  // Ephemeral spaces are owned by exactly one viewport. They are runtime
+  // authority records, never persistence DTOs, and disappear atomically with
+  // their owner.
+  SpaceLifetime lifetime = SpaceLifetime::kDurable;
+  std::optional<ViewportId> ephemeral_owner;
 
   friend bool operator==(const SpaceRecord&, const SpaceRecord&) = default;
 };
@@ -170,6 +180,10 @@ using DisplayedPresentation =
 
 struct ViewportRecord {
   ViewportId id;
+  // Set at registration from the owning Browser's OTR domain. This seals the
+  // short interval before the viewport's one ephemeral space is committed,
+  // so persistence never infers lifetime from a row that may not exist yet.
+  bool sealed_ephemeral = false;
   std::optional<SpaceId> committed_space_id;
   // What this viewport presents: a per-viewport product fact, distinct from the
   // host TabStripModel's single active tab (which follows the FOCUSED viewport,
@@ -219,6 +233,11 @@ struct WorkspaceSnapshot {
                          const WorkspaceSnapshot&) = default;
 };
 
+// The only snapshot shape permitted to cross a durable projection boundary.
+// Ephemeral spaces and their owning viewports are absent rather than encoded
+// as a second on-disk lifetime mode.
+WorkspaceSnapshot DurableCatalogSnapshot(const WorkspaceSnapshot& snapshot);
+
 struct BeginSelectionResult {
   Status status = Status::kInvalidArgument;
   std::optional<SelectionToken> token;
@@ -254,6 +273,15 @@ class WorkspaceState {
       bool profile_exists,
       const ViewportId& viewport_id,
       std::optional<HostHandle> host) const;
+  // Creates the sealed one-space world for an off-the-record viewport. This
+  // is deliberately a separate gateway from durable catalog creation: no
+  // SpaceSeed or persistence candidate is involved.
+  Status CreateEphemeralSpaceForViewport(
+      SpaceId space_id,
+      ProfileKey profile_key,
+      const ViewportId& viewport_id,
+      HostHandle host,
+      std::optional<DisplayedPresentation> displayed = std::nullopt);
   // Atomic catalog/presentation removal. `unverified_viewports` is the exact
   // checked-effect receipt set from the coordinator; those viewports commit
   // fail-closed Landing without falsely verifying native attachment.
@@ -300,8 +328,14 @@ class WorkspaceState {
   // `expected_host` makes delayed close notifications incarnation-safe.
   Status UnbindHost(const SpaceId& space_id, HostHandle expected_host);
 
-  Status RegisterViewport(ViewportId viewport_id);
-  Status UnregisterViewport(const ViewportId& viewport_id);
+  Status RegisterViewport(ViewportId viewport_id,
+                          bool sealed_ephemeral = false);
+  // Removes the viewport and, in the same revision, its owned ephemeral
+  // space. The returned host lets the coordinator retire only the incidental
+  // physical registry entry after the authority commit.
+  Status UnregisterViewport(const ViewportId& viewport_id,
+                            std::optional<HostHandle>* retired_ephemeral_host =
+                                nullptr);
   Status SetFocusedViewport(const ViewportId& viewport_id);
   // Clears focus only when `expected_viewport_id` is still the focused
   // viewport. A delayed deactivation from an older OS activation therefore

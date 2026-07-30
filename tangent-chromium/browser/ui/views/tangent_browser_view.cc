@@ -125,6 +125,7 @@
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_features.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/tangent_event_names.h"
@@ -360,7 +361,8 @@ TangentBrowserView* PreferredRestoredViewport(
 // only, never loads (rules 2/3: profiles are resolved fresh at use time, and
 // an unloaded profile renders identity-only until something else loads it) —
 // keys whose profile is not loaded map to nullptr; callers skip those spaces.
-std::map<std::string, Profile*> LoadedSpaceProfiles() {
+std::map<std::string, Profile*> LoadedSpaceProfiles(
+    Profile* viewport_profile) {
   std::map<std::string, Profile*> profiles;
   ProfileManager* pm = g_browser_process->profile_manager();
   base::FilePath user_data_dir;
@@ -372,8 +374,17 @@ std::map<std::string, Profile*> LoadedSpaceProfiles() {
     auto [it, inserted] =
         profiles.try_emplace(space.profile_key.value(), nullptr);
     if (inserted) {
+      if (space.lifetime == workspace::SpaceLifetime::kEphemeral) {
+        // An ephemeral profile is never path-addressable and must never be
+        // discovered process-wide. Only its owning viewport may resolve it.
       it->second =
-          pm->GetProfileByPath(user_data_dir.Append(space.profile_key.value()));
+          ProfileOwnsRuntimeKey(viewport_profile, space.profile_key.value())
+              ? viewport_profile
+              : nullptr;
+      } else {
+        it->second = pm->GetProfileByPath(
+            user_data_dir.Append(space.profile_key.value()));
+      }
     }
   }
   return profiles;
@@ -1176,6 +1187,34 @@ void TangentBrowserView::FinishStartupInitialization() {
     return;
   }
 
+  if (browser()->profile()->IsOffTheRecord()) {
+    startup_initialization_finished_ = true;
+    TangentWorkspaceService::GetInstance()->OpenEphemeralViewport(
+        viewport_id_, browser(),
+        base::BindOnce(
+            [](base::WeakPtr<TangentBrowserView> view,
+               workspace::Status status) {
+              if (!view) {
+                return;
+              }
+              if (status != workspace::Status::kOk) {
+                LOG(ERROR) << "failed to seal incognito viewport: "
+                           << static_cast<int>(status);
+                if (!view->browser()->IsDeleteScheduled()) {
+                  view->browser()->window()->Close();
+                }
+                return;
+              }
+              view->RebindExtensionActionsToDisplayedProfile();
+              view->SyncSpacesToGpui();
+              view->SyncTabsToGpui();
+              view->UpdateSpaceEmptyState();
+              view->InvalidateLayout();
+            },
+            weak_factory_.GetWeakPtr()));
+    return;
+  }
+
   // The one-visible-viewport reduction below is a STARTUP policy: it collapses
   // the shells that Chromium's startup/session-restore machinery materializes
   // into exactly one visible viewport. It must never run for a window the user
@@ -1542,7 +1581,11 @@ void TangentBrowserView::OnThemeChanged() {
 }
 
 bool TangentBrowserView::ShouldBindActiveContentsToBrowserView() {
-  return !headless_home_browser_;
+  // A sealed incognito window presents its own host strip through the same
+  // checked transplant gateway as every logical space. BrowserView must not
+  // independently parent the active WebContents into a second native view.
+  return !headless_home_browser_ &&
+         !browser()->profile()->IsOffTheRecord();
 }
 
 void TangentBrowserView::OnActiveContentsBindSuppressed(
@@ -1972,7 +2015,7 @@ Profile* TangentBrowserView::DisplayedProfile() {
       TangentWorkspaceService::GetInstance()->FindSpace(ActiveSpaceIdString());
   Profile* profile = ActiveSpaceProfile();
   if (!space || !profile ||
-      profile->GetBaseName().AsUTF8Unsafe() != space->profile_key.value()) {
+      !ProfileOwnsRuntimeKey(profile, space->profile_key.value())) {
     return nullptr;
   }
   return profile;
@@ -1994,6 +2037,12 @@ void TangentBrowserView::ReconcileCommittedPresentationFromHost() {
 
 void TangentBrowserView::OnPresentationRefreshed(
     workspace::RefreshOutcome outcome) {
+  if (browser()->IsDeleteScheduled() ||
+      browser()->IsAttemptingToCloseBrowser() ||
+      !TangentWorkspaceService::GetInstance()->state().FindViewport(
+          workspace::ViewportId(viewport_id_))) {
+    return;
+  }
   if (outcome == workspace::RefreshOutcome::kSkippedPendingSelection) {
     return;
   }
@@ -3505,8 +3554,7 @@ void TangentBrowserView::OpenGpuiUrl(const std::string& target,
   }
   if (owner &&
       (owner->IsDeleteScheduled() || owner->IsAttemptingToCloseBrowser() ||
-       owner->profile()->GetBaseName().AsUTF8Unsafe() !=
-           space->profile_key.value())) {
+       !ProfileOwnsRuntimeKey(owner->profile(), space->profile_key.value()))) {
     owner = nullptr;
   }
 
@@ -3539,8 +3587,7 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
       TangentWorkspaceService::GetInstance()->FindSpace(space_id);
   if (!owner || !space || !url.is_valid() || owner->IsDeleteScheduled() ||
       owner->IsAttemptingToCloseBrowser() ||
-      owner->profile()->GetBaseName().AsUTF8Unsafe() !=
-          space->profile_key.value()) {
+      !ProfileOwnsRuntimeKey(owner->profile(), space->profile_key.value())) {
     LOG(ERROR) << "Rejected new-tab materialization with mismatched space "
                << space_id;
     return;
@@ -4085,7 +4132,7 @@ Profile* TangentBrowserView::ActiveSpaceProfile() {
   if (!space) {
     return nullptr;
   }
-  std::string own_key = browser()->profile()->GetBaseName().AsUTF8Unsafe();
+  std::string own_key = ProfileRuntimeKey(browser()->profile());
   if (space->profile_key.value() == own_key) {
     return browser()->profile();
   }
@@ -4411,6 +4458,9 @@ void TangentBrowserView::SyncSpacesToGpui() {
   std::vector<GpuiSpaceInfo> spaces;
   spaces.reserve(snapshot.spaces.size());
   for (const workspace::SpaceRecord& space : snapshot.spaces) {
+    if (space.lifetime == workspace::SpaceLifetime::kEphemeral) {
+      continue;
+    }
     GpuiSpaceInfo info;
     info.id = UuidBytesFromString(space.id.value());
     info.name = space.name;
@@ -4456,10 +4506,14 @@ void TangentBrowserView::SyncSpacesToGpui() {
   if (displayed_space) {
     const std::array<uint8_t, 16> id =
         UuidBytesFromString(displayed_space->id.value());
+    WindowSetSealedSpaceGpuiMac(
+        gpui_handle_, id.data(),
+        displayed_space->lifetime == workspace::SpaceLifetime::kEphemeral);
     SetActiveSpaceGpuiMac(gpui_handle_, id.data());
     WindowSetThemeTranslucencyGpuiMac(gpui_handle_,
                                       displayed_space->theme_translucency);
   } else {
+    WindowSetSealedSpaceGpuiMac(gpui_handle_, nullptr, false);
     WindowSetThemeTranslucencyGpuiMac(gpui_handle_, 0.0);
   }
 #endif
@@ -4596,7 +4650,8 @@ void TangentBrowserView::SyncTabsToGpui() {
   // space host's TabStripModel. There is no reconciliation pass and no second
   // live tab vector. Unloaded spaces contribute identity only until their host
   // is prepared.
-  const std::map<std::string, Profile*> space_profiles = LoadedSpaceProfiles();
+  const std::map<std::string, Profile*> space_profiles =
+      LoadedSpaceProfiles(browser()->profile());
   std::vector<GpuiTabInfo> tabs;
   std::map<split_tabs::SplitTabId, uint32_t> split_group_ids;
   uint32_t next_split_group_id = 1;
@@ -5045,12 +5100,12 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   }
 
   const std::string profile_key =
-      profile ? profile->GetBaseName().AsUTF8Unsafe() : std::string();
+      profile ? ProfileRuntimeKey(profile) : std::string();
   if (reading_list_profile_key_ != profile_key ||
-      (profile && !reading_list_bridge_)) {
+      (profile && profile->IsRegularProfile() && !reading_list_bridge_)) {
     reading_list_bridge_.reset();
     reading_list_profile_key_ = profile_key;
-    if (profile) {
+    if (profile && profile->IsRegularProfile()) {
       reading_list_bridge_ = std::make_unique<ReadingListBridge>(
           profile,
           base::BindRepeating(&TangentBrowserView::SyncReadingListToGpui,
@@ -5131,7 +5186,8 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
   //     included (`is_folder` + `depth` carry the tree given the push
   //     order). These rows are never favorites — the
   //     folders are disjoint by construction.
-  const std::map<std::string, Profile*> space_profiles = LoadedSpaceProfiles();
+  const std::map<std::string, Profile*> space_profiles =
+      LoadedSpaceProfiles(browser()->profile());
   std::vector<GpuiSavedTabInfo> saved;
   for (const workspace::SpaceRecord& space :
        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
@@ -5542,7 +5598,8 @@ void TangentBrowserView::HandleSavedFolderCreate(const std::string& space_id) {
     return;
   }
   Profile* profile =
-      FindLoadedSpaceProfile(LoadedSpaceProfiles(), space->profile_key.value());
+      FindLoadedSpaceProfile(LoadedSpaceProfiles(browser()->profile()),
+                             space->profile_key.value());
   TangentSavedTabBridge* bridge = TangentSavedTabBridge::GetForProfile(profile);
   const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
   if (!bridge || !bridge->ready() || !space_uuid.is_valid()) {
@@ -5715,9 +5772,11 @@ void TangentBrowserView::HandleReadingListAdd() {
     return;
   }
   Profile* profile = DisplayedProfile();
+  if (!profile || !profile->IsRegularProfile()) {
+    return;
+  }
   ReadingListModel* model =
-      profile ? ReadingListModelFactory::GetForBrowserContext(profile)
-              : nullptr;
+      ReadingListModelFactory::GetForBrowserContext(profile);
   if (!model || !model->loaded()) {
     return;
   }
@@ -5749,9 +5808,11 @@ void TangentBrowserView::HandleReadingListRemove(
     return;
   }
   Profile* profile = DisplayedProfile();
+  if (!profile || !profile->IsRegularProfile()) {
+    return;
+  }
   ReadingListModel* model =
-      profile ? ReadingListModelFactory::GetForBrowserContext(profile)
-              : nullptr;
+      ReadingListModelFactory::GetForBrowserContext(profile);
   if (!model || !model->loaded()) {
     return;
   }
@@ -5766,9 +5827,11 @@ void TangentBrowserView::HandleReadingListMarkRead(
     return;
   }
   Profile* profile = DisplayedProfile();
+  if (!profile || !profile->IsRegularProfile()) {
+    return;
+  }
   ReadingListModel* model =
-      profile ? ReadingListModelFactory::GetForBrowserContext(profile)
-              : nullptr;
+      ReadingListModelFactory::GetForBrowserContext(profile);
   if (!model || !model->loaded()) {
     return;
   }

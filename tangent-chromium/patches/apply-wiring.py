@@ -394,18 +394,16 @@ EDITS = [
         "  view = new BrowserViewAsh(browser);\n",
         "  view = new BrowserViewAsh(browser);\n"
         "#elif BUILDFLAG(IS_MAC)\n"
-        "  // Tangent: only ordinary regular-profile browser windows are GPUI\n"
-        "  // workspace viewports. Incognito and Guest TYPE_NORMAL windows own\n"
-        "  // off-the-record TabStripModels and must retain stock profile chrome;\n"
-        "  // registering either as a viewport would attach regular-profile space\n"
-        "  // contents across the privacy boundary. DevTools, popups, and apps\n"
-        "  // likewise retain their complete stock frame.\n"
+        "  // Tangent: every user-reachable normal Browser, including an\n"
+        "  // incognito Browser, uses Tangent chrome. Guest is deleted at its\n"
+        "  // entry points and remains excluded here as a final construction\n"
+        "  // boundary. DevTools, popups, and apps retain stock frames.\n"
         "  view = browser->is_type_normal() &&\n"
-        "                 browser->profile()->IsRegularProfile()\n"
+        "                 !browser->profile()->IsGuestSession()\n"
         "             ? static_cast<BrowserView*>(\n"
         "                   new tangent::TangentBrowserView(browser))\n"
         "             : new BrowserView(browser);\n",
-        "only ordinary regular-profile browser windows are GPUI",
+        "every user-reachable normal Browser",
     ),
     (
         "chrome/browser/ui/browser_command_controller.cc",
@@ -414,6 +412,425 @@ EDITS = [
         "\n"
         '#include "tangent/browser/ui/tangent_commands.h"\n',
         "tangent_commands.h",
+    ),
+    # Guest is not a Tangent product concept. Leave Chromium's implementation
+    # compiled, but make every user/startup entry point unreachable.
+    (
+        "chrome/browser/profiles/profiles_state.cc",
+        "bool IsGuestModeRequested(const base::CommandLine& command_line,\n"
+        "                          PrefService* local_state,\n"
+        "                          bool show_warning) {\n"
+        "#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || \\\n"
+        "    BUILDFLAG(IS_MAC)\n"
+        "  DCHECK(local_state);\n"
+        "\n"
+        "  // Check if guest mode enforcement commandline switch or policy are provided.\n"
+        "  if (command_line.HasSwitch(switches::kGuest) ||\n"
+        "      local_state->GetBoolean(prefs::kBrowserGuestModeEnforced)) {\n"
+        "    // Check if guest mode is allowed by policy.\n"
+        "    if (local_state->GetBoolean(prefs::kBrowserGuestModeEnabled))\n"
+        "      return true;\n"
+        "    if (show_warning) {\n"
+        "      LOG(WARNING) << \"Guest mode disabled by policy, launching a normal \"\n"
+        "                   << \"browser session.\";\n"
+        "    }\n"
+        "  }\n"
+        "#endif\n"
+        "  return false;\n"
+        "}\n",
+        "bool IsGuestModeRequested(const base::CommandLine&,\n"
+        "                          PrefService*,\n"
+        "                          bool) {\n"
+        "  return false;\n"
+        "}\n",
+        "bool IsGuestModeRequested(const base::CommandLine&,\n",
+    ),
+    (
+        "chrome/browser/profiles/profiles_state.cc",
+        "bool IsGuestModeEnabled() {\n"
+        "  if (IsGuestModeGloballyDisabledInternal()) {\n"
+        "    return false;\n"
+        "  }\n"
+        "\n"
+        "#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)\n"
+        "  // If there are any supervised profiles, disable guest mode.\n"
+        "  if (std::ranges::any_of(g_browser_process->profile_manager()\n"
+        "                              ->GetProfileAttributesStorage()\n"
+        "                              .GetAllProfilesAttributes(),\n"
+        "                          [](const ProfileAttributesEntry* entry) {\n"
+        "                            return entry->IsSupervised() && !entry->IsOmitted();\n"
+        "                          })) {\n"
+        "    return false;\n"
+        "  }\n"
+        "#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)\n"
+        "\n"
+        "  return true;\n"
+        "}\n",
+        "bool IsGuestModeEnabled() {\n"
+        "  return false;\n"
+        "}\n",
+        "bool IsGuestModeEnabled() {\n"
+        "  return false;",
+    ),
+    (
+        "chrome/browser/profiles/profiles_state.cc",
+        "bool IsGuestModeEnabled(const Profile& profile) {\n"
+        "#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)\n"
+        "  ProfileAttributesEntry* profile_attributes =\n"
+        "      g_browser_process->profile_manager()\n"
+        "          ->GetProfileAttributesStorage()\n"
+        "          .GetProfileAttributesWithPath(profile.GetPath());\n"
+        "  if (profile_attributes && profile_attributes->IsSupervised()) {\n"
+        "    return false;\n"
+        "  }\n"
+        "#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)\n"
+        "\n"
+        "  return !IsGuestModeGloballyDisabledInternal();\n"
+        "}\n",
+        "bool IsGuestModeEnabled(const Profile&) {\n"
+        "  return false;\n"
+        "}\n",
+        "bool IsGuestModeEnabled(const Profile&) {\n",
+    ),
+    (
+        "chrome/browser/profiles/profile_window.cc",
+        "void SwitchToGuestProfile(base::OnceCallback<void(Browser*)> callback) {\n"
+        "  SwitchToProfile(ProfileManager::GetGuestProfilePath(),\n"
+        "                  /*always_create=*/false, std::move(callback));\n"
+        "}\n",
+        "void SwitchToGuestProfile(base::OnceCallback<void(Browser*)> callback) {\n"
+        "  // Tangent: Guest is not a product entry.\n"
+        "  if (callback) {\n"
+        "    std::move(callback).Run(nullptr);\n"
+        "  }\n"
+        "}\n",
+        "Guest is not a product entry",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_handler.cc",
+        '  web_ui()->RegisterMessageCallback(\n'
+        '      "launchGuestProfile",\n'
+        '      base::BindRepeating(&ProfilePickerHandler::HandleLaunchGuestProfile,\n'
+        '                          base::Unretained(this)));\n',
+        "  // Tangent: Guest launch message is not registered.\n",
+        "Guest launch message is not registered",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_handler.h",
+        "  void HandleLaunchGuestProfile(const base::ListValue& args);\n",
+        "  // Tangent: Guest launch handler is not a product entry.\n",
+        "Guest launch handler is not a product entry",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_handler.cc",
+        "void ProfilePickerHandler::HandleLaunchGuestProfile(\n"
+        "    const base::ListValue& args) {\n"
+        "  // TODO(crbug.com/40123459): Add check |IsGuestModeEnabled| once policy\n"
+        "  // checking has been added to the UI.\n"
+        "  ProfilePicker::PickProfile(\n"
+        "      ProfileManager::GetGuestProfilePath(),\n"
+        "      ProfilePicker::ProfilePickingArgs{.open_settings = false,\n"
+        "                                        .should_record_startup_metrics = false},\n"
+        "      base::BindOnce(&ProfilePickerHandler::OnResetPickerButtons,\n"
+        "                     weak_factory_.GetWeakPtr()));\n"
+        "}\n"
+        "\n",
+        "// Tangent: Guest launch implementation deleted.\n"
+        "\n",
+        "Guest launch implementation deleted",
+    ),
+    (
+        "chrome/browser/resources/signin/profile_picker/manage_profiles_browser_proxy.ts",
+        "  /** Launches Guest profile. */\n"
+        "  launchGuestProfile(): void;\n"
+        "\n",
+        "  // Tangent: Guest proxy API deleted.\n"
+        "\n",
+        "Guest proxy API deleted",
+    ),
+    (
+        "chrome/browser/resources/signin/profile_picker/manage_profiles_browser_proxy.ts",
+        "  launchGuestProfile() {\n"
+        "    chrome.send('launchGuestProfile');\n"
+        "  }\n"
+        "\n",
+        "  // Tangent: Guest proxy implementation deleted.\n"
+        "\n",
+        "Guest proxy implementation deleted",
+    ),
+    (
+        "chrome/browser/resources/signin/profile_picker/profile_picker_main_view.html.ts",
+        '  <cr-button id="browseAsGuestButton"\n'
+        '      @click="${this.onLaunchGuestProfileClick_}"\n'
+        '      ?hidden="${!this.guestModeEnabled_}"\n'
+        '      ?disabled="${this.pickerButtonsDisabled_}">\n'
+        '    <cr-icon icon="profiles:account-box" slot="prefix-icon"></cr-icon>\n'
+        "    $i18n{browseAsGuestButton}\n"
+        "  </cr-button>\n"
+        "\n",
+        "  <!-- Tangent: Guest picker entry deleted. -->\n"
+        "\n",
+        "Guest picker entry deleted",
+    ),
+    (
+        "chrome/browser/resources/signin/profile_picker/profile_picker_main_view.css",
+        "#browseAsGuestButton {\n"
+        "  margin-inline-start: var(--footer-spacing);\n"
+        "  padding: 8px 16px;\n"
+        "}\n"
+        "\n"
+        "#browseAsGuestButton > cr-icon {\n"
+        "  margin-inline-end: 0;\n"
+        "  --iron-icon-height: 20px;\n"
+        "  --iron-icon-width: 20px;\n"
+        "}\n"
+        "\n",
+        "/* Tangent: Guest picker styling deleted. */\n"
+        "\n",
+        "Guest picker styling deleted",
+    ),
+    (
+        "chrome/browser/resources/signin/profile_picker/profile_picker_main_view.ts",
+        "    browseAsGuestButton: HTMLElement,\n",
+        "    // Tangent: Guest picker element deleted.\n",
+        "Guest picker element deleted",
+    ),
+    (
+        "chrome/browser/resources/signin/profile_picker/profile_picker_main_view.ts",
+        "      guestModeEnabled_: {type: Boolean},\n",
+        "      // Tangent: Guest picker state deleted.\n",
+        "Guest picker state deleted",
+    ),
+    (
+        "chrome/browser/resources/signin/profile_picker/profile_picker_main_view.ts",
+        "  // Initial value when the page is rendered.\n"
+        "  // Potentially updated on profile addition/removal/sign-in.\n"
+        "  protected accessor guestModeEnabled_: boolean =\n"
+        "      loadTimeData.getBoolean('isGuestModeEnabled');\n",
+        "  // Tangent: Guest availability state deleted.\n",
+        "Guest availability state deleted",
+    ),
+    (
+        "chrome/browser/resources/signin/profile_picker/profile_picker_main_view.ts",
+        "    if (!this.isGlic_) {\n"
+        "      this.addWebUiListener(\n"
+        "          'guest-mode-availability-updated',\n"
+        "          this.maybeUpdateGuestMode_.bind(this));\n"
+        "    }\n",
+        "    // Tangent: Guest availability listener deleted.\n",
+        "Guest availability listener deleted",
+    ),
+    (
+        "chrome/browser/resources/signin/profile_picker/profile_picker_main_view.ts",
+        "  protected onLaunchGuestProfileClick_() {\n"
+        "    if (!this.guestModeEnabled_) {\n"
+        "      return;\n"
+        "    }\n"
+        "    this.manageProfilesBrowserProxy_.launchGuestProfile();\n"
+        "  }\n"
+        "\n"
+        "  private maybeUpdateGuestMode_(enableGuestMode: boolean) {\n"
+        "    if (enableGuestMode === this.guestModeEnabled_) {\n"
+        "      return;\n"
+        "    }\n"
+        "    this.guestModeEnabled_ = enableGuestMode;\n"
+        "    if (enableGuestMode) {\n"
+        "      this.$.browseAsGuestButton.style.display = '';\n"
+        "    } else {\n"
+        "      this.$.browseAsGuestButton.style.display = 'none';\n"
+        "    }\n"
+        "  }\n"
+        "\n",
+        "  // Tangent: Guest click and availability handlers deleted.\n"
+        "\n",
+        "Guest click and availability handlers deleted",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_ui.cc",
+        '      {"browseAsGuestButton", '
+        "IDS_PROFILE_PICKER_BROWSE_AS_GUEST_BUTTON},\n",
+        "      // Tangent: Guest picker string deleted.\n",
+        "Guest picker string deleted",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_ui.cc",
+        '    html_source->AddBoolean("isGuestModeEnabled", false);\n',
+        "    // Tangent: Guest picker data deleted.\n",
+        "Guest picker data deleted",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_ui.cc",
+        '  html_source->AddBoolean("isGuestModeEnabled", '
+        "profiles::IsGuestModeEnabled());\n",
+        "  // Tangent: Guest picker availability data deleted.\n",
+        "Guest picker availability data deleted",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_handler.h",
+        "  // Updates if guest mode is available following a profile addition, removal,\n"
+        "  // or changed supervision status.\n"
+        "  void MaybeUpdateGuestMode();\n"
+        "\n",
+        "  // Tangent: Guest availability callback deleted.\n"
+        "\n",
+        "Guest availability callback deleted",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_handler.cc",
+        "  DCHECK(it_and_whether_inserted.second);\n"
+        "\n"
+        "  MaybeUpdateGuestMode();\n"
+        "  PushProfilesList();\n",
+        "  DCHECK(it_and_whether_inserted.second);\n"
+        "\n"
+        "  // Tangent: Guest availability update deleted.\n"
+        "  PushProfilesList();\n",
+        "Guest availability update deleted.",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_handler.cc",
+        "  }\n"
+        "  MaybeUpdateGuestMode();\n"
+        '  FireWebUIListener("profile-removed", '
+        "base::FilePathToValue(profile_path));\n",
+        "  }\n"
+        "  // Tangent: Guest availability update deleted after removal.\n"
+        '  FireWebUIListener("profile-removed", '
+        "base::FilePathToValue(profile_path));\n",
+        "Guest availability update deleted after removal",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_handler.cc",
+        "void ProfilePickerHandler::OnProfileSupervisedUserIdChanged(\n"
+        "    const base::FilePath& profile_path) {\n"
+        "  MaybeUpdateGuestMode();\n"
+        "  PushProfilesList();\n"
+        "}\n",
+        "void ProfilePickerHandler::OnProfileSupervisedUserIdChanged(\n"
+        "    const base::FilePath& profile_path) {\n"
+        "  // Tangent: Guest availability update deleted after supervision.\n"
+        "  PushProfilesList();\n"
+        "}\n",
+        "Guest availability update deleted after supervision",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_handler.cc",
+        "void ProfilePickerHandler::MaybeUpdateGuestMode() {\n"
+        "  CHECK(IsJavascriptAllowed());\n"
+        '  FireWebUIListener("guest-mode-availability-updated",\n'
+        "                    base::Value(profiles::IsGuestModeEnabled()));\n"
+        "}\n"
+        "\n",
+        "// Tangent: Guest availability implementation deleted.\n"
+        "\n",
+        "Guest availability implementation deleted",
+    ),
+    (
+        "chrome/test/data/webui/signin/profile_picker_main_view_test.ts",
+        "      isGuestModeEnabled: true,\n",
+        "      // Tangent: Guest load-time fixture deleted.\n",
+        "Guest load-time fixture deleted",
+    ),
+    (
+        "chrome/test/data/webui/signin/profile_picker_main_view_test.ts",
+        "    // Browse as guest.\n"
+        "    assertTrue(isVisible(mainViewElement.$.browseAsGuestButton));\n"
+        "    // Add profile\n"
+        "    assertTrue(isVisible(mainViewElement.$.addProfile));\n"
+        "    mainViewElement.$.browseAsGuestButton.click();\n"
+        "    await browserProxy.whenCalled('launchGuestProfile');\n"
+        "    webUIListenerCallback('reset-picker-buttons');\n"
+        "    await microtasksFinished();\n",
+        "    // Tangent: Guest picker exercise deleted.\n"
+        "    // Add profile\n"
+        "    assertTrue(isVisible(mainViewElement.$.addProfile));\n",
+        "Guest picker exercise deleted",
+    ),
+    (
+        "chrome/test/data/webui/signin/profile_picker_main_view_test.ts",
+        "  test('GuestModeDisabled', async function() {\n"
+        "    loadTimeData.overrideValues({\n"
+        "      isGuestModeEnabled: false,\n"
+        "    });\n"
+        "    resetTest();\n"
+        "    assertFalse(isVisible(mainViewElement.$.browseAsGuestButton));\n"
+        "    await browserProxy.whenCalled('initializeMainView');\n"
+        "    await simulateProfilesListChanged(generateProfilesList(2));\n"
+        "    assertFalse(isVisible(mainViewElement.$.browseAsGuestButton));\n"
+        "  });\n"
+        "\n",
+        "  // Tangent: Guest-disabled picker test deleted with the entry.\n"
+        "\n",
+        "Guest-disabled picker test deleted",
+    ),
+    (
+        "chrome/test/data/webui/signin/test_manage_profiles_browser_proxy.ts",
+        "      'launchGuestProfile',\n",
+        "      // Tangent: Guest proxy fixture deleted.\n",
+        "Guest proxy fixture deleted",
+    ),
+    (
+        "chrome/test/data/webui/signin/test_manage_profiles_browser_proxy.ts",
+        "  launchGuestProfile() {\n"
+        "    this.methodCalled('launchGuestProfile');\n"
+        "  }\n"
+        "\n",
+        "  // Tangent: Guest proxy test implementation deleted.\n"
+        "\n",
+        "Guest proxy test implementation deleted",
+    ),
+    (
+        "chrome/browser/ui/webui/signin/profile_picker_handler_unittest.cc",
+        "  void VerifyIfGuestModeUpdateWasCalled(bool expected_guest_mode) {\n"
+        "    auto it = std::ranges::find_if(web_ui()->call_data(), [](auto& data_ptr) {\n"
+        '      return data_ptr->function_name() == "cr.webUIListenerCallback" &&\n'
+        '             data_ptr->arg1()->GetString() == "guest-mode-availability-updated";\n'
+        "    });\n"
+        "\n"
+        "    std::optional<bool> guest_mode_update_value;\n"
+        "    if (it != web_ui()->call_data().end()) {\n"
+        "      CHECK(it->get()->arg2()->is_bool());\n"
+        "      guest_mode_update_value = it->get()->arg2()->GetBool();\n"
+        "    }\n"
+        "\n"
+        "    EXPECT_EQ(guest_mode_update_value, expected_guest_mode);\n"
+        "  }\n",
+        "  void VerifyIfGuestModeUpdateWasCalled(bool) {\n"
+        "    // Tangent: the historical helper name remains local to this stock\n"
+        "    // test, but the deleted product entry must publish no Guest event.\n"
+        "    EXPECT_EQ(std::ranges::find_if(\n"
+        "                  web_ui()->call_data(), [](auto& data_ptr) {\n"
+        "                    return data_ptr->function_name() ==\n"
+        '                               "cr.webUIListenerCallback" &&\n'
+        "                           data_ptr->arg1()->GetString() ==\n"
+        '                               "guest-mode-availability-updated";\n'
+        "                  }),\n"
+        "              web_ui()->call_data().end());\n"
+        "  }\n",
+        "deleted product entry must publish no Guest event",
+    ),
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "void UpdateProfileInUse(Profile* profile) {\n"
+        "  if (!profile) {\n"
+        "    return;\n"
+        "  }\n"
+        "  [AppController.sharedController setLastProfile:profile];\n"
+        "}\n"
+        "\n",
+        "// Tangent: Guest profile callback deleted with Guest entry points.\n"
+        "\n",
+        "Guest profile callback deleted with Guest entry points",
+    ),
+    (
+        "chrome/browser/app_controller_mac.mm",
+        "void CreateGuestProfileIfNeeded() {\n"
+        "  g_browser_process->profile_manager()->CreateProfileAsync(\n"
+        "      ProfileManager::GetGuestProfilePath(),\n"
+        "      base::BindOnce(&UpdateProfileInUse));\n"
+        "}\n",
+        "void CreateGuestProfileIfNeeded() {}\n",
+        "void CreateGuestProfileIfNeeded() {}",
     ),
     (
         "chrome/browser/ui/browser_command_controller.cc",
@@ -510,7 +927,8 @@ EDITS = [
         "\n"
         "    // Tangent infrastructure role. 0 = user-visible Browser, 1 =\n"
         "    // parking Browser, 2 = reserved (removed presenter), 3 = permanent space\n"
-        "    // host, 4 = per-profile favorites host. Kept as\n"
+        "    // host, 4 = per-profile favorites host, 5 = sealed Incognito\n"
+        "    // viewport. Kept as\n"
         "    // an integer so upstream Browser has no dependency on Tangent's\n"
         "    // role enum; tangent_headless_registry.h is the contract.\n"
         "    int32_t tangent_internal_browser_role = 0;\n"
@@ -535,16 +953,21 @@ EDITS = [
         "chrome/browser/ui/browser.cc",
         "                                            KeepAliveRestartOption::DISABLED)) {\n",
         "                                            KeepAliveRestartOption::DISABLED)) {\n"
-        "  // Tangent: publish infrastructure identity before features Init.\n"
-        "  if (params.tangent_internal_browser_role != 0) {\n"
+        "  // Tangent: publish logical-host identity before features Init.\n"
+        "  int32_t tangent_role = params.tangent_internal_browser_role;\n"
+        "  if (tangent_role == 0 && params.type == TYPE_NORMAL &&\n"
+        "      profile_->IsIncognitoProfile() && !profile_->IsGuestSession()) {\n"
+        "    tangent_role = static_cast<int32_t>(\n"
+        "        tangent::InternalBrowserRole::kEphemeralViewport);\n"
+        "  }\n"
+        "  if (tangent_role != 0) {\n"
         "    tangent::RegisterInternalBrowser(\n"
         "        session_id_.id(),\n"
-        "        static_cast<tangent::InternalBrowserRole>(\n"
-        "            params.tangent_internal_browser_role),\n"
-        "        params.tangent_viewport_id);\n"
+        "        static_cast<tangent::InternalBrowserRole>(tangent_role),\n"
+        "        params.tangent_viewport_id, params.tangent_space_id);\n"
         "  }\n"
         "\n",
-        "publish infrastructure identity before features Init",
+        "publish logical-host identity before features Init",
     ),
     # Applied after the edit above (which creates its anchor): kSpace hosts
     # carry their immutable SpaceId through the same registration.
@@ -1317,6 +1740,13 @@ EDITS = [
         '    "//tangent/browser/tangent_headless_registry.h",\n',
         "tangent_headless_registry.cc",
     ),
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '    "//tangent/browser/tangent_headless_registry.h",\n',
+        '    "//tangent/browser/tangent_headless_registry.h",\n'
+        '    "//tangent/browser/tangent_profile_domain.h",\n',
+        "tangent/browser/tangent_profile_domain.h",
+    ),
     # Tangent extension-model Stage 0: keep the
     # hidden per-profile home browsers OUT of the extension API's world.
     # Gate 1/3 — the single window-visibility gate. Covers all five
@@ -1405,9 +1835,9 @@ EDITS = [
         "  WindowControllerList::GetInstance()->RemoveExtensionWindow(this);\n"
         "}\n",
         "      scoped_data_holder_(browser->GetUnownedUserDataHost(), *this) {\n"
-        "  // Tangent infrastructure Browsers have a raw controller for Chrome\n"
+        "  // Tangent-owned logical Browsers have a raw controller for Chrome\n"
         "  // internals, but it is never part of the extension-visible world.\n"
-        "  registered_ = !tangent::IsInternalBrowser(browser);\n"
+        "  registered_ = !tangent::IsTangentLogicalBrowser(browser);\n"
         "  if (registered_) {\n"
         "    WindowControllerList::GetInstance()->AddExtensionWindow(this);\n"
         "  }\n"
@@ -1418,7 +1848,7 @@ EDITS = [
         "    WindowControllerList::GetInstance()->RemoveExtensionWindow(this);\n"
         "  }\n"
         "}\n",
-        "registered_ = !tangent::IsInternalBrowser(browser)",
+        "registered_ = !tangent::IsTangentLogicalBrowser(browser)",
     ),
     # Raw physical strip mutations inside presenter/parking Browsers are not
     # extension lifecycle. ExtensionTopology emits logical events after its
@@ -1436,11 +1866,11 @@ EDITS = [
         "bool TabsEventRouter::ShouldTrackBrowser(BrowserWindowInterface& browser) {\n"
         "  return profile_->IsSameOrParent(browser.GetProfile()) &&\n",
         "bool TabsEventRouter::ShouldTrackBrowser(BrowserWindowInterface& browser) {\n"
-        "  if (tangent::IsInternalBrowser(&browser)) {\n"
+        "  if (tangent::IsTangentLogicalBrowser(&browser)) {\n"
         "    return false;\n"
         "  }\n"
         "  return profile_->IsSameOrParent(browser.GetProfile()) &&\n",
-        "tangent::IsInternalBrowser(&browser)",
+        "tangent::IsTangentLogicalBrowser(&browser)",
     ),
     (
         "chrome/browser/extensions/browser_extension_window_controller.cc",
@@ -3612,8 +4042,11 @@ EDITS = [
         "chrome/browser/ui/browser.cc",
         "  if (tab_restore_service && notify_restore_service) {\n",
         "  if (tab_restore_service && notify_restore_service &&\n"
-        "      !tangent::IsInternalBrowser(this)) {\n",
-        "notify_restore_service &&\n      !tangent::IsInternalBrowser(this)",
+        "      !tangent::IsInternalBrowser(this) &&\n"
+        "      !tangent::IsEphemeralViewportBrowser(this)) {\n",
+        "notify_restore_service &&\n"
+        "      !tangent::IsInternalBrowser(this) &&\n"
+        "      !tangent::IsEphemeralViewportBrowser(this)",
     ),
     # ---- Per-profile favorites host ----
     # The hunks below extend the ALREADY-APPLIED SessionService-cutover edits

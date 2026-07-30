@@ -587,6 +587,11 @@ impl PaletteView {
         .into_iter()
         .map(|(l, k, g)| (l.to_string(), k.to_string(), g))
         .collect();
+        if self.state.borrow().durable_surfaces_refused {
+            commands.retain(|(label, _, _)| {
+                label != "New Space" && label != "Boost This Site" && label != "Add to Reading List"
+            });
+        }
         if let Some(account) = self.state.borrow().account.as_ref() {
             if account.signed_in {
                 commands.push((

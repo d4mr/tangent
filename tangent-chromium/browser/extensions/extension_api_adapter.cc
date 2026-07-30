@@ -40,6 +40,7 @@
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "ui/base/base_window.h"
 #include "ui/gfx/geometry/rect.h"
@@ -582,8 +583,14 @@ Profile* LoadedProfileForKey(const std::string& profile_key) {
     return nullptr;
   }
   for (Profile* profile : manager->GetLoadedProfiles()) {
-    if (profile && profile->GetBaseName().AsUTF8Unsafe() == profile_key) {
+    if (ProfileOwnsRuntimeKey(profile, profile_key)) {
       return profile;
+    }
+    if (profile && profile->HasPrimaryOTRProfile()) {
+      Profile* otr = profile->GetPrimaryOTRProfile(/*create_if_needed=*/false);
+      if (ProfileOwnsRuntimeKey(otr, profile_key)) {
+        return otr;
+      }
     }
   }
   return nullptr;
@@ -632,7 +639,7 @@ std::optional<LogicalWindowSnapshot> CurrentWindowSnapshot(
         context.profile
             ? ProfileMatches(profile, context.profile, include_incognito)
             : profile &&
-                  context.profile_key == profile->GetBaseName().AsUTF8Unsafe();
+                  ProfileOwnsRuntimeKey(profile, context.profile_key);
     if (!profile_matches) {
       continue;
     }
@@ -1152,7 +1159,7 @@ bool TangentExtensionApi::MaterializeLogicalWindow(
     return false;
   }
   const std::string space_id = window->space_id.value().AsLowercaseString();
-  const std::string profile_key = window->profile->GetBaseName().AsUTF8Unsafe();
+  const std::string profile_key = ProfileRuntimeKey(window->profile.get());
   TangentWorkspaceService::GetInstance()->EnsureSpaceHost(
       space_id,
       base::BindOnce(
@@ -1164,7 +1171,7 @@ bool TangentExtensionApi::MaterializeLogicalWindow(
                                 : nullptr;
             std::move(callback).Run(
                 host &&
-                host->profile()->GetBaseName().AsUTF8Unsafe() == profile_key);
+                ProfileOwnsRuntimeKey(host->profile(), profile_key));
           },
           space_id, std::move(profile_key), std::move(callback)));
   return true;

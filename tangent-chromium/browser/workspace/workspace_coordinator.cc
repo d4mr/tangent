@@ -165,6 +165,23 @@ void WorkspaceCoordinator::CancelCreateSpaceForViewport(
       std::nullopt, scope);
 }
 
+void WorkspaceCoordinator::OpenEphemeralViewport(
+    ViewportId viewport_id,
+    SpaceId space_id,
+    ProfileKey profile_key,
+    HostHandle host,
+    std::optional<TabId> target_tab,
+    StatusCallback callback) {
+  const ViewportId viewport_scope = viewport_id;
+  const SpaceId space_scope = space_id;
+  Enqueue(
+      base::BindOnce(&WorkspaceCoordinator::ReduceOpenEphemeralViewport,
+                     weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                     std::move(space_id), std::move(profile_key), host,
+                     std::move(target_tab), std::move(callback)),
+      space_scope, viewport_scope);
+}
+
 void WorkspaceCoordinator::RemoveSpace(SpaceId space_id,
                                        StatusCallback callback) {
   const SpaceId scope = space_id;
@@ -263,10 +280,12 @@ void WorkspaceCoordinator::EnsureSpaceHost(SpaceId space_id,
 }
 
 void WorkspaceCoordinator::RegisterViewport(ViewportId viewport_id,
-                                            StatusCallback callback) {
+                                            StatusCallback callback,
+                                            bool sealed_ephemeral) {
   const ViewportId scope = viewport_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRegisterViewport,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
+                         sealed_ephemeral,
                          std::move(callback)),
           std::nullopt, scope);
 }
@@ -1239,8 +1258,10 @@ WorkspaceCoordinator::ReleaseSpacePresentations(const SpaceId& space_id) {
 }
 
 void WorkspaceCoordinator::ReduceRegisterViewport(ViewportId viewport_id,
+                                                  bool sealed_ephemeral,
                                                   StatusCallback callback) {
-  const Status status = state_.RegisterViewport(std::move(viewport_id));
+  const Status status =
+      state_.RegisterViewport(std::move(viewport_id), sealed_ephemeral);
   PublishIfChanged();
   if (callback) {
     std::move(callback).Run(status);
@@ -1391,6 +1412,52 @@ void WorkspaceCoordinator::FinishEnsureSpaceHost(const SpaceId& space_id,
   }
 }
 
+void WorkspaceCoordinator::ReduceOpenEphemeralViewport(
+    ViewportId viewport_id,
+    SpaceId space_id,
+    ProfileKey profile_key,
+    HostHandle host,
+    std::optional<TabId> target_tab,
+    StatusCallback callback) {
+  WorkspaceState validated(state_);
+  Status status = validated.CreateEphemeralSpaceForViewport(
+      space_id, profile_key, viewport_id, host);
+  if (status == Status::kOk) {
+    const PresentationReplaceResult replaced = presentation_backend_->Replace(
+        viewport_id, std::nullopt, host, profile_key, target_tab,
+        /*require_target=*/false, {});
+    if (!replaced.success) {
+      status = Status::kPresentationFailed;
+    } else {
+      WorkspaceState candidate(state_);
+      std::optional<DisplayedPresentation> displayed;
+      if (replaced.displayed_split) {
+        displayed = *replaced.displayed_split;
+      } else if (replaced.displayed_tab) {
+        displayed = *replaced.displayed_tab;
+      }
+      status = candidate.CreateEphemeralSpaceForViewport(
+          space_id, profile_key, viewport_id, host,
+          std::move(displayed));
+      if (status == Status::kOk) {
+        state_ = std::move(candidate);
+        PublishIfChanged();
+      } else {
+        const PresentationReplaceResult rollback =
+            presentation_backend_->Replace(
+                viewport_id, host, std::nullopt, profile_key, std::nullopt,
+                /*require_target=*/false, {});
+        if (!rollback.success) {
+          LOG(ERROR) << "ephemeral viewport attach rollback was unverified";
+        }
+      }
+    }
+  }
+  if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
 void WorkspaceCoordinator::ReduceUnregisterViewport(ViewportId viewport_id,
                                                     StatusCallback callback) {
   VLOG(1) << "tangent-diag: unregister viewport " << viewport_id.value();
@@ -1411,8 +1478,13 @@ void WorkspaceCoordinator::ReduceUnregisterViewport(ViewportId viewport_id,
     }
   }
   MarkViewportNativeVerified(viewport_id);
-  const Status status = state_.UnregisterViewport(viewport_id);
+  std::optional<HostHandle> retired_ephemeral_host;
+  const Status status =
+      state_.UnregisterViewport(viewport_id, &retired_ephemeral_host);
   PublishIfChanged();
+  if (retired_ephemeral_host) {
+    host_backend_->RetireHost(*retired_ephemeral_host);
+  }
   if (callback) {
     std::move(callback).Run(status);
   }

@@ -27,6 +27,11 @@ enum class InternalBrowserRole : int32_t {
   // source of truth or resolution input. Values are append-only: they cross
   // the Browser::CreateParams wiring and the session extra-data contract.
   kFavoritesHost = 4,
+  // A visible, sealed OTR window. Its own TabStripModel is the sole host for
+  // its one ephemeral logical space. The creation-time tag suppresses stock
+  // physical extension exposure but is deliberately not "internal": it has
+  // a real native window and TangentBrowserView.
+  kEphemeralViewport = 5,
 };
 
 struct InternalBrowserInfo {
@@ -51,6 +56,9 @@ void UnregisterInternalBrowser(int32_t window_session_id);
 const InternalBrowserInfo* GetInternalBrowserInfo(int32_t window_session_id);
 InternalBrowserRole GetInternalBrowserRole(int32_t window_session_id);
 bool IsInternalBrowserWindowId(int32_t window_session_id);
+bool IsEphemeralViewportWindowId(int32_t window_session_id);
+// Physical Browsers replaced by Tangent's logical extension topology.
+bool IsTangentLogicalBrowserWindowId(int32_t window_session_id);
 
 // Compatibility names for the shipping transplant code while it migrates
 // from the old undifferentiated "headless home" concept. A parking Browser is
@@ -63,6 +71,8 @@ bool IsHeadlessHomeWindowId(int32_t window_session_id);
 // than its id. Null-safe (returns false).
 bool IsHeadlessHomeBrowser(const BrowserWindowInterface* browser);
 bool IsInternalBrowser(const BrowserWindowInterface* browser);
+bool IsEphemeralViewportBrowser(const BrowserWindowInterface* browser);
+bool IsTangentLogicalBrowser(const BrowserWindowInterface* browser);
 
 }  // namespace tangent
 

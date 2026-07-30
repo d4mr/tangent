@@ -647,7 +647,7 @@ ffi_window_list_setter! {
             depth: tab.depth,
         },
         assign |state, list| {
-            state.saved_tabs = list;
+            state.saved_tabs = state.durable_only_rows(list);
             // Prune collapse state for folders that no longer exist so the
             // per-window set can't grow without bound across syncs.
             let folder_ids: std::collections::HashSet<uuid::Uuid> = state
@@ -689,7 +689,7 @@ ffi_window_list_setter! {
             added_time_unix_sec: e.added_time_unix_sec,
         },
         assign |state, list| {
-            state.reading_list = list;
+            state.reading_list = state.durable_only_rows(list);
             true
         }
 }
@@ -758,7 +758,7 @@ ffi_window_list_setter! {
             css_preview: c_str_to_string(row.css_preview),
         },
         assign |state, list| {
-            state.boosts_list = list;
+            state.boosts_list = state.durable_only_rows(list);
             true
         }
 }
@@ -811,6 +811,9 @@ ffi_window_setter! {
         css: *const c_char,
         enabled: bool,
     ) => |state| {
+        if state.durable_surfaces_refused {
+            return;
+        }
         let css = c_str_to_string(css);
         state.boost_editor = Some(BoostEditor {
             origin: c_str_to_string(origin),
@@ -956,6 +959,42 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
                 });
             });
             // Repaint even on a same-space push.
+            frame::notify_window(&handle);
+        },
+    )
+}
+
+/// Install or clear the one-space sealed incognito projection for one window.
+/// Enabling it also removes durable-only UI state; subsequent host pushes
+/// cannot make those surfaces reachable because render/event gates consult
+/// `sealed_space`.
+#[no_mangle]
+pub unsafe extern "C" fn tangent_gpui_window_set_sealed_space(
+    handle: *mut c_void,
+    space_id: *const u8,
+    sealed: bool,
+) {
+    ffi_guard(
+        "tangent_gpui_window_set_sealed_space",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            if sealed && space_id.is_null() {
+                return;
+            }
+            let mut state = handle.state.borrow_mut();
+            if sealed {
+                let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
+                let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+                let id = bytes_to_uuid(id);
+                state.install_incognito_seal(id);
+            } else {
+                state.sealed_space = None;
+                state.durable_surfaces_refused = false;
+            }
+            drop(state);
             frame::notify_window(&handle);
         },
     )
@@ -1226,6 +1265,7 @@ pub unsafe extern "C" fn tangent_gpui_create_window(
     width: f64,
     height: f64,
     scale_factor: f64,
+    sealed_ephemeral: bool,
     user_data: *mut c_void,
     event_callback: Option<EventCallback>,
     content_bounds_callback: Option<ContentBoundsCallback>,
@@ -1238,9 +1278,12 @@ pub unsafe extern "C" fn tangent_gpui_create_window(
 
         match frame::create_window(
             parent_view,
-            width,
-            height,
-            scale_factor as f32,
+            frame::CreateWindowOptions {
+                width,
+                height,
+                scale_factor: scale_factor as f32,
+                sealed_ephemeral,
+            },
             user_data,
             event_callback,
             content_bounds_callback,
@@ -1996,9 +2039,9 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
     0x023e_7479_f591_ea37,
     0x24e2_00df_b082_84c1,
-    0xcaab_8847_b5f7_f5f1,
-    0x04a6_d6fa_6c2b_098a,
-    0xa447_ff70_17ce_2f18,
+    0x0c1a_9afb_167c_7345,
+    0xdaeb_64ec_90a2_ea6b,
+    0x31c8_f22b_0e75_aa6e,
 ];
 
 trait AbiFingerprintType {

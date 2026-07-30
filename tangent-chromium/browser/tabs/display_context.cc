@@ -17,6 +17,7 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -152,8 +153,8 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   // physical host independently below.
   result.owner_browser = service->CommittedSpaceBrowser(result.viewport_id);
   if (result.owner_browser &&
-      result.owner_browser->profile()->GetBaseName().AsUTF8Unsafe() !=
-          result.profile_key) {
+      !ProfileOwnsRuntimeKey(result.owner_browser->profile(),
+                             result.profile_key)) {
     result.owner_browser = nullptr;
     return result;
   }
@@ -197,8 +198,8 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   }
   Browser* profile_host = result.contents_host ? result.contents_host.get()
                                                : result.owner_browser.get();
-  if (!profile_host || profile_host->profile()->GetBaseName().AsUTF8Unsafe() !=
-                           result.profile_key) {
+  if (!profile_host ||
+      !ProfileOwnsRuntimeKey(profile_host->profile(), result.profile_key)) {
     result.owner_browser = nullptr;
     result.contents_host = nullptr;
     result.contents = nullptr;
@@ -241,7 +242,7 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
   // that need no re-derivation).
   if (context.viewport_id.empty() || context.space_id.empty() ||
       !context.viewport_browser || !context.profile ||
-      context.profile->GetBaseName().AsUTF8Unsafe() != context.profile_key ||
+      !ProfileOwnsRuntimeKey(context.profile, context.profile_key) ||
       (!context.owner_browser && !context.contents_host)) {
     return false;
   }
@@ -249,13 +250,19 @@ bool DisplayContextRegistry::IsCommitted(const DisplayContext& context) {
     if (context.owner_browser->IsDeleteScheduled() ||
         context.owner_browser->IsAttemptingToCloseBrowser() ||
         context.owner_browser->profile() != context.profile ||
-        GetInternalBrowserRole(context.owner_browser->session_id().id()) !=
-            InternalBrowserRole::kSpace) {
+        (GetInternalBrowserRole(context.owner_browser->session_id().id()) !=
+             InternalBrowserRole::kSpace &&
+         GetInternalBrowserRole(context.owner_browser->session_id().id()) !=
+             InternalBrowserRole::kEphemeralViewport)) {
       return false;
     }
     const InternalBrowserInfo* info =
         GetInternalBrowserInfo(context.owner_browser->session_id().id());
-    if (!info || info->space_id != context.space_id) {
+    if (!info ||
+        (info->role == InternalBrowserRole::kSpace &&
+         info->space_id != context.space_id) ||
+        (info->role == InternalBrowserRole::kEphemeralViewport &&
+         info->space_id.size() != 0)) {
       return false;
     }
   } else if (!context.contents ||
