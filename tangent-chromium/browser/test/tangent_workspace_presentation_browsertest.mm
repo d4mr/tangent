@@ -74,6 +74,7 @@
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/tangent_commands.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
@@ -2272,6 +2273,59 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   local_state->SetBoolean(prefs::kBrowserAddPersonEnabled, previous);
   view_->OnGpuiEvent(TypedEvent("profile_creation_sheet_closed"));
   view_->OnGpuiEvent(TypedEvent("space_draft_closed"));
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       OffTheRecordAndGuestWindowsKeepStockProfileViews) {
+  Browser* incognito = CreateIncognitoBrowser(browser()->profile());
+  ASSERT_NE(incognito, nullptr);
+  ASSERT_TRUE(incognito->profile()->IsOffTheRecord());
+  BrowserView* incognito_view =
+      BrowserView::GetBrowserViewForBrowser(incognito);
+  ASSERT_NE(incognito_view, nullptr);
+  EXPECT_FALSE(views::IsViewClass<TangentBrowserView>(incognito_view));
+  ASSERT_NE(incognito->tab_strip_model()->GetActiveWebContents(), nullptr);
+  EXPECT_EQ(incognito->tab_strip_model()
+                ->GetActiveWebContents()
+                ->GetBrowserContext(),
+            incognito->profile());
+
+  Browser* guest = CreateGuestBrowser();
+  ASSERT_NE(guest, nullptr);
+  ASSERT_TRUE(guest->profile()->IsGuestSession());
+  ASSERT_TRUE(guest->profile()->IsOffTheRecord());
+  BrowserView* guest_view = BrowserView::GetBrowserViewForBrowser(guest);
+  ASSERT_NE(guest_view, nullptr);
+  EXPECT_FALSE(views::IsViewClass<TangentBrowserView>(guest_view));
+  ASSERT_NE(guest->tab_strip_model()->GetActiveWebContents(), nullptr);
+  EXPECT_EQ(
+      guest->tab_strip_model()->GetActiveWebContents()->GetBrowserContext(),
+      guest->profile());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       BackingPropertiesChangePushesScaleWithoutResize) {
+  // Let deferred startup selection/restore commit before the test closes the
+  // only browser; otherwise its posted restore can begin during teardown.
+  base::RunLoop().RunUntilIdle();
+  std::vector<double> pushed_scales;
+  SetBackingScaleCallbackForTesting(base::BindRepeating(
+      [](std::vector<double>* values, double scale) {
+        values->push_back(scale);
+      },
+      &pushed_scales));
+  NSWindow* window =
+      browser()->window()->GetNativeWindow().GetNativeNSWindow();
+  EXPECT_NE(window, nil);
+  if (window) {
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:NSWindowDidChangeBackingPropertiesNotification
+                      object:window];
+  }
+  SetBackingScaleCallbackForTesting({});
+
+  ASSERT_EQ(pushed_scales.size(), 1u);
+  EXPECT_DOUBLE_EQ(pushed_scales.front(), window.backingScaleFactor);
 }
 
 }  // namespace

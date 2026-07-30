@@ -22,6 +22,7 @@ namespace {
 
 constexpr size_t kMaxBoostFileBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxBoostRows = 2048;
+constexpr size_t kMaxBoostProfileKeyBytes = 255;
 constexpr size_t kMaxBoostOriginBytes = 2048;
 constexpr size_t kMaxBoostCssBytes = 1024 * 1024;
 constexpr size_t kMaxBoostJsBytes = 1024 * 1024;
@@ -61,22 +62,40 @@ BoostRegistry::BoostRegistry(base::FilePath storage_path,
 
 BoostRegistry::~BoostRegistry() = default;
 
-const Boost* BoostRegistry::FindByOrigin(const std::string& origin) const {
+const Boost* BoostRegistry::FindByOrigin(const std::string& profile_key,
+                                         const std::string& origin) const {
   for (const Boost& boost : boosts_) {
-    if (boost.origin == origin) {
+    if (boost.profile_key == profile_key && boost.origin == origin) {
       return &boost;
     }
   }
   return nullptr;
 }
 
-BoostMutationReceipt BoostRegistry::SetBoost(const std::string& origin,
+std::vector<Boost> BoostRegistry::BoostsForProfile(
+    const std::string& profile_key) const {
+  std::vector<Boost> result;
+  for (const Boost& boost : boosts_) {
+    if (boost.profile_key == profile_key) {
+      result.push_back(boost);
+    }
+  }
+  return result;
+}
+
+BoostMutationReceipt BoostRegistry::SetBoost(const std::string& profile_key,
+                                             const std::string& origin,
                                              const std::string& css,
                                              const std::string& js,
                                              bool enabled) {
+  if (profile_key.empty() || profile_key.size() > kMaxBoostProfileKeyBytes ||
+      origin.empty() || origin.size() > kMaxBoostOriginBytes) {
+    return {BoostMutationStatus::kFailed,
+            "Boost profile scope or origin is invalid."};
+  }
   std::vector<Boost> previous = boosts_;
   for (Boost& boost : boosts_) {
-    if (boost.origin == origin) {
+    if (boost.profile_key == profile_key && boost.origin == origin) {
       boost.css = css;
       boost.js = js;
       boost.enabled = enabled;
@@ -89,6 +108,7 @@ BoostMutationReceipt BoostRegistry::SetBoost(const std::string& origin,
     }
   }
   Boost boost;
+  boost.profile_key = profile_key;
   boost.origin = origin;
   boost.css = css;
   boost.js = js;
@@ -102,11 +122,12 @@ BoostMutationReceipt BoostRegistry::SetBoost(const std::string& origin,
   return {BoostMutationStatus::kCommitted, std::string()};
 }
 
-BoostMutationReceipt BoostRegistry::SetEnabled(const std::string& origin,
+BoostMutationReceipt BoostRegistry::SetEnabled(const std::string& profile_key,
+                                               const std::string& origin,
                                                bool enabled) {
   std::vector<Boost> previous = boosts_;
   for (Boost& boost : boosts_) {
-    if (boost.origin == origin) {
+    if (boost.profile_key == profile_key && boost.origin == origin) {
       boost.enabled = enabled;
       std::string error;
       if (!Save(&error)) {
@@ -119,10 +140,12 @@ BoostMutationReceipt BoostRegistry::SetEnabled(const std::string& origin,
   return {BoostMutationStatus::kUnchanged, std::string()};
 }
 
-BoostMutationReceipt BoostRegistry::RemoveBoost(const std::string& origin) {
+BoostMutationReceipt BoostRegistry::RemoveBoost(const std::string& profile_key,
+                                                const std::string& origin) {
   std::vector<Boost> previous = boosts_;
-  const size_t removed = std::erase_if(
-      boosts_, [&](const Boost& boost) { return boost.origin == origin; });
+  const size_t removed = std::erase_if(boosts_, [&](const Boost& boost) {
+    return boost.profile_key == profile_key && boost.origin == origin;
+  });
   if (removed == 0) {
     return {BoostMutationStatus::kUnchanged, std::string()};
   }
@@ -152,10 +175,9 @@ void BoostRegistry::Load() {
     return;
   }
   std::string contents;
-  if (!base::ReadFileToStringWithMaxSize(path, &contents,
-                                         kMaxBoostFileBytes)) {
+  if (!base::ReadFileToStringWithMaxSize(path, &contents, kMaxBoostFileBytes)) {
     if (base::PathExists(path)) {
-      storage_read_failed_ = true;
+      durable_authority_unestablished_ = true;
       LOG(ERROR) << "TangentBoosts.json exceeds " << kMaxBoostFileBytes
                  << " bytes or could not be read; preserving the existing "
                     "storage object and blocking replacement until restart";
@@ -165,40 +187,60 @@ void BoostRegistry::Load() {
   std::optional<base::Value> parsed =
       base::JSONReader::Read(contents, base::JSON_PARSE_RFC);
   if (!parsed || !parsed->is_dict()) {
-    LOG(WARNING) << "TangentBoosts.json unparseable; starting fresh";
+    durable_authority_unestablished_ = true;
+    LOG(ERROR) << "TangentBoosts.json unparseable; blocking replacement of "
+                  "the durable object until restart";
     return;
   }
   const base::DictValue& root = parsed->GetDict();
   const base::ListValue* boosts = root.FindList("boosts");
   if (!boosts || boosts->size() > kMaxBoostRows) {
+    durable_authority_unestablished_ = true;
+    LOG(ERROR) << "TangentBoosts.json has an invalid or oversized rows list; "
+                  "blocking replacement until restart";
     return;
   }
   for (const base::Value& entry : *boosts) {
     if (!entry.is_dict()) {
+      durable_authority_unestablished_ = true;
       continue;
     }
     const base::DictValue& dict = entry.GetDict();
+    const std::string* profile_key = dict.FindString("profile");
     const std::string* origin = dict.FindString("origin");
+    const base::Value* css_value = dict.Find("css");
+    const base::Value* js_value = dict.Find("js");
+    const base::Value* enabled_value = dict.Find("enabled");
     const std::string* css = dict.FindString("css");
     const std::string* js = dict.FindString("js");
-    if (!origin || origin->size() > kMaxBoostOriginBytes ||
+    if (!profile_key || profile_key->empty() ||
+        profile_key->size() > kMaxBoostProfileKeyBytes || !origin ||
+        origin->empty() ||
+        origin->size() > kMaxBoostOriginBytes ||
+        (css_value && !css_value->is_string()) ||
+        (js_value && !js_value->is_string()) ||
+        (enabled_value && !enabled_value->is_bool()) ||
         (css && css->size() > kMaxBoostCssBytes) ||
         (js && js->size() > kMaxBoostJsBytes)) {
+      durable_authority_unestablished_ = true;
       continue;
     }
-    if (FindByOrigin(*origin)) {
+    if (FindByOrigin(*profile_key, *origin)) {
       // The first row was the executable value before this hardening. Keep it
       // and discard later corrupt duplicates so every mutation still has one
       // exact per-origin target.
-      LOG(WARNING) << "TangentBoosts.json contains duplicate origin "
-                   << *origin << "; keeping the first entry";
+      LOG(WARNING) << "TangentBoosts.json contains duplicate scoped origin "
+                   << *profile_key << "/" << *origin
+                   << "; keeping the first entry";
+      durable_authority_unestablished_ = true;
       continue;
     }
     Boost boost;
+    boost.profile_key = *profile_key;
     boost.origin = *origin;
     boost.css = css ? *css : std::string();
     boost.js = js ? *js : std::string();
-    boost.enabled = dict.FindBool("enabled").value_or(true);
+    boost.enabled = enabled_value ? enabled_value->GetBool() : true;
     boosts_.push_back(std::move(boost));
   }
 }
@@ -209,15 +251,18 @@ bool BoostRegistry::Save(std::string* error) {
     *error = "Boost storage is unavailable.";
     return false;
   }
-  if (storage_read_failed_) {
+  if (durable_authority_unestablished_) {
     *error =
-        "The existing Boost registry was unreadable at startup; replacement "
-        "is blocked until restart.";
+        "The existing Boost registry authority could not be established at "
+        "startup; replacement is blocked until restart.";
     return false;
   }
   if (boosts_.size() > kMaxBoostRows ||
       std::ranges::any_of(boosts_, [](const Boost& boost) {
-        return boost.origin.size() > kMaxBoostOriginBytes ||
+        return boost.profile_key.empty() ||
+               boost.profile_key.size() > kMaxBoostProfileKeyBytes ||
+               boost.origin.empty() ||
+               boost.origin.size() > kMaxBoostOriginBytes ||
                boost.css.size() > kMaxBoostCssBytes ||
                boost.js.size() > kMaxBoostJsBytes;
       })) {
@@ -228,6 +273,7 @@ bool BoostRegistry::Save(std::string* error) {
   base::ListValue boosts;
   for (const Boost& boost : boosts_) {
     base::DictValue entry;
+    entry.Set("profile", boost.profile_key);
     entry.Set("origin", boost.origin);
     entry.Set("css", boost.css);
     entry.Set("js", boost.js);

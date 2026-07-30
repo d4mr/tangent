@@ -220,10 +220,11 @@ class SpaceRegistry : public ProfileManagerObserver {
   size_t persistence_attempts_ = 0;
   PersistenceReceipt persistence_receipt_;
   uint64_t synchronously_persisted_revision_ = 0;
-  // Set only when the storage object existed but startup could not read it.
-  // Until process restart, every write fails closed so an invented in-memory
-  // catalog can never replace durable bytes we did not observe.
-  bool storage_read_failed_ = false;
+  // True whenever startup observed a durable object but could not establish a
+  // complete catalog from it: I/O failure, size rejection, JSON failure, or
+  // structural/schema rejection. Missing storage is the only first-run case.
+  // No mutation may replace unestablished authority during this process.
+  bool durable_authority_unestablished_ = false;
   base::OneShotTimer persistence_retry_timer_;
   std::unique_ptr<ProfileDeletionRebindQueue> profile_deletion_rebind_queue_;
   base::FilePath storage_path_for_testing_;

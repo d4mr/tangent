@@ -418,17 +418,19 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   BoostRegistry* boosts = BoostRegistry::GetInstance();
   ASSERT_TRUE(boosts->boosts().empty());
   BoostMutationReceipt first = boosts->SetBoost(
-      kBoostOneOrigin, BoostOneCss(), BoostOneJs(), /*enabled=*/false);
+      profile_key_, kBoostOneOrigin, BoostOneCss(), BoostOneJs(),
+      /*enabled=*/false);
   ASSERT_EQ(first.status, BoostMutationStatus::kCommitted) << first.error;
   BoostMutationReceipt second =
-      boosts->SetBoost(kBoostTwoOrigin, std::string(), std::string(),
-                       /*enabled=*/true);
+      boosts->SetBoost(profile_key_, kBoostTwoOrigin, std::string(),
+                       std::string(), /*enabled=*/true);
   ASSERT_EQ(second.status, BoostMutationStatus::kCommitted) << second.error;
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest, BoostsRoundTripExactRows) {
   WaitForInitialProfileRestore();
-  const std::vector<Boost>& boosts = BoostRegistry::GetInstance()->boosts();
+  const std::vector<Boost> boosts =
+      BoostRegistry::GetInstance()->BoostsForProfile(profile_key_);
   ASSERT_EQ(boosts.size(), 2u);
   EXPECT_EQ(boosts[0].origin, kBoostOneOrigin);
   EXPECT_EQ(boosts[0].css, BoostOneCss());

@@ -8,6 +8,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/string_escape.h"
 #include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -93,7 +94,14 @@ void BoostTabHelper::InjectForOrigin(content::RenderFrameHost* rfh,
   if (origin.empty() || origin == "null") {
     return;
   }
-  const Boost* boost = BoostRegistry::GetInstance()->FindByOrigin(origin);
+  Profile* profile =
+      Profile::FromBrowserContext(web_contents()->GetBrowserContext());
+  if (!profile || !profile->IsRegularProfile()) {
+    return;
+  }
+  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
+  const Boost* boost =
+      BoostRegistry::GetInstance()->FindByOrigin(profile_key, origin);
   if (!boost || !boost->enabled) {
     return;
   }

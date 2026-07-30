@@ -18,10 +18,12 @@ namespace tangent {
 
 // True only when a page mutation for `boost_origin` belongs on `page_url`.
 // Kept browser-free so wrong-tab reload/reinjection routing is unit-testable.
-bool BoostOriginMatchesUrl(std::string_view boost_origin,
-                           const GURL& page_url);
+bool BoostOriginMatchesUrl(std::string_view boost_origin, const GURL& page_url);
 
 struct Boost {
+  // Explicit durable identity scope (authority LAW 1). Profile directory
+  // basename is unique inside this process's User Data domain.
+  std::string profile_key;
   std::string origin;
   std::string css;
   std::string js;
@@ -44,10 +46,10 @@ struct BoostMutationReceipt {
   bool succeeded() const { return status != BoostMutationStatus::kFailed; }
 };
 
-// Process-global registry of Boosts, persisted OUTSIDE any profile (boosts are
-// explicit per-origin, not per-profile) in User Data/TangentBoosts.json.
-// Mirrors SpaceRegistry: NoDestructor singleton, synchronous JSON load on
-// construction and Save() on every mutation.
+// Process-global persistence adapter for profile-scoped Boost authorities,
+// stored in User Data/TangentBoosts.json. Every lookup and mutation carries
+// `(profile_key, origin)` at ingress; the singleton is an I/O owner, not a
+// process-global identity scope.
 class BoostRegistry {
  public:
   using WriteCallback =
@@ -65,26 +67,32 @@ class BoostRegistry {
   ~BoostRegistry();
 
   const std::vector<Boost>& boosts() const { return boosts_; }
+  std::vector<Boost> BoostsForProfile(const std::string& profile_key) const;
 
-  // Returns the boost for `origin`, or nullptr when none exists. The pointer is
-  // valid until the next mutation.
-  const Boost* FindByOrigin(const std::string& origin) const;
+  // Returns the boost for `(profile_key, origin)`, or nullptr when none exists.
+  // The pointer is valid until the next mutation.
+  const Boost* FindByOrigin(const std::string& profile_key,
+                            const std::string& origin) const;
 
   // Upserts the boost for `origin` (creates it, or replaces css/js/enabled on
   // an existing one) and persists immediately.
-  BoostMutationReceipt SetBoost(const std::string& origin,
+  BoostMutationReceipt SetBoost(const std::string& profile_key,
+                                const std::string& origin,
                                 const std::string& css,
                                 const std::string& js,
                                 bool enabled);
 
   // Flips the enabled flag of an existing boost and persists. No-op when the
   // origin has no boost.
-  BoostMutationReceipt SetEnabled(const std::string& origin, bool enabled);
+  BoostMutationReceipt SetEnabled(const std::string& profile_key,
+                                  const std::string& origin,
+                                  bool enabled);
 
   // Removes the boost for `origin` (if any) and persists. No-op when the origin
   // has no boost. The persisted CSS/JS is dropped; an already-injected <style>
   // clears on the next document load.
-  BoostMutationReceipt RemoveBoost(const std::string& origin);
+  BoostMutationReceipt RemoveBoost(const std::string& profile_key,
+                                   const std::string& origin);
 
  private:
   BoostRegistry();
@@ -99,9 +107,11 @@ class BoostRegistry {
   std::vector<Boost> boosts_;
   base::FilePath storage_path_for_testing_;
   WriteCallback write_callback_for_testing_;
-  // An existing unreadable registry is not an empty registry. Mutations fail
-  // closed for this process so no partial invented vector can replace it.
-  bool storage_read_failed_ = false;
+  // An existing object whose complete durable truth could not be established
+  // is not an empty registry. This covers I/O, size, JSON, schema, row, and
+  // duplicate-key rejection. Mutations fail closed for this process so no
+  // partial or invented vector can replace it.
+  bool durable_authority_unestablished_ = false;
 };
 
 }  // namespace tangent

@@ -354,7 +354,9 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
   bool MoveBookmarkRow(const SpaceId& space_id,
                        const ProfileKey& profile_key,
                        const std::string& saved_id,
-                       bool favorite) override {
+                       bool favorite,
+                       std::optional<std::string> target_folder_id,
+                       std::optional<size_t> target_index) override {
     favorite_ = favorite;
     return true;
   }

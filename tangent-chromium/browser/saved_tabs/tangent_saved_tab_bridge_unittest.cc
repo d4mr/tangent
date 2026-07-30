@@ -41,6 +41,40 @@ class CountingObserver final : public TangentSavedTabBridge::Observer {
   int destroyed = 0;
 };
 
+class NestedRemovalObserver final
+    : public bookmarks::BaseBookmarkModelObserver {
+ public:
+  NestedRemovalObserver(bookmarks::BookmarkModel* model,
+                        const bookmarks::BookmarkNode* outer,
+                        const bookmarks::BookmarkNode* nested)
+      : model_(model), outer_(outer), nested_(nested) {
+    model_->AddObserver(this);
+  }
+  ~NestedRemovalObserver() override { model_->RemoveObserver(this); }
+
+  bool CanRemoveBookmarks(const bookmarks::BookmarkNode* parent,
+                          size_t old_index,
+                          const bookmarks::BookmarkNode* node,
+                          const base::Location& location) override {
+    if (node != outer_ || in_callback_) {
+      return true;
+    }
+    in_callback_ = true;
+    model_->Remove(nested_, bookmarks::metrics::BookmarkEditSource::kOther,
+                   FROM_HERE);
+    in_callback_ = false;
+    return true;
+  }
+
+  void BookmarkModelChanged() override {}
+
+ private:
+  raw_ptr<bookmarks::BookmarkModel> model_;
+  raw_ptr<const bookmarks::BookmarkNode> outer_;
+  raw_ptr<const bookmarks::BookmarkNode> nested_;
+  bool in_callback_ = false;
+};
+
 class TangentSavedTabBridgeTest : public testing::Test {
  protected:
   void SetUp() override {
@@ -271,6 +305,46 @@ TEST_F(TangentSavedTabBridgeTest,
 }
 
 TEST_F(TangentSavedTabBridgeTest,
+       MoveFavoriteToFolderCommitsMembershipAndExactPlacementTogether) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  const std::optional<base::Uuid> saved =
+      AddRow(tab_id, "https://atomic-folder-drop.example/");
+  ASSERT_TRUE(saved);
+  const std::optional<base::Uuid> folder =
+      bridge()->CreateFolder(space_id_, "Work", u"Target");
+  ASSERT_TRUE(folder);
+  const std::optional<base::Uuid> before =
+      AddRow(NewUuid(), "https://atomic-folder-before.example/");
+  const std::optional<base::Uuid> after =
+      AddRow(NewUuid(), "https://atomic-folder-after.example/");
+  ASSERT_TRUE(before);
+  ASSERT_TRUE(after);
+  ASSERT_TRUE(bridge()->MoveRow(space_id_, *before, folder, 0));
+  ASSERT_TRUE(bridge()->MoveRow(space_id_, *after, folder, 1));
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+
+  ASSERT_TRUE(bridge()->MoveFavoriteToFolder(space_id_, *saved, folder, 1));
+
+  EXPECT_TRUE(bridge()->FavoriteRows().empty());
+  const bookmarks::BookmarkNode* space = FindSpaceFolder(space_id_);
+  ASSERT_NE(space, nullptr);
+  const auto folder_it =
+      std::ranges::find(space->children(), *folder,
+                        [](const auto& child) { return child->uuid(); });
+  ASSERT_NE(folder_it, space->children().end());
+  ASSERT_EQ((*folder_it)->children().size(), 3u);
+  EXPECT_EQ((*folder_it)->children()[0]->uuid(), *before);
+  EXPECT_EQ((*folder_it)->children()[1]->uuid(), *saved);
+  EXPECT_EQ((*folder_it)->children()[2]->uuid(), *after);
+  const std::optional<TangentSavedTabBridge::Row> row =
+      bridge()->RowForSavedId(space_id_, *saved);
+  ASSERT_TRUE(row);
+  EXPECT_FALSE(row->is_favorite);
+  EXPECT_EQ(row->tab_id, tab_id);
+}
+
+TEST_F(TangentSavedTabBridgeTest,
        FavoriteTransactionSuppressionCoalescesObserverFanout) {
   WaitForModelLoad();
   const base::Uuid tab_id = NewUuid();
@@ -496,18 +570,18 @@ TEST_F(TangentSavedTabBridgeTest,
   const std::vector<TangentSavedTabBridge::Row> rows =
       bridge()->RowsForSpace(space_id_);
   EXPECT_EQ(rows.size(), 4342u);
-  EXPECT_TRUE(std::ranges::any_of(
-      rows, [&](const TangentSavedTabBridge::Row& row) {
+  EXPECT_TRUE(
+      std::ranges::any_of(rows, [&](const TangentSavedTabBridge::Row& row) {
         return row.saved_id == deep_row->uuid();
       }));
-  EXPECT_TRUE(std::ranges::any_of(
-      rows, [&](const TangentSavedTabBridge::Row& row) {
+  EXPECT_TRUE(
+      std::ranges::any_of(rows, [&](const TangentSavedTabBridge::Row& row) {
         return row.saved_id == last_wide->uuid();
       }));
 
   const base::Uuid unrelated_identity = NewUuid();
-  EXPECT_TRUE(
-      AddRow(unrelated_identity, "https://after-deep-tree.example/").has_value());
+  EXPECT_TRUE(AddRow(unrelated_identity, "https://after-deep-tree.example/")
+                  .has_value());
 
   // A tail row claiming the live UUID must resolve idempotently, never mint a
   // second bookmark with the same identity. The unrelated successful add
@@ -565,6 +639,106 @@ TEST_F(TangentSavedTabBridgeTest,
   ASSERT_TRUE(restored_live);
   EXPECT_TRUE(restored_live->is_favorite);
   EXPECT_EQ(restored_live->tab_id, live_tab);
+}
+
+TEST_F(TangentSavedTabBridgeTest,
+       RemovalBeyondTraversalCeilingIsDeclinedBeforeAuthorityChanges) {
+  WaitForModelLoad();
+  const base::Uuid live_tab = NewUuid();
+  const std::optional<base::Uuid> live_saved =
+      AddRow(live_tab, "https://bounded-removal-live.example/");
+  ASSERT_TRUE(live_saved);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *live_saved, true));
+  const bookmarks::BookmarkNode* favorites = FindFavoritesFolder();
+  ASSERT_NE(favorites, nullptr);
+  const base::Uuid favorites_id = favorites->uuid();
+  const bookmarks::BookmarkNode* folder =
+      model()->AddFolder(favorites, favorites->children().size(), u"bounded");
+  ASSERT_NE(folder, nullptr);
+  ASSERT_NE(
+      model()->AddURL(folder, 0, u"one", GURL("https://bounded-one.example/")),
+      nullptr);
+  ASSERT_NE(
+      model()->AddURL(folder, 1, u"two", GURL("https://bounded-two.example/")),
+      nullptr);
+  const std::vector<TangentSavedTabBridge::Row> rows_before =
+      bridge()->FavoriteRows();
+  ASSERT_EQ(rows_before.size(), 3u);
+  bridge()->SetTraversalNodeLimitForTesting(3);
+
+  model()->Remove(favorites, bookmarks::metrics::BookmarkEditSource::kOther,
+                  FROM_HERE);
+  task_environment_.RunUntilIdle();
+
+  const bookmarks::BookmarkNode* still_present = FindFavoritesFolder();
+  ASSERT_NE(still_present, nullptr);
+  EXPECT_EQ(still_present->uuid(), favorites_id);
+  ASSERT_EQ(still_present->children().size(), 2u);
+  const std::vector<TangentSavedTabBridge::Row> rows_after =
+      bridge()->FavoriteRows();
+  ASSERT_EQ(rows_after.size(), rows_before.size());
+  for (size_t i = 0; i < rows_before.size(); ++i) {
+    EXPECT_EQ(rows_after[i].saved_id, rows_before[i].saved_id);
+    EXPECT_EQ(rows_after[i].tab_id, rows_before[i].tab_id);
+  }
+}
+
+TEST_F(TangentSavedTabBridgeTest,
+       BulkRemovalDeclinesWholeOperationWhileTangentAuthorityExists) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  const std::optional<base::Uuid> saved =
+      AddRow(tab_id, "https://bulk-protected.example/");
+  ASSERT_TRUE(saved);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+  const bookmarks::BookmarkNode* ordinary =
+      model()->AddURL(model()->bookmark_bar_node(), 0, u"ordinary",
+                      GURL("https://ordinary-bookmark.example/"));
+  ASSERT_NE(ordinary, nullptr);
+  const base::Uuid ordinary_id = ordinary->uuid();
+
+  model()->RemoveAllUserBookmarks(FROM_HERE);
+  task_environment_.RunUntilIdle();
+
+  ASSERT_NE(FindTangentRoot(), nullptr);
+  ASSERT_NE(FindFavoritesFolder(), nullptr);
+  ASSERT_EQ(bridge()->FavoriteRows().size(), 1u);
+  EXPECT_EQ(bridge()->FavoriteRows()[0].saved_id, *saved);
+  ASSERT_EQ(model()->bookmark_bar_node()->children().size(), 1u);
+  EXPECT_EQ(model()->bookmark_bar_node()->children()[0]->uuid(), ordinary_id);
+}
+
+TEST_F(TangentSavedTabBridgeTest,
+       NestedForeignRemovalCannotClobberOuterFavoritePreflight) {
+  WaitForModelLoad();
+  const base::Uuid tab_id = NewUuid();
+  const std::optional<base::Uuid> saved =
+      AddRow(tab_id, "https://nested-preflight.example/");
+  ASSERT_TRUE(saved);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *saved, true));
+  const bookmarks::BookmarkNode* favorites = FindFavoritesFolder();
+  ASSERT_NE(favorites, nullptr);
+  const base::Uuid favorites_id = favorites->uuid();
+  const bookmarks::BookmarkNode* ordinary = model()->AddURL(
+      model()->bookmark_bar_node(), 0, u"nested foreign removal",
+      GURL("https://nested-ordinary.example/"));
+  ASSERT_NE(ordinary, nullptr);
+  const base::Uuid ordinary_id = ordinary->uuid();
+  NestedRemovalObserver nested_removal(model(), favorites, ordinary);
+
+  model()->Remove(favorites, bookmarks::metrics::BookmarkEditSource::kOther,
+                  FROM_HERE);
+  task_environment_.RunUntilIdle();
+
+  EXPECT_EQ(model()->GetNodeByUuid(
+                ordinary_id, bookmarks::BookmarkModel::NodeTypeForUuidLookup::
+                                 kLocalOrSyncableNodes),
+            nullptr);
+  const bookmarks::BookmarkNode* restored = FindFavoritesFolder();
+  ASSERT_NE(restored, nullptr);
+  EXPECT_EQ(restored->uuid(), favorites_id);
+  ASSERT_EQ(bridge()->FavoriteRows().size(), 1u);
+  EXPECT_EQ(bridge()->FavoriteRows()[0].saved_id, *saved);
 }
 
 TEST_F(TangentSavedTabBridgeTest, RowsForSpaceEmitsFoldersDepthFirst) {
@@ -993,8 +1167,7 @@ TEST_F(TangentSavedTabBridgeTest,
   const bookmarks::BookmarkNode* restored = FindFavoritesFolder();
   ASSERT_NE(restored, nullptr);
   EXPECT_EQ(restored->uuid(), folder_id);
-  const std::vector<TangentSavedTabBridge::Row> rows =
-      bridge()->FavoriteRows();
+  const std::vector<TangentSavedTabBridge::Row> rows = bridge()->FavoriteRows();
   ASSERT_EQ(rows.size(), 2u);
   EXPECT_EQ(rows[0].saved_id, *first);
   EXPECT_EQ(rows[0].tab_id, first_tab);

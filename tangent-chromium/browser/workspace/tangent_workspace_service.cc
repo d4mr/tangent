@@ -77,9 +77,9 @@ using workspace::NativePresentationVerification;
 using workspace::PreparedHost;
 using workspace::PresentationReplaceResult;
 using workspace::ProfileKey;
+using workspace::SavedRowSpaceMoveReceipt;
 using workspace::SavedSpaceLiveMoveReceipt;
 using workspace::SavedSpaceLiveResolution;
-using workspace::SavedRowSpaceMoveReceipt;
 using workspace::SpaceId;
 using workspace::SpaceRecord;
 using workspace::SpaceSeed;
@@ -942,10 +942,8 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     const std::optional<FavoriteLiveMoveReceipt> recovered =
         MoveTabModelBetweenFavoriteHosts(
             wrong_host, durable_host, space_id, profile_key, tab_id,
-            durable_favorite, /*activate_target=*/false,
-            prepared_space_host);
-    if (recovered &&
-        ResolveTabInHost(durable_host, tab_id) == wrong_contents &&
+            durable_favorite, /*activate_target=*/false, prepared_space_host);
+    if (recovered && ResolveTabInHost(durable_host, tab_id) == wrong_contents &&
         !ResolveTabInHost(wrong_host, tab_id)) {
       return true;
     }
@@ -959,7 +957,9 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
   bool MoveBookmarkRow(const SpaceId& space_id,
                        const ProfileKey& profile_key,
                        const std::string& saved_id,
-                       bool favorite) override {
+                       bool favorite,
+                       std::optional<std::string> target_folder_id,
+                       std::optional<size_t> target_index) override {
     Profile* profile = LoadedProfileForKey(profile_key.value());
     TangentSavedTabBridge* bridge =
         TangentSavedTabBridge::GetForProfile(profile);
@@ -970,8 +970,24 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     }
     const std::optional<SpaceRecord> space =
         TangentWorkspaceService::GetInstance()->FindSpace(space_id.value());
-    if (!bridge->SetFavorite(space_uuid, space ? space->name : std::string(),
-                             saved_uuid, favorite)) {
+    bool moved = false;
+    if (target_folder_id && !favorite) {
+      std::optional<base::Uuid> folder_uuid;
+      if (!target_folder_id->empty()) {
+        base::Uuid parsed = base::Uuid::ParseLowercase(*target_folder_id);
+        if (!parsed.is_valid()) {
+          return false;
+        }
+        folder_uuid = parsed;
+      }
+      moved = bridge->MoveFavoriteToFolder(space_uuid, saved_uuid, folder_uuid,
+                                           target_index);
+    } else {
+      moved =
+          bridge->SetFavorite(space_uuid, space ? space->name : std::string(),
+                              saved_uuid, favorite);
+    }
+    if (!moved) {
       return false;
     }
     const std::optional<TangentSavedTabBridge::Row> committed =
@@ -1167,8 +1183,7 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
         receipt->target_folder_created};
   }
 
-  bool UndoSavedRowMove(
-      const SavedRowSpaceMoveReceipt& receipt) override {
+  bool UndoSavedRowMove(const SavedRowSpaceMoveReceipt& receipt) override {
     Profile* profile = LoadedProfileForKey(receipt.profile_key.value());
     if (!profile) {
       return false;
@@ -1184,8 +1199,7 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
         !target_parent_id.is_valid()) {
       return false;
     }
-    return bridge->UndoRowBetweenSpaces(
-        TangentSavedTabBridge::SpaceMoveReceipt{
+    return bridge->UndoRowBetweenSpaces(TangentSavedTabBridge::SpaceMoveReceipt{
             saved_id, source_parent_id, target_parent_id, receipt.source_index,
             receipt.target_index, receipt.target_folder_created});
   }
@@ -1195,13 +1209,13 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
   }
 
  private:
-  std::optional<FavoriteLiveMoveReceipt> Move(const SpaceId& space_id,
+  std::optional<FavoriteLiveMoveReceipt> Move(
+      const SpaceId& space_id,
                                               const ProfileKey& profile_key,
                                               const TabId& tab_id,
                                               bool favorite,
                                               bool activate_target,
-                                              std::optional<HostHandle>
-                                                  prepared_space_host) {
+      std::optional<HostHandle> prepared_space_host) {
     Profile* profile = LoadedProfileForKey(profile_key.value());
     if (!profile) {
       return std::nullopt;
@@ -1216,10 +1230,9 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
         TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
     Browser* source = favorite ? space_host : favorites_host;
     Browser* target = favorite ? favorites_host : space_host;
-    return MoveTabModelBetweenFavoriteHosts(source, target, space_id,
-                                            profile_key, tab_id, favorite,
-                                            activate_target,
-                                            prepared_space_host);
+    return MoveTabModelBetweenFavoriteHosts(
+        source, target, space_id, profile_key, tab_id, favorite,
+        activate_target, prepared_space_host);
   }
 };
 
@@ -2321,6 +2334,18 @@ void TangentWorkspaceService::SetFavorite(const std::string& space_id,
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->SetFavorite(SpaceId(space_id), saved_id, TabId(tab_id),
                             favorite, std::move(callback));
+}
+
+void TangentWorkspaceService::MoveFavoriteToFolder(
+    const std::string& space_id,
+    const std::string& saved_id,
+    const std::string& tab_id,
+    const std::string& folder_id,
+    std::optional<size_t> index,
+    FavoriteMutationCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->MoveFavoriteToFolder(SpaceId(space_id), saved_id, TabId(tab_id),
+                                     folder_id, index, std::move(callback));
 }
 
 void TangentWorkspaceService::RemoveSavedRow(

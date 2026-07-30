@@ -31,6 +31,17 @@ PATCHES = []
 # first, then let the current minimal tuple below apply uniformly.
 TRANSITIONS = [
     (
+        "chrome/browser/ui/views/frame/browser_window_factory.cc",
+        "#elif BUILDFLAG(IS_MAC)\n"
+        "  // Tangent: only ordinary browser windows are GPUI viewports.\n"
+        "  // DevTools, popups, and apps retain their complete stock frame.\n"
+        "  view = browser->is_type_normal()\n"
+        "             ? static_cast<BrowserView*>(\n"
+        "                   new tangent::TangentBrowserView(browser))\n"
+        "             : new BrowserView(browser);\n",
+        "",
+    ),
+    (
         "chrome/browser/ui/startup/startup_browser_creator.cc",
         "  // Tangent: startup opens exactly one visible window — the primary\n"
         "  // profile's (docs/cross-profile-spaces.md rule 5c). Keep Chromium's\n",
@@ -301,16 +312,100 @@ EDITS = [
     ),
     (
         "chrome/browser/ui/views/frame/browser_window_factory.cc",
+        '#include "chrome/browser/ui/views/frame/browser_view.h"\n',
+        '#include "chrome/browser/ui/views/frame/browser_view.h"\n'
+        '#include "chrome/browser/profiles/profile.h"\n',
+        "chrome/browser/profiles/profile.h",
+    ),
+    (
+        "components/bookmarks/browser/bookmark_model_observer.h",
+        "  virtual void OnWillRemoveBookmarks(const BookmarkNode* parent,\n",
+        "  // A bounded authority adapter may veto before BookmarkModel mutates.\n"
+        "  // This is prevention, not observer rollback: false means no removal\n"
+        "  // notification, durable write, or undo entry is produced.\n"
+        "  virtual bool CanRemoveBookmarks(const BookmarkNode* parent,\n"
+        "                                  size_t old_index,\n"
+        "                                  const BookmarkNode* node,\n"
+        "                                  const base::Location& location);\n"
+        "\n"
+        "  virtual void OnWillRemoveBookmarks(const BookmarkNode* parent,\n",
+        "virtual bool CanRemoveBookmarks",
+    ),
+    (
+        "components/bookmarks/browser/bookmark_model_observer.h",
+        "  virtual void OnWillRemoveAllUserBookmarks(const base::Location& location) {}\n",
+        "  // Same pre-mutation veto for the bulk gateway. An observer that owns\n"
+        "  // protected durable structure may decline the whole operation.\n"
+        "  virtual bool CanRemoveAllUserBookmarks(\n"
+        "      const base::Location& location);\n"
+        "  virtual void OnWillRemoveAllUserBookmarks(const base::Location& location) {}\n",
+        "virtual bool CanRemoveAllUserBookmarks",
+    ),
+    (
+        "components/bookmarks/browser/bookmark_model.cc",
+        "  if (notify_observers) {\n"
+        "    for (BookmarkModelObserver& observer : observers_) {\n"
+        "      observer.OnWillRemoveBookmarks(parent, index, node, location);\n",
+        "  if (notify_observers) {\n"
+        "    for (BookmarkModelObserver& observer : observers_) {\n"
+        "      if (!observer.CanRemoveBookmarks(parent, index, node, location)) {\n"
+        "        return;\n"
+        "      }\n"
+        "    }\n"
+        "    for (BookmarkModelObserver& observer : observers_) {\n"
+        "      observer.OnWillRemoveBookmarks(parent, index, node, location);\n",
+        "observer.CanRemoveBookmarks",
+    ),
+    (
+        "components/bookmarks/browser/bookmark_model.cc",
+        "  std::set<GURL> removed_urls;\n"
+        "  struct RemoveNodeData {\n",
+        "  for (BookmarkModelObserver& observer : observers_) {\n"
+        "    if (!observer.CanRemoveAllUserBookmarks(location)) {\n"
+        "      return;\n"
+        "    }\n"
+        "  }\n"
+        "\n"
+        "  std::set<GURL> removed_urls;\n"
+        "  struct RemoveNodeData {\n",
+        "observer.CanRemoveAllUserBookmarks",
+    ),
+    (
+        "components/bookmarks/browser/bookmark_model.cc",
+        "namespace bookmarks {\n",
+        "namespace bookmarks {\n"
+        "\n"
+        "bool BookmarkModelObserver::CanRemoveBookmarks(\n"
+        "    const BookmarkNode* parent,\n"
+        "    size_t old_index,\n"
+        "    const BookmarkNode* node,\n"
+        "    const base::Location& location) {\n"
+        "  return true;\n"
+        "}\n"
+        "\n"
+        "bool BookmarkModelObserver::CanRemoveAllUserBookmarks(\n"
+        "    const base::Location& location) {\n"
+        "  return true;\n"
+        "}\n",
+        "BookmarkModelObserver::CanRemoveBookmarks",
+    ),
+    (
+        "chrome/browser/ui/views/frame/browser_window_factory.cc",
         "  view = new BrowserViewAsh(browser);\n",
         "  view = new BrowserViewAsh(browser);\n"
         "#elif BUILDFLAG(IS_MAC)\n"
-        "  // Tangent: only ordinary browser windows are GPUI viewports.\n"
-        "  // DevTools, popups, and apps retain their complete stock frame.\n"
-        "  view = browser->is_type_normal()\n"
+        "  // Tangent: only ordinary regular-profile browser windows are GPUI\n"
+        "  // workspace viewports. Incognito and Guest TYPE_NORMAL windows own\n"
+        "  // off-the-record TabStripModels and must retain stock profile chrome;\n"
+        "  // registering either as a viewport would attach regular-profile space\n"
+        "  // contents across the privacy boundary. DevTools, popups, and apps\n"
+        "  // likewise retain their complete stock frame.\n"
+        "  view = browser->is_type_normal() &&\n"
+        "                 browser->profile()->IsRegularProfile()\n"
         "             ? static_cast<BrowserView*>(\n"
         "                   new tangent::TangentBrowserView(browser))\n"
         "             : new BrowserView(browser);\n",
-        "only ordinary browser windows are GPUI viewports",
+        "only ordinary regular-profile browser windows are GPUI",
     ),
     (
         "chrome/browser/ui/browser_command_controller.cc",

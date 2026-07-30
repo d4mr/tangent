@@ -217,6 +217,12 @@ class TangentWorkspaceService {
                    const std::string& tab_id,
                    bool favorite,
                    FavoriteMutationCallback callback = {});
+  void MoveFavoriteToFolder(const std::string& space_id,
+                            const std::string& saved_id,
+                            const std::string& tab_id,
+                            const std::string& folder_id,
+                            std::optional<size_t> index,
+                            FavoriteMutationCallback callback = {});
   void RemoveSavedRow(const std::string& space_id,
                       const std::string& saved_id,
                       const std::string& tab_id,

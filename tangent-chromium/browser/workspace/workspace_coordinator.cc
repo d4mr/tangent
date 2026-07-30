@@ -382,6 +382,23 @@ void WorkspaceCoordinator::SetFavorite(SpaceId space_id,
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetFavorite,
                          weak_factory_.GetWeakPtr(), std::move(space_id),
                          std::move(saved_id), std::move(tab_id), favorite,
+                         std::nullopt, std::nullopt, std::move(callback)),
+          scope);
+}
+
+void WorkspaceCoordinator::MoveFavoriteToFolder(
+    SpaceId space_id,
+    std::string saved_id,
+    TabId tab_id,
+    std::string folder_id,
+    std::optional<size_t> index,
+    FavoriteMutationCallback callback) {
+  const SpaceId scope = space_id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetFavorite,
+                         weak_factory_.GetWeakPtr(), std::move(space_id),
+                         std::move(saved_id), std::move(tab_id),
+                         /*favorite=*/false,
+                         std::make_optional(std::move(folder_id)), index,
                          std::move(callback)),
           scope);
 }
@@ -531,8 +548,7 @@ bool WorkspaceCoordinator::IsBlockedByPendingRebind(
   if (space_id && *space_id == pending_rebind_->space_id) {
     return true;
   }
-  if (secondary_space_id &&
-      *secondary_space_id == pending_rebind_->space_id) {
+  if (secondary_space_id && *secondary_space_id == pending_rebind_->space_id) {
     return true;
   }
   if (profile_key && *profile_key == pending_rebind_->old_profile_key) {
@@ -2041,6 +2057,8 @@ void WorkspaceCoordinator::ReduceSetFavorite(
     std::string saved_id,
     TabId tab_id,
     bool favorite,
+    std::optional<std::string> target_folder_id,
+    std::optional<size_t> target_index,
     FavoriteMutationCallback callback) {
   const auto finish = [&callback](FavoriteMutationOutcome outcome) {
     if (callback) {
@@ -2064,7 +2082,14 @@ void WorkspaceCoordinator::ReduceSetFavorite(
   }
   const bool live_needs_move =
       resolved.live_is_favorite && *resolved.live_is_favorite != favorite;
-  const bool durable_needs_move = resolved.is_favorite != favorite;
+  const bool placement_requested = target_folder_id.has_value();
+  if (placement_requested && favorite) {
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(FavoriteMutationOutcome::kInvalidRequest);
+    return;
+  }
+  const bool durable_needs_move =
+      resolved.is_favorite != favorite || placement_requested;
   if (!live_needs_move && !durable_needs_move) {
     // Idempotent requests still honor the failure-to-UI/snap-back contract.
     favorite_backend_->SyncSavedTabs(profile_key);
@@ -2097,8 +2122,7 @@ void WorkspaceCoordinator::ReduceSetFavorite(
   if (live_needs_move) {
     live_move_receipt = favorite_backend_->MoveLiveInstance(
         space_id, profile_key, tab_id, favorite, activate_target,
-        prepared.space_host
-            ? std::make_optional(prepared.space_host->handle)
+        prepared.space_host ? std::make_optional(prepared.space_host->handle)
             : std::nullopt);
     if (!live_move_receipt) {
       favorite_backend_->EndProjectionSuppression(profile_key);
@@ -2108,7 +2132,8 @@ void WorkspaceCoordinator::ReduceSetFavorite(
     }
   }
   if (durable_needs_move && !favorite_backend_->MoveBookmarkRow(
-                                space_id, profile_key, saved_id, favorite)) {
+                                space_id, profile_key, saved_id, favorite,
+                                target_folder_id, target_index)) {
     if (live_move_receipt &&
         !favorite_backend_->UndoLiveInstanceMove(*live_move_receipt)) {
       if (displayed) {
@@ -2317,8 +2342,7 @@ void WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemovals(
     return left.value() < right.value();
   });
   if (std::ranges::adjacent_find(tab_ids) != tab_ids.end() ||
-      std::ranges::any_of(tab_ids,
-                          [](const TabId& tab_id) {
+      std::ranges::any_of(tab_ids, [](const TabId& tab_id) {
                             return tab_id.value().empty();
                           })) {
     favorite_backend_->SyncSavedTabs(profile_key);
@@ -2335,8 +2359,8 @@ void WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemovals(
   std::vector<DemotionPlan> plans;
   plans.reserve(tab_ids.size());
   std::vector<HostHandle> uncommitted_prepared_hosts;
-  const auto retire_uncommitted_prepared_hosts =
-      [&uncommitted_prepared_hosts, this]() {
+  const auto retire_uncommitted_prepared_hosts = [&uncommitted_prepared_hosts,
+                                                  this]() {
         for (HostHandle host : uncommitted_prepared_hosts) {
           host_backend_->RetireHost(host);
         }
@@ -2414,8 +2438,7 @@ void WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemovals(
                               prepared.space_host->handle)) {
       uncommitted_prepared_hosts.push_back(prepared.space_host->handle);
     }
-    plans.push_back(
-        {tab_id, target->id, displayed && displayed->focused,
+    plans.push_back({tab_id, target->id, displayed && displayed->focused,
          prepared.space_host});
   }
 
@@ -2456,8 +2479,8 @@ void WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemovals(
         candidate.DisplayingViewport(profile_key, plan.tab_id);
     if (displaying &&
         candidate.SetDisplayedTab(
-            displaying->id,
-            DisplayedTab{plan.tab_id, /*is_favorite=*/false}) != Status::kOk) {
+            displaying->id, DisplayedTab{plan.tab_id, /*is_favorite=*/false}) !=
+            Status::kOk) {
       retire_uncommitted_prepared_hosts();
       favorite_backend_->SyncSavedTabs(profile_key);
       finish(FavoriteMutationOutcome::kInvalidRequest);
@@ -2480,12 +2503,11 @@ void WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemovals(
         favorite_backend_->MoveLiveInstance(
             plan.target_space_id, profile_key, plan.tab_id,
             /*favorite=*/false, plan.activate_target,
-            plan.prepared_host
-                ? std::make_optional(plan.prepared_host->handle)
+            plan.prepared_host ? std::make_optional(plan.prepared_host->handle)
                 : std::nullopt);
     if (!receipt || receipt->space_id != plan.target_space_id ||
-        receipt->profile_key != profile_key ||
-        receipt->tab_id != plan.tab_id || receipt->moved_to_favorite) {
+        receipt->profile_key != profile_key || receipt->tab_id != plan.tab_id ||
+        receipt->moved_to_favorite) {
       all_effects_verified = false;
       break;
     }
@@ -2577,8 +2599,7 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
   if (demote_live) {
     live_move_receipt = favorite_backend_->MoveLiveInstance(
         space_id, profile_key, tab_id, /*favorite=*/false, activate_target,
-        prepared.space_host
-            ? std::make_optional(prepared.space_host->handle)
+        prepared.space_host ? std::make_optional(prepared.space_host->handle)
             : std::nullopt);
   }
   if (demote_live && !live_move_receipt) {
@@ -2600,7 +2621,8 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
           favorite_backend_->RecoverLiveInstanceToDurableState(
               space_id, profile_key, tab_id, resolved.is_favorite);
       if (!recovered) {
-        LOG(ERROR) << "tangent-diag: saved-row removal rollback and fail-closed "
+        LOG(ERROR)
+            << "tangent-diag: saved-row removal rollback and fail-closed "
                       "forward recovery both failed tab="
                    << tab_id.value();
       }

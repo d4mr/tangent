@@ -16,9 +16,11 @@
 #include <utility>
 
 #include "base/apple/bundle_locations.h"
+#include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/logging.h"
+#include "base/no_destructor.h"
 #include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
 #include "tangent/browser/tangent_switches.h"
@@ -721,6 +723,8 @@ struct TangentGpuiApi {
 
 void* g_dylib_handle = nullptr;
 TangentGpuiApi g_api;
+base::NoDestructor<base::RepeatingCallback<void(double)>>
+    g_backing_scale_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -826,8 +830,7 @@ bool LoadGpuiBridgeDylib() {
   // its old GPUI image mmapped while an updater installs and selects a new
   // version; a loose Contents/Frameworks dylib could instead be replaced
   // underneath the process and fault it with SIGBUS.
-  const base::FilePath framework_bundle =
-      base::apple::FrameworkBundlePath();
+  const base::FilePath framework_bundle = base::apple::FrameworkBundlePath();
   if (!framework_bundle.empty()) {
     search_paths.push_back(framework_bundle.Append("Libraries")
                                .Append("libtangent_ui.dylib")
@@ -1346,6 +1349,17 @@ void PositionTrafficLights(NSWindow* window) {
   }
 }
 
+void PushBackingScale(void* handle, NSWindow* window) {
+  if (!handle || !window || !g_api.window_set_scale) {
+    return;
+  }
+  const double scale = [window backingScaleFactor];
+  g_api.window_set_scale(handle, scale);
+  if (*g_backing_scale_callback_for_testing) {
+    g_backing_scale_callback_for_testing->Run(scale);
+  }
+}
+
 void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
   PositionTrafficLights(ns_window);
   if (!g_traffic_light_observers) {
@@ -1354,21 +1368,29 @@ void InstallTrafficLightPositioner(void* handle, NSWindow* ns_window) {
   NSMutableArray* tokens = [NSMutableArray array];
   for (NSNotificationName name in @[
          NSWindowDidResizeNotification, NSWindowDidBecomeKeyNotification,
-         NSWindowDidExitFullScreenNotification
+         NSWindowDidExitFullScreenNotification,
+         NSWindowDidChangeBackingPropertiesNotification
        ]) {
-    [tokens addObject:[NSNotificationCenter.defaultCenter
-                          addObserverForName:name
-                                      object:ns_window
-                                       queue:nil
-                                  usingBlock:^(NSNotification* notification) {
-                                    // The window comes from the notification
-                                    // itself — the block captures nothing, so
-                                    // no retain cycle regardless of ARC mode.
-                                    NSWindow* window = notification.object;
-                                    if (window) {
-                                      PositionTrafficLights(window);
-                                    }
-                                  }]];
+    id token = [NSNotificationCenter.defaultCenter
+        addObserverForName:name
+                    object:ns_window
+                     queue:nil
+                usingBlock:^(NSNotification* notification) {
+                  NSWindow* window = notification.object;
+                  if (!window) {
+                    return;
+                  }
+                  if ([notification.name
+                          isEqualToString:
+                              NSWindowDidChangeBackingPropertiesNotification]) {
+                    // The opaque GPUI handle is not an Objective-C owner, so
+                    // capturing it cannot retain the window.
+                    PushBackingScale(handle, window);
+                  } else {
+                    PositionTrafficLights(window);
+                  }
+                }];
+    [tokens addObject:token];
   }
   g_traffic_light_observers[[NSValue valueWithPointer:handle]] = tokens;
 }
@@ -1842,16 +1864,18 @@ void ResizeGpuiBridgeMac(uintptr_t handle,
   if (handle && g_api.window_resized) {
     g_api.window_resized(reinterpret_cast<void*>(handle), width, height);
   }
-  // Scale can change when the window moves between displays; resizes
-  // accompany that. (TODO(tangent): observe
-  // NSWindowDidChangeBackingPropertiesNotification for same-size moves.)
-  if (handle && g_api.window_set_scale && widget) {
+  // Keep the resize path as an eager refresh; same-size display moves arrive
+  // independently through NSWindowDidChangeBackingPropertiesNotification.
+  if (handle && widget) {
     NSWindow* ns_window = widget->GetNativeWindow().GetNativeNSWindow();
-    if (ns_window) {
-      g_api.window_set_scale(reinterpret_cast<void*>(handle),
-                             [ns_window backingScaleFactor]);
-    }
+    PushBackingScale(reinterpret_cast<void*>(handle), ns_window);
   }
+}
+
+void SetBackingScaleCallbackForTesting(
+    base::RepeatingCallback<void(double)> callback) {
+  CHECK_IS_TEST();
+  *g_backing_scale_callback_for_testing = std::move(callback);
 }
 
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {

@@ -164,6 +164,40 @@ TEST(SpaceRegistryTest,
 }
 
 TEST(SpaceRegistryTest,
+     ExistingReadableButInvalidCatalogBlocksEveryReplacementAttempt) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath storage_path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  const std::string corrupt_bytes =
+      R"json({"spaces":[{"id":"not-a-uuid","profile":"Default"}]})json";
+  ASSERT_TRUE(base::WriteFile(storage_path, corrupt_bytes));
+
+  size_t write_calls = 0;
+  std::unique_ptr<SpaceRegistry> registry = SpaceRegistry::CreateForTesting(
+      storage_path,
+      base::BindRepeating(
+          [](size_t* write_calls, const base::FilePath&, std::string_view) {
+            ++*write_calls;
+            return true;
+          },
+          &write_calls));
+  workspace::WorkspaceSnapshot invented;
+  invented.revision = 1;
+  invented.spaces.push_back(
+      {workspace::SpaceId("22222222-2222-4222-8222-222222222222"),
+       workspace::ProfileKey("Default"), "Invented", "phosphor:house"});
+  std::string error;
+
+  EXPECT_FALSE(registry->PersistSnapshotNow(invented, &error));
+  EXPECT_FALSE(error.empty());
+  EXPECT_EQ(write_calls, 0u);
+  std::string after;
+  ASSERT_TRUE(base::ReadFileToString(storage_path, &after));
+  EXPECT_EQ(after, corrupt_bytes);
+}
+
+TEST(SpaceRegistryTest,
      DefaultDeletionUsesAnAvailableProfileEvenWhenNoSpaceReferencesIt) {
   workspace::WorkspaceSnapshot snapshot;
   snapshot.spaces.push_back(

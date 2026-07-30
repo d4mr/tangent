@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "base/functional/callback.h"
+
 namespace gfx {
 class Rect;
 class RectF;
@@ -118,6 +120,10 @@ void ResizeGpuiBridgeMac(uintptr_t handle,
                          views::Widget* widget,
                          double width,
                          double height);
+
+// Browser-test receipt for the AppKit backing-properties observer.
+void SetBackingScaleCallbackForTesting(
+    base::RepeatingCallback<void(double)> callback);
 
 // While the palette overlay is open, the GPUI host NSView captures mouse
 // events itself (the web-content NSView underneath would swallow clicks on

@@ -139,8 +139,8 @@
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 #include "tangent/browser/ui/views/tangent_history_controller.h"
 #include "tangent/browser/ui/views/tangent_image_ingest.h"
-#include "tangent/browser/ui/views/tangent_profile_scoped_key.h"
 #include "tangent/browser/ui/views/tangent_palette_autocomplete_controller.h"
+#include "tangent/browser/ui/views/tangent_profile_scoped_key.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_projection.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
@@ -599,8 +599,7 @@ class TangentMediaController {
                     content::WebContents* contents)
         : content::WebContentsObserver(contents), controller_(controller) {
       tab_id_ = TangentTabId::GetOrCreate(contents).AsLowercaseString();
-      profile_key_ =
-          Profile::FromBrowserContext(contents->GetBrowserContext())
+      profile_key_ = Profile::FromBrowserContext(contents->GetBrowserContext())
               ->GetBaseName()
               .AsUTF8Unsafe();
       title_ = base::UTF16ToUTF8(contents->GetTitle());
@@ -765,8 +764,8 @@ class TangentMediaController {
       return;
     }
     if (!latest) {
-      WindowSetMediaGpuiMac(owner_->gpui_handle_, nullptr, "", "", false,
-                            false, false, {});
+      WindowSetMediaGpuiMac(owner_->gpui_handle_, nullptr, "", "", false, false,
+                            false, {});
       return;
     }
     const base::Uuid uuid = ParseTabUuid(latest->tab_id());
@@ -774,10 +773,10 @@ class TangentMediaController {
       return;
     }
     const std::array<uint8_t, 16> bytes = TangentTabId::ToBytes(uuid);
-    WindowSetMediaGpuiMac(
-        owner_->gpui_handle_, &bytes, latest->profile_key(),
-        latest->display_title(), latest->playing(), latest->can_previous(),
-        latest->can_next(), latest->artwork_or_favicon());
+    WindowSetMediaGpuiMac(owner_->gpui_handle_, &bytes, latest->profile_key(),
+                          latest->display_title(), latest->playing(),
+                          latest->can_previous(), latest->can_next(),
+                          latest->artwork_or_favicon());
 #endif
   }
 
@@ -3006,9 +3005,15 @@ void TangentBrowserView::HandleBoostEditorRequested(const base::DictValue&) {
   if (origin.empty() || origin == "null") {
     return;
   }
+  Profile* profile = DisplayedProfile();
+  if (!profile || !profile->IsRegularProfile()) {
+    return;
+  }
+  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
   std::string css;
   bool enabled = true;
-  if (const Boost* boost = BoostRegistry::GetInstance()->FindByOrigin(origin)) {
+  if (const Boost* boost =
+          BoostRegistry::GetInstance()->FindByOrigin(profile_key, origin)) {
     css = boost->css;
     enabled = boost->enabled;
   }
@@ -3033,8 +3038,13 @@ void TangentBrowserView::HandleBoostSaved(const base::DictValue& event) {
   if (!origin || !generation) {
     return;
   }
+  Profile* profile = DisplayedProfile();
+  if (!profile || !profile->IsRegularProfile()) {
+    return;
+  }
+  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
   const BoostMutationReceipt receipt = BoostRegistry::GetInstance()->SetBoost(
-      *origin, css ? *css : std::string(), std::string(),
+      profile_key, *origin, css ? *css : std::string(), std::string(),
       enabled.value_or(true));
   if (!receipt.succeeded()) {
     WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation,
@@ -3042,8 +3052,7 @@ void TangentBrowserView::HandleBoostSaved(const base::DictValue& event) {
     SurfaceBoostPersistenceFailure(receipt.error);
     return;
   }
-  WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation,
-                                      true);
+  WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation, true);
   if (content::WebContents* wc = EffectiveActiveWebContents();
       wc && BoostOriginMatchesUrl(*origin, wc->GetLastCommittedURL())) {
     if (BoostTabHelper* helper = BoostTabHelper::FromWebContents(wc)) {
@@ -3067,8 +3076,13 @@ void TangentBrowserView::HandleBoostToggled(const base::DictValue& event) {
   if (!origin || !enabled) {
     return;
   }
+  Profile* profile = DisplayedProfile();
+  if (!profile || !profile->IsRegularProfile()) {
+    return;
+  }
+  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
   const BoostMutationReceipt receipt =
-      BoostRegistry::GetInstance()->SetEnabled(*origin, *enabled);
+      BoostRegistry::GetInstance()->SetEnabled(profile_key, *origin, *enabled);
   if (!receipt.succeeded()) {
     if (generation) {
       WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation,
@@ -3103,8 +3117,13 @@ void TangentBrowserView::HandleBoostDeleted(const base::DictValue& event) {
   if (!origin) {
     return;
   }
+  Profile* profile = DisplayedProfile();
+  if (!profile || !profile->IsRegularProfile()) {
+    return;
+  }
+  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
   const BoostMutationReceipt receipt =
-      BoostRegistry::GetInstance()->RemoveBoost(*origin);
+      BoostRegistry::GetInstance()->RemoveBoost(profile_key, *origin);
   if (!receipt.succeeded()) {
     SurfaceBoostPersistenceFailure(receipt.error);
     PushBoostsToGpui();
@@ -5590,6 +5609,17 @@ void TangentBrowserView::HandleSavedTabMovedToFolder(
   if (index && *index >= 0) {
     position = static_cast<size_t>(*index);
   }
+  const std::optional<TangentSavedTabBridge::Row> row =
+      bridge->RowForSavedId(space_id, guid);
+  if (row && row->is_favorite && !row->is_folder && row->tab_id.is_valid()) {
+    // One durable intent crosses the UI boundary. The coordinator holds it
+    // behind any profile rebind, moves the live instance with an exact receipt,
+    // then moves the BookmarkModel row directly into this parent/index.
+    TangentWorkspaceService::GetInstance()->MoveFavoriteToFolder(
+        ActiveSpaceIdString(), guid.AsLowercaseString(),
+        row->tab_id.AsLowercaseString(), folder_id, position);
+    return;
+  }
   if (bridge->MoveRow(space_id, guid, folder, position)) {
     SyncSavedTabsToAllWindows();
   }
@@ -5750,7 +5780,14 @@ void TangentBrowserView::PushBoostsToGpui() {
   if (!gpui_handle_) {
     return;
   }
-  const std::vector<Boost>& boosts = BoostRegistry::GetInstance()->boosts();
+  Profile* profile = DisplayedProfile();
+  if (!profile || !profile->IsRegularProfile()) {
+    SetBoostsListGpuiMac(gpui_handle_, {});
+    return;
+  }
+  const std::vector<Boost> boosts =
+      BoostRegistry::GetInstance()->BoostsForProfile(
+          profile->GetBaseName().AsUTF8Unsafe());
   std::vector<GpuiBoostRowInfo> rows;
   rows.reserve(boosts.size());
   for (const Boost& boost : boosts) {

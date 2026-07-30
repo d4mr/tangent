@@ -216,6 +216,12 @@ class TangentSavedTabBridge final
                const base::Uuid& saved_id,
                const std::optional<base::Uuid>& folder_id,
                std::optional<size_t> index);
+  // One BookmarkModel effect for favorite → saved folder. Both the favorite
+  // source and requested destination are validated before the node moves.
+  bool MoveFavoriteToFolder(const base::Uuid& space_id,
+                            const base::Uuid& saved_id,
+                            const std::optional<base::Uuid>& folder_id,
+                            std::optional<size_t> index);
 
   // Extension tabs.move is a Tangent-authored cross-authority transaction,
   // unlike BookmarkNodeMoved reconciliation where the durable move happened
@@ -247,6 +253,9 @@ class TangentSavedTabBridge final
   bool BeginFavoriteTransactionProjectionSuppression();
   void EndFavoriteTransactionProjectionSuppression();
   static bool IsFavoriteTransactionProjectionSuppressed();
+  // Narrows the production hostile-input ceiling in tests so boundary
+  // behavior is exercised with a small real BookmarkModel subtree.
+  void SetTraversalNodeLimitForTesting(size_t limit);
 
   // bookmarks::BaseBookmarkModelObserver:
   void BookmarkModelChanged() override;
@@ -255,6 +264,11 @@ class TangentSavedTabBridge final
   void BookmarkNodeAdded(const bookmarks::BookmarkNode* parent,
                          size_t index,
                          bool added_by_user) override;
+  bool CanRemoveBookmarks(const bookmarks::BookmarkNode* parent,
+                          size_t old_index,
+                          const bookmarks::BookmarkNode* node,
+                          const base::Location& location) override;
+  bool CanRemoveAllUserBookmarks(const base::Location& location) override;
   void BookmarkNodeRemoved(const bookmarks::BookmarkNode* parent,
                            size_t old_index,
                            const bookmarks::BookmarkNode* node,
@@ -332,16 +346,19 @@ class TangentSavedTabBridge final
     size_t old_index = 0;
     RemovedSubtreeNodeReceipt root;
   };
+  struct PendingExternalRemovalPreflight {
+    base::Uuid removed_node_id;
+    std::vector<std::string> favorite_tab_ids;
+    RemovedFavoriteSubtreeReceipt receipt;
+  };
   bool CaptureRemovedSubtree(const bookmarks::BookmarkNode* node,
                              size_t* visited,
                              RemovedSubtreeNodeReceipt* receipt) const;
-  bool CollectRemovedFavoriteTabIds(
-      const bookmarks::BookmarkNode* node,
+  bool CollectRemovedFavoriteTabIds(const bookmarks::BookmarkNode* node,
       bool inside_favorites,
       size_t* visited,
       std::vector<std::string>* tab_ids) const;
-  void CompleteExternalFavoriteRemoval(
-      RemovedFavoriteSubtreeReceipt receipt,
+  void CompleteExternalFavoriteRemoval(RemovedFavoriteSubtreeReceipt receipt,
       bool committed);
   bool RestoreExternalFavoriteRemoval(
       const RemovedFavoriteSubtreeReceipt& receipt);
@@ -394,6 +411,7 @@ class TangentSavedTabBridge final
   base::ScopedObservation<bookmarks::BookmarkModel,
                           bookmarks::BookmarkModelObserver>
       model_observation_{this};
+  size_t traversal_node_limit_ = 1024 * 1024;
   State state_ = State::kLoading;
   base::ObserverList<Observer> observers_;
   struct PendingUnload {
@@ -402,6 +420,10 @@ class TangentSavedTabBridge final
   };
   std::map<base::Uuid, PendingUnload> pending_unloads_;
   std::map<base::Uuid, PendingMetaInfoReceipt> pending_meta_info_receipts_;
+  // Keyed, not singular: a foreign veto observer may synchronously enter a
+  // nested BookmarkModel removal while another preflight is still live.
+  std::map<base::Uuid, PendingExternalRemovalPreflight>
+      pending_external_removal_preflights_;
   bool favorite_projection_suppressed_ = false;
   bool bookmark_mutation_in_progress_ = false;
   int projection_suppression_depth_ = 0;

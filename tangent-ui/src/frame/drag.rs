@@ -575,14 +575,9 @@ impl BrowserFrame {
                             })
                     }
                     DragSource::SavedFavorite if over_saved => {
-                        // Tile → saved row: unfavorite (SetFavorite(false)
-                        // moves the node to the space folder's end), then
-                        // place it at the drop target. FIFO emit order makes
-                        // the move see the row already in the space tree.
-                        events.push(HostEvent::SavedTabFavoriteChanged {
-                            saved_id: drag.tab_id.to_string(),
-                            favorite: false,
-                        });
+                        // Tile → saved row is ONE host intent. The coordinator
+                        // owns live demotion + exact requested durable
+                        // parent/index atomically, including across rebind.
                         saved_move_target(drag.tab_id)
                     }
                     DragSource::SavedFavorite if slot.is_some() => {

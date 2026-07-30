@@ -442,8 +442,8 @@ class FakeFavoriteBackend final : public FavoriteBackend {
                                  : std::nullopt};
   }
 
-  FavoriteLiveResolution
-  ResolveFavoriteLiveInstance(const ProfileKey& profile_key,
+  FavoriteLiveResolution ResolveFavoriteLiveInstance(
+      const ProfileKey& profile_key,
                               const TabId& tab_id) override {
     calls.push_back("resolve_external_favorite");
     if (!resolve_success || tab_id != row_tab_id) {
@@ -519,12 +519,16 @@ class FakeFavoriteBackend final : public FavoriteBackend {
   bool MoveBookmarkRow(const SpaceId& space_id,
                        const ProfileKey& profile_key,
                        const std::string& saved_id,
-                       bool favorite) override {
+                       bool favorite,
+                       std::optional<std::string> target_folder_id,
+                       std::optional<size_t> requested_index) override {
     calls.push_back(favorite ? "move_row_to_favorites" : "move_row_to_space");
     if (!durable_success) {
       return false;
     }
     row_favorite = favorite;
+    last_target_folder = std::move(target_folder_id);
+    last_target_index = requested_index;
     return true;
   }
 
@@ -557,21 +561,25 @@ class FakeFavoriteBackend final : public FavoriteBackend {
     return {true, true, *saved_live_space == target_space_id};
   }
 
-  std::optional<SavedSpaceLiveMoveReceipt>
-  MoveSavedLiveInstanceBetweenSpaces(const SpaceId& source_space_id,
+  std::optional<SavedSpaceLiveMoveReceipt> MoveSavedLiveInstanceBetweenSpaces(
+      const SpaceId& source_space_id,
                                      const SpaceId& target_space_id,
                                      const ProfileKey& profile_key,
                                      const TabId& tab_id,
-                                     std::optional<size_t>
-                                         requested_target_index) override {
+      std::optional<size_t> requested_target_index) override {
     calls.push_back("move_saved_space_live");
     if (!saved_space_move_success || !saved_live_space ||
         *saved_live_space != source_space_id || tab_id != row_tab_id) {
       return std::nullopt;
     }
-    SavedSpaceLiveMoveReceipt receipt{
-        source_space_id, target_space_id, profile_key, tab_id,
-        /*source_index=*/2, requested_target_index.value_or(0), {}, {}};
+    SavedSpaceLiveMoveReceipt receipt{source_space_id,
+                                      target_space_id,
+                                      profile_key,
+                                      tab_id,
+                                      /*source_index=*/2,
+                                      requested_target_index.value_or(0),
+                                      {},
+                                      {}};
     saved_live_space = target_space_id;
     return receipt;
   }
@@ -584,6 +592,8 @@ class FakeFavoriteBackend final : public FavoriteBackend {
   bool live = true;
   bool live_favorite = false;
   bool row_removed = false;
+  std::optional<std::string> last_target_folder;
+  std::optional<size_t> last_target_index;
   bool resolve_success = true;
   bool prepare_success = true;
   bool suppression_success = true;
@@ -1224,12 +1234,12 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(outcome, FavoriteMutationOutcome::kRollbackFailed);
   EXPECT_FALSE(favorites.suppressed);
   EXPECT_EQ(favorites.sync_count, 1);
-  EXPECT_EQ(favorites.calls,
+  EXPECT_EQ(
+      favorites.calls,
             (std::vector<std::string>{
                 "resolve", "prepare_favorites", "begin_suppression",
-                "move_live_to_favorites", "move_row_to_favorites",
-                "undo_live_move", "recover_live_to_durable", "end_suppression",
-                "sync_saved"}));
+          "move_live_to_favorites", "move_row_to_favorites", "undo_live_move",
+          "recover_live_to_durable", "end_suppression", "sync_saved"}));
   EXPECT_EQ(favorites.row_favorite, favorites.live_favorite);
   ExpectValid();
 }
@@ -2196,6 +2206,94 @@ TEST_F(WorkspaceCoordinatorTest,
 }
 
 TEST_F(WorkspaceCoordinatorTest,
+       FavoriteFolderDropWaitsForRebindAsOneAtomicPlacement) {
+  Add(Space(1), Profile(1));
+  coordinator.BindHost(Space(1), Profile(1), HostHandle(1));
+  favorites.row_favorite = true;
+  favorites.live_favorite = true;
+  favorites.ResetCalls();
+
+  std::optional<RebindSpaceProfileResult> rebound;
+  coordinator.RebindSpaceProfile(
+      Space(1), Profile(2),
+      base::BindOnce(
+          [](std::optional<RebindSpaceProfileResult>* out,
+             RebindSpaceProfileResult value) { *out = std::move(value); },
+          &rebound));
+
+  std::optional<FavoriteMutationOutcome> dropped;
+  coordinator.MoveFavoriteToFolder(
+      Space(1), "saved-1", Tab(1), "folder-7", 3u,
+      base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &dropped));
+  EXPECT_FALSE(dropped);
+  EXPECT_TRUE(favorites.calls.empty());
+
+  // Environmental rebind failure keeps the old profile authority. The whole
+  // drag intent then resumes: live demotion and exact folder/index durable
+  // placement, never an unfavorite-only default-root commit.
+  profile_loader.CompleteNext(false);
+
+  ASSERT_TRUE(rebound);
+  EXPECT_NE(rebound->outcome, RebindOutcome::kCommitted);
+  EXPECT_EQ(dropped, FavoriteMutationOutcome::kCommitted);
+  EXPECT_FALSE(favorites.row_favorite);
+  EXPECT_FALSE(favorites.live_favorite);
+  EXPECT_EQ(favorites.last_target_folder,
+            std::optional<std::string>("folder-7"));
+  EXPECT_EQ(favorites.last_target_index, std::optional<size_t>(3u));
+  EXPECT_EQ(favorites.calls,
+            (std::vector<std::string>{"resolve", "prepare_space",
+                                      "begin_suppression", "move_live_to_space",
+                                      "move_row_to_space", "end_suppression"}));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       FavoriteFolderDropDeclinesWholeIntentAfterProfileAuthorityChanges) {
+  Add(Space(1), Profile(1));
+  coordinator.BindHost(Space(1), Profile(1), HostHandle(1));
+  favorites.row_favorite = true;
+  favorites.live_favorite = true;
+  favorites.ResetCalls();
+
+  std::optional<RebindSpaceProfileResult> rebound;
+  coordinator.RebindSpaceProfile(
+      Space(1), Profile(2),
+      base::BindOnce(
+          [](std::optional<RebindSpaceProfileResult>* out,
+             RebindSpaceProfileResult value) { *out = std::move(value); },
+          &rebound));
+  std::optional<FavoriteMutationOutcome> dropped;
+  coordinator.MoveFavoriteToFolder(
+      Space(1), "saved-1", Tab(1), "folder-7", 3u,
+      base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &dropped));
+  ASSERT_FALSE(dropped);
+
+  profile_loader.CompleteNext(true);
+  ASSERT_EQ(hosts.requests.size(), 1u);
+  // The requested row/folder identities belonged to the retired profile.
+  // Once the rebind commits, resolution in the new authority must reject the
+  // entire intent before either the live host or BookmarkModel is changed.
+  favorites.resolve_success = false;
+  hosts.CompleteNext(hosts.MatchingHost(HostHandle(2)));
+
+  ASSERT_TRUE(rebound);
+  EXPECT_EQ(rebound->outcome, RebindOutcome::kCommitted);
+  EXPECT_EQ(dropped, FavoriteMutationOutcome::kInvalidRequest);
+  EXPECT_TRUE(favorites.row_favorite);
+  EXPECT_TRUE(favorites.live_favorite);
+  EXPECT_FALSE(favorites.last_target_folder);
+  EXPECT_FALSE(favorites.last_target_index);
+  EXPECT_EQ(favorites.calls,
+            (std::vector<std::string>{"resolve", "sync_saved"}));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
        ExternalSavedMoveWaitsForDestinationProfileRebind) {
   Add(Space(1), Profile(1));
   Add(Space(2), Profile(1));
@@ -2215,8 +2313,7 @@ TEST_F(WorkspaceCoordinatorTest,
   std::optional<ExternalSavedRowMoveOutcome> moved;
   coordinator.ReconcileExternalSavedRowMove(
       Space(1), Space(2), Tab(1),
-      base::BindOnce(
-          [](std::optional<ExternalSavedRowMoveOutcome>* out,
+      base::BindOnce([](std::optional<ExternalSavedRowMoveOutcome>* out,
              ExternalSavedRowMoveOutcome value) { *out = value; },
           &moved));
 
