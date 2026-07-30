@@ -346,21 +346,41 @@ TEST_F(TangentSavedTabBridgeTest, RowLookupsSearchFavoritesFromAnySpace) {
   EXPECT_FALSE(bridge()->RowForTabId(other_space_id_, plain_tab).has_value());
 }
 
-TEST_F(TangentSavedTabBridgeTest, DuplicateTabBindingFailsClosed) {
+TEST_F(TangentSavedTabBridgeTest, DuplicateTabBindingIsDeconflictedAtIngress) {
   WaitForModelLoad();
   const base::Uuid tab_id = NewUuid();
-  ASSERT_TRUE(AddRow(tab_id, "https://a.example/").has_value());
+  const std::optional<base::Uuid> original =
+      AddRow(tab_id, "https://a.example/");
+  ASSERT_TRUE(original.has_value());
   // Simulate a sync-materialized duplicate binding: a second row carrying
   // the same tangent.tab_uuid meta_info.
   const bookmarks::BookmarkNode* folder = FindSpaceFolder(space_id_);
   ASSERT_NE(nullptr, folder);
   bookmarks::BookmarkNode::MetaInfoMap meta;
   meta[kTabUuidKey] = tab_id.AsLowercaseString();
-  ASSERT_NE(nullptr, model()->AddURL(folder, folder->children().size(), u"dup",
-                                     GURL("https://dup.example/"), &meta));
-  // Two rows claiming one live identity is corrupt input: fail closed, do
-  // not choose one by folder order.
-  EXPECT_FALSE(bridge()->RowForTabId(space_id_, tab_id).has_value());
+  const bookmarks::BookmarkNode* duplicate =
+      model()->AddURL(folder, folder->children().size(), u"dup",
+                      GURL("https://dup.example/"), &meta);
+  ASSERT_NE(nullptr, duplicate);
+
+  // Synced identity is profile-scoped hostile input. The newly arriving row
+  // is deconflicted before observers can project it, preserving the existing
+  // row's binding and giving the newcomer a distinct durable identity.
+  std::string deconflicted_value;
+  ASSERT_TRUE(duplicate->GetMetaInfo(kTabUuidKey, &deconflicted_value));
+  const base::Uuid deconflicted =
+      base::Uuid::ParseLowercase(deconflicted_value);
+  ASSERT_TRUE(deconflicted.is_valid());
+  EXPECT_NE(tab_id, deconflicted);
+
+  const std::optional<TangentSavedTabBridge::Row> original_row =
+      bridge()->RowForTabId(space_id_, tab_id);
+  ASSERT_TRUE(original_row.has_value());
+  EXPECT_EQ(*original, original_row->saved_id);
+  const std::optional<TangentSavedTabBridge::Row> duplicate_row =
+      bridge()->RowForTabId(space_id_, deconflicted);
+  ASSERT_TRUE(duplicate_row.has_value());
+  EXPECT_EQ(duplicate->uuid(), duplicate_row->saved_id);
 }
 
 TEST_F(TangentSavedTabBridgeTest, SpaceFolderConflictFailsClosed) {

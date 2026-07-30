@@ -377,8 +377,10 @@ class TangentSavedTabBridge final
       std::vector<std::pair<const bookmarks::BookmarkNode*, bool>>* matches)
       const;
 
-  // Mints `tangent.tab_uuid` for rows lacking it (sync-created rows), on
-  // Ready and on node-added. Existing identity is never rewritten.
+  // Enforces profile-scoped `tangent.tab_uuid` identity at every BookmarkModel
+  // ingress. Missing/invalid identities and duplicate claims in the incoming
+  // subtree are minted before any projection publishes; pre-existing rows
+  // keep their binding.
   void NormalizeSubtree();
   void NormalizeNode(const bookmarks::BookmarkNode* node);
 

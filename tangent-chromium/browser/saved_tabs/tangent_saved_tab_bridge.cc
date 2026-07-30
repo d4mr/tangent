@@ -1227,6 +1227,10 @@ void TangentSavedTabBridge::BookmarkMetaInfoChanged(
     NotifyChanged();
     return;
   }
+  // Meta-info writes are an identity ingress just like node addition and
+  // subtree moves. Deconflict the externally supplied value before the
+  // favorite reconciliation receipt or any projection observes it.
+  NormalizeNode(node);
   auto pending = pending_meta_info_receipts_.find(node->uuid());
   if (pending == pending_meta_info_receipts_.end()) {
     NotifyChanged();
@@ -1651,29 +1655,86 @@ void TangentSavedTabBridge::NormalizeNode(const bookmarks::BookmarkNode* node) {
   if (!ready() || !model_ || !node) {
     return;
   }
+  FolderLookup root = LookupRoot();
+  if (root.state != LookupState::kFound) {
+    return;
+  }
   std::vector<TraversedBookmarkNode> nodes;
-  if (!CollectSubtreeDepthFirst(node, /*include_root=*/true,
+  if (!CollectSubtreeDepthFirst(root.node, /*include_root=*/true,
                                 /*first_depth=*/0, &nodes)) {
     LOG(ERROR) << "tangent-diag: saved bookmark normalization rejected "
-                  "before mutation because the subtree exceeds its work "
+                  "before mutation because the profile tree exceeds its work "
                   "ceiling";
     return;
   }
-  for (const TraversedBookmarkNode& pending : nodes) {
-    if (pending.node->is_url()) {
-      // Mint local identity for rows created by a remote sync peer. Existing
-      // identity is never rewritten.
-      if (!TabUuidOf(pending.node).has_value()) {
-        model_->SetNodeMetaInfo(
-            pending.node, kTabUuidKey,
-            base::Uuid::GenerateRandomV4().AsLowercaseString());
+
+  auto incoming_begin = std::find_if(
+      nodes.begin(), nodes.end(),
+      [node](const TraversedBookmarkNode& pending) {
+        return pending.node == node;
+      });
+  if (incoming_begin == nodes.end()) {
+    return;
+  }
+  auto incoming_end = std::next(incoming_begin);
+  while (incoming_end != nodes.end() &&
+         incoming_end->depth > incoming_begin->depth) {
+    ++incoming_end;
+  }
+
+  std::set<std::string> claimed;
+  auto collect_existing = [&claimed](auto begin, auto end) {
+    for (auto it = begin; it != end; ++it) {
+      if (!it->node->is_url()) {
+        continue;
       }
+      const std::optional<base::Uuid> tab_id = TabUuidOf(it->node);
+      if (tab_id) {
+        claimed.insert(tab_id->AsLowercaseString());
+      }
+    }
+  };
+  collect_existing(nodes.begin(), incoming_begin);
+  collect_existing(incoming_end, nodes.end());
+
+  std::vector<std::pair<const bookmarks::BookmarkNode*, std::string>>
+      replacements;
+  for (auto it = incoming_begin; it != incoming_end; ++it) {
+    if (!it->node->is_url()) {
       continue;
     }
-    if (!pending.node->is_folder()) {
+    const std::optional<base::Uuid> tab_id = TabUuidOf(it->node);
+    if (tab_id && claimed.insert(tab_id->AsLowercaseString()).second) {
       continue;
+    }
+    std::string replacement;
+    do {
+      replacement = base::Uuid::GenerateRandomV4().AsLowercaseString();
+    } while (!claimed.insert(replacement).second);
+    replacements.emplace_back(it->node, std::move(replacement));
+  }
+  if (replacements.empty()) {
+    return;
+  }
+
+  // BookmarkModel observers are synchronous. Hold one emission barrier while
+  // replacing every hostile identity so no observer can see a partially
+  // normalized subtree.
+  BeginProjectionSuppression();
+  {
+    base::AutoReset<bool> internal_meta(&bookmark_mutation_in_progress_, true);
+    for (const auto& [replacement_node, replacement] : replacements) {
+      model_->SetNodeMetaInfo(replacement_node, kTabUuidKey, replacement);
+      std::string actual;
+      if (!replacement_node->GetMetaInfo(kTabUuidKey, &actual) ||
+          actual != replacement) {
+        projection_invalid_ = true;
+        LOG(ERROR) << "tangent-diag: failed to verify saved-tab identity "
+                      "normalization";
+      }
     }
   }
+  EndProjectionSuppression();
 }
 
 void TangentSavedTabBridge::BeginProjectionSuppression() {
