@@ -33,11 +33,25 @@ source_set("unit_tests") {
   ]
 }
 
-fuzzer_test("tangent_workspace_state_fuzzer") {
-  sources = [ "workspace_state_fuzzer.cc" ]
-  deps = [ ":workspace_core" ]
-  libfuzzer_options = [
-    "max_len=8192",
-    "timeout=10",
-  ]
+if (use_fuzzing_engine) {
+  fuzzer_test("tangent_workspace_state_fuzzer") {
+    sources = [ "workspace_state_fuzzer.cc" ]
+    deps = [ ":workspace_core" ]
+    libfuzzer_options = [
+      "max_len=8192",
+      "timeout=10",
+    ]
+  }
+} else {
+  executable("tangent_workspace_state_fuzzer") {
+    testonly = true
+    sources = [
+      "workspace_state_fuzzer.cc",
+      "../test/tangent_fuzzer_standalone_main.cc",
+    ]
+    deps = [
+      ":workspace_core",
+      "//base",
+    ]
+  }
 }

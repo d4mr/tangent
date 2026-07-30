@@ -66,20 +66,46 @@ source_set("unit_tests") {
   ]
 }
 
-fuzzer_test("tangent_gpui_event_router_fuzzer") {
-  sources = [ "tangent_gpui_event_router_fuzzer.cc" ]
-  deps = [ ":gpui_boundary" ]
-  libfuzzer_options = [
-    "max_len=65536",
-    "timeout=10",
-  ]
-}
+if (use_fuzzing_engine) {
+  fuzzer_test("tangent_gpui_event_router_fuzzer") {
+    sources = [ "tangent_gpui_event_router_fuzzer.cc" ]
+    deps = [ ":gpui_boundary" ]
+    libfuzzer_options = [
+      "max_len=65536",
+      "timeout=10",
+    ]
+  }
 
-fuzzer_test("tangent_image_ingest_fuzzer") {
-  sources = [ "tangent_image_ingest_fuzzer.cc" ]
-  deps = [ ":gpui_boundary" ]
-  libfuzzer_options = [
-    "max_len=4194304",
-    "timeout=10",
-  ]
+  fuzzer_test("tangent_image_ingest_fuzzer") {
+    sources = [ "tangent_image_ingest_fuzzer.cc" ]
+    deps = [ ":gpui_boundary" ]
+    libfuzzer_options = [
+      "max_len=4194304",
+      "timeout=10",
+    ]
+  }
+} else {
+  foreach(fuzzer,
+          [
+            {
+              name = "tangent_gpui_event_router_fuzzer"
+              source = "tangent_gpui_event_router_fuzzer.cc"
+            },
+            {
+              name = "tangent_image_ingest_fuzzer"
+              source = "tangent_image_ingest_fuzzer.cc"
+            },
+          ]) {
+    executable(fuzzer.name) {
+      testonly = true
+      sources = [
+        fuzzer.source,
+        "../../test/tangent_fuzzer_standalone_main.cc",
+      ]
+      deps = [
+        ":gpui_boundary",
+        "//base",
+      ]
+    }
+  }
 }
