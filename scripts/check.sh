@@ -38,7 +38,9 @@ for script in scripts/*.sh scripts/lib/*.sh; do
 done
 git diff --check
 
+python3 scripts/check_wiring_complete_test.py
 python3 scripts/check-wiring-complete.py
+python3 scripts/check-extension-contract-wiring.py
 
 # An allowlist filter silently omits any suite nobody remembered to add,
 # and the omission looks exactly like a passing suite. Checked, not trusted.

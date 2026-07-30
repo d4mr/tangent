@@ -251,6 +251,28 @@ fn runtime_fingerprint_source_hashes_track_all_reviewed_schemas() {
     assert_eq!(cpp_runtime_schema_hashes(CPP_BRIDGE), actual);
 }
 
+#[test]
+fn browser_loader_requires_and_enforces_the_abi_handshake() {
+    // A dylib without the fingerprint can still export the core entry points.
+    // Making either handshake optional would let such an image interpret
+    // current struct arrays with an obsolete stride before any schema check can
+    // run.
+    assert!(
+        CPP_BRIDGE.contains("TANGENT_GPUI_SYMBOL(version, /*is_required=*/true)"),
+        "the browser loader must reject a dylib without the version handshake"
+    );
+    assert!(
+        CPP_BRIDGE.contains("TANGENT_GPUI_SYMBOL(abi_fingerprint, /*is_required=*/true)"),
+        "the browser loader must reject a dylib without the ABI fingerprint"
+    );
+    assert!(
+        CPP_BRIDGE.contains("if (!dylib_version || dylib_version != kExpectedVersion) {")
+            && CPP_BRIDGE.contains("GPUI bridge version mismatch")
+            && CPP_BRIDGE.contains("refusing to bridge."),
+        "a stale version must fail closed rather than merely log and initialize"
+    );
+}
+
 /// True for characters valid inside a C/Rust identifier.
 fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'

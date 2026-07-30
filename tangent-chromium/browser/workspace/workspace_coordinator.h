@@ -328,6 +328,10 @@ class PresentationBackend {
 class WorkspaceProjectionSink {
  public:
   virtual ~WorkspaceProjectionSink() = default;
+  // Checked durable gateway for catalog-changing transactions. Production
+  // persists the candidate snapshot before the coordinator acknowledges or
+  // publishes it; tests may reject the receipt to exercise exact rollback.
+  virtual bool PersistCatalogMutation(const WorkspaceSnapshot& snapshot);
   virtual void Publish(const WorkspaceSnapshot& snapshot) = 0;
 };
 
@@ -346,6 +350,7 @@ enum class CreateSpaceOutcome {
   kInvalidRequest,
   kProfileLoadFailed,
   kPresentationFailed,
+  kPersistenceFailed,
   kCancelled,
 };
 
@@ -396,6 +401,7 @@ class WorkspaceCoordinator {
   using SelectionCallback = base::OnceCallback<void(SelectionOutcome)>;
   using CreateSpaceCallback = base::OnceCallback<void(CreateSpaceOutcome)>;
   using TabSelectionCallback = base::OnceCallback<void(TabSelectionOutcome)>;
+  using EnsureSpaceHostCallback = base::OnceCallback<void(Status)>;
   using RefreshCallback = base::OnceCallback<void(RefreshOutcome)>;
   using FavoriteMutationCallback =
       base::OnceCallback<void(FavoriteMutationOutcome)>;
@@ -467,6 +473,11 @@ class WorkspaceCoordinator {
   void UnbindHost(SpaceId space_id,
                   HostHandle expected_host,
                   StatusCallback callback = {});
+  // Materializes and binds a host without changing any viewport commitment.
+  // Concurrent requests for one host coalesce behind one profile/restore
+  // transaction; extensions use this for the first tab in a hostless space.
+  void EnsureSpaceHost(SpaceId space_id,
+                       EnsureSpaceHostCallback callback);
   void RegisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void UnregisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void SetFocusedViewport(ViewportId viewport_id, StatusCallback callback = {});
@@ -499,6 +510,12 @@ class WorkspaceCoordinator {
   void SelectTab(ViewportId viewport_id,
                  TabId tab_id,
                  TabSelectionCallback callback = {});
+  // Synchronous facade for APIs whose response is the transaction receipt.
+  // Returns nullopt without enqueueing when another reducer/rebind owns the
+  // viewport; callers must fail closed rather than acknowledge deferred work.
+  std::optional<TabSelectionOutcome> TrySelectTabSynchronously(
+      ViewportId viewport_id,
+      TabId tab_id);
   void CreateSplit(ViewportId viewport_id,
                    TabId other_tab_id,
                    TabSelectionCallback callback = {});
@@ -584,6 +601,12 @@ class WorkspaceCoordinator {
   void ReduceUnbindHost(SpaceId space_id,
                         HostHandle expected_host,
                         StatusCallback callback);
+  void ReduceEnsureSpaceHost(SpaceId space_id,
+                             EnsureSpaceHostCallback callback);
+  void OnEnsureSpaceHostProfileLoaded(SpaceId space_id, bool success);
+  void OnEnsureSpaceHostPrepared(SpaceId space_id,
+                                 HostPreparationResult result);
+  void FinishEnsureSpaceHost(const SpaceId& space_id, Status status);
   // Checked removal effect while the old host is still resolvable. Returns
   // the same per-viewport Landing/native receipts used by profile rebind;
   // ReduceRemoveSpace owns the single logical commit and the subsequent
@@ -690,6 +713,12 @@ class WorkspaceCoordinator {
     CreateSpaceCallback callback;
   };
   std::map<uint64_t, PendingCreate> pending_creates_;
+  struct PendingHostMaterialization {
+    ProfileKey profile_key;
+    std::vector<EnsureSpaceHostCallback> callbacks;
+  };
+  std::map<SpaceId, PendingHostMaterialization>
+      pending_host_materializations_;
   struct PendingRebind {
     uint64_t generation = 0;
     SpaceId space_id;

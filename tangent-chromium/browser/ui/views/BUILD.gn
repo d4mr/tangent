@@ -24,6 +24,32 @@ source_set("gpui_boundary") {
   deps = [ "//ui/gfx/codec" ]
 }
 
+if (is_mac) {
+  action("stage_tangent_ui_dylib") {
+    script = "//tangent/packaging/stage-ui-dylib.py"
+    outputs = [ "$root_out_dir/libtangent_ui.dylib" ]
+    depfile = "$target_gen_dir/$target_name.d"
+    args = [
+      "--output",
+      rebase_path(outputs[0], root_build_dir),
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
+    ]
+  }
+
+  # The versioned framework is Chrome's atomic-update unit: an updater
+  # installs a new Versions/<version> directory and flips Current, so an
+  # already-running process keeps every image from its old version mmapped.
+  # Keeping the GPUI dylib in this bundle graph prevents it from being
+  # replaced underneath that process (the same operation that SIGBUSes a
+  # dev build when its live dylib is rebuilt).
+  bundle_data("tangent_ui_bundle_data") {
+    sources = [ "$root_out_dir/libtangent_ui.dylib" ]
+    outputs = [ "{{bundle_contents_dir}}/Libraries/{{source_file_part}}" ]
+    public_deps = [ ":stage_tangent_ui_dylib" ]
+  }
+}
+
 source_set("unit_tests") {
   testonly = true
   sources = [

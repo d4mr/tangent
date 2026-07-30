@@ -12,6 +12,7 @@ CHROMIUM_SRC="$PROJECT_ROOT/chromium/src"
 BUILD_DIR="out/Tangent"
 BUILD_TARGET="${1:-chrome}"
 BUILD_LOG="$CHROMIUM_SRC/$BUILD_DIR/tangent-build.log"
+UI_DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
 
 export PATH="$DEPOT_TOOLS:$PATH"
 
@@ -24,6 +25,36 @@ echo "Using Xcode at: $DEVELOPER_DIR ($(xcodebuild -version | head -1))"
 if [ ! -d "$CHROMIUM_SRC" ]; then
     echo "ERROR: Chromium source not found. Run ./scripts/fetch-chromium.sh first." >&2
     exit 1
+fi
+
+# `chrome` is the one gateway that produces a complete runnable bundle. Cargo
+# owns the Rust artifact; this script verifies it before GN atomically snapshots
+# it into the output tree and copies that snapshot into the framework's
+# Versions/<version>/Libraries directory. A standalone Rust build remains
+# available for fast dev iteration, but it cannot silently change the dylib
+# already captured in an app bundle.
+if [ "$BUILD_TARGET" = "chrome" ]; then
+    TANGENT_APP_PATTERN="$CHROMIUM_SRC/$BUILD_DIR/Chromium.app"
+    wait_reported=0
+    while pgrep -f "$TANGENT_APP_PATTERN" >/dev/null 2>&1; do
+        if [ "$wait_reported" -eq 0 ]; then
+            echo "Tangent is running; waiting before rebuilding its mmapped GPUI dylib..."
+            wait_reported=1
+        fi
+        sleep 5
+    done
+
+    "$SCRIPT_DIR/build-ui.sh" --release
+
+    EXPECTED_INSTALL_NAME="@loader_path/Libraries/libtangent_ui.dylib"
+    ACTUAL_INSTALL_NAME="$(
+        otool -D "$UI_DYLIB" | sed -n '2p' | sed 's/^[[:space:]]*//'
+    )"
+    if [ "$ACTUAL_INSTALL_NAME" != "$EXPECTED_INSTALL_NAME" ]; then
+        echo "ERROR: $UI_DYLIB has install name '$ACTUAL_INSTALL_NAME';" >&2
+        echo "       expected '$EXPECTED_INSTALL_NAME'." >&2
+        exit 1
+    fi
 fi
 
 cd "$CHROMIUM_SRC"

@@ -364,6 +364,13 @@ void SpaceRegistry::ProjectSnapshot(
                                    : snapshot.spaces.front().id.value();
   }
   UpdateProfileKeepAlives();
+  if (snapshot.revision == synchronously_persisted_revision_) {
+    pending_snapshot_.reset();
+    persistence_attempts_ = 1;
+    persistence_receipt_ = {PersistenceStatus::kClean, snapshot.revision, 1,
+                            std::string()};
+    return;
+  }
   pending_snapshot_ = std::make_unique<workspace::WorkspaceSnapshot>(snapshot);
   persistence_attempts_ = 0;
   persistence_receipt_ = {PersistenceStatus::kDirty, snapshot.revision, 0,
@@ -376,6 +383,54 @@ void SpaceRegistry::ProjectSnapshot(
     return;
   }
   ScheduleFlush(base::TimeDelta());
+}
+
+bool SpaceRegistry::PersistSnapshotNow(
+    const workspace::WorkspaceSnapshot& snapshot,
+    std::string* error) {
+  const std::string previous_active_space_id = startup_active_space_id_;
+  std::set<std::string> candidate_profile_keys;
+  std::set<std::string> catalog_ids;
+  std::string candidate_active_space_id;
+  for (const workspace::SpaceRecord& space : snapshot.spaces) {
+    candidate_profile_keys.insert(space.profile_key.value());
+    catalog_ids.insert(space.id.value());
+  }
+  for (const workspace::ViewportRecord& viewport : snapshot.viewports) {
+    if (viewport.focused && viewport.committed_space_id) {
+      candidate_active_space_id = viewport.committed_space_id->value();
+      break;
+    }
+  }
+  if (!catalog_ids.contains(candidate_active_space_id)) {
+    candidate_active_space_id = snapshot.spaces.empty()
+                                    ? std::string()
+                                    : snapshot.spaces.front().id.value();
+  }
+
+  // Save serializes startup_active_space_id_; expose the candidate only for
+  // the duration of this checked write and restore the previous durable
+  // metadata if the write is rejected.
+  startup_active_space_id_ = std::move(candidate_active_space_id);
+  if (!Save(snapshot, error)) {
+    startup_active_space_id_ = previous_active_space_id;
+    persistence_receipt_ = {PersistenceStatus::kFailed, snapshot.revision, 1,
+                            *error};
+    return false;
+  }
+
+  if (persistence_retry_timer_.IsRunning()) {
+    persistence_retry_timer_.Stop();
+  }
+  persistence_write_pending_ = false;
+  pending_snapshot_.reset();
+  projected_profile_keys_ = std::move(candidate_profile_keys);
+  synchronously_persisted_revision_ = snapshot.revision;
+  persistence_attempts_ = 1;
+  persistence_receipt_ = {PersistenceStatus::kClean, snapshot.revision, 1,
+                          std::string()};
+  UpdateProfileKeepAlives();
+  return true;
 }
 
 void SpaceRegistry::ScheduleFlush(base::TimeDelta delay) {

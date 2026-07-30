@@ -1448,6 +1448,16 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
 // RebindExtensionActionsToDisplayedProfile.
 class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
  public:
+  bool PersistCatalogMutation(const WorkspaceSnapshot& snapshot) override {
+    std::string error;
+    if (SpaceRegistry::GetInstance()->PersistSnapshotNow(snapshot, &error)) {
+      return true;
+    }
+    LOG(ERROR) << "tangent-diag: rejecting workspace catalog transaction: "
+               << error;
+    return false;
+  }
+
   void Publish(const WorkspaceSnapshot& snapshot) override {
     // Persistence and profile keep-alives are write-behind projections of the
     // coordinator publication. SpaceRegistry is never read back at runtime.
@@ -1903,6 +1913,12 @@ void TangentWorkspaceService::UnbindHost(const std::string& space_id,
                            std::move(callback));
 }
 
+void TangentWorkspaceService::EnsureSpaceHost(const std::string& space_id,
+                                              StatusCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->EnsureSpaceHost(SpaceId(space_id), std::move(callback));
+}
+
 void TangentWorkspaceService::RemoveSpace(const std::string& space_id,
                                           StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -2022,6 +2038,15 @@ void TangentWorkspaceService::SelectTab(const std::string& viewport_id,
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->SelectTab(ViewportId(viewport_id), TabId(tab_id),
                           std::move(callback));
+}
+
+std::optional<workspace::TabSelectionOutcome>
+TangentWorkspaceService::TrySelectTabSynchronously(
+    const std::string& viewport_id,
+    const std::string& tab_id) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return coordinator_->TrySelectTabSynchronously(ViewportId(viewport_id),
+                                                  TabId(tab_id));
 }
 
 void TangentWorkspaceService::CreateSplit(const std::string& viewport_id,

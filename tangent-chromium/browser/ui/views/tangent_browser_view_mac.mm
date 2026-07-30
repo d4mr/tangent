@@ -15,6 +15,7 @@
 #include <type_traits>
 #include <utility>
 
+#include "base/apple/bundle_locations.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/logging.h"
@@ -814,11 +815,23 @@ bool LoadGpuiBridgeDylib() {
     search_paths.push_back(dev_dylib);
   }
 #endif
+  // The framework's concrete Versions/<version> directory is the atomic
+  // update boundary. Loading from it means an already-running process keeps
+  // its old GPUI image mmapped while an updater installs and selects a new
+  // version; a loose Contents/Frameworks dylib could instead be replaced
+  // underneath the process and fault it with SIGBUS.
+  const base::FilePath framework_bundle =
+      base::apple::FrameworkBundlePath();
+  if (!framework_bundle.empty()) {
+    search_paths.push_back(framework_bundle.Append("Libraries")
+                               .Append("libtangent_ui.dylib")
+                               .value());
+  }
+
   base::FilePath exe_dir;
   if (base::PathService::Get(base::DIR_EXE, &exe_dir)) {
-    // Installed app bundles keep private dylibs in Contents/Frameworks, a
-    // sibling of Contents/MacOS (DIR_EXE). Keep the executable-adjacent paths
-    // as development fallbacks for existing local builds.
+    // Keep the pre-versioned bundle location and executable-adjacent paths as
+    // development fallbacks for existing local builds.
     search_paths.push_back(exe_dir.DirName()
                                .Append("Frameworks")
                                .Append("libtangent_ui.dylib")
@@ -892,8 +905,8 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_scale, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_active, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_appearance, /*is_required=*/false),
-      TANGENT_GPUI_SYMBOL(version, /*is_required=*/false),
-      TANGENT_GPUI_SYMBOL(abi_fingerprint, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(version, /*is_required=*/true),
+      TANGENT_GPUI_SYMBOL(abi_fingerprint, /*is_required=*/true),
       TANGENT_GPUI_SYMBOL(window_set_active_tab, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_url_text, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_begin_space_rename, /*is_required=*/false),
@@ -947,26 +960,27 @@ bool LoadGpuiBridgeDylib() {
     return false;
   }
 
-  // Version handshake: a mismatch means a stale libtangent_ui.dylib is on the
-  // search path (the classic rebuild-without-relink trap). Loud but non-fatal
-  // — the required-symbol check above is the real ABI gate.
-  if (g_api.version) {
-    constexpr std::string_view kExpectedVersion = "0.2.0";
-    const char* dylib_version = g_api.version();
-    if (!dylib_version || dylib_version != kExpectedVersion) {
-      LOG(ERROR) << "GPUI bridge version mismatch: dylib reports "
-                 << (dylib_version ? dylib_version : "(null)")
-                 << ", browser expects " << kExpectedVersion
-                 << " (stale libtangent_ui.dylib?)";
-    } else {
-      VLOG(1) << "GPUI bridge version " << dylib_version;
-    }
+  // The version is part of the fail-closed handshake, not diagnostics: a
+  // stale image can preserve the core symbols while changing behavioral
+  // contracts that the layout fingerprint does not encode.
+  constexpr std::string_view kExpectedVersion = "0.2.0";
+  const char* dylib_version = g_api.version();
+  if (!dylib_version || dylib_version != kExpectedVersion) {
+    LOG(ERROR) << "GPUI bridge version mismatch: dylib reports "
+               << (dylib_version ? dylib_version : "(null)")
+               << ", browser expects " << kExpectedVersion
+               << " (stale libtangent_ui.dylib?); refusing to bridge.";
+    g_api = TangentGpuiApi();
+    dlclose(g_dylib_handle);
+    g_dylib_handle = nullptr;
+    return false;
   }
+  VLOG(1) << "GPUI bridge version " << dylib_version;
 
   // ABI fingerprint handshake: source-schema goldens plus actual named-field
   // offsets/type tags detect same-size semantic drift as well as stride drift.
   // A mismatched pair refuses to bridge before its first state push.
-  if (g_api.abi_fingerprint) {
+  {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
         0x023e7479f591ea37ull, 0x24e200dfb08284c1ull, 0x686d59e78b279c85ull,
         0x096fb706fbfb45ccull, 0xab671a204cf909a3ull,

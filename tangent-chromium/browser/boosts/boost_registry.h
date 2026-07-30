@@ -12,8 +12,14 @@
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/no_destructor.h"
+#include "url/gurl.h"
 
 namespace tangent {
+
+// True only when a page mutation for `boost_origin` belongs on `page_url`.
+// Kept browser-free so wrong-tab reload/reinjection routing is unit-testable.
+bool BoostOriginMatchesUrl(std::string_view boost_origin,
+                           const GURL& page_url);
 
 struct Boost {
   std::string origin;

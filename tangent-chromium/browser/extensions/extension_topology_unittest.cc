@@ -748,6 +748,38 @@ TEST_F(ExtensionTopologyTest, CrossSpaceMoveEmitsDetachAttach) {
   EXPECT_EQ(topology_->TabForContents(moved)->space_id, second_space);
 }
 
+TEST_F(ExtensionTopologyTest,
+       CrossSpaceMoveObserverSequenceNeverPublishesBetweenHosts) {
+  const SpaceUuid first_space = NewSpaceUuid();
+  const SpaceUuid second_space = NewSpaceUuid();
+  content::WebContents* moved = CreateWebContents();
+  DerivedWindowState& first_state = AddSpace(first_space);
+  AddTab(first_state, moved);
+  first_state.active_index = 0;
+  DerivedWindowState& second_state = AddSpace(second_space);
+  topology_->EmitDiffs();
+  event_batches_.clear();
+
+  // TabListBridge detaches and inserts synchronously, but each host observer
+  // currently asks for a diff. No extension observer may see the transaction's
+  // between-host state: stable identity requires one detached/attached batch.
+  {
+    ExtensionTopologyMutationBarrier mutation_barrier;
+    first_state.tabs.clear();
+    first_state.active_index.reset();
+    topology_->EmitDiffs();
+    AddTab(second_state, moved);
+    second_state.active_index = 0;
+    topology_->EmitDiffs();
+  }
+
+  ASSERT_EQ(event_batches_.size(), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabRemoved), 0u);
+  EXPECT_EQ(CountEvents(Kind::kTabCreated), 0u);
+  EXPECT_EQ(CountEvents(Kind::kTabDetached), 1u);
+  EXPECT_EQ(CountEvents(Kind::kTabAttached), 1u);
+}
+
 TEST_F(ExtensionTopologyTest, OpenerResolvesInWindowAndClearsOnRemoval) {
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* opener = CreateWebContents();

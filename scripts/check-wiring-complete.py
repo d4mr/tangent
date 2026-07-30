@@ -11,22 +11,20 @@ Without this check a stock file could be edited, built against and tested
 against while the edit exists on one machine only. That build passes there, and
 the tracked half does not compile anywhere else.
 
-The check is deliberately cheap: it compares the SET of stock files modified in
-the Chromium tree against the SET of files any wiring script mentions. No
-Chromium build, no network, no destructive tree manipulation -- it can run on
-any machine that has a checkout, in under a second, before every merge.
-
-KNOWN LIMIT, stated rather than hidden: this catches an entirely UNCAPTURED
-file, which is the failure that actually happened. It does not catch extra
-uncaptured hunks inside a file that already has some wiring entries. Closing
-that needs a reproduce-from-pristine run (revert the file, re-run the wiring,
-diff), which is destructive and slow, and belongs in the release pipeline
-rather than in a pre-merge gate.
+The check performs that reproduce-from-pristine proof non-destructively. It
+materializes only the wiring scripts' stock paths from Chromium HEAD in a
+temporary directory, runs both wiring gateways there, and byte-compares every
+locally modified stock file with the replay. It also rejects untracked stock
+files and a missing checkout. No build, network, or mutation of the real
+checkout is involved.
 """
 
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
+import os
 from pathlib import Path
 
 
@@ -34,13 +32,12 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def modified_stock_files(chromium_src: Path) -> list[str]:
-    """Stock Chromium files with local modifications.
+def checkout_stock_changes(chromium_src: Path) -> tuple[list[str], list[str]]:
+    """Returns tracked and untracked changes outside tangent/.
 
-    `tangent/` is excluded: it is the symlink to our own tracked tree, so its
-    contents are not fork divergence at all. Untracked files are excluded too
-    -- adding a NEW file under chromium/src is how nothing is done here, and a
-    stray build artifact should not fail the gate.
+    ``tangent/`` is the symlink to our tracked tree and is excluded. Gitignored
+    build output is absent from porcelain status; every visible untracked stock
+    source is divergence.
     """
     try:
         out = subprocess.run(
@@ -51,17 +48,22 @@ def modified_stock_files(chromium_src: Path) -> list[str]:
         sys.exit(f"ERROR: cannot read the Chromium checkout at {chromium_src}: {error}")
 
     modified = []
+    untracked = []
     for line in out.splitlines():
-        if not line or line.startswith("??"):
+        if not line:
             continue
         path = line[3:].strip()
         # Renames read "old -> new"; the new path is what matters.
         if " -> " in path:
             path = path.split(" -> ", 1)[1]
-        if path.startswith("tangent/"):
+        if path == "tangent" or path.startswith("tangent/"):
             continue
-        modified.append(path)
-    return sorted(modified)
+        if line.startswith("??"):
+            if Path(path).suffix in {".cc", ".mm", ".h", ".gn", ".gni", ".py"}:
+                untracked.append(path)
+        else:
+            modified.append(path)
+    return sorted(modified), sorted(untracked)
 
 
 def wired_files(root: Path) -> set[str]:
@@ -75,7 +77,9 @@ def wired_files(root: Path) -> set[str]:
         root / "tangent-chromium" / "patches" / "apply-wiring.py",
         root / "scripts" / "apply-chromium-compat.py",
     ]
-    path_re = re.compile(r"[\"']((?:[\w.+-]+/)+[\w.+-]+\.(?:cc|mm|h|gn|gni))[\"']")
+    path_re = re.compile(
+        r"[\"']((?:[\w.+-]+/)+[\w.+-]+\.(?:cc|mm|h|gn|gni|py))[\"']"
+    )
     for source in sources:
         if not source.is_file():
             continue
@@ -88,18 +92,100 @@ def wired_files(root: Path) -> set[str]:
     return wired
 
 
+def replay_wiring(root: Path,
+                  chromium_src: Path,
+                  wired: set[str]) -> Path:
+    """Runs the real wiring gateways over pristine HEAD files in a temp tree."""
+    replay = Path(tempfile.mkdtemp(prefix="tangent-wiring-replay-"))
+    try:
+        for path in sorted(wired):
+            pristine = subprocess.run(
+                ["git", "-C", str(chromium_src), "show", f"HEAD:{path}"],
+                capture_output=True,
+                check=False,
+            )
+            if pristine.returncode != 0:
+                # A string literal in a wiring script can look path-like
+                # without being one of its edit targets.
+                continue
+            target = replay / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(pristine.stdout)
+
+        commands = [
+            [
+                sys.executable,
+                str(root / "tangent-chromium" / "patches" /
+                    "apply-wiring.py"),
+                str(replay),
+            ],
+            [
+                sys.executable,
+                str(root / "scripts" / "apply-chromium-compat.py"),
+                str(replay),
+            ],
+        ]
+        for command in commands:
+            result = subprocess.run(command, capture_output=True, text=True)
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"wiring replay failed: {' '.join(command)}\n"
+                    f"{result.stdout}{result.stderr}"
+                )
+        return replay
+    except Exception:
+        shutil.rmtree(replay, ignore_errors=True)
+        raise
+
+
+def normalized_contents(root: Path,
+                        chromium_src: Path,
+                        path: str,
+                        contents: bytes) -> bytes:
+    """Canonicalizes formatter-only drift before the exact semantic compare."""
+    suffix = Path(path).suffix
+    if suffix in {".cc", ".mm", ".h"}:
+        clang_format = root / ".depot_tools" / "clang-format"
+        if clang_format.is_file():
+            environment = os.environ.copy()
+            environment["CHROMIUM_BUILDTOOLS_PATH"] = str(
+                chromium_src / "buildtools"
+            )
+            result = subprocess.run(
+                [str(clang_format), f"--assume-filename={path}"],
+                input=contents,
+                capture_output=True,
+                env=environment,
+                cwd=chromium_src,
+                check=True,
+            )
+            return result.stdout
+    if suffix in {".gn", ".gni"}:
+        gn = chromium_src / "buildtools" / "mac" / "gn"
+        if gn.is_file():
+            result = subprocess.run(
+                [str(gn), "format", "--stdin"],
+                input=contents,
+                capture_output=True,
+                check=True,
+            )
+            return result.stdout
+    return contents
+
+
 def main() -> int:
     root = repo_root()
     chromium_src = root / "chromium" / "src"
     if not chromium_src.is_dir():
-        print(f"SKIP: no Chromium checkout at {chromium_src}")
-        return 0
+        print(f"ERROR: no Chromium checkout at {chromium_src}",
+              file=sys.stderr)
+        return 1
 
-    modified = modified_stock_files(chromium_src)
+    modified, untracked = checkout_stock_changes(chromium_src)
     wired = wired_files(root)
     uncaptured = [path for path in modified if path not in wired]
 
-    if uncaptured:
+    if uncaptured or untracked:
         print(
             "ERROR: the Chromium checkout carries edits this repo cannot "
             "reproduce.\n"
@@ -111,7 +197,7 @@ def main() -> int:
             "will not build.\n",
             file=sys.stderr,
         )
-        for path in uncaptured:
+        for path in uncaptured + untracked:
             print(f"  - {path}", file=sys.stderr)
         print(
             "\n       Fix: encode each edit in "
@@ -123,8 +209,44 @@ def main() -> int:
         )
         return 1
 
-    print(f"OK: {len(modified)} modified stock Chromium file(s), all covered by "
-          f"a wiring script")
+    replay = None
+    try:
+        replay = replay_wiring(root, chromium_src, wired)
+        mismatched = [
+            path
+            for path in modified
+            if not (replay / path).is_file()
+            or normalized_contents(
+                root, chromium_src, path, (chromium_src / path).read_bytes()
+            )
+            != normalized_contents(
+                root, chromium_src, path, (replay / path).read_bytes()
+            )
+        ]
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print(f"ERROR: cannot prove Chromium wiring reproducibility: {error}",
+              file=sys.stderr)
+        return 1
+    finally:
+        if replay is not None:
+            shutil.rmtree(replay, ignore_errors=True)
+
+    if mismatched:
+        print(
+            "ERROR: stock Chromium files differ from a pristine wiring replay.",
+            file=sys.stderr,
+        )
+        for path in mismatched:
+            print(f"  - {path}", file=sys.stderr)
+        print(
+            "\n       Fix: encode every hunk in the wiring scripts or revert "
+            "the local-only edits.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"OK: {len(modified)} modified stock Chromium file(s) exactly match "
+          f"a pristine wiring replay")
     return 0
 
 

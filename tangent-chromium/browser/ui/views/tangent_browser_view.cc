@@ -2330,6 +2330,9 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
             const std::string error =
                 outcome == workspace::CreateSpaceOutcome::kProfileLoadFailed
                     ? "That profile couldn’t be loaded. Try another profile."
+                : outcome == workspace::CreateSpaceOutcome::kPersistenceFailed
+                    ? "That Space couldn’t be saved. Check disk access and "
+                      "try again."
                     : "Couldn’t create this Space. Please try again.";
             WindowSetSpaceDraftResultGpuiMac(view->gpui_handle_, generation,
                                              &error);
@@ -2996,7 +2999,8 @@ void TangentBrowserView::HandleBoostSaved(const base::DictValue& event) {
     SurfaceBoostPersistenceFailure(receipt.error);
     return;
   }
-  if (content::WebContents* wc = EffectiveActiveWebContents()) {
+  if (content::WebContents* wc = EffectiveActiveWebContents();
+      wc && BoostOriginMatchesUrl(*origin, wc->GetLastCommittedURL())) {
     if (BoostTabHelper* helper = BoostTabHelper::FromWebContents(wc)) {
       helper->ReinjectActive();
     } else {
@@ -3023,7 +3027,8 @@ void TangentBrowserView::HandleBoostToggled(const base::DictValue& event) {
     PushBoostsToGpui();
     return;
   }
-  if (content::WebContents* wc = EffectiveActiveWebContents()) {
+  if (content::WebContents* wc = EffectiveActiveWebContents();
+      wc && BoostOriginMatchesUrl(*origin, wc->GetLastCommittedURL())) {
     BoostTabHelper* helper =
         *enabled ? BoostTabHelper::FromWebContents(wc) : nullptr;
     if (helper) {

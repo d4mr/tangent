@@ -3,6 +3,7 @@
 
 #include "tangent/browser/boosts/boost_registry.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -13,8 +14,15 @@
 #include "base/logging.h"
 #include "base/path_service.h"
 #include "chrome/common/chrome_paths.h"
+#include "url/origin.h"
 
 namespace tangent {
+
+bool BoostOriginMatchesUrl(std::string_view boost_origin,
+                           const GURL& page_url) {
+  const std::string page_origin = url::Origin::Create(page_url).Serialize();
+  return page_origin != "null" && page_origin == boost_origin;
+}
 
 // static
 BoostRegistry* BoostRegistry::GetInstance() {
@@ -103,18 +111,17 @@ BoostMutationReceipt BoostRegistry::SetEnabled(const std::string& origin,
 
 BoostMutationReceipt BoostRegistry::RemoveBoost(const std::string& origin) {
   std::vector<Boost> previous = boosts_;
-  for (auto it = boosts_.begin(); it != boosts_.end(); ++it) {
-    if (it->origin == origin) {
-      boosts_.erase(it);
-      std::string error;
-      if (!Save(&error)) {
-        boosts_ = std::move(previous);
-        return {BoostMutationStatus::kFailed, std::move(error)};
-      }
-      return {BoostMutationStatus::kCommitted, std::string()};
-    }
+  const size_t removed = std::erase_if(
+      boosts_, [&](const Boost& boost) { return boost.origin == origin; });
+  if (removed == 0) {
+    return {BoostMutationStatus::kUnchanged, std::string()};
   }
-  return {BoostMutationStatus::kUnchanged, std::string()};
+  std::string error;
+  if (!Save(&error)) {
+    boosts_ = std::move(previous);
+    return {BoostMutationStatus::kFailed, std::move(error)};
+  }
+  return {BoostMutationStatus::kCommitted, std::string()};
 }
 
 base::FilePath BoostRegistry::StoragePath() const {
@@ -156,6 +163,14 @@ void BoostRegistry::Load() {
     const base::DictValue& dict = entry.GetDict();
     const std::string* origin = dict.FindString("origin");
     if (!origin) {
+      continue;
+    }
+    if (FindByOrigin(*origin)) {
+      // The first row was the executable value before this hardening. Keep it
+      // and discard later corrupt duplicates so every mutation still has one
+      // exact per-origin target.
+      LOG(WARNING) << "TangentBoosts.json contains duplicate origin "
+                   << *origin << "; keeping the first entry";
       continue;
     }
     const std::string* css = dict.FindString("css");

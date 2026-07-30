@@ -571,6 +571,7 @@ void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
   state_ = State::kReady;
   NormalizeSubtree();
   root_was_valid_ = LookupRoot().state == LookupState::kFound;
+  pending_external_move_count_ = 0;
   projection_invalid_ = false;
   NotifyChanged();
 }
@@ -578,6 +579,7 @@ void TangentSavedTabBridge::BookmarkModelLoaded(bool ids_reassigned) {
 void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
   projection_pending_ = false;
   projection_suppression_depth_ = 0;
+  pending_external_move_count_ = 0;
   if (favorite_projection_suppressed_) {
     favorite_projection_suppressed_ = false;
     CHECK_GT(g_favorite_projection_suppression_count, 0);
@@ -649,6 +651,12 @@ void TangentSavedTabBridge::BookmarkNodeMoved(
   if ((crosses_favorite_boundary || crosses_space_boundary) &&
       externally_initiated) {
     const std::optional<base::Uuid> tab_id = TabUuidOf(moved);
+    // All overlapping external moves share one observer barrier. A per-move
+    // bool lets the first completion expose later transactions' unverified
+    // BookmarkModel parents.
+    if (pending_external_move_count_++ == 0) {
+      BeginProjectionSuppression();
+    }
     projection_invalid_ = true;
     const base::Uuid saved_id = moved->uuid();
     const base::Uuid old_parent_id = old_parent->uuid();
@@ -721,17 +729,25 @@ void TangentSavedTabBridge::CompleteExternalBookmarkMove(
     size_t old_index,
     const base::Uuid& expected_parent_id,
     bool committed) {
-  if (committed) {
-    projection_invalid_ = false;
-    NotifyChanged();
-    return;
-  }
-  if (!RestoreExternalBookmarkMove(saved_id, old_parent_id, old_index,
+  CHECK_GT(pending_external_move_count_, 0u);
+  if (!committed &&
+      !RestoreExternalBookmarkMove(saved_id, old_parent_id, old_index,
                                    expected_parent_id)) {
-    projection_invalid_ = true;
+    // A later external writer invalidated this exact undo receipt. That later
+    // BookmarkModel state is now the durable authority; fail forward to it
+    // when the shared barrier drains instead of blanking unrelated rows until
+    // restart.
     LOG(ERROR) << "tangent-diag: external saved-row move rollback failed "
+                  "because its receipt is stale; converging to current "
+                  "BookmarkModel state "
                << saved_id;
-    NotifyChanged();
+  }
+  --pending_external_move_count_;
+  projection_invalid_ =
+      !root_was_valid_ || pending_external_move_count_ > 0;
+  NotifyChanged();
+  if (pending_external_move_count_ == 0) {
+    EndProjectionSuppression();
   }
 }
 
@@ -749,19 +765,15 @@ bool TangentSavedTabBridge::RestoreExternalBookmarkMove(
       old_index > old_parent->children().size()) {
     return false;
   }
-  BeginProjectionSuppression();
-  {
-    // Rollback replays the exact observed parent/index receipt and marks the
-    // observer feedback internal so it cannot start a second transaction.
-    base::AutoReset<bool> internal_move(&bookmark_mutation_in_progress_, true);
-    model_->Move(node, old_parent, old_index);
-  }
+  // Rollback replays the exact observed parent/index receipt and marks the
+  // observer feedback internal so it cannot start a second transaction. The
+  // external-move barrier already spans this effect and every overlapping
+  // receipt.
+  base::AutoReset<bool> internal_move(&bookmark_mutation_in_progress_, true);
+  model_->Move(node, old_parent, old_index);
   const bool restored =
       node->parent() == old_parent &&
       old_parent->GetIndexOf(node) == std::optional<size_t>(old_index);
-  projection_invalid_ = !restored;
-  NotifyChanged();
-  EndProjectionSuppression();
   return restored;
 }
 
@@ -831,7 +843,7 @@ bool TangentSavedTabBridge::RefreshRootValidityAndNotify() {
     return false;
   }
   root_was_valid_ = valid;
-  projection_invalid_ = !valid;
+  projection_invalid_ = !valid || pending_external_move_count_ > 0;
   if (!valid) {
     LOG(ERROR) << "tangent-diag: tagged Tangent bookmark root was removed, "
                   "moved, or corrupted; publishing empty saved projection";

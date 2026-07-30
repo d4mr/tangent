@@ -149,6 +149,8 @@ class TangentWorkspaceService {
   void UnbindHost(const std::string& space_id,
                   workspace::HostHandle expected_host,
                   StatusCallback callback = {});
+  void EnsureSpaceHost(const std::string& space_id,
+                       StatusCallback callback);
 
   // Viewport lifecycle.
   void RegisterViewport(const std::string& viewport_id,
@@ -183,6 +185,9 @@ class TangentWorkspaceService {
   void SelectTab(const std::string& viewport_id,
                  const std::string& tab_id,
                  TabSelectionCallback callback = {});
+  std::optional<workspace::TabSelectionOutcome> TrySelectTabSynchronously(
+      const std::string& viewport_id,
+      const std::string& tab_id);
   void CreateSplit(const std::string& viewport_id,
                    const std::string& other_tab_id,
                    TabSelectionCallback callback = {});

@@ -3,6 +3,7 @@
 
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -822,6 +823,90 @@ TEST_F(TangentSavedTabBridgeTest,
   ASSERT_TRUE(resolved);
   EXPECT_FALSE(resolved->is_favorite);
   EXPECT_EQ(resolved->tab_id, tab_id);
+}
+
+TEST_F(TangentSavedTabBridgeTest,
+       OverlappingExternalMovesPublishOnlyAfterEveryReceiptCompletes) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> first =
+      AddRow(NewUuid(), "https://first-overlap.example/");
+  const std::optional<base::Uuid> second =
+      AddRow(NewUuid(), "https://second-overlap.example/");
+  const std::optional<base::Uuid> target_seed =
+      bridge()->AddRow(other_space_id_, "Other",
+                       GURL("https://target-seed.example/"), u"target",
+                       std::nullopt, NewUuid());
+  ASSERT_TRUE(first && second && target_seed);
+  const bookmarks::BookmarkNode* source = FindSpaceFolder(space_id_);
+  const bookmarks::BookmarkNode* target = FindSpaceFolder(other_space_id_);
+  ASSERT_NE(source, nullptr);
+  ASSERT_NE(target, nullptr);
+
+  class SnapshotObserver final : public TangentSavedTabBridge::Observer {
+   public:
+    SnapshotObserver(TangentSavedTabBridge* bridge, base::Uuid space_id)
+        : bridge_(bridge), space_id_(space_id) {}
+    void OnTangentSavedTabsChanged() override {
+      source_row_counts.push_back(bridge_->RowsForSpace(space_id_).size());
+    }
+    void OnTangentSavedTabsDestroyed() override {}
+
+    raw_ptr<TangentSavedTabBridge> bridge_;
+    base::Uuid space_id_;
+    std::vector<size_t> source_row_counts;
+  } observer(bridge(), space_id_);
+  bridge()->AddObserver(&observer);
+
+  const bookmarks::BookmarkNode* first_node = model()->GetNodeByUuid(
+      *first,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  const bookmarks::BookmarkNode* second_node = model()->GetNodeByUuid(
+      *second,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(first_node, nullptr);
+  ASSERT_NE(second_node, nullptr);
+  model()->Move(first_node, target, target->children().size());
+  model()->Move(second_node, target, target->children().size());
+  task_environment_.RunUntilIdle();
+
+  ASSERT_FALSE(observer.source_row_counts.empty());
+  EXPECT_TRUE(std::ranges::all_of(observer.source_row_counts,
+                                  [](size_t count) { return count == 2u; }));
+  EXPECT_EQ(bridge()->RowsForSpace(space_id_).size(), 2u);
+  bridge()->RemoveObserver(&observer);
+}
+
+TEST_F(TangentSavedTabBridgeTest,
+       StaleExternalMoveReceiptRecoversFromCurrentBookmarkAuthority) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> moved =
+      AddRow(NewUuid(), "https://stale-receipt.example/");
+  const std::optional<base::Uuid> unrelated =
+      AddRow(NewUuid(), "https://unrelated.example/");
+  const std::optional<base::Uuid> target_seed =
+      bridge()->AddRow(other_space_id_, "Other",
+                       GURL("https://target-seed.example/"), u"target",
+                       std::nullopt, NewUuid());
+  ASSERT_TRUE(moved && unrelated && target_seed);
+  const bookmarks::BookmarkNode* target = FindSpaceFolder(other_space_id_);
+  ASSERT_NE(target, nullptr);
+  const bookmarks::BookmarkNode* moved_node = model()->GetNodeByUuid(
+      *moved,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(moved_node, nullptr);
+
+  model()->Move(moved_node, target, target->children().size());
+  // A later external writer invalidates the first move's exact undo receipt
+  // before its posted coordinator completion. The bridge must converge to the
+  // current BookmarkModel facts instead of blanking every unrelated row.
+  model()->Remove(moved_node, bookmarks::metrics::BookmarkEditSource::kOther,
+                  FROM_HERE);
+  task_environment_.RunUntilIdle();
+
+  const std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->RowsForSpace(space_id_);
+  ASSERT_EQ(rows.size(), 1u);
+  EXPECT_EQ(rows.front().saved_id, *unrelated);
 }
 
 TEST_F(TangentSavedTabBridgeTest,

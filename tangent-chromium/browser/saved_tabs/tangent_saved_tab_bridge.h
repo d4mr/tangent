@@ -333,6 +333,7 @@ class TangentSavedTabBridge final
   bool projection_pending_ = false;
   bool root_was_valid_ = false;
   bool projection_invalid_ = false;
+  size_t pending_external_move_count_ = 0;
   base::WeakPtrFactory<TangentSavedTabBridge> weak_factory_{this};
 };
 

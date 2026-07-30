@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/values.h"
 #include "chrome/browser/extensions/window_controller.h"
@@ -29,6 +30,20 @@ struct Tab;
 namespace tangent {
 
 struct LogicalTabSnapshot;
+
+// RAII form of ExtensionTopology's emission barrier. Stock Chromium tab APIs
+// use this at the outer request boundary so synchronous detach/insert observer
+// callbacks collapse into one logical extension event batch.
+class ExtensionTopologyMutationBarrier {
+ public:
+  ExtensionTopologyMutationBarrier();
+  ~ExtensionTopologyMutationBarrier();
+
+  ExtensionTopologyMutationBarrier(const ExtensionTopologyMutationBarrier&) =
+      delete;
+  ExtensionTopologyMutationBarrier& operator=(
+      const ExtensionTopologyMutationBarrier&) = delete;
+};
 
 // Audit-3 routing classification for chrome.tabs operations. Delegation is
 // permitted only when the physical owner and logical Space semantics are
@@ -94,7 +109,21 @@ class TangentExtensionApi {
       int tab_id,
       content::BrowserContext* browser_context,
       bool include_incognito,
+      const std::optional<int>& requested_window_id,
       int requested_index);
+  static std::optional<bool> PreflightLogicalTabMoves(
+      const std::vector<int>& tab_ids,
+      content::BrowserContext* browser_context,
+      bool include_incognito,
+      const std::optional<int>& requested_window_id,
+      std::string* error);
+  // tabs.update({active:true}) transaction gateway. nullopt means the contents
+  // is not in Tangent's logical projection and stock Chromium may handle it.
+  static std::optional<bool> ActivateLogicalTab(
+      content::WebContents* contents,
+      Profile* requested_profile,
+      bool include_incognito,
+      std::string* error);
   // Logical membership/order/group operations on a displayed favorite cannot
   // delegate to its physical favorites-host WindowController. Returns true
   // with an explicit extension error when the operation must be rejected.
@@ -120,6 +149,13 @@ class TangentExtensionApi {
       Profile* profile,
       bool include_incognito);
   static bool HasCurrentWindow(Profile* profile, bool include_incognito);
+  // Returns true when `window_id` names a recognized hostless space and an
+  // asynchronous first-host transaction was started.
+  static bool MaterializeLogicalWindow(
+      Profile* profile,
+      int window_id,
+      bool include_incognito,
+      base::OnceCallback<void(bool)> callback);
 
   // windows.remove on a Tangent space window is REJECTED with an error: space
   // lifecycle belongs to Tangent's UI, never to an extension call. Returns true
@@ -128,6 +164,11 @@ class TangentExtensionApi {
   // closing anything. False means not a Tangent window — stock behavior
   // applies.
   static bool ShouldRejectWindowRemove(Profile* profile,
+                                       int window_id,
+                                       bool include_incognito,
+                                       std::string* error);
+  static bool ShouldRejectWindowCreate(Profile* profile, std::string* error);
+  static bool ShouldRejectWindowUpdate(Profile* profile,
                                        int window_id,
                                        bool include_incognito,
                                        std::string* error);

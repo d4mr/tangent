@@ -16,9 +16,11 @@
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/uuid.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
 #include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -317,6 +319,8 @@ Browser* LiveSpaceHostById(const std::string& space_id) {
   return nullptr;
 }
 
+Profile* LoadedProfileForKey(const std::string& profile_key);
+
 // The viewports committed to `space_id`, workspace-focused first, then
 // registration order. WorkspaceState is the only focus writer/read source;
 // DisplayContext::focused is its projection, never a direct IsActive() read.
@@ -346,19 +350,18 @@ std::vector<DisplayContext> CommittedContextsForSpace(
   return result;
 }
 
-// The production ProjectionSource: every
-// live space host is one logical window under the space's profile —
-// committed by a viewport or not (inactive spaces are still real logical
-// windows; their hosts stay physically hidden). Nothing here is stored;
-// every call re-derives from the authorities.
+// The production ProjectionSource (window = Space): every catalog space is one
+// logical window under the space's profile, including an empty row whose first
+// host has not been materialized. Nothing here is stored; every call re-derives
+// from the authorities.
 class ProductionProjectionSource final
     : public ExtensionTopology::ProjectionSource {
  public:
   std::vector<SpaceUuid> Spaces() override {
     std::vector<SpaceUuid> result;
-    for (const auto& [space_id, host] :
-         TangentWorkspaceService::GetInstance()->LiveSpaceHosts()) {
-      if (std::optional<SpaceUuid> space = ParseSpaceId(space_id)) {
+    for (const workspace::SpaceRecord& record :
+         TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
+      if (std::optional<SpaceUuid> space = ParseSpaceId(record.id.value())) {
         result.push_back(*space);
       }
     }
@@ -369,15 +372,22 @@ class ProductionProjectionSource final
       const SpaceUuid& space_id) override {
     const std::string space = space_id.value().AsLowercaseString();
     TangentWorkspaceService* workspace = TangentWorkspaceService::GetInstance();
-    // LiveSpaceHosts is already poison-checked; a closing host fails closed
-    // like every other resolver.
+    const std::optional<workspace::SpaceRecord> record =
+        workspace->FindSpace(space);
+    if (!record) {
+      return std::nullopt;
+    }
+    // LiveSpaceHosts is poison-checked. A hostless catalog row still derives
+    // an empty logical window from its bound profile.
     Browser* host = LiveSpaceHostById(space);
-    if (!host) {
+    Profile* profile =
+        host ? host->profile() : LoadedProfileForKey(record->profile_key.value());
+    if (!profile) {
       return std::nullopt;
     }
 
     ExtensionTopology::DerivedWindowState state;
-    state.profile = host->profile();
+    state.profile = profile;
     // The committed viewports, focused-most first. `focused` = true iff any
     // viewport committed to the space is workspace-focused; at most one
     // logical window is focused process-wide (viewport commitment and
@@ -386,6 +396,9 @@ class ProductionProjectionSource final
         CommittedContextsForSpace(space);
     state.focused = !committed.empty() && committed.front().focused;
 
+    if (!host) {
+      return state;
+    }
     TabStripModel* model = host->tab_strip_model();
     // window.active is the HOST's active tab (window = Space): activation
     // follows the focused viewport, and two viewports
@@ -569,6 +582,20 @@ bool ProfileMatches(Profile* requested,
   return include_incognito && requested->IsSameOrParent(candidate);
 }
 
+Profile* LoadedProfileForKey(const std::string& profile_key) {
+  ProfileManager* manager =
+      g_browser_process ? g_browser_process->profile_manager() : nullptr;
+  if (!manager) {
+    return nullptr;
+  }
+  for (Profile* profile : manager->GetLoadedProfiles()) {
+    if (profile && profile->GetBaseName().AsUTF8Unsafe() == profile_key) {
+      return profile;
+    }
+  }
+  return nullptr;
+}
+
 WindowController* ControllerForContents(content::WebContents* contents,
                                         int* physical_index) {
   if (!contents) {
@@ -680,6 +707,14 @@ std::map<std::string, CachedProxyMetadata>& SpaceProxyMetadataCache() {
 }
 
 }  // namespace
+
+ExtensionTopologyMutationBarrier::ExtensionTopologyMutationBarrier() {
+  ExtensionTopology::GetInstance()->BeginEmitSuppression();
+}
+
+ExtensionTopologyMutationBarrier::~ExtensionTopologyMutationBarrier() {
+  ExtensionTopology::GetInstance()->EndEmitSuppression();
+}
 
 // static
 bool TangentExtensionApi::Present(const std::string& viewport_id) {
@@ -832,6 +867,7 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
     int tab_id,
     content::BrowserContext* browser_context,
     bool include_incognito,
+    const std::optional<int>& requested_window_id,
     int requested_index) {
   if (!browser_context) {
     return std::nullopt;
@@ -848,17 +884,25 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
     return false;
   }
 
-  std::vector<LogicalTabSnapshot> window_tabs =
-      topology->TabsForWindow(tab->window_id);
-  if (window_tabs.empty()) {
-    return false;
+  tangent::LogicalWindowId destination = tab->window_id;
+  if (requested_window_id) {
+    std::optional<LogicalWindowSnapshot> requested_window;
+    if (*requested_window_id == extension_misc::kCurrentWindowId) {
+      requested_window = CurrentWindowSnapshot(requested, include_incognito);
+    } else {
+      requested_window =
+          topology->WindowById(
+              tangent::LogicalWindowId(*requested_window_id));
+    }
+    if (!requested_window ||
+        !ProfileMatches(requested, requested_window->profile.get(),
+                        include_incognito)) {
+      return std::nullopt;
+    }
+    destination = requested_window->id;
   }
-  const size_t target_index =
-      requested_index < 0 ? window_tabs.size() - 1
-                          : std::min(static_cast<size_t>(requested_index),
-                                     window_tabs.size() - 1);
-  if (target_index == tab->index) {
-    return true;
+  if (destination != tab->window_id) {
+    return std::nullopt;
   }
 
   tabs::TabInterface* physical_tab =
@@ -881,11 +925,154 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
   // no trailing projection write.
   TabStripModel* model = owner_browser->tab_strip_model();
   const int from_index = model->GetIndexOfWebContents(tab->contents.get());
-  if (from_index == TabStripModel::kNoTab ||
-      target_index >= static_cast<size_t>(model->count()) ||
+  if (from_index == TabStripModel::kNoTab || model->empty()) {
+    return false;
+  }
+  // A displayed favorite is a logical suffix, not a physical host member.
+  // "index: -1" therefore lands immediately before that immutable suffix.
+  const size_t target_index =
+      requested_index < 0
+          ? static_cast<size_t>(model->count() - 1)
+          : std::min(static_cast<size_t>(requested_index),
+                     static_cast<size_t>(model->count() - 1));
+  if (target_index == static_cast<size_t>(from_index)) {
+    return true;
+  }
+  if (target_index >= static_cast<size_t>(model->count()) ||
       model->MoveWebContentsAt(from_index, static_cast<int>(target_index),
                                /*select_after_move=*/false) !=
           static_cast<int>(target_index)) {
+    return false;
+  }
+  return true;
+}
+
+// static
+std::optional<bool> TangentExtensionApi::PreflightLogicalTabMoves(
+    const std::vector<int>& tab_ids,
+    content::BrowserContext* browser_context,
+    bool include_incognito,
+    const std::optional<int>& requested_window_id,
+    std::string* error) {
+  if (!browser_context || tab_ids.empty()) {
+    return std::nullopt;
+  }
+  EnsureEventBridgeInstalled();
+  ExtensionTopology* topology = ExtensionTopology::GetInstance();
+  Profile* requested = Profile::FromBrowserContext(browser_context);
+  std::vector<std::optional<LogicalTabSnapshot>> tabs;
+  tabs.reserve(tab_ids.size());
+  bool has_logical_tab = false;
+  for (int tab_id : tab_ids) {
+    tabs.push_back(topology->TabByExtensionId(ExtensionTabId(tab_id)));
+    has_logical_tab |= tabs.back().has_value();
+  }
+  if (!has_logical_tab) {
+    return std::nullopt;
+  }
+  for (const std::optional<LogicalTabSnapshot>& tab : tabs) {
+    if (!tab || !tab->contents ||
+        !ProfileMatches(requested, tab->profile.get(), include_incognito)) {
+      if (error) {
+        *error = "A Tangent tabs.move array contains an invalid tab.";
+      }
+      return false;
+    }
+    if (tab->is_favorite) {
+      if (error) {
+        *error =
+            "Tangent favorite tabs do not support tabs.move; no tabs were "
+            "modified.";
+      }
+      return false;
+    }
+  }
+  if (requested_window_id &&
+      *requested_window_id != extension_misc::kCurrentWindowId) {
+    const std::optional<LogicalWindowSnapshot> target =
+        topology->WindowById(
+            tangent::LogicalWindowId(*requested_window_id));
+    if (!target ||
+        !ProfileMatches(requested, target->profile.get(), include_incognito)) {
+      if (error) {
+        *error = "The target Tangent space is unavailable.";
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+// static
+std::optional<bool> TangentExtensionApi::ActivateLogicalTab(
+    content::WebContents* contents,
+    Profile* requested_profile,
+    bool include_incognito,
+    std::string* error) {
+  if (!contents || !requested_profile) {
+    return std::nullopt;
+  }
+  EnsureEventBridgeInstalled();
+  const std::optional<LogicalTabSnapshot> tab =
+      ExtensionTopology::GetInstance()->TabForContents(contents);
+  if (!tab) {
+    return std::nullopt;
+  }
+  if (!ProfileMatches(requested_profile, tab->profile.get(),
+                      include_incognito)) {
+    if (error) {
+      *error = "The tab does not belong to the requesting profile.";
+    }
+    return false;
+  }
+
+  ExtensionTopologyMutationBarrier mutation_barrier;
+  const std::string space_id = tab->space_id.value().AsLowercaseString();
+  const std::vector<DisplayContext> committed =
+      CommittedContextsForSpace(space_id);
+  if (!committed.empty()) {
+    const std::optional<workspace::TabSelectionOutcome> outcome =
+        TangentWorkspaceService::GetInstance()->TrySelectTabSynchronously(
+            committed.front().viewport_id,
+            tab->tangent_tab_id.value().AsLowercaseString());
+    if (outcome == workspace::TabSelectionOutcome::kSelected) {
+      return true;
+    }
+    if (error) {
+      *error = outcome ? "Tangent could not present the activated tab."
+                       : "Tangent is busy changing this space.";
+    }
+    return false;
+  }
+
+  // An inactive space with no committed viewport has no native presentation
+  // effect to transact. Its hidden host model is the sole active-tab
+  // authority, so activation can commit there directly.
+  tabs::TabInterface* physical_tab =
+      tabs::TabInterface::MaybeGetFromContents(contents);
+  BrowserWindowInterface* owner =
+      physical_tab ? physical_tab->GetBrowserWindowInterface() : nullptr;
+  Browser* owner_browser =
+      owner ? owner->GetBrowserForMigrationOnly() : nullptr;
+  const InternalBrowserInfo* owner_info =
+      owner ? GetInternalBrowserInfo(owner->GetSessionID().id()) : nullptr;
+  TabStripModel* model =
+      owner_browser ? owner_browser->tab_strip_model() : nullptr;
+  const int index = model ? model->GetIndexOfWebContents(contents)
+                          : TabStripModel::kNoTab;
+  if (!owner || owner->IsDeleteScheduled() || !owner_info ||
+      owner_info->role != InternalBrowserRole::kSpace ||
+      owner_info->space_id != space_id || index == TabStripModel::kNoTab) {
+    if (error) {
+      *error = "Tangent could not resolve the tab's logical space.";
+    }
+    return false;
+  }
+  model->ActivateTabAt(index);
+  if (model->active_index() != index) {
+    if (error) {
+      *error = "Tangent could not activate the tab.";
+    }
     return false;
   }
   return true;
@@ -920,6 +1107,40 @@ bool TangentExtensionApi::HasCurrentWindow(Profile* profile,
 }
 
 // static
+bool TangentExtensionApi::MaterializeLogicalWindow(
+    Profile* profile,
+    int window_id,
+    bool include_incognito,
+    base::OnceCallback<void(bool)> callback) {
+  EnsureEventBridgeInstalled();
+  const std::optional<LogicalWindowSnapshot> window =
+      ExtensionTopology::GetInstance()->WindowById(
+          tangent::LogicalWindowId(window_id));
+  if (!window ||
+      !ProfileMatches(profile, window->profile.get(), include_incognito) ||
+      ControllerForWindow(*window)) {
+    return false;
+  }
+  const std::string space_id = window->space_id.value().AsLowercaseString();
+  const std::string profile_key =
+      window->profile->GetBaseName().AsUTF8Unsafe();
+  TangentWorkspaceService::GetInstance()->EnsureSpaceHost(
+      space_id,
+      base::BindOnce(
+          [](std::string space_id, std::string profile_key,
+             base::OnceCallback<void(bool)> callback, workspace::Status status) {
+            Browser* host = status == workspace::Status::kOk
+                                ? LiveSpaceHostById(space_id)
+                                : nullptr;
+            std::move(callback).Run(
+                host && host->profile()->GetBaseName().AsUTF8Unsafe() ==
+                            profile_key);
+          },
+          space_id, std::move(profile_key), std::move(callback)));
+  return true;
+}
+
+// static
 bool TangentExtensionApi::ShouldRejectWindowRemove(
     Profile* profile,
     int window_id,
@@ -939,6 +1160,44 @@ bool TangentExtensionApi::ShouldRejectWindowRemove(
     *error =
         "Tangent spaces cannot be removed by extensions. Close tabs "
         "individually with tabs.remove instead.";
+  }
+  return true;
+}
+
+// static
+bool TangentExtensionApi::ShouldRejectWindowCreate(Profile* profile,
+                                                   std::string* error) {
+  if (!profile) {
+    return false;
+  }
+  if (error) {
+    *error =
+        "Tangent extensions cannot create physical windows; logical windows "
+        "are spaces.";
+  }
+  return true;
+}
+
+// static
+bool TangentExtensionApi::ShouldRejectWindowUpdate(
+    Profile* profile,
+    int window_id,
+    bool include_incognito,
+    std::string* error) {
+  EnsureEventBridgeInstalled();
+  const std::optional<LogicalWindowSnapshot> window =
+      window_id == extension_misc::kCurrentWindowId
+          ? CurrentWindowSnapshot(profile, include_incognito)
+          : ExtensionTopology::GetInstance()->WindowById(
+                tangent::LogicalWindowId(window_id));
+  if (!window ||
+      !ProfileMatches(profile, window->profile.get(), include_incognito)) {
+    return false;
+  }
+  if (error) {
+    *error =
+        "Tangent space windows do not support windows.update; no physical "
+        "window was modified.";
   }
   return true;
 }

@@ -55,33 +55,36 @@ thread_local! {
 
 type ResizeCallback = Box<dyn FnMut(Size<Pixels>, f32)>;
 type InputCallback = Box<dyn FnMut(PlatformInput) -> DispatchEventResult>;
+type ActiveStatusCallback = Box<dyn FnMut(bool)>;
+type AppearanceCallback = Box<dyn FnMut()>;
 
 #[derive(Default)]
 struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     input: Option<InputCallback>,
-    active_status_change: Option<Box<dyn FnMut(bool)>>,
+    active_status_change: Option<ActiveStatusCallback>,
     hover_status_change: Option<Box<dyn FnMut(bool)>>,
     resize: Option<ResizeCallback>,
     moved: Option<Box<dyn FnMut()>>,
     should_close: Option<Box<dyn FnMut() -> bool>>,
     close: Option<Box<dyn FnOnce()>>,
-    appearance_changed: Option<Box<dyn FnMut()>>,
+    appearance_changed: Option<AppearanceCallback>,
     hit_test_window_control: Option<Box<dyn FnMut() -> Option<WindowControlArea>>>,
 }
 
-/// Restores a taken input callback during both normal return and panic unwind.
-/// The FFI firewall catches the panic outside `dispatch_input`; this guard
-/// ensures that catch does not leave the window permanently inputless.
-struct InputCallbackRestore<'a> {
+/// Restores any taken callback during both normal return and panic unwind.
+/// The FFI firewall catches the panic outside these dispatch methods; this
+/// guard ensures that catch cannot permanently drop a live callback slot.
+struct CallbackRestore<'a, Callback> {
     callbacks: &'a RefCell<Callbacks>,
-    callback: Option<InputCallback>,
+    callback: Option<Callback>,
+    slot: fn(&mut Callbacks) -> &mut Option<Callback>,
 }
 
-impl Drop for InputCallbackRestore<'_> {
+impl<Callback> Drop for CallbackRestore<'_, Callback> {
     fn drop(&mut self) {
         if let Some(callback) = self.callback.take() {
-            self.callbacks.borrow_mut().input = Some(callback);
+            *(self.slot)(&mut self.callbacks.borrow_mut()) = Some(callback);
         }
     }
 }
@@ -212,9 +215,10 @@ impl EmbeddedWindowInner {
             Err(_) => None,
         };
         if let Some(callback) = taken {
-            let mut restore = InputCallbackRestore {
+            let mut restore = CallbackRestore {
                 callbacks: &self.callbacks,
                 callback: Some(callback),
+                slot: |callbacks| &mut callbacks.input,
             };
             let result = restore
                 .callback
@@ -245,9 +249,16 @@ impl EmbeddedWindowInner {
 
         let _guard = crate::frame::DispatchGuard::enter();
         let taken = self.callbacks.borrow_mut().resize.take();
-        if let Some(mut callback) = taken {
-            callback(new_size, scale_factor);
-            self.callbacks.borrow_mut().resize = Some(callback);
+        if let Some(callback) = taken {
+            let mut restore = CallbackRestore {
+                callbacks: &self.callbacks,
+                callback: Some(callback),
+                slot: |callbacks| &mut callbacks.resize,
+            };
+            restore
+                .callback
+                .as_mut()
+                .expect("resize callback is held until guard drop")(new_size, scale_factor);
         }
     }
 
@@ -260,9 +271,16 @@ impl EmbeddedWindowInner {
         };
         let _guard = crate::frame::DispatchGuard::enter();
         let taken = self.callbacks.borrow_mut().appearance_changed.take();
-        if let Some(mut callback) = taken {
-            callback();
-            self.callbacks.borrow_mut().appearance_changed = Some(callback);
+        if let Some(callback) = taken {
+            let mut restore = CallbackRestore {
+                callbacks: &self.callbacks,
+                callback: Some(callback),
+                slot: |callbacks| &mut callbacks.appearance_changed,
+            };
+            restore
+                .callback
+                .as_mut()
+                .expect("appearance callback is held until guard drop")();
         }
     }
 
@@ -271,9 +289,16 @@ impl EmbeddedWindowInner {
         self.state.borrow_mut().is_active = active;
         let _guard = crate::frame::DispatchGuard::enter();
         let taken = self.callbacks.borrow_mut().active_status_change.take();
-        if let Some(mut callback) = taken {
-            callback(active);
-            self.callbacks.borrow_mut().active_status_change = Some(callback);
+        if let Some(callback) = taken {
+            let mut restore = CallbackRestore {
+                callbacks: &self.callbacks,
+                callback: Some(callback),
+                slot: |callbacks| &mut callbacks.active_status_change,
+            };
+            restore
+                .callback
+                .as_mut()
+                .expect("active callback is held until guard drop")(active);
         }
     }
 
@@ -601,14 +626,69 @@ mod tests {
         let taken = callbacks.borrow_mut().input.take();
 
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _restore = InputCallbackRestore {
+            let _restore = CallbackRestore {
                 callbacks: &callbacks,
                 callback: taken,
+                slot: |callbacks| &mut callbacks.input,
             };
             panic!("synthetic input callback panic");
         }));
 
         assert!(panicked.is_err());
         assert!(callbacks.borrow().input.is_some());
+    }
+
+    #[test]
+    fn host_state_callbacks_are_restored_during_panic_unwind() {
+        let callbacks = RefCell::new(Callbacks::default());
+        callbacks.borrow_mut().resize =
+            Some(Box::new(|_, _| panic!("synthetic resize callback panic")));
+        let resize = callbacks.borrow_mut().resize.take().unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut restore = CallbackRestore {
+                callbacks: &callbacks,
+                callback: Some(resize),
+                slot: |callbacks| &mut callbacks.resize,
+            };
+            restore.callback.as_mut().unwrap()(size(px(10.0), px(20.0)), 2.0);
+        }));
+        assert!(panicked.is_err());
+        assert!(callbacks.borrow().resize.is_some());
+
+        callbacks.borrow_mut().appearance_changed =
+            Some(Box::new(|| panic!("synthetic appearance callback panic")));
+        let appearance = callbacks
+            .borrow_mut()
+            .appearance_changed
+            .take()
+            .unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut restore = CallbackRestore {
+                callbacks: &callbacks,
+                callback: Some(appearance),
+                slot: |callbacks| &mut callbacks.appearance_changed,
+            };
+            restore.callback.as_mut().unwrap()();
+        }));
+        assert!(panicked.is_err());
+        assert!(callbacks.borrow().appearance_changed.is_some());
+
+        callbacks.borrow_mut().active_status_change =
+            Some(Box::new(|_| panic!("synthetic active callback panic")));
+        let active = callbacks
+            .borrow_mut()
+            .active_status_change
+            .take()
+            .unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut restore = CallbackRestore {
+                callbacks: &callbacks,
+                callback: Some(active),
+                slot: |callbacks| &mut callbacks.active_status_change,
+            };
+            restore.callback.as_mut().unwrap()(true);
+        }));
+        assert!(panicked.is_err());
+        assert!(callbacks.borrow().active_status_change.is_some());
     }
 }

@@ -86,6 +86,10 @@ std::vector<const DisplayedTab*> ViewportRecord::all_displayed_tabs() const {
 
 WorkspaceState::WorkspaceState() = default;
 WorkspaceState::~WorkspaceState() = default;
+WorkspaceState::WorkspaceState(const WorkspaceState&) = default;
+WorkspaceState& WorkspaceState::operator=(const WorkspaceState&) = default;
+WorkspaceState::WorkspaceState(WorkspaceState&&) = default;
+WorkspaceState& WorkspaceState::operator=(WorkspaceState&&) = default;
 
 Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
   if (catalog_initialized_ || !spaces_.empty()) {

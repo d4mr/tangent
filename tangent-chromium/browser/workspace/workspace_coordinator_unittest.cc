@@ -542,6 +542,11 @@ class FakeFavoriteBackend final : public FavoriteBackend {
 
 class FakeProjectionSink final : public WorkspaceProjectionSink {
  public:
+  bool PersistCatalogMutation(const WorkspaceSnapshot& snapshot) override {
+    persistence_candidates.push_back(snapshot);
+    return persistence_success;
+  }
+
   void Publish(const WorkspaceSnapshot& snapshot) override {
     snapshots.push_back(snapshot);
     if (on_publish) {
@@ -550,6 +555,8 @@ class FakeProjectionSink final : public WorkspaceProjectionSink {
   }
 
   std::vector<WorkspaceSnapshot> snapshots;
+  std::vector<WorkspaceSnapshot> persistence_candidates;
+  bool persistence_success = true;
   base::RepeatingClosure on_publish;
 };
 
@@ -642,6 +649,36 @@ TEST_F(WorkspaceCoordinatorTest,
   ASSERT_EQ(snapshot.viewports.size(), 1u);
   EXPECT_EQ(snapshot.viewports.front().committed_space_id, Space(7));
   EXPECT_FALSE(snapshot.viewports.front().displayed.has_value());
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       CreateSpacePersistenceFailureRestoresPreparedPresentation) {
+  AddViewport(Viewport(1));
+  projections.snapshots.clear();
+  projections.persistence_success = false;
+  presentation.calls.clear();
+  std::optional<CreateSpaceOutcome> outcome;
+
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 71, CreateSeed(7),
+      base::BindOnce(
+          [](std::optional<CreateSpaceOutcome>* out,
+             CreateSpaceOutcome value) { *out = value; },
+          &outcome));
+  profile_loader.CompleteNext(true);
+
+  EXPECT_EQ(outcome, CreateSpaceOutcome::kPersistenceFailed);
+  EXPECT_TRUE(coordinator.state().Snapshot().spaces.empty());
+  EXPECT_FALSE(coordinator.state().CommittedSpace(Viewport(1)));
+  EXPECT_TRUE(projections.snapshots.empty());
+  ASSERT_EQ(projections.persistence_candidates.size(), 1u);
+  ASSERT_EQ(projections.persistence_candidates.front().spaces.size(), 1u);
+  // Replace-to-Landing is inverted against the exact old presentation when
+  // the durable candidate is rejected; no prepared native effect is stranded.
+  ASSERT_EQ(presentation.calls.size(), 2u);
+  EXPECT_FALSE(presentation.calls[0].target_host);
+  EXPECT_FALSE(presentation.calls[1].target_host);
   ExpectValid();
 }
 
@@ -1601,6 +1638,32 @@ TEST_F(WorkspaceCoordinatorTest, FocusedRefreshFollowsHostActivation) {
   ExpectValid();
 }
 
+TEST_F(WorkspaceCoordinatorTest,
+       ExtensionActivationFailureCannotLeaveHostAheadOfPresentation) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1), Tab(2)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SetFocusedViewport(Viewport(1));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+
+  // The extension gateway enters SelectTab before touching host activation.
+  // A failed native replacement returns an error receipt and leaves both the
+  // displayed product fact and its host follower on the previous tab.
+  presentation.fail_next = true;
+  const std::optional<TabSelectionOutcome> outcome =
+      coordinator.TrySelectTabSynchronously(Viewport(1), Tab(2));
+
+  EXPECT_EQ(outcome, TabSelectionOutcome::kPresentationFailed);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  EXPECT_EQ(presentation.host_active[HostHandle(1)], Tab(1));
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, FocusChangeActivatesDisplayedTab) {
   Add(Space(1), Profile(1));
   AddViewport(Viewport(1));
@@ -1717,6 +1780,29 @@ TEST_F(WorkspaceCoordinatorTest, EmptySpaceCommitsLandingWithoutHost) {
   EXPECT_EQ(coordinator.state().CommittedSpace(Viewport(1))->id, Space(1));
   ASSERT_EQ(presentation.calls.size(), 1u);
   EXPECT_FALSE(presentation.calls[0].target_host.has_value());
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       HostlessSpaceMaterializesAndBindsOneCheckedHost) {
+  Add(Space(1), Profile(1));
+  ASSERT_FALSE(coordinator.state().FindSpace(Space(1))->host);
+  std::optional<Status> outcome;
+
+  coordinator.EnsureSpaceHost(
+      Space(1),
+      base::BindOnce(
+          [](std::optional<Status>* out, Status value) { *out = value; },
+          &outcome));
+
+  ASSERT_EQ(profile_loader.requests.size(), 1u);
+  profile_loader.CompleteNext(true);
+  ASSERT_EQ(hosts.requests.size(), 1u);
+  hosts.CompleteNext(hosts.MatchingHost(HostHandle(9)));
+
+  EXPECT_EQ(outcome, Status::kOk);
+  EXPECT_EQ(coordinator.state().FindSpace(Space(1))->host, HostHandle(9));
+  EXPECT_TRUE(hosts.retired.empty());
   ExpectValid();
 }
 

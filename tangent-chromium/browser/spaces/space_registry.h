@@ -121,6 +121,11 @@ class SpaceRegistry : public ProfileManagerObserver {
   // derives keep-alives, and updates the startup default from the focused
   // viewport's committed space when one exists.
   void ProjectSnapshot(const workspace::WorkspaceSnapshot& snapshot);
+  // Synchronous checked gateway for a catalog-changing coordinator
+  // transaction. A false receipt leaves the previously durable catalog
+  // untouched and must prevent the candidate WorkspaceState from committing.
+  bool PersistSnapshotNow(const workspace::WorkspaceSnapshot& snapshot,
+                          std::string* error);
   const PersistenceReceipt& persistence_receipt() const {
     return persistence_receipt_;
   }
@@ -168,6 +173,7 @@ class SpaceRegistry : public ProfileManagerObserver {
   bool persistence_write_pending_ = false;
   size_t persistence_attempts_ = 0;
   PersistenceReceipt persistence_receipt_;
+  uint64_t synchronously_persisted_revision_ = 0;
   base::OneShotTimer persistence_retry_timer_;
   base::FilePath storage_path_for_testing_;
   WriteCallback write_callback_for_testing_;

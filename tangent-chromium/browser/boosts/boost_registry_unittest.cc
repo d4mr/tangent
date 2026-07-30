@@ -88,5 +88,36 @@ TEST(BoostRegistryTest, FailedToggleAndDeleteReplayExactPriorVector) {
   EXPECT_FALSE(registry->boosts()[1].enabled);
 }
 
+TEST(BoostRegistryTest, DuplicateOriginsCannotSurviveOneDeleteReceipt) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path = temp_dir.GetPath().Append("TangentBoosts.json");
+  ASSERT_TRUE(base::WriteFile(path, R"json({
+    "boosts": [
+      {"origin":"https://duplicate.example","css":"first","enabled":true},
+      {"origin":"https://duplicate.example","js":"second","enabled":true}
+    ]
+  })json"));
+  std::unique_ptr<BoostRegistry> registry = BoostRegistry::CreateForTesting(
+      path, base::BindRepeating(
+                [](const base::FilePath&, std::string_view) { return true; }));
+  ASSERT_EQ(registry->boosts().size(), 1u);
+
+  EXPECT_EQ(registry->RemoveBoost("https://duplicate.example").status,
+            BoostMutationStatus::kCommitted);
+  EXPECT_EQ(registry->FindByOrigin("https://duplicate.example"), nullptr);
+  EXPECT_TRUE(registry->boosts().empty());
+}
+
+TEST(BoostRegistryOriginRoutingTest,
+     MutationNeverTargetsAnotherOriginsActivePage) {
+  EXPECT_TRUE(BoostOriginMatchesUrl("https://target.example",
+                                    GURL("https://target.example/path")));
+  EXPECT_FALSE(BoostOriginMatchesUrl("https://target.example",
+                                     GURL("https://other.example/path")));
+  EXPECT_FALSE(BoostOriginMatchesUrl("https://target.example",
+                                     GURL("about:blank")));
+}
+
 }  // namespace
 }  // namespace tangent

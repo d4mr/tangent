@@ -71,6 +71,11 @@ void PresentationBackend::FailNextReplaceForTesting() {}
 
 void PresentationBackend::FailNextReplaceAndDetachForTesting() {}
 
+bool WorkspaceProjectionSink::PersistCatalogMutation(
+    const WorkspaceSnapshot&) {
+  return true;
+}
+
 WorkspaceCoordinator::WorkspaceCoordinator(
     ProfileLoader& profile_loader,
     SpaceHostBackend& host_backend,
@@ -220,6 +225,16 @@ void WorkspaceCoordinator::UnbindHost(SpaceId space_id,
           scope);
 }
 
+void WorkspaceCoordinator::EnsureSpaceHost(
+    SpaceId space_id,
+    EnsureSpaceHostCallback callback) {
+  const SpaceId scope = space_id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceEnsureSpaceHost,
+                         weak_factory_.GetWeakPtr(), std::move(space_id),
+                         std::move(callback)),
+          scope);
+}
+
 void WorkspaceCoordinator::RegisterViewport(ViewportId viewport_id,
                                             StatusCallback callback) {
   const ViewportId scope = viewport_id;
@@ -286,6 +301,23 @@ void WorkspaceCoordinator::SelectTab(ViewportId viewport_id,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
                          std::move(tab_id), std::move(callback)),
           std::nullopt, scope);
+}
+
+std::optional<TabSelectionOutcome>
+WorkspaceCoordinator::TrySelectTabSynchronously(ViewportId viewport_id,
+                                                TabId tab_id) {
+  if (dispatching_ ||
+      (pending_rebind_ &&
+       IsBlockedByPendingRebind(std::nullopt, viewport_id))) {
+    return std::nullopt;
+  }
+  std::optional<TabSelectionOutcome> outcome;
+  SelectTab(
+      std::move(viewport_id), std::move(tab_id),
+      base::BindOnce([](std::optional<TabSelectionOutcome>* result,
+                        TabSelectionOutcome value) { *result = value; },
+                     &outcome));
+  return outcome;
 }
 
 void WorkspaceCoordinator::CreateSplit(ViewportId viewport_id,
@@ -425,8 +457,16 @@ void WorkspaceCoordinator::ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
 void WorkspaceCoordinator::ReduceAddSpace(SpaceSeed seed,
                                           StatusCallback callback) {
   const bool profile_exists = profile_loader_->Exists(seed.profile_key);
-  const Status status = state_.AddSpace(std::move(seed), profile_exists);
-  PublishIfChanged();
+  WorkspaceState candidate(state_);
+  Status status = candidate.AddSpace(std::move(seed), profile_exists);
+  if (status == Status::kOk &&
+      !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
+    status = Status::kPersistenceFailed;
+  }
+  if (status == Status::kOk) {
+    state_ = std::move(candidate);
+    PublishIfChanged();
+  }
   if (callback) {
     std::move(callback).Run(status);
   }
@@ -577,12 +617,20 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
     return;
   }
 
-  const Status committed = state_.CreateSpaceForViewport(
-      std::move(request.seed), /*profile_exists=*/true, viewport_id,
-      std::nullopt);
+  // Persistence is a checked effect inside the create transaction, not a
+  // write-behind hope. Build the exact candidate off-authority, persist it,
+  // and only then replace WorkspaceState. A failed receipt inverts the
+  // already-prepared native Landing before any catalog fact is published.
+  WorkspaceState candidate(state_);
+  const Status committed = candidate.CreateSpaceForViewport(
+      request.seed, /*profile_exists=*/true, viewport_id, std::nullopt);
+  const bool persisted =
+      committed == Status::kOk &&
+      projection_sink_->PersistCatalogMutation(candidate.Snapshot());
   CreateSpaceCallback callback = std::move(request.callback);
   pending_creates_.erase(found);
-  if (committed == Status::kOk) {
+  if (persisted) {
+    state_ = std::move(candidate);
     // Clear the exact matching GPUI generation before the active-space
     // projection arrives; then publish the one authoritative revision.
     if (callback) {
@@ -593,10 +641,9 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
     return;
   }
 
-  // Defensive inverse for a state commit rejected after native Landing was
-  // prepared. The serialized prevalidation above makes this unreachable in
-  // normal operation, but the failure path still restores the checked effect
-  // rather than publishing a partial catalog or using CHECK as rollback.
+  // Exact inverse for either candidate rejection or failed durable receipt. The
+  // serialized prevalidation makes candidate rejection defensive; an unwritable
+  // catalog is an expected effect failure.
   const PresentationReplaceResult restored = presentation_backend_->Replace(
       viewport_id, std::nullopt, old_host, old_profile, old_tab,
       /*require_target=*/old_tab.has_value(),
@@ -608,15 +655,25 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
             << viewport_id.value();
   }
   if (callback) {
-    std::move(callback).Run(CreateSpaceOutcome::kInvalidRequest);
+    std::move(callback).Run(
+        committed == Status::kOk ? CreateSpaceOutcome::kPersistenceFailed
+                                 : CreateSpaceOutcome::kInvalidRequest);
   }
 }
 
 void WorkspaceCoordinator::ReduceRenameSpace(SpaceId space_id,
                                              std::string name,
                                              StatusCallback callback) {
-  const Status status = state_.RenameSpace(space_id, std::move(name));
-  PublishIfChanged();
+  WorkspaceState candidate(state_);
+  Status status = candidate.RenameSpace(space_id, std::move(name));
+  if (status == Status::kOk &&
+      !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
+    status = Status::kPersistenceFailed;
+  }
+  if (status == Status::kOk) {
+    state_ = std::move(candidate);
+    PublishIfChanged();
+  }
   if (callback) {
     std::move(callback).Run(status);
   }
@@ -625,8 +682,16 @@ void WorkspaceCoordinator::ReduceRenameSpace(SpaceId space_id,
 void WorkspaceCoordinator::ReduceSetSpaceIcon(SpaceId space_id,
                                               std::string icon,
                                               StatusCallback callback) {
-  const Status status = state_.SetSpaceIcon(space_id, std::move(icon));
-  PublishIfChanged();
+  WorkspaceState candidate(state_);
+  Status status = candidate.SetSpaceIcon(space_id, std::move(icon));
+  if (status == Status::kOk &&
+      !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
+    status = Status::kPersistenceFailed;
+  }
+  if (status == Status::kOk) {
+    state_ = std::move(candidate);
+    PublishIfChanged();
+  }
   if (callback) {
     std::move(callback).Run(status);
   }
@@ -640,10 +705,18 @@ void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
                                                double sidebar_glass,
                                                double palette_glass,
                                                StatusCallback callback) {
-  const Status status =
-      state_.SetSpaceTheme(space_id, std::move(colors), grain, appearance,
-                           translucency, sidebar_glass, palette_glass);
-  PublishIfChanged();
+  WorkspaceState candidate(state_);
+  Status status =
+      candidate.SetSpaceTheme(space_id, std::move(colors), grain, appearance,
+                              translucency, sidebar_glass, palette_glass);
+  if (status == Status::kOk &&
+      !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
+    status = Status::kPersistenceFailed;
+  }
+  if (status == Status::kOk) {
+    state_ = std::move(candidate);
+    PublishIfChanged();
+  }
   if (callback) {
     std::move(callback).Run(status);
   }
@@ -652,8 +725,16 @@ void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
 void WorkspaceCoordinator::ReduceReorderSpace(SpaceId space_id,
                                               size_t to_index,
                                               StatusCallback callback) {
-  const Status status = state_.ReorderSpace(space_id, to_index);
-  PublishIfChanged();
+  WorkspaceState candidate(state_);
+  Status status = candidate.ReorderSpace(space_id, to_index);
+  if (status == Status::kOk &&
+      !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
+    status = Status::kPersistenceFailed;
+  }
+  if (status == Status::kOk) {
+    state_ = std::move(candidate);
+    PublishIfChanged();
+  }
   if (callback) {
     std::move(callback).Run(status);
   }
@@ -663,6 +744,22 @@ void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
                                              StatusCallback callback) {
   const SpaceRecord* space = state_.FindSpace(space_id);
   const std::optional<HostHandle> host = space ? space->host : std::nullopt;
+  // Catalog removal has no effect-dependent persisted fields. Validate and
+  // durably write the exact deleted catalog before touching any viewport or
+  // host; a rejected write therefore leaves every native presentation intact.
+  WorkspaceState durable_candidate(state_);
+  Status status = durable_candidate.RemoveSpace(space_id);
+  if (status == Status::kOk &&
+      !projection_sink_->PersistCatalogMutation(
+          durable_candidate.Snapshot())) {
+    status = Status::kPersistenceFailed;
+  }
+  if (status != Status::kOk) {
+    if (callback) {
+      std::move(callback).Run(status);
+    }
+    return;
+  }
   std::vector<RebindViewportReceipt> receipts;
   if (space) {
     receipts = ReleaseSpacePresentations(space_id);
@@ -673,7 +770,9 @@ void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
       unverified.push_back(receipt.viewport_id);
     }
   }
-  const Status status = state_.RemoveSpace(space_id, unverified);
+  // The pre-persisted candidate and this live commit differ only in native
+  // verification receipts, which are runtime-only and never serialized.
+  status = state_.RemoveSpace(space_id, unverified);
   if (status == Status::kOk) {
     for (const RebindViewportReceipt& receipt : receipts) {
       if (receipt.native_verified) {
@@ -827,6 +926,26 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
     RebindSpaceProfileResult result;
     result.status = preflight;
     FinishRebind(generation, std::move(result));
+    return;
+  }
+
+  // The durable profile binding is independent of later native Landing
+  // receipts. Reject an unwritable catalog before replacing any viewport;
+  // the prepared host is then the only effect to retire.
+  WorkspaceState durable_candidate(state_);
+  const Status durable_status =
+      durable_candidate.CommitRebindSpaceProfile(
+          request.space_id, request.new_profile_key, prepared.host->handle,
+          request.affected_viewports, {});
+  if (durable_status != Status::kOk ||
+      !projection_sink_->PersistCatalogMutation(
+          durable_candidate.Snapshot())) {
+    host_backend_->RetireHost(prepared.host->handle);
+    RebindSpaceProfileResult failed;
+    failed.status = durable_status == Status::kOk
+                        ? Status::kPersistenceFailed
+                        : durable_status;
+    FinishRebind(generation, std::move(failed));
     return;
   }
 
@@ -1035,6 +1154,129 @@ void WorkspaceCoordinator::ReduceUnbindHost(SpaceId space_id,
   const Status status = state_.UnbindHost(space_id, expected_host);
   PublishIfChanged();
   if (callback) {
+    std::move(callback).Run(status);
+  }
+}
+
+void WorkspaceCoordinator::ReduceEnsureSpaceHost(
+    SpaceId space_id,
+    EnsureSpaceHostCallback callback) {
+  const SpaceRecord* space = state_.FindSpace(space_id);
+  if (!space) {
+    std::move(callback).Run(Status::kNotFound);
+    return;
+  }
+  if (space->host) {
+    std::move(callback).Run(Status::kOk);
+    return;
+  }
+  auto [pending, inserted] = pending_host_materializations_.try_emplace(
+      space_id, PendingHostMaterialization{space->profile_key, {}});
+  pending->second.callbacks.push_back(std::move(callback));
+  if (!inserted) {
+    return;
+  }
+  const ProfileKey profile_key = space->profile_key;
+  profile_loader_->Load(
+      profile_key,
+      base::BindOnce(
+          [](base::WeakPtr<WorkspaceCoordinator> coordinator,
+             SpaceId space_id, bool success) {
+            if (coordinator) {
+              const SpaceId scope = space_id;
+              coordinator->Enqueue(
+                  base::BindOnce(
+                      &WorkspaceCoordinator::OnEnsureSpaceHostProfileLoaded,
+                      coordinator, std::move(space_id), success),
+                  scope);
+            }
+          },
+          weak_factory_.GetWeakPtr(), std::move(space_id)));
+}
+
+void WorkspaceCoordinator::OnEnsureSpaceHostProfileLoaded(SpaceId space_id,
+                                                          bool success) {
+  auto pending = pending_host_materializations_.find(space_id);
+  const SpaceRecord* space = state_.FindSpace(space_id);
+  if (pending == pending_host_materializations_.end()) {
+    return;
+  }
+  if (!success || !space || space->profile_key != pending->second.profile_key) {
+    FinishEnsureSpaceHost(space_id, success ? Status::kStaleRequest
+                                            : Status::kProfileLoadFailed);
+    return;
+  }
+  if (space->host) {
+    FinishEnsureSpaceHost(space_id, Status::kOk);
+    return;
+  }
+  const ProfileKey profile_key = pending->second.profile_key;
+  const SpaceId callback_space_id = space_id;
+  host_backend_->PrepareSpace(
+      space_id, profile_key,
+      base::BindOnce(
+          [](base::WeakPtr<WorkspaceCoordinator> coordinator,
+             SpaceId space_id, HostPreparationResult result) {
+            if (coordinator) {
+              const SpaceId scope = space_id;
+              coordinator->Enqueue(
+                  base::BindOnce(
+                      &WorkspaceCoordinator::OnEnsureSpaceHostPrepared,
+                      coordinator, std::move(space_id), std::move(result)),
+                  scope);
+            }
+          },
+          weak_factory_.GetWeakPtr(), callback_space_id));
+}
+
+void WorkspaceCoordinator::OnEnsureSpaceHostPrepared(
+    SpaceId space_id,
+    HostPreparationResult prepared) {
+  auto pending = pending_host_materializations_.find(space_id);
+  if (pending == pending_host_materializations_.end()) {
+    if (prepared.host) {
+      host_backend_->RetireHost(prepared.host->handle);
+    }
+    return;
+  }
+  const SpaceRecord* space = state_.FindSpace(space_id);
+  if (!prepared.success || !prepared.host || !space ||
+      prepared.host->space_id != space_id ||
+      prepared.host->profile_key != pending->second.profile_key ||
+      space->profile_key != pending->second.profile_key) {
+    if (prepared.host) {
+      host_backend_->RetireHost(prepared.host->handle);
+    }
+    FinishEnsureSpaceHost(space_id, Status::kHostPreparationFailed);
+    return;
+  }
+  if (space->host) {
+    if (*space->host != prepared.host->handle) {
+      host_backend_->RetireHost(prepared.host->handle);
+    }
+    FinishEnsureSpaceHost(space_id, Status::kOk);
+    return;
+  }
+  const Status status = state_.BindHost(
+      space_id, pending->second.profile_key, prepared.host->handle);
+  if (status != Status::kOk) {
+    host_backend_->RetireHost(prepared.host->handle);
+  } else {
+    PublishIfChanged();
+  }
+  FinishEnsureSpaceHost(space_id, status);
+}
+
+void WorkspaceCoordinator::FinishEnsureSpaceHost(const SpaceId& space_id,
+                                                 Status status) {
+  auto pending = pending_host_materializations_.find(space_id);
+  if (pending == pending_host_materializations_.end()) {
+    return;
+  }
+  std::vector<EnsureSpaceHostCallback> callbacks =
+      std::move(pending->second.callbacks);
+  pending_host_materializations_.erase(pending);
+  for (EnsureSpaceHostCallback& callback : callbacks) {
     std::move(callback).Run(status);
   }
 }

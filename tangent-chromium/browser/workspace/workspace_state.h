@@ -62,6 +62,7 @@ enum class Status {
   kProfileLoadFailed,
   kHostPreparationFailed,
   kPresentationFailed,
+  kPersistenceFailed,
 };
 
 enum class SelectionStage {
@@ -227,9 +228,6 @@ class WorkspaceState {
  public:
   WorkspaceState();
   ~WorkspaceState();
-
-  WorkspaceState(const WorkspaceState&) = delete;
-  WorkspaceState& operator=(const WorkspaceState&) = delete;
 
   // One-shot startup hydration. The input order is the catalog/rail order;
   // validation completes before any row is installed, and success bumps the
@@ -399,6 +397,14 @@ class WorkspaceState {
   uint64_t revision() const { return revision_; }
 
  private:
+  // Transaction candidates are available only to the serialized coordinator;
+  // consumers cannot fork a second mutable workspace authority.
+  friend class WorkspaceCoordinator;
+  WorkspaceState(const WorkspaceState&);
+  WorkspaceState& operator=(const WorkspaceState&);
+  WorkspaceState(WorkspaceState&&);
+  WorkspaceState& operator=(WorkspaceState&&);
+
   bool TokenIsCurrent(const SelectionToken& token) const;
   Status ValidateDisplayedPresentation(
       const ViewportId& viewport_id,
