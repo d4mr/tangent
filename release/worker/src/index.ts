@@ -20,7 +20,7 @@ import manifestSchema from "../../manifest.schema.json";
 import { validateSchema } from "../../manifest-schema-validator.mjs";
 
 interface Env {
-  /** channel name -> manifest JSON. Written by the publish step. */
+  /** channel name -> manifest JSON. Written by the external publication step. */
   MANIFESTS: KVNamespace;
 }
 
@@ -75,6 +75,17 @@ export default {
 
     if (validateSchema(manifest, manifestSchema).length !== 0) {
       return json({ error: "stored manifest violates the release schema" }, 500);
+    }
+
+    if (
+      typeof manifest !== "object" ||
+      manifest === null ||
+      !("channel" in manifest) ||
+      manifest.channel !== name
+    ) {
+      return json({
+        error: "stored manifest channel does not match requested channel",
+      }, 500);
     }
 
     return json(manifest, 200);

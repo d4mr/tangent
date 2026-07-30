@@ -15,23 +15,41 @@ const validManifest = {
   }],
 };
 
-function env(value: string | null) {
+function env(values: Readonly<Record<string, string | null>>, reads: string[] = []) {
   return {
     MANIFESTS: {
-      get: async () => value,
+      get: async (key: string) => {
+        reads.push(key);
+        return values[key] ?? null;
+      },
     } as unknown as KVNamespace,
   };
 }
 
 describe("release manifest projection", () => {
   it("serves a schema-valid manifest without adding another stale cache", async () => {
+    const reads: string[] = [];
     const response = await worker.fetch(
       new Request("https://tangent.place/updates/stable.json"),
-      env(JSON.stringify(validManifest)),
+      env({ stable: JSON.stringify(validManifest) }, reads),
     );
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toEqual(validManifest);
+    expect(reads).toEqual(["stable"]);
+  });
+
+  it("fails closed when the manifest stored under a channel key names another channel", async () => {
+    const response = await worker.fetch(
+      new Request("https://tangent.place/updates/stable.json"),
+      env({
+        stable: JSON.stringify({ ...validManifest, channel: "beta" }),
+      }),
+    );
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error: "stored manifest channel does not match requested channel",
+    });
   });
 
   it.each([
@@ -41,7 +59,7 @@ describe("release manifest projection", () => {
   ])("fails closed for a schema-invalid manifest: %s", async (_name, manifest) => {
     const response = await worker.fetch(
       new Request("https://tangent.place/updates/stable.json"),
-      env(JSON.stringify(manifest)),
+      env({ stable: JSON.stringify(manifest) }),
     );
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({
