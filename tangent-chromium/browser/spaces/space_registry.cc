@@ -569,11 +569,16 @@ bool SpaceRegistry::PersistSnapshotNow(
   const std::string previous_active_space_id = startup_active_space_id_;
   std::set<std::string> candidate_profile_keys;
   std::set<std::string> catalog_ids;
-  std::string candidate_active_space_id;
   for (const workspace::SpaceRecord& space : snapshot.spaces) {
     candidate_profile_keys.insert(space.profile_key.value());
     catalog_ids.insert(space.id.value());
   }
+  // The startup hint is historical focus, not catalog order. A synchronous
+  // catalog commit while the app is deactivated must preserve the previous
+  // valid choice exactly like ProjectSnapshot's write-behind path.
+  std::string candidate_active_space_id =
+      catalog_ids.contains(previous_active_space_id) ? previous_active_space_id
+                                                     : std::string();
   for (const workspace::ViewportRecord& viewport : snapshot.viewports) {
     if (viewport.focused && viewport.committed_space_id) {
       candidate_active_space_id = viewport.committed_space_id->value();

@@ -441,20 +441,26 @@ void WorkspaceCoordinator::ReconcileExternalFavoriteRemoval(
     ProfileKey profile_key,
     TabId tab_id,
     FavoriteMutationCallback callback) {
-  Enqueue(base::BindOnce(
-      &WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemoval,
-      weak_factory_.GetWeakPtr(), std::move(profile_key), std::move(tab_id),
-      std::move(callback)));
+  const ProfileKey profile_scope = profile_key;
+  EnqueueProfileScoped(
+      base::BindOnce(
+          &WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemoval,
+          weak_factory_.GetWeakPtr(), std::move(profile_key), std::move(tab_id),
+          std::move(callback)),
+      profile_scope);
 }
 
 void WorkspaceCoordinator::ReconcileExternalFavoriteRemovals(
     ProfileKey profile_key,
     std::vector<TabId> tab_ids,
     FavoriteMutationCallback callback) {
-  Enqueue(base::BindOnce(
-      &WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemovals,
-      weak_factory_.GetWeakPtr(), std::move(profile_key), std::move(tab_ids),
-      std::move(callback)));
+  const ProfileKey profile_scope = profile_key;
+  EnqueueProfileScoped(
+      base::BindOnce(
+          &WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemovals,
+          weak_factory_.GetWeakPtr(), std::move(profile_key),
+          std::move(tab_ids), std::move(callback)),
+      profile_scope);
 }
 
 void WorkspaceCoordinator::Enqueue(base::OnceClosure operation,
@@ -462,13 +468,28 @@ void WorkspaceCoordinator::Enqueue(base::OnceClosure operation,
                                    std::optional<ViewportId> viewport_id,
                                    bool serialize_rebind,
                                    std::optional<SpaceId> secondary_space_id) {
-  QueuedOperation queued{std::move(operation), std::move(space_id),
-                         std::move(viewport_id), serialize_rebind,
-                         std::move(secondary_space_id)};
+  QueuedOperation queued{std::move(operation),          std::move(space_id),
+                         std::move(viewport_id),        serialize_rebind,
+                         std::move(secondary_space_id), std::nullopt};
+  if (pending_rebind_ && (serialize_rebind ||
+                          IsBlockedByPendingRebind(
+                              queued.space_id, queued.viewport_id,
+                              queued.secondary_space_id, queued.profile_key))) {
+    rebind_scoped_queue_.push_back(std::move(queued));
+    return;
+  }
+  queue_.push_back(std::move(queued));
+  DrainQueue();
+}
+
+void WorkspaceCoordinator::EnqueueProfileScoped(base::OnceClosure operation,
+                                                ProfileKey profile_key) {
+  QueuedOperation queued{
+      std::move(operation),       std::nullopt, std::nullopt,
+      /*serialize_rebind=*/false, std::nullopt, std::move(profile_key)};
   if (pending_rebind_ &&
-      (serialize_rebind ||
-       IsBlockedByPendingRebind(queued.space_id, queued.viewport_id,
-                                queued.secondary_space_id))) {
+      IsBlockedByPendingRebind(queued.space_id, queued.viewport_id,
+                               queued.secondary_space_id, queued.profile_key)) {
     rebind_scoped_queue_.push_back(std::move(queued));
     return;
   }
@@ -490,7 +511,7 @@ void WorkspaceCoordinator::DrainQueue() {
     if (pending_rebind_ &&
         (next.serialize_rebind ||
          IsBlockedByPendingRebind(next.space_id, next.viewport_id,
-                                  next.secondary_space_id))) {
+                                  next.secondary_space_id, next.profile_key))) {
       rebind_scoped_queue_.push_back(std::move(next));
       continue;
     }
@@ -502,7 +523,8 @@ void WorkspaceCoordinator::DrainQueue() {
 bool WorkspaceCoordinator::IsBlockedByPendingRebind(
     const std::optional<SpaceId>& space_id,
     const std::optional<ViewportId>& viewport_id,
-    const std::optional<SpaceId>& secondary_space_id) const {
+    const std::optional<SpaceId>& secondary_space_id,
+    const std::optional<ProfileKey>& profile_key) const {
   if (!pending_rebind_) {
     return false;
   }
@@ -511,6 +533,9 @@ bool WorkspaceCoordinator::IsBlockedByPendingRebind(
   }
   if (secondary_space_id &&
       *secondary_space_id == pending_rebind_->space_id) {
+    return true;
+  }
+  if (profile_key && *profile_key == pending_rebind_->old_profile_key) {
     return true;
   }
   return viewport_id && std::ranges::contains(

@@ -769,10 +769,16 @@ class WorkspaceCoordinator {
                                 const char* reason);
   void PublishIfChanged();
   void DrainQueue();
+  // Profile-scoped hostile bookmark operations always carry their authority
+  // scope into the rebind barrier. Keeping this as a distinct gateway makes
+  // it impossible for a caller to enqueue one while forgetting the scope.
+  void EnqueueProfileScoped(base::OnceClosure operation,
+                            ProfileKey profile_key);
   bool IsBlockedByPendingRebind(
       const std::optional<SpaceId>& space_id,
       const std::optional<ViewportId>& viewport_id,
-      const std::optional<SpaceId>& secondary_space_id = std::nullopt) const;
+      const std::optional<SpaceId>& secondary_space_id = std::nullopt,
+      const std::optional<ProfileKey>& profile_key = std::nullopt) const;
   void ResumeRebindScopedQueue();
   void MarkViewportNativeVerified(const ViewportId& viewport_id);
   void QuarantineHostUntilVerified(HostHandle host,
@@ -816,6 +822,9 @@ class WorkspaceCoordinator {
     // on either endpoint holds the operation until the binding transaction
     // commits or rolls back.
     std::optional<SpaceId> secondary_space_id;
+    // Operations that may select any same-profile space carry the profile
+    // authority instead of guessing one SpaceId before serialized execution.
+    std::optional<ProfileKey> profile_key;
   };
   std::deque<QueuedOperation> queue_;
   std::map<uint64_t, SelectionCallback> selection_callbacks_;

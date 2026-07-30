@@ -11,9 +11,11 @@
 #include <vector>
 
 #include "base/check.h"
+#include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "tangent/browser/spaces/space_registry.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace tangent::workspace {
@@ -440,6 +442,16 @@ class FakeFavoriteBackend final : public FavoriteBackend {
                                  : std::nullopt};
   }
 
+  FavoriteLiveResolution
+  ResolveFavoriteLiveInstance(const ProfileKey& profile_key,
+                              const TabId& tab_id) override {
+    calls.push_back("resolve_external_favorite");
+    if (!resolve_success || tab_id != row_tab_id) {
+      return {};
+    }
+    return {true, live, live && live_favorite};
+  }
+
   bool BeginProjectionSuppression(const ProfileKey& profile_key) override {
     calls.push_back("begin_suppression");
     if (!suppression_success) {
@@ -598,6 +610,9 @@ class FakeProjectionSink final : public WorkspaceProjectionSink {
  public:
   bool PersistCatalogMutation(const WorkspaceSnapshot& snapshot) override {
     persistence_candidates.push_back(snapshot);
+    if (persist_hook) {
+      return persist_hook.Run(snapshot);
+    }
     return persistence_success;
   }
 
@@ -611,6 +626,7 @@ class FakeProjectionSink final : public WorkspaceProjectionSink {
   std::vector<WorkspaceSnapshot> snapshots;
   std::vector<WorkspaceSnapshot> persistence_candidates;
   bool persistence_success = true;
+  base::RepeatingCallback<bool(const WorkspaceSnapshot&)> persist_hook;
   base::RepeatingClosure on_publish;
 };
 
@@ -2220,6 +2236,105 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(favorites.saved_live_space, Space(1));
   EXPECT_EQ(std::ranges::count(favorites.calls, "move_saved_space_live"), 0);
   EXPECT_EQ(hosts.retired, std::vector{HostHandle(2)});
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       ExternalFavoriteSubtreeRemovalWaitsForProfileRebind) {
+  Add(Space(1), Profile(1));
+  coordinator.BindHost(Space(1), Profile(1), HostHandle(1));
+  favorites.row_favorite = true;
+  favorites.live_favorite = true;
+
+  std::optional<RebindSpaceProfileResult> rebound;
+  coordinator.RebindSpaceProfile(
+      Space(1), Profile(2),
+      base::BindOnce(
+          [](std::optional<RebindSpaceProfileResult>* out,
+             RebindSpaceProfileResult value) { *out = std::move(value); },
+          &rebound));
+  ASSERT_EQ(profile_loader.requests.size(), 1u);
+
+  std::optional<FavoriteMutationOutcome> removed;
+  coordinator.ReconcileExternalFavoriteRemovals(
+      Profile(1), {Tab(1)},
+      base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &removed));
+
+  // The only profile-1 target is the rebind's old host, which will be retired
+  // if the profile-2 binding commits. The hostile bookmark deletion must stay
+  // behind that transaction instead of demoting the only live instance into
+  // the doomed host.
+  EXPECT_FALSE(removed.has_value());
+  EXPECT_TRUE(favorites.live_favorite);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "move_live_to_space"), 0);
+
+  profile_loader.CompleteNext(true);
+  hosts.CompleteNext(hosts.MatchingHost(HostHandle(2)));
+
+  ASSERT_TRUE(rebound);
+  EXPECT_EQ(rebound->outcome, RebindOutcome::kCommitted);
+  EXPECT_EQ(removed, FavoriteMutationOutcome::kTargetPreparationFailed);
+  EXPECT_TRUE(favorites.live_favorite);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "move_live_to_space"), 0);
+  EXPECT_EQ(hosts.retired, std::vector{HostHandle(1)});
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       FocuslessCreateCompletionPreservesLastFocusedStartupSpace) {
+  const SpaceId first_space("11111111-1111-4111-8111-111111111111");
+  const SpaceId last_focused_space("22222222-2222-4222-8222-222222222222");
+  SpaceSeed create_seed = CreateSeed(3);
+  create_seed.id = SpaceId("33333333-3333-4333-8333-333333333333");
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath storage_path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  std::unique_ptr<SpaceRegistry> registry =
+      SpaceRegistry::CreateForTesting(storage_path, {});
+
+  Add(first_space, Profile(1));
+  Add(last_focused_space, Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(2)] = {Tab(2)};
+  presentation.host_active[HostHandle(2)] = Tab(2);
+  coordinator.SelectSpace(Viewport(1), last_focused_space);
+  CompleteSelectionWithHost(HostHandle(2));
+  coordinator.SetFocusedViewport(Viewport(1));
+  std::string error;
+  ASSERT_TRUE(
+      registry->PersistSnapshotNow(coordinator.state().Snapshot(), &error))
+      << error;
+  projections.persist_hook = base::BindRepeating(
+      [](SpaceRegistry* registry, const WorkspaceSnapshot& snapshot) {
+        std::string error;
+        return registry->PersistSnapshotNow(snapshot, &error);
+      },
+      registry.get());
+
+  std::optional<CreateSpaceOutcome> created;
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 91, std::move(create_seed),
+      base::BindOnce([](std::optional<CreateSpaceOutcome>* out,
+                        CreateSpaceOutcome value) { *out = value; },
+                     &created));
+  ASSERT_EQ(profile_loader.requests.size(), 1u);
+
+  // Drive the real ordering: the checked catalog mutation remains pending on
+  // profile load, then app deactivation clears focus before completion enters
+  // SpaceRegistry::PersistSnapshotNow.
+  coordinator.ClearFocusedViewport(Viewport(1));
+  ASSERT_FALSE(coordinator.state().FindViewport(Viewport(1))->focused);
+  profile_loader.CompleteNext(true);
+  ASSERT_EQ(created, CreateSpaceOutcome::kCommitted);
+  registry.reset();
+
+  registry = SpaceRegistry::CreateForTesting(storage_path, {});
+  const SpaceRegistry::LoadedCatalog loaded =
+      registry->TakeLoadedCatalogForHydration();
+  EXPECT_EQ(loaded.startup_active_space_id, last_focused_space.value());
   ExpectValid();
 }
 
