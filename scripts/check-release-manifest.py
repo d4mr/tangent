@@ -31,9 +31,15 @@ Usage:
 import argparse
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCHEMA_PATH = REPO_ROOT / "release" / "manifest.schema.json"
+SCHEMA_VALIDATOR = (
+    REPO_ROOT / "scripts" / "validate-release-manifest-schema.mjs"
+)
 VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 CHANNELS = {"stable", "beta", "dev"}
@@ -45,9 +51,30 @@ def triple(text):
     return tuple(int(part) for part in match.groups()) if match else None
 
 
+def schema_problems(manifest):
+    """Validate shape through the same implementation used by the Worker."""
+    result = subprocess.run(
+        ["node", str(SCHEMA_VALIDATOR), str(SCHEMA_PATH)],
+        input=json.dumps(manifest),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode not in (0, 1):
+        detail = result.stderr.strip() or f"exit status {result.returncode}"
+        raise RuntimeError(f"manifest schema validator failed: {detail}")
+    problems = json.loads(result.stdout)
+    if not isinstance(problems, list) or not all(
+            isinstance(problem, str) for problem in problems):
+        raise RuntimeError("manifest schema validator returned a bad receipt")
+    return problems
+
+
 def validate(manifest, shipped=None):
     """Return a list of human-readable problems. Empty means publishable."""
-    problems = []
+    problems = schema_problems(manifest)
+    if problems:
+        return problems
 
     def require(cond, message):
         if not cond:
@@ -157,6 +184,10 @@ def self_test():
          {**good, "artifacts": [{**good["artifacts"][0], "sha256": "nope"}]},
          None, 1),
         ("wrong schema version", {**good, "schema_version": 2}, None, 1),
+        ("schema rejects unknown properties",
+         {**good, "surprise": True}, None, 1),
+        ("schema enforces date-time format",
+         {**good, "generated_at": "eventually"}, None, 1),
     ]
     failures = 0
     for name, manifest, shipped, expected in cases:

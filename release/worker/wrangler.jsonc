@@ -1,7 +1,8 @@
 {
   // Serves Tangent's release manifests. See release/worker/src/index.ts for
-  // why the manifest lives in KV rather than as a cached static object: a bad
-  // release has to be haltable at the edge in under a minute.
+  // why the manifest lives in KV rather than as a cached static object. KV is
+  // eventually consistent, so this is a best-effort kill switch with no strict
+  // sub-minute global-visibility guarantee.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "tangent-updates",
   "main": "src/index.ts",
