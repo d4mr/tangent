@@ -51,6 +51,127 @@ def parse_branding(path: Path) -> dict[str, str]:
     return fields
 
 
+def branding_problems(branding_file: Path, require_team_id: bool) -> list[str]:
+    if not branding_file.exists():
+        return [f"missing {branding_file.name}"]
+    problems: list[str] = []
+    fields = parse_branding(branding_file)
+    for key in REQUIRED:
+        value = fields.get(key, "")
+        if not value:
+            problems.append(f"BRANDING: {key} is empty")
+        elif SENTINEL in value:
+            problems.append(f"BRANDING: {key} still carries a {SENTINEL} sentinel")
+    if require_team_id and not fields.get("MAC_TEAM_ID"):
+        problems.append(
+            "BRANDING: MAC_TEAM_ID is empty (needs the Apple Developer team)")
+    return problems
+
+
+def placeholder_problems(generated: Path) -> list[str]:
+    if not generated.exists():
+        return ["branding assets have never been generated "
+                "(run ./scripts/make-icons.py)"]
+    if "placeholder: yes" in generated.read_text():
+        return ["branding assets are PLACEHOLDERS "
+                "(rerun ./scripts/make-icons.py with real artwork)"]
+    return []
+
+
+def asset_problems(verify: subprocess.CompletedProcess[str]) -> list[str]:
+    """Turn make-icons.py --verify into problems.
+
+    Asset completeness is make-icons.py's authority, so its EXIT CODE is the
+    verdict and its stdout only enriches the message. A verifier that dies
+    prints no " M " line, so its output alone would read as "nothing missing".
+    """
+    if verify.returncode == 0:
+        return []
+    missing = [line[3:].strip() for line in verify.stdout.splitlines()
+               if line.startswith(" M ")]
+    if missing:
+        return [f"missing asset: {name}" for name in missing]
+    detail = (verify.stderr.strip() or verify.stdout.strip() or "no output")
+    return [f"asset verifier exited {verify.returncode} without naming a "
+            f"missing file: {detail.splitlines()[-1]}"]
+
+
+def self_test() -> int:
+    """Prove each rule above can fail. A gate nobody has watched fail is not a
+    gate. Run this whenever the checks or make-icons.py's output changes."""
+    import tempfile
+
+    def result(code: int, out: str = "", err: str = ""):
+        return subprocess.CompletedProcess(args=[], returncode=code,
+                                           stdout=out, stderr=err)
+
+    failures: list[str] = []
+
+    def expect(label: str, problems: list[str], should_fire: bool):
+        if bool(problems) != should_fire:
+            failures.append(
+                f"{label}: expected {'a problem' if should_fire else 'clean'}, "
+                f"got {problems or 'clean'}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        clean = "\n".join(f"{k}=Real Value" for k in REQUIRED)
+
+        good = root / "BRANDING"
+        good.write_text(clean + "\nMAC_TEAM_ID=ABCDE12345\n")
+        expect("clean BRANDING", branding_problems(good, False), False)
+        expect("clean BRANDING with team id",
+               branding_problems(good, True), False)
+
+        empty = root / "BRANDING.empty"
+        empty.write_text(clean.replace("COPYRIGHT=Real Value", "COPYRIGHT="))
+        expect("empty COPYRIGHT", branding_problems(empty, False), True)
+
+        sentinel = root / "BRANDING.sentinel"
+        sentinel.write_text(
+            clean.replace("COMPANY_FULLNAME=Real Value",
+                          f"COMPANY_FULLNAME={SENTINEL}-COMPANY"))
+        expect("sentinel COMPANY_FULLNAME",
+               branding_problems(sentinel, False), True)
+
+        no_team = root / "BRANDING.noteam"
+        no_team.write_text(clean + "\nMAC_TEAM_ID=\n")
+        expect("missing MAC_TEAM_ID when required",
+               branding_problems(no_team, True), True)
+        expect("missing MAC_TEAM_ID when not required",
+               branding_problems(no_team, False), False)
+
+        expect("absent BRANDING", branding_problems(root / "nope", False), True)
+
+        generated = root / "GENERATED"
+        generated.write_text("placeholder: no\n")
+        expect("real artwork", placeholder_problems(generated), False)
+        generated.write_text("placeholder: yes\n")
+        expect("placeholder artwork", placeholder_problems(generated), True)
+        expect("never generated", placeholder_problems(root / "nope"), True)
+
+    expect("verifier success", asset_problems(result(0, " " * 3 + "all good")),
+           False)
+    expect("verifier names a missing file",
+           asset_problems(result(1, " M theme/tangent/app.icns\n")), True)
+    # The regression this self-test exists for: a verifier that fails without
+    # printing a missing-file line must still take the gate down.
+    broken = asset_problems(
+        result(1, "", "ModuleNotFoundError: No module named 'PIL'"))
+    expect("verifier died without naming a file", broken, True)
+    if broken and "PIL" not in broken[0]:
+        failures.append(f"broken-verifier problem lost its cause: {broken[0]}")
+    expect("verifier failed silently", asset_problems(result(2)), True)
+
+    if failures:
+        print("SELF-TEST FAILED:", file=sys.stderr)
+        for f in failures:
+            print(f"  - {f}", file=sys.stderr)
+        return 1
+    print("check-branding self-test: every rule fires on purpose.")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -58,44 +179,19 @@ def main() -> int:
                     help="report problems but exit 0 (for dev builds)")
     ap.add_argument("--require-team-id", action="store_true",
                     help="also require MAC_TEAM_ID (needed to sign)")
+    ap.add_argument("--self-test", action="store_true",
+                    help="prove every check in here can fail")
     args = ap.parse_args()
 
-    problems: list[str] = []
+    if args.self_test:
+        return self_test()
 
-    if not BRANDING_FILE.exists():
-        problems.append(f"missing {BRANDING_FILE.relative_to(REPO_ROOT)}")
-    else:
-        fields = parse_branding(BRANDING_FILE)
-        for key in REQUIRED:
-            value = fields.get(key, "")
-            if not value:
-                problems.append(f"BRANDING: {key} is empty")
-            elif SENTINEL in value:
-                problems.append(f"BRANDING: {key} still carries a {SENTINEL} sentinel")
-        if args.require_team_id and not fields.get("MAC_TEAM_ID"):
-            problems.append(
-                "BRANDING: MAC_TEAM_ID is empty (needs the Apple Developer team)")
-
-    # Placeholder artwork.
-    if not GENERATED.exists():
-        problems.append(
-            "branding assets have never been generated "
-            "(run ./scripts/make-icons.py)")
-    elif "placeholder: yes" in GENERATED.read_text():
-        problems.append(
-            "branding assets are PLACEHOLDERS "
-            "(rerun ./scripts/make-icons.py with real artwork)")
-
-    # Asset completeness is make-icons.py's authority; ask it rather than
-    # duplicating the manifest here.
-    verify = subprocess.run(
+    problems = branding_problems(BRANDING_FILE, args.require_team_id)
+    problems += placeholder_problems(GENERATED)
+    problems += asset_problems(subprocess.run(
         [sys.executable, str(REPO_ROOT / "scripts" / "make-icons.py"), "--verify"],
         capture_output=True, text=True,
-    )
-    if verify.returncode != 0:
-        for line in verify.stdout.splitlines():
-            if line.startswith(" M "):
-                problems.append(f"missing asset:{line[2:]}")
+    ))
 
     if not problems:
         print("Branding is release-ready.")
