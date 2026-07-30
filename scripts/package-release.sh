@@ -481,12 +481,20 @@ verify_publication_notice() {
         || { fail "candidate notice omits end-to-end publication verification"; return 1; }
 }
 
+run_release_test_gate() {
+    local root="$1"
+    "$root/scripts/test-all.sh" --self-test || return $?
+    "$root/scripts/test-all.sh" || return $?
+}
+
 check_gateway_preconditions() {
     local root="$1"
     [ -d "$root/chromium/src" ] \
         || { fail "Chromium checkout missing at $root/chromium/src"; return 1; }
     [ -x "$root/scripts/build-chromium.sh" ] \
         || { fail "build gateway missing at $root/scripts/build-chromium.sh"; return 1; }
+    [ -x "$root/scripts/test-all.sh" ] \
+        || { fail "complete test gateway missing at $root/scripts/test-all.sh"; return 1; }
     [ -f "$root/scripts/check-wiring-complete.py" ] \
         || { fail "captured-wiring gate missing at $root/scripts/check-wiring-complete.py"; return 1; }
     [ -f "$root/scripts/check-branding.py" ] \
@@ -584,6 +592,23 @@ run_self_test() {
     chmod +x "$fake_source/scripts/build-chromium.sh"
     printf '%s\n' 'TANGENT_BUILD_DIR=1' 'BUILD_TARGETS=1' \
         >"$fake_source/scripts/build-chromium.sh"
+    cat >"$fake_source/scripts/test-all.sh" <<'SH'
+#!/bin/bash
+if [ "${1:-}" = "--self-test" ]; then
+    if [ -f "$(dirname "$0")/reject-test-contract" ]; then
+        echo "TEST CONTRACT REJECTED" >&2
+        exit 40
+    fi
+    printf 'test-all self-test called\n' >>"$TANGENT_PACKAGE_SELF_TEST_LOG"
+    exit 0
+fi
+if [ -f "$(dirname "$0")/reject-tests" ]; then
+    echo "SOURCE TESTS REJECTED" >&2
+    exit 41
+fi
+printf 'test-all called\n' >>"$TANGENT_PACKAGE_SELF_TEST_LOG"
+SH
+    chmod +x "$fake_source/scripts/test-all.sh"
     touch "$fake_source/tangent-chromium/crash/features.gni"
     touch "$fake_source/scripts/check-branding.py" \
         "$fake_source/scripts/tangent-version.py" \
@@ -658,6 +683,34 @@ run_self_test() {
         || fail "self-test: missing Crashpad configuration was not named"
     touch "$fake_source/tangent-chromium/crash/features.gni"
     check_gateway_preconditions "$fake_source"
+
+    local test_gate_log="$test_root/test-gate.log"
+    TANGENT_PACKAGE_SELF_TEST_LOG="$test_gate_log" \
+        run_release_test_gate "$fake_source"
+    printf '%s\n' "test-all self-test called" "test-all called" \
+        >"$test_root/expected-test-gate.log"
+    cmp "$test_root/expected-test-gate.log" "$test_gate_log" \
+        || fail "self-test: passing complete-test fixture was not invoked"
+    touch "$fake_source/scripts/reject-test-contract"
+    if TANGENT_PACKAGE_SELF_TEST_LOG="$test_gate_log" \
+        run_release_test_gate "$fake_source" \
+        2>"$test_root/test-contract.err"; then
+        fail "self-test: release gateway accepted a failing test-contract self-test"
+        return 1
+    fi
+    grep -F "TEST CONTRACT REJECTED" "$test_root/test-contract.err" >/dev/null \
+        || fail "self-test: test-contract failure did not reach the gateway"
+    rm "$fake_source/scripts/reject-test-contract"
+    touch "$fake_source/scripts/reject-tests"
+    if TANGENT_PACKAGE_SELF_TEST_LOG="$test_gate_log" \
+        run_release_test_gate "$fake_source" \
+        2>"$test_root/test-gate.err"; then
+        fail "self-test: release gateway accepted a failing complete test run"
+        return 1
+    fi
+    grep -F "SOURCE TESTS REJECTED" "$test_root/test-gate.err" >/dev/null \
+        || fail "self-test: complete-test failure did not reach the gateway"
+    rm "$fake_source/scripts/reject-tests"
 
     local authority_paths=(
         "scripts/check-branding.py"
@@ -936,6 +989,7 @@ PY
     echo "  - missing Developer ID reaches and stops at signing"
     echo "  - universal and beta requests stop"
     echo "  - dirty source cannot acquire a commit-only release receipt"
+    echo "  - the production complete-test gateway runs and its failure blocks a candidate"
     echo "  - every source-tree authority is selected from --source-root and fails under mutation"
     echo "  - missing shipped history and an unchanged candidate version fail closed"
     echo "  - signer refuses a missing version and projects the supplied value"
@@ -1000,6 +1054,9 @@ if pgrep -f "$SOURCE_ROOT/chromium/src/out/.*/.*\\.app/Contents/MacOS/" \
     fail "a Tangent/Chromium process from this source tree is running. Rebuilding or re-signing the UI dylib it has mapped would crash it (SIGBUS)."
     exit 1
 fi
+
+echo "==> Gate: complete repository test pyramid"
+run_release_test_gate "$SOURCE_ROOT"
 
 OUT_REL="out/TangentRelease-$GN_ARCH"
 OUT_DIR="$SOURCE_ROOT/chromium/src/$OUT_REL"
@@ -1196,6 +1253,7 @@ path.write_text(json.dumps({
     "channel": channel,
     "last_shipped_version": shipped_version,
     "state": "locally_verified_candidate_not_published",
+    "test_receipt": "scripts/test-all.sh passed",
     "source_commit": commit(source_root),
     "pipeline_commit": commit(pipeline_root),
 }, indent=2) + "\n")

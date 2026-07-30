@@ -9,43 +9,165 @@ TANGENT_PROJECT_ROOT="$(dirname "$TANGENT_SCRIPT_DIR")"
 TANGENT_OUT_DIR="$TANGENT_PROJECT_ROOT/chromium/src/out/Tangent"
 TANGENT_DYLIB="$TANGENT_PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
 
-cd "$TANGENT_PROJECT_ROOT"
+run_npm() {
+    local relative_dir="$1"
+    shift
+    (
+        cd "$TANGENT_PROJECT_ROOT/$relative_dir"
+        npm "$@"
+    )
+}
 
-# The ABI suite reads the real release Mach-O and checks freshness against the
-# current FFI source. Build it before cargo test so a clean target directory
-# reaches the test pyramid instead of aborting at its first prerequisite.
-"$TANGENT_SCRIPT_DIR/build-ui.sh"
+run_ui_build() {
+    "$TANGENT_SCRIPT_DIR/build-ui.sh"
+}
 
-(
-    cd tangent-ui
-    TANGENT_CARGO_BIN="$(rustup which cargo)"
-    TANGENT_RUSTC_BIN="$(rustup which rustc)"
-    RUSTC="$TANGENT_RUSTC_BIN" "$TANGENT_CARGO_BIN" test
-)
+run_rust_tests() {
+    (
+        cd "$TANGENT_PROJECT_ROOT/tangent-ui"
+        TANGENT_CARGO_BIN="$(rustup which cargo)"
+        TANGENT_RUSTC_BIN="$(rustup which rustc)"
+        RUSTC="$TANGENT_RUSTC_BIN" "$TANGENT_CARGO_BIN" test
+    )
+}
 
-# BUILD the C++ targets before running them. The chrome gateway may stage the
-# already-built release Rust dylib, while this runner keeps its prerequisite
-# order explicit for the ABI test above.
-#
-# This script used to rebuild only the Rust dylib and then execute whatever
-# `unit_tests` / `tangent_browser_tests` binaries happened to be sitting in
-# out/Tangent. So a C++ production regression -- or a newly added C++ test that
-# would fail -- could be introduced, this runner invoked, the STALE binaries
-# pass, and line "PASS: Tangent full test pyramid completed" printed. The
-# pyramid reported on code it had never compiled.
-for target in chrome unit_tests tangent_browser_tests; do
-    "$TANGENT_SCRIPT_DIR/build-chromium.sh" "$target"
-done
+build_chromium_target() {
+    "$TANGENT_SCRIPT_DIR/build-chromium.sh" "$1"
+}
 
-"$TANGENT_OUT_DIR/unit_tests" \
-    --gtest_filter='BoostRegistry*:Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*:SpaceSelectionRequestReceipt*'
+run_test_binary() {
+    local binary="$1"
+    shift
+    "$binary" "$@"
+}
 
-# Not higher: per-test time rose from ~6s to ~17s under contention, so the
-# return is already flattening and more jobs mostly buys flakiness risk. Raise
-# it only with a measurement, not a guess.
-"$TANGENT_OUT_DIR/tangent_browser_tests" \
-    --gtest_filter='Tangent*' \
-    --test-launcher-jobs=6 \
-    --tangent-dylib="$TANGENT_DYLIB"
+run_full_pyramid() {
+    cd "$TANGENT_PROJECT_ROOT"
 
+    # Worker tests are part of the same release and privacy boundary as the
+    # native app. A "complete" runner must execute both behavior and type gates.
+    run_npm "release/worker" test || return $?
+    run_npm "release/worker" run typecheck || return $?
+    run_npm "release/crash-worker" test || return $?
+    run_npm "release/crash-worker" run typecheck || return $?
+
+    # The ABI suite reads the real release Mach-O and checks freshness against
+    # current FFI source. Build it before cargo test so a clean target directory
+    # reaches the test pyramid instead of aborting at its first prerequisite.
+    run_ui_build || return $?
+    run_rust_tests || return $?
+
+    # Build every executable before running it. This prevents stale binaries
+    # from turning source regressions or newly-added tests into false greens.
+    local target
+    for target in \
+        chrome \
+        unit_tests \
+        tangent_browser_tests \
+        tangent_workspace_state_fuzzer \
+        tangent_gpui_event_router_fuzzer \
+        tangent_image_ingest_fuzzer; do
+        build_chromium_target "$target" || return $?
+    done
+
+    run_test_binary "$TANGENT_OUT_DIR/unit_tests" \
+        --gtest_filter='BoostRegistry*:Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*:SpaceSelectionRequestReceipt*' \
+        || return $?
+
+    # Six parallel jobs take about half the time of one. Each launcher job has
+    # its own temp --user-data-dir.
+    run_test_binary "$TANGENT_OUT_DIR/tangent_browser_tests" \
+        --gtest_filter='Tangent*' \
+        --test-launcher-jobs=6 \
+        --tangent-dylib="$TANGENT_DYLIB" \
+        || return $?
+
+    for target in \
+        tangent_workspace_state_fuzzer \
+        tangent_gpui_event_router_fuzzer \
+        tangent_image_ingest_fuzzer; do
+        run_test_binary "$TANGENT_OUT_DIR/$target" || return $?
+    done
+}
+
+run_self_test() {
+    local -a events=()
+    local fail_event=""
+
+    record_event() {
+        local event="$1"
+        events+=("$event")
+        if [ "$event" = "$fail_event" ]; then
+            return 97
+        fi
+    }
+    run_npm() {
+        local relative_dir="$1"
+        shift
+        record_event "npm:$relative_dir:$*"
+    }
+    run_ui_build() {
+        record_event "ui-build"
+    }
+    run_rust_tests() {
+        record_event "rust-tests"
+    }
+    build_chromium_target() {
+        record_event "build:$1"
+    }
+    run_test_binary() {
+        record_event "run:${1##*/}"
+    }
+
+    run_full_pyramid
+    local -a expected=(
+        "npm:release/worker:test"
+        "npm:release/worker:run typecheck"
+        "npm:release/crash-worker:test"
+        "npm:release/crash-worker:run typecheck"
+        "ui-build"
+        "rust-tests"
+        "build:chrome"
+        "build:unit_tests"
+        "build:tangent_browser_tests"
+        "build:tangent_workspace_state_fuzzer"
+        "build:tangent_gpui_event_router_fuzzer"
+        "build:tangent_image_ingest_fuzzer"
+        "run:unit_tests"
+        "run:tangent_browser_tests"
+        "run:tangent_workspace_state_fuzzer"
+        "run:tangent_gpui_event_router_fuzzer"
+        "run:tangent_image_ingest_fuzzer"
+    )
+    if [ "${events[*]}" != "${expected[*]}" ]; then
+        echo "FAIL: complete-run fixture did not execute the expected pyramid" >&2
+        printf 'expected: %s\nactual:   %s\n' \
+            "${expected[*]}" "${events[*]}" >&2
+        return 1
+    fi
+
+    local mutation
+    for mutation in \
+        "npm:release/crash-worker:test" \
+        "run:tangent_gpui_event_router_fuzzer"; do
+        events=()
+        fail_event="$mutation"
+        if run_full_pyramid >/dev/null 2>&1; then
+            echo "FAIL: full pyramid ignored failing fixture $mutation" >&2
+            return 1
+        fi
+    done
+    echo "PASS: full pyramid includes both Worker suites and all fuzz smokes, and propagates their failures"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+    [ "$#" -eq 1 ] || {
+        echo "ERROR: --self-test accepts no other arguments" >&2
+        exit 2
+    }
+    run_self_test
+    exit $?
+fi
+
+run_full_pyramid
 echo "PASS: Tangent full test pyramid completed."

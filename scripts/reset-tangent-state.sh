@@ -28,7 +28,38 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 PROFILE_DIR="${TANGENT_RESET_PROFILE_DIR:-$PROJECT_ROOT/.dev-profile}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_ROOT="${TANGENT_RESET_BACKUP_ROOT:-$PROJECT_ROOT/.dev-profile-backups}"
-BACKUP_DIR="$BACKUP_ROOT/$STAMP"
+BACKUP_DIR=""
+
+reserve_backup_dir() {
+    local root="$1"
+    local stamp="$2"
+    mkdir -p "$root"
+    mktemp -d "$root/$stamp.XXXXXX"
+}
+
+run_backup_reservation_self_test() {
+    local test_root
+    test_root="$(mktemp -d "${TMPDIR:-/tmp}/tangent-reset-reservation.XXXXXX")"
+    local first
+    local second
+    first="$(reserve_backup_dir "$test_root/backups" "20000101-000000")"
+    second="$(reserve_backup_dir "$test_root/backups" "20000101-000000")"
+    if [ "$first" = "$second" ] || [ ! -d "$first" ] || [ ! -d "$second" ]; then
+        echo "FAIL: same-second resets did not reserve distinct backup directories" >&2
+        return 1
+    fi
+    rmdir "$first" "$second" "$test_root/backups" "$test_root"
+    echo "PASS: same-second resets reserve distinct non-overwriting backup directories"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+    [ "$#" -eq 1 ] || {
+        echo "ERROR: --self-test accepts no other arguments" >&2
+        exit 2
+    }
+    run_backup_reservation_self_test
+    exit $?
+fi
 
 if pgrep -f "out/Tangent/Chromium.app/Contents/MacOS/Chromium" >/dev/null; then
     echo "ERROR: Tangent is running — quit it first (state files are live)." >&2
@@ -46,7 +77,7 @@ if [ -n "$mode" ] && [ "$mode" != "--catalog" ] && [ "$mode" != "--full" ]; then
     exit 2
 fi
 
-mkdir -p "$BACKUP_DIR"
+BACKUP_DIR="$(reserve_backup_dir "$BACKUP_ROOT" "$STAMP")"
 
 if [ "$mode" = "--full" ]; then
     mv "$PROFILE_DIR" "$BACKUP_DIR/dev-profile"

@@ -9,17 +9,76 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 DEPOT_TOOLS="$PROJECT_ROOT/.depot_tools"
 CHROMIUM_SRC="$PROJECT_ROOT/chromium/src"
+
+validate_build_dir() {
+    python3 - "$1" "$2" <<'PY'
+import os
+import sys
+
+source, raw = sys.argv[1:]
+if os.path.isabs(raw) or not raw.startswith("out/"):
+    sys.exit("TANGENT_BUILD_DIR must be a relative path below out/")
+if os.path.normpath(raw) != raw:
+    sys.exit("TANGENT_BUILD_DIR must not contain '.', '..', or empty components")
+
+source = os.path.realpath(source)
+out = os.path.realpath(os.path.join(source, "out"))
+target = os.path.realpath(os.path.join(source, raw))
+try:
+    out_below_source = os.path.commonpath([source, out]) == source
+    target_below_out = os.path.commonpath([out, target]) == out
+except ValueError:
+    out_below_source = False
+    target_below_out = False
+if not out_below_source or not target_below_out or target == out:
+    sys.exit("TANGENT_BUILD_DIR must resolve below chromium/src/out")
+PY
+}
+
+run_build_dir_self_test() {
+    local test_root
+    test_root="$(mktemp -d "${TMPDIR:-/tmp}/tangent-build-dir.XXXXXX")"
+    local source="$test_root/chromium/src"
+    local outside="$test_root/outside"
+    mkdir -p "$source/out" "$outside"
+    ln -s "$outside" "$source/out/link"
+
+    validate_build_dir "$source" "out/Tangent"
+    local candidate
+    for candidate in \
+        "out/../../../../escape" \
+        "out/Tangent/../escape" \
+        "out//Tangent" \
+        "/tmp/escape" \
+        "out/link/escape"; do
+        if validate_build_dir "$source" "$candidate" 2>/dev/null; then
+            echo "FAIL: build-dir gate accepted $candidate" >&2
+            return 1
+        fi
+    done
+
+    unlink "$source/out/link"
+    rmdir "$source/out" "$source" "$test_root/chromium" "$outside" "$test_root"
+    echo "PASS: build-dir gate accepts a contained output and rejects traversal, non-canonical, absolute, and symlink escapes"
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+    [ "$#" -eq 1 ] || {
+        echo "ERROR: --self-test accepts no other arguments" >&2
+        exit 2
+    }
+    run_build_dir_self_test
+    exit $?
+fi
+
 # Release packaging selects an isolated output directory through this variable.
 # The default is the developer build. Both use this one script, so the
 # Rust -> install-name check -> GN snapshot transition exists once.
 BUILD_DIR="${TANGENT_BUILD_DIR:-out/Tangent}"
-case "$BUILD_DIR" in
-    out/*) ;;
-    *)
-        echo "ERROR: TANGENT_BUILD_DIR must be a relative path below out/" >&2
-        exit 1
-        ;;
-esac
+if ! build_dir_error="$(validate_build_dir "$CHROMIUM_SRC" "$BUILD_DIR" 2>&1)"; then
+    echo "ERROR: $build_dir_error" >&2
+    exit 1
+fi
 BUILD_TARGETS=("$@")
 if [ "${#BUILD_TARGETS[@]}" -eq 0 ]; then
     BUILD_TARGETS=("chrome")
