@@ -60,8 +60,13 @@ TANGENT_VLOG="${TANGENT_VLOG-}"
 
 # Dedicated dev profile: never touch the user's real Chromium profile
 # (stock profile also carries a process-singleton lock that collides).
+# The profile is overridable so a run can start from CLEAN state without
+# destroying the developer's own, which tells a defect from stale state:
+# TANGENT_PROFILE_DIR=/tmp/scratch ./scripts/run-tangent.sh
+TANGENT_PROFILE_DIR="${TANGENT_PROFILE_DIR-$PROJECT_ROOT/.dev-profile}"
+
 LAUNCH_ARGS=(
-    --user-data-dir="$PROJECT_ROOT/.dev-profile"
+    --user-data-dir="$TANGENT_PROFILE_DIR"
     --remote-debugging-port=9222
     --hide-crash-restore-bubble
     --use-mock-keychain
