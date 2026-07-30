@@ -154,11 +154,13 @@ void BoostRegistry::Load() {
   std::string contents;
   if (!base::ReadFileToStringWithMaxSize(path, &contents,
                                          kMaxBoostFileBytes)) {
-    if (!contents.empty()) {
-      LOG(WARNING) << "TangentBoosts.json exceeds " << kMaxBoostFileBytes
-                   << " bytes; starting fresh";
+    if (base::PathExists(path)) {
+      storage_read_failed_ = true;
+      LOG(ERROR) << "TangentBoosts.json exceeds " << kMaxBoostFileBytes
+                 << " bytes or could not be read; preserving the existing "
+                    "storage object and blocking replacement until restart";
     }
-    return;  // First run.
+    return;  // First run only when the storage object is genuinely absent.
   }
   std::optional<base::Value> parsed =
       base::JSONReader::Read(contents, base::JSON_PARSE_RFC);
@@ -205,6 +207,12 @@ bool BoostRegistry::Save(std::string* error) {
   base::FilePath path = StoragePath();
   if (path.empty()) {
     *error = "Boost storage is unavailable.";
+    return false;
+  }
+  if (storage_read_failed_) {
+    *error =
+        "The existing Boost registry was unreadable at startup; replacement "
+        "is blocked until restart.";
     return false;
   }
   if (boosts_.size() > kMaxBoostRows ||

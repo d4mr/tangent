@@ -679,11 +679,14 @@ void SpaceRegistry::Load() {
   }
   std::string contents;
   if (!base::ReadFileToStringWithMaxSize(path, &contents, kMaxCatalogBytes)) {
-    if (!contents.empty()) {
+    if (base::PathExists(path)) {
+      storage_read_failed_ = true;
       LOG(ERROR) << "tangent-diag: TangentSpaces.json exceeds "
-                 << kMaxCatalogBytes << " bytes; discarding the catalog";
+                 << kMaxCatalogBytes
+                 << " bytes or could not be read; preserving the existing "
+                    "storage object and blocking replacement until restart";
     }
-    return;  // First run.
+    return;  // First run only when the storage object is genuinely absent.
   }
   bool structurally_valid = false;
   LoadedCatalog catalog = ParseCatalog(contents, &structurally_valid);
@@ -703,6 +706,12 @@ bool SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot,
   base::FilePath path = StoragePath();
   if (path.empty()) {
     *error = "storage path is unavailable";
+    return false;
+  }
+  if (storage_read_failed_) {
+    *error =
+        "existing catalog was unreadable at startup; replacement is blocked "
+        "until restart";
     return false;
   }
 

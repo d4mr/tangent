@@ -126,6 +126,42 @@ TEST(BoostRegistryTest, OversizedFileIsRejectedBeforeJsonParsing) {
 }
 
 TEST(BoostRegistryTest,
+     ExistingUnreadableRegistryBlocksEveryReplacementAttempt) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path = temp_dir.GetPath().Append("TangentBoosts.json");
+  ASSERT_TRUE(base::WriteFile(path, R"json({
+    "boosts": [{
+      "origin": "https://durable.example",
+      "css": "body { color: green; }",
+      "enabled": true
+    }]
+  })json"));
+  ASSERT_TRUE(base::SetPosixFilePermissions(path, 0));
+
+  size_t write_calls = 0;
+  std::unique_ptr<BoostRegistry> registry = BoostRegistry::CreateForTesting(
+      path,
+      base::BindRepeating(
+          [](size_t* write_calls, const base::FilePath&, std::string_view) {
+            ++*write_calls;
+            return true;
+          },
+          &write_calls));
+  const BoostMutationReceipt receipt = registry->SetBoost(
+      "https://invented.example", "body { color: red; }", "", true);
+
+  EXPECT_EQ(receipt.status, BoostMutationStatus::kFailed);
+  EXPECT_FALSE(receipt.error.empty());
+  EXPECT_EQ(write_calls, 0u);
+  EXPECT_TRUE(registry->boosts().empty());
+
+  ASSERT_TRUE(base::SetPosixFilePermissions(
+      path, base::FILE_PERMISSION_READ_BY_USER |
+                base::FILE_PERMISSION_WRITE_BY_USER));
+}
+
+TEST(BoostRegistryTest,
      MutationCannotCommitAFileThatTheNextProcessRejectsWholesale) {
   base::ScopedTempDir temp_dir;
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());

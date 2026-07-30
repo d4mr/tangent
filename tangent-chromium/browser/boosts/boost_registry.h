@@ -99,6 +99,9 @@ class BoostRegistry {
   std::vector<Boost> boosts_;
   base::FilePath storage_path_for_testing_;
   WriteCallback write_callback_for_testing_;
+  // An existing unreadable registry is not an empty registry. Mutations fail
+  // closed for this process so no partial invented vector can replace it.
+  bool storage_read_failed_ = false;
 };
 
 }  // namespace tangent

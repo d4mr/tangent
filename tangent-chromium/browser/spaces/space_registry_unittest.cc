@@ -4,6 +4,7 @@
 
 #include <string>
 
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/test/task_environment.h"
@@ -120,6 +121,46 @@ TEST(SpaceRegistryTest,
   ASSERT_EQ(loaded.spaces.size(), 2u);
   EXPECT_EQ(loaded.spaces[0].name, "Personal");
   EXPECT_EQ(loaded.spaces[1].name, "Work");
+}
+
+TEST(SpaceRegistryTest,
+     ExistingUnreadableCatalogBlocksEveryReplacementAttempt) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath storage_path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  ASSERT_TRUE(base::WriteFile(storage_path, R"json({
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Durable",
+      "profile": "Default"
+    }]
+  })json"));
+  ASSERT_TRUE(base::SetPosixFilePermissions(storage_path, 0));
+
+  size_t write_calls = 0;
+  std::unique_ptr<SpaceRegistry> registry = SpaceRegistry::CreateForTesting(
+      storage_path,
+      base::BindRepeating(
+          [](size_t* write_calls, const base::FilePath&, std::string_view) {
+            ++*write_calls;
+            return true;
+          },
+          &write_calls));
+  workspace::WorkspaceSnapshot invented;
+  invented.revision = 1;
+  invented.spaces.push_back(
+      {workspace::SpaceId("22222222-2222-4222-8222-222222222222"),
+       workspace::ProfileKey("Default"), "Invented", "phosphor:house"});
+  std::string error;
+
+  EXPECT_FALSE(registry->PersistSnapshotNow(invented, &error));
+  EXPECT_FALSE(error.empty());
+  EXPECT_EQ(write_calls, 0u);
+
+  ASSERT_TRUE(base::SetPosixFilePermissions(
+      storage_path, base::FILE_PERMISSION_READ_BY_USER |
+                        base::FILE_PERMISSION_WRITE_BY_USER));
 }
 
 TEST(SpaceRegistryTest,
