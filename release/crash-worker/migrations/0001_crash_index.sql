@@ -6,7 +6,9 @@ CREATE TABLE crash_reports (
   received_at TEXT NOT NULL,
   last_received_at TEXT NOT NULL,
   object_key TEXT NOT NULL UNIQUE,
-  state TEXT NOT NULL CHECK (state IN ('prepared', 'stored')),
+  state TEXT NOT NULL CHECK (state IN ('prepared', 'stored', 'retiring')),
+  transition_generation INTEGER NOT NULL DEFAULT 0
+    CHECK (transition_generation >= 0),
   dump_size INTEGER NOT NULL CHECK (dump_size > 0),
   dump_sha256 TEXT NOT NULL UNIQUE,
   occurrence_count INTEGER NOT NULL DEFAULT 1 CHECK (occurrence_count > 0),

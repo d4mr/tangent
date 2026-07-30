@@ -11,8 +11,9 @@
  * Authority and failure shape:
  *   - R2 owns bytes.
  *   - D1 owns searchable metadata and transition state.
- *   - INSERT prepared -> R2 put -> R2 HEAD receipt -> UPDATE stored is the only
- *     write gateway.
+ *   - Ingest is INSERT/claim prepared -> R2 put -> R2 HEAD -> UPDATE stored.
+ *   - Retention is claim retiring -> R2 delete -> R2 HEAD -> D1 delete.
+ *   - Both transitions use D1 generations as exact cross-system receipts.
  *
  * A failure before R2 leaves a harmless prepared row. A failure after R2 leaves
  * a recoverable prepared row; an identical Crashpad retry or the scheduled
@@ -48,7 +49,8 @@ interface CrashRow {
   received_at: string;
   last_received_at: string;
   object_key: string;
-  state: "prepared" | "stored";
+  state: "prepared" | "stored" | "retiring";
+  transition_generation: number;
   dump_size: number;
   dump_sha256: string;
   occurrence_count: number;
@@ -67,6 +69,7 @@ const MAX_MINIDUMP_BYTES = 20 * 1024 * 1024;
 const MAX_FORM_FIELDS = 64;
 const MAX_FIELD_BYTES = 4096;
 const MAX_RETENTION_DAYS = 365;
+const CLEANUP_BATCH_SIZE = 100;
 const MINIDUMP_FIELD = "upload_file_minidump";
 const NOT_SET = "not-set";
 
@@ -92,17 +95,54 @@ export const SQL = {
     channel, privacy_policy_version, expires_at
   ) VALUES (?, ?, ?, ?, 'prepared', ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)`,
   select: "SELECT * FROM crash_reports WHERE dump_sha256 = ?",
+  claimUpload: `UPDATE crash_reports
+    SET state = 'prepared',
+        transition_generation = transition_generation + 1,
+        last_received_at = MAX(last_received_at, ?)
+    WHERE dump_sha256 = ?
+      AND state IN ('prepared', 'stored')
+      AND expires_at > ?`,
+  incrementOccurrence: `UPDATE crash_reports
+    SET occurrence_count = occurrence_count + 1
+    WHERE dump_sha256 = ?
+      AND state IN ('prepared', 'stored')
+      AND expires_at > ?`,
   finalize: `UPDATE crash_reports SET state = 'stored'
     WHERE dump_sha256 = ? AND state = 'prepared'`,
-  increment: `UPDATE crash_reports
-    SET occurrence_count = occurrence_count + 1, last_received_at = ?
-    WHERE dump_sha256 = ? AND state = 'stored'`,
   expired: `SELECT * FROM crash_reports
-    WHERE state = 'stored' AND expires_at <= ? ORDER BY expires_at LIMIT 100`,
+    WHERE expires_at <= ?
+      AND (
+        state IN ('stored', 'retiring')
+        OR (state = 'prepared' AND last_received_at <= ?)
+      )
+    ORDER BY expires_at, report_id
+    LIMIT ?`,
+  claimRetention: `UPDATE crash_reports
+    SET state = 'retiring',
+        transition_generation = transition_generation + 1
+    WHERE report_id = ?
+      AND state = ?
+      AND transition_generation = ?
+      AND expires_at <= ?
+      AND (state != 'prepared' OR last_received_at <= ?)`,
   prepared: `SELECT * FROM crash_reports
-    WHERE state = 'prepared' AND received_at <= ?
-    ORDER BY received_at LIMIT 100`,
-  remove: "DELETE FROM crash_reports WHERE report_id = ?",
+    WHERE state = 'prepared'
+      AND last_received_at <= ?
+      AND expires_at > ?
+      AND (
+        last_received_at > ?
+        OR (last_received_at = ? AND report_id > ?)
+      )
+    ORDER BY last_received_at, report_id
+    LIMIT ?`,
+  removePrepared: `DELETE FROM crash_reports
+    WHERE report_id = ?
+      AND state = 'prepared'
+      AND transition_generation = ?`,
+  removeRetiring: `DELETE FROM crash_reports
+    WHERE report_id = ?
+      AND state = 'retiring'
+      AND transition_generation = ?`,
 } as const;
 
 class HttpError extends Error {
@@ -417,6 +457,23 @@ async function storeCrash(
   if (!prepared.success) {
     throw new Error("D1 prepare failed");
   }
+  const inserted = prepared.meta.changes === 1;
+  if (!inserted) {
+    const claimed = await env.CRASH_INDEX
+      .prepare(SQL.claimUpload)
+      .bind(receivedAt, parsed.sha256, receivedAt)
+      .run();
+    if (!claimed.success) {
+      throw new Error("D1 duplicate occurrence claim failed");
+    }
+    if (claimed.meta.changes !== 1) {
+      throw new HttpError(
+        503,
+        "report_retiring",
+        "the prior report is at or beyond its retention boundary",
+      );
+    }
+  }
 
   const row = await env.CRASH_INDEX
     .prepare(SQL.select)
@@ -425,15 +482,12 @@ async function storeCrash(
   if (row === null) {
     throw new Error("D1 prepare had no readable receipt");
   }
-  if (row.state === "stored") {
-    const incremented = await env.CRASH_INDEX
-      .prepare(SQL.increment)
-      .bind(receivedAt, parsed.sha256)
-      .run();
-    if (!incremented.success) {
-      throw new Error("D1 duplicate occurrence update failed");
-    }
-    return row.report_id;
+  if (row.state !== "prepared") {
+    throw new HttpError(
+      503,
+      "report_retiring",
+      "the report cannot be stored while retention owns it",
+    );
   }
 
   const existing = await env.MINIDUMPS.head(row.object_key);
@@ -461,6 +515,15 @@ async function storeCrash(
     throw new Error("R2 HEAD did not receipt the expected minidump");
   }
   await finalizeStored(env, row);
+  if (!inserted) {
+    const incremented = await env.CRASH_INDEX
+      .prepare(SQL.incrementOccurrence)
+      .bind(parsed.sha256, receivedAt)
+      .run();
+    if (incremented.meta.changes !== 1) {
+      throw new Error("D1 duplicate occurrence receipt failed");
+    }
+  }
   return row.report_id;
 }
 
@@ -498,36 +561,120 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 }
 
 async function reconcilePrepared(env: Env, before: string): Promise<void> {
-  const result = await env.CRASH_INDEX
-    .prepare(SQL.prepared)
-    .bind(before)
-    .all<CrashRow>();
-  for (const row of result.results) {
-    const object = await env.MINIDUMPS.head(row.object_key);
-    if (object === null) {
-      // No bytes exist, so removing the uncommitted prepare is a rollback.
-      await env.CRASH_INDEX.prepare(SQL.remove).bind(row.report_id).run();
-    } else if (objectMatches(row, object)) {
-      await finalizeStored(env, row);
-    } else {
-      // Preserve both sides for investigation; deleting either would erase the
-      // evidence needed to understand an integrity mismatch.
-      console.error("crash_reconcile_integrity_mismatch");
+  const now = new Date().toISOString();
+  let cursorReceivedAt = "";
+  let cursorReportId = "";
+  while (true) {
+    const result = await env.CRASH_INDEX
+      .prepare(SQL.prepared)
+      .bind(
+        before,
+        now,
+        cursorReceivedAt,
+        cursorReceivedAt,
+        cursorReportId,
+        CLEANUP_BATCH_SIZE,
+      )
+      .all<CrashRow>();
+    if (result.results.length === 0) {
+      return;
     }
+    for (const row of result.results) {
+      const object = await env.MINIDUMPS.head(row.object_key);
+      if (object === null) {
+        // The generation is the exact receipt observed before HEAD. A retry
+        // increments it before touching R2, so this rollback cannot delete the
+        // authority row underneath a concurrent upload.
+        const removed = await env.CRASH_INDEX
+          .prepare(SQL.removePrepared)
+          .bind(row.report_id, row.transition_generation)
+          .run();
+        if (removed.meta.changes === 1) {
+          const receipt = await env.CRASH_INDEX
+            .prepare(SQL.select)
+            .bind(row.dump_sha256)
+            .first<CrashRow>();
+          if (receipt !== null) {
+            throw new Error("D1 did not receipt prepared-row rollback");
+          }
+        }
+      } else if (objectMatches(row, object)) {
+        await finalizeStored(env, row);
+      } else {
+        // Preserve both sides for investigation until policy expiry. Retention
+        // still retires the bytes after expiry regardless of this mismatch.
+        console.error("crash_reconcile_integrity_mismatch");
+      }
+    }
+    const last = result.results[result.results.length - 1];
+    cursorReceivedAt = last.last_received_at;
+    cursorReportId = last.report_id;
   }
 }
 
-async function enforceRetention(env: Env, now: string): Promise<void> {
-  const result = await env.CRASH_INDEX
-    .prepare(SQL.expired)
-    .bind(now)
-    .all<CrashRow>();
-  for (const row of result.results) {
-    // R2 deletion is the privacy-relevant mutation. A later D1 failure leaves a
-    // stale index row, and the next run repeats the idempotent R2 delete before
-    // removing it. The reverse order could orphan private bytes.
-    await env.MINIDUMPS.delete(row.object_key);
-    await env.CRASH_INDEX.prepare(SQL.remove).bind(row.report_id).run();
+async function enforceRetention(
+  env: Env,
+  now: string,
+  stalePrepare: string,
+): Promise<void> {
+  // `now` fixes the eligible set at run start. Every successful iteration
+  // removes at least one member of that finite set; interrupted `retiring`
+  // rows remain visible for the next run. There is no per-day row ceiling.
+  while (true) {
+    const result = await env.CRASH_INDEX
+      .prepare(SQL.expired)
+      .bind(now, stalePrepare, CLEANUP_BATCH_SIZE)
+      .all<CrashRow>();
+    if (result.results.length === 0) {
+      return;
+    }
+    for (const selected of result.results) {
+      let row = selected;
+      if (row.state !== "retiring") {
+        const claimed = await env.CRASH_INDEX
+          .prepare(SQL.claimRetention)
+          .bind(
+            row.report_id,
+            row.state,
+            row.transition_generation,
+            now,
+            stalePrepare,
+          )
+          .run();
+        if (claimed.meta.changes !== 1) {
+          continue;
+        }
+        const receipt = await env.CRASH_INDEX
+          .prepare(SQL.select)
+          .bind(row.dump_sha256)
+          .first<CrashRow>();
+        if (receipt?.state !== "retiring") {
+          throw new Error("D1 did not receipt retention ownership");
+        }
+        row = receipt;
+      }
+
+      // D1 claims retirement before the R2 effect. Ingestion cannot write or
+      // answer 2xx through `retiring`. The D1 row remains until a HEAD receipt
+      // proves the private bytes are gone, so interruption stays recoverable.
+      await env.MINIDUMPS.delete(row.object_key);
+      if (await env.MINIDUMPS.head(row.object_key) !== null) {
+        throw new Error("R2 did not receipt minidump deletion");
+      }
+      const removed = await env.CRASH_INDEX
+        .prepare(SQL.removeRetiring)
+        .bind(row.report_id, row.transition_generation)
+        .run();
+      if (removed.meta.changes === 0) {
+        const receipt = await env.CRASH_INDEX
+          .prepare(SQL.select)
+          .bind(row.dump_sha256)
+          .first<CrashRow>();
+        if (receipt !== null) {
+          throw new Error("D1 retention receipt changed unexpectedly");
+        }
+      }
+    }
   }
 }
 
@@ -535,8 +682,8 @@ export async function handleScheduled(env: Env): Promise<void> {
   assertPrivacyConfig(env);
   const now = new Date();
   const stalePrepare = new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+  await enforceRetention(env, now.toISOString(), stalePrepare);
   await reconcilePrepared(env, stalePrepare);
-  await enforceRetention(env, now.toISOString());
 }
 
 export default {
