@@ -69,6 +69,10 @@ struct FavoriteLiveMoveReceipt {
   size_t target_index = 0;
   FavoriteHostSelectionReceipt source_selection;
   FavoriteHostSelectionReceipt target_selection;
+  // Exact destination incarnation when demotion prepared a previously
+  // hostless space. It is not yet a committed WorkspaceState binding while
+  // effects/rollback run.
+  std::optional<HostHandle> prepared_space_host;
 
   friend bool operator==(const FavoriteLiveMoveReceipt&,
                          const FavoriteLiveMoveReceipt&) = default;
@@ -200,7 +204,8 @@ class FavoriteBackend {
       const ProfileKey& profile_key,
       const TabId& tab_id,
       bool favorite,
-      bool activate_target) = 0;
+      bool activate_target,
+      std::optional<HostHandle> prepared_space_host = std::nullopt) = 0;
   virtual bool UndoLiveInstanceMove(const FavoriteLiveMoveReceipt& receipt) = 0;
   // If exact rollback cannot replay because a synchronous foreign observer
   // invalidated its receipt, converge live host kind to the still authoritative
@@ -210,7 +215,8 @@ class FavoriteBackend {
       const SpaceId& space_id,
       const ProfileKey& profile_key,
       const TabId& tab_id,
-      bool durable_favorite) = 0;
+      bool durable_favorite,
+      std::optional<HostHandle> prepared_space_host = std::nullopt) = 0;
 
   // Durable BookmarkModel commit points.
   virtual bool MoveBookmarkRow(const SpaceId& space_id,
@@ -624,6 +630,13 @@ class WorkspaceCoordinator {
   void ReconcileExternalFavoriteRemoval(ProfileKey profile_key,
                                         TabId tab_id,
                                         FavoriteMutationCallback callback = {});
+  // One external BookmarkModel subtree deletion is one authority
+  // transaction. All live favorite instances demote, or every checked move
+  // replays its exact receipt before the callback rejects the durable write.
+  void ReconcileExternalFavoriteRemovals(
+      ProfileKey profile_key,
+      std::vector<TabId> tab_ids,
+      FavoriteMutationCallback callback = {});
 
   const WorkspaceState& state() const { return state_; }
 
@@ -631,7 +644,8 @@ class WorkspaceCoordinator {
   void Enqueue(base::OnceClosure operation,
                std::optional<SpaceId> space_id = std::nullopt,
                std::optional<ViewportId> viewport_id = std::nullopt,
-               bool serialize_rebind = false);
+               bool serialize_rebind = false,
+               std::optional<SpaceId> secondary_space_id = std::nullopt);
   void ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
                                StatusCallback callback);
   void ReduceAddSpace(SpaceSeed seed, StatusCallback callback);
@@ -732,6 +746,10 @@ class WorkspaceCoordinator {
       ProfileKey profile_key,
       TabId tab_id,
       FavoriteMutationCallback callback);
+  void ReduceReconcileExternalFavoriteRemovals(
+      ProfileKey profile_key,
+      std::vector<TabId> tab_ids,
+      FavoriteMutationCallback callback);
   void OnProfileLoaded(SelectionToken token, bool success);
   void OnHostPrepared(SelectionToken token, HostPreparationResult result);
 
@@ -753,7 +771,8 @@ class WorkspaceCoordinator {
   void DrainQueue();
   bool IsBlockedByPendingRebind(
       const std::optional<SpaceId>& space_id,
-      const std::optional<ViewportId>& viewport_id) const;
+      const std::optional<ViewportId>& viewport_id,
+      const std::optional<SpaceId>& secondary_space_id = std::nullopt) const;
   void ResumeRebindScopedQueue();
   void MarkViewportNativeVerified(const ViewportId& viewport_id);
   void QuarantineHostUntilVerified(HostHandle host,
@@ -793,6 +812,10 @@ class WorkspaceCoordinator {
     // Rebinds share one async state machine and therefore serialize with one
     // another even when their spaces do not overlap.
     bool serialize_rebind = false;
+    // Cross-space operations are scoped to BOTH authorities. A rebind barrier
+    // on either endpoint holds the operation until the binding transaction
+    // commits or rolls back.
+    std::optional<SpaceId> secondary_space_id;
   };
   std::deque<QueuedOperation> queue_;
   std::map<uint64_t, SelectionCallback> selection_callbacks_;

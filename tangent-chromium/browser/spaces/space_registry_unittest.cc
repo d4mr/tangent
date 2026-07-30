@@ -150,9 +150,12 @@ TEST(SpaceRegistryTest,
   size_t calls = 0;
   ProfileDeletionRebindQueue queue(base::BindRepeating(
       [](size_t* calls, const std::string&, const std::string&,
-         ProfileDeletionRebindQueue::Completion completion) {
+        ProfileDeletionRebindQueue::Completion completion) {
         ++*calls;
-        std::move(completion).Run(*calls > 1);
+        std::move(completion).Run(
+            *calls > 1
+                ? ProfileDeletionRebindQueue::Result::kCommitted
+                : ProfileDeletionRebindQueue::Result::kRetryableFailure);
       },
       &calls));
 
@@ -161,6 +164,32 @@ TEST(SpaceRegistryTest,
   task_environment.FastForwardBy(base::Seconds(1));
 
   EXPECT_EQ(calls, 2u);
+}
+
+TEST(SpaceRegistryTest,
+     ProfileDeletionRebindPermanentFailureDoesNotStarveLaterSpace) {
+  base::test::TaskEnvironment task_environment(
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+  const std::string first = "11111111-1111-4111-8111-111111111111";
+  const std::string second = "22222222-2222-4222-8222-222222222222";
+  std::map<std::string, size_t> calls;
+  ProfileDeletionRebindQueue queue(base::BindRepeating(
+      [](std::map<std::string, size_t>* calls, const std::string& space_id,
+        const std::string&, ProfileDeletionRebindQueue::Completion completion) {
+        ++(*calls)[space_id];
+        std::move(completion).Run(
+            space_id == "11111111-1111-4111-8111-111111111111"
+                ? ProfileDeletionRebindQueue::Result::kTerminalFailure
+                : ProfileDeletionRebindQueue::Result::kCommitted);
+      },
+      &calls));
+
+  queue.Start({first, second}, "Profile 1");
+  task_environment.RunUntilIdle();
+  task_environment.FastForwardBy(base::Seconds(10));
+
+  EXPECT_EQ(calls[first], 1u);
+  EXPECT_EQ(calls[second], 1u);
 }
 
 TEST(SpaceRegistryTest,

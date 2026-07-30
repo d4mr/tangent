@@ -14,6 +14,7 @@
 #include "base/observer_list.h"
 #include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
+#include "base/time/time.h"
 #include "base/uuid.h"
 #include "components/bookmarks/browser/base_bookmark_model_observer.h"
 #include "components/bookmarks/browser/bookmark_model.h"
@@ -313,17 +314,41 @@ class TangentSavedTabBridge final
                                    const base::Uuid& old_parent_id,
                                    size_t old_index,
                                    const base::Uuid& expected_parent_id);
-  struct RemovedFavoriteReceipt {
-    base::Uuid saved_id;
-    base::Uuid parent_id;
-    size_t old_index = 0;
+  struct RemovedSubtreeNodeReceipt {
+    bool is_url = false;
+    base::Uuid node_id;
     std::u16string title;
     GURL url;
     bookmarks::BookmarkNode::MetaInfoMap meta_info;
+    base::Time date_added;
+    base::Time date_folder_modified;
+    std::vector<RemovedSubtreeNodeReceipt> children;
   };
-  void CompleteExternalFavoriteRemoval(RemovedFavoriteReceipt receipt,
-                                       bool committed);
-  bool RestoreExternalFavoriteRemoval(const RemovedFavoriteReceipt& receipt);
+  struct RemovedFavoriteSubtreeReceipt {
+    base::Uuid parent_id;
+    bool parent_is_other_node = false;
+    size_t old_index = 0;
+    RemovedSubtreeNodeReceipt root;
+  };
+  bool CaptureRemovedSubtree(const bookmarks::BookmarkNode* node,
+                             size_t depth,
+                             size_t* visited,
+                             RemovedSubtreeNodeReceipt* receipt) const;
+  bool CollectRemovedFavoriteTabIds(
+      const bookmarks::BookmarkNode* node,
+      bool inside_favorites,
+      size_t depth,
+      size_t* visited,
+      std::vector<std::string>* tab_ids) const;
+  void CompleteExternalFavoriteRemoval(
+      RemovedFavoriteSubtreeReceipt receipt,
+      bool committed);
+  bool RestoreExternalFavoriteRemoval(
+      const RemovedFavoriteSubtreeReceipt& receipt);
+  const bookmarks::BookmarkNode* RestoreRemovedSubtreeNode(
+      const bookmarks::BookmarkNode* parent,
+      size_t index,
+      const RemovedSubtreeNodeReceipt& receipt);
   static Row MakeRow(const bookmarks::BookmarkNode* node, bool is_favorite);
   // `emit_folders`: the space walk emits folder rows (with `depth`); the
   // Favorites walk flattens and skips them (favorites are tiles).

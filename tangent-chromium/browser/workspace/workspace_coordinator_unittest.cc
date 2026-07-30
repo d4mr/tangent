@@ -459,7 +459,8 @@ class FakeFavoriteBackend final : public FavoriteBackend {
       const ProfileKey& profile_key,
       const TabId& tab_id,
       bool favorite,
-      bool activate_target) override {
+      bool activate_target,
+      std::optional<HostHandle> prepared_space_host) override {
     calls.push_back(favorite ? "move_live_to_favorites" : "move_live_to_space");
     last_move_activated = activate_target;
     if (!live_move_success || (activate_target && !activation_success)) {
@@ -493,7 +494,8 @@ class FakeFavoriteBackend final : public FavoriteBackend {
       const SpaceId& space_id,
       const ProfileKey& profile_key,
       const TabId& tab_id,
-      bool durable_favorite) override {
+      bool durable_favorite,
+      std::optional<HostHandle> prepared_space_host) override {
     calls.push_back("recover_live_to_durable");
     if (!recovery_success) {
       return false;
@@ -530,6 +532,38 @@ class FakeFavoriteBackend final : public FavoriteBackend {
     ++sync_count;
   }
 
+  SavedSpaceLiveResolution ResolveSavedSpaceLiveInstance(
+      const SpaceId& source_space_id,
+      const SpaceId& target_space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id) override {
+    calls.push_back("resolve_saved_space_live");
+    if (!saved_space_resolution_success || tab_id != row_tab_id ||
+        !saved_live_space) {
+      return {};
+    }
+    return {true, true, *saved_live_space == target_space_id};
+  }
+
+  std::optional<SavedSpaceLiveMoveReceipt>
+  MoveSavedLiveInstanceBetweenSpaces(const SpaceId& source_space_id,
+                                     const SpaceId& target_space_id,
+                                     const ProfileKey& profile_key,
+                                     const TabId& tab_id,
+                                     std::optional<size_t>
+                                         requested_target_index) override {
+    calls.push_back("move_saved_space_live");
+    if (!saved_space_move_success || !saved_live_space ||
+        *saved_live_space != source_space_id || tab_id != row_tab_id) {
+      return std::nullopt;
+    }
+    SavedSpaceLiveMoveReceipt receipt{
+        source_space_id, target_space_id, profile_key, tab_id,
+        /*source_index=*/2, requested_target_index.value_or(0), {}, {}};
+    saved_live_space = target_space_id;
+    return receipt;
+  }
+
   void ResetCalls() { calls.clear(); }
 
   std::string row_saved_id = "saved-1";
@@ -553,6 +587,9 @@ class FakeFavoriteBackend final : public FavoriteBackend {
   FavoriteHostSelectionReceipt source_selection{{1, 3}, 3, 1};
   FavoriteHostSelectionReceipt target_selection{{0, 2}, 2, 0};
   std::optional<FavoriteLiveMoveReceipt> last_receipt;
+  std::optional<SpaceId> saved_live_space;
+  bool saved_space_resolution_success = true;
+  bool saved_space_move_success = true;
   int sync_count = 0;
   std::vector<std::string> calls;
 };
@@ -2139,6 +2176,50 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(rebound->outcome, RebindOutcome::kCommitted);
   EXPECT_EQ(affected, Status::kOk);
   EXPECT_EQ(coordinator.state().FindSpace(Space(1))->name, "After rebind");
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest,
+       ExternalSavedMoveWaitsForDestinationProfileRebind) {
+  Add(Space(1), Profile(1));
+  Add(Space(2), Profile(1));
+  coordinator.BindHost(Space(1), Profile(1), HostHandle(1));
+  coordinator.BindHost(Space(2), Profile(1), HostHandle(2));
+  favorites.saved_live_space = Space(1);
+
+  std::optional<RebindSpaceProfileResult> rebound;
+  coordinator.RebindSpaceProfile(
+      Space(2), Profile(2),
+      base::BindOnce(
+          [](std::optional<RebindSpaceProfileResult>* out,
+             RebindSpaceProfileResult value) { *out = std::move(value); },
+          &rebound));
+  ASSERT_EQ(profile_loader.requests.size(), 1u);
+
+  std::optional<ExternalSavedRowMoveOutcome> moved;
+  coordinator.ReconcileExternalSavedRowMove(
+      Space(1), Space(2), Tab(1),
+      base::BindOnce(
+          [](std::optional<ExternalSavedRowMoveOutcome>* out,
+             ExternalSavedRowMoveOutcome value) { *out = value; },
+          &moved));
+
+  // The destination's old-profile host is pending retirement. The external
+  // move must remain behind that destination-scoped barrier rather than
+  // entering a host that the rebind is about to destroy.
+  EXPECT_FALSE(moved.has_value());
+  EXPECT_EQ(favorites.saved_live_space, Space(1));
+  EXPECT_EQ(std::ranges::count(favorites.calls, "move_saved_space_live"), 0);
+
+  profile_loader.CompleteNext(true);
+  hosts.CompleteNext(hosts.MatchingHost(HostHandle(3)));
+
+  ASSERT_TRUE(rebound);
+  EXPECT_EQ(rebound->outcome, RebindOutcome::kCommitted);
+  EXPECT_EQ(moved, ExternalSavedRowMoveOutcome::kInvalidRequest);
+  EXPECT_EQ(favorites.saved_live_space, Space(1));
+  EXPECT_EQ(std::ranges::count(favorites.calls, "move_saved_space_live"), 0);
+  EXPECT_EQ(hosts.retired, std::vector{HostHandle(2)});
   ExpectValid();
 }
 

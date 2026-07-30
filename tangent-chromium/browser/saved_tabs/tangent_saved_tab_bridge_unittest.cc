@@ -886,6 +886,42 @@ TEST_F(TangentSavedTabBridgeTest,
 }
 
 TEST_F(TangentSavedTabBridgeTest,
+       ExternalFavoritesFolderDeletionRestoresExactSubtreeWhenDemotionFails) {
+  WaitForModelLoad();
+  const base::Uuid first_tab = NewUuid();
+  const base::Uuid second_tab = NewUuid();
+  const std::optional<base::Uuid> first =
+      AddRow(first_tab, "https://restore-subtree-first.example/");
+  const std::optional<base::Uuid> second =
+      AddRow(second_tab, "https://restore-subtree-second.example/");
+  ASSERT_TRUE(first && second);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *first, true));
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *second, true));
+  const bookmarks::BookmarkNode* favorites = FindFavoritesFolder();
+  ASSERT_NE(favorites, nullptr);
+  const base::Uuid folder_id = favorites->uuid();
+
+  // This isolated bridge fixture has no workspace catalog entry, so the
+  // batch live-demotion transaction cannot choose a target space. The exact
+  // folder receipt must therefore restore both durable rows, their UUIDs,
+  // metadata, and order before the projection barrier drains.
+  model()->Remove(favorites, bookmarks::metrics::BookmarkEditSource::kOther,
+                  FROM_HERE);
+  task_environment_.RunUntilIdle();
+
+  const bookmarks::BookmarkNode* restored = FindFavoritesFolder();
+  ASSERT_NE(restored, nullptr);
+  EXPECT_EQ(restored->uuid(), folder_id);
+  const std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->FavoriteRows();
+  ASSERT_EQ(rows.size(), 2u);
+  EXPECT_EQ(rows[0].saved_id, *first);
+  EXPECT_EQ(rows[0].tab_id, first_tab);
+  EXPECT_EQ(rows[1].saved_id, *second);
+  EXPECT_EQ(rows[1].tab_id, second_tab);
+}
+
+TEST_F(TangentSavedTabBridgeTest,
        OverlappingExternalMovesPublishOnlyAfterEveryReceiptCompletes) {
   WaitForModelLoad();
   const std::optional<base::Uuid> first =

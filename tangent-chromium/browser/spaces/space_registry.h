@@ -35,10 +35,17 @@ struct WorkspaceSnapshot;
 
 // Serialized, coalescing forward-recovery state for profile deletion. Chromium
 // owns the deletion and cannot be rolled back, so each affected space remains
-// queued until the workspace gateway durably commits its replacement binding.
+// queued until the workspace gateway durably commits its replacement binding
+// or returns a typed terminal rejection. Terminal entries are logged and
+// removed so they cannot starve unrelated recoveries behind them.
 class ProfileDeletionRebindQueue {
  public:
-  using Completion = base::OnceCallback<void(bool)>;
+  enum class Result {
+    kCommitted,
+    kRetryableFailure,
+    kTerminalFailure,
+  };
+  using Completion = base::OnceCallback<void(Result)>;
   using Operation = base::RepeatingCallback<void(
       const std::string&,
       const std::string&,
@@ -58,7 +65,7 @@ class ProfileDeletionRebindQueue {
   void Pump();
   void OnComplete(std::string space_id,
                   std::string profile_key,
-                  bool committed);
+                  Result result);
   void SchedulePump(base::TimeDelta delay);
 
   Operation operation_;

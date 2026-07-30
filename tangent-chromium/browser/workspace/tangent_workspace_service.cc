@@ -264,7 +264,8 @@ std::optional<FavoriteLiveMoveReceipt> MoveTabModelBetweenFavoriteHosts(
     const ProfileKey& profile_key,
     const TabId& tab_id,
     bool favorite,
-    bool activate_target) {
+    bool activate_target,
+    std::optional<HostHandle> prepared_space_host) {
   if (!source || !target || source == target ||
       source->profile() != target->profile()) {
     return std::nullopt;
@@ -287,7 +288,8 @@ std::optional<FavoriteLiveMoveReceipt> MoveTabModelBetweenFavoriteHosts(
                                   static_cast<size_t>(source_index),
                                   static_cast<size_t>(target_model->count()),
                                   CaptureSelection(source_model),
-                                  CaptureSelection(target_model)};
+                                  CaptureSelection(target_model),
+                                  prepared_space_host};
   std::unique_ptr<tabs::TabModel> tab =
       source_model->DetachTabAtForInsertion(source_index);
   if (!tab) {
@@ -869,8 +871,10 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
       const ProfileKey& profile_key,
       const TabId& tab_id,
       bool favorite,
-      bool activate_target) override {
-    return Move(space_id, profile_key, tab_id, favorite, activate_target);
+      bool activate_target,
+      std::optional<HostHandle> prepared_space_host) override {
+    return Move(space_id, profile_key, tab_id, favorite, activate_target,
+                prepared_space_host);
   }
 
   bool UndoLiveInstanceMove(const FavoriteLiveMoveReceipt& receipt) override {
@@ -879,8 +883,11 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
       return false;
     }
     Browser* space_host =
-        TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
-            receipt.space_id.value());
+        receipt.prepared_space_host
+            ? TangentPresenterManager::GetInstance()->ResolveHostBrowser(
+                  *receipt.prepared_space_host)
+            : TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+                  receipt.space_id.value());
     Browser* favorites_host =
         TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
     Browser* original_source =
@@ -895,11 +902,15 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
       const SpaceId& space_id,
       const ProfileKey& profile_key,
       const TabId& tab_id,
-      bool durable_favorite) override {
+      bool durable_favorite,
+      std::optional<HostHandle> prepared_space_host) override {
     Profile* profile = LoadedProfileForKey(profile_key.value());
     Browser* space_host =
-        TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
-            space_id.value());
+        prepared_space_host
+            ? TangentPresenterManager::GetInstance()->ResolveHostBrowser(
+                  *prepared_space_host)
+            : TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+                  space_id.value());
     if (!profile && space_host) {
       profile = space_host->profile();
     }
@@ -931,7 +942,8 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     const std::optional<FavoriteLiveMoveReceipt> recovered =
         MoveTabModelBetweenFavoriteHosts(
             wrong_host, durable_host, space_id, profile_key, tab_id,
-            durable_favorite, /*activate_target=*/false);
+            durable_favorite, /*activate_target=*/false,
+            prepared_space_host);
     if (recovered &&
         ResolveTabInHost(durable_host, tab_id) == wrong_contents &&
         !ResolveTabInHost(wrong_host, tab_id)) {
@@ -1187,21 +1199,27 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
                                               const ProfileKey& profile_key,
                                               const TabId& tab_id,
                                               bool favorite,
-                                              bool activate_target) {
+                                              bool activate_target,
+                                              std::optional<HostHandle>
+                                                  prepared_space_host) {
     Profile* profile = LoadedProfileForKey(profile_key.value());
     if (!profile) {
       return std::nullopt;
     }
     Browser* space_host =
-        TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
-            space_id.value());
+        prepared_space_host
+            ? TangentPresenterManager::GetInstance()->ResolveHostBrowser(
+                  *prepared_space_host)
+            : TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+                  space_id.value());
     Browser* favorites_host =
         TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
     Browser* source = favorite ? space_host : favorites_host;
     Browser* target = favorite ? favorites_host : space_host;
     return MoveTabModelBetweenFavoriteHosts(source, target, space_id,
                                             profile_key, tab_id, favorite,
-                                            activate_target);
+                                            activate_target,
+                                            prepared_space_host);
   }
 };
 
@@ -2345,6 +2363,20 @@ void TangentWorkspaceService::ReconcileExternalFavoriteRemoval(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->ReconcileExternalFavoriteRemoval(
       ProfileKey(profile_key), TabId(tab_id), std::move(callback));
+}
+
+void TangentWorkspaceService::ReconcileExternalFavoriteRemovals(
+    const std::string& profile_key,
+    std::vector<std::string> tab_ids,
+    FavoriteMutationCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  std::vector<TabId> typed_tab_ids;
+  typed_tab_ids.reserve(tab_ids.size());
+  for (std::string& tab_id : tab_ids) {
+    typed_tab_ids.emplace_back(std::move(tab_id));
+  }
+  coordinator_->ReconcileExternalFavoriteRemovals(
+      ProfileKey(profile_key), std::move(typed_tab_ids), std::move(callback));
 }
 
 std::string TangentWorkspaceService::CommittedSpaceId(

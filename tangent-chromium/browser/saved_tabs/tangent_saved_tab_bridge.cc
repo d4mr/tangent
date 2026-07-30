@@ -683,29 +683,44 @@ void TangentSavedTabBridge::BookmarkNodeRemoved(
     const bookmarks::BookmarkNode* node,
     const std::set<GURL>& removed_urls,
     const base::Location& location) {
-  if (RefreshRootValidityAndNotify()) {
-    return;
-  }
   const bool externally_initiated =
       !favorite_projection_suppressed_ && !bookmark_mutation_in_progress_;
-  const std::optional<base::Uuid> tab_id = TabUuidOf(node);
-  if (externally_initiated && node->is_url() && tab_id &&
-      LocationOf(parent).kind == BoundaryLocation::Kind::kFavorites) {
-    RemovedFavoriteReceipt receipt{node->uuid(),     parent->uuid(), old_index,
-                                   node->GetTitle(), node->url(),    {}};
-    if (const bookmarks::BookmarkNode::MetaInfoMap* meta_info =
-            node->GetMetaInfoMap()) {
-      receipt.meta_info = *meta_info;
+  std::vector<std::string> removed_favorite_tab_ids;
+  size_t identity_nodes = 0;
+  const bool parent_was_in_favorites =
+      LocationOf(parent).kind == BoundaryLocation::Kind::kFavorites;
+  const bool favorite_identities_complete =
+      CollectRemovedFavoriteTabIds(
+          node, parent_was_in_favorites, /*depth=*/0, &identity_nodes,
+          &removed_favorite_tab_ids);
+  if (externally_initiated && favorite_identities_complete &&
+      !removed_favorite_tab_ids.empty()) {
+    RemovedFavoriteSubtreeReceipt receipt;
+    receipt.parent_id = parent->uuid();
+    receipt.parent_is_other_node = parent == model_->other_node();
+    receipt.old_index = old_index;
+    size_t receipt_nodes = 0;
+    if (!CaptureRemovedSubtree(node, /*depth=*/0, &receipt_nodes,
+                               &receipt.root)) {
+      LOG(ERROR) << "tangent-diag: external favorite subtree removal "
+                    "exceeded rollback receipt bounds";
+      RefreshRootValidityAndNotify();
+      NotifyChanged();
+      return;
     }
     if (pending_external_removal_count_++ == 0) {
       BeginProjectionSuppression();
     }
     projection_invalid_ = true;
-    TangentWorkspaceService::GetInstance()->ReconcileExternalFavoriteRemoval(
-        profile_key_, tab_id->AsLowercaseString(),
+    // Root validity is itself a projection fact. Update it under the same
+    // barrier, but do not let the usual early return skip descendant live
+    // reconciliation.
+    RefreshRootValidityAndNotify();
+    TangentWorkspaceService::GetInstance()->ReconcileExternalFavoriteRemovals(
+        profile_key_, std::move(removed_favorite_tab_ids),
         base::BindOnce(
             [](base::WeakPtr<TangentSavedTabBridge> bridge,
-               RemovedFavoriteReceipt receipt,
+               RemovedFavoriteSubtreeReceipt receipt,
                workspace::FavoriteMutationOutcome outcome) {
               base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
                   FROM_HERE,
@@ -716,6 +731,9 @@ void TangentSavedTabBridge::BookmarkNodeRemoved(
                           workspace::FavoriteMutationOutcome::kCommitted));
             },
             weak_factory_.GetWeakPtr(), std::move(receipt)));
+    return;
+  }
+  if (RefreshRootValidityAndNotify()) {
     return;
   }
   if (IsInTangentSubtree(parent)) {
@@ -866,14 +884,15 @@ void TangentSavedTabBridge::CompleteExternalBookmarkMove(
 }
 
 void TangentSavedTabBridge::CompleteExternalFavoriteRemoval(
-    RemovedFavoriteReceipt receipt,
+    RemovedFavoriteSubtreeReceipt receipt,
     bool committed) {
   CHECK_GT(pending_external_removal_count_, 0u);
   if (!committed && !RestoreExternalFavoriteRemoval(receipt)) {
     LOG(ERROR) << "tangent-diag: external favorite removal rollback failed "
                   "because its receipt is stale "
-               << receipt.saved_id;
+               << receipt.root.node_id;
   }
+  root_was_valid_ = LookupRoot().state == LookupState::kFound;
   --pending_external_removal_count_;
   projection_invalid_ = !root_was_valid_ || pending_external_move_count_ > 0 ||
                         pending_external_removal_count_ > 0;
@@ -883,26 +902,132 @@ void TangentSavedTabBridge::CompleteExternalFavoriteRemoval(
   }
 }
 
+bool TangentSavedTabBridge::CaptureRemovedSubtree(
+    const bookmarks::BookmarkNode* node,
+    size_t depth,
+    size_t* visited,
+    RemovedSubtreeNodeReceipt* receipt) const {
+  if (!node || !visited || !receipt || depth > kMaxBookmarkTraversalDepth ||
+      *visited >= kMaxBookmarkTraversalNodes) {
+    return false;
+  }
+  ++*visited;
+  receipt->is_url = node->is_url();
+  receipt->node_id = node->uuid();
+  receipt->title = node->GetTitle();
+  receipt->url = node->is_url() ? node->url() : GURL();
+  receipt->date_added = node->date_added();
+  receipt->date_folder_modified = node->date_folder_modified();
+  if (const bookmarks::BookmarkNode::MetaInfoMap* meta_info =
+          node->GetMetaInfoMap()) {
+    receipt->meta_info = *meta_info;
+  }
+  receipt->children.reserve(node->children().size());
+  for (const auto& child : node->children()) {
+    RemovedSubtreeNodeReceipt child_receipt;
+    if (!CaptureRemovedSubtree(child.get(), depth + 1, visited,
+                               &child_receipt)) {
+      return false;
+    }
+    receipt->children.push_back(std::move(child_receipt));
+  }
+  return true;
+}
+
+bool TangentSavedTabBridge::CollectRemovedFavoriteTabIds(
+    const bookmarks::BookmarkNode* node,
+    bool inside_favorites,
+    size_t depth,
+    size_t* visited,
+    std::vector<std::string>* tab_ids) const {
+  if (!node || !visited || !tab_ids ||
+      depth > kMaxBookmarkTraversalDepth ||
+      *visited >= kMaxBookmarkIdentityTraversalNodes) {
+    return false;
+  }
+  ++*visited;
+  std::string favorite_tag;
+  const bool now_inside_favorites =
+      inside_favorites ||
+      (node->is_folder() &&
+       node->GetMetaInfo(kFavoritesKey, &favorite_tag) &&
+       favorite_tag == kFlagValue);
+  if (now_inside_favorites && node->is_url()) {
+    const std::optional<base::Uuid> tab_id = TabUuidOf(node);
+    if (tab_id) {
+      tab_ids->push_back(tab_id->AsLowercaseString());
+    }
+  }
+  for (const auto& child : node->children()) {
+    if (!CollectRemovedFavoriteTabIds(child.get(), now_inside_favorites,
+                                      depth + 1, visited, tab_ids)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 bool TangentSavedTabBridge::RestoreExternalFavoriteRemoval(
-    const RemovedFavoriteReceipt& receipt) {
-  const bookmarks::BookmarkNode* parent = NodeByUuid(receipt.parent_id);
-  if (!model_ || !parent || !parent->is_folder() ||
-      NodeByUuid(receipt.saved_id) ||
+    const RemovedFavoriteSubtreeReceipt& receipt) {
+  if (!model_) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* parent =
+      receipt.parent_is_other_node ? model_->other_node()
+                                   : NodeByUuid(receipt.parent_id);
+  if (!parent || !parent->is_folder() ||
+      NodeByUuid(receipt.root.node_id) ||
       receipt.old_index > parent->children().size()) {
     return false;
   }
-  // The bookmark deletion was already observed. If live demotion cannot
-  // commit, replay the complete row receipt (identity, parent/index, content,
-  // and synced meta_info) instead of leaving a rowless favorites-host tab.
+  // The structural deletion was already observed. If the one live-demotion
+  // transaction cannot commit, replay the complete recursive authority
+  // receipt: identity, parent/index, content, synced metadata, timestamps,
+  // descendant order, and every descendant UUID.
   base::AutoReset<bool> internal_add(&bookmark_mutation_in_progress_, true);
-  const bookmarks::BookmarkNode* restored =
-      model_->AddURL(parent, receipt.old_index, receipt.title, receipt.url,
-                     &receipt.meta_info, std::nullopt, receipt.saved_id,
-                     /*added_by_user=*/false);
-  return restored && restored->uuid() == receipt.saved_id &&
+  const bookmarks::BookmarkNode* restored = RestoreRemovedSubtreeNode(
+      parent, receipt.old_index, receipt.root);
+  return restored && restored->uuid() == receipt.root.node_id &&
          restored->parent() == parent &&
          parent->GetIndexOf(restored) ==
              std::optional<size_t>(receipt.old_index);
+}
+
+const bookmarks::BookmarkNode*
+TangentSavedTabBridge::RestoreRemovedSubtreeNode(
+    const bookmarks::BookmarkNode* parent,
+    size_t index,
+    const RemovedSubtreeNodeReceipt& receipt) {
+  if (!parent || !parent->is_folder() || index > parent->children().size() ||
+      NodeByUuid(receipt.node_id)) {
+    return nullptr;
+  }
+  const bookmarks::BookmarkNode* restored =
+      receipt.is_url
+          ? model_->AddURL(parent, index, receipt.title, receipt.url,
+                           &receipt.meta_info, receipt.date_added,
+                           receipt.node_id, /*added_by_user=*/false)
+          : model_->AddFolder(parent, index, receipt.title,
+                              &receipt.meta_info, receipt.date_added,
+                              receipt.node_id);
+  if (!restored || restored->uuid() != receipt.node_id ||
+      restored->parent() != parent ||
+      parent->GetIndexOf(restored) != std::optional<size_t>(index)) {
+    return nullptr;
+  }
+  for (size_t child_index = 0; child_index < receipt.children.size();
+       ++child_index) {
+    if (!RestoreRemovedSubtreeNode(restored, child_index,
+                                   receipt.children[child_index])) {
+      model_->Remove(restored, bookmarks::metrics::BookmarkEditSource::kOther,
+                     FROM_HERE);
+      return nullptr;
+    }
+  }
+  if (!receipt.is_url) {
+    model_->SetDateFolderModified(restored, receipt.date_folder_modified);
+  }
+  return restored;
 }
 
 bool TangentSavedTabBridge::RestoreExternalBookmarkMove(
@@ -997,7 +1122,8 @@ bool TangentSavedTabBridge::RefreshRootValidityAndNotify() {
     return false;
   }
   root_was_valid_ = valid;
-  projection_invalid_ = !valid || pending_external_move_count_ > 0;
+  projection_invalid_ = !valid || pending_external_move_count_ > 0 ||
+                        pending_external_removal_count_ > 0;
   if (!valid) {
     LOG(ERROR) << "tangent-diag: tagged Tangent bookmark root was removed, "
                   "moved, or corrupted; publishing empty saved projection";

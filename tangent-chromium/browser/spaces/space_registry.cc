@@ -282,14 +282,20 @@ void ProfileDeletionRebindQueue::Pump() {
 
 void ProfileDeletionRebindQueue::OnComplete(std::string space_id,
                                             std::string profile_key,
-                                            bool committed) {
+                                            Result result) {
   in_flight_ = false;
   auto found = pending_.find(space_id);
   if (found == pending_.end() || found->second.profile_key != profile_key) {
     SchedulePump(base::TimeDelta());
     return;
   }
-  if (committed) {
+  if (result == Result::kCommitted ||
+      result == Result::kTerminalFailure) {
+    if (result == Result::kTerminalFailure) {
+      LOG(ERROR) << "Tangent spaces: terminal profile-deletion rebind "
+                    "failure for space "
+                 << space_id << "; continuing queued recovery";
+    }
     pending_.erase(found);
     SchedulePump(base::TimeDelta());
     return;
@@ -469,10 +475,35 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
                   base::BindOnce(
                       [](ProfileDeletionRebindQueue::Completion completion,
                          workspace::RebindSpaceProfileResult result) {
-                        const bool committed =
-                            result.status == workspace::Status::kOk &&
-                            result.profile_binding_committed;
-                        std::move(completion).Run(committed);
+                        using QueueResult =
+                            ProfileDeletionRebindQueue::Result;
+                        if (result.status == workspace::Status::kOk &&
+                            result.profile_binding_committed) {
+                          std::move(completion).Run(QueueResult::kCommitted);
+                          return;
+                        }
+                        switch (result.status) {
+                          case workspace::Status::kInvalidArgument:
+                          case workspace::Status::kAlreadyExists:
+                          case workspace::Status::kNotFound:
+                          case workspace::Status::kProfileMismatch:
+                            std::move(completion).Run(
+                                QueueResult::kTerminalFailure);
+                            return;
+                          case workspace::Status::kOk:
+                          case workspace::Status::kHostConflict:
+                          case workspace::Status::kClaimedByOtherViewport:
+                          case workspace::Status::kSpaceBusy:
+                          case workspace::Status::kStaleRequest:
+                          case workspace::Status::kInvalidStage:
+                          case workspace::Status::kProfileLoadFailed:
+                          case workspace::Status::kHostPreparationFailed:
+                          case workspace::Status::kPresentationFailed:
+                          case workspace::Status::kPersistenceFailed:
+                            std::move(completion).Run(
+                                QueueResult::kRetryableFailure);
+                            return;
+                        }
                       },
                       std::move(completion)));
             }));

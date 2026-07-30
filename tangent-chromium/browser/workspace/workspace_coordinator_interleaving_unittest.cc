@@ -299,7 +299,8 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
       const ProfileKey& profile_key,
       const TabId& tab_id,
       bool favorite,
-      bool activate_target) override {
+      bool activate_target,
+      std::optional<HostHandle> prepared_space_host) override {
     HostHandle host = hosts_->HandleFor(space_id);
     auto& space_tabs = presentation_->host_tabs[host];
     auto& favorites = presentation_->favorite_tabs[profile_key];
@@ -344,7 +345,8 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
       const SpaceId& space_id,
       const ProfileKey& profile_key,
       const TabId& tab_id,
-      bool durable_favorite) override {
+      bool durable_favorite,
+      std::optional<HostHandle> prepared_space_host) override {
     favorite_ = durable_favorite;
     return true;
   }

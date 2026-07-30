@@ -221,6 +221,10 @@ class TangentWorkspaceService {
   void ReconcileExternalFavoriteRemoval(const std::string& profile_key,
                                         const std::string& tab_id,
                                         FavoriteMutationCallback callback = {});
+  void ReconcileExternalFavoriteRemovals(
+      const std::string& profile_key,
+      std::vector<std::string> tab_ids,
+      FavoriteMutationCallback callback = {});
 
   // Read facades over the runtime authority. All fail closed (empty/null).
   std::optional<workspace::SpaceRecord> FindSpace(
