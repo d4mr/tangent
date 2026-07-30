@@ -93,6 +93,10 @@ BoostMutationReceipt BoostRegistry::SetBoost(const std::string& profile_key,
     return {BoostMutationStatus::kFailed,
             "Boost profile scope or origin is invalid."};
   }
+  if (durable_authority_unestablished_) {
+    return {BoostMutationStatus::kFailed,
+            "Existing Boost storage is invalid; mutation refused."};
+  }
   std::vector<Boost> previous = boosts_;
   for (Boost& boost : boosts_) {
     if (boost.profile_key == profile_key && boost.origin == origin) {
@@ -125,6 +129,10 @@ BoostMutationReceipt BoostRegistry::SetBoost(const std::string& profile_key,
 BoostMutationReceipt BoostRegistry::SetEnabled(const std::string& profile_key,
                                                const std::string& origin,
                                                bool enabled) {
+  if (durable_authority_unestablished_) {
+    return {BoostMutationStatus::kFailed,
+            "Existing Boost storage is invalid; mutation refused."};
+  }
   std::vector<Boost> previous = boosts_;
   for (Boost& boost : boosts_) {
     if (boost.profile_key == profile_key && boost.origin == origin) {
@@ -142,6 +150,10 @@ BoostMutationReceipt BoostRegistry::SetEnabled(const std::string& profile_key,
 
 BoostMutationReceipt BoostRegistry::RemoveBoost(const std::string& profile_key,
                                                 const std::string& origin) {
+  if (durable_authority_unestablished_) {
+    return {BoostMutationStatus::kFailed,
+            "Existing Boost storage is invalid; mutation refused."};
+  }
   std::vector<Boost> previous = boosts_;
   const size_t removed = std::erase_if(boosts_, [&](const Boost& boost) {
     return boost.profile_key == profile_key && boost.origin == origin;
@@ -200,6 +212,7 @@ void BoostRegistry::Load() {
                   "blocking replacement until restart";
     return;
   }
+  std::vector<Boost> loaded;
   for (const base::Value& entry : *boosts) {
     if (!entry.is_dict()) {
       durable_authority_unestablished_ = true;
@@ -225,13 +238,12 @@ void BoostRegistry::Load() {
       durable_authority_unestablished_ = true;
       continue;
     }
-    if (FindByOrigin(*profile_key, *origin)) {
-      // The first row was the executable value before this hardening. Keep it
-      // and discard later corrupt duplicates so every mutation still has one
-      // exact per-origin target.
-      LOG(WARNING) << "TangentBoosts.json contains duplicate scoped origin "
-                   << *profile_key << "/" << *origin
-                   << "; keeping the first entry";
+    if (std::ranges::any_of(loaded, [&](const Boost& candidate) {
+          return candidate.profile_key == *profile_key &&
+                 candidate.origin == *origin;
+        })) {
+      LOG(ERROR) << "TangentBoosts.json contains duplicate scoped origin "
+                 << *profile_key << "/" << *origin;
       durable_authority_unestablished_ = true;
       continue;
     }
@@ -241,8 +253,14 @@ void BoostRegistry::Load() {
     boost.css = css ? *css : std::string();
     boost.js = js ? *js : std::string();
     boost.enabled = enabled_value ? enabled_value->GetBool() : true;
-    boosts_.push_back(std::move(boost));
+    loaded.push_back(std::move(boost));
   }
+  if (durable_authority_unestablished_) {
+    LOG(ERROR) << "TangentBoosts.json contains invalid input; exposing no "
+                  "Boost records and blocking replacement until restart";
+    return;
+  }
+  boosts_ = std::move(loaded);
 }
 
 bool BoostRegistry::Save(std::string* error) {

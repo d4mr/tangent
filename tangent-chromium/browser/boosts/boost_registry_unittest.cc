@@ -112,15 +112,48 @@ TEST(BoostRegistryTest, DuplicateOriginsCannotSurviveOneDeleteReceipt) {
   std::unique_ptr<BoostRegistry> registry = BoostRegistry::CreateForTesting(
       path, base::BindRepeating(
                 [](const base::FilePath&, std::string_view) { return true; }));
-  ASSERT_EQ(registry->boosts().size(), 1u);
+  ASSERT_TRUE(registry->boosts().empty());
 
   EXPECT_EQ(registry->RemoveBoost(kDefaultProfile, "https://duplicate.example")
                 .status,
             BoostMutationStatus::kFailed);
-  EXPECT_NE(
+  EXPECT_EQ(
       registry->FindByOrigin(kDefaultProfile, "https://duplicate.example"),
       nullptr);
-  EXPECT_EQ(registry->boosts().size(), 1u);
+  EXPECT_TRUE(registry->boosts().empty());
+}
+
+TEST(BoostRegistryTest, MissingProfileKeyIsInvalidInput) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path = temp_dir.GetPath().Append("TangentBoosts.json");
+  const std::string invalid_bytes = R"json({
+    "boosts": [
+      {"origin":"https://unowned.example","css":"x","enabled":true}
+    ]
+  })json";
+  ASSERT_TRUE(base::WriteFile(path, invalid_bytes));
+
+  size_t write_calls = 0;
+  std::unique_ptr<BoostRegistry> registry = BoostRegistry::CreateForTesting(
+      path,
+      base::BindRepeating(
+          [](size_t* write_calls, const base::FilePath&, std::string_view) {
+            ++*write_calls;
+            return true;
+          },
+          &write_calls));
+
+  EXPECT_TRUE(registry->boosts().empty());
+  EXPECT_EQ(
+      registry
+          ->SetBoost(kDefaultProfile, "https://unowned.example", "", "", true)
+          .status,
+      BoostMutationStatus::kFailed);
+  EXPECT_EQ(write_calls, 0u);
+  std::string after;
+  ASSERT_TRUE(base::ReadFileToString(path, &after));
+  EXPECT_EQ(after, invalid_bytes);
 }
 
 TEST(BoostRegistryTest, OversizedFileIsRejectedBeforeJsonParsing) {
@@ -228,8 +261,7 @@ TEST(BoostRegistryTest,
             return true;
           },
           &write_calls));
-  ASSERT_NE(registry->FindByOrigin(kDefaultProfile, "https://real.example"),
-            nullptr);
+  ASSERT_TRUE(registry->boosts().empty());
 
   EXPECT_EQ(registry->SetEnabled(kDefaultProfile, "https://real.example", false)
                 .status,
@@ -242,10 +274,8 @@ TEST(BoostRegistryTest,
           ->SetBoost(kDefaultProfile, "https://invented.example", "", "", true)
           .status,
       BoostMutationStatus::kFailed);
-  ASSERT_NE(registry->FindByOrigin(kDefaultProfile, "https://real.example"),
+  EXPECT_EQ(registry->FindByOrigin(kDefaultProfile, "https://real.example"),
             nullptr);
-  EXPECT_TRUE(
-      registry->FindByOrigin(kDefaultProfile, "https://real.example")->enabled);
   EXPECT_EQ(write_calls, 0u);
   std::string after;
   ASSERT_TRUE(base::ReadFileToString(path, &after));
