@@ -13,7 +13,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size);
 int main() {
   constexpr uint8_t kEmpty = 0;
   constexpr uint8_t kStructuredInput[] = {
-      '{', '"', 't', 'y', 'p', 'e', '"', ':', '"', 'x', '"', '}'};
+      '{', '"', 't', 'y', 'p', 'e', '"', ':', '"', 't', 'a', 'b',
+      '_', 's', 'e', 'l', 'e', 'c', 't', 'e', 'd', '"', '}'};
   if (LLVMFuzzerTestOneInput(&kEmpty, 0) != 0) {
     return 1;
   }
