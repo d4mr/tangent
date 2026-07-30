@@ -146,6 +146,13 @@ class TangentExtensionApi {
   static extensions::WindowController* ResolveCurrentWindow(
       Profile* profile,
       bool include_incognito);
+  // Logical read identity for windows.getCurrent/getLastFocused and
+  // tabs.query(currentWindow). Unlike ResolveCurrentWindow, this remains
+  // available for a committed hostless space.
+  static int CurrentLogicalWindowId(Profile* profile,
+                                    bool include_incognito);
+  // True only when ResolveCurrentWindow can return a physical mutation
+  // executor. Logical current-window existence is CurrentLogicalWindowId.
   static bool HasCurrentWindow(Profile* profile, bool include_incognito);
   // Returns true when `window_id` names a recognized hostless space and an
   // asynchronous first-host transaction was started.

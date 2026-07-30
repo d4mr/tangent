@@ -1124,9 +1124,16 @@ WindowController* TangentExtensionApi::ResolveCurrentWindow(
 }
 
 // static
+int TangentExtensionApi::CurrentLogicalWindowId(Profile* profile,
+                                                bool include_incognito) {
+  auto window = CurrentWindowSnapshot(profile, include_incognito);
+  return window ? window->id.value() : -1;
+}
+
+// static
 bool TangentExtensionApi::HasCurrentWindow(Profile* profile,
                                            bool include_incognito) {
-  return CurrentWindowSnapshot(profile, include_incognito).has_value();
+  return ResolveCurrentWindow(profile, include_incognito) != nullptr;
 }
 
 // static

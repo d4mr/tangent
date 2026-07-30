@@ -265,6 +265,8 @@ class TangentSavedTabBridge final
                          const bookmarks::BookmarkNode* new_parent,
                          size_t new_index) override;
   void BookmarkNodeChanged(const bookmarks::BookmarkNode* node) override;
+  void OnWillChangeBookmarkMetaInfo(
+      const bookmarks::BookmarkNode* node) override;
   void BookmarkMetaInfoChanged(const bookmarks::BookmarkNode* node) override;
   void BookmarkNodeFaviconChanged(const bookmarks::BookmarkNode* node) override;
 
@@ -331,13 +333,11 @@ class TangentSavedTabBridge final
     RemovedSubtreeNodeReceipt root;
   };
   bool CaptureRemovedSubtree(const bookmarks::BookmarkNode* node,
-                             size_t depth,
                              size_t* visited,
                              RemovedSubtreeNodeReceipt* receipt) const;
   bool CollectRemovedFavoriteTabIds(
       const bookmarks::BookmarkNode* node,
       bool inside_favorites,
-      size_t depth,
       size_t* visited,
       std::vector<std::string>* tab_ids) const;
   void CompleteExternalFavoriteRemoval(
@@ -349,10 +349,23 @@ class TangentSavedTabBridge final
       const bookmarks::BookmarkNode* parent,
       size_t index,
       const RemovedSubtreeNodeReceipt& receipt);
+  struct PendingMetaInfoReceipt {
+    std::optional<std::string> old_tab_uuid;
+    bool was_favorite = false;
+  };
+  void CompleteExternalFavoriteIdentityChange(
+      base::Uuid node_id,
+      std::string old_tab_uuid,
+      std::optional<std::string> expected_tab_uuid,
+      bool committed);
+  bool RestoreExternalFavoriteIdentityChange(
+      const base::Uuid& node_id,
+      const std::string& old_tab_uuid,
+      const std::optional<std::string>& expected_tab_uuid);
   static Row MakeRow(const bookmarks::BookmarkNode* node, bool is_favorite);
   // `emit_folders`: the space walk emits folder rows (with `depth`); the
   // Favorites walk flattens and skips them (favorites are tiles).
-  void AppendRowsDepthFirst(const bookmarks::BookmarkNode* folder,
+  bool AppendRowsDepthFirst(const bookmarks::BookmarkNode* folder,
                             bool is_favorite,
                             bool emit_folders,
                             int depth,
@@ -386,6 +399,7 @@ class TangentSavedTabBridge final
     base::Uuid saved_id;
   };
   std::map<base::Uuid, PendingUnload> pending_unloads_;
+  std::map<base::Uuid, PendingMetaInfoReceipt> pending_meta_info_receipts_;
   bool favorite_projection_suppressed_ = false;
   bool bookmark_mutation_in_progress_ = false;
   int projection_suppression_depth_ = 0;
@@ -394,6 +408,7 @@ class TangentSavedTabBridge final
   bool projection_invalid_ = false;
   size_t pending_external_move_count_ = 0;
   size_t pending_external_removal_count_ = 0;
+  size_t pending_external_identity_count_ = 0;
   base::WeakPtrFactory<TangentSavedTabBridge> weak_factory_{this};
 };
 

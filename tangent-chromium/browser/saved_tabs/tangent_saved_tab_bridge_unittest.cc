@@ -422,7 +422,7 @@ TEST_F(TangentSavedTabBridgeTest, NormalizeMintsIdentityForSyncCreatedRows) {
 }
 
 TEST_F(TangentSavedTabBridgeTest,
-       NormalizationBoundsDeepAndWideSyntheticTrees) {
+       ArbitraryDepthAndWideTreesRemainVisibleNormalizedAndSaveable) {
   WaitForModelLoad();
   ASSERT_TRUE(AddRow(NewUuid(), "https://seed.example/").has_value());
   const bookmarks::BookmarkNode* space = FindSpaceFolder(space_id_);
@@ -447,13 +447,13 @@ TEST_F(TangentSavedTabBridgeTest,
   ASSERT_NE(nullptr, shallow_row);
   ASSERT_NE(nullptr, deep_row);
 
-  // Re-run the same whole-subtree pass used after sync/model load. The
-  // shallow row is normalized; the over-depth subtree is deliberately left
-  // untouched instead of recursing without bound.
+  // Re-run the same whole-subtree pass used after sync/model load. User
+  // folders are arbitrarily nested, so both ends of the valid tree must be
+  // normalized and projected.
   bridge()->BookmarkModelLoaded(/*ids_reassigned=*/false);
   std::string value;
   EXPECT_TRUE(shallow_row->GetMetaInfo(kTabUuidKey, &value));
-  EXPECT_FALSE(deep_row->GetMetaInfo(kTabUuidKey, &value));
+  EXPECT_TRUE(deep_row->GetMetaInfo(kTabUuidKey, &value));
 
   const bookmarks::BookmarkNode* wide =
       model()->AddFolder(space, space->children().size(), u"wide");
@@ -471,19 +471,80 @@ TEST_F(TangentSavedTabBridgeTest,
   }
   bridge()->BookmarkModelLoaded(/*ids_reassigned=*/false);
   EXPECT_TRUE(first_wide->GetMetaInfo(kTabUuidKey, &value));
-  EXPECT_FALSE(last_wide->GetMetaInfo(kTabUuidKey, &value));
+  EXPECT_TRUE(last_wide->GetMetaInfo(kTabUuidKey, &value));
 
-  // Visibility/normalization intentionally stop at 4,096 nodes, but durable
-  // identity uniqueness cannot share that cutoff. A synced tail row already
-  // claiming the live UUID must make AddRow fail closed, never mint a second
-  // bookmark with the same identity.
+  const std::vector<TangentSavedTabBridge::Row> rows =
+      bridge()->RowsForSpace(space_id_);
+  EXPECT_EQ(rows.size(), 4342u);
+  EXPECT_TRUE(std::ranges::any_of(
+      rows, [&](const TangentSavedTabBridge::Row& row) {
+        return row.saved_id == deep_row->uuid();
+      }));
+  EXPECT_TRUE(std::ranges::any_of(
+      rows, [&](const TangentSavedTabBridge::Row& row) {
+        return row.saved_id == last_wide->uuid();
+      }));
+
+  const base::Uuid unrelated_identity = NewUuid();
+  EXPECT_TRUE(
+      AddRow(unrelated_identity, "https://after-deep-tree.example/").has_value());
+
+  // A tail row claiming the live UUID must resolve idempotently, never mint a
+  // second bookmark with the same identity. The unrelated successful add
+  // above proves this assertion is not an incidental result of a globally
+  // failed scan caused by the deep branch.
   const base::Uuid tail_identity = NewUuid();
   model()->SetNodeMetaInfo(last_wide, kTabUuidKey,
                            tail_identity.AsLowercaseString());
   const size_t direct_children_before = space->children().size();
-  EXPECT_FALSE(
-      AddRow(tail_identity, "https://duplicate-tail.example/").has_value());
+  EXPECT_EQ(AddRow(tail_identity, "https://duplicate-tail.example/"),
+            std::optional<base::Uuid>(last_wide->uuid()));
   EXPECT_EQ(direct_children_before, space->children().size());
+}
+
+TEST_F(TangentSavedTabBridgeTest,
+       DeepExternalFavoritesDeletionRestoresCompleteAuthorityReceipt) {
+  WaitForModelLoad();
+  const base::Uuid live_tab = NewUuid();
+  const std::optional<base::Uuid> live_saved =
+      AddRow(live_tab, "https://deep-removal-live.example/");
+  ASSERT_TRUE(live_saved);
+  ASSERT_TRUE(bridge()->SetFavorite(space_id_, "Work", *live_saved, true));
+  const bookmarks::BookmarkNode* favorites = FindFavoritesFolder();
+  ASSERT_NE(favorites, nullptr);
+  const base::Uuid favorites_id = favorites->uuid();
+
+  const bookmarks::BookmarkNode* parent = favorites;
+  for (int depth = 0; depth < 70; ++depth) {
+    parent =
+        model()->AddFolder(parent, parent->children().size(), u"deep receipt");
+    ASSERT_NE(parent, nullptr);
+  }
+
+  // This isolated fixture has no workspace catalog target, so the live
+  // demotion rejects. The bridge must still enter that transaction and replay
+  // the complete bookmark receipt; an unrelated deep branch cannot skip it.
+  model()->Remove(favorites, bookmarks::metrics::BookmarkEditSource::kOther,
+                  FROM_HERE);
+  task_environment_.RunUntilIdle();
+
+  const bookmarks::BookmarkNode* restored = FindFavoritesFolder();
+  ASSERT_NE(restored, nullptr);
+  EXPECT_EQ(restored->uuid(), favorites_id);
+  ASSERT_EQ(restored->children().size(), 2u);
+  const bookmarks::BookmarkNode* restored_deep = restored->children()[1].get();
+  for (int depth = 0; depth < 70; ++depth) {
+    ASSERT_TRUE(restored_deep->is_folder());
+    if (depth != 69) {
+      ASSERT_EQ(restored_deep->children().size(), 1u);
+      restored_deep = restored_deep->children().front().get();
+    }
+  }
+  const std::optional<TangentSavedTabBridge::Row> restored_live =
+      bridge()->RowForSavedId(space_id_, *live_saved);
+  ASSERT_TRUE(restored_live);
+  EXPECT_TRUE(restored_live->is_favorite);
+  EXPECT_EQ(restored_live->tab_id, live_tab);
 }
 
 TEST_F(TangentSavedTabBridgeTest, RowsForSpaceEmitsFoldersDepthFirst) {
