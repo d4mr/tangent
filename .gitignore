@@ -3,6 +3,7 @@
 *.dSYM/
 site/dist/
 **/*.rs.bk
+/release/out/
 
 # Fetched by scripts (see CONTRIBUTING.md)
 /chromium/

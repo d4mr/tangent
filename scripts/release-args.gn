@@ -1,0 +1,54 @@
+# GN args for a shipping Tangent build. Consumed by the release packaging
+# gateway; NOT used by scripts/build-chromium.sh, which owns the dev config in
+# out/Tangent. Dev and release never share an output directory.
+#
+# The packaging gateway copies this file to an isolated output directory and
+# appends the target_cpu of its explicit --arch. The architecture is not set
+# here, so that no release gets one by default.
+
+is_debug = false
+
+# Required by chrome/installer/mac/signing; the pipeline cannot sign a
+# component build.
+is_component_build = false
+
+# Enables LTO and defines OFFICIAL_BUILD. Note that our own code keys off
+# OFFICIAL_BUILD: tangent_browser_view_mac.mm compiles out the --tangent-dylib
+# override so a command-line flag cannot inject an arbitrary dylib into the
+# browser process.
+is_official_build = true
+
+# Unlike the dev build's symbol_level = 0, release needs enough symbols to
+# symbolicate crash reports. Raising this materially increases link time.
+symbol_level = 1
+blink_symbol_level = 1
+v8_symbol_level = 1
+
+dcheck_always_on = false
+
+use_system_xcode = true
+
+# H.264 and AAC support.
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+
+# Branding. All three are declare_args, so no Chromium source is patched.
+# The directories are symlinked in by scripts/link-tangent.sh.
+branding_path_component = "tangent"
+branding_path_product = "tangent"
+branding_file_path = "//chrome/app/theme/tangent/BRANDING"
+
+# The Crashpad handler knows the reviewed collection endpoint, but stock
+# non-Google Chromium remains non-uploading until D9 rules the public privacy
+# position and consent UX. See //tangent/crash/README.md.
+tangent_crash_report_url = "https://crash.tangent.place/v1/crashes"
+tangent_crash_reporting_enabled = false
+# tangent_release_version is appended by package-release.sh from the exact
+# tangent-version.py output; it has no authored value in this reusable file.
+# NOTE — deliberately absent, and they must stay absent:
+#
+#   use_clang_modules = false
+#   treat_warnings_as_errors = false
+#
+# Both are macOS 27 beta SDK workarounds carried by the dev config. A release
+# build must not silently ignore compiler warnings.

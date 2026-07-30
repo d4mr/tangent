@@ -3651,6 +3651,78 @@ EDITS = [
         "    ]\n",
         "//tangent/browser/ui/views:tangent_ui_bundle_data",
     ),
+    # Crashpad endpoint: the config is applied only to the macOS chrome_dll
+    # target that compiles ChromeCrashReporterClient. Merely compiling the URL
+    # does not enable upload; consent remains a separate D9 build arg.
+    (
+        "chrome/BUILD.gn",
+        '  target(_dll_target_type, "chrome_dll") {\n'
+        "    visibility = [\n",
+        '  target(_dll_target_type, "chrome_dll") {\n'
+        '    configs += [ "//tangent/crash:client_config" ]\n'
+        "\n"
+        "    visibility = [\n",
+        "//tangent/crash:client_config",
+    ),
+    (
+        "chrome/app/chrome_crash_reporter_client.h",
+        "  bool GetCollectStatsConsent() override;\n",
+        "  bool GetCollectStatsConsent() override;\n"
+        "\n"
+        "  // Tangent: Crashpad upload destination. The independently gated\n"
+        "  // consent method below remains authoritative for whether it is used.\n"
+        "  std::string GetUploadUrl() override;\n",
+        "Tangent: Crashpad upload destination",
+    ),
+    (
+        "chrome/app/chrome_crash_reporter_client.cc",
+        '#elif BUILDFLAG(IS_MAC)\n'
+        '  product_info->product_name = "Chrome_Mac";\n'
+        '#elif BUILDFLAG(IS_WIN)\n'
+        '  product_info->product_name = "Chrome";\n'
+        '#else\n'
+        '  NOTREACHED();\n'
+        '#endif\n'
+        '\n'
+        '  product_info->version = UpdaterVersion();\n',
+        '#elif BUILDFLAG(IS_MAC)\n'
+        '#if defined(TANGENT_CRASH_REPORT_URL)\n'
+        '  product_info->product_name = "Tangent_Mac";\n'
+        '#else\n'
+        '  product_info->product_name = "Chrome_Mac";\n'
+        '#endif\n'
+        '#elif BUILDFLAG(IS_WIN)\n'
+        '  product_info->product_name = "Chrome";\n'
+        '#else\n'
+        '  NOTREACHED();\n'
+        '#endif\n'
+        '\n'
+        '#if defined(TANGENT_RELEASE_VERSION)\n'
+        '  product_info->version = TANGENT_RELEASE_VERSION;\n'
+        '#else\n'
+        '  product_info->version = UpdaterVersion();\n'
+        '#endif\n',
+        'product_info->product_name = "Tangent_Mac"',
+    ),
+    (
+        "chrome/app/chrome_crash_reporter_client.cc",
+        "bool ChromeCrashReporterClient::GetCollectStatsConsent() {\n",
+        "std::string ChromeCrashReporterClient::GetUploadUrl() {\n"
+        "#if defined(TANGENT_CRASH_REPORT_URL)\n"
+        "  return TANGENT_CRASH_REPORT_URL;\n"
+        "#else\n"
+        "  return crash_reporter::CrashReporterClient::GetUploadUrl();\n"
+        "#endif\n"
+        "}\n"
+        "\n"
+        "bool ChromeCrashReporterClient::GetCollectStatsConsent() {\n"
+        "#if defined(TANGENT_CRASH_REPORTING_ENABLED)\n"
+        "  // This macro may be defined only after the project accepts\n"
+        "  // Chromium's existing combined usage-statistics/crash consent UX.\n"
+        "  return GoogleUpdateSettings::GetCollectStatsConsent();\n"
+        "#endif\n",
+        "std::string ChromeCrashReporterClient::GetUploadUrl()",
+    ),
 ]
 
 

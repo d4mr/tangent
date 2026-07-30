@@ -1,0 +1,20 @@
+# Compile the reviewed Crashpad endpoint into Chrome's macOS crash client.
+#
+# This config does not own consent. TANGENT_CRASH_REPORTING_ENABLED exists only
+# after the D9 build arg is explicitly true; without it, stock Chromium's
+# non-Google consent path remains false and Crashpad does not upload.
+import("//tangent/crash/features.gni")
+
+config("client_config") {
+  defines = []
+  if (tangent_crash_report_url != "") {
+    defines +=
+        [ "TANGENT_CRASH_REPORT_URL=\\\"${tangent_crash_report_url}\\\"" ]
+  }
+  if (tangent_crash_reporting_enabled) {
+    defines += [ "TANGENT_CRASH_REPORTING_ENABLED=1" ]
+  }
+  if (tangent_release_version != "") {
+    defines += [ "TANGENT_RELEASE_VERSION=\\\"${tangent_release_version}\\\"" ]
+  }
+}

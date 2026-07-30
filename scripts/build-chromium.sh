@@ -9,8 +9,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 DEPOT_TOOLS="$PROJECT_ROOT/.depot_tools"
 CHROMIUM_SRC="$PROJECT_ROOT/chromium/src"
-BUILD_DIR="out/Tangent"
-BUILD_TARGET="${1:-chrome}"
+# Release packaging selects an isolated output directory through this variable.
+# The default is the developer build. Both use this one script, so the
+# Rust -> install-name check -> GN snapshot transition exists once.
+BUILD_DIR="${TANGENT_BUILD_DIR:-out/Tangent}"
+case "$BUILD_DIR" in
+    out/*) ;;
+    *)
+        echo "ERROR: TANGENT_BUILD_DIR must be a relative path below out/" >&2
+        exit 1
+        ;;
+esac
+BUILD_TARGETS=("$@")
+if [ "${#BUILD_TARGETS[@]}" -eq 0 ]; then
+    BUILD_TARGETS=("chrome")
+fi
 BUILD_LOG="$CHROMIUM_SRC/$BUILD_DIR/tangent-build.log"
 UI_DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
 
@@ -94,9 +107,9 @@ fi
 
 gn gen "$BUILD_DIR"
 
-echo "Building $BUILD_TARGET (start: $(date))..."
+echo "Building ${BUILD_TARGETS[*]} (start: $(date))..."
 set +e
-autoninja -C "$BUILD_DIR" "$BUILD_TARGET" 2>&1 | tee "$BUILD_LOG"
+autoninja -C "$BUILD_DIR" "${BUILD_TARGETS[@]}" 2>&1 | tee "$BUILD_LOG"
 build_status=${PIPESTATUS[0]}
 set -e
 

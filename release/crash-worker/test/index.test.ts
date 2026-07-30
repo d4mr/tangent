@@ -1,0 +1,574 @@
+import { gzipSync } from "node:zlib";
+import { readFileSync } from "node:fs";
+import {
+  DatabaseSync,
+  type SQLInputValue,
+} from "node:sqlite";
+import { URL as NodeURL } from "node:url";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  type Env,
+  handleRequest,
+  handleScheduled,
+  SQL,
+} from "../src/index";
+
+type Row = Record<string, unknown> & {
+  report_id: string;
+  received_at: string;
+  last_received_at: string;
+  object_key: string;
+  state: "prepared" | "stored" | "retiring";
+  transition_generation: number;
+  dump_size: number;
+  dump_sha256: string;
+  occurrence_count: number;
+  expires_at: string;
+};
+
+const MIGRATION = readFileSync(
+  new NodeURL("../migrations/0001_crash_index.sql", import.meta.url),
+  "utf8",
+);
+
+function sqlValues(values: unknown[]): SQLInputValue[] {
+  return values.map((value) => {
+    if (
+      value === null ||
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "bigint" ||
+      value instanceof Uint8Array
+    ) {
+      return value;
+    }
+    throw new Error(`unsupported test SQL value: ${String(value)}`);
+  });
+}
+
+class SqliteD1 {
+  private readonly database = new DatabaseSync(":memory:");
+  failFinalizeOnce = false;
+
+  constructor() {
+    this.database.exec(MIGRATION);
+  }
+
+  get size(): number {
+    return Number(
+      this.database.prepare("SELECT COUNT(*) AS count FROM crash_reports")
+        .get()!.count,
+    );
+  }
+
+  rows(): Row[] {
+    return this.database.prepare(
+      "SELECT * FROM crash_reports ORDER BY report_id",
+    ).all() as Row[];
+  }
+
+  one(): Row {
+    const rows = this.rows();
+    if (rows.length !== 1) {
+      throw new Error(`expected one crash row, found ${rows.length}`);
+    }
+    return rows[0];
+  }
+
+  update(reportId: string, changes: Partial<Row>): void {
+    const allowed = new Set([
+      "received_at",
+      "last_received_at",
+      "expires_at",
+      "state",
+      "transition_generation",
+    ]);
+    for (const [column, value] of Object.entries(changes)) {
+      if (!allowed.has(column)) {
+        throw new Error(`unsupported test update column: ${column}`);
+      }
+      this.database.prepare(
+        `UPDATE crash_reports SET ${column} = ? WHERE report_id = ?`,
+      ).run(...sqlValues([value, reportId]));
+    }
+  }
+
+  seed(row: Row): void {
+    this.database.prepare(`INSERT INTO crash_reports (
+      report_id, received_at, last_received_at, object_key, state,
+      transition_generation, dump_size, dump_sha256, occurrence_count,
+      product, version, process_type, platform, channel,
+      privacy_policy_version, expires_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      ...sqlValues([
+        row.report_id,
+        row.received_at,
+        row.last_received_at,
+        row.object_key,
+        row.state,
+        row.transition_generation,
+        row.dump_size,
+        row.dump_sha256,
+        row.occurrence_count,
+        row.product ?? null,
+        row.version ?? null,
+        row.process_type ?? null,
+        row.platform ?? null,
+        row.channel ?? null,
+        row.privacy_policy_version ?? "test-policy",
+        row.expires_at,
+      ]),
+    );
+  }
+
+  prepare(sql: string) {
+    const database = this;
+    let values: unknown[] = [];
+    return {
+      bind(...bound: unknown[]) {
+        values = bound;
+        return this;
+      },
+      async run() {
+        if (sql === SQL.finalize && database.failFinalizeOnce) {
+          database.failFinalizeOnce = false;
+          throw new Error("injected finalize failure");
+        }
+        const receipt = database.database.prepare(sql).run(
+          ...sqlValues(values),
+        );
+        return {
+          success: true,
+          meta: { changes: Number(receipt.changes) },
+          results: [],
+        };
+      },
+      async first<T>() {
+        if (sql !== SQL.select) throw new Error(`unexpected first SQL: ${sql}`);
+        return (
+          database.database.prepare(sql).get(...sqlValues(values)) ?? null
+        ) as T | null;
+      },
+      async all<T>() {
+        if (sql !== SQL.expired && sql !== SQL.prepared) {
+          throw new Error(`unexpected all SQL: ${sql}`);
+        }
+        const rows = database.database.prepare(sql).all(...sqlValues(values));
+        return { success: true, results: rows as T[] };
+      },
+    };
+  }
+}
+
+class FakeR2 {
+  objects = new Map<string, {
+    bytes: Uint8Array;
+    customMetadata?: Record<string, string>;
+  }>();
+  failPutOnce = false;
+  onPut: ((key: string) => Promise<void>) | null = null;
+  onHead: ((key: string) => Promise<void>) | null = null;
+  onDelete: ((key: string) => Promise<void>) | null = null;
+
+  async put(
+    key: string,
+    value: Uint8Array,
+    options?: R2PutOptions,
+  ): Promise<R2Object> {
+    if (this.failPutOnce) {
+      this.failPutOnce = false;
+      throw new Error("injected put failure");
+    }
+    this.objects.set(key, {
+      bytes: new Uint8Array(value),
+      customMetadata: options?.customMetadata,
+    });
+    if (this.onPut !== null) await this.onPut(key);
+    return (await this.head(key))!;
+  }
+
+  async head(key: string): Promise<R2Object | null> {
+    const object = this.objects.get(key);
+    if (this.onHead !== null) await this.onHead(key);
+    if (!object) return null;
+    return {
+      key,
+      version: "test",
+      size: object.bytes.byteLength,
+      etag: "test",
+      httpEtag: '"test"',
+      uploaded: new Date(),
+      checksums: {},
+      storageClass: "Standard",
+      customMetadata: object.customMetadata,
+      writeHttpMetadata() {},
+    } as unknown as R2Object;
+  }
+
+  async delete(key: string): Promise<void> {
+    this.objects.delete(key);
+    if (this.onDelete !== null) await this.onDelete(key);
+  }
+}
+
+function deferred(): {
+  promise: Promise<void>;
+  resolve: () => void;
+} {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function env(overrides: Partial<Env> = {}): Env {
+  return {
+    MINIDUMPS: new FakeR2() as unknown as R2Bucket,
+    CRASH_INDEX: new SqliteD1() as unknown as D1Database,
+    CRASH_REPORTING_ENABLED: "true",
+    PRIVACY_POLICY_VERSION: "2026-07-30",
+    RETENTION_DAYS: "30",
+    MINIDUMP_DATA_LOCATION: "EU",
+    ABUSE_CONTROLS_ACKNOWLEDGED: "true",
+    ...overrides,
+  };
+}
+
+function multipart(extra: (form: FormData) => void = () => {}): FormData {
+  const form = new FormData();
+  form.set(
+    "upload_file_minidump",
+    new File([new Uint8Array([0x4d, 0x44, 0x4d, 0x50, 1, 2, 3])], "dump.dmp"),
+  );
+  form.set("prod", "Tangent_Mac");
+  form.set("ver", "0.1.0");
+  form.set("ptype", "renderer");
+  form.set("url", "https://private.example/account?token=secret");
+  form.set("guid", "never-index-this");
+  extra(form);
+  return form;
+}
+
+async function request(
+  form: FormData,
+  gzip = false,
+): Promise<Request> {
+  const encoded = new Request("https://crash.tangent.place/v1/crashes", {
+    method: "POST",
+    body: form,
+  });
+  if (!gzip) return encoded;
+  const bytes = gzipSync(new Uint8Array(await encoded.arrayBuffer()));
+  return new Request(encoded.url, {
+    method: "POST",
+    headers: {
+      "content-type": encoded.headers.get("content-type")!,
+      "content-encoding": "gzip",
+    },
+    body: bytes,
+  });
+}
+
+describe("Crashpad ingestion gateway", () => {
+  it("models D1 cleanup ORDER BY and LIMIT instead of inventing stronger behavior", async () => {
+    const database = new SqliteD1();
+    for (let index = 0; index < 101; index += 1) {
+      const hash = `hash-${index}`;
+      database.seed({
+        report_id: hash,
+        received_at: new Date(Date.UTC(2000, 0, 1) + index * 1000).toISOString(),
+        last_received_at: "2000-01-01T00:00:00.000Z",
+        object_key: `minidumps/${hash}.dmp`,
+        state: "stored",
+        transition_generation: 0,
+        dump_size: 7,
+        dump_sha256: hash,
+        occurrence_count: 1,
+        expires_at: new Date(
+          Date.UTC(2000, 0, 1) + (100 - index) * 1000,
+        ).toISOString(),
+      });
+    }
+
+    const result = await database.prepare(SQL.expired)
+      .bind(
+        "2001-01-01T00:00:00.000Z",
+        "2001-01-01T00:00:00.000Z",
+        100,
+      )
+      .all<Row>();
+    expect(result.results).toHaveLength(100);
+    expect(result.results[0].expires_at <= result.results[99].expires_at).toBe(true);
+  });
+
+  it("fails closed while the privacy settings are not set", async () => {
+    const bindings = env({
+      CRASH_REPORTING_ENABLED: "not-set",
+      RETENTION_DAYS: "not-set",
+    });
+    const response = await handleRequest(await request(multipart()), bindings);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      error: "collection_not_configured",
+    });
+    expect((bindings.CRASH_INDEX as unknown as SqliteD1).size).toBe(0);
+  });
+
+  it("accepts Crashpad gzip, receipts R2, and indexes only the allowlist", async () => {
+    const bindings = env();
+    const response = await handleRequest(
+      await request(multipart(), true),
+      bindings,
+    );
+    expect(response.status).toBe(200);
+
+    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+    const row = database.one();
+    expect(row.state).toBe("stored");
+    expect(row.product).toBe("Tangent_Mac");
+    expect(row.version).toBe("0.1.0");
+    expect(row.process_type).toBe("renderer");
+    expect(row).not.toHaveProperty("url");
+    expect(row).not.toHaveProperty("guid");
+    expect(
+      (bindings.MINIDUMPS as unknown as FakeR2).objects.has(row.object_key),
+    ).toBe(true);
+  });
+
+  it("leaves a visible prepare and scheduled reconciliation repairs it", async () => {
+    const bindings = env();
+    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+    database.failFinalizeOnce = true;
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const first = await handleRequest(await request(multipart()), bindings);
+    expect(first.status).toBe(500);
+    const prepared = database.one();
+    expect(prepared.state).toBe("prepared");
+    expect(
+      (bindings.MINIDUMPS as unknown as FakeR2).objects.has(prepared.object_key),
+    ).toBe(true);
+
+    database.update(prepared.report_id, {
+      received_at: "2000-01-01T00:00:00.000Z",
+      last_received_at: "2000-01-01T00:00:00.000Z",
+    });
+    await handleScheduled(bindings);
+    expect(database.one().state).toBe("stored");
+    errorLog.mockRestore();
+  });
+
+  it("does not let stale-prepare cleanup orphan bytes uploaded by a retry", async () => {
+    const bindings = env();
+    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+    const bucket = bindings.MINIDUMPS as unknown as FakeR2;
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    bucket.failPutOnce = true;
+
+    const interrupted = await handleRequest(await request(multipart()), bindings);
+    expect(interrupted.status).toBe(500);
+    const prepared = database.one();
+    database.update(prepared.report_id, {
+      received_at: "2000-01-01T00:00:00.000Z",
+      last_received_at: "2000-01-01T00:00:00.000Z",
+    });
+
+    const headObserved = deferred();
+    const releaseHead = deferred();
+    bucket.onHead = async () => {
+      bucket.onHead = null;
+      headObserved.resolve();
+      await releaseHead.promise;
+    };
+    const cleanup = handleScheduled(bindings);
+    await headObserved.promise;
+
+    const putObserved = deferred();
+    const releasePut = deferred();
+    bucket.onPut = async () => {
+      bucket.onPut = null;
+      putObserved.resolve();
+      await releasePut.promise;
+    };
+    const retry = handleRequest(await request(multipart()), bindings);
+    await putObserved.promise;
+    releaseHead.resolve();
+    await cleanup;
+    releasePut.resolve();
+    expect((await retry).status).toBe(200);
+
+    expect(database.size).toBe(1);
+    expect(bucket.objects.size).toBe(1);
+    expect(database.one().state).toBe("stored");
+    errorLog.mockRestore();
+  });
+
+  it("counts concurrent identical uploads exactly once per occurrence", async () => {
+    const bindings = env();
+    const bucket = bindings.MINIDUMPS as unknown as FakeR2;
+    const twoHeadsObserved = deferred();
+    const releaseHeads = deferred();
+    let heads = 0;
+    bucket.onHead = async () => {
+      heads += 1;
+      if (heads === 2) {
+        bucket.onHead = null;
+        twoHeadsObserved.resolve();
+      }
+      await releaseHeads.promise;
+    };
+
+    const first = handleRequest(await request(multipart()), bindings);
+    const second = handleRequest(await request(multipart()), bindings);
+    await twoHeadsObserved.promise;
+    releaseHeads.resolve();
+    const responses = await Promise.all([first, second]);
+
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    const row = (bindings.CRASH_INDEX as unknown as SqliteD1).one();
+    expect(row.occurrence_count).toBe(2);
+  });
+
+  it("rejects attachments instead of silently expanding collection", async () => {
+    const bindings = env();
+    const form = multipart((data) => {
+      data.set("attachment_log", new File(["private log"], "log.txt"));
+    });
+    const response = await handleRequest(await request(form), bindings);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: "attachments_not_allowed",
+    });
+    expect((bindings.CRASH_INDEX as unknown as SqliteD1).size).toBe(0);
+  });
+
+  it("rejects non-minidump bytes before any write", async () => {
+    const bindings = env();
+    const form = multipart((data) => {
+      data.set("upload_file_minidump", new File(["nope"], "dump.dmp"));
+    });
+    const response = await handleRequest(await request(form), bindings);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "invalid_minidump" });
+    expect((bindings.CRASH_INDEX as unknown as SqliteD1).size).toBe(0);
+  });
+
+  it("enforces the wire-size gate before reading or storing a body", async () => {
+    const bindings = env();
+    const oversized = new Request(
+      "https://crash.tangent.place/v1/crashes",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "multipart/form-data; boundary=test",
+          "content-length": String(25 * 1024 * 1024 + 1),
+        },
+        body: "x",
+      },
+    );
+    const response = await handleRequest(oversized, bindings);
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: "wire_body_too_large" });
+    expect((bindings.CRASH_INDEX as unknown as SqliteD1).size).toBe(0);
+  });
+
+  it("deletes R2 before its expired D1 index receipt", async () => {
+    const bindings = env();
+    const response = await handleRequest(await request(multipart()), bindings);
+    expect(response.status).toBe(200);
+    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+    const row = database.one();
+    database.update(row.report_id, {
+      expires_at: "2000-01-01T00:00:00.000Z",
+    });
+
+    await handleScheduled(bindings);
+    expect((bindings.MINIDUMPS as unknown as FakeR2).objects.size).toBe(0);
+    expect(database.size).toBe(0);
+  });
+
+  it("drains every row expired at the start of a retention run", async () => {
+    const bindings = env();
+    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+    const bucket = bindings.MINIDUMPS as unknown as FakeR2;
+    for (let index = 0; index < 205; index += 1) {
+      const hash = `expired-${String(index).padStart(3, "0")}`;
+      const key = `minidumps/${hash}.dmp`;
+      database.seed({
+        report_id: hash,
+        received_at: "1999-01-01T00:00:00.000Z",
+        last_received_at: "1999-01-01T00:00:00.000Z",
+        object_key: key,
+        state: "stored",
+        transition_generation: 0,
+        dump_size: 7,
+        dump_sha256: hash,
+        occurrence_count: 1,
+        expires_at: new Date(
+          Date.UTC(2000, 0, 1) + index * 1000,
+        ).toISOString(),
+      });
+      bucket.objects.set(key, {
+        bytes: new Uint8Array(7),
+        customMetadata: { report_id: hash, sha256: hash },
+      });
+    }
+
+    await handleScheduled(bindings);
+    expect(database.size).toBe(0);
+    expect(bucket.objects.size).toBe(0);
+  });
+
+  it("retires expired prepared rows even when their object receipt is corrupt", async () => {
+    const bindings = env();
+    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+    const bucket = bindings.MINIDUMPS as unknown as FakeR2;
+    database.failFinalizeOnce = true;
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(
+      (await handleRequest(await request(multipart()), bindings)).status,
+    ).toBe(500);
+    const row = database.one();
+    database.update(row.report_id, {
+      received_at: "1999-01-01T00:00:00.000Z",
+      last_received_at: "1999-01-01T00:00:00.000Z",
+      expires_at: "2000-01-01T00:00:00.000Z",
+    });
+    bucket.objects.get(row.object_key)!.customMetadata!.sha256 = "corrupt";
+
+    await handleScheduled(bindings);
+    expect(database.size).toBe(0);
+    expect(bucket.objects.size).toBe(0);
+    errorLog.mockRestore();
+  });
+
+  it("never returns 200 while retention owns an object already deleted from R2", async () => {
+    const bindings = env();
+    expect(
+      (await handleRequest(await request(multipart()), bindings)).status,
+    ).toBe(200);
+    const database = bindings.CRASH_INDEX as unknown as SqliteD1;
+    const bucket = bindings.MINIDUMPS as unknown as FakeR2;
+    const row = database.one();
+    database.update(row.report_id, {
+      expires_at: "2000-01-01T00:00:00.000Z",
+    });
+
+    const objectDeleted = deferred();
+    const releaseDelete = deferred();
+    bucket.onDelete = async () => {
+      bucket.onDelete = null;
+      objectDeleted.resolve();
+      await releaseDelete.promise;
+    };
+    const cleanup = handleScheduled(bindings);
+    await objectDeleted.promise;
+    const retry = await handleRequest(await request(multipart()), bindings);
+    expect(retry.status).not.toBe(200);
+    releaseDelete.resolve();
+    await cleanup;
+  });
+});
