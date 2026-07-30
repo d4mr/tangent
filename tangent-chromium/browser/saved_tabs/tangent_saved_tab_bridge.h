@@ -90,6 +90,15 @@ class TangentSavedTabBridge final
     size_t descendant_count = 0;
   };
 
+  struct SpaceMoveReceipt {
+    base::Uuid saved_id;
+    base::Uuid source_parent_id;
+    base::Uuid target_parent_id;
+    size_t source_index = 0;
+    size_t target_index = 0;
+    bool target_folder_created = false;
+  };
+
   static TangentSavedTabBridge* GetForProfile(Profile* profile);
 
   TangentSavedTabBridge(const TangentSavedTabBridge&) = delete;
@@ -206,6 +215,18 @@ class TangentSavedTabBridge final
                const base::Uuid& saved_id,
                const std::optional<base::Uuid>& folder_id,
                std::optional<size_t> index);
+
+  // Extension tabs.move is a Tangent-authored cross-authority transaction,
+  // unlike BookmarkNodeMoved reconciliation where the durable move happened
+  // first. This gateway moves a non-favorite row between space roots while
+  // suppressing observer re-entry and returns the exact old parent/index.
+  std::optional<SpaceMoveReceipt> MoveRowBetweenSpaces(
+      const base::Uuid& source_space_id,
+      const base::Uuid& target_space_id,
+      const std::string& target_space_name,
+      const base::Uuid& saved_id,
+      std::optional<size_t> index);
+  bool UndoRowBetweenSpaces(const SpaceMoveReceipt& receipt);
 
   // Unload transaction bookkeeping. Membership already encodes favorite
   // state, so CommitUnload writes nothing; the map exists so a canceled

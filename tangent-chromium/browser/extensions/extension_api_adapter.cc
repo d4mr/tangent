@@ -1002,6 +1002,21 @@ std::optional<bool> TangentExtensionApi::PreflightLogicalTabMoves(
       }
       return false;
     }
+    const std::optional<workspace::SpaceRecord> source_space =
+        TangentWorkspaceService::GetInstance()->FindSpace(
+            tab->space_id.value().AsLowercaseString());
+    if (!source_space ||
+        !TangentWorkspaceService::GetInstance()
+             ->DisplayingViewportId(
+                 source_space->profile_key.value(),
+                 tab->tangent_tab_id.value().AsLowercaseString())
+             .empty()) {
+      if (error) {
+        *error =
+            "A displayed Tangent tab cannot be moved; no tabs were modified.";
+      }
+      return false;
+    }
   }
   if (requested_window_id &&
       *requested_window_id != extension_misc::kCurrentWindowId) {

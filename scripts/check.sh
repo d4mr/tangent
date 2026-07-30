@@ -17,6 +17,11 @@ if ! command -v rustup >/dev/null 2>&1; then
     exit 1
 fi
 
+# abi_drift inspects nm output from the real release dylib and rejects a stale
+# artifact. Produce that receipt before cargo test; a debug test build cannot
+# prove the exported Mach-O symbol contract.
+"$SCRIPT_DIR/build-ui.sh"
+
 cd "$UI_DIR"
 CARGO_BIN="$(rustup which cargo)"
 RUSTC_BIN="$(rustup which rustc)"
@@ -42,6 +47,7 @@ python3 scripts/check_wiring_complete_test.py
 python3 scripts/check-wiring-complete.py
 python3 scripts/check_extension_contract_wiring_test.py
 python3 scripts/check-extension-contract-wiring.py
+python3 scripts/test_entrypoint_order_test.py
 python3 scripts/check_test_filter_test.py
 python3 scripts/reset_tangent_state_test.py
 python3 scripts/bundle_app_test.py

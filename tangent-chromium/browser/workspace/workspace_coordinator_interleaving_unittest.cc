@@ -340,6 +340,15 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
     return true;
   }
 
+  bool RecoverLiveInstanceToDurableState(
+      const SpaceId& space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id,
+      bool durable_favorite) override {
+    favorite_ = durable_favorite;
+    return true;
+  }
+
   bool MoveBookmarkRow(const SpaceId& space_id,
                        const ProfileKey& profile_key,
                        const std::string& saved_id,

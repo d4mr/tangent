@@ -75,8 +75,8 @@ struct FavoriteLiveMoveReceipt {
 };
 
 // Checked receipt for a live saved-tab move between two same-profile space
-// hosts. The BookmarkModel row has already been moved by an external writer;
-// this proves the corresponding live authority reached the target host.
+// hosts. External reconciliation uses it after BookmarkModel moved first;
+// Tangent-authored moves pair it with a durable-row receipt in one transaction.
 struct SavedSpaceLiveMoveReceipt {
   SpaceId source_space_id;
   SpaceId target_space_id;
@@ -92,6 +92,26 @@ struct SavedSpaceLiveResolution {
   bool success = false;
   bool has_live_instance = false;
   bool live_in_target = false;
+};
+
+struct ExtensionTabMoveResolution {
+  bool success = false;
+  // Empty means the live tab is not saved. A value names the source-space
+  // BookmarkModel row that must move in the same transaction as the live tab.
+  std::optional<std::string> saved_id;
+};
+
+struct SavedRowSpaceMoveReceipt {
+  SpaceId source_space_id;
+  SpaceId target_space_id;
+  ProfileKey profile_key;
+  TabId tab_id;
+  std::string saved_id;
+  std::string source_parent_id;
+  std::string target_parent_id;
+  size_t source_index = 0;
+  size_t target_index = 0;
+  bool target_folder_created = false;
 };
 
 struct FavoriteLiveResolution {
@@ -182,6 +202,15 @@ class FavoriteBackend {
       bool favorite,
       bool activate_target) = 0;
   virtual bool UndoLiveInstanceMove(const FavoriteLiveMoveReceipt& receipt) = 0;
+  // If exact rollback cannot replay because a synchronous foreign observer
+  // invalidated its receipt, converge live host kind to the still authoritative
+  // BookmarkModel membership. This is explicit forward recovery, not an
+  // inverse-command rollback.
+  virtual bool RecoverLiveInstanceToDurableState(
+      const SpaceId& space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id,
+      bool durable_favorite) = 0;
 
   // Durable BookmarkModel commit points.
   virtual bool MoveBookmarkRow(const SpaceId& space_id,
@@ -205,6 +234,19 @@ class FavoriteBackend {
                                      const ProfileKey& profile_key,
                                      const TabId& tab_id,
                                      std::optional<size_t> target_index);
+  virtual ExtensionTabMoveResolution ResolveExtensionTabMove(
+      const SpaceId& source_space_id,
+      const SpaceId& target_space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id);
+  virtual std::optional<SavedRowSpaceMoveReceipt> MoveSavedRowBetweenSpaces(
+      const SpaceId& source_space_id,
+      const SpaceId& target_space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id,
+      const std::string& saved_id,
+      std::optional<size_t> target_index);
+  virtual bool UndoSavedRowMove(const SavedRowSpaceMoveReceipt& receipt);
   // External BookmarkModel deletion has already removed the row, so this
   // identity-only lookup verifies the remaining live authority without
   // trying to resolve a now-absent durable row.
@@ -402,6 +444,8 @@ enum class ExternalSavedRowMoveOutcome {
   kClaimedByViewport,
   kProjectionSuppressionFailed,
   kLiveMoveFailed,
+  kDurableMutationFailed,
+  kRollbackFailed,
 };
 
 // Serialized orchestration shell around WorkspaceState. Backend completions,
@@ -564,6 +608,10 @@ class WorkspaceCoordinator {
       SpaceId target_space_id,
       TabId tab_id,
       ExternalSavedRowMoveCallback callback = {});
+  // Tangent-authored extension intent: move any bound BookmarkModel row first,
+  // then the unclaimed live instance under one projection barrier. This is
+  // deliberately separate from reconciliation, whose durable writer already
+  // ran before the coordinator was called.
   std::optional<ExternalSavedRowMoveOutcome>
   TryMoveTabBetweenSpacesSynchronously(SpaceId source_space_id,
                                        SpaceId target_space_id,
@@ -669,6 +717,12 @@ class WorkspaceCoordinator {
                             TabId tab_id,
                             FavoriteMutationCallback callback);
   void ReduceReconcileExternalSavedRowMove(
+      SpaceId source_space_id,
+      SpaceId target_space_id,
+      TabId tab_id,
+      std::optional<size_t> target_index,
+      ExternalSavedRowMoveCallback callback);
+  void ReduceMoveTabBetweenSpaces(
       SpaceId source_space_id,
       SpaceId target_space_id,
       TabId tab_id,

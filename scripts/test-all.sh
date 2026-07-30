@@ -30,6 +30,11 @@ fi
 
 cd "$TANGENT_PROJECT_ROOT"
 
+# The ABI suite reads the real release Mach-O and checks freshness against the
+# current FFI source. Build it before cargo test so a clean target directory
+# reaches the test pyramid instead of aborting at its first prerequisite.
+"$TANGENT_SCRIPT_DIR/build-ui.sh"
+
 (
     cd tangent-ui
     TANGENT_CARGO_BIN="$(rustup which cargo)"
@@ -37,9 +42,9 @@ cd "$TANGENT_PROJECT_ROOT"
     RUSTC="$TANGENT_RUSTC_BIN" "$TANGENT_CARGO_BIN" test
 )
 
-# BUILD the C++ targets before running them. The chrome gateway builds and
-# stages the release Rust dylib first, so this runner does not maintain a
-# second human-ordered Rust/Chromium sequence.
+# BUILD the C++ targets before running them. The chrome gateway may stage the
+# already-built release Rust dylib, while this runner keeps its prerequisite
+# order explicit for the ABI test above.
 #
 # This script used to rebuild only the Rust dylib and then execute whatever
 # `unit_tests` / `tangent_browser_tests` binaries happened to be sitting in

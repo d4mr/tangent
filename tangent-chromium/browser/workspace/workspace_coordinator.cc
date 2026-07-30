@@ -64,6 +64,28 @@ FavoriteBackend::MoveSavedLiveInstanceBetweenSpaces(const SpaceId&,
   return std::nullopt;
 }
 
+ExtensionTabMoveResolution FavoriteBackend::ResolveExtensionTabMove(
+    const SpaceId&,
+    const SpaceId&,
+    const ProfileKey&,
+    const TabId&) {
+  return {};
+}
+
+std::optional<SavedRowSpaceMoveReceipt>
+FavoriteBackend::MoveSavedRowBetweenSpaces(const SpaceId&,
+                                           const SpaceId&,
+                                           const ProfileKey&,
+                                           const TabId&,
+                                           const std::string&,
+                                           std::optional<size_t>) {
+  return std::nullopt;
+}
+
+bool FavoriteBackend::UndoSavedRowMove(const SavedRowSpaceMoveReceipt&) {
+  return false;
+}
+
 FavoriteLiveResolution FavoriteBackend::ResolveFavoriteLiveInstance(
     const ProfileKey&,
     const TabId&) {
@@ -402,7 +424,7 @@ WorkspaceCoordinator::TryMoveTabBetweenSpacesSynchronously(
   std::optional<ExternalSavedRowMoveOutcome> outcome;
   const SpaceId scope = source_space_id;
   Enqueue(base::BindOnce(
-              &WorkspaceCoordinator::ReduceReconcileExternalSavedRowMove,
+              &WorkspaceCoordinator::ReduceMoveTabBetweenSpaces,
               weak_factory_.GetWeakPtr(), std::move(source_space_id),
               std::move(target_space_id), std::move(tab_id), target_index,
               base::BindOnce(
@@ -2040,6 +2062,21 @@ void WorkspaceCoordinator::ReduceSetFavorite(
                                 space_id, profile_key, saved_id, favorite)) {
     if (live_move_receipt &&
         !favorite_backend_->UndoLiveInstanceMove(*live_move_receipt)) {
+      if (displayed) {
+        const ViewportId displayed_viewport = displayed->id;
+        DegradeViewportToLanding(
+            displayed_viewport,
+            "favorite exact rollback failed before forward recovery");
+      }
+      const bool recovered =
+          favorite_backend_->RecoverLiveInstanceToDurableState(
+              space_id, profile_key, tab_id, resolved.is_favorite);
+      if (!recovered) {
+        LOG(ERROR) << "tangent-diag: favorite rollback and fail-closed "
+                      "forward recovery both failed tab="
+                   << tab_id.value();
+      }
+      PublishIfChanged();
       favorite_backend_->EndProjectionSuppression(profile_key);
       favorite_backend_->SyncSavedTabs(profile_key);
       finish(FavoriteMutationOutcome::kRollbackFailed);
@@ -2064,6 +2101,84 @@ void WorkspaceCoordinator::ReduceSetFavorite(
   PublishIfChanged();
   favorite_backend_->EndProjectionSuppression(profile_key);
   finish(FavoriteMutationOutcome::kCommitted);
+}
+
+void WorkspaceCoordinator::ReduceMoveTabBetweenSpaces(
+    SpaceId source_space_id,
+    SpaceId target_space_id,
+    TabId tab_id,
+    std::optional<size_t> target_index,
+    ExternalSavedRowMoveCallback callback) {
+  const auto finish = [&callback](ExternalSavedRowMoveOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  const SpaceRecord* source = state_.FindSpace(source_space_id);
+  const SpaceRecord* target = state_.FindSpace(target_space_id);
+  if (!source || !target || source_space_id == target_space_id ||
+      source->profile_key != target->profile_key || tab_id.value().empty()) {
+    finish(ExternalSavedRowMoveOutcome::kInvalidRequest);
+    return;
+  }
+  const ProfileKey profile_key = source->profile_key;
+  const ExtensionTabMoveResolution resolved =
+      favorite_backend_->ResolveExtensionTabMove(
+          source_space_id, target_space_id, profile_key, tab_id);
+  if (!resolved.success) {
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(ExternalSavedRowMoveOutcome::kInvalidRequest);
+    return;
+  }
+  if (state_.DisplayingViewport(profile_key, tab_id)) {
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(ExternalSavedRowMoveOutcome::kClaimedByViewport);
+    return;
+  }
+  if (!favorite_backend_->BeginProjectionSuppression(profile_key)) {
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(ExternalSavedRowMoveOutcome::kProjectionSuppressionFailed);
+    return;
+  }
+
+  std::optional<SavedRowSpaceMoveReceipt> durable_receipt;
+  if (resolved.saved_id) {
+    durable_receipt = favorite_backend_->MoveSavedRowBetweenSpaces(
+        source_space_id, target_space_id, profile_key, tab_id,
+        *resolved.saved_id, target_index);
+    if (!durable_receipt ||
+        durable_receipt->source_space_id != source_space_id ||
+        durable_receipt->target_space_id != target_space_id ||
+        durable_receipt->profile_key != profile_key ||
+        durable_receipt->tab_id != tab_id ||
+        durable_receipt->saved_id != *resolved.saved_id) {
+      favorite_backend_->EndProjectionSuppression(profile_key);
+      favorite_backend_->SyncSavedTabs(profile_key);
+      finish(ExternalSavedRowMoveOutcome::kDurableMutationFailed);
+      return;
+    }
+  }
+
+  const std::optional<SavedSpaceLiveMoveReceipt> live_receipt =
+      favorite_backend_->MoveSavedLiveInstanceBetweenSpaces(
+          source_space_id, target_space_id, profile_key, tab_id, target_index);
+  if (!live_receipt || live_receipt->source_space_id != source_space_id ||
+      live_receipt->target_space_id != target_space_id ||
+      live_receipt->profile_key != profile_key ||
+      live_receipt->tab_id != tab_id) {
+    const bool durable_restored =
+        !durable_receipt ||
+        favorite_backend_->UndoSavedRowMove(*durable_receipt);
+    favorite_backend_->EndProjectionSuppression(profile_key);
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(durable_restored ? ExternalSavedRowMoveOutcome::kLiveMoveFailed
+                            : ExternalSavedRowMoveOutcome::kRollbackFailed);
+    return;
+  }
+
+  favorite_backend_->EndProjectionSuppression(profile_key);
+  favorite_backend_->SyncSavedTabs(profile_key);
+  finish(ExternalSavedRowMoveOutcome::kCommitted);
 }
 
 void WorkspaceCoordinator::ReduceReconcileExternalSavedRowMove(
@@ -2297,6 +2412,21 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
   if (!favorite_backend_->RemoveBookmarkRow(space_id, profile_key, saved_id)) {
     if (live_move_receipt &&
         !favorite_backend_->UndoLiveInstanceMove(*live_move_receipt)) {
+      if (displayed) {
+        const ViewportId displayed_viewport = displayed->id;
+        DegradeViewportToLanding(
+            displayed_viewport,
+            "saved-row removal exact rollback failed before forward recovery");
+      }
+      const bool recovered =
+          favorite_backend_->RecoverLiveInstanceToDurableState(
+              space_id, profile_key, tab_id, resolved.is_favorite);
+      if (!recovered) {
+        LOG(ERROR) << "tangent-diag: saved-row removal rollback and fail-closed "
+                      "forward recovery both failed tab="
+                   << tab_id.value();
+      }
+      PublishIfChanged();
       favorite_backend_->EndProjectionSuppression(profile_key);
       favorite_backend_->SyncSavedTabs(profile_key);
       finish(FavoriteMutationOutcome::kRollbackFailed);

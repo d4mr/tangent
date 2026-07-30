@@ -515,6 +515,69 @@ bool TangentSavedTabBridge::MoveRow(const base::Uuid& space_id,
   return true;
 }
 
+std::optional<TangentSavedTabBridge::SpaceMoveReceipt>
+TangentSavedTabBridge::MoveRowBetweenSpaces(
+    const base::Uuid& source_space_id,
+    const base::Uuid& target_space_id,
+    const std::string& target_space_name,
+    const base::Uuid& saved_id,
+    std::optional<size_t> index) {
+  if (!ready() || !model_ || source_space_id == target_space_id) {
+    return std::nullopt;
+  }
+  const bookmarks::BookmarkNode* node =
+      NodeInSpaceTree(source_space_id, saved_id);
+  if (!node || !node->is_url() || !node->parent()) {
+    return std::nullopt;
+  }
+  const bookmarks::BookmarkNode* source_parent = node->parent();
+  const std::optional<size_t> source_index = source_parent->GetIndexOf(node);
+  if (!source_index) {
+    return std::nullopt;
+  }
+  const bool target_folder_created =
+      LookupSpaceFolder(target_space_id).state == LookupState::kAbsent;
+  const bookmarks::BookmarkNode* target =
+      EnsureSpaceFolder(target_space_id, target_space_name);
+  if (!target) {
+    return std::nullopt;
+  }
+  const size_t child_count = target->children().size();
+  base::AutoReset<bool> internal_move(&bookmark_mutation_in_progress_, true);
+  model_->Move(node, target,
+               std::min(index.value_or(child_count), child_count));
+  const std::optional<size_t> target_index = target->GetIndexOf(node);
+  if (node->parent() != target || !target_index) {
+    return std::nullopt;
+  }
+  return SpaceMoveReceipt{saved_id,
+                          source_parent->uuid(),
+                          target->uuid(),
+                          *source_index,
+                          *target_index,
+                          target_folder_created};
+}
+
+bool TangentSavedTabBridge::UndoRowBetweenSpaces(
+    const SpaceMoveReceipt& receipt) {
+  if (!RestoreExternalBookmarkMove(receipt.saved_id, receipt.source_parent_id,
+                                   receipt.source_index,
+                                   receipt.target_parent_id)) {
+    return false;
+  }
+  if (!receipt.target_folder_created) {
+    return true;
+  }
+  const bookmarks::BookmarkNode* target = NodeByUuid(receipt.target_parent_id);
+  if (!target || !target->is_folder() || !target->children().empty()) {
+    return false;
+  }
+  base::AutoReset<bool> internal_remove(&bookmark_mutation_in_progress_, true);
+  model_->Remove(target, bookmarks::metrics::BookmarkEditSource::kUser,
+                 FROM_HERE);
+  return !NodeByUuid(receipt.target_parent_id);
+}
+
 bool TangentSavedTabBridge::BeginUnload(const base::Uuid& space_id,
                                         const base::Uuid& saved_id,
                                         const base::Uuid& tab_id) {

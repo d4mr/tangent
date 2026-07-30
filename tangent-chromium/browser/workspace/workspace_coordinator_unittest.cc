@@ -489,6 +489,19 @@ class FakeFavoriteBackend final : public FavoriteBackend {
     return true;
   }
 
+  bool RecoverLiveInstanceToDurableState(
+      const SpaceId& space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id,
+      bool durable_favorite) override {
+    calls.push_back("recover_live_to_durable");
+    if (!recovery_success) {
+      return false;
+    }
+    live_favorite = durable_favorite;
+    return true;
+  }
+
   bool MoveBookmarkRow(const SpaceId& space_id,
                        const ProfileKey& profile_key,
                        const std::string& saved_id,
@@ -533,6 +546,7 @@ class FakeFavoriteBackend final : public FavoriteBackend {
   bool last_move_activated = false;
   bool durable_success = true;
   bool undo_success = true;
+  bool recovery_success = true;
   bool suppressed = false;
   size_t live_index = 3;
   size_t target_index = 5;
@@ -1141,7 +1155,8 @@ TEST_F(WorkspaceCoordinatorTest,
   ExpectValid();
 }
 
-TEST_F(WorkspaceCoordinatorTest, FavoriteRollbackFailureIsRecoverableOutcome) {
+TEST_F(WorkspaceCoordinatorTest,
+       FavoriteRollbackFailureFailsClosedWithoutSplitOwnership) {
   Add(Space(1), Profile(1));
   favorites.durable_success = false;
   favorites.undo_success = false;
@@ -1160,7 +1175,10 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteRollbackFailureIsRecoverableOutcome) {
             (std::vector<std::string>{
                 "resolve", "prepare_favorites", "begin_suppression",
                 "move_live_to_favorites", "move_row_to_favorites",
-                "undo_live_move", "end_suppression", "sync_saved"}));
+                "undo_live_move", "recover_live_to_durable", "end_suppression",
+                "sync_saved"}));
+  EXPECT_EQ(favorites.row_favorite, favorites.live_favorite);
+  ExpectValid();
 }
 
 TEST_F(WorkspaceCoordinatorTest, RemoveFavoriteDemotesThenRemoves) {

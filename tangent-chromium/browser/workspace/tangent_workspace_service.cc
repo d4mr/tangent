@@ -66,6 +66,7 @@ namespace {
 using workspace::DisplayedPresentation;
 using workspace::DisplayedSplit;
 using workspace::DisplayedTab;
+using workspace::ExtensionTabMoveResolution;
 using workspace::FavoriteHostSelectionReceipt;
 using workspace::FavoriteLiveMoveReceipt;
 using workspace::FavoriteLiveResolution;
@@ -78,6 +79,7 @@ using workspace::PresentationReplaceResult;
 using workspace::ProfileKey;
 using workspace::SavedSpaceLiveMoveReceipt;
 using workspace::SavedSpaceLiveResolution;
+using workspace::SavedRowSpaceMoveReceipt;
 using workspace::SpaceId;
 using workspace::SpaceRecord;
 using workspace::SpaceSeed;
@@ -237,6 +239,22 @@ bool UndoTabModelBetweenFavoriteHosts(Browser* original_source,
       RestoreSelection(target_model, receipt.target_selection);
   return membership_restored && source_selection_restored &&
          target_selection_restored;
+}
+
+bool DiscardTabFromHost(Browser* host, const TabId& tab_id) {
+  content::WebContents* contents = ResolveTabInHost(host, tab_id);
+  if (!contents) {
+    return true;
+  }
+  TabStripModel* model = host->tab_strip_model();
+  const int index = model->GetIndexOfWebContents(contents);
+  if (index == TabStripModel::kNoTab) {
+    return !ResolveTabInHost(host, tab_id);
+  }
+  std::unique_ptr<tabs::TabModel> discarded =
+      model->DetachTabAtForInsertion(index);
+  discarded.reset();
+  return !ResolveTabInHost(host, tab_id);
 }
 
 std::optional<FavoriteLiveMoveReceipt> MoveTabModelBetweenFavoriteHosts(
@@ -873,6 +891,59 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
                                             receipt);
   }
 
+  bool RecoverLiveInstanceToDurableState(
+      const SpaceId& space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id,
+      bool durable_favorite) override {
+    Profile* profile = LoadedProfileForKey(profile_key.value());
+    Browser* space_host =
+        TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
+            space_id.value());
+    if (!profile && space_host) {
+      profile = space_host->profile();
+    }
+    Browser* favorites_host =
+        profile ? TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+                      profile)
+                : nullptr;
+    if (!space_host || !favorites_host || !profile ||
+        space_host->profile() != profile ||
+        favorites_host->profile() != profile) {
+      // Target retirement during a foreign observer callback makes exact
+      // restoration impossible. Unload any surviving wrong-host instance;
+      // the BookmarkModel row remains the complete durable recovery state.
+      return DiscardTabFromHost(space_host, tab_id) &&
+             DiscardTabFromHost(favorites_host, tab_id);
+    }
+    Browser* durable_host = durable_favorite ? favorites_host : space_host;
+    Browser* wrong_host = durable_favorite ? space_host : favorites_host;
+    content::WebContents* durable_contents =
+        ResolveTabInHost(durable_host, tab_id);
+    content::WebContents* wrong_contents = ResolveTabInHost(wrong_host, tab_id);
+    if (durable_contents && wrong_contents) {
+      return DiscardTabFromHost(wrong_host, tab_id);
+    }
+    if (durable_contents || !wrong_contents) {
+      // Missing from both hosts is the valid unloaded-row state.
+      return true;
+    }
+    const std::optional<FavoriteLiveMoveReceipt> recovered =
+        MoveTabModelBetweenFavoriteHosts(
+            wrong_host, durable_host, space_id, profile_key, tab_id,
+            durable_favorite, /*activate_target=*/false);
+    if (recovered &&
+        ResolveTabInHost(durable_host, tab_id) == wrong_contents &&
+        !ResolveTabInHost(wrong_host, tab_id)) {
+      return true;
+    }
+    // Identity/index churn can invalidate the exact receipt a second time.
+    // Fail closed to the unloaded saved-row state instead of publishing
+    // contradictory host kind.
+    return DiscardTabFromHost(durable_host, tab_id) &&
+           DiscardTabFromHost(wrong_host, tab_id);
+  }
+
   bool MoveBookmarkRow(const SpaceId& space_id,
                        const ProfileKey& profile_key,
                        const std::string& saved_id,
@@ -986,6 +1057,125 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
         service->SpaceHostBrowser(source_space_id.value()),
         service->SpaceHostBrowser(target_space_id.value()), source_space_id,
         target_space_id, profile_key, tab_id, target_index);
+  }
+
+  ExtensionTabMoveResolution ResolveExtensionTabMove(
+      const SpaceId& source_space_id,
+      const SpaceId& target_space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id) override {
+    const SavedSpaceLiveResolution live = ResolveSavedSpaceLiveInstance(
+        source_space_id, target_space_id, profile_key, tab_id);
+    if (!live.success || !live.has_live_instance || live.live_in_target) {
+      return {};
+    }
+    Profile* profile = LoadedProfileForKey(profile_key.value());
+    if (!profile) {
+      return {};
+    }
+    TangentSavedTabBridge* bridge =
+        TangentSavedTabBridge::GetForProfile(profile);
+    const base::Uuid tab_uuid = base::Uuid::ParseLowercase(tab_id.value());
+    if (!bridge || !tab_uuid.is_valid()) {
+      return {};
+    }
+
+    std::optional<std::string> saved_id;
+    size_t matches = 0;
+    for (const SpaceRecord& space :
+         TangentWorkspaceService::GetInstance()->state().Snapshot().spaces) {
+      if (space.profile_key != profile_key) {
+        continue;
+      }
+      const base::Uuid space_uuid =
+          base::Uuid::ParseLowercase(space.id.value());
+      for (const TangentSavedTabBridge::Row& row :
+           bridge->RowsForSpace(space_uuid)) {
+        if (!row.is_folder && row.tab_id == tab_uuid) {
+          ++matches;
+          if (space.id == source_space_id) {
+            saved_id = row.saved_id.AsLowercaseString();
+          }
+        }
+      }
+    }
+    for (const TangentSavedTabBridge::Row& row : bridge->FavoriteRows()) {
+      if (row.tab_id == tab_uuid) {
+        ++matches;
+      }
+    }
+    if (matches > 1 || (matches == 1 && !saved_id)) {
+      return {};
+    }
+    return {true, std::move(saved_id)};
+  }
+
+  std::optional<SavedRowSpaceMoveReceipt> MoveSavedRowBetweenSpaces(
+      const SpaceId& source_space_id,
+      const SpaceId& target_space_id,
+      const ProfileKey& profile_key,
+      const TabId& tab_id,
+      const std::string& saved_id,
+      std::optional<size_t> target_index) override {
+    Profile* profile = LoadedProfileForKey(profile_key.value());
+    if (!profile) {
+      return std::nullopt;
+    }
+    TangentSavedTabBridge* bridge =
+        TangentSavedTabBridge::GetForProfile(profile);
+    const std::optional<SpaceRecord> target =
+        TangentWorkspaceService::GetInstance()->FindSpace(
+            target_space_id.value());
+    const base::Uuid source_uuid =
+        base::Uuid::ParseLowercase(source_space_id.value());
+    const base::Uuid target_uuid =
+        base::Uuid::ParseLowercase(target_space_id.value());
+    const base::Uuid saved_uuid = base::Uuid::ParseLowercase(saved_id);
+    if (!bridge || !target || target->profile_key != profile_key ||
+        !source_uuid.is_valid() || !target_uuid.is_valid() ||
+        !saved_uuid.is_valid()) {
+      return std::nullopt;
+    }
+    const std::optional<TangentSavedTabBridge::SpaceMoveReceipt> receipt =
+        bridge->MoveRowBetweenSpaces(source_uuid, target_uuid, target->name,
+                                     saved_uuid, target_index);
+    if (!receipt) {
+      return std::nullopt;
+    }
+    return SavedRowSpaceMoveReceipt{
+        source_space_id,
+        target_space_id,
+        profile_key,
+        tab_id,
+        saved_id,
+        receipt->source_parent_id.AsLowercaseString(),
+        receipt->target_parent_id.AsLowercaseString(),
+        receipt->source_index,
+        receipt->target_index,
+        receipt->target_folder_created};
+  }
+
+  bool UndoSavedRowMove(
+      const SavedRowSpaceMoveReceipt& receipt) override {
+    Profile* profile = LoadedProfileForKey(receipt.profile_key.value());
+    if (!profile) {
+      return false;
+    }
+    TangentSavedTabBridge* bridge =
+        TangentSavedTabBridge::GetForProfile(profile);
+    const base::Uuid saved_id = base::Uuid::ParseLowercase(receipt.saved_id);
+    const base::Uuid source_parent_id =
+        base::Uuid::ParseLowercase(receipt.source_parent_id);
+    const base::Uuid target_parent_id =
+        base::Uuid::ParseLowercase(receipt.target_parent_id);
+    if (!bridge || !saved_id.is_valid() || !source_parent_id.is_valid() ||
+        !target_parent_id.is_valid()) {
+      return false;
+    }
+    return bridge->UndoRowBetweenSpaces(
+        TangentSavedTabBridge::SpaceMoveReceipt{
+            saved_id, source_parent_id, target_parent_id, receipt.source_index,
+            receipt.target_index, receipt.target_folder_created});
   }
 
   void SyncSavedTabs(const ProfileKey& profile_key) override {

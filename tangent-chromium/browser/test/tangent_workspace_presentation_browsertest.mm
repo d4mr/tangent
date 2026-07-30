@@ -823,8 +823,71 @@ IN_PROC_BROWSER_TEST_F(
   ExpectSystemInvariants();
 }
 
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       ExtensionCrossSpaceMoveCommitsUnclaimedTab) {
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    ExtensionMultiMoveRejectsClaimedMemberBeforeFirstMutation) {
+  const std::string source_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string target_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* source_host = AddBoundSpace(source_space);
+  Browser* target_host = AddBoundSpace(target_space);
+  ASSERT_NE(source_host, nullptr);
+  ASSERT_NE(target_host, nullptr);
+  const std::string displayed_tab = AddTab(source_host, /*foreground=*/true);
+  const std::string unclaimed_tab = AddTab(source_host, /*foreground=*/false);
+  const std::string target_tab = AddTab(target_host, /*foreground=*/true);
+  SelectSpace(source_space);
+  SelectTab(displayed_tab);
+  base::RunLoop().RunUntilIdle();
+
+  content::WebContents* displayed_contents = TangentTabId::FindInModel(
+      source_host->tab_strip_model(),
+      base::Uuid::ParseLowercase(displayed_tab));
+  content::WebContents* unclaimed_contents = TangentTabId::FindInModel(
+      source_host->tab_strip_model(),
+      base::Uuid::ParseLowercase(unclaimed_tab));
+  content::WebContents* target_contents = TangentTabId::FindInModel(
+      target_host->tab_strip_model(), base::Uuid::ParseLowercase(target_tab));
+  ASSERT_NE(displayed_contents, nullptr);
+  ASSERT_NE(unclaimed_contents, nullptr);
+  ASSERT_NE(target_contents, nullptr);
+
+  const std::vector<int> extension_tab_ids = {
+      TangentExtensionApi::LogicalTabId(unclaimed_contents),
+      TangentExtensionApi::LogicalTabId(displayed_contents)};
+  const int target_window_id =
+      TangentExtensionApi::LogicalWindowId(target_contents);
+  ASSERT_GT(extension_tab_ids[0], 0);
+  ASSERT_GT(extension_tab_ids[1], 0);
+  ASSERT_GT(target_window_id, 0);
+
+  std::string error;
+  const std::optional<bool> preflight =
+      TangentExtensionApi::PreflightLogicalTabMoves(
+          extension_tab_ids, browser()->profile(),
+          /*include_incognito=*/false, target_window_id, &error);
+  ASSERT_TRUE(preflight.has_value());
+  EXPECT_FALSE(*preflight);
+  EXPECT_FALSE(error.empty());
+
+  // Array rejection is an all-old-state outcome. Stock tabs.move performs
+  // entries sequentially, so this gate must reject before the unclaimed first
+  // entry can commit ahead of the displayed second entry.
+  EXPECT_NE(TangentTabId::FindInModel(
+                source_host->tab_strip_model(),
+                base::Uuid::ParseLowercase(unclaimed_tab)),
+            nullptr);
+  EXPECT_EQ(TangentTabId::FindInModel(
+                target_host->tab_strip_model(),
+                base::Uuid::ParseLowercase(unclaimed_tab)),
+            nullptr);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    ExtensionCrossSpaceMoveCommitsSavedUnclaimedTabAtomically) {
   const std::string source_space =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
   const std::string target_space =
@@ -836,6 +899,19 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const std::string active_tab = AddTab(source_host, /*foreground=*/true);
   const std::string moved_tab = AddTab(source_host, /*foreground=*/false);
   const std::string target_tab = AddTab(target_host, /*foreground=*/true);
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->profile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(bridge->ready());
+  const base::Uuid source_space_uuid =
+      base::Uuid::ParseLowercase(source_space);
+  const base::Uuid target_space_uuid =
+      base::Uuid::ParseLowercase(target_space);
+  const base::Uuid moved_tab_uuid = base::Uuid::ParseLowercase(moved_tab);
+  const std::optional<base::Uuid> saved_id = bridge->AddRow(
+      source_space_uuid, "Test space", GURL("https://extension-move.test/"),
+      u"Extension move", std::nullopt, moved_tab_uuid);
+  ASSERT_TRUE(saved_id);
   SelectSpace(source_space);
   SelectTab(active_tab);
   base::RunLoop().RunUntilIdle();
@@ -864,8 +940,15 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                                       base::Uuid::ParseLowercase(moved_tab)),
             nullptr);
   EXPECT_NE(TangentTabId::FindInModel(target_host->tab_strip_model(),
-                                      base::Uuid::ParseLowercase(moved_tab)),
+                                      moved_tab_uuid),
             nullptr);
+  // A successful extension move commits both authorities: restart placement
+  // (BookmarkModel parentage) must agree with current live host membership.
+  EXPECT_FALSE(bridge->RowForSavedId(source_space_uuid, *saved_id).has_value());
+  const std::optional<TangentSavedTabBridge::Row> committed =
+      bridge->RowForSavedId(target_space_uuid, *saved_id);
+  ASSERT_TRUE(committed);
+  EXPECT_EQ(committed->tab_id, moved_tab_uuid);
   ExpectSystemInvariants();
 }
 
