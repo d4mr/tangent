@@ -380,8 +380,8 @@ class ProductionProjectionSource final
     // LiveSpaceHosts is poison-checked. A hostless catalog row still derives
     // an empty logical window from its bound profile.
     Browser* host = LiveSpaceHostById(space);
-    Profile* profile =
-        host ? host->profile() : LoadedProfileForKey(record->profile_key.value());
+    Profile* profile = host ? host->profile()
+                            : LoadedProfileForKey(record->profile_key.value());
     if (!profile) {
       return std::nullopt;
     }
@@ -440,15 +440,14 @@ class ProductionProjectionSource final
           workspace->DisplayedTabId(context.viewport_id);
       Browser* favorites_host =
           workspace->FavoritesHostBrowser(context.viewport_id);
-      TabStripModel* favorites_model =
-          IsLiveHost(favorites_host) ? favorites_host->tab_strip_model()
-                                     : nullptr;
+      TabStripModel* favorites_model = IsLiveHost(favorites_host)
+                                           ? favorites_host->tab_strip_model()
+                                           : nullptr;
       content::WebContents* instance =
-          favorites_model
-              ? TangentTabId::FindInModel(
-                    favorites_model,
-                    base::Uuid::ParseLowercase(displayed_tab_id))
-              : nullptr;
+          favorites_model ? TangentTabId::FindInModel(
+                                favorites_model,
+                                base::Uuid::ParseLowercase(displayed_tab_id))
+                          : nullptr;
       if (!instance) {
         continue;
       }
@@ -525,10 +524,10 @@ class CommittedHostObserver final : public TabStripModelObserver {
   }
 
   // TabStripModelObserver:
-  void OnTabStripModelChanged(TabStripModel* tab_strip_model,
-                              const TabStripModelChange& change,
-                              const TabStripSelectionChange& selection)
-      override {
+  void OnTabStripModelChanged(
+      TabStripModel* tab_strip_model,
+      const TabStripModelChange& change,
+      const TabStripSelectionChange& selection) override {
     ExtensionTopology::GetInstance()->EmitDiffs();
   }
   void OnTabPinnedStateChanged(tabs::TabInterface* tab, int index) override {
@@ -683,8 +682,8 @@ WindowController* ControllerForWindow(const LogicalWindowSnapshot& window) {
 // (never the hidden host's geometry, and never another space's viewport).
 WindowController* ProxyControllerForWindow(
     const LogicalWindowSnapshot& window) {
-  for (const DisplayContext& context : CommittedContextsForSpace(
-           window.space_id.value().AsLowercaseString())) {
+  for (const DisplayContext& context :
+       CommittedContextsForSpace(window.space_id.value().AsLowercaseString())) {
     if (context.viewport_browser) {
       return BrowserExtensionWindowController::From(context.viewport_browser);
     }
@@ -844,17 +843,15 @@ ExtensionOperationDisposition TangentExtensionApi::ClassifyTabOperation(
     ExtensionTabOperation operation) {
   switch (operation) {
     case ExtensionTabOperation::kMove:
-      return tab.is_favorite
-                 ? ExtensionOperationDisposition::kExplicitFailure
-                 : ExtensionOperationDisposition::kTranslate;
+      return tab.is_favorite ? ExtensionOperationDisposition::kExplicitFailure
+                             : ExtensionOperationDisposition::kTranslate;
     case ExtensionTabOperation::kDuplicate:
     case ExtensionTabOperation::kGroup:
     case ExtensionTabOperation::kUngroup:
     case ExtensionTabOperation::kPin:
     case ExtensionTabOperation::kHighlight:
-      return tab.is_favorite
-                 ? ExtensionOperationDisposition::kExplicitFailure
-                 : ExtensionOperationDisposition::kDelegate;
+      return tab.is_favorite ? ExtensionOperationDisposition::kExplicitFailure
+                             : ExtensionOperationDisposition::kDelegate;
     case ExtensionTabOperation::kReload:
     case ExtensionTabOperation::kExecuteScriptEligibility:
       return ExtensionOperationDisposition::kDelegate;
@@ -891,8 +888,7 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
       requested_window = CurrentWindowSnapshot(requested, include_incognito);
     } else {
       requested_window =
-          topology->WindowById(
-              tangent::LogicalWindowId(*requested_window_id));
+          topology->WindowById(tangent::LogicalWindowId(*requested_window_id));
     }
     if (!requested_window ||
         !ProfileMatches(requested, requested_window->profile.get(),
@@ -902,7 +898,28 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
     destination = requested_window->id;
   }
   if (destination != tab->window_id) {
-    return std::nullopt;
+    const std::optional<LogicalWindowSnapshot> target_window =
+        topology->WindowById(destination);
+    if (!target_window ||
+        !ProfileMatches(requested, target_window->profile.get(),
+                        include_incognito)) {
+      return false;
+    }
+    const std::optional<size_t> target_index =
+        requested_index < 0
+            ? std::nullopt
+            : std::make_optional(static_cast<size_t>(requested_index));
+    const std::optional<workspace::ExternalSavedRowMoveOutcome> outcome =
+        TangentWorkspaceService::GetInstance()
+            ->TryMoveTabBetweenSpacesSynchronously(
+                tab->space_id.value().AsLowercaseString(),
+                target_window->space_id.value().AsLowercaseString(),
+                tab->tangent_tab_id.value().AsLowercaseString(), target_index);
+    // A recognized logical tab never falls through to stock detach/insert.
+    // Busy, claimed, invalid, or failed coordinator transitions return an
+    // explicit API failure with the complete old state still authoritative.
+    return outcome &&
+           *outcome == workspace::ExternalSavedRowMoveOutcome::kCommitted;
   }
 
   tabs::TabInterface* physical_tab =
@@ -931,10 +948,9 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
   // A displayed favorite is a logical suffix, not a physical host member.
   // "index: -1" therefore lands immediately before that immutable suffix.
   const size_t target_index =
-      requested_index < 0
-          ? static_cast<size_t>(model->count() - 1)
-          : std::min(static_cast<size_t>(requested_index),
-                     static_cast<size_t>(model->count() - 1));
+      requested_index < 0 ? static_cast<size_t>(model->count() - 1)
+                          : std::min(static_cast<size_t>(requested_index),
+                                     static_cast<size_t>(model->count() - 1));
   if (target_index == static_cast<size_t>(from_index)) {
     return true;
   }
@@ -990,8 +1006,7 @@ std::optional<bool> TangentExtensionApi::PreflightLogicalTabMoves(
   if (requested_window_id &&
       *requested_window_id != extension_misc::kCurrentWindowId) {
     const std::optional<LogicalWindowSnapshot> target =
-        topology->WindowById(
-            tangent::LogicalWindowId(*requested_window_id));
+        topology->WindowById(tangent::LogicalWindowId(*requested_window_id));
     if (!target ||
         !ProfileMatches(requested, target->profile.get(), include_incognito)) {
       if (error) {
@@ -1058,8 +1073,8 @@ std::optional<bool> TangentExtensionApi::ActivateLogicalTab(
       owner ? GetInternalBrowserInfo(owner->GetSessionID().id()) : nullptr;
   TabStripModel* model =
       owner_browser ? owner_browser->tab_strip_model() : nullptr;
-  const int index = model ? model->GetIndexOfWebContents(contents)
-                          : TabStripModel::kNoTab;
+  const int index =
+      model ? model->GetIndexOfWebContents(contents) : TabStripModel::kNoTab;
   if (!owner || owner->IsDeleteScheduled() || !owner_info ||
       owner_info->role != InternalBrowserRole::kSpace ||
       owner_info->space_id != space_id || index == TabStripModel::kNoTab) {
@@ -1122,30 +1137,29 @@ bool TangentExtensionApi::MaterializeLogicalWindow(
     return false;
   }
   const std::string space_id = window->space_id.value().AsLowercaseString();
-  const std::string profile_key =
-      window->profile->GetBaseName().AsUTF8Unsafe();
+  const std::string profile_key = window->profile->GetBaseName().AsUTF8Unsafe();
   TangentWorkspaceService::GetInstance()->EnsureSpaceHost(
       space_id,
       base::BindOnce(
           [](std::string space_id, std::string profile_key,
-             base::OnceCallback<void(bool)> callback, workspace::Status status) {
+             base::OnceCallback<void(bool)> callback,
+             workspace::Status status) {
             Browser* host = status == workspace::Status::kOk
                                 ? LiveSpaceHostById(space_id)
                                 : nullptr;
             std::move(callback).Run(
-                host && host->profile()->GetBaseName().AsUTF8Unsafe() ==
-                            profile_key);
+                host &&
+                host->profile()->GetBaseName().AsUTF8Unsafe() == profile_key);
           },
           space_id, std::move(profile_key), std::move(callback)));
   return true;
 }
 
 // static
-bool TangentExtensionApi::ShouldRejectWindowRemove(
-    Profile* profile,
-    int window_id,
-    bool include_incognito,
-    std::string* error) {
+bool TangentExtensionApi::ShouldRejectWindowRemove(Profile* profile,
+                                                   int window_id,
+                                                   bool include_incognito,
+                                                   std::string* error) {
   EnsureEventBridgeInstalled();
   auto window = ExtensionTopology::GetInstance()->WindowById(
       tangent::LogicalWindowId(window_id));
@@ -1179,11 +1193,10 @@ bool TangentExtensionApi::ShouldRejectWindowCreate(Profile* profile,
 }
 
 // static
-bool TangentExtensionApi::ShouldRejectWindowUpdate(
-    Profile* profile,
-    int window_id,
-    bool include_incognito,
-    std::string* error) {
+bool TangentExtensionApi::ShouldRejectWindowUpdate(Profile* profile,
+                                                   int window_id,
+                                                   bool include_incognito,
+                                                   std::string* error) {
   EnsureEventBridgeInstalled();
   const std::optional<LogicalWindowSnapshot> window =
       window_id == extension_misc::kCurrentWindowId

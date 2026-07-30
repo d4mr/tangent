@@ -94,6 +94,12 @@ struct SavedSpaceLiveResolution {
   bool live_in_target = false;
 };
 
+struct FavoriteLiveResolution {
+  bool success = false;
+  bool has_live_instance = false;
+  bool live_is_favorite = false;
+};
+
 class ProfileLoader {
  public:
   using Callback = base::OnceCallback<void(bool)>;
@@ -197,7 +203,14 @@ class FavoriteBackend {
   MoveSavedLiveInstanceBetweenSpaces(const SpaceId& source_space_id,
                                      const SpaceId& target_space_id,
                                      const ProfileKey& profile_key,
-                                     const TabId& tab_id);
+                                     const TabId& tab_id,
+                                     std::optional<size_t> target_index);
+  // External BookmarkModel deletion has already removed the row, so this
+  // identity-only lookup verifies the remaining live authority without
+  // trying to resolve a now-absent durable row.
+  virtual FavoriteLiveResolution ResolveFavoriteLiveInstance(
+      const ProfileKey& profile_key,
+      const TabId& tab_id);
 
   // Failure-to-UI contract: force the authoritative saved-row projection so
   // an optimistic GPUI toggle snaps back.
@@ -476,8 +489,7 @@ class WorkspaceCoordinator {
   // Materializes and binds a host without changing any viewport commitment.
   // Concurrent requests for one host coalesce behind one profile/restore
   // transaction; extensions use this for the first tab in a hostless space.
-  void EnsureSpaceHost(SpaceId space_id,
-                       EnsureSpaceHostCallback callback);
+  void EnsureSpaceHost(SpaceId space_id, EnsureSpaceHostCallback callback);
   void RegisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void UnregisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void SetFocusedViewport(ViewportId viewport_id, StatusCallback callback = {});
@@ -552,6 +564,18 @@ class WorkspaceCoordinator {
       SpaceId target_space_id,
       TabId tab_id,
       ExternalSavedRowMoveCallback callback = {});
+  std::optional<ExternalSavedRowMoveOutcome>
+  TryMoveTabBetweenSpacesSynchronously(SpaceId source_space_id,
+                                       SpaceId target_space_id,
+                                       TabId tab_id,
+                                       std::optional<size_t> target_index);
+  // Reconciles a hostile writer that removed a favorite row. A live favorite
+  // demotes to the displayed/focused/first same-profile space before the
+  // bridge exposes the deletion; failure tells the bridge to restore its
+  // exact BookmarkModel receipt.
+  void ReconcileExternalFavoriteRemoval(ProfileKey profile_key,
+                                        TabId tab_id,
+                                        FavoriteMutationCallback callback = {});
 
   const WorkspaceState& state() const { return state_; }
 
@@ -648,7 +672,12 @@ class WorkspaceCoordinator {
       SpaceId source_space_id,
       SpaceId target_space_id,
       TabId tab_id,
+      std::optional<size_t> target_index,
       ExternalSavedRowMoveCallback callback);
+  void ReduceReconcileExternalFavoriteRemoval(
+      ProfileKey profile_key,
+      TabId tab_id,
+      FavoriteMutationCallback callback);
   void OnProfileLoaded(SelectionToken token, bool success);
   void OnHostPrepared(SelectionToken token, HostPreparationResult result);
 
@@ -656,6 +685,14 @@ class WorkspaceCoordinator {
   // validate-then-mutate state entry (Split claims BOTH panes).
   Status CommitReplacedPresentation(const ViewportId& viewport_id,
                                     const PresentationReplaceResult& replaced);
+  // LAW 3: replay the complete pre-effect presentation receipt. Landing and
+  // RemoteActive require a verified empty native island; Single and Split
+  // require the exact prior variant, never a new host-active fallback.
+  bool RestorePresentationReceipt(
+      const ViewportId& viewport_id,
+      std::optional<HostHandle> old_host,
+      const ProfileKey& profile_key,
+      const std::optional<DisplayedPresentation>& receipt);
   void DegradeViewportToLanding(const ViewportId& viewport_id,
                                 const char* reason);
   void PublishIfChanged();
@@ -717,8 +754,7 @@ class WorkspaceCoordinator {
     ProfileKey profile_key;
     std::vector<EnsureSpaceHostCallback> callbacks;
   };
-  std::map<SpaceId, PendingHostMaterialization>
-      pending_host_materializations_;
+  std::map<SpaceId, PendingHostMaterialization> pending_host_materializations_;
   struct PendingRebind {
     uint64_t generation = 0;
     SpaceId space_id;

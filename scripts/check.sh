@@ -40,7 +40,9 @@ git diff --check
 
 python3 scripts/check_wiring_complete_test.py
 python3 scripts/check-wiring-complete.py
+python3 scripts/check_extension_contract_wiring_test.py
 python3 scripts/check-extension-contract-wiring.py
+python3 scripts/bundle_app_test.py
 
 # An allowlist filter silently omits any suite nobody remembered to add,
 # and the omission looks exactly like a passing suite. Checked, not trusted.

@@ -59,7 +59,11 @@ def checkout_stock_changes(chromium_src: Path) -> tuple[list[str], list[str]]:
         if path == "tangent" or path.startswith("tangent/"):
             continue
         if line.startswith("??"):
-            if Path(path).suffix in {".cc", ".mm", ".h", ".gn", ".gni", ".py"}:
+            # `siso_result.json` is a documented root build receipt, never a
+            # source input. Every other visible untracked stock file is
+            # divergence regardless of suffix: includes, mojom/proto/grd,
+            # manifests, and assets can all affect a build.
+            if path != "siso_result.json":
                 untracked.append(path)
         else:
             modified.append(path)
@@ -212,10 +216,15 @@ def main() -> int:
     replay = None
     try:
         replay = replay_wiring(root, chromium_src, wired)
+        # Compare every path the replay materialized, not only paths currently
+        # reported modified. A missing wiring application leaves the local file
+        # pristine and therefore absent from git status — exactly the
+        # false-green this proof exists to catch.
+        replayed = sorted(path for path in wired if (replay / path).is_file())
         mismatched = [
             path
-            for path in modified
-            if not (replay / path).is_file()
+            for path in replayed
+            if not (chromium_src / path).is_file()
             or normalized_contents(
                 root, chromium_src, path, (chromium_src / path).read_bytes()
             )
@@ -245,8 +254,8 @@ def main() -> int:
         )
         return 1
 
-    print(f"OK: {len(modified)} modified stock Chromium file(s) exactly match "
-          f"a pristine wiring replay")
+    print(f"OK: {len(replayed)} wired stock Chromium file(s) exactly match "
+          f"a pristine replay; {len(modified)} are locally modified")
     return 0
 
 

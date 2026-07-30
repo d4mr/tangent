@@ -99,12 +99,11 @@ class TangentExtensionApi {
                          extensions::WindowController** out_window,
                          content::WebContents** out_contents,
                          int* out_physical_index);
-  // Handles same-logical-window moves in workspace order by commanding the
-  // space host's TabStripModel; the observer/diff picks up the resulting
-  // projection change. `nullopt` means the id is not a Tangent logical tab
-  // and Chromium should use its stock path. Cross-window moves fall to the
-  // stock path, which is the explicit host-to-host TabModel move between
-  // spaces.
+  // Handles every Tangent logical move. Same-window reorder commands the
+  // owning host model; cross-space intent enters the serialized workspace
+  // gateway, which moves only unclaimed tabs and explicitly rejects displayed
+  // tabs before mutation. `nullopt` means only that the id is not Tangent and
+  // Chromium should use its stock path.
   static std::optional<bool> MoveWithinLogicalWindow(
       int tab_id,
       content::BrowserContext* browser_context,
@@ -119,11 +118,10 @@ class TangentExtensionApi {
       std::string* error);
   // tabs.update({active:true}) transaction gateway. nullopt means the contents
   // is not in Tangent's logical projection and stock Chromium may handle it.
-  static std::optional<bool> ActivateLogicalTab(
-      content::WebContents* contents,
-      Profile* requested_profile,
-      bool include_incognito,
-      std::string* error);
+  static std::optional<bool> ActivateLogicalTab(content::WebContents* contents,
+                                                Profile* requested_profile,
+                                                bool include_incognito,
+                                                std::string* error);
   // Logical membership/order/group operations on a displayed favorite cannot
   // delegate to its physical favorites-host WindowController. Returns true
   // with an explicit extension error when the operation must be rejected.
@@ -151,11 +149,10 @@ class TangentExtensionApi {
   static bool HasCurrentWindow(Profile* profile, bool include_incognito);
   // Returns true when `window_id` names a recognized hostless space and an
   // asynchronous first-host transaction was started.
-  static bool MaterializeLogicalWindow(
-      Profile* profile,
-      int window_id,
-      bool include_incognito,
-      base::OnceCallback<void(bool)> callback);
+  static bool MaterializeLogicalWindow(Profile* profile,
+                                       int window_id,
+                                       bool include_incognito,
+                                       base::OnceCallback<void(bool)> callback);
 
   // windows.remove on a Tangent space window is REJECTED with an error: space
   // lifecycle belongs to Tangent's UI, never to an extension call. Returns true

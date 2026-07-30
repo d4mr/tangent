@@ -826,16 +826,51 @@ TEST_F(TangentSavedTabBridgeTest,
 }
 
 TEST_F(TangentSavedTabBridgeTest,
+       ExternalFolderMoveAcrossSpacesRestoresWholeSubtreeReceipt) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> folder_id =
+      bridge()->CreateFolder(space_id_, "Work", u"Research");
+  const std::optional<base::Uuid> child =
+      AddRow(NewUuid(), "https://folder-child.example/");
+  const std::optional<base::Uuid> target_seed = bridge()->AddRow(
+      other_space_id_, "Other", GURL("https://target-seed.example/"), u"target",
+      std::nullopt, NewUuid());
+  ASSERT_TRUE(folder_id && child && target_seed);
+  ASSERT_TRUE(bridge()->MoveRow(space_id_, *child, folder_id, std::nullopt));
+
+  const bookmarks::BookmarkNode* source = FindSpaceFolder(space_id_);
+  const bookmarks::BookmarkNode* target = FindSpaceFolder(other_space_id_);
+  const bookmarks::BookmarkNode* folder = model()->GetNodeByUuid(
+      *folder_id,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(source, nullptr);
+  ASSERT_NE(target, nullptr);
+  ASSERT_NE(folder, nullptr);
+  const std::optional<size_t> source_index = source->GetIndexOf(folder);
+  ASSERT_TRUE(source_index);
+
+  // A folder move is one external write covering an arbitrary subtree. The
+  // bridge cannot partially reconcile its descendants, so it must reject the
+  // boundary crossing and replay the folder's exact parent/index receipt.
+  model()->Move(folder, target, target->children().size());
+  task_environment_.RunUntilIdle();
+
+  EXPECT_EQ(folder->parent(), source);
+  EXPECT_EQ(source->GetIndexOf(folder), source_index);
+  ASSERT_EQ(bridge()->RowsForSpace(space_id_).size(), 2u);
+  EXPECT_TRUE(bridge()->RowsForSpace(other_space_id_).size() == 1u);
+}
+
+TEST_F(TangentSavedTabBridgeTest,
        OverlappingExternalMovesPublishOnlyAfterEveryReceiptCompletes) {
   WaitForModelLoad();
   const std::optional<base::Uuid> first =
       AddRow(NewUuid(), "https://first-overlap.example/");
   const std::optional<base::Uuid> second =
       AddRow(NewUuid(), "https://second-overlap.example/");
-  const std::optional<base::Uuid> target_seed =
-      bridge()->AddRow(other_space_id_, "Other",
-                       GURL("https://target-seed.example/"), u"target",
-                       std::nullopt, NewUuid());
+  const std::optional<base::Uuid> target_seed = bridge()->AddRow(
+      other_space_id_, "Other", GURL("https://target-seed.example/"), u"target",
+      std::nullopt, NewUuid());
   ASSERT_TRUE(first && second && target_seed);
   const bookmarks::BookmarkNode* source = FindSpaceFolder(space_id_);
   const bookmarks::BookmarkNode* target = FindSpaceFolder(other_space_id_);
@@ -883,10 +918,9 @@ TEST_F(TangentSavedTabBridgeTest,
       AddRow(NewUuid(), "https://stale-receipt.example/");
   const std::optional<base::Uuid> unrelated =
       AddRow(NewUuid(), "https://unrelated.example/");
-  const std::optional<base::Uuid> target_seed =
-      bridge()->AddRow(other_space_id_, "Other",
-                       GURL("https://target-seed.example/"), u"target",
-                       std::nullopt, NewUuid());
+  const std::optional<base::Uuid> target_seed = bridge()->AddRow(
+      other_space_id_, "Other", GURL("https://target-seed.example/"), u"target",
+      std::nullopt, NewUuid());
   ASSERT_TRUE(moved && unrelated && target_seed);
   const bookmarks::BookmarkNode* target = FindSpaceFolder(other_space_id_);
   ASSERT_NE(target, nullptr);

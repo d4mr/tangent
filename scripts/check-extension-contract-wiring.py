@@ -7,23 +7,21 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 WIRING = (ROOT / "tangent-chromium/patches/apply-wiring.py").read_text()
-ADAPTER = (
-    ROOT / "tangent-chromium/browser/extensions/extension_api_adapter.cc"
-).read_text()
 
 required = {
     "windows.create rejection": "ShouldRejectWindowCreate",
     "windows.update rejection": "ShouldRejectWindowUpdate",
-    "tabs.move destination routing": "requested_window_id",
+    "windows.remove rejection": "ShouldRejectWindowRemove",
+    "tabs.move destination routing": "MoveWithinLogicalWindow",
     "multi-tab move preflight": "PreflightLogicalTabMoves",
-    "hostless-space enumeration": "CatalogSnapshot().spaces",
+    "hostless-space enumeration": "CreateAllWindowValues",
     "hostless tabs.create materialization": "MaterializeLogicalWindow",
 }
 
 missing = [
     label
     for label, marker in required.items()
-    if marker not in WIRING and marker not in ADAPTER
+    if marker not in WIRING
 ]
 if missing:
     print("FAIL: extension contract wiring is incomplete:")

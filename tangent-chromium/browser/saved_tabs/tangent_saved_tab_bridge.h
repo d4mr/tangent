@@ -292,6 +292,17 @@ class TangentSavedTabBridge final
                                    const base::Uuid& old_parent_id,
                                    size_t old_index,
                                    const base::Uuid& expected_parent_id);
+  struct RemovedFavoriteReceipt {
+    base::Uuid saved_id;
+    base::Uuid parent_id;
+    size_t old_index = 0;
+    std::u16string title;
+    GURL url;
+    bookmarks::BookmarkNode::MetaInfoMap meta_info;
+  };
+  void CompleteExternalFavoriteRemoval(RemovedFavoriteReceipt receipt,
+                                       bool committed);
+  bool RestoreExternalFavoriteRemoval(const RemovedFavoriteReceipt& receipt);
   static Row MakeRow(const bookmarks::BookmarkNode* node, bool is_favorite);
   // `emit_folders`: the space walk emits folder rows (with `depth`); the
   // Favorites walk flattens and skips them (favorites are tiles).
@@ -317,6 +328,8 @@ class TangentSavedTabBridge final
   void NotifyChanged();
 
   raw_ptr<bookmarks::BookmarkModel> model_ = nullptr;
+  // Durable profile identity only; no raw Profile survives an async task.
+  std::string profile_key_;
   base::ScopedObservation<bookmarks::BookmarkModel,
                           bookmarks::BookmarkModelObserver>
       model_observation_{this};
@@ -334,6 +347,7 @@ class TangentSavedTabBridge final
   bool root_was_valid_ = false;
   bool projection_invalid_ = false;
   size_t pending_external_move_count_ = 0;
+  size_t pending_external_removal_count_ = 0;
   base::WeakPtrFactory<TangentSavedTabBridge> weak_factory_{this};
 };
 

@@ -677,6 +677,28 @@ EDITS = [
         "const base::Uuid& tangent_tab_id",
     ),
     (
+        "chrome/browser/sessions/session_service_base.cc",
+        "  SetTabWindow(session_tab_helper->window_id(),\n"
+        "               session_tab_helper->session_id());\n"
+        "  std::string app_id = apps::GetAppIdForWebContents(contents);\n",
+        "  SetTabWindow(session_tab_helper->window_id(),\n"
+        "               session_tab_helper->session_id());\n"
+        "  // Tangent: durable identity must enter the incremental command log at the\n"
+        "  // same gateway as tab insertion. Waiting for command-log compaction makes a\n"
+        "  // clean quit restore the WebContents with a fresh UUID, so a saved favorite\n"
+        "  // materializes a duplicate beside its unrecognized restored carrier.\n"
+        "  if (session_service_type_ == SessionServiceType::kSessionRestore) {\n"
+        "    const base::Uuid& tangent_tab_id =\n"
+        "        tangent::TangentTabId::GetOrCreate(contents);\n"
+        "    ScheduleCommand(sessions::CreateAddTabExtraDataCommand(\n"
+        "        session_tab_helper->session_id(),\n"
+        "        std::string(tangent::TangentTabId::kExtraDataKey),\n"
+        "        tangent_tab_id.AsLowercaseString()));\n"
+        "  }\n"
+        "  std::string app_id = apps::GetAppIdForWebContents(contents);\n",
+        "durable identity must enter the incremental command log",
+    ),
+    (
         "chrome/browser/ui/browser_live_tab_context.cc",
         '#include "components/sessions/content/content_platform_specific_tab_data.h"\n',
         '#include "components/sessions/content/content_platform_specific_tab_data.h"\n'
@@ -2267,10 +2289,10 @@ EDITS = [
         "    ++*new_index;\n"
         "    return true;\n"
         "  }\n"
-        "  // The Tangent same-window gateway declined: continue through the\n"
-        "  // cross-window stock detach/insert path.\n\n"
+        "  // Only non-Tangent ids reach the stock move path; every recognized\n"
+        "  // logical move returned an explicit coordinator outcome above.\n\n"
         "  WindowController* source_window = nullptr;\n",
-        "Tangent same-window gateway declined",
+        "Only non-Tangent ids reach the stock move path",
     ),
     # Array requests validate every Tangent tab before the first physical
     # mutation. In particular, a late favorite/invalid id cannot turn an error

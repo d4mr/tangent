@@ -14,8 +14,8 @@
 #include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
 #include "base/path_service.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_contents_resizing_strategy.h"
@@ -175,16 +175,15 @@ TangentInvariantResult TangentInvariants::Check() {
   for (const ViewportRecord& viewport : snapshot.viewports) {
     if (viewport.native_presentation_verification ==
         NativePresentationVerification::kUnverified) {
-      AddError(&result,
-               base::StrCat({"viewport ", viewport.id.value(),
-                             " native presentation is unverified"}));
+      AddError(&result, base::StrCat({"viewport ", viewport.id.value(),
+                                      " native presentation is unverified"}));
     }
     const SpaceRecord* committed = nullptr;
     if (viewport.committed_space_id) {
       auto it = spaces.find(viewport.committed_space_id->value());
       if (it == spaces.end()) {
-        AddError(&result, base::StrCat(
-                              {"committed viewport references missing space ",
+        AddError(&result,
+                 base::StrCat({"committed viewport references missing space ",
                                viewport.committed_space_id->value()}));
       } else {
         committed = it->second;
@@ -205,9 +204,10 @@ TangentInvariantResult TangentInvariants::Check() {
         Profile* profile = profiles[committed->profile_key.value()];
         Browser* space_host = service->SpaceHostBrowser(committed->id.value());
         Browser* favorites_host =
-            profile ? TangentPresenterManager::GetInstance()
-                          ->GetFavoritesBrowser(profile)
-                    : nullptr;
+            profile
+                ? TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+                      profile)
+                : nullptr;
         for (const DisplayedTab* displayed : viewport.all_displayed_tabs()) {
           Browser* claimed_host =
               displayed->is_favorite ? favorites_host : space_host;
@@ -229,21 +229,21 @@ TangentInvariantResult TangentInvariants::Check() {
         (viewport.displayed &&
          std::holds_alternative<RemoteActive>(*viewport.displayed))) {
       if (pane_count != 0) {
-        AddError(&result, base::StrCat({"viewport ", viewport.id.value(),
-                                       " non-content presentation has panes"}));
+        AddError(&result,
+                 base::StrCat({"viewport ", viewport.id.value(),
+                               " non-content presentation has panes"}));
       }
       continue;
     }
     if (!transplant) {
-      AddError(&result, base::StrCat(
-                            {"viewport ", viewport.id.value(),
+      AddError(&result,
+               base::StrCat({"viewport ", viewport.id.value(),
                              " has display claim without transplant"}));
       continue;
     }
-    if (const auto* single =
-            std::get_if<DisplayedTab>(&*viewport.displayed)) {
-      content::WebContents* expected = service->DisplayedContents(
-          viewport.id.value());
+    if (const auto* single = std::get_if<DisplayedTab>(&*viewport.displayed)) {
+      content::WebContents* expected =
+          service->DisplayedContents(viewport.id.value());
       if (pane_count != 1 || transplant->pane_contents(0) != expected ||
           !transplant->pane_is_attached(0)) {
         AddError(&result,
@@ -259,14 +259,15 @@ TangentInvariantResult TangentInvariants::Check() {
           transplant->pane_contents(1) != (*expected)[1] ||
           !transplant->pane_is_attached(0) ||
           !transplant->pane_is_attached(1)) {
-        AddError(&result, base::StrCat(
-                              {"viewport ", viewport.id.value(),
+        AddError(&result,
+                 base::StrCat({"viewport ", viewport.id.value(),
                                " split attachments disagree with display"}));
       }
     }
   }
 
   std::set<Profile*> checked_favorites;
+  std::map<Profile*, std::map<std::string, size_t>> favorite_row_counts;
   for (const SpaceRecord& space : snapshot.spaces) {
     Profile* profile = profiles[space.profile_key.value()];
     if (!profile) {
@@ -278,11 +279,15 @@ TangentInvariantResult TangentInvariants::Check() {
       continue;
     }
     std::vector<TangentSavedTabBridge::Row> rows =
-        bridge->RowsForSpace(
-            base::Uuid::ParseLowercase(space.id.value()));
+        bridge->RowsForSpace(base::Uuid::ParseLowercase(space.id.value()));
     if (checked_favorites.insert(profile).second) {
       std::vector<TangentSavedTabBridge::Row> favorites =
           bridge->FavoriteRows();
+      for (const TangentSavedTabBridge::Row& favorite : favorites) {
+        if (!favorite.is_folder && favorite.tab_id.is_valid()) {
+          ++favorite_row_counts[profile][favorite.tab_id.AsLowercaseString()];
+        }
+      }
       rows.insert(rows.end(), favorites.begin(), favorites.end());
     }
     for (const TangentSavedTabBridge::Row& row : rows) {
@@ -306,6 +311,21 @@ TangentInvariantResult TangentInvariants::Check() {
       }
     }
   }
+  for (const auto& [profile, instances] : live_by_profile) {
+    for (const LiveInstance& instance : instances) {
+      if (!instance.favorite) {
+        continue;
+      }
+      const std::string id = IdOf(instance.contents);
+      const size_t row_count = favorite_row_counts[profile][id];
+      if (row_count != 1u) {
+        AddError(&result,
+                 base::StrCat({"favorites-host tab ", id, " has ",
+                               base::NumberToString(row_count),
+                               " favorite rows; expected exactly one"}));
+      }
+    }
+  }
 
   return result;
 }
@@ -315,9 +335,9 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
   TangentInvariantResult result;
   for (const DisplayContext& context :
        DisplayContextRegistry::GetInstance()->All()) {
-    TangentBrowserView* view =
-        context.viewport_id.empty() ? nullptr
-                                    : ViewForViewport(context.viewport_id);
+    TangentBrowserView* view = context.viewport_id.empty()
+                                   ? nullptr
+                                   : ViewForViewport(context.viewport_id);
     TangentDevToolsDockPresenter* presenter =
         view ? view->devtools_dock_presenter() : nullptr;
     TransplantController* transplant =
@@ -326,8 +346,7 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
       continue;
     }
     for (int pane = 0; pane < 2; ++pane) {
-      content::WebContents* frontend =
-          presenter->BoundFrontendContents(pane);
+      content::WebContents* frontend = presenter->BoundFrontendContents(pane);
       if (!frontend) {
         views::WebView* endpoint = presenter->web_view_for_testing(pane);
         if (endpoint && endpoint->GetVisible()) {
@@ -338,43 +357,38 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
         }
         continue;
       }
-      content::WebContents* inspected =
-          presenter->BoundInspectedContents(pane);
-      const DevToolsDockAttachmentReceipt receipt =
-          presenter->VerifyPane(pane);
+      content::WebContents* inspected = presenter->BoundInspectedContents(pane);
+      const DevToolsDockAttachmentReceipt receipt = presenter->VerifyPane(pane);
       if (!receipt.verified()) {
-        AddError(&result,
-                 base::StrCat({"viewport ", context.viewport_id,
-                               " dock receipt failed pane=",
-                               base::NumberToString(pane)}));
+        AddError(&result, base::StrCat({"viewport ", context.viewport_id,
+                                        " dock receipt failed pane=",
+                                        base::NumberToString(pane)}));
       }
       if (!transplant || transplant->pane_contents(pane) != inspected) {
-        AddError(&result,
-                 base::StrCat({"viewport ", context.viewport_id,
-                               " dock inspected pane mismatch pane=",
-                               base::NumberToString(pane)}));
+        AddError(&result, base::StrCat({"viewport ", context.viewport_id,
+                                        " dock inspected pane mismatch pane=",
+                                        base::NumberToString(pane)}));
         continue;
       }
       const DisplayContext presenting =
           DisplayContextRegistry::GetInstance()->ForContents(inspected);
       if (presenting.viewport_browser != context.viewport_browser ||
           presenting.contents != inspected) {
-        AddError(&result,
-                 base::StrCat({"viewport ", context.viewport_id,
-                               " dock inspected contents not displayed by pane=",
-                               base::NumberToString(pane)}));
+        AddError(
+            &result,
+            base::StrCat({"viewport ", context.viewport_id,
+                          " dock inspected contents not displayed by pane=",
+                          base::NumberToString(pane)}));
       }
       DevToolsWindow* window =
           DevToolsWindow::GetInstanceForInspectedWebContents(inspected);
       DevToolsContentsResizingStrategy strategy;
-      if (!window ||
-          DevToolsWindow::GetInTabWebContents(inspected, &strategy) !=
-              frontend) {
-        AddError(&result,
-                 base::StrCat({"viewport ", context.viewport_id,
-                               " dock frontend has no matching live "
-                               "DevToolsWindow pane=",
-                               base::NumberToString(pane)}));
+      if (!window || DevToolsWindow::GetInTabWebContents(
+                         inspected, &strategy) != frontend) {
+        AddError(&result, base::StrCat({"viewport ", context.viewport_id,
+                                        " dock frontend has no matching live "
+                                        "DevToolsWindow pane=",
+                                        base::NumberToString(pane)}));
       }
     }
   }

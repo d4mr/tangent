@@ -75,6 +75,21 @@ class WiringCompletenessTest(unittest.TestCase):
         result = self.run_checker(root)
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_untracked_non_allowlisted_build_input_fails(self) -> None:
+        root = self.make_fixture()
+        target = root / "chromium/src/chrome/browser/ui/local_only.inc"
+        target.write_text("not reproducible\n")
+        result = self.run_checker(root)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_missing_wired_file_fails(self) -> None:
+        root = self.make_fixture()
+        # The local checkout remains pristine while replay applies "wired".
+        # Missing behavior-only wiring is divergence even though git status
+        # has no modified file to enumerate.
+        result = self.run_checker(root)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_missing_checkout_fails(self) -> None:
         root = self.make_fixture()
         shutil.rmtree(root / "chromium")

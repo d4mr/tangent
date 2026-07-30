@@ -59,8 +59,15 @@ std::optional<SavedSpaceLiveMoveReceipt>
 FavoriteBackend::MoveSavedLiveInstanceBetweenSpaces(const SpaceId&,
                                                     const SpaceId&,
                                                     const ProfileKey&,
-                                                    const TabId&) {
+                                                    const TabId&,
+                                                    std::optional<size_t>) {
   return std::nullopt;
+}
+
+FavoriteLiveResolution FavoriteBackend::ResolveFavoriteLiveInstance(
+    const ProfileKey&,
+    const TabId&) {
+  return {};
 }
 
 void PresentationBackend::BeginModelMutationSuppression() {}
@@ -71,8 +78,7 @@ void PresentationBackend::FailNextReplaceForTesting() {}
 
 void PresentationBackend::FailNextReplaceAndDetachForTesting() {}
 
-bool WorkspaceProjectionSink::PersistCatalogMutation(
-    const WorkspaceSnapshot&) {
+bool WorkspaceProjectionSink::PersistCatalogMutation(const WorkspaceSnapshot&) {
   return true;
 }
 
@@ -225,9 +231,8 @@ void WorkspaceCoordinator::UnbindHost(SpaceId space_id,
           scope);
 }
 
-void WorkspaceCoordinator::EnsureSpaceHost(
-    SpaceId space_id,
-    EnsureSpaceHostCallback callback) {
+void WorkspaceCoordinator::EnsureSpaceHost(SpaceId space_id,
+                                           EnsureSpaceHostCallback callback) {
   const SpaceId scope = space_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceEnsureSpaceHost,
                          weak_factory_.GetWeakPtr(), std::move(space_id),
@@ -306,17 +311,15 @@ void WorkspaceCoordinator::SelectTab(ViewportId viewport_id,
 std::optional<TabSelectionOutcome>
 WorkspaceCoordinator::TrySelectTabSynchronously(ViewportId viewport_id,
                                                 TabId tab_id) {
-  if (dispatching_ ||
-      (pending_rebind_ &&
-       IsBlockedByPendingRebind(std::nullopt, viewport_id))) {
+  if (dispatching_ || (pending_rebind_ &&
+                       IsBlockedByPendingRebind(std::nullopt, viewport_id))) {
     return std::nullopt;
   }
   std::optional<TabSelectionOutcome> outcome;
-  SelectTab(
-      std::move(viewport_id), std::move(tab_id),
-      base::BindOnce([](std::optional<TabSelectionOutcome>* result,
-                        TabSelectionOutcome value) { *result = value; },
-                     &outcome));
+  SelectTab(std::move(viewport_id), std::move(tab_id),
+            base::BindOnce([](std::optional<TabSelectionOutcome>* result,
+                              TabSelectionOutcome value) { *result = value; },
+                           &outcome));
   return outcome;
 }
 
@@ -383,8 +386,41 @@ void WorkspaceCoordinator::ReconcileExternalSavedRowMove(
       base::BindOnce(&WorkspaceCoordinator::ReduceReconcileExternalSavedRowMove,
                      weak_factory_.GetWeakPtr(), std::move(source_space_id),
                      std::move(target_space_id), std::move(tab_id),
-                     std::move(callback)),
+                     std::nullopt, std::move(callback)),
       scope);
+}
+
+std::optional<ExternalSavedRowMoveOutcome>
+WorkspaceCoordinator::TryMoveTabBetweenSpacesSynchronously(
+    SpaceId source_space_id,
+    SpaceId target_space_id,
+    TabId tab_id,
+    std::optional<size_t> target_index) {
+  if (dispatching_ || pending_rebind_) {
+    return std::nullopt;
+  }
+  std::optional<ExternalSavedRowMoveOutcome> outcome;
+  const SpaceId scope = source_space_id;
+  Enqueue(base::BindOnce(
+              &WorkspaceCoordinator::ReduceReconcileExternalSavedRowMove,
+              weak_factory_.GetWeakPtr(), std::move(source_space_id),
+              std::move(target_space_id), std::move(tab_id), target_index,
+              base::BindOnce(
+                  [](std::optional<ExternalSavedRowMoveOutcome>* result,
+                     ExternalSavedRowMoveOutcome value) { *result = value; },
+                  &outcome)),
+          scope);
+  return outcome;
+}
+
+void WorkspaceCoordinator::ReconcileExternalFavoriteRemoval(
+    ProfileKey profile_key,
+    TabId tab_id,
+    FavoriteMutationCallback callback) {
+  Enqueue(base::BindOnce(
+      &WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemoval,
+      weak_factory_.GetWeakPtr(), std::move(profile_key), std::move(tab_id),
+      std::move(callback)));
 }
 
 void WorkspaceCoordinator::Enqueue(base::OnceClosure operation,
@@ -580,10 +616,8 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
           : nullptr;
   const ProfileKey old_profile =
       old_space ? old_space->profile_key : ProfileKey();
-  const DisplayedTab* old_displayed =
-      old_viewport ? old_viewport->active_displayed_tab() : nullptr;
-  const std::optional<TabId> old_tab =
-      old_displayed ? std::make_optional(old_displayed->tab_id) : std::nullopt;
+  const std::optional<DisplayedPresentation> old_presentation =
+      old_viewport ? old_viewport->displayed : std::nullopt;
   const PresentationReplaceResult prepared = presentation_backend_->Replace(
       viewport_id, old_host, std::nullopt, request.seed.profile_key,
       std::nullopt, /*require_target=*/false,
@@ -597,11 +631,8 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
       // Landing was the only acceptable preparation receipt. If a backend
       // violates that contract, explicitly invert the native effect before
       // returning; no candidate catalog row has been inserted yet.
-      const PresentationReplaceResult restored = presentation_backend_->Replace(
-          viewport_id, std::nullopt, old_host, old_profile, old_tab,
-          /*require_target=*/old_tab.has_value(),
-          TabsDisplayedByOtherViewports(viewport_id, old_profile));
-      rollback_failed = !restored.success;
+      rollback_failed = !RestorePresentationReceipt(
+          viewport_id, old_host, old_profile, old_presentation);
     }
     if (rollback_failed) {
       DegradeViewportToLanding(viewport_id,
@@ -644,20 +675,19 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
   // Exact inverse for either candidate rejection or failed durable receipt. The
   // serialized prevalidation makes candidate rejection defensive; an unwritable
   // catalog is an expected effect failure.
-  const PresentationReplaceResult restored = presentation_backend_->Replace(
-      viewport_id, std::nullopt, old_host, old_profile, old_tab,
-      /*require_target=*/old_tab.has_value(),
-      TabsDisplayedByOtherViewports(viewport_id, old_profile));
-  if (!restored.success) {
-    presentation_backend_->Detach(viewport_id);
-    VLOG(1) << "tangent-diag: create-space defensive rollback failed; "
-               "catalog remains unpublished viewport="
-            << viewport_id.value();
+  if (!RestorePresentationReceipt(viewport_id, old_host, old_profile,
+                                  old_presentation)) {
+    DegradeViewportToLanding(viewport_id,
+                             "create-space persistence rollback failed");
+    // Safety publication only: the rejected candidate never enters
+    // authority, but the old claim must be released when its native receipt
+    // can no longer be replayed.
+    PublishIfChanged();
   }
   if (callback) {
-    std::move(callback).Run(
-        committed == Status::kOk ? CreateSpaceOutcome::kPersistenceFailed
-                                 : CreateSpaceOutcome::kInvalidRequest);
+    std::move(callback).Run(committed == Status::kOk
+                                ? CreateSpaceOutcome::kPersistenceFailed
+                                : CreateSpaceOutcome::kInvalidRequest);
   }
 }
 
@@ -750,8 +780,7 @@ void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
   WorkspaceState durable_candidate(state_);
   Status status = durable_candidate.RemoveSpace(space_id);
   if (status == Status::kOk &&
-      !projection_sink_->PersistCatalogMutation(
-          durable_candidate.Snapshot())) {
+      !projection_sink_->PersistCatalogMutation(durable_candidate.Snapshot())) {
     status = Status::kPersistenceFailed;
   }
   if (status != Status::kOk) {
@@ -933,18 +962,15 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
   // receipts. Reject an unwritable catalog before replacing any viewport;
   // the prepared host is then the only effect to retire.
   WorkspaceState durable_candidate(state_);
-  const Status durable_status =
-      durable_candidate.CommitRebindSpaceProfile(
-          request.space_id, request.new_profile_key, prepared.host->handle,
-          request.affected_viewports, {});
+  const Status durable_status = durable_candidate.CommitRebindSpaceProfile(
+      request.space_id, request.new_profile_key, prepared.host->handle,
+      request.affected_viewports, {});
   if (durable_status != Status::kOk ||
-      !projection_sink_->PersistCatalogMutation(
-          durable_candidate.Snapshot())) {
+      !projection_sink_->PersistCatalogMutation(durable_candidate.Snapshot())) {
     host_backend_->RetireHost(prepared.host->handle);
     RebindSpaceProfileResult failed;
-    failed.status = durable_status == Status::kOk
-                        ? Status::kPersistenceFailed
-                        : durable_status;
+    failed.status = durable_status == Status::kOk ? Status::kPersistenceFailed
+                                                  : durable_status;
     FinishRebind(generation, std::move(failed));
     return;
   }
@@ -1180,8 +1206,8 @@ void WorkspaceCoordinator::ReduceEnsureSpaceHost(
   profile_loader_->Load(
       profile_key,
       base::BindOnce(
-          [](base::WeakPtr<WorkspaceCoordinator> coordinator,
-             SpaceId space_id, bool success) {
+          [](base::WeakPtr<WorkspaceCoordinator> coordinator, SpaceId space_id,
+             bool success) {
             if (coordinator) {
               const SpaceId scope = space_id;
               coordinator->Enqueue(
@@ -1202,8 +1228,8 @@ void WorkspaceCoordinator::OnEnsureSpaceHostProfileLoaded(SpaceId space_id,
     return;
   }
   if (!success || !space || space->profile_key != pending->second.profile_key) {
-    FinishEnsureSpaceHost(space_id, success ? Status::kStaleRequest
-                                            : Status::kProfileLoadFailed);
+    FinishEnsureSpaceHost(
+        space_id, success ? Status::kStaleRequest : Status::kProfileLoadFailed);
     return;
   }
   if (space->host) {
@@ -1215,8 +1241,8 @@ void WorkspaceCoordinator::OnEnsureSpaceHostProfileLoaded(SpaceId space_id,
   host_backend_->PrepareSpace(
       space_id, profile_key,
       base::BindOnce(
-          [](base::WeakPtr<WorkspaceCoordinator> coordinator,
-             SpaceId space_id, HostPreparationResult result) {
+          [](base::WeakPtr<WorkspaceCoordinator> coordinator, SpaceId space_id,
+             HostPreparationResult result) {
             if (coordinator) {
               const SpaceId scope = space_id;
               coordinator->Enqueue(
@@ -1257,8 +1283,8 @@ void WorkspaceCoordinator::OnEnsureSpaceHostPrepared(
     FinishEnsureSpaceHost(space_id, Status::kOk);
     return;
   }
-  const Status status = state_.BindHost(
-      space_id, pending->second.profile_key, prepared.host->handle);
+  const Status status = state_.BindHost(space_id, pending->second.profile_key,
+                                        prepared.host->handle);
   if (status != Status::kOk) {
     host_backend_->RetireHost(prepared.host->handle);
   } else {
@@ -1912,6 +1938,36 @@ void WorkspaceCoordinator::DegradeViewportToLanding(
           << " state_status=" << static_cast<int>(status);
 }
 
+bool WorkspaceCoordinator::RestorePresentationReceipt(
+    const ViewportId& viewport_id,
+    std::optional<HostHandle> old_host,
+    const ProfileKey& profile_key,
+    const std::optional<DisplayedPresentation>& receipt) {
+  if (!receipt || std::holds_alternative<RemoteActive>(*receipt)) {
+    return presentation_backend_->Detach(viewport_id);
+  }
+
+  std::optional<TabId> required_tab;
+  if (const auto* single = std::get_if<DisplayedTab>(&*receipt)) {
+    required_tab = single->tab_id;
+  } else if (const auto* split = std::get_if<DisplayedSplit>(&*receipt)) {
+    required_tab = split->panes[split->active_pane].tab_id;
+  }
+  CHECK(required_tab);
+  const PresentationReplaceResult restored = presentation_backend_->Replace(
+      viewport_id, std::nullopt, old_host, profile_key, required_tab,
+      /*require_target=*/true,
+      TabsDisplayedByOtherViewports(viewport_id, profile_key));
+  if (!restored.success) {
+    return false;
+  }
+  if (const auto* single = std::get_if<DisplayedTab>(&*receipt)) {
+    return restored.displayed_tab == *single && !restored.displayed_split;
+  }
+  const auto* split = std::get_if<DisplayedSplit>(&*receipt);
+  return split && restored.displayed_split == *split && !restored.displayed_tab;
+}
+
 void WorkspaceCoordinator::ReduceSetFavorite(
     SpaceId space_id,
     std::string saved_id,
@@ -2014,6 +2070,7 @@ void WorkspaceCoordinator::ReduceReconcileExternalSavedRowMove(
     SpaceId source_space_id,
     SpaceId target_space_id,
     TabId tab_id,
+    std::optional<size_t> target_index,
     ExternalSavedRowMoveCallback callback) {
   const auto finish = [&callback](ExternalSavedRowMoveOutcome outcome) {
     if (callback) {
@@ -2056,7 +2113,7 @@ void WorkspaceCoordinator::ReduceReconcileExternalSavedRowMove(
   }
   const std::optional<SavedSpaceLiveMoveReceipt> receipt =
       favorite_backend_->MoveSavedLiveInstanceBetweenSpaces(
-          source_space_id, target_space_id, profile_key, tab_id);
+          source_space_id, target_space_id, profile_key, tab_id, target_index);
   favorite_backend_->EndProjectionSuppression(profile_key);
   favorite_backend_->SyncSavedTabs(profile_key);
   if (!receipt || receipt->source_space_id != source_space_id ||
@@ -2066,6 +2123,115 @@ void WorkspaceCoordinator::ReduceReconcileExternalSavedRowMove(
     return;
   }
   finish(ExternalSavedRowMoveOutcome::kCommitted);
+}
+
+void WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemoval(
+    ProfileKey profile_key,
+    TabId tab_id,
+    FavoriteMutationCallback callback) {
+  const auto finish = [&callback](FavoriteMutationOutcome outcome) {
+    if (callback) {
+      std::move(callback).Run(outcome);
+    }
+  };
+  if (profile_key.value().empty() || tab_id.value().empty()) {
+    finish(FavoriteMutationOutcome::kInvalidRequest);
+    return;
+  }
+
+  const FavoriteLiveResolution resolved =
+      favorite_backend_->ResolveFavoriteLiveInstance(profile_key, tab_id);
+  if (!resolved.success) {
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(FavoriteMutationOutcome::kInvalidRequest);
+    return;
+  }
+  if (!resolved.has_live_instance || !resolved.live_is_favorite) {
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(FavoriteMutationOutcome::kCommitted);
+    return;
+  }
+
+  // Row removal preserves live page state by demoting into the best
+  // same-profile product context: the claimant's space, then the focused
+  // viewport's space, then catalog order. This choice is made once before
+  // effects and carried through the transaction.
+  const WorkspaceSnapshot snapshot = state_.Snapshot();
+  std::optional<SpaceId> target_space_id;
+  const ViewportRecord* displayed =
+      state_.DisplayingViewport(profile_key, tab_id);
+  if (displayed && displayed->committed_space_id) {
+    target_space_id = displayed->committed_space_id;
+  }
+  if (!target_space_id) {
+    for (const ViewportRecord& viewport : snapshot.viewports) {
+      const SpaceRecord* space =
+          viewport.committed_space_id
+              ? state_.FindSpace(*viewport.committed_space_id)
+              : nullptr;
+      if (viewport.focused && space && space->profile_key == profile_key) {
+        target_space_id = space->id;
+        break;
+      }
+    }
+  }
+  if (!target_space_id) {
+    for (const SpaceRecord& space : snapshot.spaces) {
+      if (space.profile_key == profile_key) {
+        target_space_id = space.id;
+        break;
+      }
+    }
+  }
+  const SpaceRecord* target =
+      target_space_id ? state_.FindSpace(*target_space_id) : nullptr;
+  if (!target) {
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(FavoriteMutationOutcome::kTargetPreparationFailed);
+    return;
+  }
+
+  const FavoriteTargetPreparation prepared =
+      favorite_backend_->PrepareTargetHost(target->id, profile_key,
+                                           /*favorite=*/false);
+  if (!prepared.success ||
+      (prepared.space_host &&
+       (prepared.space_host->space_id != target->id ||
+        prepared.space_host->profile_key != profile_key ||
+        (target->host && target->host != prepared.space_host->handle)))) {
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(FavoriteMutationOutcome::kTargetPreparationFailed);
+    return;
+  }
+  if (!favorite_backend_->BeginProjectionSuppression(profile_key)) {
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(FavoriteMutationOutcome::kProjectionSuppressionFailed);
+    return;
+  }
+
+  const bool activate_target = displayed && displayed->focused;
+  const std::optional<FavoriteLiveMoveReceipt> receipt =
+      favorite_backend_->MoveLiveInstance(target->id, profile_key, tab_id,
+                                          /*favorite=*/false, activate_target);
+  if (!receipt || receipt->space_id != target->id ||
+      receipt->profile_key != profile_key || receipt->tab_id != tab_id ||
+      receipt->moved_to_favorite) {
+    favorite_backend_->EndProjectionSuppression(profile_key);
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(FavoriteMutationOutcome::kLiveMoveFailed);
+    return;
+  }
+
+  RecordDisplayedFavoriteHostKind(profile_key, tab_id, /*favorite=*/false);
+  if (prepared.space_host && !state_.FindSpace(target->id)->host) {
+    CHECK_EQ(
+        state_.BindHost(target->id, profile_key, prepared.space_host->handle),
+        Status::kOk);
+  }
+  PublishIfChanged();
+  favorite_backend_->EndProjectionSuppression(profile_key);
+  favorite_backend_->SyncSavedTabs(profile_key);
+  finish(FavoriteMutationOutcome::kCommitted);
 }
 
 void WorkspaceCoordinator::ReduceRemoveSavedRow(

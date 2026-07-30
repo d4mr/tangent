@@ -68,6 +68,7 @@ using workspace::DisplayedSplit;
 using workspace::DisplayedTab;
 using workspace::FavoriteHostSelectionReceipt;
 using workspace::FavoriteLiveMoveReceipt;
+using workspace::FavoriteLiveResolution;
 using workspace::FavoriteRowResolution;
 using workspace::HostHandle;
 using workspace::HostPreparationResult;
@@ -340,7 +341,8 @@ std::optional<SavedSpaceLiveMoveReceipt> MoveTabModelBetweenSpaceHosts(
     const SpaceId& source_space_id,
     const SpaceId& target_space_id,
     const ProfileKey& profile_key,
-    const TabId& tab_id) {
+    const TabId& tab_id,
+    std::optional<size_t> requested_target_index) {
   if (!source || !target || source == target ||
       source->profile() != target->profile()) {
     return std::nullopt;
@@ -355,12 +357,15 @@ std::optional<SavedSpaceLiveMoveReceipt> MoveTabModelBetweenSpaceHosts(
   if (source_index == TabStripModel::kNoTab) {
     return std::nullopt;
   }
+  const size_t insertion_index =
+      std::min(requested_target_index.value_or(target_model->count()),
+               static_cast<size_t>(target_model->count()));
   SavedSpaceLiveMoveReceipt receipt{source_space_id,
                                     target_space_id,
                                     profile_key,
                                     tab_id,
                                     static_cast<size_t>(source_index),
-                                    static_cast<size_t>(target_model->count()),
+                                    insertion_index,
                                     CaptureSelection(source_model),
                                     CaptureSelection(target_model)};
   std::unique_ptr<tabs::TabModel> tab =
@@ -368,8 +373,8 @@ std::optional<SavedSpaceLiveMoveReceipt> MoveTabModelBetweenSpaceHosts(
   if (!tab) {
     return std::nullopt;
   }
-  target_model->InsertDetachedTabAt(target_model->count(), std::move(tab),
-                                    AddTabTypes::ADD_NONE);
+  target_model->InsertDetachedTabAt(static_cast<int>(insertion_index),
+                                    std::move(tab), AddTabTypes::ADD_NONE);
   const int target_index = target_model->GetIndexOfWebContents(contents);
   if (target_index != TabStripModel::kNoTab) {
     receipt.target_index = static_cast<size_t>(target_index);
@@ -942,16 +947,45 @@ class ProductionFavoriteBackend : public workspace::FavoriteBackend {
     return {true, matches == 1, live_host == target};
   }
 
+  FavoriteLiveResolution ResolveFavoriteLiveInstance(
+      const ProfileKey& profile_key,
+      const TabId& tab_id) override {
+    Profile* profile = LoadedProfileForKey(profile_key.value());
+    if (!profile) {
+      return {};
+    }
+    TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+    Browser* live_host = nullptr;
+    size_t matches = 0;
+    for (const auto& [space_id, host] : service->LiveSpaceHosts()) {
+      if (host->profile() == profile && ResolveTabInHost(host, tab_id)) {
+        live_host = host;
+        ++matches;
+      }
+    }
+    Browser* favorites =
+        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
+    if (ResolveTabInHost(favorites, tab_id)) {
+      live_host = favorites;
+      ++matches;
+    }
+    if (matches > 1) {
+      return {};
+    }
+    return {true, matches == 1, matches == 1 && live_host == favorites};
+  }
+
   std::optional<SavedSpaceLiveMoveReceipt> MoveSavedLiveInstanceBetweenSpaces(
       const SpaceId& source_space_id,
       const SpaceId& target_space_id,
       const ProfileKey& profile_key,
-      const TabId& tab_id) override {
+      const TabId& tab_id,
+      std::optional<size_t> target_index) override {
     TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
     return MoveTabModelBetweenSpaceHosts(
         service->SpaceHostBrowser(source_space_id.value()),
         service->SpaceHostBrowser(target_space_id.value()), source_space_id,
-        target_space_id, profile_key, tab_id);
+        target_space_id, profile_key, tab_id, target_index);
   }
 
   void SyncSavedTabs(const ProfileKey& profile_key) override {
@@ -2046,7 +2080,7 @@ TangentWorkspaceService::TrySelectTabSynchronously(
     const std::string& tab_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return coordinator_->TrySelectTabSynchronously(ViewportId(viewport_id),
-                                                  TabId(tab_id));
+                                                 TabId(tab_id));
 }
 
 void TangentWorkspaceService::CreateSplit(const std::string& viewport_id,
@@ -2100,6 +2134,27 @@ void TangentWorkspaceService::ReconcileExternalSavedRowMove(
   coordinator_->ReconcileExternalSavedRowMove(
       SpaceId(source_space_id), SpaceId(target_space_id), TabId(tab_id),
       std::move(callback));
+}
+
+std::optional<workspace::ExternalSavedRowMoveOutcome>
+TangentWorkspaceService::TryMoveTabBetweenSpacesSynchronously(
+    const std::string& source_space_id,
+    const std::string& target_space_id,
+    const std::string& tab_id,
+    std::optional<size_t> target_index) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return coordinator_->TryMoveTabBetweenSpacesSynchronously(
+      SpaceId(source_space_id), SpaceId(target_space_id), TabId(tab_id),
+      target_index);
+}
+
+void TangentWorkspaceService::ReconcileExternalFavoriteRemoval(
+    const std::string& profile_key,
+    const std::string& tab_id,
+    FavoriteMutationCallback callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->ReconcileExternalFavoriteRemoval(
+      ProfileKey(profile_key), TabId(tab_id), std::move(callback));
 }
 
 std::string TangentWorkspaceService::CommittedSpaceId(

@@ -149,8 +149,7 @@ class TangentWorkspaceService {
   void UnbindHost(const std::string& space_id,
                   workspace::HostHandle expected_host,
                   StatusCallback callback = {});
-  void EnsureSpaceHost(const std::string& space_id,
-                       StatusCallback callback);
+  void EnsureSpaceHost(const std::string& space_id, StatusCallback callback);
 
   // Viewport lifecycle.
   void RegisterViewport(const std::string& viewport_id,
@@ -214,6 +213,14 @@ class TangentWorkspaceService {
       const std::string& target_space_id,
       const std::string& tab_id,
       ExternalSavedRowMoveCallback callback = {});
+  std::optional<workspace::ExternalSavedRowMoveOutcome>
+  TryMoveTabBetweenSpacesSynchronously(const std::string& source_space_id,
+                                       const std::string& target_space_id,
+                                       const std::string& tab_id,
+                                       std::optional<size_t> target_index);
+  void ReconcileExternalFavoriteRemoval(const std::string& profile_key,
+                                        const std::string& tab_id,
+                                        FavoriteMutationCallback callback = {});
 
   // Read facades over the runtime authority. All fail closed (empty/null).
   std::optional<workspace::SpaceRecord> FindSpace(

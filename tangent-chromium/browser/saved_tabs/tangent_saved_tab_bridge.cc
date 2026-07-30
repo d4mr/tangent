@@ -8,6 +8,7 @@
 
 #include "base/auto_reset.h"
 #include "base/check.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
 #include "base/logging.h"
@@ -133,7 +134,8 @@ TangentSavedTabBridge* TangentSavedTabBridge::GetForProfile(Profile* profile) {
 }
 
 TangentSavedTabBridge::TangentSavedTabBridge(Profile* profile)
-    : model_(BookmarkModelFactory::GetForBrowserContext(profile)) {
+    : model_(BookmarkModelFactory::GetForBrowserContext(profile)),
+      profile_key_(profile->GetBaseName().AsUTF8Unsafe()) {
   if (!model_) {
     state_ = State::kDestroyed;
     return;
@@ -616,6 +618,38 @@ void TangentSavedTabBridge::BookmarkNodeRemoved(
   if (RefreshRootValidityAndNotify()) {
     return;
   }
+  const bool externally_initiated =
+      !favorite_projection_suppressed_ && !bookmark_mutation_in_progress_;
+  const std::optional<base::Uuid> tab_id = TabUuidOf(node);
+  if (externally_initiated && node->is_url() && tab_id &&
+      LocationOf(parent).kind == BoundaryLocation::Kind::kFavorites) {
+    RemovedFavoriteReceipt receipt{node->uuid(),     parent->uuid(), old_index,
+                                   node->GetTitle(), node->url(),    {}};
+    if (const bookmarks::BookmarkNode::MetaInfoMap* meta_info =
+            node->GetMetaInfoMap()) {
+      receipt.meta_info = *meta_info;
+    }
+    if (pending_external_removal_count_++ == 0) {
+      BeginProjectionSuppression();
+    }
+    projection_invalid_ = true;
+    TangentWorkspaceService::GetInstance()->ReconcileExternalFavoriteRemoval(
+        profile_key_, tab_id->AsLowercaseString(),
+        base::BindOnce(
+            [](base::WeakPtr<TangentSavedTabBridge> bridge,
+               RemovedFavoriteReceipt receipt,
+               workspace::FavoriteMutationOutcome outcome) {
+              base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                  FROM_HERE,
+                  base::BindOnce(
+                      &TangentSavedTabBridge::CompleteExternalFavoriteRemoval,
+                      bridge, std::move(receipt),
+                      outcome ==
+                          workspace::FavoriteMutationOutcome::kCommitted));
+            },
+            weak_factory_.GetWeakPtr(), std::move(receipt)));
+    return;
+  }
   if (IsInTangentSubtree(parent)) {
     NotifyChanged();
   }
@@ -639,18 +673,17 @@ void TangentSavedTabBridge::BookmarkNodeMoved(
   const bool externally_initiated =
       !favorite_projection_suppressed_ && !bookmark_mutation_in_progress_;
   const bool crosses_favorite_boundary =
-      moved->is_url() && old_location.kind != new_location.kind &&
+      old_location.kind != new_location.kind &&
       (old_location.kind == BoundaryLocation::Kind::kFavorites ||
        new_location.kind == BoundaryLocation::Kind::kFavorites) &&
       (old_location.kind == BoundaryLocation::Kind::kSpace ||
        new_location.kind == BoundaryLocation::Kind::kSpace);
   const bool crosses_space_boundary =
-      moved->is_url() && old_location.kind == BoundaryLocation::Kind::kSpace &&
+      old_location.kind == BoundaryLocation::Kind::kSpace &&
       new_location.kind == BoundaryLocation::Kind::kSpace &&
       old_location.space_id != new_location.space_id;
   if ((crosses_favorite_boundary || crosses_space_boundary) &&
       externally_initiated) {
-    const std::optional<base::Uuid> tab_id = TabUuidOf(moved);
     // All overlapping external moves share one observer barrier. A per-move
     // bool lets the first completion expose later transactions' unverified
     // BookmarkModel parents.
@@ -661,6 +694,19 @@ void TangentSavedTabBridge::BookmarkNodeMoved(
     const base::Uuid saved_id = moved->uuid();
     const base::Uuid old_parent_id = old_parent->uuid();
     const base::Uuid expected_parent_id = new_parent->uuid();
+    if (moved->is_folder()) {
+      // A folder move is one hostile write spanning an arbitrary subtree.
+      // Partial descendant reconciliation would create mixed BookmarkModel /
+      // live-host ownership, so reject the whole boundary crossing and replay
+      // its exact parent/index receipt under the shared emission barrier.
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE,
+          base::BindOnce(&TangentSavedTabBridge::CompleteExternalBookmarkMove,
+                         weak_factory_.GetWeakPtr(), saved_id, old_parent_id,
+                         old_index, expected_parent_id, /*committed=*/false));
+      return;
+    }
+    const std::optional<base::Uuid> tab_id = TabUuidOf(moved);
     if (!tab_id) {
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE,
@@ -743,12 +789,52 @@ void TangentSavedTabBridge::CompleteExternalBookmarkMove(
                << saved_id;
   }
   --pending_external_move_count_;
-  projection_invalid_ =
-      !root_was_valid_ || pending_external_move_count_ > 0;
+  projection_invalid_ = !root_was_valid_ || pending_external_move_count_ > 0 ||
+                        pending_external_removal_count_ > 0;
   NotifyChanged();
   if (pending_external_move_count_ == 0) {
     EndProjectionSuppression();
   }
+}
+
+void TangentSavedTabBridge::CompleteExternalFavoriteRemoval(
+    RemovedFavoriteReceipt receipt,
+    bool committed) {
+  CHECK_GT(pending_external_removal_count_, 0u);
+  if (!committed && !RestoreExternalFavoriteRemoval(receipt)) {
+    LOG(ERROR) << "tangent-diag: external favorite removal rollback failed "
+                  "because its receipt is stale "
+               << receipt.saved_id;
+  }
+  --pending_external_removal_count_;
+  projection_invalid_ = !root_was_valid_ || pending_external_move_count_ > 0 ||
+                        pending_external_removal_count_ > 0;
+  NotifyChanged();
+  if (pending_external_removal_count_ == 0) {
+    EndProjectionSuppression();
+  }
+}
+
+bool TangentSavedTabBridge::RestoreExternalFavoriteRemoval(
+    const RemovedFavoriteReceipt& receipt) {
+  const bookmarks::BookmarkNode* parent = NodeByUuid(receipt.parent_id);
+  if (!model_ || !parent || !parent->is_folder() ||
+      NodeByUuid(receipt.saved_id) ||
+      receipt.old_index > parent->children().size()) {
+    return false;
+  }
+  // The bookmark deletion was already observed. If live demotion cannot
+  // commit, replay the complete row receipt (identity, parent/index, content,
+  // and synced meta_info) instead of leaving a rowless favorites-host tab.
+  base::AutoReset<bool> internal_add(&bookmark_mutation_in_progress_, true);
+  const bookmarks::BookmarkNode* restored =
+      model_->AddURL(parent, receipt.old_index, receipt.title, receipt.url,
+                     &receipt.meta_info, std::nullopt, receipt.saved_id,
+                     /*added_by_user=*/false);
+  return restored && restored->uuid() == receipt.saved_id &&
+         restored->parent() == parent &&
+         parent->GetIndexOf(restored) ==
+             std::optional<size_t>(receipt.old_index);
 }
 
 bool TangentSavedTabBridge::RestoreExternalBookmarkMove(

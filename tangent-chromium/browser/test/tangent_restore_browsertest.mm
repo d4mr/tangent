@@ -16,8 +16,8 @@
 #include "base/run_loop.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/prefs/session_startup_pref.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -25,13 +25,16 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "tangent/browser/test/tangent_browser_test_base.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
+#include "net/test/embedded_test_server/http_request.h"
+#include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
+#include "tangent/browser/test/tangent_browser_test_base.h"
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -62,11 +65,21 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
  protected:
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
+    embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+        [](const net::test_server::HttpRequest& request)
+            -> std::unique_ptr<net::test_server::HttpResponse> {
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_code(net::HTTP_OK);
+          response->set_content_type("text/html");
+          response->set_content("<html><title>Tangent restore</title></html>");
+          return response;
+        }));
+    ASSERT_TRUE(embedded_test_server()->Start());
     BrowserView* browser_view =
         BrowserView::GetBrowserViewForBrowser(browser());
-    view_ = browser_view
-                ? views::AsViewClass<TangentBrowserView>(browser_view)
-                : nullptr;
+    view_ = browser_view ? views::AsViewClass<TangentBrowserView>(browser_view)
+                         : nullptr;
     ASSERT_NE(view_, nullptr);
     if (view_->viewport_id().empty()) {
       view_->InitializeWorkspaceViewportForTesting();
@@ -115,16 +128,19 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
 
   std::string AddTab(Browser* host, const GURL& url, bool foreground) {
     chrome::AddTabAt(host, url, -1, foreground);
-    content::WebContents* contents =
-        host->tab_strip_model()->GetWebContentsAt(
-            host->tab_strip_model()->count() - 1);
+    content::WebContents* contents = host->tab_strip_model()->GetWebContentsAt(
+        host->tab_strip_model()->count() - 1);
+    // A transient WebContents with no committed NavigationEntry is not a
+    // restorable tab. Await the owned test-server receipt so PRE proves
+    // SessionService persistence, not merely in-memory strip occupancy.
+    EXPECT_TRUE(content::WaitForLoadStop(contents));
+    EXPECT_EQ(contents->GetLastCommittedURL(), url);
     return TangentTabId::GetOrCreate(contents).AsLowercaseString();
   }
 
   void SelectSpace(const std::string& space_id) {
     base::test::TestFuture<SelectionOutcome> result;
-    service_->SelectSpace(view_->viewport_id(), space_id,
-                          result.GetCallback());
+    service_->SelectSpace(view_->viewport_id(), space_id, result.GetCallback());
     ASSERT_EQ(result.Get(), SelectionOutcome::kCommitted);
   }
 
@@ -159,8 +175,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   // pref, the session file is not treated as restorable and the replayed
   // hosts come back tabless (standard Chromium PRE_ restore-test pattern).
   SessionStartupPref::SetStartupPref(
-      browser()->profile(),
-      SessionStartupPref(SessionStartupPref::LAST));
+      browser()->profile(), SessionStartupPref(SessionStartupPref::LAST));
   AddSpace(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
   AddSpace(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
   Browser* first_host = CreateAndBindHost(kFirstSpaceId);
@@ -169,30 +184,29 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   ASSERT_NE(second_host, nullptr);
 
   const std::string first_tab =
-      AddTab(first_host, GURL("https://restore-alpha.test/one"),
+      AddTab(first_host, embedded_test_server()->GetURL("/alpha/one"),
              /*foreground=*/true);
-  AddTab(first_host, GURL("https://restore-alpha.test/two"),
+  AddTab(first_host, embedded_test_server()->GetURL("/alpha/two"),
          /*foreground=*/false);
   const std::string second_tab =
-      AddTab(second_host, GURL("https://restore-beta.test/one"),
+      AddTab(second_host, embedded_test_server()->GetURL("/beta/one"),
              /*foreground=*/true);
-  AddTab(second_host, GURL("https://restore-beta.test/two"),
+  AddTab(second_host, embedded_test_server()->GetURL("/beta/two"),
          /*foreground=*/false);
 
   SelectSpace(kFirstSpaceId);
   SelectTab(first_tab);
 
-  const base::Uuid first_space_uuid =
-      base::Uuid::ParseLowercase(kFirstSpaceId);
+  const base::Uuid first_space_uuid = base::Uuid::ParseLowercase(kFirstSpaceId);
   const base::Uuid first_tab_uuid = base::Uuid::ParseLowercase(first_tab);
-  const std::optional<base::Uuid> saved_id = saved_->AddRow(
-      first_space_uuid, kFirstSpaceName,
-      GURL("https://restore-alpha.test/one"), u"Favorite across restart",
-      std::nullopt, first_tab_uuid);
+  const std::optional<base::Uuid> saved_id =
+      saved_->AddRow(first_space_uuid, kFirstSpaceName,
+                     embedded_test_server()->GetURL("/alpha/one"),
+                     u"Favorite across restart", std::nullopt, first_tab_uuid);
   ASSERT_TRUE(saved_id);
   base::test::TestFuture<FavoriteMutationOutcome> favorited;
-  service_->SetFavorite(kFirstSpaceId, saved_id->AsLowercaseString(),
-                        first_tab, true, favorited.GetCallback());
+  service_->SetFavorite(kFirstSpaceId, saved_id->AsLowercaseString(), first_tab,
+                        true, favorited.GetCallback());
   ASSERT_EQ(favorited.Get(), FavoriteMutationOutcome::kCommitted);
 
   const base::Uuid second_space_uuid =
@@ -200,8 +214,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   const std::optional<base::Uuid> folder = saved_->CreateFolder(
       second_space_uuid, kSecondSpaceName, u"Restore Folder");
   ASSERT_TRUE(folder);
-  ASSERT_TRUE(
-      saved_->SetFolderIcon(second_space_uuid, *folder, kFolderIcon));
+  ASSERT_TRUE(saved_->SetFolderIcon(second_space_uuid, *folder, kFolderIcon));
 
   // Drive the second host through the same production presentation stack.
   SelectSpace(kSecondSpaceId);
@@ -231,8 +244,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   SelectSpace(kFirstSpaceId);
   SelectSpace(kSecondSpaceId);
   base::RunLoop().RunUntilIdle();
-  ASSERT_TRUE(
-      service_->IsProfileRestoreCompleteForTesting(profile_key_));
+  ASSERT_TRUE(service_->IsProfileRestoreCompleteForTesting(profile_key_));
 
   Browser* first_host = service_->SpaceHostBrowser(kFirstSpaceId);
   Browser* second_host = service_->SpaceHostBrowser(kSecondSpaceId);
@@ -287,8 +299,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
       ASSERT_TRUE(tab_id->is_valid());
       ++live_tab_count;
       EXPECT_TRUE(live_tab_ids.insert(tab_id->AsLowercaseString()).second)
-          << "duplicate TangentTabId "
-          << tab_id->AsLowercaseString();
+          << "duplicate TangentTabId " << tab_id->AsLowercaseString();
     }
   }
   EXPECT_EQ(space_host_count[kFirstSpaceId], 1);
@@ -297,33 +308,27 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
     EXPECT_EQ(count, 1) << "duplicate restored host for " << space_id;
   }
   EXPECT_EQ(favorites_host_count, 1);
-  // KNOWN GAP (task: hidden-host tab persistence proof): in this harness the
-  // replayed space hosts come back TABLESS — either the browser-test quit
-  // path skips the session flush real quits perform, or hidden-host tab
-  // persistence is genuinely broken. This PRE_ test is the reproducer; the
-  // live runtime-matrix restart cell decides which. Until then the counts
-  // are recorded, not asserted — every structural fact above (catalog,
-  // one-host-per-space, favorite membership + lazy materialization, no
-  // duplicate identities, restore gate, invariants) stays hard.
-  LOG(WARNING) << "tangent-diag: restored host tab counts first="
-               << first_host->tab_strip_model()->count()
-               << " second=" << second_host->tab_strip_model()->count()
-               << " favorites=" << favorites_host->tab_strip_model()->count()
-               << " live=" << live_tab_count;
+  // PRE created four live tabs. Favoriting moved one from the first space
+  // host into the favorites host, so exact post-restart ownership is 1+2+1.
+  // Counts are the non-vacuous persistence receipt; iterating surviving tabs
+  // alone would pass after losing every original space tab.
+  EXPECT_EQ(first_host->tab_strip_model()->count(), 1);
+  EXPECT_EQ(second_host->tab_strip_model()->count(), 2);
   EXPECT_EQ(favorites_host->tab_strip_model()->count(), 1);
+  EXPECT_EQ(live_tab_count, 4u);
 
   const std::vector<TangentSavedTabBridge::Row> favorites =
       saved_->FavoriteRows();
   ASSERT_EQ(favorites.size(), 1u);
   ASSERT_TRUE(favorites.front().tab_id.is_valid());
   EXPECT_NE(TangentTabId::FindInModel(favorites_host->tab_strip_model(),
-                                     favorites.front().tab_id),
+                                      favorites.front().tab_id),
             nullptr);
 
   const std::vector<TangentSavedTabBridge::Row> rows =
       saved_->RowsForSpace(base::Uuid::ParseLowercase(kSecondSpaceId));
-  auto folder = std::ranges::find_if(
-      rows, [](const TangentSavedTabBridge::Row& row) {
+  auto folder =
+      std::ranges::find_if(rows, [](const TangentSavedTabBridge::Row& row) {
         return row.is_folder && row.title == u"Restore Folder";
       });
   ASSERT_NE(folder, rows.end());
