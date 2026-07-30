@@ -207,6 +207,15 @@ bool BoostRegistry::Save(std::string* error) {
     *error = "Boost storage is unavailable.";
     return false;
   }
+  if (boosts_.size() > kMaxBoostRows ||
+      std::ranges::any_of(boosts_, [](const Boost& boost) {
+        return boost.origin.size() > kMaxBoostOriginBytes ||
+               boost.css.size() > kMaxBoostCssBytes ||
+               boost.js.size() > kMaxBoostJsBytes;
+      })) {
+    *error = "Boost changes exceed the durable storage limits.";
+    return false;
+  }
 
   base::ListValue boosts;
   for (const Boost& boost : boosts_) {
@@ -224,6 +233,14 @@ bool BoostRegistry::Save(std::string* error) {
       base::WriteJsonWithOptions(root, base::JSONWriter::OPTIONS_PRETTY_PRINT);
   if (!json) {
     *error = "Boost data could not be serialized.";
+    return false;
+  }
+  // A successful mutation receipt promises the next process can load the
+  // complete vector. Reject before the atomic replacement when aggregate JSON
+  // crosses the loader's bound; otherwise one ordinary edit can make every
+  // previously durable Boost disappear on restart.
+  if (json->size() > kMaxBoostFileBytes) {
+    *error = "Boost changes exceed the durable storage limits.";
     return false;
   }
   const bool wrote =

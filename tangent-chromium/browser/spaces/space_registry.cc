@@ -222,6 +222,32 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
   return catalog;
 }
 
+bool ParsedCatalogMatchesSnapshot(
+    const SpaceRegistry::LoadedCatalog& parsed,
+    const workspace::WorkspaceSnapshot& snapshot,
+    std::string_view startup_active_space_id) {
+  if (parsed.startup_active_space_id != startup_active_space_id ||
+      parsed.spaces.size() != snapshot.spaces.size()) {
+    return false;
+  }
+  for (size_t index = 0; index < snapshot.spaces.size(); ++index) {
+    const Space& loaded = parsed.spaces[index];
+    const workspace::SpaceRecord& expected = snapshot.spaces[index];
+    if (UuidToString(loaded.id) != expected.id.value() ||
+        loaded.profile_key != expected.profile_key.value() ||
+        loaded.name != expected.name || loaded.icon != expected.icon ||
+        loaded.theme_colors != expected.theme_colors ||
+        loaded.theme_grain != expected.theme_grain ||
+        loaded.theme_appearance != expected.theme_appearance ||
+        loaded.theme_translucency != expected.theme_translucency ||
+        loaded.theme_sidebar_glass != expected.theme_sidebar_glass ||
+        loaded.theme_palette_glass != expected.theme_palette_glass) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 ProfileDeletionRebindQueue::ProfileDeletionRebindQueue(Operation operation)
@@ -667,12 +693,26 @@ bool SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot,
   }
   base::DictValue root;
   root.Set("spaces", std::move(spaces));
-  root.Set("active_space", startup_active_space_id_);
+  if (!startup_active_space_id_.empty()) {
+    root.Set("active_space", startup_active_space_id_);
+  }
 
   std::optional<std::string> json =
       base::WriteJsonWithOptions(root, base::JSONWriter::OPTIONS_PRETTY_PRINT);
   if (!json) {
     *error = "catalog serialization failed";
+    return false;
+  }
+  // The atomic write is the catalog transaction's durable receipt. Verify the
+  // exact bytes through the startup parser before they can replace the prior
+  // file: a successful rename must never persist a representation that a
+  // fresh process would discard wholesale.
+  bool structurally_valid = false;
+  LoadedCatalog parsed = ParseCatalog(*json, &structurally_valid);
+  if (!structurally_valid ||
+      !ParsedCatalogMatchesSnapshot(parsed, snapshot,
+                                    startup_active_space_id_)) {
+    *error = "serialized catalog does not round-trip through startup loader";
     return false;
   }
   const bool written =

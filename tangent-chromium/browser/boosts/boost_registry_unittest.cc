@@ -125,6 +125,35 @@ TEST(BoostRegistryTest, OversizedFileIsRejectedBeforeJsonParsing) {
   EXPECT_TRUE(registry->boosts().empty());
 }
 
+TEST(BoostRegistryTest,
+     MutationCannotCommitAFileThatTheNextProcessRejectsWholesale) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath path = temp_dir.GetPath().Append("TangentBoosts.json");
+  std::unique_ptr<BoostRegistry> registry =
+      BoostRegistry::CreateForTesting(path, {});
+  const std::string css(800 * 1024, 'x');
+
+  for (int index = 0; index < 5; ++index) {
+    const BoostMutationReceipt receipt = registry->SetBoost(
+        "https://site-" + std::to_string(index) + ".example", css, "", true);
+    ASSERT_EQ(receipt.status, BoostMutationStatus::kCommitted)
+        << receipt.error;
+  }
+  const BoostMutationReceipt rejected = registry->SetBoost(
+      "https://site-5.example", css, "", true);
+  EXPECT_EQ(rejected.status, BoostMutationStatus::kFailed);
+  EXPECT_EQ(registry->boosts().size(), 5u);
+  registry.reset();
+
+  // The failed sixth mutation must leave the prior atomic file intact and
+  // fully loadable by a fresh process.
+  registry = BoostRegistry::CreateForTesting(path, {});
+  EXPECT_EQ(registry->boosts().size(), 5u);
+  EXPECT_NE(registry->FindByOrigin("https://site-0.example"), nullptr);
+  EXPECT_EQ(registry->FindByOrigin("https://site-5.example"), nullptr);
+}
+
 TEST(BoostRegistryOriginRoutingTest,
      MutationNeverTargetsAnotherOriginsActivePage) {
   EXPECT_TRUE(BoostOriginMatchesUrl("https://target.example",

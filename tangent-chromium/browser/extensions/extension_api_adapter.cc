@@ -893,7 +893,10 @@ std::optional<bool> TangentExtensionApi::MoveWithinLogicalWindow(
     if (!requested_window ||
         !ProfileMatches(requested, requested_window->profile.get(),
                         include_incognito)) {
-      return std::nullopt;
+      // The source id is already recognized as Tangent. An unavailable
+      // logical destination is therefore an explicit failure, never license
+      // for stock tabs.move to detach it into a physical viewport tabstrip.
+      return false;
     }
     destination = requested_window->id;
   }

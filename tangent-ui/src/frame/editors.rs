@@ -3,14 +3,25 @@
 use super::*;
 use crate::host_event::HostEvent;
 
-fn begin_boost_save(editor: &mut crate::state::BoostEditor) -> Option<(u64, String, String, bool)> {
+fn begin_boost_save(editor: &mut crate::state::BoostEditor) -> Option<HostEvent> {
     let generation = editor.begin_save()?;
-    Some((
+    let event = HostEvent::BoostSaved {
         generation,
-        editor.origin.clone(),
-        editor.css.clone(),
-        editor.enabled,
-    ))
+        origin: editor.origin.clone(),
+        css: editor.css.clone(),
+        enabled: editor.enabled,
+    };
+    if event
+        .to_json()
+        .is_none_or(|json| json.len() > crate::host_event::MAX_WIRE_BYTES)
+    {
+        // The host rejects oversized JSON before dispatch, so no receipt can
+        // exist. Undo the local pending state at the same ingress seam instead
+        // of wedging every later save/toggle until the editor is reopened.
+        assert!(editor.finish_mutation(generation, false));
+        return None;
+    }
+    Some(event)
 }
 
 impl BrowserFrame {
@@ -60,13 +71,8 @@ impl BrowserFrame {
             let mut state = self.state.borrow_mut();
             state.boost_editor.as_mut().and_then(begin_boost_save)
         };
-        if let Some((generation, origin, css, enabled)) = payload {
-            self.emit(HostEvent::BoostSaved {
-                generation,
-                origin,
-                css,
-                enabled,
-            });
+        if let Some(event) = payload {
+            self.emit(event);
         }
         cx.notify();
     }
@@ -363,7 +369,9 @@ mod tests {
         assert_eq!(editor.seeded_css, "body {}");
         assert!(editor.saved_flash.is_none());
         assert_ne!(editor.css, editor.seeded_css);
-        let generation = payload.unwrap().0;
+        let HostEvent::BoostSaved { generation, .. } = payload.unwrap() else {
+            unreachable!("begin_boost_save only constructs BoostSaved");
+        };
         assert!(editor.finish_mutation(generation, true));
         assert_eq!(editor.seeded_css, editor.css);
         assert!(editor.saved_flash.is_some());
@@ -392,5 +400,23 @@ mod tests {
         assert!(editor.enabled);
         assert!(editor.finish_mutation(toggle_generation, false));
         assert!(editor.enabled);
+    }
+
+    #[test]
+    fn oversized_save_never_arms_a_pending_mutation_the_host_cannot_receive() {
+        let mut editor = crate::state::BoostEditor {
+            origin: "https://example.test".into(),
+            css: "x".repeat(1024 * 1024),
+            enabled: true,
+            seeded_css: String::new(),
+            opened_at: std::time::Instant::now(),
+            saved_flash: None,
+            next_mutation_generation: 0,
+            pending_mutation: None,
+        };
+
+        assert!(begin_boost_save(&mut editor).is_none());
+        assert!(editor.pending_mutation.is_none());
+        assert_ne!(editor.css, editor.seeded_css);
     }
 }

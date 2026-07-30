@@ -11,6 +11,39 @@ CHECKER = Path(__file__).with_name("check-extension-contract-wiring.py")
 
 
 class ExtensionContractWiringTest(unittest.TestCase):
+    GATEWAYS = [
+        "ShouldRejectWindowCreate",
+        "ShouldRejectWindowUpdate",
+        "ShouldRejectWindowRemove",
+        "MoveWithinLogicalWindow",
+        "PreflightLogicalTabMoves",
+        "CreateAllWindowValues",
+        "MaterializeLogicalWindow",
+    ]
+
+    @staticmethod
+    def edits_source(
+        replacements: list[str], sentinels: list[str] | None = None
+    ) -> str:
+        if sentinels is None:
+            sentinels = ["installed"] * len(replacements)
+        edits = [
+            ("stock.cc", f"old-{index}", replacement, sentinel)
+            for index, (replacement, sentinel) in enumerate(
+                zip(replacements, sentinels, strict=True)
+            )
+        ]
+        return f"EDITS = {edits!r}\n"
+
+    def assert_contract_failure(
+        self, result: subprocess.CompletedProcess[str], expected: str
+    ) -> None:
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertNotIn("cannot parse literal EDITS", output)
+        self.assertIn("extension contract wiring is incomplete", output)
+        self.assertIn(expected, output)
+
     def make_fixture(self) -> Path:
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
@@ -21,7 +54,7 @@ class ExtensionContractWiringTest(unittest.TestCase):
         )
         shutil.copy2(CHECKER, root / "scripts" / CHECKER.name)
         (root / "tangent-chromium" / "patches" / "apply-wiring.py").write_text(
-            "# no stock call sites\n"
+            "EDITS = []\n"
         )
         # Definitions are deliberately present: a wiring checker must prove
         # stock call sites, not confuse unused gateway implementations for use.
@@ -51,7 +84,7 @@ class ExtensionContractWiringTest(unittest.TestCase):
             text=True,
             capture_output=True,
         )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_contract_failure(result, "windows.create rejection")
 
     def test_windows_remove_definition_without_callsite_fails(self) -> None:
         root = self.make_fixture()
@@ -59,14 +92,11 @@ class ExtensionContractWiringTest(unittest.TestCase):
             root / "tangent-chromium" / "patches" / "apply-wiring.py"
         )
         wiring.write_text(
-            "\n".join(
+            self.edits_source(
                 [
-                    "ShouldRejectWindowCreate",
-                    "ShouldRejectWindowUpdate",
-                    "MoveWithinLogicalWindow",
-                    "PreflightLogicalTabMoves",
-                    "CreateAllWindowValues",
-                    "MaterializeLogicalWindow",
+                    f"tangent::TangentExtensionApi::{gateway}();"
+                    for gateway in self.GATEWAYS
+                    if gateway != "ShouldRejectWindowRemove"
                 ]
             )
         )
@@ -76,22 +106,18 @@ class ExtensionContractWiringTest(unittest.TestCase):
             text=True,
             capture_output=True,
         )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_contract_failure(result, "windows.remove rejection")
 
     def test_all_gateway_names_as_sentinels_without_callsites_fail(self) -> None:
         root = self.make_fixture()
         wiring = root / "tangent-chromium" / "patches" / "apply-wiring.py"
         wiring.write_text(
-            "\n".join(
+            self.edits_source(
+                ["stock code without a Tangent call"] * len(self.GATEWAYS),
                 [
-                    'sentinel = "ShouldRejectWindowCreate"',
-                    'sentinel = "ShouldRejectWindowUpdate"',
-                    'sentinel = "ShouldRejectWindowRemove"',
-                    'sentinel = "MoveWithinLogicalWindow"',
-                    'sentinel = "PreflightLogicalTabMoves"',
-                    'sentinel = "CreateAllWindowValues"',
-                    'sentinel = "MaterializeLogicalWindow"',
-                ]
+                    f"tangent::TangentExtensionApi::{gateway}("
+                    for gateway in self.GATEWAYS
+                ],
             )
         )
         result = subprocess.run(
@@ -100,7 +126,7 @@ class ExtensionContractWiringTest(unittest.TestCase):
             text=True,
             capture_output=True,
         )
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assert_contract_failure(result, "tabs.move destination routing")
 
 
 if __name__ == "__main__":

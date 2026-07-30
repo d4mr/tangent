@@ -4,6 +4,7 @@
 
 #include <string>
 
+#include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
@@ -82,6 +83,43 @@ TEST(SpaceRegistryTest, OversizedCatalogIsRejectedBeforeJsonParsing) {
 
   EXPECT_FALSE(valid);
   EXPECT_TRUE(parsed.spaces.empty());
+}
+
+TEST(SpaceRegistryTest,
+     RejectedRenameCannotOverwriteCatalogWithUnreadableSnapshot) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath storage_path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  std::unique_ptr<SpaceRegistry> registry =
+      SpaceRegistry::CreateForTesting(storage_path, {});
+
+  workspace::WorkspaceSnapshot snapshot;
+  snapshot.revision = 1;
+  snapshot.spaces.push_back(
+      {workspace::SpaceId("11111111-1111-4111-8111-111111111111"),
+       workspace::ProfileKey("Default"), "Personal", "phosphor:house"});
+  snapshot.spaces.push_back(
+      {workspace::SpaceId("22222222-2222-4222-8222-222222222222"),
+       workspace::ProfileKey("Default"), "Work", "phosphor:briefcase"});
+  std::string error;
+  ASSERT_TRUE(registry->PersistSnapshotNow(snapshot, &error)) << error;
+
+  workspace::WorkspaceSnapshot unreadable_candidate = snapshot;
+  unreadable_candidate.revision = 2;
+  unreadable_candidate.spaces[1].name.assign(1025, 'x');
+  EXPECT_FALSE(
+      registry->PersistSnapshotNow(unreadable_candidate, &error));
+  registry.reset();
+
+  // A rejected candidate must leave the prior atomic file intact, and a fresh
+  // process must hydrate every row from that exact persisted representation.
+  registry = SpaceRegistry::CreateForTesting(storage_path, {});
+  SpaceRegistry::LoadedCatalog loaded =
+      registry->TakeLoadedCatalogForHydration();
+  ASSERT_EQ(loaded.spaces.size(), 2u);
+  EXPECT_EQ(loaded.spaces[0].name, "Personal");
+  EXPECT_EQ(loaded.spaces[1].name, "Work");
 }
 
 TEST(SpaceRegistryTest,

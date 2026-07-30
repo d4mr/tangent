@@ -23,11 +23,13 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
@@ -54,6 +56,7 @@
 #include "components/split_tabs/split_tab_id.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "extensions/browser/api_test_utils.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/display_context.h"
@@ -741,6 +744,62 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(second_view->transplant_controller()->pane_count(), 0u);
   EXPECT_EQ(second_view->ProjectCommittedSurfaceForTesting(),
             TangentBrowserView::CommittedSurface::kLanding);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    ExtensionMoveCurrentWithoutCommittedSpaceNeverFallsThroughToStock) {
+  const std::string foreground_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string background_space =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* foreground_host = AddBoundSpace(foreground_space);
+  Browser* background_host = AddBoundSpace(background_space);
+  ASSERT_NE(foreground_host, nullptr);
+  ASSERT_NE(background_host, nullptr);
+  const std::string background_tab =
+      AddTab(background_host, /*foreground=*/true);
+  SelectSpace(foreground_space);
+  base::RunLoop().RunUntilIdle();
+
+  // Removing only the committed foreground space leaves a visible Landing
+  // viewport with no logical current window while the background space and
+  // its authoritative host remain live.
+  base::test::TestFuture<Status> removed;
+  service_->RemoveSpace(foreground_space, removed.GetCallback());
+  ASSERT_EQ(removed.Get(), Status::kOk);
+  ASSERT_FALSE(Record()->committed_space_id);
+  ASSERT_TRUE(TangentExtensionApi::Present(view_->viewport_id()));
+
+  content::WebContents* background_contents = TangentTabId::FindInModel(
+      background_host->tab_strip_model(),
+      base::Uuid::ParseLowercase(background_tab));
+  ASSERT_NE(background_contents, nullptr);
+  const int extension_tab_id =
+      TangentExtensionApi::LogicalTabId(background_contents);
+  ASSERT_GT(extension_tab_id, 0);
+
+  scoped_refptr<extensions::TabsMoveFunction> move =
+      base::MakeRefCounted<extensions::TabsMoveFunction>();
+  const std::string error = extensions::api_test_utils::RunFunctionAndReturnError(
+      move.get(),
+      base::StringPrintf("[%d,{\"windowId\":%d,\"index\":0}]",
+                         extension_tab_id,
+                         extension_misc::kCurrentWindowId),
+      browser()->profile());
+  EXPECT_FALSE(error.empty());
+
+  // A recognized logical id must produce an explicit Tangent failure. Falling
+  // through lets stock code eject it into the Landing viewport's physical
+  // TabStripModel, violating one-space/one-host ownership.
+  EXPECT_EQ(TangentTabId::FindInModel(
+                background_host->tab_strip_model(),
+                base::Uuid::ParseLowercase(background_tab)),
+            background_contents);
+  EXPECT_EQ(browser()->tab_strip_model()->GetIndexOfWebContents(
+                background_contents),
+            TabStripModel::kNoTab);
   ExpectSystemInvariants();
 }
 

@@ -11,6 +11,10 @@
 
 use serde::Serialize;
 
+/// Exact GPUI→host JSON envelope bound enforced by
+/// `tangent_gpui_event_router.h::kMaxGpuiEventBytes`.
+pub const MAX_WIRE_BYTES: usize = 1024 * 1024;
+
 /// Trackpad haptic patterns (`NSHapticFeedbackManager` on the host side).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
