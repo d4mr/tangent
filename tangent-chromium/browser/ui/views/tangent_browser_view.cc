@@ -4916,15 +4916,13 @@ void TangentBrowserView::SyncExtensionActionsToGpui() {
     SetExtensionActionsGpuiMac(gpui_handle_, {});
     return;
   }
-  // Per-tab action state (title/badge/popup/icon) keys off the EFFECTIVE
-  // active tab's session id (the transplanted foreign tab when one is shown)
-  // — the same TabID ExtensionAction uses — but only when that tab actually
-  // belongs to the displayed profile: mid-switch mismatches (and the empty
-  // state) resolve to kDefaultTabId, the global defaults.
+  // Per-tab action state (title/badge/popup/icon) keys off the one
+  // extension-visible identity gateway. Tangent tabs use their logical tab
+  // id; non-Tangent tabs retain Chromium's SessionID fallback.
   int tab_id = extensions::ExtensionAction::kDefaultTabId;
   if (content::WebContents* active = EffectiveActiveWebContents()) {
     if (Profile::FromBrowserContext(active->GetBrowserContext()) == profile) {
-      tab_id = sessions::SessionTabHelper::IdForTab(active).id();
+      tab_id = extensions::ExtensionTabUtil::GetTabId(active);
     }
   }
 
@@ -6296,7 +6294,7 @@ void TangentBrowserView::HandleExtensionActionClicked(
       extensions::ExtensionActionManager::Get(profile);
   extensions::ExtensionAction* action =
       action_manager ? action_manager->GetExtensionAction(*extension) : nullptr;
-  int tab_id = sessions::SessionTabHelper::IdForTab(web_contents).id();
+  int tab_id = extensions::ExtensionTabUtil::GetTabId(web_contents);
   const bool wants_popup =
       show_action == extensions::ExtensionAction::ShowAction::kShowPopup ||
       (action && action->HasPopup(tab_id));

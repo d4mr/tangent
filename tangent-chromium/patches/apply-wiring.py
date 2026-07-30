@@ -1794,6 +1794,44 @@ EDITS = [
         "}\n",
         "TangentExtensionApi::LogicalTabId",
     ),
+    # ExtensionAction values are extension-visible per-tab facts. Tangent
+    # stores them under the logical tab id emitted by ExtensionTabUtil, so
+    # every consumer and cleanup path must read through that same gateway.
+    (
+        "chrome/browser/extensions/extension_action_runner.cc",
+        "  int tab_id = sessions::SessionTabHelper::IdForTab(web_contents()).id();\n",
+        "  // Tangent: ExtensionAction values use extension-visible tab identity.\n"
+        "  int tab_id = ExtensionTabUtil::GetTabId(web_contents());\n",
+        "Tangent: ExtensionAction values use extension-visible tab identity",
+    ),
+    (
+        "chrome/browser/extensions/extension_action_dispatcher.cc",
+        "  const SessionID tab_id = sessions::SessionTabHelper::IdForTab(web_contents);\n"
+        "  content::BrowserContext* browser_context = web_contents->GetBrowserContext();\n",
+        "  const int tab_id = ExtensionTabUtil::GetTabId(web_contents);\n"
+        "  content::BrowserContext* browser_context = web_contents->GetBrowserContext();\n",
+        "const int tab_id = ExtensionTabUtil::GetTabId(web_contents)",
+    ),
+    (
+        "chrome/browser/extensions/extension_action_dispatcher.cc",
+        "      extension_action->ClearAllValuesForTab(tab_id.id());\n",
+        "      extension_action->ClearAllValuesForTab(tab_id);\n",
+        "ClearAllValuesForTab(tab_id);",
+    ),
+    (
+        "chrome/browser/extensions/extension_action_dispatcher.cc",
+        "        extension_action->ClearDeclarativeValuesForTab(tab_id.id());\n",
+        "        extension_action->ClearDeclarativeValuesForTab(tab_id);\n",
+        "ClearDeclarativeValuesForTab(tab_id);",
+    ),
+    (
+        "chrome/browser/extensions/extension_context_menu_model.cc",
+        "             extension_action_->HasPopup(\n"
+        "                 sessions::SessionTabHelper::IdForTab(web_contents).id()) &&\n",
+        "             extension_action_->HasPopup(\n"
+        "                 ExtensionTabUtil::GetTabId(web_contents)) &&\n",
+        "ExtensionTabUtil::GetTabId(web_contents))",
+    ),
     (
         "chrome/browser/extensions/extension_tab_util.cc",
         "  ScrubTabForExtension(extension, contents, &tab_object, scrub_tab_behavior);\n",

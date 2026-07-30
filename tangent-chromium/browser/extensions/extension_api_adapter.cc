@@ -396,33 +396,31 @@ class ProductionProjectionSource final
         CommittedContextsForSpace(space);
     state.focused = !committed.empty() && committed.front().focused;
 
-    if (!host) {
-      return state;
-    }
-    TabStripModel* model = host->tab_strip_model();
-    // window.active is the HOST's active tab (window = Space): activation
-    // follows the focused viewport, and two viewports
-    // committed to one space share ONE logical window with ONE active tab —
-    // the accepted reduction of the ruling. There is no per-viewport active
-    // override anymore.
-    const int active_index = model->active_index();
-    if (active_index != TabStripModel::kNoTab) {
-      state.active_index = static_cast<size_t>(active_index);
-    }
-    state.tabs.reserve(static_cast<size_t>(model->count()) + 1);
-    for (int i = 0; i < model->count(); ++i) {
-      ExtensionTopology::DerivedTabFacts facts;
-      facts.contents = model->GetWebContentsAt(i);
-      facts.is_favorite = false;
-      tabs::TabInterface* tab = model->GetTabAtIndex(i);
-      facts.pinned = model->IsTabPinned(i);
-      facts.highlighted = model->IsTabSelected(i);
-      facts.group_id = GroupId(tab);
-      facts.split_id = SplitId(tab);
-      if (tabs::TabInterface* opener = model->GetOpenerOfTabAt(i)) {
-        facts.opener_contents = opener->GetContents();
+    if (host) {
+      TabStripModel* model = host->tab_strip_model();
+      // window.active is the HOST's active tab (window = Space): activation
+      // follows the focused viewport, and two viewports committed to one space
+      // share ONE logical window with ONE active tab. There is no per-viewport
+      // active override.
+      const int active_index = model->active_index();
+      if (active_index != TabStripModel::kNoTab) {
+        state.active_index = static_cast<size_t>(active_index);
       }
-      state.tabs.push_back(std::move(facts));
+      state.tabs.reserve(static_cast<size_t>(model->count()) + 1);
+      for (int i = 0; i < model->count(); ++i) {
+        ExtensionTopology::DerivedTabFacts facts;
+        facts.contents = model->GetWebContentsAt(i);
+        facts.is_favorite = false;
+        tabs::TabInterface* tab = model->GetTabAtIndex(i);
+        facts.pinned = model->IsTabPinned(i);
+        facts.highlighted = model->IsTabSelected(i);
+        facts.group_id = GroupId(tab);
+        facts.split_id = SplitId(tab);
+        if (tabs::TabInterface* opener = model->GetOpenerOfTabAt(i)) {
+          facts.opener_contents = opener->GetContents();
+        }
+        state.tabs.push_back(std::move(facts));
+      }
     }
     // Displayed FAVORITE instance (docs/extension-model.md): while any viewport
     // committed to this space displays a favorite, the space's logical window
