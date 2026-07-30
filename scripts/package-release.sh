@@ -413,6 +413,31 @@ require_clean_revision() {
     fi
 }
 
+check_gateway_preconditions() {
+    local root="$1"
+    [ -d "$root/chromium/src" ] \
+        || { fail "Chromium checkout missing at $root/chromium/src"; return 1; }
+    [ -x "$root/scripts/build-chromium.sh" ] \
+        || { fail "build gateway missing at $root/scripts/build-chromium.sh"; return 1; }
+    [ -f "$root/scripts/check-wiring-complete.py" ] \
+        || { fail "captured-wiring gate missing at $root/scripts/check-wiring-complete.py"; return 1; }
+    grep -F 'TANGENT_BUILD_DIR' "$root/scripts/build-chromium.sh" >/dev/null \
+        || {
+            fail "build-chromium.sh cannot select an isolated release output."
+            return 1
+        }
+    grep -F 'BUILD_TARGETS' "$root/scripts/build-chromium.sh" >/dev/null \
+        || {
+            fail "build-chromium.sh cannot build both Chrome and its macOS packaging tools in one invocation."
+            return 1
+        }
+    [ -f "$root/tangent-chromium/crash/features.gni" ] \
+        || {
+            fail "source tree lacks the reviewed Crashpad GN configuration. Merge the release-pipeline crash wiring before packaging."
+            return 1
+        }
+}
+
 make_manifest() {
     local dmg="$1"
     local manifest="$2"
@@ -472,6 +497,83 @@ run_self_test() {
     SELF_TEST_ROOT="$(mktemp -d "$TASK_TMP_ROOT/tangent-package-self-test.XXXXXX")"
     local test_root="$SELF_TEST_ROOT"
     trap cleanup_self_test EXIT INT TERM
+
+    local fake_source="$test_root/source"
+    mkdir -p "$fake_source/chromium/src" "$fake_source/scripts" \
+        "$fake_source/tangent-chromium/crash"
+    touch "$fake_source/scripts/build-chromium.sh"
+    chmod +x "$fake_source/scripts/build-chromium.sh"
+    printf '%s\n' 'TANGENT_BUILD_DIR=1' 'BUILD_TARGETS=1' \
+        >"$fake_source/scripts/build-chromium.sh"
+    touch "$fake_source/tangent-chromium/crash/features.gni"
+    if check_gateway_preconditions "$fake_source" \
+        2>"$test_root/preconditions.err"; then
+        fail "self-test: gateway accepted a missing captured-wiring gate"
+        return 1
+    fi
+    grep -F "captured-wiring gate missing" "$test_root/preconditions.err" \
+        >/dev/null \
+        || fail "self-test: missing gateway precondition was not named"
+    touch "$fake_source/scripts/check-wiring-complete.py"
+    check_gateway_preconditions "$fake_source"
+
+    rmdir "$fake_source/chromium/src"
+    if check_gateway_preconditions "$fake_source" \
+        2>"$test_root/missing-checkout.err"; then
+        fail "self-test: gateway accepted a missing Chromium checkout"
+        return 1
+    fi
+    grep -F "Chromium checkout missing" "$test_root/missing-checkout.err" \
+        >/dev/null \
+        || fail "self-test: missing Chromium checkout was not named"
+    mkdir -p "$fake_source/chromium/src"
+
+    chmod -x "$fake_source/scripts/build-chromium.sh"
+    if check_gateway_preconditions "$fake_source" \
+        2>"$test_root/missing-build-gateway.err"; then
+        fail "self-test: gateway accepted a non-executable build gateway"
+        return 1
+    fi
+    grep -F "build gateway missing" \
+        "$test_root/missing-build-gateway.err" >/dev/null \
+        || fail "self-test: missing build gateway was not named"
+    chmod +x "$fake_source/scripts/build-chromium.sh"
+
+    printf '%s\n' 'BUILD_TARGETS=1' \
+        >"$fake_source/scripts/build-chromium.sh"
+    if check_gateway_preconditions "$fake_source" \
+        2>"$test_root/missing-build-dir.err"; then
+        fail "self-test: gateway accepted missing isolated-output wiring"
+        return 1
+    fi
+    grep -F "cannot select an isolated release output" \
+        "$test_root/missing-build-dir.err" >/dev/null \
+        || fail "self-test: missing isolated-output wiring was not named"
+
+    printf '%s\n' 'TANGENT_BUILD_DIR=1' \
+        >"$fake_source/scripts/build-chromium.sh"
+    if check_gateway_preconditions "$fake_source" \
+        2>"$test_root/missing-build-targets.err"; then
+        fail "self-test: gateway accepted missing Packaging build wiring"
+        return 1
+    fi
+    grep -F "cannot build both Chrome" \
+        "$test_root/missing-build-targets.err" >/dev/null \
+        || fail "self-test: missing Packaging build wiring was not named"
+    printf '%s\n' 'TANGENT_BUILD_DIR=1' 'BUILD_TARGETS=1' \
+        >"$fake_source/scripts/build-chromium.sh"
+
+    rm "$fake_source/tangent-chromium/crash/features.gni"
+    if check_gateway_preconditions "$fake_source" \
+        2>"$test_root/missing-crash-wiring.err"; then
+        fail "self-test: gateway accepted missing Crashpad configuration"
+        return 1
+    fi
+    grep -F "reviewed Crashpad GN configuration" \
+        "$test_root/missing-crash-wiring.err" >/dev/null \
+        || fail "self-test: missing Crashpad configuration was not named"
+    touch "$fake_source/tangent-chromium/crash/features.gni"
+    check_gateway_preconditions "$fake_source"
 
     local release_root="$test_root/releases"
     mkdir -p "$release_root"
@@ -624,6 +726,7 @@ PY
     echo "  - missing Developer ID reaches and stops at signing"
     echo "  - universal and beta requests stop"
     echo "  - dirty source cannot acquire a commit-only release receipt"
+    echo "  - every source-tree precondition fails closed under mutation"
     echo "  - signer refuses a missing version and projects the supplied value"
     echo "  - both bundle version fields are stamped from supplied authority values"
     echo "  - candidate manifests pass when valid and fail when malformed"
@@ -669,27 +772,7 @@ case "$ARTIFACT_BASE_URL" in
         ;;
 esac
 
-[ -d "$SOURCE_ROOT/chromium/src" ] \
-    || { fail "Chromium checkout missing at $SOURCE_ROOT/chromium/src"; exit 1; }
-[ -x "$SOURCE_ROOT/scripts/build-chromium.sh" ] \
-    || { fail "W6 build gateway missing at $SOURCE_ROOT/scripts/build-chromium.sh"; exit 1; }
-[ -f "$SOURCE_ROOT/scripts/check-wiring-complete.py" ] \
-    || { fail "captured-wiring gate missing at $SOURCE_ROOT/scripts/check-wiring-complete.py"; exit 1; }
-grep -F 'TANGENT_BUILD_DIR' "$SOURCE_ROOT/scripts/build-chromium.sh" >/dev/null \
-    || {
-        fail "source tree lacks W5/W6 integration: build-chromium.sh cannot select an isolated release output. Merge the code and release-pipeline branches before packaging."
-        exit 1
-    }
-grep -F 'BUILD_TARGETS' "$SOURCE_ROOT/scripts/build-chromium.sh" >/dev/null \
-    || {
-        fail "source tree's build gateway cannot build both Chrome and its macOS Packaging tools in one invocation. Merge W5 before packaging."
-        exit 1
-    }
-[ -f "$SOURCE_ROOT/tangent-chromium/crash/features.gni" ] \
-    || {
-        fail "source tree lacks the reviewed Crashpad GN configuration. Merge the release-pipeline crash wiring before packaging."
-        exit 1
-    }
+check_gateway_preconditions "$SOURCE_ROOT"
 
 echo "==> Gate: committed source authority"
 require_clean_revision "$SOURCE_ROOT" "source tree"
