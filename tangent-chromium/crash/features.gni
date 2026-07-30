@@ -1,0 +1,18 @@
+# Crashpad endpoint and consent gate.
+#
+# The URL may be compiled into a build while uploads remain disabled. Enabling
+# is a separate D9 owner transition because Chromium's stock non-Google client
+# correctly returns false from GetCollectStatsConsent().
+declare_args() {
+  tangent_crash_report_url = ""
+  tangent_crash_reporting_enabled = false
+
+  # W5 appends the exact output of tangent-version.py. This is empty in dev
+  # builds rather than falling back to a second authored version.
+  tangent_release_version = ""
+}
+
+assert(
+    !tangent_crash_reporting_enabled ||
+        tangent_crash_report_url == "https://crash.tangent.place/v1/crashes",
+    "D9: crash reporting may only be enabled for the reviewed Tangent endpoint")
