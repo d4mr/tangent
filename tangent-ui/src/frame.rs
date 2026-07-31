@@ -2130,6 +2130,7 @@ impl Render for BrowserFrame {
                     let island = island_shadow_surface(viewport_size, sidebar_width, edge);
                     let bands = island_shadow_bands(viewport_size, island);
                     let shadows = theme.island_shadow();
+                    let island_edge = theme.island_edge();
                     div().absolute().inset_0().children(
                         bands
                             .into_iter()
@@ -2154,6 +2155,16 @@ impl Render for BrowserFrame {
                                             .w(island.size.width)
                                             .h(island.size.height)
                                             .rounded(radius)
+                                            // A hairline as well as the drop:
+                                            // the shadow is black at ~3.5%
+                                            // effective on a dark frame and
+                                            // simply cannot be seen there, so
+                                            // the page card had no edge at
+                                            // all. The border steps away from
+                                            // the frame on the manifold, so it
+                                            // reads on either polarity.
+                                            .border_1()
+                                            .border_color(island_edge)
                                             .shadow(shadows.clone()),
                                     )
                             }),

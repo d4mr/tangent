@@ -1251,6 +1251,33 @@ impl Theme {
         vec![self.shadow_xs()]
     }
 
+    /// The visible boundary between the sidebar and the page card.
+    ///
+    /// `island_shadow` alone cannot do this job. It is BLACK at
+    /// `shadow_color.a * 0.16`, which on a dark frame is 0.22 * 0.16 = 3.5%
+    /// black over an already-dark surface -- invisible, which is exactly how
+    /// it looked. A shadow can only separate on one polarity: darkening reads
+    /// against a light frame and disappears against a dark one.
+    pub fn island_edge(&self) -> Hsla {
+        let frame = Oklch::from_hsla(self.frame_base);
+        // Target a CONTRAST, not a lightness delta. A fixed step of 0.14 L
+        // gave Lc 9.7 on Midnight -- the same mistake as a flat floor, because
+        // equal lightness steps are not equally visible at different points on
+        // the axis. Walk away from the frame until the separation is real.
+        const EDGE_LC: f32 = 22.0;
+        let toward = if frame.l > 0.5 { 0.0_f32 } else { 1.0 };
+        let mut edge_l = frame.l;
+        let steps = 96;
+        for step in 1..=steps {
+            let t = step as f32 / steps as f32;
+            edge_l = frame.l + (toward - frame.l) * t;
+            if oklch::worst_case_lc(frame.l, 1.0, edge_l) >= EDGE_LC {
+                break;
+            }
+        }
+        oklch::constrain(edge_l, 0.30, frame.h_deg).to_hsla()
+    }
+
     /// Elevation for floating panels (command palette, menus).
     pub fn panel_shadow(&self) -> Vec<BoxShadow> {
         vec![BoxShadow {
@@ -1888,6 +1915,31 @@ mod tests {
                     "primary {p:.1} is weaker than secondary {sec:.1} / muted {m:.1} \
                      at surface {s:.3} ({app:?})"
                 );
+            }
+        }
+    }
+
+    /// The page card must have a VISIBLE edge on every preset. The drop shadow
+    /// alone is black at ~3.5% effective on a dark frame, which is why the
+    /// boundary vanished there; a shadow can only separate on one polarity.
+    #[test]
+    fn the_island_edge_is_visible_on_every_preset() {
+        for preset in &PRESETS {
+            let theme = Theme::resolve(&preset.space_theme());
+            let frame_l = Oklch::from_hsla(theme.frame_base).l;
+            let edge_l = Oklch::from_hsla(theme.island_edge()).l;
+            let separation = oklch::worst_case_lc(frame_l, 1.0, edge_l);
+            assert!(
+                separation >= 18.0,
+                "{}: island edge Lc {separation:.1} against its frame is not a \
+                 visible boundary",
+                preset.name
+            );
+            // And it must step AWAY from the frame, not toward it.
+            if frame_l > 0.5 {
+                assert!(edge_l < frame_l, "{}: edge should darken", preset.name);
+            } else {
+                assert!(edge_l > frame_l, "{}: edge should lighten", preset.name);
             }
         }
     }
