@@ -169,6 +169,14 @@ class SpaceRegistry : public ProfileManagerObserver {
   // untouched and must prevent the candidate WorkspaceState from committing.
   bool PersistSnapshotNow(const workspace::WorkspaceSnapshot& snapshot,
                           std::string* error);
+  // True when startup could not parse the existing catalog, so every
+  // replacement is refused to keep a bad read from destroying real spaces.
+  // Callers must distinguish this from an IO failure when telling a user what
+  // happened: nothing they do to the disk will help.
+  bool durable_authority_unestablished() const {
+    return durable_authority_unestablished_;
+  }
+
   const PersistenceReceipt& persistence_receipt() const {
     return persistence_receipt_;
   }

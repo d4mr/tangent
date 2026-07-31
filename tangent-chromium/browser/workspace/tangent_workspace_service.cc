@@ -1704,16 +1704,20 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
 // RebindExtensionActionsToDisplayedProfile.
 class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
  public:
-  bool PersistCatalogMutation(const WorkspaceSnapshot& snapshot) override {
+  workspace::CatalogPersistOutcome PersistCatalogMutation(
+      const WorkspaceSnapshot& snapshot) override {
     const WorkspaceSnapshot durable =
         workspace::DurableCatalogSnapshot(snapshot);
     std::string error;
-    if (SpaceRegistry::GetInstance()->PersistSnapshotNow(durable, &error)) {
-      return true;
+    SpaceRegistry* registry = SpaceRegistry::GetInstance();
+    if (registry->PersistSnapshotNow(durable, &error)) {
+      return workspace::CatalogPersistOutcome::kCommitted;
     }
     LOG(ERROR) << "tangent-diag: rejecting workspace catalog transaction: "
                << error;
-    return false;
+    return registry->durable_authority_unestablished()
+               ? workspace::CatalogPersistOutcome::kAuthorityUnestablished
+               : workspace::CatalogPersistOutcome::kWriteFailed;
   }
 
   void Publish(const WorkspaceSnapshot& snapshot) override {

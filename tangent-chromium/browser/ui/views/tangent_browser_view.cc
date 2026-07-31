@@ -2402,12 +2402,22 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
                                                nullptr);
               return;
             }
+            // Each branch names a DIFFERENT thing the user can do. Collapsing
+            // the catalog-unreadable case into the disk-access wording sent a
+            // real alpha report chasing file permissions when the actual
+            // cause was a durable schema change; the copy has to be
+            // reportable, not merely apologetic.
             const std::string error =
                 outcome == workspace::CreateSpaceOutcome::kProfileLoadFailed
                     ? "That profile couldn’t be loaded. Try another profile."
+                : outcome == workspace::CreateSpaceOutcome::kCatalogUnreadable
+                    ? "Tangent couldn’t read your saved Spaces, so it won’t "
+                      "overwrite them. Nothing you do here will fix it — "
+                      "please report this and quote "
+                      "TANGENT-CATALOG-UNREADABLE."
                 : outcome == workspace::CreateSpaceOutcome::kPersistenceFailed
-                    ? "That Space couldn’t be saved. Check disk access and "
-                      "try again."
+                    ? "That Space couldn’t be saved — the write was refused. "
+                      "Check free space and disk access, then try again."
                     : "Couldn’t create this Space. Please try again.";
             WindowSetSpaceDraftResultGpuiMac(view->gpui_handle_, generation,
                                              &error);

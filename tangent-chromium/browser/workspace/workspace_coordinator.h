@@ -389,13 +389,31 @@ class PresentationBackend {
   virtual void Focus(const ViewportId& viewport_id) = 0;
 };
 
+// Why a catalog write did not commit. A plain bool collapsed two failures
+// that need different words in front of a user: the disk genuinely refused
+// the bytes, versus we could not establish what the catalog already said and
+// declined to overwrite it. The second is what happens after a durable schema
+// change, and reporting it as a disk problem sends people to the wrong
+// diagnosis -- it cost me a wrong first guess on a real alpha report.
+enum class CatalogPersistOutcome {
+  kCommitted,
+  // The write itself failed: no storage path, IO error, verification
+  // mismatch. Retrying or freeing disk space is the right advice.
+  kWriteFailed,
+  // Startup could not parse the existing catalog, so every replacement is
+  // blocked to keep a bad read from destroying real spaces. Nothing the user
+  // does to the disk helps; this is a bug report.
+  kAuthorityUnestablished,
+};
+
 class WorkspaceProjectionSink {
  public:
   virtual ~WorkspaceProjectionSink() = default;
   // Checked durable gateway for catalog-changing transactions. Production
   // persists the candidate snapshot before the coordinator acknowledges or
   // publishes it; tests may reject the receipt to exercise exact rollback.
-  virtual bool PersistCatalogMutation(const WorkspaceSnapshot& snapshot);
+  virtual CatalogPersistOutcome PersistCatalogMutation(
+      const WorkspaceSnapshot& snapshot);
   virtual void Publish(const WorkspaceSnapshot& snapshot) = 0;
 };
 
@@ -415,6 +433,10 @@ enum class CreateSpaceOutcome {
   kProfileLoadFailed,
   kPresentationFailed,
   kPersistenceFailed,
+  // Distinct from kPersistenceFailed: the catalog on disk could not be parsed
+  // at startup, so writes are refused to protect it. A user cannot fix this,
+  // and the UI must say so rather than blaming the disk.
+  kCatalogUnreadable,
   kCancelled,
 };
 

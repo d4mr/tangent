@@ -100,8 +100,9 @@ void PresentationBackend::FailNextReplaceForTesting() {}
 
 void PresentationBackend::FailNextReplaceAndDetachForTesting() {}
 
-bool WorkspaceProjectionSink::PersistCatalogMutation(const WorkspaceSnapshot&) {
-  return true;
+CatalogPersistOutcome WorkspaceProjectionSink::PersistCatalogMutation(
+    const WorkspaceSnapshot&) {
+  return CatalogPersistOutcome::kCommitted;
 }
 
 WorkspaceCoordinator::WorkspaceCoordinator(
@@ -597,7 +598,8 @@ void WorkspaceCoordinator::ReduceAddSpace(SpaceSeed seed,
   WorkspaceState candidate(state_);
   Status status = candidate.AddSpace(std::move(seed), profile_exists);
   if (status == Status::kOk &&
-      !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
+      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
+          CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
   }
   if (status == Status::kOk) {
@@ -756,9 +758,13 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
   WorkspaceState candidate(state_);
   const Status committed = candidate.CreateSpaceForViewport(
       request.seed, /*profile_exists=*/true, viewport_id, std::nullopt);
+  const CatalogPersistOutcome persist_outcome =
+      committed == Status::kOk
+          ? projection_sink_->PersistCatalogMutation(candidate.Snapshot())
+          : CatalogPersistOutcome::kWriteFailed;
   const bool persisted =
       committed == Status::kOk &&
-      projection_sink_->PersistCatalogMutation(candidate.Snapshot());
+      persist_outcome == CatalogPersistOutcome::kCommitted;
   CreateSpaceCallback callback = std::move(request.callback);
   pending_creates_.erase(found);
   if (persisted) {
@@ -786,9 +792,13 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
     PublishIfChanged();
   }
   if (callback) {
-    std::move(callback).Run(committed == Status::kOk
-                                ? CreateSpaceOutcome::kPersistenceFailed
-                                : CreateSpaceOutcome::kInvalidRequest);
+    // Carry the refusal class through: an unparseable catalog is not a disk
+    // problem and must not be reported as one.
+    std::move(callback).Run(
+        committed != Status::kOk ? CreateSpaceOutcome::kInvalidRequest
+        : persist_outcome == CatalogPersistOutcome::kAuthorityUnestablished
+            ? CreateSpaceOutcome::kCatalogUnreadable
+            : CreateSpaceOutcome::kPersistenceFailed);
   }
 }
 
@@ -798,7 +808,8 @@ void WorkspaceCoordinator::ReduceRenameSpace(SpaceId space_id,
   WorkspaceState candidate(state_);
   Status status = candidate.RenameSpace(space_id, std::move(name));
   if (status == Status::kOk &&
-      !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
+      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
+          CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
   }
   if (status == Status::kOk) {
@@ -816,7 +827,8 @@ void WorkspaceCoordinator::ReduceSetSpaceIcon(SpaceId space_id,
   WorkspaceState candidate(state_);
   Status status = candidate.SetSpaceIcon(space_id, std::move(icon));
   if (status == Status::kOk &&
-      !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
+      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
+          CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
   }
   if (status == Status::kOk) {
@@ -839,7 +851,8 @@ void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
       candidate.SetSpaceTheme(space_id, std::move(colors), grain, appearance,
                               translucency);
   if (status == Status::kOk &&
-      !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
+      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
+          CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
   }
   if (status == Status::kOk) {
@@ -857,7 +870,8 @@ void WorkspaceCoordinator::ReduceReorderSpace(SpaceId space_id,
   WorkspaceState candidate(state_);
   Status status = candidate.ReorderSpace(space_id, to_index);
   if (status == Status::kOk &&
-      !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
+      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
+          CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
   }
   if (status == Status::kOk) {
@@ -879,7 +893,9 @@ void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
   WorkspaceState durable_candidate(state_);
   Status status = durable_candidate.RemoveSpace(space_id);
   if (status == Status::kOk &&
-      !projection_sink_->PersistCatalogMutation(durable_candidate.Snapshot())) {
+      projection_sink_->PersistCatalogMutation(
+          durable_candidate.Snapshot()) !=
+          CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
   }
   if (status != Status::kOk) {
@@ -1065,7 +1081,9 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
       request.space_id, request.new_profile_key, prepared.host->handle,
       request.affected_viewports, {});
   if (durable_status != Status::kOk ||
-      !projection_sink_->PersistCatalogMutation(durable_candidate.Snapshot())) {
+      projection_sink_->PersistCatalogMutation(
+          durable_candidate.Snapshot()) !=
+          CatalogPersistOutcome::kCommitted) {
     host_backend_->RetireHost(prepared.host->handle);
     RebindSpaceProfileResult failed;
     failed.status = durable_status == Status::kOk ? Status::kPersistenceFailed

@@ -618,12 +618,17 @@ class FakeFavoriteBackend final : public FavoriteBackend {
 
 class FakeProjectionSink final : public WorkspaceProjectionSink {
  public:
-  bool PersistCatalogMutation(const WorkspaceSnapshot& snapshot) override {
+  CatalogPersistOutcome PersistCatalogMutation(
+      const WorkspaceSnapshot& snapshot) override {
     persistence_candidates.push_back(snapshot);
-    if (persist_hook) {
-      return persist_hook.Run(snapshot);
+    const bool committed =
+        persist_hook ? persist_hook.Run(snapshot) : persistence_success;
+    if (committed) {
+      return CatalogPersistOutcome::kCommitted;
     }
-    return persistence_success;
+    // Existing tests describe a refusal as `persistence_success = false`;
+    // this names WHICH refusal so the create path's reporting can be tested.
+    return persistence_refusal;
   }
 
   void Publish(const WorkspaceSnapshot& snapshot) override {
@@ -636,6 +641,8 @@ class FakeProjectionSink final : public WorkspaceProjectionSink {
   std::vector<WorkspaceSnapshot> snapshots;
   std::vector<WorkspaceSnapshot> persistence_candidates;
   bool persistence_success = true;
+  CatalogPersistOutcome persistence_refusal =
+      CatalogPersistOutcome::kWriteFailed;
   base::RepeatingCallback<bool(const WorkspaceSnapshot&)> persist_hook;
   base::RepeatingClosure on_publish;
 };
@@ -733,6 +740,41 @@ TEST_F(WorkspaceCoordinatorTest,
   ASSERT_EQ(snapshot.viewports.size(), 1u);
   EXPECT_EQ(snapshot.viewports.front().committed_space_id, Space(7));
   EXPECT_FALSE(snapshot.viewports.front().displayed.has_value());
+  ExpectValid();
+}
+
+// An unparseable catalog and a failed disk write are BOTH persistence refusals,
+// and they need different words in front of a user: one is a bug report, the
+// other is "free some space". Reporting the first as the second would send
+// people looking at file permissions.
+TEST_F(WorkspaceCoordinatorTest,
+       CreateSpaceDistinguishesUnreadableCatalogFromAFailedWrite) {
+  AddViewport(Viewport(1));
+  projections.persistence_success = false;
+  projections.persistence_refusal =
+      CatalogPersistOutcome::kAuthorityUnestablished;
+  std::optional<CreateSpaceOutcome> unreadable;
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 71, CreateSeed(7),
+      base::BindOnce([](std::optional<CreateSpaceOutcome>* out,
+                        CreateSpaceOutcome value) { *out = value; },
+                     &unreadable));
+  profile_loader.CompleteNext(true);
+  EXPECT_EQ(unreadable, CreateSpaceOutcome::kCatalogUnreadable);
+
+  // Same refusal at the sink, different cause: this one IS about the disk.
+  projections.persistence_refusal = CatalogPersistOutcome::kWriteFailed;
+  std::optional<CreateSpaceOutcome> write_failed;
+  coordinator.CreateSpaceForViewport(
+      Viewport(1), 72, CreateSeed(8),
+      base::BindOnce([](std::optional<CreateSpaceOutcome>* out,
+                        CreateSpaceOutcome value) { *out = value; },
+                     &write_failed));
+  profile_loader.CompleteNext(true);
+  EXPECT_EQ(write_failed, CreateSpaceOutcome::kPersistenceFailed);
+
+  // Neither refusal may leave catalog state behind.
+  EXPECT_TRUE(coordinator.state().Snapshot().spaces.empty());
   ExpectValid();
 }
 
