@@ -46,21 +46,6 @@ THEME = BRANDING / "theme"
 # Manifest
 # --------------------------------------------------------------------------
 
-# app.icns layers. iconutil derives meaning from the filename; @2x entries are
-# rendered at twice the nominal point size.
-ICNS_LAYERS = [
-    ("icon_16x16.png", 16),
-    ("icon_16x16@2x.png", 32),
-    ("icon_32x32.png", 32),
-    ("icon_32x32@2x.png", 64),
-    ("icon_128x128.png", 128),
-    ("icon_128x128@2x.png", 256),
-    ("icon_256x256.png", 256),
-    ("icon_256x256@2x.png", 512),
-    ("icon_512x512.png", 512),
-    ("icon_512x512@2x.png", 1024),
-]
-
 # Unscaled PNGs in the branding root (chrome_unscaled_resources.grd, and
 # chrome/BUILD.gn:1837 for the 48px).
 ROOT_LOGOS = [48, 64, 128, 256]
@@ -80,18 +65,6 @@ SCALED_SQUARE = [
 WORDMARK = [
     ("product_logo_name_22", 97, 22),
     ("product_logo_name_22_white", 97, 22),
-]
-
-# Asset catalog -> Assets.car (chrome/BUILD.gn:646).
-APPICONSET_MAP = [
-    ("16x16", "1x", 16),
-    ("16x16", "2x", 32),
-    ("32x32", "1x", 32),
-    ("32x32", "2x", 64),
-    ("128x128", "1x", 128),
-    ("128x128", "2x", 256),
-    ("256x256", "1x", 256),
-    ("256x256", "2x", 512),
 ]
 
 
@@ -274,69 +247,57 @@ class Rasterizer:
 # --------------------------------------------------------------------------
 
 
-def build_icns(r: Rasterizer, mac_dir: Path, work: Path) -> None:
-    iconset = work / "app.iconset"
-    if iconset.exists():
-        shutil.rmtree(iconset)
-    iconset.mkdir(parents=True)
-    for filename, size in ICNS_LAYERS:
-        r.render(iconset / filename, size)
-    mac_dir.mkdir(parents=True, exist_ok=True)
-    run(["iconutil", "-c", "icns", str(iconset), "-o", str(mac_dir / "app.icns")])
-    print(f"  mac/app.icns ({len(ICNS_LAYERS)} layers)")
+ICON_COMPOSER = BRANDING / "src" / "icon-composer" / "tangent.icon"
 
 
-def build_asset_catalog(r: Rasterizer, mac_dir: Path, work: Path) -> None:
-    """Emit Assets.xcassets and compile it to Assets.car.
+def build_mac_icon(mac_dir: Path, work: Path) -> None:
+    """Compile the Icon Composer document into app.icns and Assets.car.
 
-    Chromium checks Assets.car in as a prebuilt binary; nothing regenerates it.
-    Keeping the .xcassets source next to it makes the .car reproducible rather
-    than an opaque artifact nobody can rebuild.
+    These two were rasterized from app.svg into a hand-built iconset and
+    appiconset, which meant hand-rolling a squircle and getting a flat sticker
+    with no material response. Icon Composer owns the squircle, the specular
+    lighting and the Dark/Tinted appearances, and `actool` applies the real
+    Liquid Glass rendering -- so the document IS the source for macOS and
+    nothing here should redraw what it already decides.
+
+    app.svg stays the source for the non-macOS PNG slots below, which want a
+    finished flat image rather than a layered material.
     """
-    xcassets = mac_dir / "Assets.xcassets"
-    if xcassets.exists():
-        shutil.rmtree(xcassets)
+    if not ICON_COMPOSER.is_dir():
+        fail(f"missing Icon Composer document: {ICON_COMPOSER}")
 
-    appiconset = xcassets / "AppIcon.appiconset"
-    appiconset.mkdir(parents=True)
-    for px in sorted({px for _, _, px in APPICONSET_MAP}):
-        r.render(appiconset / f"appicon_{px}.png", px)
-    (appiconset / "Contents.json").write_text(
-        json.dumps(
-            {
-                "images": [
-                    {"filename": f"appicon_{px}.png", "idiom": "mac",
-                     "scale": scale, "size": nominal}
-                    for nominal, scale, px in APPICONSET_MAP
-                ],
-                "info": {"author": "tangent", "version": 1},
-            },
-            indent=2,
-        ) + "\n"
-    )
-    (xcassets / "Contents.json").write_text(
-        json.dumps({"info": {"author": "tangent", "version": 1}}, indent=2) + "\n"
-    )
-
-    compiled = work / "carout"
-    compiled.mkdir(parents=True, exist_ok=True)
     actool = shutil.which("actool") or subprocess.run(
         ["xcrun", "-f", "actool"], capture_output=True, text=True
     ).stdout.strip()
     if not actool:
         fail("actool not found (needs Xcode command line tools)")
+
+    compiled = work / "iconout"
+    if compiled.exists():
+        shutil.rmtree(compiled)
+    compiled.mkdir(parents=True)
     proc = subprocess.run(
         [actool, "--compile", str(compiled), "--platform", "macosx",
-         "--minimum-deployment-target", "11.0", "--app-icon", "AppIcon",
+         # Icon Composer documents are a macOS 26 feature; below that target
+         # actool silently declines to emit the .icns.
+         "--minimum-deployment-target", "26.0",
+         "--app-icon", ICON_COMPOSER.stem,
          "--output-partial-info-plist", str(work / "actool.plist"),
-         str(xcassets)],
+         str(ICON_COMPOSER)],
         capture_output=True, text=True,
     )
     car = compiled / "Assets.car"
-    if proc.returncode != 0 or not car.exists():
-        fail(f"actool failed:\n{proc.stdout}\n{proc.stderr}")
+    icns = compiled / f"{ICON_COMPOSER.stem}.icns"
+    # actool has been known to exit 0 having emitted nothing; check artifacts.
+    if proc.returncode != 0 or not car.exists() or not icns.exists():
+        fail(f"actool failed to compile {ICON_COMPOSER.name}:\n"
+             f"{proc.stdout}\n{proc.stderr}")
+
+    mac_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(icns, mac_dir / "app.icns")
     shutil.copyfile(car, mac_dir / "Assets.car")
-    print("  mac/Assets.xcassets + mac/Assets.car")
+    print(f"  mac/app.icns + mac/Assets.car (Icon Composer, "
+          f"{icns.stat().st_size // 1024} KB / {car.stat().st_size // 1024} KB)")
 
 
 def build_logos(r: Rasterizer, root: Path) -> None:
@@ -426,8 +387,7 @@ def main() -> int:
     print(f"Output: {THEME.relative_to(REPO_ROOT)}/\n")
 
     r = Rasterizer(source)
-    build_icns(r, root / "mac", work)
-    build_asset_catalog(r, root / "mac", work)
+    build_mac_icon(root / "mac", work)
     build_logos(r, root)
     build_wordmark(args.wordmark.resolve() if args.wordmark else None,
                    args.placeholder)
