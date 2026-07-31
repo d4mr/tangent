@@ -802,8 +802,33 @@ impl Theme {
             ),
         );
 
-        let surface_hover = ink.alpha(hover);
-        let surface_active = ink.alpha(active);
+        // Interaction plates go through the OKLCH constraint, like every other
+        // colour in the system, instead of being neutral alpha.
+        //
+        // Pure black at low alpha darkens what is beneath and keeps its hue.
+        // Pure WHITE at low alpha desaturates toward grey, so on a saturated
+        // dark frame the active row would go muddy, and because the sidebar is
+        // translucent it would look different against different wallpaper.
+        // Neutral ink cannot be predictable over an unknown backdrop.
+        //
+        // `constrain` places the plate on the same aesthetic manifold the seeds
+        // use, so its chroma follows c_max(L, H), the curve that already knows
+        // yellows carry less than violets, rather than a number picked here. A
+        // surface asks for a small fraction of that budget; it is a plate, not
+        // an accent.
+        const OVERLAY_CHROMA_FRACTION: f32 = 0.22;
+        // `constrain` clamps L into the aesthetic band (0.13..=0.93), so
+        // these ask for the endpoints and receive the band's edges. At 5-14%
+        // alpha that clamp is imperceptible and keeps ONE definition of where
+        // colour is allowed to live.
+        let overlay_ink = oklch::constrain(
+            if ink_light { 0.97 } else { 0.05 },
+            OVERLAY_CHROMA_FRACTION,
+            frame_hue,
+        )
+        .to_hsla();
+        let surface_hover = overlay_ink.alpha(hover);
+        let surface_active = overlay_ink.alpha(active);
 
         // 4) Panels: the palette keeps the frame's hue but flattens toward a
         //    calm near-neutral on the DERIVED ink's side, so panel plate and
@@ -1867,8 +1892,6 @@ mod tests {
         }
     }
 
-
-
     #[test]
     fn incognito_theme_is_fixed_and_outside_user_presets() {
         assert_eq!(INCOGNITO_PRESET.name, "Violet Vault");
@@ -1952,11 +1975,26 @@ mod tests {
         assert_eq!(theme.frame_offsets, vec![0.0]);
         assert_hexish(theme.accent, "#a199e7");
         assert_eq!(theme.grain, 0.0);
-        // Interaction overlays retain the established neutral recipe.
-        assert_eq!(theme.surface_hover, hsla(0.0, 0.0, 1.0, 0.06));
-        assert_eq!(theme.surface_active, hsla(0.0, 0.0, 1.0, 0.14));
-        assert_eq!(theme.input_bg, hsla(0.0, 0.0, 1.0, 0.08));
-        assert_eq!(theme.border, hsla(0.0, 0.0, 1.0, 0.10));
+        // Interaction overlays are CONSTRAINED, not neutral: a white plate
+        // desaturates a saturated frame toward grey, and with the sidebar
+        // translucent it desaturates the desktop behind it too. Assert the
+        // alphas, and that the plate carries the frame's hue rather than being
+        // colourless.
+        assert_eq!(theme.surface_hover.a, 0.06);
+        assert_eq!(theme.surface_active.a, 0.14);
+        assert_eq!(theme.input_bg.a, 0.08);
+        assert_eq!(theme.border.a, 0.10);
+        let frame_hue = Oklch::from_hsla(theme.frame_base).h_deg;
+        let plate = Oklch::from_hsla(theme.surface_active);
+        assert!(
+            plate.c > 0.0,
+            "a colourless plate is what washed the purple frame to grey"
+        );
+        assert!(
+            (plate.h_deg - frame_hue).abs() < 1.0,
+            "plate must carry the frame's hue"
+        );
+        assert!(plate.l >= 0.92, "light ink lightens on a dark frame");
         let primary = Oklch::from_hsla(theme.text_primary);
         // The ink ramp is PLACED on this surface's reachable contrast rather
         // than pinned to a fixed grey, so assert what the token promises:
@@ -2142,8 +2180,11 @@ mod tests {
         assert_hexish(theme.frame_base, "#e4e2fd");
         assert_eq!(theme.frame_stops.len(), 1, "still flat under Light");
         assert!(relative_luminance(theme.frame_base) > 0.5);
-        // Overlays become black-based; text ink darkens.
-        assert_eq!(theme.surface_hover.l, 0.0);
+        // Overlays flip to the dark end of the manifold; text ink darkens.
+        // 0.13 rather than 0 because `constrain` clamps L to the aesthetic
+        // band -- the manifold deliberately excludes pure black and white,
+        // and at 5-14% alpha that difference is imperceptible.
+        assert!(Oklch::from_hsla(theme.surface_hover).l <= 0.14);
         assert!(theme.text_primary.l < 0.5);
 
         // A native light preset resolves light without any re-projection.
