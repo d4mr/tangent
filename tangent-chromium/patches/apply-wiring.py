@@ -962,13 +962,11 @@ EDITS = [
         "    bool should_trigger_session_restore = true;\n"
         "\n"
         "    // Tangent infrastructure role. 0 = user-visible Browser, 1 =\n"
-        "    // parking Browser, 2 = reserved (removed presenter), 3 = permanent space\n"
-        "    // host, 4 = per-profile favorites host, 5 = sealed Incognito\n"
-        "    // viewport. Kept as\n"
+        "    // permanent space host, 2 = per-profile favorites host, 3 =\n"
+        "    // sealed Incognito viewport. Kept as\n"
         "    // an integer so upstream Browser has no dependency on Tangent's\n"
         "    // role enum; tangent_headless_registry.h is the contract.\n"
-        "    int32_t tangent_internal_browser_role = 0;\n"
-        "    std::string tangent_viewport_id;\n",
+        "    int32_t tangent_internal_browser_role = 0;\n",
         "tangent_internal_browser_role",
     ),
     (
@@ -980,8 +978,8 @@ EDITS = [
     ),
     (
         "chrome/browser/ui/browser.h",
-        "    std::string tangent_viewport_id;\n",
-        "    std::string tangent_viewport_id;\n"
+        "    int32_t tangent_internal_browser_role = 0;\n",
+        "    int32_t tangent_internal_browser_role = 0;\n"
         "    std::string tangent_space_id;\n",
         "std::string tangent_space_id;",
     ),
@@ -1000,18 +998,10 @@ EDITS = [
         "    tangent::RegisterInternalBrowser(\n"
         "        session_id_.id(),\n"
         "        static_cast<tangent::InternalBrowserRole>(tangent_role),\n"
-        "        params.tangent_viewport_id, params.tangent_space_id);\n"
+        "        params.tangent_space_id);\n"
         "  }\n"
         "\n",
         "publish logical-host identity before features Init",
-    ),
-    # Applied after the edit above (which creates its anchor): kSpace hosts
-    # carry their immutable SpaceId through the same registration.
-    (
-        "chrome/browser/ui/browser.cc",
-        "        params.tangent_viewport_id);\n",
-        "        params.tangent_viewport_id, params.tangent_space_id);\n",
-        "params.tangent_space_id);",
     ),
     (
         "chrome/browser/ui/browser.cc",
@@ -1299,38 +1289,6 @@ EDITS = [
         "chrome/browser/app_controller_mac.mm",
         '#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"\n',
         '#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"\n'
-        '#include "tangent/browser/tangent_features.h"\n',
-        "tangent/browser/tangent_features.h",
-    ),
-    (
-        "chrome/browser/app_controller_mac.mm",
-        "    if (ProfilePicker::IsOpen()) {\n"
-        "      ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(\n"
-        "          // The entry point should be irrelevant here because the picker is\n"
-        "          // already open.\n"
-        "          ProfilePicker::EntryPoint::kNewSessionOnExistingProcess));\n"
-        "      return NO;\n"
-        "    }\n",
-        "    if (ProfilePicker::IsOpen()) {\n"
-        "      if (tangent::kTangentNewTabPageDisabled) {\n"
-        "        // Tangent owns profile selection through spaces. The native picker is\n"
-        "        // never a valid foreground surface; retire a stale picker and fall\n"
-        "        // through to reopening the primary browser window below.\n"
-        "        ProfilePicker::Hide();\n"
-        "      } else {\n"
-        "        ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(\n"
-        "            // The entry point should be irrelevant here because the picker is\n"
-        "            // already open.\n"
-        "            ProfilePicker::EntryPoint::kNewSessionOnExistingProcess));\n"
-        "        return NO;\n"
-        "      }\n"
-        "    }\n",
-        "Tangent owns profile selection through spaces",
-    ),
-    (
-        "chrome/browser/app_controller_mac.mm",
-        '#include "tangent/browser/tangent_features.h"\n',
-        '#include "tangent/browser/tangent_features.h"\n'
         '#include "tangent/browser/ui/tangent_commands.h"\n',
         "tangent/browser/ui/tangent_commands.h",
     ),
@@ -1346,33 +1304,6 @@ EDITS = [
         "         browser->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL &&\n"
         "         !browser->GetTabStripModel()->empty();\n",
         "ShouldUseCloseTabAccelerator(browser)",
-    ),
-    (
-        "chrome/browser/app_controller_mac.mm",
-        "  doneOnce = YES;\n"
-        "\n"
-        "  // If the profile is locked or was off-the-record, open the profile picker.\n",
-        "  doneOnce = YES;\n"
-        "\n"
-        "  if (tangent::kTangentNewTabPageDisabled) {\n"
-        "    // Spaces, not Chromium profiles, are Tangent's user-facing identity. A\n"
-        "    // Dock reopen must therefore create the primary profile's Tangent window\n"
-        "    // directly and must never expose ProfilePicker merely because multiple\n"
-        "    // space-backing profiles are loaded in the background. Ignore an unsafe\n"
-        "    // profile instead of replacing the app with a native picker.\n"
-        "    app_controller_mac::RunInProfileSafely(\n"
-        "        lastProfilePath,\n"
-        "        base::BindOnce([](Profile* profile) {\n"
-        "          if (profile) {\n"
-        "            CreateBrowser(profile);\n"
-        "          }\n"
-        "        }),\n"
-        "        app_controller_mac::kIgnoreOnFailure);\n"
-        "    return NO;\n"
-        "  }\n"
-        "\n"
-        "  // If the profile is locked or was off-the-record, open the profile picker.\n",
-        "Spaces, not Chromium profiles, are Tangent's user-facing identity",
     ),
     # Tangent: suppress native toast bubbles. ToastController anchors its
     # bubble to kTopContainerElementId, which TangentBrowserViewLayout zeroes,
@@ -1611,7 +1542,7 @@ EDITS = [
         '      "//tangent/browser/boosts/boost_tab_helper.h",\n'
         '      "//tangent/browser/reading_list/reading_list_bridge.cc",\n'
         '      "//tangent/browser/reading_list/reading_list_bridge.h",\n'
-        '      "//tangent/browser/tangent_features.h",\n',
+        "",
         "tangent_content_frame_capturer.cc",
     ),
     # Dock coordinator/presenter arrived after the main source tuple. Separate
@@ -1884,7 +1815,7 @@ EDITS = [
         "}\n",
         "registered_ = !tangent::IsTangentLogicalBrowser(browser)",
     ),
-    # Raw physical strip mutations inside presenter/parking Browsers are not
+    # Raw physical strip mutations inside internal host Browsers are not
     # extension lifecycle. ExtensionTopology emits logical events after its
     # transaction commits, so re-entrant queries see the new logical state.
     (
@@ -1905,22 +1836,6 @@ EDITS = [
         "  }\n"
         "  return profile_->IsSameOrParent(browser.GetProfile()) &&\n",
         "tangent::IsTangentLogicalBrowser(&browser)",
-    ),
-    (
-        "chrome/browser/extensions/browser_extension_window_controller.cc",
-        "  return (window_type_ != api::tabs::WindowType::kDevtools) ||\n"
-        "         allow_dev_tools_windows;\n",
-        "  // Tangent: hidden per-profile home browsers are Tangent\n"
-        "  // infrastructure, never part of the extension API's world\n"
-        "  // (docs/extension-model.md §3 Stage 0 — phantom windows). This\n"
-        "  // single gate covers every enumeration call site.\n"
-        "  if (tangent::IsHeadlessHomeWindowId(session_id_.id())) {\n"
-        "    return false;\n"
-        "  }\n"
-        "\n"
-        "  return (window_type_ != api::tabs::WindowType::kDevtools) ||\n"
-        "         allow_dev_tools_windows;\n",
-        "tangent::IsHeadlessHomeWindowId(session_id_.id())",
     ),
     # Gate 2/3 — the UNGATED background-page current-window fallback: never
     # resolve it to a hidden home browser.
@@ -1966,10 +1881,9 @@ EDITS = [
         "      [&](BrowserWindowInterface* browser) {\n"
         "        if (browser->GetProfile() == profile ||\n",
         "      [&](BrowserWindowInterface* browser) {\n"
-        "        // Tangent: never resolve the current-window fallback to a\n"
-        "        // hidden home browser (extension-model.md §3 Stage 0; this\n"
-        "        // fallback is otherwise ungated).\n"
-        "        if (tangent::IsHeadlessHomeBrowser(browser)) {\n"
+        "        // Tangent: never resolve the current-window fallback to an\n"
+        "        // internal physical host.\n"
+        "        if (tangent::IsInternalBrowser(browser)) {\n"
         "          return true;  // Continue iterating.\n"
         "        }\n"
         "        if (browser->GetProfile() == profile ||\n",
@@ -1987,7 +1901,7 @@ EDITS = [
         "        return window_controller;\n"
         "      }\n",
         "      // Tangent: a popup document may be owned by an internal\n"
-        "      // presenter/parking Browser. Never make that raw controller\n"
+        "      // physical host. Never make that raw controller\n"
         "      // the extension's current logical window.\n"
         "      BrowserWindowInterface* associated_browser =\n"
         "          window_controller->GetBrowserWindowInterface();\n"
@@ -1997,12 +1911,6 @@ EDITS = [
         "        return window_controller;\n"
         "      }\n",
         "a popup document may be owned by an internal",
-    ),
-    (
-        "chrome/browser/extensions/chrome_extension_function_details.cc",
-        "        if (tangent::IsHeadlessHomeBrowser(browser)) {\n",
-        "        if (tangent::IsInternalBrowser(browser)) {\n",
-        "if (tangent::IsInternalBrowser(browser))",
     ),
     # Extension keyboard commands resolve the displayed logical tab rather
     # than whichever physical presenter/parking strip owns the registry.
@@ -2278,14 +2186,13 @@ EDITS = [
         "tangent_window_tag_controller_ =",
     ),
     # Tangent extension-model Stage 1: all extension-visible identity and
-    # lookup flows through ExtensionTopology. Physical presenter/parking
-    # controllers remain mutation executors but their SessionIDs never escape.
+    # lookup flows through ExtensionTopology. Physical host controllers remain
+    # mutation executors but their SessionIDs never escape.
     (
         "chrome/browser/extensions/extension_tab_util.cc",
         '#include "chrome/browser/extensions/extension_tab_util.h"\n',
         '#include "chrome/browser/extensions/extension_tab_util.h"\n'
         "\n"
-        '#include "tangent/browser/tangent_headless_registry.h"\n'
         '#include "tangent/browser/extensions/extension_api_adapter.h"\n',
         "tangent/browser/extensions/extension_api_adapter.h",
     ),
@@ -3096,27 +3003,6 @@ EDITS = [
     # resolve a hidden home browser: tabs.create into the pool is a space-
     # partition corruption vector (Reconcile would sweep the injected tab
     # into a space).
-    (
-        "chrome/browser/extensions/extension_tab_util.cc",
-        '#include "chrome/browser/extensions/extension_tab_util.h"\n',
-        '#include "chrome/browser/extensions/extension_tab_util.h"\n'
-        "\n"
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
-        "tangent_headless_registry.h",
-    ),
-    (
-        "chrome/browser/extensions/extension_tab_util.cc",
-        "    const Profile* controller_profile = window_controller->profile();\n",
-        "    // Tangent: reject hidden home browsers as by-id targets\n"
-        "    // (extension-model.md §3 Stage 0 — pool injection corrupts the\n"
-        "    // space partitions).\n"
-        "    if (tangent::IsHeadlessHomeWindowId(\n"
-        "            window_controller->GetWindowId())) {\n"
-        "      continue;\n"
-        "    }\n"
-        "    const Profile* controller_profile = window_controller->profile();\n",
-        "Tangent: reject hidden home browsers as by-id targets",
-    ),
     # Tangent: fresh-profile startup must never show the NTP (there is no
     # NTP). One predicate — tangent::ShouldStartWithZeroTabs — gates every
     # place Chromium injects a chrome://newtab startup tab; a zero-tab
@@ -4088,13 +3974,7 @@ EDITS = [
     # a freshly wired tree and one carrying the earlier markers). A hidden
     # kFavoritesHost Browser per profile persists/restores exactly like a
     # kSpace host: tagged window extra data, hidden restore, hand-over to the
-    # workspace layer for adoption. Role values are append-only.
-    (
-        "chrome/browser/ui/browser.h",
-        " host. Kept as\n",
-        " host, 4 = per-profile favorites host. Kept as\n",
-        "4 = per-profile favorites host",
-    ),
+    # workspace layer for adoption.
     # a2. Hidden-window bookkeeping covers every session-tagged internal
     # role. The replacement RETAINS the original hunk's applied-marker phrase
     # ("hidden space hosts never participate in visible-window") so re-runs
@@ -4397,6 +4277,19 @@ def main() -> int:
         "remove-profile-signin-sync-surfaces.py")
     result = subprocess.run(
         [sys.executable, str(removal_script), str(src)],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        print(result.stdout, end="")
+        print(result.stderr, end="", file=sys.stderr)
+        return result.returncode
+    print(result.stdout, end="")
+
+    surface_removal_script = pathlib.Path(__file__).resolve().parent / (
+        "remove-bookmark-ntp-download-surfaces.py")
+    result = subprocess.run(
+        [sys.executable, str(surface_removal_script), str(src)],
         text=True,
         capture_output=True,
     )

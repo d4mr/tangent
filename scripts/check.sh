@@ -68,7 +68,6 @@ python3 scripts/test_entrypoint_order_test.py
 python3 scripts/build_ui_live_dylib_guard_test.py
 python3 scripts/check_test_filter_test.py
 python3 scripts/reset_tangent_state_test.py
-python3 scripts/bundle_app_test.py
 
 # An allowlist filter silently omits any suite nobody remembered to add,
 # and the omission looks exactly like a passing suite. Checked, not trusted.

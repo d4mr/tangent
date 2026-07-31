@@ -2,7 +2,7 @@
 //!
 //! Everything the chrome draws (colors, spacing, radii, type sizes, shadows)
 //! resolves from a [`Theme`], which itself derives from a tiny [`SpaceTheme`]
-//! input: a LIST of 1..=4 seed colors, each on the OKLCH manifold (see
+//! input: a LIST of 1..=3 seed colors, each on the OKLCH manifold (see
 //! `crate::oklch`), plus a grain detent and an appearance. No literal colors
 //! belong anywhere outside this file.
 //!
@@ -46,24 +46,20 @@ impl Appearance {
 
 /// The user-facing knobs of a space's look — everything else derives.
 ///
-/// `seed_colors` is the ordered seed LIST (1..=4 entries; the picker's swatch
+/// `seed_colors` is the ordered seed LIST (1..=3 entries; the picker's swatch
 /// row edits it). Every seed individually projects onto the OKLCH manifold on
 /// read ([`SpaceTheme::manifold_seeds`]) and is constrained on write. One
 /// seed = a flat frame; N seeds = a gradient through them at even offsets —
 /// gradient stop POSITIONS are always implicit, there is no user offset
 /// control. An empty vec falls back to the Midnight default. `grain` is the
 /// texture knob's detent value in 0..=1; `translucency` is the one Glass
-/// strength in 0..=1. `sidebar_glass` / `palette_glass` remain append-only
-/// ABI/persistence mirrors of that value; they have no independent UI or
-/// resolve semantics. The wire carries all six values through `SetSpaceTheme`.
+/// strength in 0..=1.
 #[derive(Clone, Debug)]
 pub struct SpaceTheme {
     pub seed_colors: Vec<Hsla>,
     pub grain: f32,
     pub appearance: Appearance,
     pub translucency: f32,
-    pub sidebar_glass: f32,
-    pub palette_glass: f32,
 }
 
 impl Default for SpaceTheme {
@@ -79,9 +75,9 @@ impl SpaceTheme {
         PRESETS[0].space_theme()
     }
 
-    /// The maximum seed count a theme carries (the FFI pushes 4 seed words;
+    /// The maximum seed count a theme carries (the FFI pushes 3 seed words;
     /// the picker's "+" chip stops here).
-    pub const MAX_SEEDS: usize = 4;
+    pub const MAX_SEEDS: usize = 3;
 
     /// Recover the manifold position of EVERY stored seed: each constrained
     /// (after projection and appearance re-projection, both applied PER-SEED)
@@ -89,12 +85,9 @@ impl SpaceTheme {
     /// (an empty stored list yields the Midnight default), never longer than
     /// [`Self::MAX_SEEDS`].
     ///
-    /// This is the single entry point through which every stored seed —
-    /// including legacy HSL-band picks and the old single `#211d2a` default
-    /// (which exact-match upgrades to Midnight) — lands back on the manifold.
-    /// ALL seeds are read, not just the first: a stored multi-seed theme
-    /// round-trips intact. The registry bytes are untouched until the user
-    /// next edits; only the in-memory interpretation is projected.
+    /// This is the single entry point through which every stored seed lands
+    /// back on the manifold. ALL seeds are read, not just the first: a stored
+    /// multi-seed theme round-trips intact.
     pub fn manifold_seeds(&self) -> Vec<(Oklch, f32)> {
         let default = &PRESETS[0];
         let default_seed = || {
@@ -104,22 +97,6 @@ impl SpaceTheme {
             )
         };
         if self.seed_colors.is_empty() {
-            return vec![default_seed()];
-        }
-        // The pre-manifold default was a single muddy grey (C 0.025 — starved
-        // even under the old system); users who never themed get the new
-        // default rather than a faithful projection of the mud. Two
-        // spellings: the host-stored hex `#211d2a`, and `#201d2a` — what the
-        // in-memory legacy constant `hsla(255/360, 0.18, 0.14)` re-hexes to
-        // under f32 rounding (the red channel sits exactly on a rounding
-        // boundary). Only a SINGLE-seed theme upgrades: a multi-seed list is
-        // a deliberate arrangement, not the untouched default.
-        if self.seed_colors.len() == 1
-            && matches!(
-                hsla_to_rgb_hex(self.seed_colors[0]).as_str(),
-                "#211d2a" | "#201d2a"
-            )
-        {
             return vec![default_seed()];
         }
         self.seed_colors
@@ -165,27 +142,19 @@ impl SpaceTheme {
     pub fn next_preset(&self) -> SpaceTheme {
         let ring = Self::preset_ring();
         let current = ring.iter().position(|p| p.approx_eq(self));
-        let mut next = match current {
+        match current {
             Some(ix) => ring[(ix + 1) % ring.len()].clone(),
             None => ring[1].clone(),
-        };
-        next.translucency = self.translucency;
-        next.sidebar_glass = self.translucency;
-        next.palette_glass = self.translucency;
-        next
+        }
     }
 
     /// Apply a preset's color/appearance/grain recipe without touching the
     /// independently owned Glass knob. This is the sole preset-replacement
-    /// transform used by the picker; the append-only mirror fields are
-    /// normalized from the authoritative `translucency` value at the same
-    /// boundary.
+    /// transform used by the picker.
     pub fn apply_preset(&mut self, preset: ThemePreset) {
         let translucency = self.translucency.clamp(0.0, 1.0);
         *self = preset.space_theme();
         self.translucency = translucency;
-        self.sidebar_glass = translucency;
-        self.palette_glass = translucency;
     }
 
     /// Cheap fuzzy equality for preset matching (the full seed list + grain +
@@ -242,8 +211,6 @@ impl ThemePreset {
             grain: self.grain,
             appearance: self.appearance,
             translucency: 0.0,
-            sidebar_glass: 0.0,
-            palette_glass: 0.0,
         }
     }
 }
@@ -606,9 +573,7 @@ impl Theme {
     /// ramp.
     pub fn resolve(input: &SpaceTheme) -> Self {
         let dark = input.appearance.is_dark();
-        // The ONE material knob (glass v2). The stored `sidebar_glass` /
-        // `palette_glass` fields are ABI/persistence mirrors of this value
-        // (the picker writes all three together); resolve reads only this.
+        // The one material knob controls every translucent chrome surface.
         let translucency = input.translucency.clamp(0.0, 1.0);
 
         // 1) Stored seeds -> constrained manifold seeds (+ recovered dial `s`
@@ -1703,6 +1668,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn durable_theme_shape_has_three_seeds() {
+        assert_eq!(SpaceTheme::MAX_SEEDS, 3);
+    }
+
+    #[test]
     fn incognito_theme_is_fixed_and_outside_user_presets() {
         assert_eq!(INCOGNITO_PRESET.name, "Violet Vault");
         assert_eq!(INCOGNITO_PRESET.appearance, Appearance::Dark);
@@ -1768,8 +1738,6 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
-            sidebar_glass: 0.0,
-            palette_glass: 0.0,
         }
     }
 
@@ -1813,8 +1781,6 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
-            sidebar_glass: 0.0,
-            palette_glass: 0.0,
         });
         // The SEEDS are the endpoints and the interior anchors of the painted
         // stop list; the list itself carries the perceptual knots between them
@@ -1835,25 +1801,6 @@ mod tests {
             let seed = Oklch::from_hsla(*stop);
             assert!(seed.c <= oklch::c_max(seed.l, seed.h_deg) + 1e-3);
         }
-
-        // Four seeds: offsets [0, 1/3, 2/3, 1].
-        let four = Theme::resolve(&SpaceTheme {
-            seed_colors: vec![
-                oklch::constrain(0.22, 0.70, 288.0).to_hsla(),
-                oklch::constrain(0.27, 0.90, 235.0).to_hsla(),
-                oklch::constrain(0.28, 0.85, 152.0).to_hsla(),
-                oklch::constrain(0.26, 0.85, 15.0).to_hsla(),
-            ],
-            grain: 0.0,
-            appearance: Appearance::Dark,
-            translucency: 0.0,
-            sidebar_glass: 0.0,
-            palette_glass: 0.0,
-        });
-        assert_seed_anchored(&four, 4, &[]);
-        // Four seeds put the interior anchors at thirds.
-        let hops = (four.frame_stops.len() - 1) / 3;
-        assert!((four.frame_offsets[hops] - 1.0 / 3.0).abs() < 1e-6);
     }
 
     /// Every preset seed keeps its hex (±1/255).
@@ -1916,55 +1863,15 @@ mod tests {
         }
     }
 
-    /// §10: the old muddy SINGLE-seed default upgrades wholesale to Midnight;
-    /// a multi-seed list containing the same bytes is a deliberate
-    /// arrangement and does NOT upgrade.
+    /// Any stored seed projects onto the manifold: chroma lands under the
+    /// budget, hue preserved. A neon seed must not produce a neon frame.
     #[test]
-    fn legacy_default_upgrades_to_midnight() {
-        let legacy = SpaceTheme {
-            seed_colors: vec![hsla(255.0 / 360.0, 0.18, 0.14, 1.0)],
-            grain: 0.0,
-            appearance: Appearance::Dark,
-            translucency: 0.0,
-            sidebar_glass: 0.0,
-            palette_glass: 0.0,
-        };
-        // The in-memory constant re-hexes as #201d2a under f32 rounding; the
-        // host-stored bytes are #211d2a. Both must upgrade.
-        assert_eq!(hsla_to_rgb_hex(legacy.seed_colors[0]), "#201d2a");
-        let theme = Theme::resolve(&legacy);
-        assert_hexish(theme.frame_base, "#12092e");
-
-        // The stored-bytes spelling (what the host actually pushes).
-        let stored = hsla_from_rgba_u32(0x211d2aff).unwrap();
-        assert_eq!(hsla_to_rgb_hex(stored), "#211d2a");
-        let theme = Theme::resolve(&SpaceTheme {
-            seed_colors: vec![stored],
-            ..legacy.clone()
-        });
-        assert_hexish(theme.frame_base, "#12092e");
-
-        // Multi-seed: no upgrade — the first seed projects faithfully.
-        let multi = SpaceTheme {
-            seed_colors: vec![stored, oklch::constrain(0.28, 0.85, 152.0).to_hsla()],
-            ..legacy
-        };
-        let seeds = multi.manifold_seeds();
-        assert_eq!(seeds.len(), 2);
-        assert_hexish(seeds[0].0.to_hsla(), "#211d2a");
-    }
-
-    /// §10: any legacy seed projects onto the manifold — chroma lands under
-    /// the budget, hue preserved. A neon seed must not produce a neon frame.
-    #[test]
-    fn legacy_seeds_project_onto_the_manifold() {
+    fn stored_seeds_project_onto_the_manifold() {
         let neon = SpaceTheme {
             seed_colors: vec![hsla(0.33, 1.0, 0.5, 1.0)],
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
-            sidebar_glass: 0.0,
-            palette_glass: 0.0,
         };
         let (seed, s) = neon.manifold_seed();
         assert!(seed.c <= oklch::c_max(seed.l, seed.h_deg) + 1e-5);
@@ -2097,21 +2004,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_material_fields_do_not_override_the_one_glass_knob() {
-        let baseline = Theme::resolve(&SpaceTheme::default_dark());
-        let mirrored_only_on_the_wire = Theme::resolve(&SpaceTheme {
-            sidebar_glass: 1.0,
-            palette_glass: 1.0,
-            ..SpaceTheme::default_dark()
-        });
-        assert_eq!(mirrored_only_on_the_wire.frame_base, baseline.frame_base);
-        assert_eq!(
-            mirrored_only_on_the_wire.palette_tint_alpha,
-            baseline.palette_tint_alpha
-        );
-    }
-
-    #[test]
     fn overlay_tint_is_pinned_and_never_rides_the_glass_knob() {
         // Overlays float over unknowable backing (over the sidebar at high
         // glass the under-stack is nearly pure window transparency), so their
@@ -2203,8 +2095,6 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
-            sidebar_glass: 0.0,
-            palette_glass: 0.0,
         };
         assert!(custom.next_preset().approx_eq(&ring[1]));
         // A multi-seed theme NEVER matches a single-seed preset, even when
@@ -2218,7 +2108,7 @@ mod tests {
     }
 
     #[test]
-    fn applying_a_preset_preserves_and_normalizes_glass() {
+    fn applying_a_preset_preserves_glass() {
         let preset = PRESETS
             .iter()
             .find(|preset| preset.name == "Linen")
@@ -2226,25 +2116,17 @@ mod tests {
             .expect("Linen preset exists");
         let mut theme = SpaceTheme::default_dark();
         theme.translucency = 0.63;
-        // Simulate stale append-only mirrors: preset application normalizes
-        // them from the authoritative Glass knob.
-        theme.sidebar_glass = 0.12;
-        theme.palette_glass = 0.91;
 
         theme.apply_preset(preset);
 
         assert!(theme.approx_eq(&preset.space_theme()));
         assert_eq!(theme.translucency, 0.63);
-        assert_eq!(theme.sidebar_glass, 0.63);
-        assert_eq!(theme.palette_glass, 0.63);
     }
 
     #[test]
     fn default_draft_glass_frame_ink_survives_a_bright_backdrop() {
         let input = SpaceTheme {
             translucency: 0.35,
-            sidebar_glass: 0.35,
-            palette_glass: 0.35,
             ..SpaceTheme::default_dark()
         };
         let theme = Theme::resolve(&input);
@@ -2325,8 +2207,6 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
-            sidebar_glass: 0.0,
-            palette_glass: 0.0,
         };
         check(&Theme::resolve(&mid_dark), "mid-L flat (dark ink)");
         // And the light-ink side of the mid band.
@@ -2335,8 +2215,6 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Light,
             translucency: 0.0,
-            sidebar_glass: 0.0,
-            palette_glass: 0.0,
         };
         check(&Theme::resolve(&mid_light), "mid-L flat (light ink)");
     }
@@ -2913,8 +2791,6 @@ mod tests {
             grain: 0.0,
             appearance: Appearance::Dark,
             translucency: 0.0,
-            sidebar_glass: 0.0,
-            palette_glass: 0.0,
         });
         let out = Theme::lerp(&from, &to, 1.0);
         let n = from.frame_stops.len().max(to.frame_stops.len());

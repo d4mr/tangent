@@ -252,8 +252,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       case 18:
         state.SetSpaceTheme(space, {"#112233", (b & 1) ? "#abcdef" : "#445566"},
                             static_cast<double>(a) / 255.0, b % 2,
-                            static_cast<double>(b) / 255.0,
-                            static_cast<double>(a % 7) / 6.0,
                             static_cast<double>(b % 5) / 4.0);
         break;
       case 19: {

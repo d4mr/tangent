@@ -102,9 +102,6 @@ struct SpaceRecord {
   double theme_grain = 0.0;
   int theme_appearance = 0;
   double theme_translucency = 0.0;
-  // Per-surface material knobs, 0..1 (0 = surface baseline).
-  double theme_sidebar_glass = 0.0;
-  double theme_palette_glass = 0.0;
   std::optional<HostHandle> host;
   // Ephemeral spaces are owned by exactly one viewport. They are runtime
   // authority records, never persistence DTOs, and disappear atomically with
@@ -126,8 +123,6 @@ struct SpaceSeed {
   double theme_grain = 0.0;
   int theme_appearance = 0;
   double theme_translucency = 0.0;
-  double theme_sidebar_glass = 0.0;
-  double theme_palette_glass = 0.0;
 
   friend bool operator==(const SpaceSeed&, const SpaceSeed&) = default;
 };
@@ -311,13 +306,23 @@ class WorkspaceState {
       const std::vector<ViewportId>& unverified_viewports = {}) const;
   Status RenameSpace(const SpaceId& space_id, std::string name);
   Status SetSpaceIcon(const SpaceId& space_id, std::string icon);
+
+  // A space icon is either `phosphor:<name>` or a bare emoji selection. Any
+  // other namespace is an unsupported durable shape.
+  //
+  // This is the ONE definition of that rule. WorkspaceState owns the icon
+  // fact, so the rule lives with the fact and the durable parser in
+  // spaces/space_registry.cc calls this rather than keeping its own copy.
+  // Enforcing it only while persisting produced kPersistenceFailed for a
+  // value the in-memory authority had already accepted -- effect before
+  // validation, and a bad icon blocking every later catalog write.
+  static bool IsCanonicalSpaceIcon(std::string_view icon);
+  static constexpr size_t kMaxSpaceIconBytes = 1024;
   Status SetSpaceTheme(const SpaceId& space_id,
                        std::vector<std::string> colors,
                        double grain,
                        int appearance,
-                       double translucency,
-                       double sidebar_glass,
-                       double palette_glass);
+                       double translucency);
   Status ReorderSpace(const SpaceId& space_id, size_t to_index);
 
   Status BindHost(const SpaceId& space_id,

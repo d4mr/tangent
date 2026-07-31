@@ -58,7 +58,6 @@ class TangentPresenterManager {
   // production must preserve the same creation-time role contract.
   using BrowserFactory = base::RepeatingCallback<Browser*(Profile*,
                                                           InternalBrowserRole,
-                                                          const std::string&,
                                                           const std::string&)>;
 
   static TangentPresenterManager* GetInstance();
@@ -136,7 +135,6 @@ class TangentPresenterManager {
 
   static Browser* CreateInternalBrowser(Profile* profile,
                                         InternalBrowserRole role,
-                                        const std::string& viewport_id,
                                         const std::string& space_id);
 
   Browser* ResolveBrowser(

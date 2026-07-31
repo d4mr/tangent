@@ -361,14 +361,10 @@ struct FFISpaceInfo {
   const char* icon;
   const char* profile_id;
   const char* profile_name;
-  uint32_t seed_colors[4];
+  uint32_t seed_colors[3];
   float grain;
   uint8_t appearance;
-  // Whole-frame glass strength; appended (append-only ABI).
   float translucency;
-  // Per-surface material knobs; appended LAST (append-only ABI).
-  float sidebar_glass;
-  float palette_glass;
 };
 struct FFIProfileInfo {
   const char* key;
@@ -483,7 +479,7 @@ TANGENT_ABI_TYPE_TAG(uint32_t, 6);
 TANGENT_ABI_TYPE_TAG(float, 7);
 TANGENT_ABI_TYPE_TAG(uint8_t, 8);
 TANGENT_ABI_TYPE_TAG(int64_t, 9);
-TANGENT_ABI_TYPE_TAG(uint32_t[4], 10);
+TANGENT_ABI_TYPE_TAG(uint32_t[3], 10);
 #undef TANGENT_ABI_TYPE_TAG
 
 // Mouse kinds / modifier bits per the FFI contract.
@@ -991,7 +987,7 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x023e7479f591ea37ull, 0x24e200dfb08284c1ull, 0x5446114b616109f9ull,
+        0xd653fa0699027ee9ull, 0x88cd9931849de01dull, 0xde1e6cf8f11d351bull,
         0xfa114d75d5fb1dc3ull, 0x0a2601cc7fe86377ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
@@ -1033,8 +1029,6 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(FFISpaceInfo, grain);
     TANGENT_ABI_FIELD(FFISpaceInfo, appearance);
     TANGENT_ABI_FIELD(FFISpaceInfo, translucency);
-    TANGENT_ABI_FIELD(FFISpaceInfo, sidebar_glass);
-    TANGENT_ABI_FIELD(FFISpaceInfo, palette_glass);
     TANGENT_ABI_STRUCT(FFISavedTabInfo);
     TANGENT_ABI_FIELD(FFISavedTabInfo, id);
     TANGENT_ABI_FIELD(FFISavedTabInfo, title);
@@ -1952,8 +1946,6 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
     ffi_space.grain = space.grain;
     ffi_space.appearance = space.appearance;
     ffi_space.translucency = space.translucency;
-    ffi_space.sidebar_glass = space.sidebar_glass;
-    ffi_space.palette_glass = space.palette_glass;
     ffi_spaces.push_back(ffi_space);
   }
 

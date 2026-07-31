@@ -123,7 +123,6 @@
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
-#include "tangent/browser/tangent_features.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
 #include "tangent/browser/tangent_switches.h"
@@ -1794,9 +1793,6 @@ void TangentBrowserView::ScheduleTabStripProjectionSync() {
 
 void TangentBrowserView::RunTabStripProjectionSync() {
   tab_strip_projection_sync_pending_ = false;
-  // Inherited chrome://newtab tabs (session restore) can never finish loading
-  // on a regular profile — land them on about:blank before serialization.
-  SanitizeInheritedNewTabs();
   UpdateSpaceEmptyState();
   SyncTabsToAllWindows();
   SyncSavedTabsToAllWindows();
@@ -2345,8 +2341,6 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
   const std::optional<double> grain = event.FindDouble("grain");
   const std::optional<int> appearance = event.FindInt("appearance");
   const std::optional<double> translucency = event.FindDouble("translucency");
-  const std::optional<double> sidebar_glass = event.FindDouble("sidebar_glass");
-  const std::optional<double> palette_glass = event.FindDouble("palette_glass");
   const bool name_utf8_valid = raw_name && base::IsStringUTF8(*raw_name);
   const std::string name =
       name_utf8_valid ? base::UTF16ToUTF8(base::TrimWhitespace(
@@ -2354,7 +2348,7 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
                       : std::string();
 
   std::vector<std::string> validated_colors;
-  bool colors_valid = colors && !colors->empty() && colors->size() <= 4;
+  bool colors_valid = colors && !colors->empty() && colors->size() <= 3;
   if (colors_valid) {
     validated_colors.reserve(colors->size());
     for (const base::Value& color : *colors) {
@@ -2378,9 +2372,7 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
                      !icon->empty() && icon->size() <= 256 && profile_visible &&
                      colors_valid && grain && IsUnitInterval(*grain) &&
                      appearance && *appearance >= 0 && *appearance <= 1 &&
-                     translucency && IsUnitInterval(*translucency) &&
-                     sidebar_glass && IsUnitInterval(*sidebar_glass) &&
-                     palette_glass && IsUnitInterval(*palette_glass);
+                     translucency && IsUnitInterval(*translucency);
   if (!valid) {
 #if BUILDFLAG(IS_MAC)
     if (generation) {
@@ -2398,7 +2390,6 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
   TangentWorkspaceService::GetInstance()->CreateSpaceForViewport(
       viewport_id_, client_generation, space_id, *profile_key, name, *icon,
       std::move(validated_colors), *grain, *appearance, *translucency,
-      *sidebar_glass, *palette_glass,
       base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> view, uint64_t generation,
              workspace::CreateSpaceOutcome outcome) {
@@ -2700,23 +2691,22 @@ void TangentBrowserView::HandleSpaceThemeChanged(const base::DictValue& event) {
   std::optional<double> grain = event.FindDouble("grain");
   std::optional<int> appearance = event.FindInt("appearance");
   std::optional<double> translucency = event.FindDouble("translucency");
-  std::optional<double> sidebar_glass = event.FindDouble("sidebar_glass");
-  std::optional<double> palette_glass = event.FindDouble("palette_glass");
-  if (!space_id) {
+  if (!space_id || !colors || colors->empty() || colors->size() > 3 || !grain ||
+      !IsUnitInterval(*grain) || !appearance ||
+      (*appearance != 0 && *appearance != 1) || !translucency ||
+      !IsUnitInterval(*translucency)) {
     return;
   }
   std::vector<std::string> color_strings;
-  if (colors) {
-    for (const base::Value& color : *colors) {
-      if (color.is_string()) {
-        color_strings.push_back(color.GetString());
-      }
+  color_strings.reserve(colors->size());
+  for (const base::Value& color : *colors) {
+    if (!color.is_string() || !IsValidThemeColor(color.GetString())) {
+      return;
     }
+    color_strings.push_back(color.GetString());
   }
   TangentWorkspaceService::GetInstance()->SetSpaceTheme(
-      *space_id, std::move(color_strings), grain.value_or(0.0),
-      appearance.value_or(0), translucency.value_or(0.0),
-      sidebar_glass.value_or(0.0), palette_glass.value_or(0.0));
+      *space_id, std::move(color_strings), *grain, *appearance, *translucency);
 }
 
 void TangentBrowserView::OnEventSpaceRenamed(const base::DictValue& event) {
@@ -4288,10 +4278,6 @@ void TangentBrowserView::UpdateSpaceEmptyState() {
     return;
   }
 
-  if (!kTangentNewTabPageDisabled) {
-    return;
-  }
-
   const CommittedSurface surface = ProjectCommittedSurface();
   if (surface == CommittedSurface::kLanding) {
     empty_state_ = true;
@@ -4385,50 +4371,6 @@ TangentBrowserView::ProjectCommittedSurface() const {
              : CommittedSurface::kAttachmentUnverified;
 }
 
-void TangentBrowserView::SanitizeInheritedNewTabs() {
-  if (!kTangentNewTabPageDisabled) {
-    return;
-  }
-  // chrome://newtab is a legitimate WebUI for incognito/guest windows
-  // (NewTabUIConfig serves exactly those profile types); the poisoned case is
-  // a REGULAR profile, where the URL has no WebUI and the load can never
-  // complete.
-  Profile* profile = browser()->profile();
-  if (profile->IsOffTheRecord() || profile->IsGuestSession()) {
-    return;
-  }
-  TabStripModel* model = browser()->tab_strip_model();
-  for (int i = 0; i < model->count(); ++i) {
-    content::WebContents* contents = model->GetWebContentsAt(i);
-    if (!contents) {
-      continue;
-    }
-    // Match on the REAL (pending-or-committed) URL, never the virtual one: a
-    // healthy NTP commits chrome://new-tab-page UNDER the virtual
-    // chrome://newtab (BrowserURLHandler rewrite) and must be left alone.
-    // Only a restored entry whose real URL stayed chrome://newtab — restore
-    // bypasses the rewrite, and an empty saved PageState resurrects the
-    // virtual URL as the real one — is unloadable. Checking the pending
-    // entry first also makes this idempotent: once the about:blank load
-    // below is pending, the tab no longer matches.
-    content::NavigationController& controller = contents->GetController();
-    content::NavigationEntry* pending = controller.GetPendingEntry();
-    const GURL url =
-        pending ? pending->GetURL() : contents->GetLastCommittedURL();
-    if (!url.SchemeIs(content::kChromeUIScheme) ||
-        url.host() != chrome::kChromeUINewTabHost) {
-      continue;
-    }
-    VLOG(1) << "Tangent: landing inherited chrome://newtab tab on about:blank"
-               " (no NTP exists under kTangentNewTabPageDisabled)";
-    content::NavigationController::LoadURLParams params{
-        GURL(url::kAboutBlankURL)};
-    params.transition_type = ui::PAGE_TRANSITION_AUTO_TOPLEVEL;
-    params.should_replace_current_entry = true;
-    controller.LoadURLWithParams(params);
-  }
-}
-
 void TangentBrowserView::SyncSpacesToGpui() {
 #if BUILDFLAG(IS_MAC)
   if (!gpui_handle_) {
@@ -4457,11 +4399,6 @@ void TangentBrowserView::SyncSpacesToGpui() {
     info.grain = static_cast<float>(space.theme_grain);
     info.appearance = static_cast<uint8_t>(space.theme_appearance);
     info.translucency = static_cast<float>(space.theme_translucency);
-    // Append-only ABI fields retained at their golden offsets. Glass v2 has
-    // one material value, so old independently persisted values are never
-    // projected back into GPUI as additional knobs.
-    info.sidebar_glass = info.translucency;
-    info.palette_glass = info.translucency;
     if (ProfileManager* pm = profile_manager) {
       base::FilePath user_data_dir;
       if (base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {

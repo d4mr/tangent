@@ -30,8 +30,8 @@ std::vector<Profile*> FilterStartupProfilesToPrimary(
     Profile* primary_profile,
     const std::vector<Profile*>& last_opened_profiles);
 
-// Tangent categorically has no New Tab Page (kTangentNewTabPageDisabled):
-// a window with no tabs shows its space's empty-state Landing instead
+// Tangent categorically has no New Tab Page. A window with no tabs shows its
+// space's empty-state Landing instead
 // (ShouldKeepEmptyWindowOpen keeps it open; UpdateSpaceEmptyState renders
 // it). Chromium, however, injects a chrome://newtab startup tab whenever a
 // launch produces no tabs — the NTP-append and post-crash branch in
@@ -43,10 +43,8 @@ std::vector<Profile*> FilterStartupProfilesToPrimary(
 // painted the full Google NTP inside Tangent chrome on every fresh-profile
 // launch.
 //
-// This predicate is the ONE chokepoint every anchored wiring edit calls:
-// true = suppress the NTP tab and launch the window with zero tabs.
-// Incognito/guest profiles return false — their NTP WebUI exists and is the
-// correct surface there.
+// This predicate is the ONE chokepoint every anchored wiring edit calls.
+// Every Tangent profile suppresses the NTP tab and launches with zero tabs.
 bool ShouldStartWithZeroTabs(Profile* profile);
 
 }  // namespace tangent

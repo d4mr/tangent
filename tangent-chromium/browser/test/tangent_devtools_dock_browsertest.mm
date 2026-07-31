@@ -88,9 +88,7 @@ class TangentDevToolsDockTest : public TangentBrowserTestBase {
     service_->AddSpace(space_id, profile_key_, "DevTools space", "",
                        /*theme_colors=*/{}, /*theme_grain=*/0.0,
                        /*theme_appearance=*/0,
-                       /*theme_translucency=*/0.0,
-                       /*theme_sidebar_glass=*/0.0,
-                       /*theme_palette_glass=*/0.0, added.GetCallback());
+                       /*theme_translucency=*/0.0, added.GetCallback());
     EXPECT_EQ(added.Get(), Status::kOk);
     std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
         TangentPresenterManager::GetInstance()->CreateSpaceBrowser(

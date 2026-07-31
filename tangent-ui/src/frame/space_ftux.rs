@@ -29,15 +29,8 @@ const FTUX_ROW_HEIGHT: f32 = components::MENU_ROW_HEIGHT;
 /// the draft: presets remain color/appearance/grain recipes and applying one
 /// must preserve the target's independently chosen Glass value.
 fn default_draft_theme() -> crate::theme::SpaceTheme {
-    // All three carry the same value: `translucency` is authoritative and the
-    // other two are its append-only ABI/persistence mirrors, so they are
-    // normalized from it at every write boundary. Built in one expression
-    // rather than default-then-assign (clippy::field_reassign_with_default),
-    // which also makes it visibly impossible to set one and forget the others.
     crate::theme::SpaceTheme {
         translucency: DRAFT_DEFAULT_TRANSLUCENCY,
-        sidebar_glass: DRAFT_DEFAULT_TRANSLUCENCY,
-        palette_glass: DRAFT_DEFAULT_TRANSLUCENCY,
         ..crate::theme::SpaceTheme::default()
     }
 }
@@ -513,8 +506,6 @@ fn submitted_space_event(generation: u64, draft: SpaceDraft) -> crate::host_even
         grain: draft.theme.grain,
         appearance: draft.theme.appearance,
         translucency: draft.theme.translucency,
-        sidebar_glass: draft.theme.translucency,
-        palette_glass: draft.theme.translucency,
     }
 }
 
@@ -1824,8 +1815,6 @@ mod tests {
         controller.open(profile(), "phosphor:house".into());
         let draft = controller.draft().unwrap();
         assert_eq!(draft.theme.translucency, DRAFT_DEFAULT_TRANSLUCENCY);
-        assert_eq!(draft.theme.sidebar_glass, DRAFT_DEFAULT_TRANSLUCENCY);
-        assert_eq!(draft.theme.palette_glass, DRAFT_DEFAULT_TRANSLUCENCY);
 
         let resolved = crate::theme::Theme::resolve(&draft.theme);
         assert_eq!(resolved.translucency, DRAFT_DEFAULT_TRANSLUCENCY);
@@ -1978,8 +1967,8 @@ mod tests {
         assert_eq!(value["appearance"], 0);
         let expected_translucency = serde_json::to_value(0.4_f32).unwrap();
         assert_eq!(value["translucency"], expected_translucency);
-        assert_eq!(value["sidebar_glass"], expected_translucency);
-        assert_eq!(value["palette_glass"], expected_translucency);
+        assert!(value.get("sidebar_glass").is_none());
+        assert!(value.get("palette_glass").is_none());
     }
 
     #[test]

@@ -97,7 +97,7 @@ pub struct Space {
     /// a space is pinned to exactly one profile at a time.
     pub profile_id: String,
     pub profile_name: String,
-    /// The space's look: 1-4 seed colors + grain + appearance. The window
+    /// The space's look: 1-3 seed colors + grain + appearance. The window
     /// chrome re-derives its whole [`crate::theme::Theme`] from the ACTIVE
     /// space's `theme` at render time, so switching spaces retints the frame.
     /// Defaults to [`SpaceTheme::default_dark`] when the host pushes no colors.

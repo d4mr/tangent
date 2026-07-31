@@ -54,7 +54,7 @@ extern "C" {
 
 /* One tab row (Rust: TabInfo). Whether a tab is active is per-window
  * (tangent_gpui_window_set_active_tab), not part of the tab.
- * Layout (64-bit): size 88, align 8. */
+ * Layout (64-bit): size 72, align 8. */
 typedef struct {
     uint8_t id[16];             /* tab UUID bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -97,17 +97,12 @@ typedef struct {
                                 * vector id, e.g. "phosphor:house" */
     const char* profile_id;    /* profile dir key, e.g. "Profile 1" */
     const char* profile_name;  /* human-readable profile name */
-    uint32_t seed_colors[4];   /* per-space theme: up to 4 seed colors packed
+    uint32_t seed_colors[3];   /* per-space theme: up to 3 seed colors packed
                                 * 0xRRGGBBAA; 0 = unset (all-unset falls back
                                 * to the default dark theme) */
     float grain;               /* film-noise amount, 0..1 */
     uint8_t appearance;        /* 0 = dark, 1 = light */
-    float translucency;        /* the one Glass strength, 0..1;
-                                * appended (append-only ABI) */
-    float sidebar_glass;       /* ABI/persistence mirror of translucency;
-                                * appended after translucency */
-    float palette_glass;       /* ABI/persistence mirror of translucency;
-                                * appended LAST (append-only ABI) */
+    float translucency;        /* the one Glass strength, 0..1 */
 } TangentSpaceInfo;
 
 /* One user-visible regular Chromium profile. Sorted for display by the host;

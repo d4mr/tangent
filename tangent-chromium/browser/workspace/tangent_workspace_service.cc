@@ -1999,9 +1999,8 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
     seeds.push_back(SpaceSeed{SpaceId(SpaceRegistry::IdToString(space.id)),
                               ProfileKey(space.profile_key), space.name,
                               space.icon, space.theme_colors, space.theme_grain,
-                              space.theme_appearance, space.theme_translucency,
-                              space.theme_sidebar_glass,
-                              space.theme_palette_glass});
+                              space.theme_appearance,
+                              space.theme_translucency});
   }
   if (seeds.empty()) {
     const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
@@ -2084,14 +2083,12 @@ void TangentWorkspaceService::AddSpace(const std::string& space_id,
                                        double theme_grain,
                                        int theme_appearance,
                                        double theme_translucency,
-                                       double theme_sidebar_glass,
-                                       double theme_palette_glass,
                                        StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->AddSpace(
       SpaceSeed{SpaceId(space_id), ProfileKey(profile_key), name, icon,
                 std::move(theme_colors), theme_grain, theme_appearance,
-                theme_translucency, theme_sidebar_glass, theme_palette_glass},
+                theme_translucency},
       std::move(callback));
 }
 
@@ -2106,15 +2103,13 @@ void TangentWorkspaceService::CreateSpaceForViewport(
     double theme_grain,
     int theme_appearance,
     double theme_translucency,
-    double theme_sidebar_glass,
-    double theme_palette_glass,
     CreateSpaceCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->CreateSpaceForViewport(
       ViewportId(viewport_id), generation,
       SpaceSeed{SpaceId(space_id), ProfileKey(profile_key), name, icon,
                 std::move(theme_colors), theme_grain, theme_appearance,
-                theme_translucency, theme_sidebar_glass, theme_palette_glass},
+                theme_translucency},
       std::move(callback));
 }
 
@@ -2145,13 +2140,10 @@ void TangentWorkspaceService::SetSpaceTheme(const std::string& space_id,
                                             double grain,
                                             int appearance,
                                             double translucency,
-                                            double sidebar_glass,
-                                            double palette_glass,
                                             StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   coordinator_->SetSpaceTheme(SpaceId(space_id), std::move(colors), grain,
-                              appearance, translucency, sidebar_glass,
-                              palette_glass, std::move(callback));
+                              appearance, translucency, std::move(callback));
 }
 
 void TangentWorkspaceService::ReorderSpace(const std::string& space_id,

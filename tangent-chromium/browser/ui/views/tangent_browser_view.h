@@ -500,15 +500,6 @@ class TangentBrowserView : public BrowserView,
   // dissolved changes what the Phase-3.5 presenter must show without any
   // active-tab movement).
   void ScheduleHostViewportPresentationReconcile();
-  // No-NTP invariant for INHERITED tabs: a restored session can carry a tab
-  // whose REAL (committed) URL is chrome://newtab — restored entries bypass
-  // BrowserURLHandler rewrites, and on a regular profile that URL has no
-  // WebUI (NewTabUIConfig only serves incognito/guest), so the load can
-  // never succeed and every retry re-logs "Requested load of
-  // chrome://newtab/ for incorrect profile type". Lands any such tab on
-  // about:blank, replacing the poisoned entry. Idempotent; called from the
-  // deferred strip-change task so restored inserts are covered.
-  void SanitizeInheritedNewTabs();
   struct DraftProfileCreationContext {
     base::WeakPtr<TangentBrowserView> window;
     uint64_t sheet_generation = 0;

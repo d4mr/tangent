@@ -250,8 +250,6 @@ pub enum HostEvent {
         #[serde(serialize_with = "appearance_code")]
         appearance: crate::theme::Appearance,
         translucency: f32,
-        sidebar_glass: f32,
-        palette_glass: f32,
     },
     /// Best-effort cancellation of an in-flight matching generation. Editing
     /// drafts never emit this because they have no host-side state.
@@ -298,8 +296,6 @@ pub enum HostEvent {
         #[serde(serialize_with = "appearance_code")]
         appearance: crate::theme::Appearance,
         translucency: f32,
-        sidebar_glass: f32,
-        palette_glass: f32,
     },
 
     // --- Window ---
@@ -489,12 +485,10 @@ mod tests {
                 grain: 0.5,
                 appearance: crate::theme::Appearance::Dark,
                 translucency: 0.4,
-                sidebar_glass: 0.7,
-                palette_glass: 0.2,
             }
             .to_json()
             .unwrap(),
-            r##"{"type":"space_theme_changed","space_id":"s","colors":["#aabbcc"],"grain":0.5,"appearance":0,"translucency":0.4,"sidebar_glass":0.7,"palette_glass":0.2}"##
+            r##"{"type":"space_theme_changed","space_id":"s","colors":["#aabbcc"],"grain":0.5,"appearance":0,"translucency":0.4}"##
         );
     }
 

@@ -310,19 +310,15 @@ pub struct SpaceInfo {
     pub profile_id: *const c_char,
     /// Human-readable profile name (null-terminated UTF-8)
     pub profile_name: *const c_char,
-    /// Up to 4 seed colors packed as `0xRRGGBBAA`. `0` = unset. All-unset (or
+    /// Up to 3 seed colors packed as `0xRRGGBBAA`. `0` = unset. All-unset (or
     /// a leading unset) falls back to `SpaceTheme::default_dark`.
-    pub seed_colors: [u32; 4],
+    pub seed_colors: [u32; 3],
     /// Grain (film-noise) amount, 0..=1.
     pub grain: f32,
     /// Resolved appearance: 0 = dark, 1 = light.
     pub appearance: u8,
-    /// The one Glass strength, 0..=1. Appended for ABI.
+    /// The one Glass strength, 0..=1.
     pub translucency: f32,
-    /// ABI/persistence mirror of `translucency`. Appended after it.
-    pub sidebar_glass: f32,
-    /// ABI/persistence mirror of `translucency`. Appended LAST.
-    pub palette_glass: f32,
 }
 
 #[repr(C)]
@@ -456,12 +452,10 @@ pub struct PaletteSuggestionInfo {
 /// [`SpaceTheme::default_dark`]'s resolve path. Gradient stop offsets do not
 /// exist on the wire: they are always implicit (even spacing).
 fn space_theme_from_ffi(
-    seed_colors: &[u32; 4],
+    seed_colors: &[u32; 3],
     grain: f32,
     appearance: u8,
     translucency: f32,
-    _sidebar_glass: f32,
-    _palette_glass: f32,
 ) -> SpaceTheme {
     let seeds: Vec<_> = seed_colors
         .iter()
@@ -479,8 +473,6 @@ fn space_theme_from_ffi(
         base.grain = grain;
         base.appearance = appearance;
         base.translucency = glass;
-        base.sidebar_glass = glass;
-        base.palette_glass = glass;
         return base;
     }
     SpaceTheme {
@@ -488,8 +480,6 @@ fn space_theme_from_ffi(
         grain,
         appearance,
         translucency: glass,
-        sidebar_glass: glass,
-        palette_glass: glass,
     }
 }
 
@@ -580,8 +570,6 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
                         space.grain,
                         space.appearance,
                         space.translucency,
-                        space.sidebar_glass,
-                        space.palette_glass,
                     ),
                 })
                 .collect();
@@ -2015,9 +2003,9 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // C++ mirror source. Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
-    0x023e_7479_f591_ea37,
-    0x24e2_00df_b082_84c1,
-    0x5446_114b_6161_09f9,
+    0xd653_fa06_9902_7ee9,
+    0x88cd_9931_849d_e01d,
+    0xde1e_6cf8_f11d_351b,
     0xfa11_4d75_d5fb_1dc3,
     0x0a26_01cc_7fe8_6377,
 ];
@@ -2043,7 +2031,7 @@ abi_type_tag!(6, u32);
 abi_type_tag!(7, f32);
 abi_type_tag!(8, u8);
 abi_type_tag!(9, i64);
-abi_type_tag!(10, [u32; 4]);
+abi_type_tag!(10, [u32; 3]);
 
 fn abi_field_type_tag<Struct, Field: AbiFingerprintType>(_field: fn(&Struct) -> &Field) -> u64 {
     Field::TAG
@@ -2105,8 +2093,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 grain,
                 appearance,
                 translucency,
-                sidebar_glass,
-                palette_glass,
             });
             abi_struct!(SavedTabInfo {
                 id,

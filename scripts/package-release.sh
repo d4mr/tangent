@@ -548,7 +548,6 @@ with dmg.open("rb") as handle:
         digest.update(chunk)
 
 document = {
-    "schema_version": 1,
     "channel": channel,
     "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     "current": version,

@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import worker from "../src/index";
 
 const validManifest = {
-  schema_version: 1,
   channel: "stable",
   generated_at: "2026-07-30T00:00:00Z",
   current: "1.2.3",

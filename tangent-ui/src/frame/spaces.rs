@@ -170,9 +170,6 @@ fn rail_icon(
         crate::space_icon::SpaceIconValue::Phosphor(glyph) => {
             crate::icons::space_icon(glyph, px(extent), color).into_any_element()
         }
-        crate::space_icon::SpaceIconValue::Lucide(glyph) => {
-            crate::icons::icon(glyph, px((extent - 1.0).max(0.0)), color).into_any_element()
-        }
         crate::space_icon::SpaceIconValue::Emoji(emoji) if activity >= 1.0 => div()
             .size(px(extent))
             .rounded(radius)
@@ -784,8 +781,6 @@ impl SidebarView {
                                             grain: next.grain,
                                             appearance: next.appearance,
                                             translucency: next.translucency,
-                                            sidebar_glass: next.sidebar_glass,
-                                            palette_glass: next.palette_glass,
                                         });
                                     } else {
                                         cx.emit(SidebarEvent::RequestSpaceSwitch {

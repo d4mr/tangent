@@ -696,9 +696,7 @@ SpaceSeed CreateSeed(int space, int profile = 1) {
                    {"#112233", "#445566"},
                    0.25,
                    1,
-                   0.4,
-                   0.6,
-                   0.3};
+                   0.4};
 }
 
 TEST_F(WorkspaceCoordinatorTest,
@@ -924,9 +922,7 @@ TEST_F(WorkspaceCoordinatorTest,
                  {"#112233"},
                  0.5,
                  1,
-                 0.25,
-                 0.75,
-                 0.5},
+                 0.25},
        SpaceSeed{Space(1), Profile(2), "One", "icon-1"}},
       base::BindOnce(
           [](std::optional<Status>* out, Status value) { *out = value; },
@@ -943,8 +939,6 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(snapshot.spaces[0].theme_colors,
             (std::vector<std::string>{"#112233"}));
   EXPECT_EQ(snapshot.spaces[0].theme_translucency, 0.25);
-  EXPECT_EQ(snapshot.spaces[0].theme_sidebar_glass, 0.75);
-  EXPECT_EQ(snapshot.spaces[0].theme_palette_glass, 0.5);
 
   status.reset();
   coordinator.InitializeCatalog(
@@ -1010,8 +1004,7 @@ TEST_F(WorkspaceCoordinatorTest, CatalogMetadataAndOrderOpsPublishCoherently) {
 
   coordinator.RenameSpace(Space(1), "Renamed");
   coordinator.SetSpaceIcon(Space(1), "new-icon");
-  coordinator.SetSpaceTheme(Space(1), {"#abcdef", "#123456"}, 0.75, 1, 0.6, 0.4,
-                            0.2);
+  coordinator.SetSpaceTheme(Space(1), {"#abcdef", "#123456"}, 0.75, 1, 0.6);
   coordinator.ReorderSpace(Space(2), 0);
 
   ASSERT_EQ(projections.snapshots.size(), 4u);
@@ -1027,8 +1020,6 @@ TEST_F(WorkspaceCoordinatorTest, CatalogMetadataAndOrderOpsPublishCoherently) {
   EXPECT_EQ(snapshot.spaces[2].theme_grain, 0.75);
   EXPECT_EQ(snapshot.spaces[2].theme_appearance, 1);
   EXPECT_EQ(snapshot.spaces[2].theme_translucency, 0.6);
-  EXPECT_EQ(snapshot.spaces[2].theme_sidebar_glass, 0.4);
-  EXPECT_EQ(snapshot.spaces[2].theme_palette_glass, 0.2);
   ExpectValid();
 }
 

@@ -4,8 +4,9 @@
 `/chromium/` is gitignored. Our own code lives at `chromium/src/tangent`, a
 symlink to `tangent-chromium/`, and is therefore tracked normally. But surgical
 edits to STOCK Chromium files are tracked only by being encoded as tuples in
-`tangent-chromium/patches/apply-wiring.py` (or, for the two narrow upstream
-compatibility fixes, `scripts/apply-chromium-compat.py`).
+`tangent-chromium/patches/apply-wiring.py` (including its chained removal
+passes, or, for the two narrow upstream compatibility fixes,
+`scripts/apply-chromium-compat.py`).
 
 Without this check a stock file could be edited, built against and tested
 against while the edit exists on one machine only. That build passes there, and
@@ -87,6 +88,8 @@ def wired_files(root: Path) -> set[str]:
         # local edit.
         root / "tangent-chromium" / "patches" /
         "remove-profile-signin-sync-surfaces.py",
+        root / "tangent-chromium" / "patches" /
+        "remove-bookmark-ntp-download-surfaces.py",
     ]
     path_re = re.compile(
         r"[\"']((?:[\w.+-]+/)+[\w.+-]+\."

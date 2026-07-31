@@ -15,6 +15,206 @@
 namespace tangent {
 namespace {
 
+TEST(SpaceRegistryTest, MissingRequiredSpaceShapeDiscardsCatalogWholesale) {
+  const std::string catalog = R"json({
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Incomplete",
+      "icon": "",
+      "profile": "Default"
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+  EXPECT_FALSE(valid);
+}
+
+TEST(SpaceRegistryTest, UnknownDurableFieldsDiscardCatalogWholesale) {
+  const std::string catalog = R"json({
+    "unexpected": true,
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Complete",
+      "icon": "",
+      "profile": "Default",
+      "theme": {
+        "colors": [],
+        "grain": 0.0,
+        "appearance": 0,
+        "translucency": 0.0
+      }
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+  EXPECT_FALSE(valid);
+}
+
+TEST(SpaceRegistryTest, UnknownSpaceFieldsDiscardCatalogWholesale) {
+  const std::string catalog = R"json({
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Complete",
+      "icon": "",
+      "profile": "Default",
+      "unexpected": true,
+      "theme": {
+        "colors": [],
+        "grain": 0.0,
+        "appearance": 0,
+        "translucency": 0.0
+      }
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+  EXPECT_FALSE(valid);
+}
+
+TEST(SpaceRegistryTest, UnknownThemeFieldsDiscardCatalogWholesale) {
+  const std::string catalog = R"json({
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Complete",
+      "icon": "",
+      "profile": "Default",
+      "theme": {
+        "colors": [],
+        "grain": 0.0,
+        "appearance": 0,
+        "translucency": 0.0,
+        "unexpected": true
+      }
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+  EXPECT_FALSE(valid);
+}
+
+TEST(SpaceRegistryTest, RemovedPerSurfaceGlassFieldsDiscardCatalogWholesale) {
+  const std::string catalog = R"json({
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Old glass shape",
+      "icon": "",
+      "profile": "Default",
+      "theme": {
+        "colors": [],
+        "grain": 0.0,
+        "appearance": 0,
+        "translucency": 0.0,
+        "sidebar_glass": 0.0,
+        "palette_glass": 0.0
+      }
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+  EXPECT_FALSE(valid);
+}
+
+TEST(SpaceRegistryTest, RemovedLucideIconShapeDiscardsCatalogWholesale) {
+  const std::string catalog = R"json({
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Legacy icon",
+      "icon": "lucide:globe",
+      "profile": "Default",
+      "theme": {
+        "colors": [],
+        "grain": 0.0,
+        "appearance": 0,
+        "translucency": 0.0
+      }
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+  EXPECT_FALSE(valid);
+}
+
+TEST(SpaceRegistryTest, NonCanonicalThemeNumberTypesDiscardCatalogWholesale) {
+  const std::string catalog = R"json({
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Integer grain",
+      "icon": "",
+      "profile": "Default",
+      "theme": {
+        "colors": [],
+        "grain": 0,
+        "appearance": 0,
+        "translucency": 0.0
+      }
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+  EXPECT_FALSE(valid);
+}
+
+TEST(SpaceRegistryTest, OutOfRangeThemeValueDiscardsCatalogWholesale) {
+  const std::string catalog = R"json({
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Out of range",
+      "icon": "",
+      "profile": "Default",
+      "theme": {
+        "colors": [],
+        "grain": 0.0,
+        "appearance": 0,
+        "translucency": 2.0
+      }
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+  EXPECT_FALSE(valid);
+}
+
+TEST(SpaceRegistryTest, InvalidThemeColorDiscardsCatalogWholesale) {
+  const std::string catalog = R"json({
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Invalid color",
+      "icon": "",
+      "profile": "Default",
+      "theme": {
+        "colors": ["not-a-color"],
+        "grain": 0.0,
+        "appearance": 0,
+        "translucency": 0.0
+      }
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+  EXPECT_FALSE(valid);
+}
+
+TEST(SpaceRegistryTest, UnknownActiveSpaceDiscardsCatalogWholesale) {
+  const std::string catalog = R"json({
+    "active_space": "22222222-2222-4222-8222-222222222222",
+    "spaces": [{
+      "id": "11111111-1111-4111-8111-111111111111",
+      "name": "Only space",
+      "icon": "",
+      "profile": "Default",
+      "theme": {
+        "colors": [],
+        "grain": 0.0,
+        "appearance": 0,
+        "translucency": 0.0
+      }
+    }]
+  })json";
+  bool valid = true;
+  SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+  EXPECT_FALSE(valid);
+}
+
 TEST(SpaceRegistryTest, DuplicateIdDiscardsCatalogWholesale) {
   const std::string duplicate_catalog = R"json({
     "active_space": "11111111-1111-4111-8111-111111111111",
@@ -209,8 +409,6 @@ TEST(SpaceRegistryTest,
        0.0,
        0,
        0.0,
-       0.0,
-       0.0,
        std::nullopt});
 
   EXPECT_EQ(SpaceRegistry::ProfileDeletionTargetForTesting(
@@ -293,8 +491,6 @@ TEST(SpaceRegistryTest,
        {"#112233"},
        0.0,
        0,
-       0.0,
-       0.0,
        0.0,
        std::nullopt});
   registry->ProjectSnapshot(snapshot);

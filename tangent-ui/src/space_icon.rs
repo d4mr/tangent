@@ -1,15 +1,13 @@
 //! Parsing and rendering for persisted space icon values.
 //!
-//! Values cross the existing string field unchanged. Namespaces make the
-//! representation stable while preserving old `lucide:*` values and arbitrary
-//! Unicode emoji selected by earlier builds.
+//! The current shape accepts `phosphor:*`, unnamespaced Unicode emoji, or
+//! empty. Unknown namespaces are invalid and render nothing.
 
 use gpui::{div, px, AnyElement, Hsla, IntoElement, ParentElement, Pixels, Styled};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceIconValue<'a> {
     Phosphor(&'a str),
-    Lucide(&'a str),
     Emoji(&'a str),
     Empty,
 }
@@ -37,8 +35,8 @@ pub fn parse(value: &str) -> SpaceIconValue<'_> {
         SpaceIconValue::Empty
     } else if let Some(name) = value.strip_prefix("phosphor:") {
         SpaceIconValue::Phosphor(name)
-    } else if let Some(name) = value.strip_prefix("lucide:") {
-        SpaceIconValue::Lucide(name)
+    } else if value.contains(':') {
+        SpaceIconValue::Empty
     } else {
         SpaceIconValue::Emoji(value)
     }
@@ -51,7 +49,6 @@ pub fn render(value: &str, size: Pixels, color: Hsla) -> AnyElement {
         SpaceIconValue::Phosphor(name) => {
             crate::icons::space_icon(name, size, color).into_any_element()
         }
-        SpaceIconValue::Lucide(name) => crate::icons::icon(name, size, color).into_any_element(),
         SpaceIconValue::Emoji(value) => div()
             .size(size)
             .flex()
@@ -69,9 +66,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_namespaced_and_legacy_values() {
+    fn rejects_removed_and_unknown_icon_namespaces() {
         assert_eq!(parse("phosphor:house"), SpaceIconValue::Phosphor("house"));
-        assert_eq!(parse("lucide:globe"), SpaceIconValue::Lucide("globe"));
+        assert_eq!(parse("lucide:globe"), SpaceIconValue::Empty);
+        assert_eq!(parse("unknown:globe"), SpaceIconValue::Empty);
         assert_eq!(parse("🏠"), SpaceIconValue::Emoji("🏠"));
         assert_eq!(parse("  "), SpaceIconValue::Empty);
     }

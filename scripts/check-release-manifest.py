@@ -81,8 +81,6 @@ def validate(manifest, shipped):
         if not cond:
             problems.append(message)
 
-    require(manifest.get("schema_version") == 1,
-            f"schema_version must be 1, got {manifest.get('schema_version')!r}")
     require(manifest.get("channel") in CHANNELS,
             f"channel must be one of {sorted(CHANNELS)}, got "
             f"{manifest.get('channel')!r}")
@@ -150,7 +148,6 @@ def self_test():
     """Every rule above must actually reject the thing it describes. A
     validator whose rules cannot fire is the same defect it exists to prevent."""
     good = {
-        "schema_version": 1,
         "channel": "stable",
         "generated_at": "2026-07-29T00:00:00Z",
         "current": "0.2.0",
@@ -179,7 +176,6 @@ def self_test():
         ("bad hash",
          {**good, "artifacts": [{**good["artifacts"][0], "sha256": "nope"}]},
          (0, 1, 0), 1),
-        ("wrong schema version", {**good, "schema_version": 2}, (0, 1, 0), 1),
         ("schema rejects unknown properties",
          {**good, "surprise": True}, (0, 1, 0), 1),
         ("schema enforces date-time format",

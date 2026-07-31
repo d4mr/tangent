@@ -4,6 +4,7 @@
 #include "tangent/browser/workspace/workspace_state.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <set>
 #include <utility>
@@ -30,6 +31,24 @@ bool IsEmpty(const ProfileKey& key) {
 
 bool IsEmpty(const TabId& id) {
   return id.value().empty();
+}
+
+bool IsValidTheme(const SpaceSeed& seed) {
+  const auto unit = [](double value) {
+    return std::isfinite(value) && value >= 0.0 && value <= 1.0;
+  };
+  const auto color = [](const std::string& value) {
+    return value.size() == 7 && value.front() == '#' &&
+           std::ranges::all_of(value.substr(1), [](char digit) {
+             return (digit >= '0' && digit <= '9') ||
+                    (digit >= 'a' && digit <= 'f');
+           });
+  };
+  return seed.theme_colors.size() <= 3 &&
+         std::ranges::all_of(seed.theme_colors, color) &&
+         unit(seed.theme_grain) &&
+         (seed.theme_appearance == 0 || seed.theme_appearance == 1) &&
+         unit(seed.theme_translucency);
 }
 
 // A viewport that loses its committed space also loses its displayed
@@ -120,7 +139,8 @@ Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
   }
   std::set<SpaceId> ids;
   for (const SpaceSeed& seed : seeds) {
-    if (IsEmpty(seed.id) || IsEmpty(seed.profile_key)) {
+    if (IsEmpty(seed.id) || IsEmpty(seed.profile_key) ||
+        !IsValidTheme(seed)) {
       return Status::kInvalidArgument;
     }
     if (!ids.insert(seed.id).second) {
@@ -129,20 +149,13 @@ Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
   }
 
   for (SpaceSeed& seed : seeds) {
-    seed.theme_translucency =
-        std::clamp(seed.theme_translucency, 0.0, 1.0);
-    seed.theme_sidebar_glass =
-        std::clamp(seed.theme_sidebar_glass, 0.0, 1.0);
-    seed.theme_palette_glass =
-        std::clamp(seed.theme_palette_glass, 0.0, 1.0);
     SpaceId id = seed.id;
     spaces_.emplace(id,
                     SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
                                 std::move(seed.name), std::move(seed.icon),
                                 std::move(seed.theme_colors), seed.theme_grain,
                                 seed.theme_appearance, seed.theme_translucency,
-                                seed.theme_sidebar_glass,
-                                seed.theme_palette_glass, std::nullopt});
+                                std::nullopt});
     space_order_.push_back(std::move(id));
   }
   catalog_initialized_ = true;
@@ -151,19 +164,16 @@ Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
 }
 
 Status WorkspaceState::AddSpace(SpaceSeed seed, bool profile_exists) {
-  if (IsEmpty(seed.id) || IsEmpty(seed.profile_key) || !profile_exists) {
+  if (IsEmpty(seed.id) || IsEmpty(seed.profile_key) || !profile_exists ||
+      !IsValidTheme(seed)) {
     return Status::kInvalidArgument;
   }
-  seed.theme_translucency = std::clamp(seed.theme_translucency, 0.0, 1.0);
-  seed.theme_sidebar_glass = std::clamp(seed.theme_sidebar_glass, 0.0, 1.0);
-  seed.theme_palette_glass = std::clamp(seed.theme_palette_glass, 0.0, 1.0);
   SpaceId id = seed.id;
   auto [it, inserted] = spaces_.emplace(
       id, SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
                       std::move(seed.name), std::move(seed.icon),
                       std::move(seed.theme_colors), seed.theme_grain,
                       seed.theme_appearance, seed.theme_translucency,
-                      seed.theme_sidebar_glass, seed.theme_palette_glass,
                       std::nullopt});
   if (!inserted) {
     return Status::kAlreadyExists;
@@ -189,18 +199,12 @@ Status WorkspaceState::CreateSpaceForViewport(
     return validation;
   }
   auto viewport_it = viewports_.find(viewport_id);
-  seed.theme_translucency = std::clamp(seed.theme_translucency, 0.0, 1.0);
-  seed.theme_sidebar_glass =
-      std::clamp(seed.theme_sidebar_glass, 0.0, 1.0);
-  seed.theme_palette_glass =
-      std::clamp(seed.theme_palette_glass, 0.0, 1.0);
   SpaceId id = seed.id;
   spaces_.emplace(
       id, SpaceRecord{std::move(seed.id), std::move(seed.profile_key),
                       std::move(seed.name), std::move(seed.icon),
                       std::move(seed.theme_colors), seed.theme_grain,
                       seed.theme_appearance, seed.theme_translucency,
-                      seed.theme_sidebar_glass, seed.theme_palette_glass,
                       host});
   space_order_.push_back(id);
   if (host) {
@@ -222,7 +226,7 @@ Status WorkspaceState::ValidateCreateSpaceForViewport(
     const ViewportId& viewport_id,
     std::optional<HostHandle> host) const {
   if (IsEmpty(seed.id) || IsEmpty(seed.profile_key) || seed.name.empty() ||
-      !profile_exists || spaces_.contains(seed.id)) {
+      !profile_exists || !IsValidTheme(seed) || spaces_.contains(seed.id)) {
     return spaces_.contains(seed.id) ? Status::kAlreadyExists
                                     : Status::kInvalidArgument;
   }
@@ -309,8 +313,6 @@ Status WorkspaceState::CreateEphemeralSpaceForViewport(
                   {},
                   0.0,
                   1,
-                  0.0,
-                  0.0,
                   0.0,
                   host,
                   SpaceLifetime::kEphemeral,
@@ -534,12 +536,30 @@ Status WorkspaceState::RenameSpace(const SpaceId& space_id, std::string name) {
   return Status::kOk;
 }
 
+// static
+bool WorkspaceState::IsCanonicalSpaceIcon(std::string_view icon) {
+  if (icon.empty()) {
+    return true;
+  }
+  if (icon.starts_with("phosphor:")) {
+    return icon.size() > std::string_view("phosphor:").size();
+  }
+  // Unnamespaced values are emoji selections. Any other namespace is an
+  // unsupported durable shape, including the deleted lucide form.
+  return !icon.contains(':');
+}
+
 Status WorkspaceState::SetSpaceIcon(const SpaceId& space_id, std::string icon) {
   auto it = spaces_.find(space_id);
   if (it == spaces_.end()) {
     return Status::kNotFound;
   }
   if (it->second.lifetime == SpaceLifetime::kEphemeral) {
+    return Status::kInvalidArgument;
+  }
+  // Reject at ingress, before any state changes. The durable parser applies
+  // the same rule to bytes it reads back.
+  if (icon.size() > kMaxSpaceIconBytes || !IsCanonicalSpaceIcon(icon)) {
     return Status::kInvalidArgument;
   }
   if (it->second.icon == icon) {
@@ -554,9 +574,7 @@ Status WorkspaceState::SetSpaceTheme(const SpaceId& space_id,
                                      std::vector<std::string> colors,
                                      double grain,
                                      int appearance,
-                                     double translucency,
-                                     double sidebar_glass,
-                                     double palette_glass) {
+                                     double translucency) {
   auto it = spaces_.find(space_id);
   if (it == spaces_.end()) {
     return Status::kNotFound;
@@ -564,22 +582,23 @@ Status WorkspaceState::SetSpaceTheme(const SpaceId& space_id,
   if (it->second.lifetime == SpaceLifetime::kEphemeral) {
     return Status::kInvalidArgument;
   }
-  translucency = std::clamp(translucency, 0.0, 1.0);
-  sidebar_glass = std::clamp(sidebar_glass, 0.0, 1.0);
-  palette_glass = std::clamp(palette_glass, 0.0, 1.0);
+  SpaceSeed proposed;
+  proposed.theme_colors = colors;
+  proposed.theme_grain = grain;
+  proposed.theme_appearance = appearance;
+  proposed.theme_translucency = translucency;
+  if (!IsValidTheme(proposed)) {
+    return Status::kInvalidArgument;
+  }
   if (it->second.theme_colors == colors && it->second.theme_grain == grain &&
       it->second.theme_appearance == appearance &&
-      it->second.theme_translucency == translucency &&
-      it->second.theme_sidebar_glass == sidebar_glass &&
-      it->second.theme_palette_glass == palette_glass) {
+      it->second.theme_translucency == translucency) {
     return Status::kOk;
   }
   it->second.theme_colors = std::move(colors);
   it->second.theme_grain = grain;
   it->second.theme_appearance = appearance;
   it->second.theme_translucency = translucency;
-  it->second.theme_sidebar_glass = sidebar_glass;
-  it->second.theme_palette_glass = palette_glass;
   BumpRevision();
   return Status::kOk;
 }

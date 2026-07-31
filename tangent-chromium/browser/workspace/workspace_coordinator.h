@@ -523,8 +523,6 @@ class WorkspaceCoordinator {
                      double grain,
                      int appearance,
                      double translucency,
-                     double sidebar_glass,
-                     double palette_glass,
                      StatusCallback callback = {});
   void ReorderSpace(SpaceId space_id,
                     size_t to_index,
@@ -698,8 +696,6 @@ class WorkspaceCoordinator {
                            double grain,
                            int appearance,
                            double translucency,
-                           double sidebar_glass,
-                           double palette_glass,
                            StatusCallback callback);
   void ReduceReorderSpace(SpaceId space_id,
                           size_t to_index,

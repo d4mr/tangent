@@ -115,7 +115,7 @@ def main():
             '#import "chrome/browser/ui/cocoa/profiles/profile_menu_controller.h"\n'
             '#import "chrome/browser/ui/cocoa/share_menu_controller.h"',
             '#import "chrome/browser/ui/cocoa/share_menu_controller.h"',
-            '#include "chrome/browser/ui/cocoa/history_menu_bridge.h"\n'
+            '#import "chrome/browser/ui/cocoa/history_menu_bridge.h"\n'
             '#import "chrome/browser/ui/cocoa/share_menu_controller.h"',
         ),
         (
@@ -800,7 +800,7 @@ import './history_sync_promo.js';
 
 """,
             "",
-            '"synced_device_manager.ts",\n  ]\n\n'
+            '"synced_device_manager.ts",\n  ]\n'
             "  # Files that are passed as input to css_to_wrapper().",
         ),
         (
@@ -811,7 +811,7 @@ import './history_sync_promo.js';
 
 """,
             "",
-            '"synced_device_manager.css",\n  ]\n\n'
+            '"synced_device_manager.css",\n  ]\n'
             "  icons_html_files",
         ),
     ])
@@ -1279,7 +1279,8 @@ import {HistorySignInState} from './constants.js';
                                  browser_->profile()->IsGuestSession() ||
                                  browser_->profile()->IsRegularProfile();""",
             "    show_avatar_toolbar_button = false;",
-            "#else\n    show_avatar_toolbar_button = false;",
+            "// DevTools profiles are OffTheRecord, so hide it there.\n"
+            "    show_avatar_toolbar_button = false;",
         ),
         (
             "chrome/browser/resources/history/synced_device_manager.ts",
@@ -1370,8 +1371,9 @@ import {HistorySignInState} from './constants.js';
 
 """,
             "",
-            "chrome.send('recordLongTime', [histogram, time]);\n"
-            "  }\n\n  navigateToUrl",
+            "chrome.metricsPrivate.recordLongTime(histogram, time);\n"
+            "  }\n\n"
+            "  navigateToUrl",
         ),
         (
             "chrome/browser/resources/history/browser_service.ts",
@@ -1381,7 +1383,8 @@ import {HistorySignInState} from './constants.js';
 """,
             "",
             "return sendWithPromise<HistoryIdentityState>"
-            "('getInitialIdentityState');\n  }\n}",
+            "('getInitialIdentityState');\n"
+            "  }\n\n}",
         ),
         (
             "chrome/browser/ui/webui/history/history_login_handler.h",

@@ -33,7 +33,6 @@ TangentPresenterManager* TangentPresenterManager::GetInstance() {
 Browser* TangentPresenterManager::CreateInternalBrowser(
     Profile* profile,
     InternalBrowserRole role,
-    const std::string& viewport_id,
     const std::string& space_id) {
   CHECK(profile);
   CHECK_NE(role, InternalBrowserRole::kNone);
@@ -52,7 +51,6 @@ Browser* TangentPresenterManager::CreateInternalBrowser(
       role != InternalBrowserRole::kFavoritesHost;
   params.should_trigger_session_restore = false;
   params.tangent_internal_browser_role = static_cast<int32_t>(role);
-  params.tangent_viewport_id = viewport_id;
   params.tangent_space_id = space_id;
   return Browser::Create(params);
 }
@@ -131,8 +129,8 @@ TangentPresenterManager::CreateSpaceBrowser(const std::string& space_id,
     return std::nullopt;
   }
 
-  Browser* browser = browser_factory_.Run(profile, InternalBrowserRole::kSpace,
-                                          std::string(), space_id);
+  Browser* browser =
+      browser_factory_.Run(profile, InternalBrowserRole::kSpace, space_id);
   if (!browser || browser->profile() != profile) {
     return std::nullopt;
   }
@@ -196,9 +194,8 @@ Browser* TangentPresenterManager::GetOrCreateFavoritesBrowser(
     favorites_hosts_.erase(existing);
   }
 
-  Browser* browser =
-      browser_factory_.Run(profile, InternalBrowserRole::kFavoritesHost,
-                           std::string(), std::string());
+  Browser* browser = browser_factory_.Run(
+      profile, InternalBrowserRole::kFavoritesHost, std::string());
   if (!browser || browser->profile() != profile ||
       GetInternalBrowserRole(browser->session_id().id()) !=
           InternalBrowserRole::kFavoritesHost) {

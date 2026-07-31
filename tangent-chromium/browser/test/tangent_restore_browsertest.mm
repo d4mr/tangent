@@ -79,7 +79,9 @@ constexpr char kSavedTabC[] = "c0000000-0000-4000-8000-000000000003";
 constexpr char kSavedTabD[] = "d0000000-0000-4000-8000-000000000004";
 constexpr char kSavedTabE[] = "e0000000-0000-4000-8000-000000000005";
 
-constexpr char kCatalogIcon[] = "emoji:\"🧭\"\\path/\nicon";
+constexpr char kCatalogIcon[] = "\"🧭\"\\path/\nicon";
+// Namespaced anything-but-phosphor is not a durable icon shape.
+constexpr char kRejectedIcon[] = "emoji:🧭";
 constexpr char kBoostOneOrigin[] = "https://restart-one.example";
 constexpr char kBoostTwoOrigin[] = "https://restart-two.example";
 
@@ -157,9 +159,7 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
     service_->AddSpace(space_id, profile_key_, name, icon,
                        /*theme_colors=*/{}, /*theme_grain=*/0.0,
                        /*theme_appearance=*/0,
-                       /*theme_translucency=*/0.0,
-                       /*theme_sidebar_glass=*/0.0,
-                       /*theme_palette_glass=*/0.0, result.GetCallback());
+                       /*theme_translucency=*/0.0, result.GetCallback());
     ASSERT_EQ(result.Get(), Status::kOk);
   }
 
@@ -175,12 +175,21 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
     ASSERT_EQ(result.Get(), Status::kOk);
   }
 
+  void ExpectSpaceIconRejected(const std::string& space_id,
+                               const std::string& icon) {
+    base::test::TestFuture<Status> result;
+    service_->SetSpaceIcon(space_id, icon, result.GetCallback());
+    // kInvalidArgument, not kPersistenceFailed: an unsupported icon shape is
+    // refused before it can reach durable state.
+    ASSERT_EQ(result.Get(), Status::kInvalidArgument);
+  }
+
   void SetSpaceTheme(const std::string& space_id) {
     base::test::TestFuture<Status> result;
     service_->SetSpaceTheme(
-        space_id, {"#012345", "#abcdef", "#Aa09Ff", "#000000"},
+        space_id, {"#012345", "#abcdef", "#aa09ff"},
         /*grain=*/0.125, /*appearance=*/1, /*translucency=*/0.375,
-        /*sidebar_glass=*/0.625, /*palette_glass=*/0.875, result.GetCallback());
+        result.GetCallback());
     ASSERT_EQ(result.Get(), Status::kOk);
   }
 
@@ -352,6 +361,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
     RenameSpace(entry.id, entry.name);
   }
   SetSpaceIcon(kPathSpaceId, kCatalogIcon);
+  ExpectSpaceIconRejected(kPathSpaceId, kRejectedIcon);
   SetSpaceTheme(kQuoteSpaceId);
   ReorderSpace(kLongSpaceId, 0);
 
@@ -379,12 +389,10 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   ASSERT_NE(themed, nullptr);
   EXPECT_EQ(
       themed->theme_colors,
-      (std::vector<std::string>{"#012345", "#abcdef", "#Aa09Ff", "#000000"}));
+      (std::vector<std::string>{"#012345", "#abcdef", "#aa09ff"}));
   EXPECT_EQ(themed->theme_grain, 0.125);
   EXPECT_EQ(themed->theme_appearance, 1);
   EXPECT_EQ(themed->theme_translucency, 0.375);
-  EXPECT_EQ(themed->theme_sidebar_glass, 0.625);
-  EXPECT_EQ(themed->theme_palette_glass, 0.875);
   const SpaceRecord* icon = FindSpace(hydrated, kPathSpaceId);
   ASSERT_NE(icon, nullptr);
   EXPECT_EQ(icon->icon, kCatalogIcon);

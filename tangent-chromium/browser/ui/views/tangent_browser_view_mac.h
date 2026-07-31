@@ -202,16 +202,13 @@ struct GpuiSpaceInfo {
   std::string icon;
   std::string profile_id;
   std::string profile_name;
-  // Per-space theme: up to 4 seed colors packed 0xRRGGBBAA (0 = unset;
+  // Per-space theme: up to 3 seed colors packed 0xRRGGBBAA (0 = unset;
   // all-unset falls back to the default dark theme), grain/translucency 0..1,
   // and appearance (0 = dark, 1 = light).
-  std::array<uint32_t, 4> seed_colors{};
+  std::array<uint32_t, 3> seed_colors{};
   float grain = 0.f;
   uint8_t appearance = 0;
   float translucency = 0.f;
-  // Append-only ABI mirrors of the one Glass value.
-  float sidebar_glass = 0.f;
-  float palette_glass = 0.f;
 };
 
 struct GpuiProfileInfo {

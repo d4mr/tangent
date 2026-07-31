@@ -24,9 +24,9 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const CPP_BRIDGE: &str =
     include_str!("../../tangent-chromium/browser/ui/views/tangent_browser_view_mac.mm");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x023e_7479_f591_ea37;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x24e2_00df_b082_84c1;
-const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0x5446_114b_6161_09f9;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xd653_fa06_9902_7ee9;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x88cd_9931_849d_e01d;
+const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0xde1e_6cf8_f11d_351b;
 const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xfa11_4d75_d5fb_1dc3;
 const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x0a26_01cc_7fe8_6377;
 
@@ -506,11 +506,10 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentSpaceInfo
     assert_layout!(SpaceInfo {
-        size: 88, align: 8,
+        size: 72, align: 8,
         offsets: {
             id: 0, name: 16, icon: 24, profile_id: 32, profile_name: 40,
-            seed_colors: 48, grain: 64, appearance: 68, translucency: 72,
-            sidebar_glass: 76, palette_glass: 80,
+            seed_colors: 48, grain: 60, appearance: 64, translucency: 68,
         }
     });
 

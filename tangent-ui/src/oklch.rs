@@ -458,7 +458,7 @@ pub fn seed_for_appearance(seed: Oklch, s: f32, appearance: Appearance) -> Oklch
     constrain(new_l, s, seed.h_deg)
 }
 
-// --- Stored-seed migration (the projection onto the manifold) ----------------
+// --- Stored-seed projection onto the manifold --------------------------------
 
 /// Project an arbitrary stored color onto the manifold: lightness clamps into
 /// the legal puck band, hue is preserved exactly, chroma projects radially

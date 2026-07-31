@@ -4,14 +4,9 @@
   "title": "Tangent release manifest",
   "description": "THE authority for what the current release is. Every update mechanism (Sparkle, Chromium Updater, or a manual download page) is a PROJECTION of this document -- which is why the schema is settled even though D4, the choice of mechanism, is not. Serving a manifest is the act of releasing; nothing else is.",
   "type": "object",
-  "required": ["schema_version", "channel", "generated_at", "current", "artifacts"],
+  "required": ["channel", "generated_at", "current", "artifacts"],
   "additionalProperties": false,
   "properties": {
-    "schema_version": {
-      "type": "integer",
-      "const": 1,
-      "description": "Bumped only for incompatible changes. A client that does not recognise the value MUST refuse to act on the manifest rather than guess -- an updater that misparses its instructions is worse than one that does nothing."
-    },
     "channel": {
       "enum": ["stable", "beta", "dev"],
       "description": "Channels are separate bundle IDs and separate manifests, never a field a single install switches on at runtime. A build reads the manifest for the channel it IS."

@@ -11,7 +11,6 @@
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "tangent/browser/tabs/display_context.h"
-#include "tangent/browser/tangent_features.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -179,8 +178,7 @@ bool ShouldKeepEmptyWindowOpen(Browser *browser) {
   return tangent_view->tab_handoff_in_progress() ||
          tangent_view->ghost_active() ||
          tangent_view->is_headless_home_browser() ||
-         (tangent::kTangentNewTabPageDisabled &&
-          tangent_view->has_gpui_bridge());
+         tangent_view->has_gpui_bridge();
 }
 
 bool ShouldSkipUnloadEventsOnClose(const Browser *browser) {

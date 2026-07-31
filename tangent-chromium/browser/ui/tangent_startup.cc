@@ -7,8 +7,6 @@
 
 #include "base/logging.h"
 #include "chrome/browser/profiles/profile.h"
-#include "tangent/browser/tangent_features.h"
-
 namespace tangent {
 
 std::vector<Profile*> FilterStartupProfilesToPrimary(
@@ -30,11 +28,7 @@ std::vector<Profile*> FilterStartupProfilesToPrimary(
 }
 
 bool ShouldStartWithZeroTabs(Profile* profile) {
-  // Regular profiles only: incognito/guest windows have a real NTP WebUI
-  // (NewTabUIConfig serves exactly those types) and keep it. See the header
-  // for the four call sites this gates.
-  return kTangentNewTabPageDisabled && profile &&
-         !profile->IsOffTheRecord() && !profile->IsGuestSession();
+  return profile != nullptr;
 }
 
 }  // namespace tangent

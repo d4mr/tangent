@@ -19,19 +19,19 @@ bool ValidCreateSeed(const SpaceSeed& seed) {
   };
   const auto color = [](const std::string& value) {
     return value.size() == 7 && value.front() == '#' &&
-           std::ranges::all_of(value.substr(1), [](unsigned char digit) {
-             return std::isxdigit(digit) != 0;
+           std::ranges::all_of(value.substr(1), [](char digit) {
+             return (digit >= '0' && digit <= '9') ||
+                    (digit >= 'a' && digit <= 'f');
            });
   };
   return !seed.id.value().empty() && !seed.profile_key.value().empty() &&
          !seed.name.empty() && seed.name.size() <= 256 && !seed.icon.empty() &&
          seed.icon.size() <= 256 && !seed.theme_colors.empty() &&
-         seed.theme_colors.size() <= 4 &&
+         seed.theme_colors.size() <= 3 &&
          std::ranges::all_of(seed.theme_colors, color) &&
          unit(seed.theme_grain) &&
          (seed.theme_appearance == 0 || seed.theme_appearance == 1) &&
-         unit(seed.theme_translucency) && unit(seed.theme_sidebar_glass) &&
-         unit(seed.theme_palette_glass);
+         unit(seed.theme_translucency);
 }
 
 }  // namespace
@@ -228,14 +228,12 @@ void WorkspaceCoordinator::SetSpaceTheme(SpaceId space_id,
                                          double grain,
                                          int appearance,
                                          double translucency,
-                                         double sidebar_glass,
-                                         double palette_glass,
                                          StatusCallback callback) {
   const SpaceId scope = space_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetSpaceTheme,
                          weak_factory_.GetWeakPtr(), std::move(space_id),
                          std::move(colors), grain, appearance, translucency,
-                         sidebar_glass, palette_glass, std::move(callback)),
+                         std::move(callback)),
           scope);
 }
 
@@ -835,13 +833,11 @@ void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
                                                double grain,
                                                int appearance,
                                                double translucency,
-                                               double sidebar_glass,
-                                               double palette_glass,
                                                StatusCallback callback) {
   WorkspaceState candidate(state_);
   Status status =
       candidate.SetSpaceTheme(space_id, std::move(colors), grain, appearance,
-                              translucency, sidebar_glass, palette_glass);
+                              translucency);
   if (status == Status::kOk &&
       !projection_sink_->PersistCatalogMutation(candidate.Snapshot())) {
     status = Status::kPersistenceFailed;

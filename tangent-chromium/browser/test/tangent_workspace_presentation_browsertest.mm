@@ -15,6 +15,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <variant>
 
@@ -232,9 +233,7 @@ class TangentWorkspacePresentationTest : public TangentBrowserTestBase {
     service_->AddSpace(space_id, profile_key_, "Test space", "",
                        /*theme_colors=*/{}, /*theme_grain=*/0.0,
                        /*theme_appearance=*/0,
-                       /*theme_translucency=*/0.0,
-                       /*theme_sidebar_glass=*/0.0,
-                       /*theme_palette_glass=*/0.0, added.GetCallback());
+                       /*theme_translucency=*/0.0, added.GetCallback());
     EXPECT_EQ(added.Get(), Status::kOk);
 
     std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
@@ -1104,8 +1103,7 @@ IN_PROC_BROWSER_TEST_F(
       view_->viewport_id(), /*generation=*/73, hostless_space, profile_key_,
       "Hostless", "phosphor:circle", /*theme_colors=*/{"#334455"},
       /*theme_grain=*/0.0, /*theme_appearance=*/0,
-      /*theme_translucency=*/0.0, /*theme_sidebar_glass=*/0.0,
-      /*theme_palette_glass=*/0.0, created.GetCallback());
+      /*theme_translucency=*/0.0, created.GetCallback());
   ASSERT_EQ(created.Get(), workspace::CreateSpaceOutcome::kCommitted);
   ASSERT_EQ(Record()->committed_space_id, SpaceId(hostless_space));
   ASSERT_FALSE(service_->FindSpace(hostless_space)->host);
@@ -1893,8 +1891,6 @@ IN_PROC_BROWSER_TEST_F(
   submit.Set("grain", 0.25);
   submit.Set("appearance", 1);
   submit.Set("translucency", 0.4);
-  submit.Set("sidebar_glass", 0.4);
-  submit.Set("palette_glass", 0.4);
   view_->OnGpuiEvent(EventJson(std::move(submit)));
 
   ASSERT_TRUE(base::test::RunUntil([&] {
@@ -2208,8 +2204,6 @@ IN_PROC_BROWSER_TEST_F(
   blocked_submit.Set("grain", 0.0);
   blocked_submit.Set("appearance", 0);
   blocked_submit.Set("translucency", 0.0);
-  blocked_submit.Set("sidebar_glass", 0.0);
-  blocked_submit.Set("palette_glass", 0.0);
   view_->OnGpuiEvent(EventJson(std::move(blocked_submit)));
   base::RunLoop().RunUntilIdle();
   EXPECT_EQ(service_->CatalogSnapshot().spaces.size(),
@@ -2543,6 +2537,124 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ChromiumBookmarkAndDownloadCommandsAndMenusAreAbsent) {
+  base::RunLoop().RunUntilIdle();
+  for (int command : {
+           IDC_SHOW_BOOKMARK_BAR,
+           IDC_SHOW_BOOKMARK_MANAGER,
+           IDC_SHOW_BOOKMARK_SIDE_PANEL,
+           IDC_BOOKMARK_ALL_TABS,
+           IDC_SHOW_DOWNLOADS,
+       }) {
+    EXPECT_FALSE(chrome::IsCommandEnabled(browser(), command)) << command;
+  }
+
+  AppMenuModel app_menu(/*accelerator_provider=*/nullptr, browser());
+  app_menu.Init();
+  for (int command : {
+           IDC_BOOKMARKS_MENU,
+           IDC_SHOW_BOOKMARK_BAR,
+           IDC_SHOW_BOOKMARK_MANAGER,
+           IDC_SHOW_BOOKMARK_SIDE_PANEL,
+           IDC_BOOKMARK_ALL_TABS,
+           IDC_SHOW_DOWNLOADS,
+       }) {
+    EXPECT_FALSE(app_menu.GetIndexOfCommandId(command).has_value()) << command;
+  }
+
+  EXPECT_EQ([NSApp.mainMenu itemWithTag:IDC_BOOKMARKS_MENU], nil);
+  EXPECT_EQ([NSApp.mainMenu itemWithTag:IDC_SHOW_BOOKMARK_BAR], nil);
+  EXPECT_EQ([NSApp.mainMenu itemWithTag:IDC_SHOW_BOOKMARK_MANAGER], nil);
+  EXPECT_EQ([NSApp.mainMenu itemWithTag:IDC_BOOKMARK_ALL_TABS], nil);
+  EXPECT_EQ([NSApp.mainMenu itemWithTag:IDC_SHOW_DOWNLOADS], nil);
+
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  ASSERT_NE(browser_view, nullptr);
+  EXPECT_FALSE(browser()->SupportsWindowFeature(
+      Browser::WindowFeature::kFeatureBookmarkBar));
+  EXPECT_FALSE(browser_view->IsBookmarkBarVisible());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ChromiumBookmarkNtpAndDownloadWebUIsAreUnregistered) {
+  base::RunLoop().RunUntilIdle();
+  content::WebUIConfigMap& configs = content::WebUIConfigMap::GetInstance();
+  const std::vector<content::WebUIConfigInfo> registered_configs =
+      configs.GetWebUIConfigList(browser()->profile());
+  auto is_registered = [&registered_configs](const char* url) {
+    const url::Origin origin = url::Origin::Create(GURL(url));
+    return std::any_of(
+        registered_configs.begin(), registered_configs.end(),
+        [&origin](const content::WebUIConfigInfo& config) {
+          return config.origin == origin;
+        });
+  };
+  for (const char* url : {
+           "chrome://bookmarks/",
+           "chrome://bookmarks-side-panel.top-chrome/",
+           "chrome://downloads/",
+           "chrome://newtab/",
+           "chrome://new-tab-page/",
+           "chrome://new-tab-page-third-party/",
+           "chrome://newtab-footer/",
+       }) {
+    EXPECT_FALSE(is_registered(url)) << url;
+    EXPECT_EQ(configs.GetConfig(browser()->profile(), GURL(url)), nullptr)
+        << url;
+  }
+
+  for (std::string_view host :
+       {"bookmarks", "downloads", "newtab", "new-tab-page",
+        "new-tab-page-third-party"}) {
+    EXPECT_FALSE(std::ranges::any_of(
+        chrome::ChromeURLHosts(), [host](base::cstring_view listed) {
+          return std::string_view(listed) == host;
+        }))
+        << host;
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       RetainedWebPageCannotOpenRemovedChromiumSurfaces) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL(chrome::kChromeUIHistoryURL)));
+  content::WebContents* source =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_NE(source, nullptr);
+
+  for (const char* url : {
+           "chrome://bookmarks/",
+           "chrome://downloads/",
+           "chrome://newtab/",
+           "chrome://new-tab-page/",
+       }) {
+    content::WebContentsAddedObserver added;
+    ASSERT_TRUE(content::ExecJs(
+        source, base::StringPrintf("window.open('%s')", url)));
+    content::WebContents* opened = added.GetWebContents();
+    ASSERT_NE(opened, nullptr) << url;
+    base::RunLoop().RunUntilIdle();
+    EXPECT_EQ(opened->GetWebUI(), nullptr) << url;
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       IncognitoStartsWithoutChromiumNewTabPage) {
+  chrome::NewIncognitoWindow(browser()->profile());
+  Browser* incognito = nullptr;
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    Browser* candidate = window->GetBrowserForMigrationOnly();
+    if (candidate && candidate->profile()->IsIncognitoProfile()) {
+      incognito = candidate;
+      break;
+    }
+  }
+  ASSERT_NE(incognito, nullptr);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(incognito->tab_strip_model()->count(), 0);
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        OpenLinkInProfileContextMenuIsUnreachable) {
   base::RunLoop().RunUntilIdle();
   base::test::TestFuture<Profile*> profile_created;
@@ -2620,6 +2732,15 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
            "chrome://sync-internals/",
        }) {
     EXPECT_FALSE(is_registered(url)) << url;
+  }
+
+  for (std::string_view host :
+       {"profile-internals", "signin-internals", "sync-internals"}) {
+    EXPECT_FALSE(std::ranges::any_of(
+        chrome::ChromeURLHosts(), [host](base::cstring_view listed) {
+          return std::string_view(listed) == host;
+        }))
+        << host;
   }
 }
 

@@ -78,10 +78,8 @@ const KNOB_RING_GRAB: f32 = 13.0;
 /// Live preview strip height.
 const PREVIEW_H: f32 = 44.0;
 
-/// Product cap for the picker. The catalog/FFI deliberately continue to
-/// support four legacy seeds; opening a four-seed theme projects its first
-/// three into this UI and the next edit persists that visible arrangement.
-const UI_MAX_SEEDS: usize = 3;
+/// Product cap shared by the picker, catalog, and FFI.
+const UI_MAX_SEEDS: usize = SpaceTheme::MAX_SEEDS;
 
 /// Window-space bounds of the picker's drag surfaces, captured each paint by
 /// [`ThemePickerView::picker_bounds_probe`]. Behind an `Rc<RefCell<..>>`
@@ -189,7 +187,7 @@ fn derive_new_seed(seeds: &[SeedPos]) -> Option<SeedPos> {
     oklch::derive_harmonic_seed(seeds)
 }
 
-/// The nearest knob detent to a continuous grain value.
+/// The nearest knob detent to a continuous in-progress grain value.
 fn nearest_detent(g: f32) -> f32 {
     *KNOB_DETENTS
         .iter()
@@ -467,8 +465,6 @@ impl ThemePickerView {
                 edit(&mut space.theme);
                 let glass = space.theme.translucency.clamp(0.0, 1.0);
                 space.theme.translucency = glass;
-                space.theme.sidebar_glass = glass;
-                space.theme.palette_glass = glass;
                 Some((Some(target), space.theme.clone()))
             }),
             ThemePickerTarget::Draft => {
@@ -477,8 +473,6 @@ impl ThemePickerView {
                     edit(&mut draft.theme);
                     let glass = draft.theme.translucency.clamp(0.0, 1.0);
                     draft.theme.translucency = glass;
-                    draft.theme.sidebar_glass = glass;
-                    draft.theme.palette_glass = glass;
                 });
                 changed.then(|| (None, controller.draft().unwrap().theme.clone()))
             }
@@ -518,8 +512,6 @@ impl ThemePickerView {
             grain: theme.grain,
             appearance: theme.appearance,
             translucency: theme.translucency,
-            sidebar_glass: theme.translucency,
-            palette_glass: theme.translucency,
         });
     }
 

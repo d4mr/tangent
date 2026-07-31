@@ -24,15 +24,13 @@ std::map<int32_t, InternalBrowserInfo>& InternalBrowsers() {
 
 void RegisterInternalBrowser(int32_t window_session_id,
                              InternalBrowserRole role,
-                             std::string viewport_id,
                              std::string space_id) {
   if (role == InternalBrowserRole::kNone) {
     return;
   }
   CHECK_EQ(role == InternalBrowserRole::kSpace, !space_id.empty());
   InternalBrowsers().insert_or_assign(
-      window_session_id,
-      InternalBrowserInfo{role, std::move(viewport_id), std::move(space_id)});
+      window_session_id, InternalBrowserInfo{role, std::move(space_id)});
 }
 
 void UnregisterInternalBrowser(int32_t window_session_id) {
@@ -63,24 +61,6 @@ bool IsEphemeralViewportWindowId(int32_t window_session_id) {
 bool IsTangentLogicalBrowserWindowId(int32_t window_session_id) {
   return GetInternalBrowserRole(window_session_id) !=
          InternalBrowserRole::kNone;
-}
-
-void RegisterHeadlessHomeWindow(int32_t window_session_id) {
-  RegisterInternalBrowser(window_session_id, InternalBrowserRole::kParking,
-                          std::string(), std::string());
-}
-
-void UnregisterHeadlessHomeWindow(int32_t window_session_id) {
-  UnregisterInternalBrowser(window_session_id);
-}
-
-bool IsHeadlessHomeWindowId(int32_t window_session_id) {
-  return GetInternalBrowserRole(window_session_id) ==
-         InternalBrowserRole::kParking;
-}
-
-bool IsHeadlessHomeBrowser(const BrowserWindowInterface* browser) {
-  return browser && IsHeadlessHomeWindowId(browser->GetSessionID().id());
 }
 
 bool IsInternalBrowser(const BrowserWindowInterface* browser) {

@@ -28,6 +28,7 @@
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
+#include "tangent/browser/workspace/workspace_state.h"
 
 namespace tangent {
 
@@ -38,8 +39,7 @@ constexpr size_t kMaxCatalogBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxSpaces = 512;
 constexpr size_t kMaxSpaceNameBytes = 1024;
 constexpr size_t kMaxProfileKeyBytes = 255;
-constexpr size_t kMaxIconBytes = 1024;
-constexpr size_t kMaxThemeColors = 4;
+constexpr size_t kMaxThemeColors = 3;
 constexpr size_t kMaxThemeColorBytes = 64;
 constexpr std::array<base::TimeDelta, kMaxPersistenceAttempts - 1>
     kPersistenceRetryDelays = {
@@ -86,6 +86,15 @@ std::optional<std::array<uint8_t, 16>> UuidFromString(
   return id;
 }
 
+bool IsCanonicalThemeColor(std::string_view color) {
+  if (color.size() != 7 || color.front() != '#') {
+    return false;
+  }
+  return std::ranges::all_of(color.substr(1), [](char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+  });
+}
+
 std::string ProfileDeletionTarget(
     std::string_view deleted_key,
     const workspace::WorkspaceSnapshot& snapshot,
@@ -122,6 +131,10 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     return catalog;
   }
   const base::DictValue& root = parsed->GetDict();
+  const bool has_active_space = root.Find("active_space") != nullptr;
+  if (root.size() != (has_active_space ? 2u : 1u) || !root.Find("spaces")) {
+    return catalog;
+  }
   if (const base::Value* active = root.Find("active_space")) {
     if (!active->is_string()) {
       return catalog;
@@ -145,12 +158,14 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     const std::string* id_string = dict.FindString("id");
     const std::string* name = dict.FindString("name");
     const std::string* profile_key = dict.FindString("profile");
-    const base::Value* icon_value = dict.Find("icon");
-    if (!id_string || !name || !profile_key || profile_key->empty() ||
+    const std::string* icon = dict.FindString("icon");
+    const base::DictValue* theme = dict.FindDict("theme");
+    if (dict.size() != 5u || !id_string || !name || !icon || !profile_key ||
+        !theme || profile_key->empty() ||
         name->size() > kMaxSpaceNameBytes ||
         profile_key->size() > kMaxProfileKeyBytes ||
-        (icon_value && (!icon_value->is_string() ||
-                        icon_value->GetString().size() > kMaxIconBytes))) {
+        icon->size() > workspace::WorkspaceState::kMaxSpaceIconBytes ||
+        !workspace::WorkspaceState::IsCanonicalSpaceIcon(*icon)) {
       return {};
     }
     auto id = UuidFromString(*id_string);
@@ -162,61 +177,40 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     Space space;
     space.id = *id;
     space.name = *name;
-    space.icon = icon_value ? icon_value->GetString() : std::string();
+    space.icon = *icon;
     space.profile_key = *profile_key;
-    if (const base::Value* theme_value = dict.Find("theme")) {
-      if (!theme_value->is_dict()) {
-        return {};
-      }
-      const base::DictValue& theme = theme_value->GetDict();
-      if (const base::Value* colors_value = theme.Find("colors")) {
-        if (!colors_value->is_list() ||
-            colors_value->GetList().size() > kMaxThemeColors) {
-          return {};
-        }
-        for (const base::Value& color : colors_value->GetList()) {
-          if (!color.is_string() ||
-              color.GetString().size() > kMaxThemeColorBytes) {
-            return {};
-          }
-          space.theme_colors.push_back(color.GetString());
-        }
-      }
-      const auto read_double = [&](const char* key, double fallback,
-                                   double* out) {
-        const base::Value* value = theme.Find(key);
-        if (!value) {
-          *out = fallback;
-          return true;
-        }
-        if (!value->is_double() && !value->is_int()) {
-          return false;
-        }
-        *out = value->is_double() ? value->GetDouble() : value->GetInt();
-        return true;
-      };
-      double appearance = 0.0;
-      if (!read_double("grain", 0.0, &space.theme_grain) ||
-          !read_double("appearance", 0.0, &appearance) ||
-          !read_double("translucency", 0.0, &space.theme_translucency) ||
-          !read_double("sidebar_glass", 0.0, &space.theme_sidebar_glass) ||
-          !read_double("palette_glass", 0.0, &space.theme_palette_glass)) {
-        return {};
-      }
-      // Appearance is a two-value wire enum. Validate the double while it is
-      // still representable so hostile finite JSON cannot reach an undefined
-      // floating-to-integral conversion.
-      if (appearance != 0.0 && appearance != 1.0) {
-        return {};
-      }
-      space.theme_appearance = static_cast<int>(appearance);
-      space.theme_translucency = std::clamp(space.theme_translucency, 0.0, 1.0);
-      space.theme_sidebar_glass =
-          std::clamp(space.theme_sidebar_glass, 0.0, 1.0);
-      space.theme_palette_glass =
-          std::clamp(space.theme_palette_glass, 0.0, 1.0);
+    if (theme->size() != 4u) {
+      return {};
     }
+    const base::ListValue* colors = theme->FindList("colors");
+    const base::Value* grain = theme->Find("grain");
+    const base::Value* appearance = theme->Find("appearance");
+    const base::Value* translucency = theme->Find("translucency");
+    if (!colors || colors->size() > kMaxThemeColors || !grain ||
+        !grain->is_double() || !appearance || !appearance->is_int() ||
+        !translucency || !translucency->is_double() ||
+        (appearance->GetInt() != 0 && appearance->GetInt() != 1) ||
+        grain->GetDouble() < 0.0 || grain->GetDouble() > 1.0 ||
+        translucency->GetDouble() < 0.0 ||
+        translucency->GetDouble() > 1.0) {
+      return {};
+    }
+    for (const base::Value& color : *colors) {
+      if (!color.is_string() ||
+          color.GetString().size() > kMaxThemeColorBytes ||
+          !IsCanonicalThemeColor(color.GetString())) {
+        return {};
+      }
+      space.theme_colors.push_back(color.GetString());
+    }
+    space.theme_grain = grain->GetDouble();
+    space.theme_appearance = appearance->GetInt();
+    space.theme_translucency = translucency->GetDouble();
     catalog.spaces.push_back(std::move(space));
+  }
+  if (!catalog.startup_active_space_id.empty() &&
+      !ids.contains(catalog.startup_active_space_id)) {
+    return {};
   }
   *structurally_valid = true;
   return catalog;
@@ -239,9 +233,7 @@ bool ParsedCatalogMatchesSnapshot(
         loaded.theme_colors != expected.theme_colors ||
         loaded.theme_grain != expected.theme_grain ||
         loaded.theme_appearance != expected.theme_appearance ||
-        loaded.theme_translucency != expected.theme_translucency ||
-        loaded.theme_sidebar_glass != expected.theme_sidebar_glass ||
-        loaded.theme_palette_glass != expected.theme_palette_glass) {
+        loaded.theme_translucency != expected.theme_translucency) {
       return false;
     }
   }
@@ -733,8 +725,6 @@ bool SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot,
     theme.Set("grain", space.theme_grain);
     theme.Set("appearance", space.theme_appearance);
     theme.Set("translucency", space.theme_translucency);
-    theme.Set("sidebar_glass", space.theme_sidebar_glass);
-    theme.Set("palette_glass", space.theme_palette_glass);
     entry.Set("theme", std::move(theme));
     spaces.Append(std::move(entry));
   }

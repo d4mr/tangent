@@ -51,9 +51,7 @@ SpaceSeed Seed(int value,
                    {"#112233", "#445566"},
                    0.25,
                    1,
-                   0.4,
-                   0.6,
-                   0.3};
+                   0.4};
 }
 
 void ExpectValid(const WorkspaceState& state) {
@@ -94,8 +92,6 @@ TEST(WorkspaceStateTest, InitializeCatalogIsAtomicOrderedAndOneShot) {
   EXPECT_EQ(snapshot.spaces[0].theme_grain, 0.25);
   EXPECT_EQ(snapshot.spaces[0].theme_appearance, 1);
   EXPECT_EQ(snapshot.spaces[0].theme_translucency, 0.4);
-  EXPECT_EQ(snapshot.spaces[0].theme_sidebar_glass, 0.6);
-  EXPECT_EQ(snapshot.spaces[0].theme_palette_glass, 0.3);
   EXPECT_FALSE(snapshot.spaces[0].host.has_value());
 
   EXPECT_EQ(state.InitializeCatalog({}), Status::kAlreadyExists);
@@ -121,7 +117,7 @@ TEST(WorkspaceStateTest, CatalogMutationsPreserveExplicitRailOrder) {
 
   EXPECT_EQ(state.RenameSpace(Space(1), "Renamed"), Status::kOk);
   EXPECT_EQ(state.SetSpaceIcon(Space(1), "icon"), Status::kOk);
-  EXPECT_EQ(state.SetSpaceTheme(Space(1), {"#abcdef"}, 0.75, 0, 1.8, -0.5, 2.0),
+  EXPECT_EQ(state.SetSpaceTheme(Space(1), {"#abcdef"}, 0.75, 0, 0.8),
             Status::kOk);
   EXPECT_EQ(state.ReorderSpace(Space(2), 0), Status::kOk);
 
@@ -136,9 +132,7 @@ TEST(WorkspaceStateTest, CatalogMutationsPreserveExplicitRailOrder) {
             (std::vector<std::string>{"#abcdef"}));
   EXPECT_EQ(snapshot.spaces[2].theme_grain, 0.75);
   EXPECT_EQ(snapshot.spaces[2].theme_appearance, 0);
-  EXPECT_EQ(snapshot.spaces[2].theme_translucency, 1.0);
-  EXPECT_EQ(snapshot.spaces[2].theme_sidebar_glass, 0.0);
-  EXPECT_EQ(snapshot.spaces[2].theme_palette_glass, 1.0);
+  EXPECT_EQ(snapshot.spaces[2].theme_translucency, 0.8);
 
   const uint64_t revision = state.revision();
   EXPECT_EQ(state.ReorderSpace(Space(2), 0), Status::kOk);
@@ -147,6 +141,51 @@ TEST(WorkspaceStateTest, CatalogMutationsPreserveExplicitRailOrder) {
   EXPECT_EQ(state.ReorderSpace(Space(2), 3), Status::kInvalidArgument);
   EXPECT_EQ(state.ReorderSpace(Space(9), 0), Status::kNotFound);
   ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, InvalidThemeShapesAreRejectedWithoutMutation) {
+  const auto expect_initialize_rejected = [](SpaceSeed seed) {
+    WorkspaceState candidate;
+    EXPECT_EQ(candidate.InitializeCatalog({std::move(seed)}),
+              Status::kInvalidArgument);
+    EXPECT_TRUE(candidate.Snapshot().spaces.empty());
+    EXPECT_EQ(candidate.revision(), 0u);
+  };
+  const auto expect_mutation_rejected =
+      [](std::vector<std::string> colors, double grain, int appearance,
+         double translucency) {
+        WorkspaceState candidate;
+        EXPECT_EQ(candidate.InitializeCatalog({Seed(1, 1, "One")}),
+                  Status::kOk);
+        const WorkspaceSnapshot before = candidate.Snapshot();
+        EXPECT_EQ(candidate.SetSpaceTheme(Space(1), std::move(colors), grain,
+                                          appearance, translucency),
+                  Status::kInvalidArgument);
+        EXPECT_EQ(candidate.Snapshot(), before);
+      };
+
+  SpaceSeed too_many = Seed(1, 1, "Too many");
+  too_many.theme_colors = {"#112233", "#223344", "#334455", "#445566"};
+  expect_initialize_rejected(std::move(too_many));
+  SpaceSeed noncanonical = Seed(1, 1, "Uppercase");
+  noncanonical.theme_colors = {"#AABBCC"};
+  expect_initialize_rejected(std::move(noncanonical));
+  SpaceSeed bad_grain = Seed(1, 1, "Bad grain");
+  bad_grain.theme_grain = 2.0;
+  expect_initialize_rejected(std::move(bad_grain));
+  SpaceSeed bad_appearance = Seed(1, 1, "Bad appearance");
+  bad_appearance.theme_appearance = 2;
+  expect_initialize_rejected(std::move(bad_appearance));
+  SpaceSeed bad_translucency = Seed(1, 1, "Bad translucency");
+  bad_translucency.theme_translucency = 2.0;
+  expect_initialize_rejected(std::move(bad_translucency));
+
+  expect_mutation_rejected(
+      {"#112233", "#223344", "#334455", "#445566"}, 0.5, 0, 0.5);
+  expect_mutation_rejected({"#AABBCC"}, 0.5, 0, 0.5);
+  expect_mutation_rejected({"#112233"}, 2.0, 0, 0.5);
+  expect_mutation_rejected({"#112233"}, 0.5, 2, 0.5);
+  expect_mutation_rejected({"#112233"}, 0.5, 0, 2.0);
 }
 
 TEST(WorkspaceStateTest, AddSpaceRequiresProfileExistenceReceipt) {
@@ -807,8 +846,7 @@ TEST(WorkspaceStateTest,
             Status::kProfileMismatch);
   EXPECT_EQ(state.RenameSpace(Space(2), "leak"), Status::kInvalidArgument);
   EXPECT_EQ(state.SetSpaceIcon(Space(2), "leak"), Status::kInvalidArgument);
-  EXPECT_EQ(state.SetSpaceTheme(Space(2), {"#ffffff"}, 0.0, 0, 0.0, 0.0,
-                                0.0),
+  EXPECT_EQ(state.SetSpaceTheme(Space(2), {"#ffffff"}, 0.0, 0, 0.0),
             Status::kInvalidArgument);
   EXPECT_EQ(state.RemoveSpace(Space(2)), Status::kInvalidArgument);
 
