@@ -10,7 +10,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-APP="$PROJECT_ROOT/chromium/src/out/Tangent/Chromium.app/Contents/MacOS/Chromium"
+APP="$PROJECT_ROOT/chromium/src/out/Tangent/Tangent.app/Contents/MacOS/Tangent"
 DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
 OUT_DIR="$PROJECT_ROOT/chromium/src/out/Tangent"
 

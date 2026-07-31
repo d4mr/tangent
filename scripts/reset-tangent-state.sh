@@ -61,7 +61,7 @@ if [ "${1:-}" = "--self-test" ]; then
     exit $?
 fi
 
-if pgrep -f "out/Tangent/Chromium.app/Contents/MacOS/Chromium" >/dev/null; then
+if pgrep -f "out/Tangent/Tangent.app/Contents/MacOS/Tangent" >/dev/null; then
     echo "ERROR: Tangent is running — quit it first (state files are live)." >&2
     exit 1
 fi

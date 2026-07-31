@@ -355,7 +355,16 @@ impl BrowserFrame {
         // cell), act after both drop.
         let mut events: Vec<HostEvent> = Vec::new();
         {
-            let (drag, slot, saved_slot, fav_slot, folder_target, over_favorites, over_saved) = {
+            let (
+                drag,
+                slot,
+                saved_slot,
+                fav_slot,
+                folder_target,
+                over_favorites,
+                over_saved,
+                over_today,
+            ) = {
                 let mut ui = self.drag_ui.borrow_mut();
                 let Some(drag) = ui.tab_drag.take() else {
                     return;
@@ -379,6 +388,19 @@ impl BrowserFrame {
                         && ui
                             .scroll_viewport_bounds
                             .is_none_or(|viewport| viewport.contains(&position)));
+                // The drop handler resolved favorites and saved but never
+                // Today, leaving `slot.is_some()` as the only proxy for "in
+                // the tab list". A slot is a POSITION hint; its absence is not
+                // evidence the drop was outside the list. Mirror the move
+                // handler so both answer every zone the same way.
+                let over_today = ui.today_zone_bounds.is_some_and(|bounds| {
+                    position.y >= bounds.top()
+                        && position.x >= bounds.left()
+                        && position.x <= bounds.right()
+                        && ui
+                            .scroll_viewport_bounds
+                            .is_none_or(|viewport| viewport.contains(&position))
+                });
                 (
                     drag,
                     slot,
@@ -387,6 +409,7 @@ impl BrowserFrame {
                     folder_target,
                     over_favorites,
                     over_saved,
+                    over_today,
                 )
             };
             // Union-index map for reorders, read from the host-pushed
@@ -463,6 +486,7 @@ impl BrowserFrame {
                         index: target.index.min(u32::MAX as usize),
                     })
                 };
+                let durable_zone = durable_drop_zone(over_favorites, over_saved, over_today);
                 let drop_event = match drag.source {
                     DragSource::List if over_favorites => Some(HostEvent::TabPinToggled {
                         tab_id: drag.tab_id.to_string(),
@@ -523,7 +547,7 @@ impl BrowserFrame {
                         });
                         None
                     }
-                    DragSource::Saved if over_favorites => {
+                    DragSource::Saved if durable_zone == DurableDropZone::Favorites => {
                         // Dragging a saved row into the favorites zone
                         // promotes it (SetFavorite(true) — one observed
                         // BookmarkModel::Move into the Favorites folder).
@@ -534,11 +558,28 @@ impl BrowserFrame {
                             favorite: true,
                         })
                     }
-                    DragSource::Saved if over_saved => saved_move_target(drag.tab_id),
-                    DragSource::Saved => Some(HostEvent::SavedTabRemoved {
-                        saved_id: drag.tab_id.to_string(),
-                    }),
-                    DragSource::SavedFavorite if over_favorites => {
+                    DragSource::Saved if durable_zone == DurableDropZone::Saved => {
+                        saved_move_target(drag.tab_id)
+                    }
+                    DragSource::Saved if durable_zone == DurableDropZone::Today => {
+                        // Saved row -> tab list means OPEN IT, the same
+                        // semantics as clicking the row. This destination
+                        // simply did not exist, so the drop fell through to
+                        // the removal arm below and deleted the row; when the
+                        // tab was already live its WebContents kept rendering
+                        // with no row behind it, which tangent_invariants.cc
+                        // calls illegal.
+                        Some(HostEvent::SavedTabActivated {
+                            saved_id: drag.tab_id.to_string(),
+                        })
+                    }
+                    // A drop that matched NO zone cancels. Removing durable
+                    // rows was the catch-all here, so any unrecognised
+                    // release destroyed data; a destructive default is the
+                    // wrong shape for an ambiguous gesture, and removal
+                    // belongs on an explicit affordance.
+                    DragSource::Saved => None,
+                    DragSource::SavedFavorite if durable_zone == DurableDropZone::Favorites => {
                         // Reorder within the favorites grid: map the preview
                         // slot (place-at index into the merged tile list) to
                         // the row's final ordinal within the Favorites
@@ -574,13 +615,13 @@ impl BrowserFrame {
                                 })
                             })
                     }
-                    DragSource::SavedFavorite if over_saved => {
+                    DragSource::SavedFavorite if durable_zone == DurableDropZone::Saved => {
                         // Tile → saved row is ONE host intent. The coordinator
                         // owns live demotion + exact requested durable
                         // parent/index atomically, including across rebind.
                         saved_move_target(drag.tab_id)
                     }
-                    DragSource::SavedFavorite if slot.is_some() => {
+                    DragSource::SavedFavorite if durable_zone == DurableDropZone::Today => {
                         // Dropped into the Today list: unfavorite +
                         // materialize/activate (the existing saved-row
                         // activation semantics own placement).
@@ -592,10 +633,11 @@ impl BrowserFrame {
                             saved_id: drag.tab_id.to_string(),
                         })
                     }
-                    DragSource::SavedFavorite => Some(HostEvent::SavedTabFavoriteChanged {
-                        saved_id: drag.tab_id.to_string(),
-                        favorite: false,
-                    }),
+                    // Outside every zone: cancel. Un-favouriting here made a
+                    // tile dropped anywhere ambiguous reappear under Saved,
+                    // which reads as "it went to the wrong place" because the
+                    // gesture asked for the tab list.
+                    DragSource::SavedFavorite => None,
                     _ => None,
                 };
                 if let Some(event) = drop_event {
@@ -649,5 +691,86 @@ impl BrowserFrame {
         .favicon(favicon)
         .tile_ness(tile_ness)
         .into_any_element()
+    }
+}
+
+/// Which zone a release landed in, for the two sources that carry a DURABLE
+/// row (a saved row, or a favourite tile backed by one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DurableDropZone {
+    Favorites,
+    Saved,
+    Today,
+    /// Outside every zone. Cancel; never destructive.
+    None,
+}
+
+pub(super) fn durable_drop_zone(
+    over_favorites: bool,
+    over_saved: bool,
+    over_today: bool,
+) -> DurableDropZone {
+    // Same precedence as the hover highlight, so the zone the user was shown
+    // is the zone that acts.
+    if over_favorites {
+        DurableDropZone::Favorites
+    } else if over_saved {
+        DurableDropZone::Saved
+    } else if over_today {
+        DurableDropZone::Today
+    } else {
+        DurableDropZone::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{durable_drop_zone, DurableDropZone};
+
+    #[test]
+    fn today_is_a_real_destination_and_no_zone_cancels() {
+        // The regression: Today was not a case, so a saved row dropped in the
+        // tab list matched nothing and hit the removal arm.
+        assert_eq!(
+            durable_drop_zone(false, false, true),
+            DurableDropZone::Today
+        );
+        // And nothing at all must be a cancel, not a delete.
+        assert_eq!(
+            durable_drop_zone(false, false, false),
+            DurableDropZone::None
+        );
+    }
+
+    #[test]
+    fn precedence_matches_the_hover_highlight() {
+        // Whatever the user saw highlighted is what must happen; ambiguity
+        // resolving somewhere else is how a tile "went to the wrong place".
+        assert_eq!(
+            durable_drop_zone(true, true, true),
+            DurableDropZone::Favorites
+        );
+        assert_eq!(durable_drop_zone(false, true, true), DurableDropZone::Saved);
+    }
+
+    #[test]
+    fn every_combination_resolves() {
+        for f in [false, true] {
+            for s in [false, true] {
+                for today in [false, true] {
+                    let zone = durable_drop_zone(f, s, today);
+                    // Total by construction, but pin it: a future zone added
+                    // without a case would otherwise silently fall to None.
+                    assert!(matches!(
+                        zone,
+                        DurableDropZone::Favorites
+                            | DurableDropZone::Saved
+                            | DurableDropZone::Today
+                            | DurableDropZone::None
+                    ));
+                    assert_eq!(zone == DurableDropZone::None, !f && !s && !today);
+                }
+            }
+        }
     }
 }

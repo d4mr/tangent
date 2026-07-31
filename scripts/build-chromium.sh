@@ -115,7 +115,7 @@ for target in "${BUILD_TARGETS[@]}"; do
     fi
 done
 if [ "$building_chrome" -eq 1 ]; then
-    TANGENT_APP_PATTERN="$CHROMIUM_SRC/$BUILD_DIR/Chromium.app"
+    TANGENT_APP_PATTERN="$CHROMIUM_SRC/$BUILD_DIR/Tangent.app"
     wait_reported=0
     while pgrep -f "$TANGENT_APP_PATTERN" >/dev/null 2>&1; do
         if [ "$wait_reported" -eq 0 ]; then
@@ -169,8 +169,27 @@ ffmpeg_branding = "Chrome"
 use_clang_modules = false
 # Beta SDK surfaces new deprecation warnings; don't let -Werror kill the build
 treat_warnings_as_errors = false
+
+# Tangent branding. The dev build carries it too, so the app that runs every
+# day is the product.
+# The company/copyright strings in BRANDING remain TODO-DECIDE; those only
+# affect metadata, and PRODUCT_FULLNAME is what names the bundle.
+branding_path_component = "tangent"
+branding_file_path = "//chrome/app/theme/tangent/BRANDING"
 EOF
     echo "Wrote $BUILD_DIR/args.gn"
+fi
+
+# args.gn is only written when ABSENT, so an existing checkout would keep
+# building Chromium.app forever. Ensure the branding args are present on every
+# run instead of only at creation.
+if ! grep -q '^branding_path_component' "$BUILD_DIR/args.gn"; then
+    cat >> "$BUILD_DIR/args.gn" << 'EOF'
+
+branding_path_component = "tangent"
+branding_file_path = "//chrome/app/theme/tangent/BRANDING"
+EOF
+    echo "Added Tangent branding to existing $BUILD_DIR/args.gn"
 fi
 
 gn gen "$BUILD_DIR"
@@ -192,4 +211,4 @@ fi
 
 echo "=== Build complete: $(date) ==="
 echo "Build log: $BUILD_LOG"
-echo "Run: $CHROMIUM_SRC/$BUILD_DIR/Chromium.app/Contents/MacOS/Chromium --use-mock-keychain"
+echo "Run: ./scripts/run-tangent.sh"

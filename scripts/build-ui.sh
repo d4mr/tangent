@@ -6,7 +6,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 TANGENT_OUT_DIR="$PROJECT_ROOT/chromium/src/out/Tangent"
-TANGENT_APP="$TANGENT_OUT_DIR/Chromium.app/Contents/MacOS/Chromium"
+TANGENT_APP="$TANGENT_OUT_DIR/Tangent.app/Contents/MacOS/Tangent"
 TANGENT_DYLIB="$PROJECT_ROOT/tangent-ui/target/release/libtangent_ui.dylib"
 
 # This is the shared Rust-build gateway used directly and by check.sh,
