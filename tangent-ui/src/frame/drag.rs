@@ -487,6 +487,11 @@ impl BrowserFrame {
                     })
                 };
                 let durable_zone = durable_drop_zone(over_favorites, over_saved, over_today);
+                // Every durable arm below is guarded by these, so the
+                // tested table IS the production table rather than a
+                // description living alongside one.
+                let saved_action = durable_drop_action(false, durable_zone);
+                let tile_action = durable_drop_action(true, durable_zone);
                 let drop_event = match drag.source {
                     DragSource::List if over_favorites => Some(HostEvent::TabPinToggled {
                         tab_id: drag.tab_id.to_string(),
@@ -547,7 +552,7 @@ impl BrowserFrame {
                         });
                         None
                     }
-                    DragSource::Saved if durable_zone == DurableDropZone::Favorites => {
+                    DragSource::Saved if saved_action == DurableDropAction::Favorite => {
                         // Dragging a saved row into the favorites zone
                         // promotes it (SetFavorite(true) — one observed
                         // BookmarkModel::Move into the Favorites folder).
@@ -558,18 +563,19 @@ impl BrowserFrame {
                             favorite: true,
                         })
                     }
-                    DragSource::Saved if durable_zone == DurableDropZone::Saved => {
+                    DragSource::Saved if saved_action == DurableDropAction::MoveWithinSaved => {
                         saved_move_target(drag.tab_id)
                     }
-                    DragSource::Saved if durable_zone == DurableDropZone::Today => {
-                        // Saved row -> tab list means OPEN IT, the same
-                        // semantics as clicking the row. This destination
-                        // simply did not exist, so the drop fell through to
-                        // the removal arm below and deleted the row; when the
-                        // tab was already live its WebContents kept rendering
-                        // with no row behind it, which tangent_invariants.cc
-                        // calls illegal.
-                        Some(HostEvent::SavedTabActivated {
+                    DragSource::Saved
+                        if saved_action == DurableDropAction::MaterializeThenUnsave =>
+                    {
+                        // Saved row -> tab list means BECOME AN ORDINARY TAB:
+                        // materialize the live instance into the space host,
+                        // then drop the durable row.
+                        events.push(HostEvent::SavedTabActivated {
+                            saved_id: drag.tab_id.to_string(),
+                        });
+                        Some(HostEvent::SavedTabRemoved {
                             saved_id: drag.tab_id.to_string(),
                         })
                     }
@@ -579,7 +585,7 @@ impl BrowserFrame {
                     // wrong shape for an ambiguous gesture, and removal
                     // belongs on an explicit affordance.
                     DragSource::Saved => None,
-                    DragSource::SavedFavorite if durable_zone == DurableDropZone::Favorites => {
+                    DragSource::SavedFavorite if tile_action == DurableDropAction::Favorite => {
                         // Reorder within the favorites grid: map the preview
                         // slot (place-at index into the merged tile list) to
                         // the row's final ordinal within the Favorites
@@ -615,13 +621,17 @@ impl BrowserFrame {
                                 })
                             })
                     }
-                    DragSource::SavedFavorite if durable_zone == DurableDropZone::Saved => {
+                    DragSource::SavedFavorite
+                        if tile_action == DurableDropAction::MoveWithinSaved =>
+                    {
                         // Tile → saved row is ONE host intent. The coordinator
                         // owns live demotion + exact requested durable
                         // parent/index atomically, including across rebind.
                         saved_move_target(drag.tab_id)
                     }
-                    DragSource::SavedFavorite if durable_zone == DurableDropZone::Today => {
+                    DragSource::SavedFavorite
+                        if tile_action == DurableDropAction::UnfavoriteThenActivate =>
+                    {
                         // Dropped into the Today list: unfavorite +
                         // materialize/activate (the existing saved-row
                         // activation semantics own placement).
@@ -723,9 +733,45 @@ pub(super) fn durable_drop_zone(
     }
 }
 
+/// What a release of a DURABLE-row drag should do, as data.
+///
+/// The zone helper above only answered *where* the release landed. The second
+/// bug lived in what that zone MAPS TO: `Today` resolved correctly and then
+/// emitted activate-only, which opens the tab but leaves its row in Saved, so
+/// nothing appears to move. Zone resolution being right is not the same as the
+/// table being right, so the table is data too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DurableDropAction {
+    /// Promote the row to a favourite.
+    Favorite,
+    /// Reorder/reparent within the saved tree.
+    MoveWithinSaved,
+    /// Become an ordinary tab: materialize live, THEN drop the durable row.
+    /// Both halves are required -- materialize alone leaves it in Saved,
+    /// remove alone orphans a live instance.
+    MaterializeThenUnsave,
+    /// Demote the tile out of favourites and open it in the tab list.
+    UnfavoriteThenActivate,
+    /// Matched no zone. Cancel; never destructive.
+    Cancel,
+}
+
+pub(super) fn durable_drop_action(
+    from_favorites_tile: bool,
+    zone: DurableDropZone,
+) -> DurableDropAction {
+    match (from_favorites_tile, zone) {
+        (_, DurableDropZone::Favorites) => DurableDropAction::Favorite,
+        (_, DurableDropZone::Saved) => DurableDropAction::MoveWithinSaved,
+        (false, DurableDropZone::Today) => DurableDropAction::MaterializeThenUnsave,
+        (true, DurableDropZone::Today) => DurableDropAction::UnfavoriteThenActivate,
+        (_, DurableDropZone::None) => DurableDropAction::Cancel,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{durable_drop_zone, DurableDropZone};
+    use super::{durable_drop_action, durable_drop_zone, DurableDropAction, DurableDropZone};
 
     #[test]
     fn today_is_a_real_destination_and_no_zone_cancels() {
@@ -772,5 +818,61 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn dropping_in_the_tab_list_always_leaves_the_durable_list_it_came_from() {
+        // The whole complaint: it opens but "refuses to be moved back into
+        // Today". Landing in the tab list has to CHANGE the row, not just
+        // surface it.
+        assert_eq!(
+            durable_drop_action(false, DurableDropZone::Today),
+            DurableDropAction::MaterializeThenUnsave
+        );
+        assert_eq!(
+            durable_drop_action(true, DurableDropZone::Today),
+            DurableDropAction::UnfavoriteThenActivate
+        );
+    }
+
+    #[test]
+    fn no_zone_is_the_only_outcome_that_changes_nothing() {
+        for tile in [false, true] {
+            for zone in [
+                DurableDropZone::Favorites,
+                DurableDropZone::Saved,
+                DurableDropZone::Today,
+            ] {
+                assert_ne!(
+                    durable_drop_action(tile, zone),
+                    DurableDropAction::Cancel,
+                    "a release inside {zone:?} must do something"
+                );
+            }
+            assert_eq!(
+                durable_drop_action(tile, DurableDropZone::None),
+                DurableDropAction::Cancel
+            );
+        }
+    }
+
+    #[test]
+    fn every_source_and_zone_pair_is_mapped() {
+        // Exhaustive: the original table was inline guard order, so an
+        // unmatched pair silently fell through to the destructive arm. A
+        // missing pair must be a compile or assertion failure, not a delete.
+        let mut seen = 0;
+        for tile in [false, true] {
+            for zone in [
+                DurableDropZone::Favorites,
+                DurableDropZone::Saved,
+                DurableDropZone::Today,
+                DurableDropZone::None,
+            ] {
+                let _ = durable_drop_action(tile, zone);
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 8);
     }
 }
