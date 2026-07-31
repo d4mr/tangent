@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Layer 0, background. Full bleed on purpose: Icon Composer
+       masks it to the squircle. Do not add a rounded rect. -->
+  <defs>
+  <radialGradient id="sky0" gradientUnits="userSpaceOnUse" cx="512.0" cy="-4.6" r="1028.6">
+    <stop offset="0" stop-color="#949CE4" stop-opacity="0.888"/>
+    <stop offset="0.45" stop-color="#949CE4" stop-opacity="0.639"/>
+    <stop offset="1" stop-color="#949CE4" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="sky1" gradientUnits="userSpaceOnUse" cx="512.0" cy="1081.1" r="868.6">
+    <stop offset="0" stop-color="#EDB98F" stop-opacity="0.888"/>
+    <stop offset="0.45" stop-color="#EDB98F" stop-opacity="0.639"/>
+    <stop offset="1" stop-color="#EDB98F" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="sky2" gradientUnits="userSpaceOnUse" cx="64.0" cy="726.9" r="525.7">
+    <stop offset="0" stop-color="#F1DDCB" stop-opacity="0.666"/>
+    <stop offset="0.45" stop-color="#F1DDCB" stop-opacity="0.479"/>
+    <stop offset="1" stop-color="#F1DDCB" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="sky3" gradientUnits="userSpaceOnUse" cx="1001.1" cy="406.9" r="480.0">
+    <stop offset="0" stop-color="#B4BBED" stop-opacity="0.710"/>
+    <stop offset="0.45" stop-color="#B4BBED" stop-opacity="0.511"/>
+    <stop offset="1" stop-color="#B4BBED" stop-opacity="0"/>
+  </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#DDE0F7"/>
+  <rect width="1024" height="1024" fill="url(#sky0)"/>
+  <rect width="1024" height="1024" fill="url(#sky1)"/>
+  <rect width="1024" height="1024" fill="url(#sky2)"/>
+  <rect width="1024" height="1024" fill="url(#sky3)"/>
+</svg>

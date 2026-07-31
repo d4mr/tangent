@@ -1332,6 +1332,10 @@ pub(super) const SPACE_SLIDE_MS: f32 = 200.0;
 
 impl Render for BrowserFrame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Record the backing scale before anything builds a backdrop: the
+        // grain tile must land one texel per DEVICE pixel, and the
+        // renderers that draw it hold no Window.
+        crate::components::set_scale_factor(window.scale_factor());
         // Window height in logical px: every frame region slices the
         // window-space theme gradient against it (see frame_fill_children /
         // Theme::frame_fill_band), so regions painted as separate elements

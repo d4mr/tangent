@@ -728,10 +728,25 @@ impl Theme {
         // flatten the ramp. So: keep the intended lightness, and move only the
         // levels that are actually BROKEN on this surface, only far enough.
         let limit = if ink_light { 1.0 } else { 0.0 };
+        // Secondary and muted carry READING text -- inactive tab titles live
+        // on muted -- so LC_UI_MIN is the wrong bar for them. It is the
+        // "not broken" threshold, and clamping to it produced exactly that:
+        // across every surface from L 0.4 to 0.7 muted pinned at Lc 30.5
+        // while primary ran 49-102, which is why light themes looked like the
+        // inactive rows had been switched off. On a dark frame muted lands at
+        // Lc 46 with no help at all, and that reads correctly, so 46 is the
+        // target rather than a number chosen by taste. floor_ink walks only as
+        // far as it must, so surfaces with natural headroom keep their
+        // designed lightness untouched.
         let (text_primary, text_secondary, text_muted, text_disabled) = (
-            tint_ink(floor_ink(neutral_ink.0, oklch::LC_UI_MIN, limit), 0.006),
-            tint_ink(floor_ink(neutral_ink.1, oklch::LC_UI_MIN, limit), 0.014),
-            tint_ink(floor_ink(neutral_ink.2, oklch::LC_UI_MIN, limit), 0.022),
+            // Primary must never be WEAKER than the quiet inks. On a light
+            // frame at L 0.55 the polarity choice left it at Lc 33.5 while
+            // muted reached 41.6 -- the ramp inverted, the loudest token the
+            // faintest. Pre-existing; only visible once muted was measured
+            // across the surface range instead of at one preset.
+            tint_ink(floor_ink(neutral_ink.0, LC_QUIET_TEXT, limit), 0.006),
+            tint_ink(floor_ink(neutral_ink.1, LC_QUIET_TEXT, limit), 0.014),
+            tint_ink(floor_ink(neutral_ink.2, LC_QUIET_TEXT, limit), 0.022),
             tint_ink(floor_ink(neutral_ink.3, oklch::LC_UI_MIN, limit), 0.016),
         );
 
@@ -1189,6 +1204,12 @@ impl Theme {
 /// shared window-y. Changing it here without changing `mix_oklab` to match
 /// reintroduces seams at every region boundary; the `frame_regions_are_seamless`
 /// test is what holds the two together.
+/// Contrast floor for ink that carries READING text (primary, secondary and
+/// muted). `LC_UI_MIN` is the "not broken" bar and is too low here. On a dark
+/// frame muted reaches Lc 46 with no help, and that reads correctly, so this is
+/// measured rather than chosen.
+pub const LC_QUIET_TEXT: f32 = 46.0;
+
 pub const GRADIENT_SPACE: gpui::ColorSpace = gpui::ColorSpace::Oklab;
 
 /// Maximum hue travel, in degrees, the renderer is asked to cover in ONE hop.
@@ -1407,7 +1428,7 @@ impl IdentityRamp {
 /// alpha peak ≈ 0.11 — soft film grain, "paper, never static".
 pub const GRAIN_LAYER_MAX: f32 = 0.13;
 
-/// Mirrors `components::GRAIN_MAX_OPACITY` (the multiplier `grain_overlay`
+/// Mirrors `grain_overlay`'s layer opacity (the multiplier `grain_overlay`
 /// applies to [`Theme::grain`]). components.rs is owned by another workstream
 /// right now, so [`resolved_grain`] pre-divides by this instead of changing
 /// that constant; when that module reopens, fold [`GRAIN_LAYER_MAX`] into it
@@ -1756,6 +1777,42 @@ mod tests {
             worst.is_none(),
             "ink level below its contrast floor: {worst:?} (margin, level, surface L)"
         );
+    }
+
+    /// The ramp must stay ORDERED on every surface: primary is the loudest ink,
+    /// disabled the quietest. A floor applied per-token could otherwise lift a
+    /// quiet token past a loud one.
+    #[test]
+    fn the_ink_ramp_never_inverts() {
+        for step in 0..=40 {
+            let l = step as f32 / 40.0;
+            for app in [Appearance::Dark, Appearance::Light] {
+                let seed = Oklch {
+                    l,
+                    c: 0.04,
+                    h_deg: 95.0,
+                }
+                .to_hsla();
+                let th = Theme::resolve(&SpaceTheme {
+                    seed_colors: vec![seed],
+                    grain: 0.0,
+                    appearance: app,
+                    translucency: 0.0,
+                });
+                let s = Oklch::from_hsla(th.frame_base).l;
+                let lc = |c: Hsla| oklch::worst_case_lc(s, 1.0, Oklch::from_hsla(c).l);
+                let (p, sec, m) = (
+                    lc(th.text_primary),
+                    lc(th.text_secondary),
+                    lc(th.text_muted),
+                );
+                assert!(
+                    p >= sec - 0.5 && p >= m - 0.5,
+                    "primary {p:.1} is weaker than secondary {sec:.1} / muted {m:.1} \
+                     at surface {s:.3} ({app:?})"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2315,7 +2372,7 @@ mod tests {
         for (space, neutral_greys) in cases {
             let theme = Theme::resolve(&space);
             let hue = Oklch::from_hsla(theme.frame_base).h_deg;
-            for ((token, grey), chroma) in [
+            for (index, ((token, grey), chroma)) in [
                 theme.text_primary,
                 theme.text_secondary,
                 theme.text_muted,
@@ -2324,6 +2381,7 @@ mod tests {
             .into_iter()
             .zip(neutral_greys)
             .zip(requested_chroma)
+            .enumerate()
             {
                 let actual = Oklch::from_hsla(token);
                 let expected_l = oklch::l_of_srgb_grey(grey);
@@ -2338,16 +2396,24 @@ mod tests {
                 let surface_l = Oklch::from_hsla(theme.frame_base).l;
                 let lc_before = oklch::worst_case_lc(surface_l, 1.0, expected_l);
                 let lc_after = oklch::worst_case_lc(surface_l, 1.0, actual.l);
+                // Each token has its OWN floor; reading text is held to
+                // LC_QUIET_TEXT, chrome to LC_UI_MIN. Judging drift against a
+                // single bar would call a justified correction gratuitous.
+                let floor = if index < 3 {
+                    LC_QUIET_TEXT
+                } else {
+                    oklch::LC_UI_MIN
+                };
                 if (actual.l - expected_l).abs() >= 2e-6 {
                     assert!(
-                        lc_before < oklch::LC_UI_MIN,
+                        lc_before < floor,
                         "token L {} drifted from neutral L {} while the neutral \
                          value was already legible (Lc {lc_before})",
                         actual.l,
                         expected_l
                     );
                     assert!(
-                        lc_after >= oklch::LC_UI_MIN,
+                        lc_after >= floor - 0.5,
                         "corrected token L {} still fails the floor (Lc {lc_after})",
                         actual.l
                     );
