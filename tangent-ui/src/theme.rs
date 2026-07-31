@@ -765,14 +765,16 @@ impl Theme {
             let best_l = best_l.unwrap_or(fallback_l);
             Oklch { l: best_l, ..start }.to_hsla()
         };
-        // Muted carries the inactive tab titles and is the token the whole
-        // complaint was about, so it gets the explicit rule: aim for
-        // LC_QUIET_TEXT, spend at most 55% of the surface's headroom getting
-        // there, and never fall under the legibility floor. A frame with room
-        // lands on 46 like the dark presets do; Sage, whose dark ink tops out
-        // at Lc 51, cannot have both a strong muted AND a visible gap from
-        // primary, and separation is the one that was actually broken.
-        let muted_target = (reachable * 0.55).clamp(oklch::LC_UI_MIN, LC_QUIET_TEXT);
+        // Muted is SECONDARY CHROME (the New Tab row, empty-state copy), not
+        // the inactive tab titles, which inherit primary, so it can be
+        // strengthened without touching the active/inactive tab ramp.
+        //
+        // Aim for LC_QUIET_TEXT, spend up to 75% of the surface's headroom
+        // getting there, never fall under the legibility floor. Roomy frames
+        // are unaffected and land on 46; the fraction only binds on
+        // low-headroom surfaces like Sage, where less would leave New Tab on
+        // the bare floor of 30.
+        let muted_target = (reachable * 0.75).clamp(oklch::LC_UI_MIN, LC_QUIET_TEXT);
         let (text_primary, text_secondary, text_muted, text_disabled) = (
             tint_ink(
                 ramp_ink(neutral_ink.0, place(0.93, LC_QUIET_TEXT), oklch::LC_UI_MIN),
@@ -1864,6 +1866,8 @@ mod tests {
             }
         }
     }
+
+
 
     #[test]
     fn incognito_theme_is_fixed_and_outside_user_presets() {
