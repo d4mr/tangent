@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Layer 1, the die-cut keyline. One merged union around the whole mark,
+       the thick understroke bridging the gap down to the dot. Give this
+       layer the shadow in Icon Composer; the layers above get none. -->
+  <g transform="rotate(-5 512 512)">
+    <g transform="translate(153.60 148.00) scale(11.2000)">
+      <g fill="#FBFAF6" stroke="#FBFAF6" stroke-width="14"
+         stroke-linejoin="round" stroke-linecap="round">
+        <path d="M6 10 L58 10 L58 23.4 A40 40 0 0 0 32 13.5 A40 40 0 0 0 6 23.4 Z"/>
+        <path d="M29.24 14 L34.76 14 L32.64 42 L31.36 42 Z"/>
+        <circle cx="32" cy="53.5" r="4"/>
+      </g>
+    </g>
+  </g>
+</svg>

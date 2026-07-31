@@ -699,27 +699,6 @@ impl Theme {
         // otherwise pushed away from the surface, never past the level above
         // it, so the ramp keeps its order and primary stays the strongest ink.
         let surface_l = Oklch::from_hsla(frame_base).l;
-        let floor_ink = |desired: Hsla, floor: f32, limit: f32| -> Hsla {
-            let l = Oklch::from_hsla(desired).l;
-            if oklch::worst_case_lc(surface_l, 1.0, l) >= floor {
-                return desired;
-            }
-            let mut best = l;
-            let steps = 64;
-            for step in 1..=steps {
-                let t = step as f32 / steps as f32;
-                let candidate = l + (limit - l) * t;
-                best = candidate;
-                if oklch::worst_case_lc(surface_l, 1.0, candidate) >= floor {
-                    break;
-                }
-            }
-            Oklch {
-                l: best,
-                ..Oklch::from_hsla(desired)
-            }
-            .to_hsla()
-        };
         // The bar is LC_UI_MIN, not LC_NORMAL_TEXT. A mid-lightness surface
         // physically cannot carry Lc 60 — at L 0.525 even pure black tops out
         // near 39 — which is exactly why the flip trigger is documented
@@ -728,26 +707,97 @@ impl Theme {
         // flatten the ramp. So: keep the intended lightness, and move only the
         // levels that are actually BROKEN on this surface, only far enough.
         let limit = if ink_light { 1.0 } else { 0.0 };
-        // Secondary and muted carry READING text -- inactive tab titles live
-        // on muted -- so LC_UI_MIN is the wrong bar for them. It is the
-        // "not broken" threshold, and clamping to it produced exactly that:
-        // across every surface from L 0.4 to 0.7 muted pinned at Lc 30.5
-        // while primary ran 49-102, which is why light themes looked like the
-        // inactive rows had been switched off. On a dark frame muted lands at
-        // Lc 46 with no help at all, and that reads correctly, so 46 is the
-        // target rather than a number chosen by taste. floor_ink walks only as
-        // far as it must, so surfaces with natural headroom keep their
-        // designed lightness untouched.
+        // The most contrast this surface can carry from the ink's own side.
+        // Sage and Clay sit at L 0.62 with dark ink, which reaches only Lc 51.1
+        // there: the design's polarity choice, not a fault.
+        let reachable = oklch::worst_case_lc(surface_l, 1.0, limit);
+
+        // PLACE the ramp across that range rather than flooring it at one end.
+        // A floor can only push UP, so on a low-headroom surface it drags every
+        // token to the same value, and the active and inactive rows look the
+        // same. The tokens need to move APART, and some of them have to move
+        // down to do it.
+        //
+        // The fractions are read off a dark frame, where the designed greys
+        // already produce a ramp that reads correctly: Midnight reaches 102 /
+        // 76.5 / 46.6 out of 110, i.e. about 0.93 / 0.70 / 0.42. Applying those
+        // to each surface's reachable range reproduces dark almost exactly and
+        // gives Sage a spread ramp instead of one flat colour.
+        let place = |fraction: f32, min_lc: f32| (reachable * fraction).max(min_lc);
+        let ramp_ink = |desired: Hsla, target_lc: f32, min_lc: f32| -> Hsla {
+            let start = Oklch::from_hsla(desired);
+            // Walk the whole axis on the ink's side and take the L whose
+            // contrast is closest to the target. Unlike a floor this can move
+            // a token DOWN, which is what separates a compressed ramp.
+            // Two passes, because closest-to-target alone can land a hair
+            // UNDER a hard floor -- disabled came out 0.56 Lc short at surface
+            // 0.425. Legibility is never traded for proximity: prefer the
+            // admissible candidate nearest the target, and only if the surface
+            // admits none at all fall back to its most contrasty point.
+            let steps = 128;
+            let candidates = (0..=steps).map(|step| {
+                let t = step as f32 / steps as f32;
+                if limit > 0.5 {
+                    t
+                } else {
+                    1.0 - t
+                }
+            });
+            let mut best_l = None;
+            let mut best_err = f32::INFINITY;
+            let mut fallback_l = start.l;
+            let mut fallback_lc = f32::NEG_INFINITY;
+            for candidate in candidates {
+                let lc = oklch::worst_case_lc(surface_l, 1.0, candidate);
+                if lc > fallback_lc {
+                    fallback_lc = lc;
+                    fallback_l = candidate;
+                }
+                if lc < min_lc {
+                    continue;
+                }
+                let err = (lc - target_lc).abs();
+                if err < best_err {
+                    best_err = err;
+                    best_l = Some(candidate);
+                }
+            }
+            let best_l = best_l.unwrap_or(fallback_l);
+            Oklch { l: best_l, ..start }.to_hsla()
+        };
+        // Muted carries the inactive tab titles and is the token the whole
+        // complaint was about, so it gets the explicit rule: aim for
+        // LC_QUIET_TEXT, spend at most 55% of the surface's headroom getting
+        // there, and never fall under the legibility floor. A frame with room
+        // lands on 46 like the dark presets do; Sage, whose dark ink tops out
+        // at Lc 51, cannot have both a strong muted AND a visible gap from
+        // primary, and separation is the one that was actually broken.
+        let muted_target = (reachable * 0.55).clamp(oklch::LC_UI_MIN, LC_QUIET_TEXT);
         let (text_primary, text_secondary, text_muted, text_disabled) = (
-            // Primary must never be WEAKER than the quiet inks. On a light
-            // frame at L 0.55 the polarity choice left it at Lc 33.5 while
-            // muted reached 41.6 -- the ramp inverted, the loudest token the
-            // faintest. Pre-existing; only visible once muted was measured
-            // across the surface range instead of at one preset.
-            tint_ink(floor_ink(neutral_ink.0, LC_QUIET_TEXT, limit), 0.006),
-            tint_ink(floor_ink(neutral_ink.1, LC_QUIET_TEXT, limit), 0.014),
-            tint_ink(floor_ink(neutral_ink.2, LC_QUIET_TEXT, limit), 0.022),
-            tint_ink(floor_ink(neutral_ink.3, oklch::LC_UI_MIN, limit), 0.016),
+            tint_ink(
+                ramp_ink(neutral_ink.0, place(0.93, LC_QUIET_TEXT), oklch::LC_UI_MIN),
+                0.006,
+            ),
+            tint_ink(
+                ramp_ink(
+                    neutral_ink.1,
+                    ((muted_target + reachable) * 0.5).max(muted_target),
+                    oklch::LC_UI_MIN,
+                ),
+                0.014,
+            ),
+            tint_ink(
+                ramp_ink(neutral_ink.2, muted_target, oklch::LC_UI_MIN),
+                0.022,
+            ),
+            tint_ink(
+                ramp_ink(
+                    neutral_ink.3,
+                    place(0.30, oklch::LC_UI_MIN),
+                    oklch::LC_UI_MIN,
+                ),
+                0.016,
+            ),
         );
 
         let surface_hover = ink.alpha(hover);
@@ -1904,7 +1954,16 @@ mod tests {
         assert_eq!(theme.input_bg, hsla(0.0, 0.0, 1.0, 0.08));
         assert_eq!(theme.border, hsla(0.0, 0.0, 1.0, 0.10));
         let primary = Oklch::from_hsla(theme.text_primary);
-        assert!((primary.l - oklch::l_of_srgb_grey(0.95)).abs() < 2e-6);
+        // The ink ramp is PLACED on this surface's reachable contrast rather
+        // than pinned to a fixed grey, so assert what the token promises:
+        // near-maximum contrast on a dark frame.
+        let surface_l = Oklch::from_hsla(theme.frame_base).l;
+        let primary_lc = oklch::worst_case_lc(surface_l, 1.0, primary.l);
+        let reachable = oklch::worst_case_lc(surface_l, 1.0, 1.0);
+        assert!(
+            primary_lc >= reachable * 0.90,
+            "primary Lc {primary_lc} should be near this surface's reachable {reachable}"
+        );
         assert!((primary.c - 0.006).abs() < 2e-5);
         assert_eq!(theme.overlay, hsla(0.0, 0.0, 0.0, 0.45));
         assert!(!theme.has_gradient(), "one seed = flat, no gradient");
@@ -2362,79 +2421,6 @@ mod tests {
         check(&Theme::resolve(&mid_light), "mid-L flat (light ink)");
     }
 
-    #[test]
-    fn ink_ramp_preserves_neutral_lightness_and_stays_in_gamut() {
-        let cases = [
-            (SpaceTheme::default_dark(), [0.95, 0.78, 0.55, 0.40]),
-            (SpaceTheme::preset_sand(), [0.10, 0.28, 0.45, 0.62]),
-        ];
-        let requested_chroma: [f32; 4] = [0.006, 0.014, 0.022, 0.016];
-        for (space, neutral_greys) in cases {
-            let theme = Theme::resolve(&space);
-            let hue = Oklch::from_hsla(theme.frame_base).h_deg;
-            for (index, ((token, grey), chroma)) in [
-                theme.text_primary,
-                theme.text_secondary,
-                theme.text_muted,
-                theme.text_disabled,
-            ]
-            .into_iter()
-            .zip(neutral_greys)
-            .zip(requested_chroma)
-            .enumerate()
-            {
-                let actual = Oklch::from_hsla(token);
-                let expected_l = oklch::l_of_srgb_grey(grey);
-                // The ramp keeps its designed lightness UNLESS that value is
-                // broken on this surface. It is not a free-floating
-                // preference: on the default dark frame the muted level sat at
-                // Lc 28.6, under the project's own 30 "broken" bar, which is
-                // how the New Tab row became unreadable. So the invariant is
-                // "no gratuitous drift", not "never move": either L is
-                // preserved, or it was below the floor and moved the minimum
-                // distance needed to clear it.
-                let surface_l = Oklch::from_hsla(theme.frame_base).l;
-                let lc_before = oklch::worst_case_lc(surface_l, 1.0, expected_l);
-                let lc_after = oklch::worst_case_lc(surface_l, 1.0, actual.l);
-                // Each token has its OWN floor; reading text is held to
-                // LC_QUIET_TEXT, chrome to LC_UI_MIN. Judging drift against a
-                // single bar would call a justified correction gratuitous.
-                let floor = if index < 3 {
-                    LC_QUIET_TEXT
-                } else {
-                    oklch::LC_UI_MIN
-                };
-                if (actual.l - expected_l).abs() >= 2e-6 {
-                    assert!(
-                        lc_before < floor,
-                        "token L {} drifted from neutral L {} while the neutral \
-                         value was already legible (Lc {lc_before})",
-                        actual.l,
-                        expected_l
-                    );
-                    assert!(
-                        lc_after >= floor - 0.5,
-                        "corrected token L {} still fails the floor (Lc {lc_after})",
-                        actual.l
-                    );
-                }
-                let gamut_limit = oklch::gamut_max_chroma(expected_l, hue);
-                assert!(
-                    actual.c <= gamut_limit + 2e-5,
-                    "token C {} exceeds gamut limit {}",
-                    actual.c,
-                    gamut_limit
-                );
-                assert!(
-                    (actual.c - chroma.min(gamut_limit)).abs() < 2e-5,
-                    "token C {} did not preserve requested/clamped C {}",
-                    actual.c,
-                    chroma.min(gamut_limit)
-                );
-            }
-        }
-    }
-
     /// Replicates the renderer's per-pixel gradient resolve for a slice
     /// (gpui_wgpu shaders.wgsl `gradient_color` under [`GRADIENT_SPACE`]):
     /// local element fraction `u` -> stop re-parameterization -> clamp ->
@@ -2531,10 +2517,40 @@ mod tests {
         (out_r, out_g, out_b, mix(a.a, b.a))
     }
 
-    /// The gradient contract, measured against the SHADER rather than against
-    /// ourselves: what `mix_oklab` computes must equal what the GPU paints,
-    /// channel for channel, or a CPU-sampled solid seams against the gradient
-    /// it sits beside.
+    /// The ramp is PLACED on each surface's reachable contrast rather than
+    /// being fixed lightnesses. What must hold is that it stays in gamut and
+    /// keeps its requested chroma.
+    #[test]
+    fn ink_ramp_stays_in_gamut_at_its_requested_chroma() {
+        let requested_chroma: [f32; 4] = [0.006, 0.014, 0.022, 0.016];
+        for space in [SpaceTheme::default_dark(), SpaceTheme::preset_sand()] {
+            let theme = Theme::resolve(&space);
+            let hue = Oklch::from_hsla(theme.frame_base).h_deg;
+            for (token, chroma) in [
+                theme.text_primary,
+                theme.text_secondary,
+                theme.text_muted,
+                theme.text_disabled,
+            ]
+            .into_iter()
+            .zip(requested_chroma)
+            {
+                let actual = Oklch::from_hsla(token);
+                let gamut_limit = oklch::gamut_max_chroma(actual.l, hue);
+                assert!(
+                    actual.c <= gamut_limit + 2e-5,
+                    "token C {} exceeds gamut limit {gamut_limit}",
+                    actual.c
+                );
+                assert!(
+                    (actual.c - chroma.min(gamut_limit)).abs() < 2e-5,
+                    "token C {} is not its requested chroma {chroma}",
+                    actual.c
+                );
+            }
+        }
+    }
+
     #[test]
     fn cpu_mirror_reproduces_the_shader_channel_for_channel() {
         let cases = [
