@@ -688,11 +688,51 @@ impl Theme {
             }
             .to_hsla()
         };
+        // The four levels above are FIXED lightnesses. Picking the ink
+        // direction against LC_UI_MIN (step 1b) only guarantees that
+        // text_primary is legible; the quieter levels keep their constant L no
+        // matter where the surface actually sits, and on a mid-lightness frame
+        // that puts text_muted a few points from its background.
+        //
+        // Quiet is a design intent; illegible is a defect. Each level keeps its
+        // intended L unless that L fails its floor on THIS surface, and is
+        // otherwise pushed away from the surface, never past the level above
+        // it, so the ramp keeps its order and primary stays the strongest ink.
+        let surface_l = Oklch::from_hsla(frame_base).l;
+        let floor_ink = |desired: Hsla, floor: f32, limit: f32| -> Hsla {
+            let l = Oklch::from_hsla(desired).l;
+            if oklch::worst_case_lc(surface_l, 1.0, l) >= floor {
+                return desired;
+            }
+            let mut best = l;
+            let steps = 64;
+            for step in 1..=steps {
+                let t = step as f32 / steps as f32;
+                let candidate = l + (limit - l) * t;
+                best = candidate;
+                if oklch::worst_case_lc(surface_l, 1.0, candidate) >= floor {
+                    break;
+                }
+            }
+            Oklch {
+                l: best,
+                ..Oklch::from_hsla(desired)
+            }
+            .to_hsla()
+        };
+        // The bar is LC_UI_MIN, not LC_NORMAL_TEXT. A mid-lightness surface
+        // physically cannot carry Lc 60 — at L 0.525 even pure black tops out
+        // near 39 — which is exactly why the flip trigger is documented
+        // against 30 and mid-band surfaces "legitimately sit between 30 and
+        // 60". Correcting toward 60 would drag every level to the endpoint and
+        // flatten the ramp. So: keep the intended lightness, and move only the
+        // levels that are actually BROKEN on this surface, only far enough.
+        let limit = if ink_light { 1.0 } else { 0.0 };
         let (text_primary, text_secondary, text_muted, text_disabled) = (
-            tint_ink(neutral_ink.0, 0.006),
-            tint_ink(neutral_ink.1, 0.014),
-            tint_ink(neutral_ink.2, 0.022),
-            tint_ink(neutral_ink.3, 0.016),
+            tint_ink(floor_ink(neutral_ink.0, oklch::LC_UI_MIN, limit), 0.006),
+            tint_ink(floor_ink(neutral_ink.1, oklch::LC_UI_MIN, limit), 0.014),
+            tint_ink(floor_ink(neutral_ink.2, oklch::LC_UI_MIN, limit), 0.022),
+            tint_ink(floor_ink(neutral_ink.3, oklch::LC_UI_MIN, limit), 0.016),
         );
 
         let surface_hover = ink.alpha(hover);
@@ -1672,6 +1712,52 @@ mod tests {
         assert_eq!(SpaceTheme::MAX_SEEDS, 3);
     }
 
+    /// Every ink level must clear its floor on the surface it actually sits on.
+    /// Sweep the whole L axis: a fixed-L ramp passes on dark and light frames
+    /// and fails in the middle.
+    #[test]
+    fn every_ink_level_clears_its_floor_on_every_surface_lightness() {
+        let mut worst: Option<(f32, &str, f32)> = None;
+        for step in 0..=40 {
+            let l = step as f32 / 40.0;
+            let seed = Oklch {
+                l,
+                c: 0.04,
+                h_deg: 95.0,
+            }
+            .to_hsla();
+            let theme = Theme::resolve(&SpaceTheme {
+                seed_colors: vec![seed],
+                grain: 0.0,
+                appearance: if l < 0.5 {
+                    Appearance::Dark
+                } else {
+                    Appearance::Light
+                },
+                translucency: 0.0,
+            });
+            let surface_l = Oklch::from_hsla(theme.frame_base).l;
+            for (name, ink, floor) in [
+                ("primary", theme.text_primary, oklch::LC_UI_MIN),
+                ("secondary", theme.text_secondary, oklch::LC_UI_MIN),
+                ("muted", theme.text_muted, oklch::LC_UI_MIN),
+                ("disabled", theme.text_disabled, oklch::LC_UI_MIN),
+            ] {
+                let lc = oklch::worst_case_lc(surface_l, 1.0, Oklch::from_hsla(ink).l);
+                if lc < floor {
+                    let margin = floor - lc;
+                    if worst.is_none_or(|(w, _, _)| margin > w) {
+                        worst = Some((margin, name, surface_l));
+                    }
+                }
+            }
+        }
+        assert!(
+            worst.is_none(),
+            "ink level below its contrast floor: {worst:?} (margin, level, surface L)"
+        );
+    }
+
     #[test]
     fn incognito_theme_is_fixed_and_outside_user_presets() {
         assert_eq!(INCOGNITO_PRESET.name, "Violet Vault");
@@ -2241,12 +2327,31 @@ mod tests {
             {
                 let actual = Oklch::from_hsla(token);
                 let expected_l = oklch::l_of_srgb_grey(grey);
-                assert!(
-                    (actual.l - expected_l).abs() < 2e-6,
-                    "token L {} drifted from neutral L {}",
-                    actual.l,
-                    expected_l
-                );
+                // The ramp keeps its designed lightness UNLESS that value is
+                // broken on this surface. It is not a free-floating
+                // preference: on the default dark frame the muted level sat at
+                // Lc 28.6, under the project's own 30 "broken" bar, which is
+                // how the New Tab row became unreadable. So the invariant is
+                // "no gratuitous drift", not "never move": either L is
+                // preserved, or it was below the floor and moved the minimum
+                // distance needed to clear it.
+                let surface_l = Oklch::from_hsla(theme.frame_base).l;
+                let lc_before = oklch::worst_case_lc(surface_l, 1.0, expected_l);
+                let lc_after = oklch::worst_case_lc(surface_l, 1.0, actual.l);
+                if (actual.l - expected_l).abs() >= 2e-6 {
+                    assert!(
+                        lc_before < oklch::LC_UI_MIN,
+                        "token L {} drifted from neutral L {} while the neutral \
+                         value was already legible (Lc {lc_before})",
+                        actual.l,
+                        expected_l
+                    );
+                    assert!(
+                        lc_after >= oklch::LC_UI_MIN,
+                        "corrected token L {} still fails the floor (Lc {lc_after})",
+                        actual.l
+                    );
+                }
                 let gamut_limit = oklch::gamut_max_chroma(expected_l, hue);
                 assert!(
                     actual.c <= gamut_limit + 2e-5,
