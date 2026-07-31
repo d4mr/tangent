@@ -22,7 +22,7 @@ use gpui::{
 };
 use uuid::Uuid;
 
-use crate::theme::Theme;
+use crate::theme::{InkRole, Theme};
 
 // =============================================================================
 // Space backdrop: multi-stop gradient + grain
@@ -581,20 +581,20 @@ pub fn sidebar_row(id: impl Into<ElementId>, theme: &Theme, selected: bool) -> S
                 Some(theme.surface_active),
                 None,
             ))
-            .text_color(theme.text_primary);
+            .text_color(theme.ink(InkRole::RowTitleActive));
     } else {
         // No `.active()` pressed-state fill: mouse-up isn't guaranteed to reach
         // GPUI through the host forwarding, so a pressed row could keep its
         // highlight — clicking several rows looked like multi-select. The
         // `selected` (active tab) state is the sole persistent indicator.
-        row = row
-            .text_color(theme.text_secondary)
-            .child(crate::squircle::hover_plate(
+        row = row.text_color(theme.ink(InkRole::RowTitleInactive)).child(
+            crate::squircle::hover_plate(
                 SIDEBAR_ROW_GROUP,
                 theme.radius.sm,
                 Some(theme.surface_hover),
                 None,
-            ));
+            ),
+        );
     }
     row
 }

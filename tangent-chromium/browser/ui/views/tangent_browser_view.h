@@ -854,6 +854,16 @@ class TangentBrowserView : public BrowserView,
   class DisplayedLoadingObserver;
   std::unique_ptr<DisplayedLoadingObserver> displayed_loading_observer_;
 
+  // Space-host TabStripModels. Tangent's tabs live in permanent space-host
+  // Browsers, which have no TangentBrowserView, so NOTHING observed them: the
+  // sidebar refreshed only when some unrelated event happened to trigger a
+  // sync. That is why a materialized saved tab stayed invisible until you
+  // switched tabs, and why the reload twirl never appeared -- both read state
+  // that only a sync recomputes. Re-pointed from SyncTabsToGpui, which already
+  // enumerates every host.
+  class HostStripObserver;
+  std::unique_ptr<HostStripObserver> host_strip_observer_;
+
   // A viewport observes the displayed profile's single saved-state bridge.
   // The bridge, not each window, owns the service lifecycle and normalization.
   base::ScopedObservation<TangentSavedTabBridge,

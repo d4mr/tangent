@@ -2155,17 +2155,27 @@ impl Render for BrowserFrame {
                                             .w(island.size.width)
                                             .h(island.size.height)
                                             .rounded(radius)
-                                            // A hairline as well as the drop:
-                                            // the shadow is black at ~3.5%
-                                            // effective on a dark frame and
-                                            // simply cannot be seen there, so
-                                            // the page card had no edge at
-                                            // all. The border steps away from
-                                            // the frame on the manifold, so it
-                                            // reads on either polarity.
-                                            .border_1()
-                                            .border_color(island_edge)
                                             .shadow(shadows.clone()),
+                                    )
+                                    // The edge is a RING OUTSIDE the island,
+                                    // not a border on it. `border_1` paints
+                                    // inside the element box, and the island's
+                                    // interior is the transparent content hole
+                                    // these bands exist to exclude -- so the
+                                    // border landed entirely in clipped space
+                                    // and could not be seen. A rect one pixel
+                                    // larger, sitting in the band region with
+                                    // the island punched out of it, leaves
+                                    // exactly a hairline.
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(local.x - px(1.0))
+                                            .top(local.y - px(1.0))
+                                            .w(island.size.width + px(2.0))
+                                            .h(island.size.height + px(2.0))
+                                            .rounded(radius + px(1.0))
+                                            .bg(island_edge),
                                     )
                             }),
                     )

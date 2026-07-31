@@ -891,6 +891,69 @@ class TangentBrowserView::ModalDialogHost
 // Per-viewport loading watch. Unlike a space-host TabStripModel observer, it
 // follows the workspace presentation fact, so a favorite in the profile's
 // favorites host drives the same top-bar projection as an ordinary tab.
+// Watches every permanent space-host TabStripModel.
+//
+// Tangent's tabs do not live in this view's Browser -- they live in space-host
+// Browsers, which have no TangentBrowserView and were therefore observed by
+// nothing. The sidebar recomputes is_loading, materialization and order only
+// during a sync, so with no observer it refreshed only when some unrelated
+// event happened to trigger one. That is why a saved tab dragged into Today
+// stayed invisible until you switched tabs, and why the reload twirl never
+// appeared.
+class TangentBrowserView::HostStripObserver : public TabStripModelObserver {
+ public:
+  static bool Contains(const std::vector<TabStripModel*>& models,
+                       TabStripModel* model) {
+    return std::find(models.begin(), models.end(), model) != models.end();
+  }
+
+  explicit HostStripObserver(TangentBrowserView* view) : view_(view) {}
+
+  // Re-point at the current set of hosts. Called from SyncTabsToGpui, which
+  // already enumerates them; observing is idempotent per model.
+  void Watch(const std::vector<TabStripModel*>& models) {
+    for (TabStripModel* model : watched_) {
+      if (!Contains(models, model)) {
+        model->RemoveObserver(this);
+      }
+    }
+    for (TabStripModel* model : models) {
+      if (!Contains(watched_, model)) {
+        model->AddObserver(this);
+      }
+    }
+    watched_ = models;
+  }
+
+  ~HostStripObserver() override {
+    for (TabStripModel* model : watched_) {
+      model->RemoveObserver(this);
+    }
+  }
+
+  void OnTabStripModelChanged(
+      TabStripModel* tab_strip_model,
+      const TabStripModelChange& change,
+      const TabStripSelectionChange& selection) override {
+    view_->SyncTabsToAllWindows();
+  }
+
+  void OnTabChangedAt(tabs::TabInterface* tab,
+                      int index,
+                      TabChangeType change_type) override {
+    view_->SyncTabsToAllWindows();
+  }
+
+  void OnTabStripModelDestroyed(TabStripModel* tab_strip_model) override {
+    tab_strip_model->RemoveObserver(this);
+    std::erase(watched_, tab_strip_model);
+  }
+
+ private:
+  const raw_ptr<TangentBrowserView> view_;
+  std::vector<TabStripModel*> watched_;
+};
+
 class TangentBrowserView::DisplayedLoadingObserver
     : public content::WebContentsObserver {
  public:
@@ -4595,6 +4658,9 @@ void TangentBrowserView::SyncTabsToGpui() {
   // active rows), resolved through the committed display context; the shell
   // model's active tab only for an unregistered/headless view.
   content::WebContents* effective_active = EffectiveActiveWebContents();
+  // Every host this sync reads from; the observer is re-pointed at exactly
+  // these once the walk finishes, so it never mutates observation mid-loop.
+  std::vector<TabStripModel*> host_models;
 
   for (const workspace::SpaceRecord& space :
        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
@@ -4606,6 +4672,9 @@ void TangentBrowserView::SyncTabsToGpui() {
     const std::string space_id = space.id.value();
     Browser* space_host =
         TangentWorkspaceService::GetInstance()->SpaceHostBrowser(space_id);
+    if (space_host) {
+      host_models.push_back(space_host->tab_strip_model());
+    }
     if (!space_host) {
       continue;
     }
@@ -4756,6 +4825,13 @@ void TangentBrowserView::SyncTabsToGpui() {
         TangentTabId::ToBytes(TangentTabId::GetOrCreate(effective_active));
     have_active = true;
   }
+  // Re-point the host observation now the walk is done: mutating observation
+  // mid-iteration would be a second write path over the same set.
+  if (!host_strip_observer_) {
+    host_strip_observer_ = std::make_unique<HostStripObserver>(this);
+  }
+  host_strip_observer_->Watch(host_models);
+
   if (have_active) {
     WindowSetActiveTabGpuiMac(gpui_handle_, active_tab_uuid.data());
   } else {
@@ -4849,6 +4925,18 @@ void TangentBrowserView::OnDisplayedLoadingChanged(bool loading,
 #if BUILDFLAG(IS_MAC)
   last_loading_ = loading;
   WindowSetDisplayedLoadingGpuiMac(gpui_handle_, loading, is_reload);
+  // The sidebar row's spinner reads TabInfo::is_loading, which is only
+  // recomputed by a tab sync. Sync is driven by OnTabChangedAt, and that fires
+  // for THIS view's own Browser -- but Tangent's tabs live in space-host
+  // Browsers, which nothing here observes. So the per-row loading state never
+  // refreshed and the favicon never twirled, even though the URL-bar signal
+  // above was arriving correctly the whole time.
+  //
+  // DisplayedContentsObserver is already watching exactly the contents whose
+  // load state just changed, so this is the one place that knows. Background
+  // tabs in a host still cannot twirl; that needs an observer on the host
+  // model, which is a larger change than restoring the affordance you lost.
+  SyncTabsToAllWindows();
 #endif
 }
 

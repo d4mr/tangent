@@ -22,6 +22,7 @@
 
 use super::*;
 use crate::host_event::HostEvent;
+use crate::theme::InkRole;
 use crate::transient::Transient;
 
 /// Events the sidebar emits to its parent frame (`cx.subscribe_in` in
@@ -88,6 +89,21 @@ pub(super) enum ColumnRole {
 enum FavoriteIdentity {
     Live(uuid::Uuid),
     Saved(uuid::Uuid),
+}
+
+/// One title-state gateway shared by every sidebar row stratum. Saved and
+/// Today pass different lifecycle facts into it, but an equivalent row state
+/// always receives the same semantic role.
+fn row_title_role(is_active: bool, is_dormant: bool, viewed_elsewhere: bool) -> InkRole {
+    if is_active {
+        InkRole::RowTitleActive
+    } else if viewed_elsewhere {
+        InkRole::RowTitleViewedElsewhere
+    } else if is_dormant {
+        InkRole::RowTitleDormant
+    } else {
+        InkRole::RowTitleInactive
+    }
 }
 
 #[derive(Clone)]
@@ -672,7 +688,7 @@ impl SidebarView {
             .rounded(theme.radius.sm)
             .cursor_pointer()
             .text_size(theme.text.sidebar_row)
-            .text_color(theme.text_muted)
+            .text_color(theme.ink(InkRole::SecondaryChrome))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| {
@@ -683,9 +699,12 @@ impl SidebarView {
         if is_active {
             button = button
                 .bg(theme.surface_active)
-                .text_color(theme.text_primary);
+                .text_color(theme.ink(InkRole::RowTitleActive));
         } else {
-            button = button.hover(|s| s.bg(theme.surface_hover).text_color(theme.text_secondary));
+            button = button.hover(|s| {
+                s.bg(theme.surface_hover)
+                    .text_color(theme.ink(InkRole::RowTitleInactive))
+            });
         }
 
         button
@@ -1111,11 +1130,7 @@ impl SidebarView {
             div()
                 .flex_1()
                 .truncate()
-                .text_color(if is_loaded {
-                    theme.text_primary
-                } else {
-                    theme.text_secondary
-                })
+                .text_color(theme.ink(row_title_role(is_active, !is_loaded, false)))
                 .child(title),
         );
         // Hover control: "−" unloads a LOADED saved tab (closes its contents,
@@ -1282,7 +1297,13 @@ impl SidebarView {
                     ),
             );
         } else {
-            row = row.child(div().flex_1().truncate().child(title));
+            row = row.child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_color(theme.ink(row_title_role(drop_target, false, false)))
+                    .child(title),
+            );
         }
         // Trailing descendant count, quiet — the collapse affordance's scale.
         if child_count > 0 {
@@ -1444,10 +1465,6 @@ impl SidebarView {
         // The selected row fill is sufficient. The former colored leading
         // rail competed with favicons and looked like a stray drag marker.
 
-        if viewed_elsewhere && !is_active {
-            tab_element = tab_element.text_color(theme.text_muted);
-        }
-
         tab_element = tab_element.child(self.render_favicon_slot(tab, true));
         // Title, or an inline editable field + caret when this tab is being
         // renamed (mirrors the space-header rename editor).
@@ -1465,7 +1482,7 @@ impl SidebarView {
                     .flex()
                     .items_center()
                     .overflow_hidden()
-                    .text_color(theme.text_primary)
+                    .text_color(theme.ink(InkRole::RowTitleActive))
                     .child(buf)
                     .child(
                         div()
@@ -1480,7 +1497,13 @@ impl SidebarView {
                     ),
             );
         } else {
-            tab_element = tab_element.child(div().flex_1().truncate().child(title));
+            tab_element = tab_element.child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_color(theme.ink(row_title_role(is_active, false, viewed_elsewhere)))
+                    .child(title),
+            );
         }
         if viewed_elsewhere && !is_active {
             // Compact icon indicator (no wrapping text): this tab is the active
@@ -2348,7 +2371,7 @@ impl SidebarView {
                                 // its collapse.
                                 .px(theme.space.md)
                                 .text_size(theme.text.sidebar_row)
-                                .text_color(theme.text_secondary)
+                                .text_color(theme.ink(InkRole::RowTitleInactive))
                                 .child(self.render_favicon_slot(tab, true))
                                 .child(
                                     div()
@@ -3117,5 +3140,29 @@ impl Render for SidebarView {
             .children(self.render_downloads_sheet(cx));
 
         root
+    }
+}
+
+#[cfg(test)]
+mod row_title_role_tests {
+    use super::{row_title_role, InkRole};
+
+    #[test]
+    fn equivalent_saved_and_today_title_states_choose_the_same_role() {
+        assert_eq!(
+            row_title_role(true, true, true),
+            InkRole::RowTitleActive,
+            "active wins over every recessive state"
+        );
+        assert_eq!(
+            row_title_role(false, false, true),
+            InkRole::RowTitleViewedElsewhere
+        );
+        assert_eq!(row_title_role(false, true, false), InkRole::RowTitleDormant);
+
+        let loaded_saved = row_title_role(false, false, false);
+        let inactive_today = row_title_role(false, false, false);
+        assert_eq!(loaded_saved, InkRole::RowTitleInactive);
+        assert_eq!(loaded_saved, inactive_today);
     }
 }

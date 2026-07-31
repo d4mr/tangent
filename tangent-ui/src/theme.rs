@@ -455,6 +455,21 @@ impl Default for FrameMetrics {
     }
 }
 
+/// Semantic chrome ink roles. Renderers choose meaning; [`Theme::ink`]
+/// remains the single gateway that maps that meaning onto the resolved text
+/// ramp. Keeping this projection here prevents two renderers for the same
+/// row fact (for example Saved and Today) from choosing raw tokens
+/// independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InkRole {
+    RowTitleActive,
+    RowTitleInactive,
+    RowTitleDormant,
+    RowTitleViewedElsewhere,
+    SecondaryChrome,
+    Placeholder,
+}
+
 /// Fully-resolved design tokens. Everything the UI paints comes from here.
 ///
 /// Cheap to clone; resolve once per space (or on slider change) and cache in
@@ -562,6 +577,21 @@ impl Default for Theme {
 }
 
 impl Theme {
+    /// Resolve one semantic ink role through the theme's single text ramp.
+    ///
+    /// Several roles intentionally share a token today. They remain distinct
+    /// roles so a future visual adjustment is made here once rather than at
+    /// every renderer, and so call sites never encode token policy.
+    pub fn ink(&self, role: InkRole) -> Hsla {
+        match role {
+            InkRole::RowTitleActive => self.text_primary,
+            InkRole::RowTitleInactive => self.text_secondary,
+            InkRole::RowTitleDormant | InkRole::RowTitleViewedElsewhere => self.text_muted,
+            InkRole::SecondaryChrome => self.text_muted,
+            InkRole::Placeholder => self.text_disabled,
+        }
+    }
+
     /// The default look: Midnight (velvet indigo, no grain, dark ink).
     pub fn default_dark() -> Self {
         Self::resolve(&SpaceTheme::default_dark())
@@ -1243,39 +1273,21 @@ impl Theme {
         }
     }
 
-    /// Elevation for the complete page card. The former three-layer recipe
-    /// (24px ambient + 10px drop + 2px contact) made an 8px frame gutter read
-    /// as a broad dark gradient. A page card needs only the XS contact lift.
-    /// Painted by the frame's clip bands and by miniature island previews.
     pub fn island_shadow(&self) -> Vec<BoxShadow> {
-        vec![self.shadow_xs()]
+        vec![BoxShadow {
+            color: black().alpha(0.25),
+            offset: point(Pixels::default(), px(1.0)),
+            blur_radius: px(3.0),
+            spread_radius: Pixels::default(),
+            inset: false,
+        }]
     }
 
     /// The visible boundary between the sidebar and the page card.
-    ///
-    /// `island_shadow` alone cannot do this job. It is BLACK at
-    /// `shadow_color.a * 0.16`, which on a dark frame is 0.22 * 0.16 = 3.5%
-    /// black over an already-dark surface -- invisible, which is exactly how
-    /// it looked. A shadow can only separate on one polarity: darkening reads
-    /// against a light frame and disappears against a dark one.
     pub fn island_edge(&self) -> Hsla {
-        let frame = Oklch::from_hsla(self.frame_base);
-        // Target a CONTRAST, not a lightness delta. A fixed step of 0.14 L
-        // gave Lc 9.7 on Midnight -- the same mistake as a flat floor, because
-        // equal lightness steps are not equally visible at different points on
-        // the axis. Walk away from the frame until the separation is real.
-        const EDGE_LC: f32 = 22.0;
-        let toward = if frame.l > 0.5 { 0.0_f32 } else { 1.0 };
-        let mut edge_l = frame.l;
-        let steps = 96;
-        for step in 1..=steps {
-            let t = step as f32 / steps as f32;
-            edge_l = frame.l + (toward - frame.l) * t;
-            if oklch::worst_case_lc(frame.l, 1.0, edge_l) >= EDGE_LC {
-                break;
-            }
-        }
-        oklch::constrain(edge_l, 0.30, frame.h_deg).to_hsla()
+        let (r, g, b) = hsl_to_rgb(self.frame_base.h, self.frame_base.s, self.frame_base.l);
+        let (h, s, l) = rgb_to_hsl(r * 0.90 + 0.10, g * 0.90 + 0.10, b * 0.90 + 0.10);
+        hsla(h, s, l, 1.0)
     }
 
     /// Elevation for floating panels (command palette, menus).
@@ -1833,6 +1845,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn semantic_ink_roles_have_one_closed_mapping() {
+        let theme = Theme::default_dark();
+        assert_eq!(theme.ink(InkRole::RowTitleActive), theme.text_primary);
+        assert_eq!(theme.ink(InkRole::RowTitleInactive), theme.text_secondary);
+        assert_eq!(theme.ink(InkRole::RowTitleDormant), theme.text_muted);
+        assert_eq!(
+            theme.ink(InkRole::RowTitleViewedElsewhere),
+            theme.text_muted
+        );
+        assert_eq!(theme.ink(InkRole::SecondaryChrome), theme.text_muted);
+        assert_eq!(theme.ink(InkRole::Placeholder), theme.text_disabled);
+
+        assert_ne!(
+            theme.ink(InkRole::RowTitleActive),
+            theme.ink(InkRole::RowTitleInactive),
+            "active and inactive row titles must remain distinct"
+        );
+        assert_ne!(
+            theme.ink(InkRole::RowTitleInactive),
+            theme.ink(InkRole::RowTitleDormant),
+            "live and dormant row titles must remain distinct"
+        );
+    }
+
+    #[test]
     fn durable_theme_shape_has_three_seeds() {
         assert_eq!(SpaceTheme::MAX_SEEDS, 3);
     }
@@ -1919,27 +1956,28 @@ mod tests {
         }
     }
 
-    /// The page card must have a VISIBLE edge on every preset. The drop shadow
-    /// alone is black at ~3.5% effective on a dark frame, which is why the
-    /// boundary vanished there; a shadow can only separate on one polarity.
+    /// Tangent's page plate is the Space theme composited with 10% white in
+    /// display sRGB. The perceptual delta is deliberately theme-dependent
+    /// rather than held to an APCA floor.
     #[test]
-    fn the_island_edge_is_visible_on_every_preset() {
+    fn the_island_edge_tracks_arcs_theme_derived_page_plate() {
         for preset in &PRESETS {
             let theme = Theme::resolve(&preset.space_theme());
-            let frame_l = Oklch::from_hsla(theme.frame_base).l;
-            let edge_l = Oklch::from_hsla(theme.island_edge()).l;
-            let separation = oklch::worst_case_lc(frame_l, 1.0, edge_l);
-            assert!(
-                separation >= 18.0,
-                "{}: island edge Lc {separation:.1} against its frame is not a \
-                 visible boundary",
-                preset.name
-            );
-            // And it must step AWAY from the frame, not toward it.
-            if frame_l > 0.5 {
-                assert!(edge_l < frame_l, "{}: edge should darken", preset.name);
-            } else {
-                assert!(edge_l > frame_l, "{}: edge should lighten", preset.name);
+            let (r, g, b) = hsl_to_rgb(theme.frame_base.h, theme.frame_base.s, theme.frame_base.l);
+            let (h, s, l) = rgb_to_hsl(r * 0.90 + 0.10, g * 0.90 + 0.10, b * 0.90 + 0.10);
+            let expected = hsla(h, s, l, 1.0);
+            let actual = theme.island_edge();
+            for (label, got, want) in [
+                ("h", actual.h, expected.h),
+                ("s", actual.s, expected.s),
+                ("l", actual.l, expected.l),
+                ("a", actual.a, expected.a),
+            ] {
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "{}: page-plate {label} {got} != 10% white composite {want}",
+                    preset.name
+                );
             }
         }
     }
@@ -2339,13 +2377,10 @@ mod tests {
                 let shadow = &shadows[0];
                 assert_eq!(shadow.offset.x, Pixels::default());
                 assert_eq!(f32::from(shadow.offset.y), 1.0);
-                assert_eq!(f32::from(shadow.blur_radius), 2.0);
-                assert_eq!(shadow.spread_radius, Pixels::default());
+                assert_eq!(f32::from(shadow.blur_radius), 3.0);
+                assert_eq!(f32::from(shadow.spread_radius), 0.0);
                 assert!(!shadow.inset);
-                assert_eq!(
-                    shadow.color,
-                    theme.shadow_color.alpha(theme.shadow_color.a * 0.16)
-                );
+                assert_eq!(shadow.color, black().alpha(0.25));
 
                 let value = (
                     shadow.color,

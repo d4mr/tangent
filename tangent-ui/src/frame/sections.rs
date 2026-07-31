@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::host_event::HostEvent;
+use crate::theme::InkRole;
 
 impl SidebarView {
     pub(super) fn render_reading_list_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -148,10 +149,10 @@ impl SidebarView {
             .next()
             .map(|c| c.to_uppercase().to_string())
             .unwrap_or_default();
-        let (title_ink, host_ink, fav_op) = if is_read {
-            (theme.text_muted, theme.text_disabled, 0.45)
+        let (title_role, host_ink, fav_op) = if is_read {
+            (InkRole::RowTitleDormant, theme.text_disabled, 0.45)
         } else {
-            (theme.text_secondary, theme.text_muted, 1.0)
+            (InkRole::RowTitleInactive, theme.text_muted, 1.0)
         };
 
         // Favicon slot (monogram fallback — never the globe) with unread dot.
@@ -220,7 +221,7 @@ impl SidebarView {
                     .flex_1()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_color(title_ink)
+                    .text_color(theme.ink(title_role))
                     .child(title),
             )
             .child(
