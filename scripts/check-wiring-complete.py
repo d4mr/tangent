@@ -80,6 +80,13 @@ def wired_files(root: Path) -> set[str]:
     sources = [
         root / "tangent-chromium" / "patches" / "apply-wiring.py",
         root / "scripts" / "apply-chromium-compat.py",
+        # Chained from apply-wiring.py, so the replay already RUNS it -- but
+        # the replay only materializes paths named in these sources, and a
+        # target named nowhere else would be missing from the temp tree. Parse
+        # it too, or a file this script alone edits reads as an uncaptured
+        # local edit.
+        root / "tangent-chromium" / "patches" /
+        "remove-profile-signin-sync-surfaces.py",
     ]
     path_re = re.compile(
         r"[\"']((?:[\w.+-]+/)+[\w.+-]+\."
