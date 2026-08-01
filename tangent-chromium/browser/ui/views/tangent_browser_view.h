@@ -137,6 +137,16 @@ class TangentBrowserView : public BrowserView,
   // Production saved-row activation (focus-or-materialize) for the restore
   // harness: lazily materializes the favorites host when Chromium's session
   // restore did not rematerialize it.
+  // How many reload-classified load starts this view has reported to GPUI.
+  // The reload glyph's turn is driven by that count and nothing else, so a
+  // classification that stops arriving is invisible in every other signal --
+  // loading still goes true, the pill still breathes, only the twirl quietly
+  // never happens. Pinned by
+  // `ReloadingTheDisplayedTabReportsAReloadClassifiedLoadStart`.
+  uint64_t displayed_reload_starts_for_testing() const {
+    return displayed_reload_starts_;
+  }
+
   void HandleSavedTabActivatedForTesting(const std::string& saved_id) {
     HandleSavedTabActivated(saved_id);
   }
@@ -853,6 +863,8 @@ class TangentBrowserView : public BrowserView,
   bool last_loading_ = false;
   class DisplayedLoadingObserver;
   std::unique_ptr<DisplayedLoadingObserver> displayed_loading_observer_;
+  // Counts reload-classified load starts; see the testing accessor above.
+  uint64_t displayed_reload_starts_ = 0;
 
   // Space-host TabStripModels. Tangent's tabs live in permanent space-host
   // Browsers, which have no TangentBrowserView, so NOTHING observed them: the

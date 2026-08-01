@@ -903,6 +903,24 @@ impl WindowState {
         saved_row_is_active(row, self.active_tab_id)
     }
 
+    /// The favicon a durable row should render: its LIVE instance's icon when
+    /// it has one, otherwise the bytes the host cached for its URL.
+    ///
+    /// The row's own bytes come from a URL-keyed favicon lookup with no live
+    /// contents, so a page that had not yet committed an icon when it was saved
+    /// contributes nothing to that cache, and an icon that lands moments later
+    /// lands on the WebContents only.
+    ///
+    /// So the tile asks the live tab, which is the authority for what the page
+    /// is showing right now. The row's cached bytes are a fallback for rows
+    /// with no instance, not a second source of truth.
+    pub fn saved_favicon(&self, row: &SavedTab) -> Option<Arc<Vec<u8>>> {
+        row.tab_id
+            .and_then(|bound| self.tabs.iter().find(|tab| tab.id == bound))
+            .and_then(|tab| tab.favicon_png.clone())
+            .or_else(|| row.favicon_png.clone())
+    }
+
     /// The Saved section's on-screen rows for space `id`: the space's
     /// non-favorite rows in the host's flat depth-first order, with every
     /// collapsed folder's subtree elided. The sidebar renders exactly this
@@ -1648,6 +1666,36 @@ mod today_section_tests {
         state.active_tab_id = Some(Uuid::from_u128(2));
         assert!(!state.saved_is_active(&state.saved_tabs[0]));
         assert!(state.saved_is_active(&state.saved_tabs[1]));
+    }
+
+    #[test]
+    fn a_loaded_rows_icon_comes_from_its_live_instance() {
+        // A tab favourited while still loading gets its icon. The row's own
+        // bytes come from a URL-keyed lookup with no live contents, so a page
+        // that had committed no icon yet contributed nothing; the icon that
+        // lands moments later lands on the WebContents.
+        let mut state = window(vec![tab(1, space())], vec![row(9, space(), Some(1), true)]);
+        assert_eq!(state.saved_favicon(&state.saved_tabs[0]), None);
+
+        let icon = Arc::new(vec![1u8, 2, 3]);
+        state.tabs[0].favicon_png = Some(icon.clone());
+        assert_eq!(state.saved_favicon(&state.saved_tabs[0]), Some(icon));
+    }
+
+    #[test]
+    fn an_unloaded_rows_icon_falls_back_to_its_cached_bytes() {
+        // The row's bytes are the fallback for rows with NO live instance,
+        // not a second source of truth for rows that have one.
+        let cached = Arc::new(vec![9u8]);
+        let live = Arc::new(vec![7u8]);
+        let mut state = window(Vec::new(), vec![row(9, space(), Some(1), false)]);
+        state.saved_tabs[0].favicon_png = Some(cached.clone());
+        assert_eq!(state.saved_favicon(&state.saved_tabs[0]), Some(cached));
+
+        let mut tab_one = tab(1, space());
+        tab_one.favicon_png = Some(live.clone());
+        state.tabs.push(tab_one);
+        assert_eq!(state.saved_favicon(&state.saved_tabs[0]), Some(live));
     }
 
     #[test]

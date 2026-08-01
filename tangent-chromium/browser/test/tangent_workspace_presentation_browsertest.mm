@@ -2953,4 +2953,51 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
+
+// The reload glyph's turn is driven by reload-CLASSIFIED load starts and
+// nothing else. Every other loading signal keeps working when the
+// classification stops arriving -- loading still goes true, the pill still
+// breathes -- so the only symptom is a stop-X that sits there for the whole
+// load and never twirls. That is exactly how it was reported twice.
+//
+// It stopped arriving because the observer latched the classification in
+// DidStartNavigation for DidStartLoading to read, and content dispatches those
+// the other way round: FrameTreeNode::TakeNavigationRequest calls
+// DidStartLoading when the NavigationRequest is stored, before
+// NavigationRequest::StartNavigation dispatches DidStartNavigation. The latch
+// was read before it was written, forever.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ReloadingTheDisplayedTabReportsAReloadClassifiedStart) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* space_host = AddBoundSpace(space_id);
+  ASSERT_NE(space_host, nullptr);
+  SelectSpace(space_id);
+  const std::string tab_id = AddTab(space_host, /*foreground=*/true);
+  SelectTab(tab_id);
+  base::RunLoop().RunUntilIdle();
+
+  content::WebContents* displayed =
+      TangentWorkspaceService::GetInstance()->DisplayedContents(
+          view_->viewport_id());
+  ASSERT_NE(displayed, nullptr);
+
+  // An ordinary navigation is NOT a reload: without this the assertion below
+  // could pass off any load start as a twirl.
+  const uint64_t before_navigation = view_->displayed_reload_starts_for_testing();
+  ASSERT_TRUE(content::NavigateToURL(displayed, GURL("about:blank")));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(view_->displayed_reload_starts_for_testing(), before_navigation)
+      << "a plain navigation must not be classified as a reload";
+
+  // The production path: the GPUI reload button.
+  const uint64_t before_reload = view_->displayed_reload_starts_for_testing();
+  view_->OnGpuiEvent(TypedEvent("nav_reload"));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return view_->displayed_reload_starts_for_testing() > before_reload;
+  })) << "reloading the displayed tab must report a reload-classified load "
+         "start; without one the glyph never takes its turn";
+  ExpectSystemInvariants();
+}
+
 }  // namespace tangent

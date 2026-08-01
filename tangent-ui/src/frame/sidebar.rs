@@ -1080,7 +1080,12 @@ impl SidebarView {
             .justify_center()
             .size(px(16.0))
             .mr(theme.space.md);
-        let favicon: gpui::AnyElement = if let Some(png) = &saved.favicon_png {
+        // Favicon, derived: the live instance's icon when the row is loaded,
+        // the host's URL-keyed bytes otherwise. See
+        // `WindowState::saved_favicon` -- a row saved while its page was still
+        // loading has no cached bytes and never gains any.
+        let row_favicon = self.state.borrow().saved_favicon(saved);
+        let favicon: gpui::AnyElement = if let Some(png) = &row_favicon {
             let image = std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, (**png).clone()));
             favicon_slot
                 .child(img(image).size(px(16.0)).rounded(theme.radius.xs))
@@ -1124,7 +1129,7 @@ impl SidebarView {
                     tab_id: saved_for_drag.id,
                     title: saved_for_drag.title.clone(),
                     url: url.clone(),
-                    favicon_png: saved_for_drag.favicon_png.clone(),
+                    favicon_png: row_favicon.clone(),
                     source: crate::state::DragSource::Saved,
                     position: event.position,
                 });
@@ -1995,13 +2000,17 @@ impl SidebarView {
             // binds. Derived from the same two facts the Saved rows use; the
             // host no longer computes a per-tile `is_active`.
             let is_active = crate::state::saved_row_is_active(&saved, active_tab_id);
+            // Same derivation as the Saved rows: a favourite promoted while
+            // its page was still loading has no cached bytes for its URL, and
+            // the icon that arrives afterwards arrives on the LIVE instance.
+            let favicon_png = self.state.borrow().saved_favicon(&saved);
             favorites.insert(
                 index,
                 FavoriteItem {
                     identity: FavoriteIdentity::Saved(saved.id),
                     title: saved.title,
                     url: saved.url,
-                    favicon_png: saved.favicon_png,
+                    favicon_png,
                     is_loading: false,
                     is_active,
                 },

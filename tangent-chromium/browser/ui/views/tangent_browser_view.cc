@@ -959,36 +959,35 @@ class TangentBrowserView::DisplayedLoadingObserver
   explicit DisplayedLoadingObserver(TangentBrowserView* view) : view_(view) {}
 
   void ObserveDisplayedContents(content::WebContents* contents) {
-    pending_main_frame_navigation_ = nullptr;
-    next_load_is_reload_ = false;
     Observe(contents);
   }
 
+  // Reload classification is reported FROM HERE, because this is the only
+  // callback that knows it.
+  //
+  // It used to be latched here into a bool and read back in DidStartLoading,
+  // which silently never fired: content orders these the other way round.
+  // `FrameTreeNode::TakeNavigationRequest` calls `DidStartLoading` at the
+  // moment the NavigationRequest is stored, and `DidStartNavigation` is only
+  // dispatched later, from `NavigationRequest::StartNavigation`. So the latch
+  // was always read before it was written, every reload arrived tagged
+  // is_reload=false, and the reload glyph sat as a plain stop-X for the whole
+  // load instead of taking its turn.
+  //
+  // No cross-callback state survives this: whichever order content chooses in
+  // some future revision, the reload epoch is emitted exactly once, by the
+  // callback holding the fact.
   void DidStartNavigation(
       content::NavigationHandle* navigation_handle) override {
-    if (!navigation_handle->IsInPrimaryMainFrame()) {
+    if (!navigation_handle->IsInPrimaryMainFrame() ||
+        navigation_handle->GetReloadType() == content::ReloadType::NONE) {
       return;
     }
-    pending_main_frame_navigation_ = navigation_handle;
-    next_load_is_reload_ =
-        navigation_handle->GetReloadType() != content::ReloadType::NONE;
+    view_->OnDisplayedLoadingChanged(/*loading=*/true, /*is_reload=*/true);
   }
 
   void DidStartLoading() override {
-    const bool is_reload = next_load_is_reload_;
-    pending_main_frame_navigation_ = nullptr;
-    next_load_is_reload_ = false;
-    view_->OnDisplayedLoadingChanged(true, is_reload);
-  }
-
-  void DidFinishNavigation(
-      content::NavigationHandle* navigation_handle) override {
-    // Same-document, aborted, 204, and download navigations may never produce
-    // DidStartLoading. Do not let their cause leak into a later sub-frame load.
-    if (pending_main_frame_navigation_ == navigation_handle) {
-      pending_main_frame_navigation_ = nullptr;
-      next_load_is_reload_ = false;
-    }
+    view_->OnDisplayedLoadingChanged(/*loading=*/true, /*is_reload=*/false);
   }
 
   void DidStopLoading() override {
@@ -1002,8 +1001,6 @@ class TangentBrowserView::DisplayedLoadingObserver
 
  private:
   raw_ptr<TangentBrowserView> view_;
-  raw_ptr<content::NavigationHandle> pending_main_frame_navigation_ = nullptr;
-  bool next_load_is_reload_ = false;
 };
 
 BEGIN_METADATA(TangentBrowserView)
@@ -4938,6 +4935,9 @@ void TangentBrowserView::OnDisplayedLoadingChanged(bool loading,
                                                    bool is_reload) {
 #if BUILDFLAG(IS_MAC)
   last_loading_ = loading;
+  if (loading && is_reload) {
+    ++displayed_reload_starts_;
+  }
   WindowSetDisplayedLoadingGpuiMac(gpui_handle_, loading, is_reload);
   // The sidebar row's spinner reads TabInfo::is_loading, which is only
   // recomputed by a tab sync. Sync is driven by OnTabChangedAt, and that fires

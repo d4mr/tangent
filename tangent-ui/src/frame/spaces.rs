@@ -156,6 +156,35 @@ fn rail_entry_tint(
     crate::theme::IdentityRamp::resolve(seed, s).mark_at(frame_theme.surface_l(), prominence)
 }
 
+/// The colour a rail mark actually paints: its space's identity tint ONLY
+/// while that entry is hovered, and the same mark in neutral ink at rest.
+///
+/// The rail is a persistent strip of a dozen marks the eye passes over all
+/// day. Every one of them carrying its own space's hue at rest makes a
+/// permanent smear of unrelated colour nobody is reading; the hue answers
+/// "which space is this?", and that question only gets asked when the pointer
+/// is on it.
+///
+/// Neutralising happens in OKLCH with LIGHTNESS UNTOUCHED, so hover reveals
+/// hue and nothing else: the active mark still reads bright and inactive ones
+/// still recede, exactly as [`rail_entry_tint`] placed them. Zeroing HSL
+/// saturation instead would have moved perceived lightness with the hue, and
+/// the emphasis ramp would visibly shift under the pointer.
+fn rail_entry_mark(
+    space_theme: &crate::theme::SpaceTheme,
+    frame_theme: &Theme,
+    prominence: f32,
+    hovered: bool,
+) -> gpui::Hsla {
+    let tint = rail_entry_tint(space_theme, frame_theme, prominence);
+    if hovered {
+        return tint;
+    }
+    let mut neutral = crate::oklch::Oklch::from_hsla(tint);
+    neutral.c = 0.0;
+    neutral.to_hsla()
+}
+
 fn rail_icon(
     icon: &str,
     extent: f32,
@@ -657,6 +686,14 @@ impl SidebarView {
             f32::from(theme.space.xs),
         );
         let morph_eased = eased_out_cubic(self.rail_morph_clock.progress(RAIL_MORPH_MS));
+        // Which entry the pointer is on, recorded by each entry's own
+        // `on_hover` (see `set_space_rail_hover`). Identity colour is a hover
+        // reveal, so the mark colour reads it -- a `group_hover` style could
+        // not, because the colour is chosen in Rust from the space's theme.
+        let rail_hovered = match self.rail_reveal.hovered {
+            Some(RailEntryKey::Space(space_id)) => Some(space_id),
+            Some(RailEntryKey::Draft) | None => None,
+        };
         let icon_progress = |space_id: uuid::Uuid| match layout.tier {
             RailTier::Roomy | RailTier::Tight { .. } => 1.0,
             RailTier::Cramped if self.rail_reveal.from == self.rail_reveal.to => {
@@ -812,7 +849,12 @@ impl SidebarView {
                                     &icon,
                                     layout,
                                     icon_progress(space.id),
-                                    rail_entry_tint(&space.theme, theme, activity),
+                                    rail_entry_mark(
+                                        &space.theme,
+                                        theme,
+                                        activity,
+                                        rail_hovered == Some(space.id),
+                                    ),
                                     activity,
                                     theme.radius.full,
                                 )
@@ -1515,6 +1557,48 @@ mod picker_tests {
     /// asserted a chroma cap invented at the call site; the ceiling now comes
     /// from the aesthetic budget at the ramp's own lightness, which is the
     /// same ceiling every other identity mark answers to.
+    /// Identity colour on the rail is a HOVER REVEAL.
+    /// At rest every mark is neutral; the space's hue appears only under the
+    /// pointer, and appears WITHOUT moving the emphasis ramp -- the active
+    /// mark must not visibly brighten or dim as it gains its colour.
+    #[test]
+    fn rail_marks_are_neutral_until_hovered() {
+        let space = crate::theme::SpaceTheme {
+            seed_colors: vec![crate::oklch::constrain(0.3, 0.85, 25.0).to_hsla()],
+            ..crate::theme::SpaceTheme::default_dark()
+        };
+        for frame in [
+            Theme::default_dark(),
+            Theme::resolve(&crate::theme::SpaceTheme::preset_sand()),
+        ] {
+            for prominence in [0.0, 0.5, 1.0] {
+                let rest = crate::oklch::Oklch::from_hsla(rail_entry_mark(
+                    &space, &frame, prominence, false,
+                ));
+                let hovered = crate::oklch::Oklch::from_hsla(rail_entry_mark(
+                    &space, &frame, prominence, true,
+                ));
+                // Not exactly 0: the neutral is built in OKLCH and handed
+                // back as HSL, and that round trip leaves ~1e-8 of chroma.
+                assert!(
+                    rest.c < 1e-6,
+                    "an un-hovered rail mark must carry no identity colour, got c={}",
+                    rest.c
+                );
+                assert!(
+                    hovered.c > 0.0,
+                    "hover is what reveals the space's identity colour"
+                );
+                assert!(
+                    (rest.l - hovered.l).abs() < 1e-4,
+                    "hover reveals hue, never emphasis: L moved {} -> {}",
+                    rest.l,
+                    hovered.l
+                );
+            }
+        }
+    }
+
     #[test]
     fn rail_tint_is_a_per_space_identity_role() {
         let seeded = |h_deg, appearance| crate::theme::SpaceTheme {
