@@ -749,7 +749,12 @@ class TangentBrowserView : public BrowserView,
 
   // Tabs/saved tabs are pushed per-window (windows can host different
   // profiles); model changes fan out so every sidebar refreshes.
+  // Request a re-projection of every window. Coalesced: many requests inside
+  // one task run as a single pass (see the definition).
   static void SyncTabsToAllWindows();
+  // The pass itself. Tests that must observe the result without draining the
+  // task queue can call this directly.
+  static void SyncTabsToAllWindowsNow();
   static void SyncSavedTabsToAllWindows();
 
   // Re-pushes geometry + state to a window fronted by a cross-profile space
@@ -874,7 +879,9 @@ class TangentBrowserView : public BrowserView,
   // that only a sync recomputes. Re-pointed from SyncTabsToGpui, which already
   // enumerates every host.
   class HostStripObserver;
-  std::unique_ptr<HostStripObserver> host_strip_observer_;
+  // The single process-wide space-host subscription; see its definition.
+  static HostStripObserver& GlobalHostStripObserver();
+
 
   // A viewport observes the displayed profile's single saved-state bridge.
   // The bridge, not each window, owns the service lifecycle and normalization.

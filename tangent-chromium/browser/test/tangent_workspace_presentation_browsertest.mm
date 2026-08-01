@@ -3000,4 +3000,74 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
+
+// Projection cost must scale LINEARLY in windows, not quadratically.
+//
+// Every TangentBrowserView used to own its own HostStripObserver, each
+// watching every space host, while the response -- SyncTabsToAllWindows -- is
+// itself a pass over every window. So one tab change cost W observer callbacks
+// x W full projections, each serializing every tab plus favicon bytes plus the
+// extension presentation. Measured at three windows: 46 projections for one
+// added tab.
+//
+// This measures the RATIO between one window and three rather than an absolute
+// count, because a single tab add legitimately spans a variable number of tasks
+// (strip mutation, navigation start, favicon landing) and the absolute figure
+// moves run to run. The ratio does not: linear is ~3x, quadratic is ~9x.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ProjectionCostScalesLinearlyInWindows) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* space_host = AddBoundSpace(space_id);
+  ASSERT_NE(space_host, nullptr);
+  SelectSpace(space_id);
+  view_->SyncTabsToGpui();
+  base::RunLoop().RunUntilIdle();
+
+  const auto pushes_for_one_added_tab = [&]() {
+    size_t pushes = 0;
+    SetTabsPushCallbackForTesting(
+        base::BindRepeating([](size_t* count, size_t) { ++*count; }, &pushes));
+    AddTab(space_host, /*foreground=*/false);
+    base::RunLoop().RunUntilIdle();
+    SetTabsPushCallbackForTesting({});
+    return pushes;
+  };
+
+  const size_t one_window = pushes_for_one_added_tab();
+  ASSERT_GT(one_window, 0u) << "the baseline must actually project";
+
+  // Three viewports on the same space. Each installed its own subscription
+  // under the old design, which is where the second factor of W came from.
+  std::vector<TangentBrowserView*> views{view_};
+  for (int i = 0; i < 2; ++i) {
+    TangentBrowserView* extra = AddViewport();
+    ASSERT_NE(extra, nullptr);
+    base::test::TestFuture<SelectionOutcome> selected;
+    service_->SelectSpace(extra->viewport_id(), space_id,
+                          selected.GetCallback());
+    (void)selected.Get();
+    views.push_back(extra);
+  }
+  for (TangentBrowserView* view : views) {
+    view->SyncTabsToGpui();
+  }
+  base::RunLoop().RunUntilIdle();
+
+  const size_t three_windows = pushes_for_one_added_tab();
+  // Only a CEILING is asserted. Coalescing makes the count sub-linear as often
+  // as linear -- more windows means more triggers landing inside the same
+  // task, so three windows can legitimately cost FEWER passes than one did
+  // (measured: 5 then 3). A lower bound would be asserting an artifact of task
+  // timing, not an invariant.
+  //
+  // Quadratic is what this has to catch: pre-fix, one window cost ~one pass per
+  // observer event and three cost nine times that. The ceiling separates 9x
+  // from anything the coalesced path produces.
+  EXPECT_LE(three_windows, one_window * 5)
+      << three_windows << " projections at three windows vs " << one_window
+      << " at one: the fan-out is scaling worse than linearly";
+  ExpectSystemInvariants();
+}
+
 }  // namespace tangent

@@ -919,6 +919,18 @@ class TangentBrowserView::ModalDialogHost
 // event happened to trigger one. That is why a saved tab dragged into Today
 // stayed invisible until you switched tabs, and why the reload twirl never
 // appeared.
+//
+// ONE observer, process-wide. Each view used to own its own, and every one of
+// them watched every host, while the response -- SyncTabsToAllWindows -- is
+// itself a pass over every window. So a single tab change cost W observer
+// callbacks x W full projections, each serializing every tab plus favicon
+// bytes plus the extension presentation. Quadratic in windows, on tab-load and
+// favicon churn, which is exactly when it is least affordable.
+//
+// The subscription is to a PROCESS-GLOBAL authority (space-host
+// TabStripModels), so exactly one subscriber is the correct number; the
+// callbacks never needed a view, since the fan-out they call is static. One
+// event now costs one pass.
 class TangentBrowserView::HostStripObserver : public TabStripModelObserver {
  public:
   static bool Contains(const std::vector<TabStripModel*>& models,
@@ -926,10 +938,11 @@ class TangentBrowserView::HostStripObserver : public TabStripModelObserver {
     return std::find(models.begin(), models.end(), model) != models.end();
   }
 
-  explicit HostStripObserver(TangentBrowserView* view) : view_(view) {}
+  HostStripObserver() = default;
 
   // Re-point at the current set of hosts. Called from SyncTabsToGpui, which
-  // already enumerates them; observing is idempotent per model.
+  // already enumerates them; observing is idempotent per model. Any view may
+  // re-point it: the host set is a property of the process, not of a window.
   void Watch(const std::vector<TabStripModel*>& models) {
     for (TabStripModel* model : watched_) {
       if (!Contains(models, model)) {
@@ -954,13 +967,13 @@ class TangentBrowserView::HostStripObserver : public TabStripModelObserver {
       TabStripModel* tab_strip_model,
       const TabStripModelChange& change,
       const TabStripSelectionChange& selection) override {
-    view_->SyncTabsToAllWindows();
+    SyncTabsToAllWindows();
   }
 
   void OnTabChangedAt(tabs::TabInterface* tab,
                       int index,
                       TabChangeType change_type) override {
-    view_->SyncTabsToAllWindows();
+    SyncTabsToAllWindows();
   }
 
   void OnTabStripModelDestroyed(TabStripModel* tab_strip_model) override {
@@ -969,9 +982,18 @@ class TangentBrowserView::HostStripObserver : public TabStripModelObserver {
   }
 
  private:
-  const raw_ptr<TangentBrowserView> view_;
   std::vector<TabStripModel*> watched_;
 };
+
+// The one instance. Deliberately never destroyed: every model unsubscribes it
+// from OnTabStripModelDestroyed as it dies, so nothing dangles, and a static
+// destructor here would only introduce an ordering hazard at shutdown.
+// static
+TangentBrowserView::HostStripObserver&
+TangentBrowserView::GlobalHostStripObserver() {
+  static base::NoDestructor<HostStripObserver> observer;
+  return *observer;
+}
 
 class TangentBrowserView::DisplayedLoadingObserver
     : public content::WebContentsObserver {
@@ -4605,6 +4627,32 @@ void TangentBrowserView::InvokeDraftProfileCreationCallbackForTesting(
 
 // static
 void TangentBrowserView::SyncTabsToAllWindows() {
+  // COALESCED. One user-visible mutation is many observer events -- strip
+  // change, per-tab title/favicon/loading changes, navigation start, the
+  // favicon controller's resync -- and each of them used to drive a complete
+  // pass over every window, serializing every tab plus favicon bytes plus the
+  // extension presentation. Measured: adding ONE tab with three windows open
+  // cost 46 full projections.
+  //
+  // The projection is a pure function of committed state, so N requests within
+  // one task are indistinguishable from one. Collapse them: mark dirty, run
+  // once at the end of the current task. Callers keep calling this whenever
+  // they touch anything -- that is what makes the projection correct -- and
+  // stop paying per call.
+  static bool scheduled = false;
+  if (scheduled) {
+    return;
+  }
+  scheduled = true;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce([] {
+        scheduled = false;
+        SyncTabsToAllWindowsNow();
+      }));
+}
+
+// static
+void TangentBrowserView::SyncTabsToAllWindowsNow() {
   for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
     // Skip windows scheduled for deletion: their views/models are mid-teardown
     // and a GPUI push for a dying window is meaningless anyway (this fan-out
@@ -4858,10 +4906,7 @@ void TangentBrowserView::SyncTabsToGpui() {
   }
   // Re-point the host observation now the walk is done: mutating observation
   // mid-iteration would be a second write path over the same set.
-  if (!host_strip_observer_) {
-    host_strip_observer_ = std::make_unique<HostStripObserver>(this);
-  }
-  host_strip_observer_->Watch(host_models);
+  GlobalHostStripObserver().Watch(host_models);
 
   if (have_active) {
     WindowSetActiveTabGpuiMac(gpui_handle_, active_tab_uuid.data());
