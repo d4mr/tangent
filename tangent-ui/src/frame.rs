@@ -2130,7 +2130,6 @@ impl Render for BrowserFrame {
                     let island = island_shadow_surface(viewport_size, sidebar_width, edge);
                     let bands = island_shadow_bands(viewport_size, island);
                     let shadows = theme.island_shadow();
-                    let island_edge = theme.island_edge();
                     div().absolute().inset_0().children(
                         bands
                             .into_iter()
@@ -2156,26 +2155,6 @@ impl Render for BrowserFrame {
                                             .h(island.size.height)
                                             .rounded(radius)
                                             .shadow(shadows.clone()),
-                                    )
-                                    // The edge is a RING OUTSIDE the island,
-                                    // not a border on it. `border_1` paints
-                                    // inside the element box, and the island's
-                                    // interior is the transparent content hole
-                                    // these bands exist to exclude -- so the
-                                    // border landed entirely in clipped space
-                                    // and could not be seen. A rect one pixel
-                                    // larger, sitting in the band region with
-                                    // the island punched out of it, leaves
-                                    // exactly a hairline.
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left(local.x - px(1.0))
-                                            .top(local.y - px(1.0))
-                                            .w(island.size.width + px(2.0))
-                                            .h(island.size.height + px(2.0))
-                                            .rounded(radius + px(1.0))
-                                            .bg(island_edge),
                                     )
                             }),
                     )
@@ -2504,7 +2483,11 @@ pub(super) enum PageCardSurface {
 pub(super) fn page_card_surface(theme: &Theme, surface: PageCardSurface) -> gpui::Hsla {
     match surface {
         PageCardSurface::Web(page_color) => page_color.unwrap_or(theme.viewport_top_bg).alpha(1.0),
-        PageCardSurface::Glass => theme.frame_base,
+        // The page card is a PLATE lighter than the sidebar (theme * 0.90 +
+        // white * 0.10), and the separation falls out of that difference. With
+        // the sidebar's own colour an empty page would have no visible
+        // boundary.
+        PageCardSurface::Glass => theme.page_plate(),
     }
 }
 
@@ -2609,10 +2592,15 @@ mod draft_presentation_tests {
                 let island = page_card_surface(&resolved, PageCardSurface::Glass);
                 let strip = page_card_surface(&resolved, PageCardSurface::Glass);
                 assert_eq!(strip, island);
-                assert_eq!(island, resolved.frame_base);
+                // The card is the PLATE, deliberately not frame_base: with the
+                // same colour an empty page would have no visible boundary
+                // against the sidebar.
+                assert_ne!(island, resolved.frame_base);
+                assert_eq!(island, resolved.page_plate());
                 assert!(
-                    (island.a - (1.0 - 0.82 * glass)).abs() < 1e-6,
-                    "{appearance:?} at glass {glass}"
+                    crate::oklch::Oklch::from_hsla(island).l
+                        > crate::oklch::Oklch::from_hsla(resolved.frame_base).l,
+                    "{appearance:?} at glass {glass}: plate must be lighter than the frame"
                 );
             }
         }

@@ -1284,7 +1284,7 @@ impl Theme {
     }
 
     /// The visible boundary between the sidebar and the page card.
-    pub fn island_edge(&self) -> Hsla {
+    pub fn page_plate(&self) -> Hsla {
         let (r, g, b) = hsl_to_rgb(self.frame_base.h, self.frame_base.s, self.frame_base.l);
         let (h, s, l) = rgb_to_hsl(r * 0.90 + 0.10, g * 0.90 + 0.10, b * 0.90 + 0.10);
         hsla(h, s, l, 1.0)
@@ -1960,13 +1960,13 @@ mod tests {
     /// display sRGB. The perceptual delta is deliberately theme-dependent
     /// rather than held to an APCA floor.
     #[test]
-    fn the_island_edge_tracks_arcs_theme_derived_page_plate() {
+    fn the_page_plate_tracks_arcs_theme_derived_surface() {
         for preset in &PRESETS {
             let theme = Theme::resolve(&preset.space_theme());
             let (r, g, b) = hsl_to_rgb(theme.frame_base.h, theme.frame_base.s, theme.frame_base.l);
             let (h, s, l) = rgb_to_hsl(r * 0.90 + 0.10, g * 0.90 + 0.10, b * 0.90 + 0.10);
             let expected = hsla(h, s, l, 1.0);
-            let actual = theme.island_edge();
+            let actual = theme.page_plate();
             for (label, got, want) in [
                 ("h", actual.h, expected.h),
                 ("s", actual.s, expected.s),
