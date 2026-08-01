@@ -31,11 +31,11 @@ pub(crate) mod transient;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
 use state::{
-    ArchivedTab, BoostEditor, ContentBoundsCallback, DownloadStatus, EventCallback,
+    ArchivedTab, BROWSER, BoostEditor, ContentBoundsCallback, DownloadStatus, EventCallback,
     ExtensionAction, PaletteMode, PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space,
-    SpaceSlide, SpaceSlideSurface, Tab, WindowState, BROWSER,
+    SpaceSlide, SpaceSlideSurface, Tab, WindowState,
 };
-use theme::{hsla_from_rgba_u32, Appearance, SpaceTheme};
+use theme::{Appearance, SpaceTheme, hsla_from_rgba_u32};
 
 /// Terminal host receipt for one `SpaceSelected` command. Discriminants are an
 /// append-only C-FFI contract mirrored by
@@ -185,8 +185,26 @@ macro_rules! ffi_window_setter {
         fn $name:ident($($arg:ident: $ty:ty),* $(,)?) => |$state:ident| $body:block
     ) => {
         $(#[$attr])*
-        #[no_mangle]
-        pub unsafe extern "C" fn $name(handle: *mut c_void $(, $arg: $ty)*) {
+        #[unsafe(no_mangle)]
+        // No `unsafe` body wrapper: edition 2024 stops an `unsafe fn` body
+        // being implicitly unsafe, and this macro performs no unsafe
+        // operation -- `window_from` validates the handle. Marking the whole
+        // body would re-hide exactly what the edition change exists to expose.
+        // No body-wide `unsafe`: edition 2024 stops an `unsafe fn` body being
+        // implicitly unsafe, and this macro itself performs no unsafe
+        // operation -- `window_from` validates the handle. Invocations whose
+        // own body dereferences a raw pointer mark that operation themselves,
+        // which is exactly what the edition change is for. Wrapping the whole
+        // body would hide those again.
+        // Edition 2024 stops an `unsafe fn` body being implicitly unsafe, so
+        // the body is wrapped here. It cannot be more precise than this: some
+        // invocations dereference a raw pointer in their own `$body` and need
+        // the marker, while others touch nothing unsafe and make it redundant.
+        // A macro definition cannot know which it is expanding into, so the
+        // redundancy is allowed at exactly this one site rather than papered
+        // over crate-wide.
+        #[allow(unused_unsafe)]
+        pub unsafe extern "C" fn $name(handle: *mut c_void $(, $arg: $ty)*) { unsafe {
             ffi_guard(stringify!($name), || (), || {
                 let Some(handle) = window_from(handle) else {
                     return;
@@ -206,7 +224,7 @@ macro_rules! ffi_window_setter {
                     frame::notify_window(&handle);
                 }
             })
-        }
+        }}
     };
 }
 
@@ -218,16 +236,16 @@ macro_rules! ffi_window_list_setter {
     (
         $(#[$attr:meta])*
         fn $name:ident($items:ident: *const $ffi_ty:ty, $count:ident: usize)
-            => convert |$item:ident| $convert:expr,
+            => convert |$item:ident| $convert:expr_2021,
                assign |$state:ident, $list:ident| $assign:block
     ) => {
         $(#[$attr])*
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn $name(
             handle: *mut c_void,
             $items: *const $ffi_ty,
             $count: usize,
-        ) {
+        ) { unsafe {
             ffi_guard(stringify!($name), || (), || {
                 let Some(handle) = window_from(handle) else {
                     return;
@@ -236,7 +254,7 @@ macro_rules! ffi_window_list_setter {
                     return;
                 }
                 let rows: &[$ffi_ty] = if $count > 0 {
-                    unsafe { std::slice::from_raw_parts($items, $count) }
+                    std::slice::from_raw_parts($items, $count)
                 } else {
                     &[]
                 };
@@ -250,7 +268,7 @@ macro_rules! ffi_window_list_setter {
                     frame::notify_window(&handle);
                 }
             })
-        }
+        }}
     };
 }
 
@@ -495,14 +513,15 @@ fn window_from(handle: *mut c_void) -> Option<WindowEntry> {
 // =============================================================================
 
 /// Initialize logging. Call once before anything else.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_init() -> i32 {
     ffi_guard(
         "tangent_gpui_init",
         || 0,
         || {
             if std::env::var("RUST_LOG").is_err() {
-                std::env::set_var("RUST_LOG", "info");
+                // TODO: Audit that the environment access only happens in single-threaded code.
+                unsafe { std::env::set_var("RUST_LOG", "info") };
             }
             let _ = env_logger::try_init();
             log::info!("tangent-ui initialized");
@@ -539,81 +558,85 @@ ffi_window_list_setter! {
 }
 
 /// Replace the global space set. Every window re-renders.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count: usize) {
-    ffi_guard(
-        "tangent_gpui_set_spaces",
-        || (),
-        || {
-            if spaces.is_null() && count > 0 {
-                return;
-            }
-            let spaces_slice = if count > 0 {
-                unsafe { std::slice::from_raw_parts(spaces, count) }
-            } else {
-                &[]
-            };
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_set_spaces",
+            || (),
+            || {
+                if spaces.is_null() && count > 0 {
+                    return;
+                }
+                let spaces_slice = if count > 0 {
+                    std::slice::from_raw_parts(spaces, count)
+                } else {
+                    &[]
+                };
 
-            // The FFI carries seed colors only — gradient stop offsets are
-            // always implicit (even spacing), so a host re-push is complete
-            // in itself; nothing GPUI-local survives it.
-            let spaces: Vec<Space> = spaces_slice
-                .iter()
-                .map(|space| Space {
-                    id: bytes_to_uuid(space.id),
-                    name: c_str_to_string(space.name),
-                    icon: c_str_to_string(space.icon),
-                    profile_id: c_str_to_string(space.profile_id),
-                    profile_name: c_str_to_string(space.profile_name),
-                    theme: space_theme_from_ffi(
-                        &space.seed_colors,
-                        space.grain,
-                        space.appearance,
-                        space.translucency,
-                    ),
-                })
-                .collect();
+                // The FFI carries seed colors only: gradient stop offsets are
+                // always implicit (even spacing), so a host re-push is complete
+                // in itself.
+                let spaces: Vec<Space> = spaces_slice
+                    .iter()
+                    .map(|space| Space {
+                        id: bytes_to_uuid(space.id),
+                        name: c_str_to_string(space.name),
+                        icon: c_str_to_string(space.icon),
+                        profile_id: c_str_to_string(space.profile_id),
+                        profile_name: c_str_to_string(space.profile_name),
+                        theme: space_theme_from_ffi(
+                            &space.seed_colors,
+                            space.grain,
+                            space.appearance,
+                            space.translucency,
+                        ),
+                    })
+                    .collect();
 
-            BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
-            frame::notify_all_windows();
-        },
-    )
+                BROWSER.with(|browser| browser.borrow_mut().spaces = spaces);
+                frame::notify_all_windows();
+            },
+        )
+    }
 }
 
 /// Replace the sorted, user-visible regular-profile projection.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_set_profiles(
     profiles: *const ProfileInfo,
     count: usize,
     default_profile_key: *const c_char,
 ) {
-    ffi_guard(
-        "tangent_gpui_set_profiles",
-        || (),
-        || {
-            if profiles.is_null() && count > 0 {
-                return;
-            }
-            let slice = if count == 0 {
-                &[]
-            } else {
-                unsafe { std::slice::from_raw_parts(profiles, count) }
-            };
-            let profiles = slice
-                .iter()
-                .map(|profile| crate::state::ProfileOption {
-                    key: c_str_to_string(profile.key),
-                    name: c_str_to_string(profile.name),
-                })
-                .collect();
-            BROWSER.with(|browser| {
-                let mut browser = browser.borrow_mut();
-                browser.profiles = profiles;
-                browser.default_profile_key = c_str_to_string(default_profile_key);
-            });
-            frame::notify_all_windows();
-        },
-    )
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_set_profiles",
+            || (),
+            || {
+                if profiles.is_null() && count > 0 {
+                    return;
+                }
+                let slice = if count == 0 {
+                    &[]
+                } else {
+                    std::slice::from_raw_parts(profiles, count)
+                };
+                let profiles = slice
+                    .iter()
+                    .map(|profile| crate::state::ProfileOption {
+                        key: c_str_to_string(profile.key),
+                        name: c_str_to_string(profile.name),
+                    })
+                    .collect();
+                BROWSER.with(|browser| {
+                    let mut browser = browser.borrow_mut();
+                    browser.profiles = profiles;
+                    browser.default_profile_key = c_str_to_string(default_profile_key);
+                });
+                frame::notify_all_windows();
+            },
+        )
+    }
 }
 
 ffi_window_list_setter! {
@@ -698,7 +721,7 @@ ffi_window_setter! {
             return;
         }
         let rows: &[HistoryEntryInfo] = if count > 0 {
-            unsafe { std::slice::from_raw_parts(entries, count) }
+            std::slice::from_raw_parts(entries, count)
         } else {
             &[]
         };
@@ -856,7 +879,7 @@ ffi_window_list_setter! {
 /// Set the space ONE window is showing. Hand-written because a host-only
 /// selection must also notify the BrowserFrame-owned draft controller after
 /// the WindowState borrow is released.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
     handle: *mut c_void,
     space_id: *const u8,
@@ -884,26 +907,26 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
                     if swipe_committed {
                         state.suppress_space_slide_for = None;
                     }
-                    if let Some(old_id) = old_id {
-                        if !swipe_committed {
-                            let dir = BROWSER.with(|browser| {
-                                let browser = browser.borrow();
-                                let pos = |id: uuid::Uuid| {
-                                    browser.spaces.iter().position(|space| space.id == id)
-                                };
-                                match (pos(old_id), pos(new_id)) {
-                                    (Some(from), Some(to)) if to > from => 1.0,
-                                    (Some(from), Some(to)) if to < from => -1.0,
-                                    _ => 0.0,
-                                }
-                            });
-                            if dir != 0.0 {
-                                state.space_slide = Some(SpaceSlide::new(
-                                    dir,
-                                    SpaceSlideSurface::Space,
-                                    SpaceSlideSurface::Space,
-                                ));
+                    if let Some(old_id) = old_id
+                        && !swipe_committed
+                    {
+                        let dir = BROWSER.with(|browser| {
+                            let browser = browser.borrow();
+                            let pos = |id: uuid::Uuid| {
+                                browser.spaces.iter().position(|space| space.id == id)
+                            };
+                            match (pos(old_id), pos(new_id)) {
+                                (Some(from), Some(to)) if to > from => 1.0,
+                                (Some(from), Some(to)) if to < from => -1.0,
+                                _ => 0.0,
                             }
+                        });
+                        if dir != 0.0 {
+                            state.space_slide = Some(SpaceSlide::new(
+                                dir,
+                                SpaceSlideSurface::Space,
+                                SpaceSlideSurface::Space,
+                            ));
                         }
                     }
                     state.active_space_id = Some(new_id);
@@ -934,7 +957,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
 /// Enabling it also removes durable-only UI state; subsequent host pushes
 /// cannot make those surfaces reachable because render/event gates consult
 /// `sealed_space`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_sealed_space(
     handle: *mut c_void,
     space_id: *const u8,
@@ -968,112 +991,118 @@ pub unsafe extern "C" fn tangent_gpui_window_set_sealed_space(
 
 /// Terminal receipt for one chrome `SpaceSelected` command. Hand-written
 /// because the FTUX draft controller lives on BrowserFrame, not WindowState.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_space_selection_request_result(
     handle: *mut c_void,
     space_id: *const c_char,
     outcome: u8,
 ) {
-    ffi_guard(
-        "tangent_gpui_window_set_space_selection_request_result",
-        || (),
-        || {
-            let Some(handle) = window_from(handle) else {
-                return;
-            };
-            if space_id.is_null() {
-                return;
-            }
-            let Ok(target) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
-                return;
-            };
-            let outcome = SpaceSelectionRequestOutcome::from_ffi(outcome);
-            let gpui_window = handle.gpui_window;
-            // The frame update may emit SpaceDraftOpened on rejection. The
-            // DispatchGuard inside run_or_defer keeps that host callback queued
-            // until every AppCell/RefCell borrow below has been released.
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, _, cx| {
-                            frame.on_space_selection_request_result(target, outcome, cx)
-                        })
-                        .ok();
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_set_space_selection_request_result",
+            || (),
+            || {
+                let Some(handle) = window_from(handle) else {
+                    return;
+                };
+                if space_id.is_null() {
+                    return;
+                }
+                let Ok(target) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
+                    return;
+                };
+                let outcome = SpaceSelectionRequestOutcome::from_ffi(outcome);
+                let gpui_window = handle.gpui_window;
+                // The frame update may emit SpaceDraftOpened on rejection. The
+                // DispatchGuard inside run_or_defer keeps that host callback queued
+                // until every AppCell/RefCell borrow below has been released.
+                frame::run_or_defer(move || {
+                    frame::with_app(|cx| {
+                        gpui_window
+                            .update(cx, |frame, _, cx| {
+                                frame.on_space_selection_request_result(target, outcome, cx)
+                            })
+                            .ok();
+                    });
                 });
-            });
-        },
-    )
+            },
+        )
+    }
 }
 
 /// Complete one matching create-space submission. A null error means success.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_space_draft_result(
     handle: *mut c_void,
     generation: u64,
     error: *const c_char,
 ) {
-    ffi_guard(
-        "tangent_gpui_window_set_space_draft_result",
-        || (),
-        || {
-            let Some(handle) = window_from(handle) else {
-                return;
-            };
-            let error = (!error.is_null()).then(|| c_str_to_string(error));
-            let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, _, cx| {
-                            frame.finish_space_draft(generation, error, cx)
-                        })
-                        .ok();
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_set_space_draft_result",
+            || (),
+            || {
+                let Some(handle) = window_from(handle) else {
+                    return;
+                };
+                let error = (!error.is_null()).then(|| c_str_to_string(error));
+                let gpui_window = handle.gpui_window;
+                frame::run_or_defer(move || {
+                    frame::with_app(|cx| {
+                        gpui_window
+                            .update(cx, |frame, _, cx| {
+                                frame.finish_space_draft(generation, error, cx)
+                            })
+                            .ok();
+                    });
                 });
-            });
-        },
-    )
+            },
+        )
+    }
 }
 
 /// Host entry point for Change Profile -> New Profile….
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_open_profile_creation(
     handle: *mut c_void,
     space_id: *const c_char,
 ) {
-    ffi_guard(
-        "tangent_gpui_window_open_profile_creation",
-        || (),
-        || {
-            let Some(handle) = window_from(handle) else {
-                return;
-            };
-            let space_id = c_str_to_string(space_id);
-            if space_id.is_empty() {
-                return;
-            }
-            let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, window, cx| {
-                            frame.open_profile_creation(
-                                frame::ProfileCreationTarget::Rebind { space_id },
-                                window,
-                                cx,
-                            )
-                        })
-                        .ok();
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_open_profile_creation",
+            || (),
+            || {
+                let Some(handle) = window_from(handle) else {
+                    return;
+                };
+                let space_id = c_str_to_string(space_id);
+                if space_id.is_empty() {
+                    return;
+                }
+                let gpui_window = handle.gpui_window;
+                frame::run_or_defer(move || {
+                    frame::with_app(|cx| {
+                        gpui_window
+                            .update(cx, |frame, window, cx| {
+                                frame.open_profile_creation(
+                                    frame::ProfileCreationTarget::Rebind { space_id },
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .ok();
+                    });
                 });
-            });
-        },
-    )
+            },
+        )
+    }
 }
 
 /// Complete one matching profile-sheet generation. On draft success key/name
 /// are copied into the draft. On rebind success `profile_name` carries an
 /// optional non-blocking degradation notice; the host transaction is already
 /// committed.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_profile_creation_result(
     handle: *mut c_void,
     generation: u64,
@@ -1081,34 +1110,36 @@ pub unsafe extern "C" fn tangent_gpui_window_set_profile_creation_result(
     profile_name: *const c_char,
     error: *const c_char,
 ) {
-    ffi_guard(
-        "tangent_gpui_window_set_profile_creation_result",
-        || (),
-        || {
-            let Some(handle) = window_from(handle) else {
-                return;
-            };
-            let profile_key = (!profile_key.is_null()).then(|| c_str_to_string(profile_key));
-            let profile_name = (!profile_name.is_null()).then(|| c_str_to_string(profile_name));
-            let error = (!error.is_null()).then(|| c_str_to_string(error));
-            let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, _, cx| {
-                            frame.finish_profile_creation(
-                                generation,
-                                profile_key,
-                                profile_name,
-                                error,
-                                cx,
-                            )
-                        })
-                        .ok();
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_set_profile_creation_result",
+            || (),
+            || {
+                let Some(handle) = window_from(handle) else {
+                    return;
+                };
+                let profile_key = (!profile_key.is_null()).then(|| c_str_to_string(profile_key));
+                let profile_name = (!profile_name.is_null()).then(|| c_str_to_string(profile_name));
+                let error = (!error.is_null()).then(|| c_str_to_string(error));
+                let gpui_window = handle.gpui_window;
+                frame::run_or_defer(move || {
+                    frame::with_app(|cx| {
+                        gpui_window
+                            .update(cx, |frame, _, cx| {
+                                frame.finish_profile_creation(
+                                    generation,
+                                    profile_key,
+                                    profile_name,
+                                    error,
+                                    cx,
+                                )
+                            })
+                            .ok();
+                    });
                 });
-            });
-        },
-    )
+            },
+        )
+    }
 }
 
 ffi_window_setter! {
@@ -1225,7 +1256,7 @@ ffi_window_setter! {
 
 /// Create a browser-chrome window rendering into the host NSView.
 /// Returns an opaque window handle, or null on failure.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_create_window(
     parent_view: *mut c_void,
     width: f64,
@@ -1264,7 +1295,7 @@ pub unsafe extern "C" fn tangent_gpui_create_window(
 }
 
 /// Destroy a window created with tangent_gpui_create_window.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
     ffi_guard(
         "tangent_gpui_destroy_window",
@@ -1282,7 +1313,7 @@ pub unsafe extern "C" fn tangent_gpui_destroy_window(handle: *mut c_void) {
 /// Drive one GPUI frame; call at display cadence. Returns false once the
 /// window is dead (a draw panicked and gpui dropped it) — the host should
 /// stop its frame timer for this window.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bool {
     ffi_guard(
         "tangent_gpui_window_on_frame",
@@ -1304,7 +1335,7 @@ pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bo
 }
 
 /// Host window resized (logical points).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_resized(handle: *mut c_void, width: f64, height: f64) {
     ffi_guard(
         "tangent_gpui_window_resized",
@@ -1329,7 +1360,7 @@ pub unsafe extern "C" fn tangent_gpui_window_resized(handle: *mut c_void, width:
 }
 
 /// Backing scale factor changed (display move).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_scale(handle: *mut c_void, scale_factor: f64) {
     ffi_guard(
         "tangent_gpui_window_set_scale",
@@ -1350,7 +1381,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_scale(handle: *mut c_void, scal
 }
 
 /// Host window activation changed.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, active: bool) {
     ffi_guard(
         "tangent_gpui_window_set_active",
@@ -1364,7 +1395,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active(handle: *mut c_void, act
 }
 
 /// Light/dark appearance changed.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void, dark: bool) {
     ffi_guard(
         "tangent_gpui_window_set_appearance",
@@ -1387,7 +1418,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void,
 /// Modifier bits: 1 = control, 2 = alt, 4 = shift, 8 = command, 16 = function.
 /// Coordinates are view-local logical points, origin top-left.
 /// Returns true when GPUI consumed the event.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
     handle: *mut c_void,
     kind: u32,
@@ -1492,7 +1523,7 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
 /// "backspace", "left", ...); `key_char` is the text the key would type
 /// (null when none, e.g. for cmd-chords or named keys).
 /// Returns true when GPUI consumed the event.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_handle_key(
     handle: *mut c_void,
     is_down: bool,
@@ -1501,38 +1532,40 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
     modifiers: u32,
     is_held: bool,
 ) -> bool {
-    ffi_guard(
-        "tangent_gpui_window_handle_key",
-        || false,
-        || {
-            let Some(handle) = window_from(handle) else {
-                return false;
-            };
-            if key.is_null() {
-                return false;
-            }
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_handle_key",
+            || false,
+            || {
+                let Some(handle) = window_from(handle) else {
+                    return false;
+                };
+                if key.is_null() {
+                    return false;
+                }
 
-            let keystroke = gpui::Keystroke {
-                modifiers: modifiers_from_bits(modifiers),
-                key: c_str_to_string(key),
-                key_char: (!key_char.is_null()).then(|| c_str_to_string(key_char)),
-            };
-            if is_down {
-                // Key-downs go through dispatch_keystroke, never a raw
-                // PlatformInput::KeyDown: the embedded window has no AppKit
-                // IME, so gpui's simulated-IME fallback in dispatch_keystroke
-                // is the only route from unbound printable keys to text
-                // insertion. (`is_held` is dropped — repeats arrive as
-                // separate keystrokes, which is what text editing wants.)
-                let _ = is_held;
-                frame::dispatch_keystroke(&handle, keystroke).unwrap_or(false)
-            } else {
-                handle
-                    .window
-                    .dispatch_input(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }))
-            }
-        },
-    )
+                let keystroke = gpui::Keystroke {
+                    modifiers: modifiers_from_bits(modifiers),
+                    key: c_str_to_string(key),
+                    key_char: (!key_char.is_null()).then(|| c_str_to_string(key_char)),
+                };
+                if is_down {
+                    // Key-downs go through dispatch_keystroke, never a raw
+                    // PlatformInput::KeyDown: the embedded window has no AppKit
+                    // IME, so gpui's simulated-IME fallback in dispatch_keystroke
+                    // is the only route from unbound printable keys to text
+                    // insertion. (`is_held` is dropped — repeats arrive as
+                    // separate keystrokes, which is what text editing wants.)
+                    let _ = is_held;
+                    frame::dispatch_keystroke(&handle, keystroke).unwrap_or(false)
+                } else {
+                    handle
+                        .window
+                        .dispatch_input(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }))
+                }
+            },
+        )
+    }
 }
 
 // =============================================================================
@@ -1546,7 +1579,7 @@ ffi_window_setter! {
         if tab_id.is_null() {
             state.active_tab_id = None;
         } else {
-            let id_bytes = unsafe { std::slice::from_raw_parts(tab_id, 16) };
+            let id_bytes = std::slice::from_raw_parts(tab_id, 16);
             let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
             let tab_id = bytes_to_uuid(id);
             state.active_tab_id = Some(tab_id);
@@ -1580,7 +1613,7 @@ ffi_window_setter! {
             state.media = None;
             return;
         }
-        let id_bytes = unsafe { std::slice::from_raw_parts(tab_id, 16) };
+        let id_bytes = std::slice::from_raw_parts(tab_id, 16);
         let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
         state.media = Some(crate::state::MediaStatus {
             profile_key: c_str_to_string(profile_key),
@@ -1641,7 +1674,7 @@ ffi_window_setter! {
 }
 
 /// Open the command palette. mode: 0 = navigate, 1 = new tab.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, mode: u8) {
     ffi_guard(
         "tangent_gpui_window_open_palette",
@@ -1667,7 +1700,7 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
 }
 
 /// Close the command palette.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) {
     ffi_guard(
         "tangent_gpui_window_close_palette",
@@ -1691,7 +1724,7 @@ pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) 
 /// Close any GPUI-owned transient surface. Extension popups use this only
 /// after Chromium's native popup has actually become visible, preserving the
 /// originating tile as a stable visual anchor while the document loads.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_close_transient_ui(handle: *mut c_void) {
     ffi_guard(
         "tangent_gpui_window_close_transient_ui",
@@ -1736,103 +1769,109 @@ ffi_window_setter! {
 }
 
 /// Open the searchable emoji/Phosphor picker for a space.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_begin_space_icon_picker(
     handle: *mut c_void,
     space_id: *const c_char,
 ) {
-    ffi_guard(
-        "tangent_gpui_window_begin_space_icon_picker",
-        || (),
-        || {
-            let Some(handle) = window_from(handle) else {
-                return;
-            };
-            let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
-                return;
-            };
-            let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, window, cx| {
-                            frame.open_icon_picker(
-                                crate::state::IconPickerTarget::Space(space_id),
-                                window,
-                                cx,
-                            )
-                        })
-                        .ok();
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_begin_space_icon_picker",
+            || (),
+            || {
+                let Some(handle) = window_from(handle) else {
+                    return;
+                };
+                let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
+                    return;
+                };
+                let gpui_window = handle.gpui_window;
+                frame::run_or_defer(move || {
+                    frame::with_app(|cx| {
+                        gpui_window
+                            .update(cx, |frame, window, cx| {
+                                frame.open_icon_picker(
+                                    crate::state::IconPickerTarget::Space(space_id),
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .ok();
+                    });
                 });
-            });
-        },
-    )
+            },
+        )
+    }
 }
 
 /// Open the shared searchable emoji/Phosphor picker for a saved folder.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
     handle: *mut c_void,
     folder_id: *const c_char,
 ) {
-    ffi_guard(
-        "tangent_gpui_window_begin_saved_folder_icon_picker",
-        || (),
-        || {
-            let Some(handle) = window_from(handle) else {
-                return;
-            };
-            let Ok(folder_id) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
-                return;
-            };
-            let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, window, cx| {
-                            frame.open_icon_picker(
-                                crate::state::IconPickerTarget::SavedFolder(folder_id),
-                                window,
-                                cx,
-                            )
-                        })
-                        .ok();
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_begin_saved_folder_icon_picker",
+            || (),
+            || {
+                let Some(handle) = window_from(handle) else {
+                    return;
+                };
+                let Ok(folder_id) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
+                    return;
+                };
+                let gpui_window = handle.gpui_window;
+                frame::run_or_defer(move || {
+                    frame::with_app(|cx| {
+                        gpui_window
+                            .update(cx, |frame, window, cx| {
+                                frame.open_icon_picker(
+                                    crate::state::IconPickerTarget::SavedFolder(folder_id),
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .ok();
+                    });
                 });
-            });
-        },
-    )
+            },
+        )
+    }
 }
 
 /// Open the theme picker for the space named by a native Space menu. The host
 /// call is deferred through the same panic and re-entrancy firewall as the
 /// palette and icon picker.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_open_theme_picker(
     handle: *mut c_void,
     space_id: *const c_char,
 ) {
-    ffi_guard(
-        "tangent_gpui_window_open_theme_picker",
-        || (),
-        || {
-            let Some(handle) = window_from(handle) else {
-                return;
-            };
-            let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
-                return;
-            };
-            let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, _, cx| {
-                            frame.open_theme_picker_for_space(space_id, cx)
-                        })
-                        .ok();
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_open_theme_picker",
+            || (),
+            || {
+                let Some(handle) = window_from(handle) else {
+                    return;
+                };
+                let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
+                    return;
+                };
+                let gpui_window = handle.gpui_window;
+                frame::run_or_defer(move || {
+                    frame::with_app(|cx| {
+                        gpui_window
+                            .update(cx, |frame, _, cx| {
+                                frame.open_theme_picker_for_space(space_id, cx)
+                            })
+                            .ok();
+                    });
                 });
-            });
-        },
-    )
+            },
+        )
+    }
 }
 
 ffi_window_setter! {
@@ -1942,7 +1981,7 @@ ffi_window_setter! {
 /// rather than using `ffi_window_setter!` because the entity update must happen
 /// only after the `WindowState` RefCell borrow is dropped and must obey
 /// `run_or_defer` at the host→GPUI boundary.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empty: bool) {
     ffi_guard(
         "tangent_gpui_window_set_empty",
@@ -1976,7 +2015,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_empty(handle: *mut c_void, empt
     )
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_toggle_sidebar(handle: *mut c_void) {
     ffi_guard(
         "tangent_gpui_window_toggle_sidebar",
@@ -1991,7 +2030,7 @@ pub unsafe extern "C" fn tangent_gpui_window_toggle_sidebar(handle: *mut c_void)
 }
 
 /// Bridge version.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_version() -> *const c_char {
     ffi_guard("tangent_gpui_version", ptr::null, || {
         static VERSION: &[u8] = b"0.2.0\0";
@@ -2015,7 +2054,7 @@ trait AbiFingerprintType {
 }
 
 macro_rules! abi_type_tag {
-    ($tag:expr, $($ty:ty),+ $(,)?) => {
+    ($tag:expr_2021, $($ty:ty),+ $(,)?) => {
         $(impl AbiFingerprintType for $ty {
             const TAG: u64 = $tag;
         })+
@@ -2042,7 +2081,7 @@ fn abi_field_type_tag<Struct, Field: AbiFingerprintType>(_field: fn(&Struct) -> 
 /// field's actual offset and automatically derived type tag. A same-size field
 /// swap or pointer-type drift therefore changes the fingerprint even when
 /// total layout does not. Append new structs/fields at the END; never reorder.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
     ffi_guard(
         "tangent_gpui_abi_fingerprint",

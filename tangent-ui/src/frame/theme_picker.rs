@@ -12,7 +12,7 @@
 use super::*;
 use crate::host_event::{HapticPattern, HostEvent};
 use crate::oklch::{self};
-use crate::theme::{preset_snap_hues, ThemePreset, PRESETS};
+use crate::theme::{PRESETS, ThemePreset, preset_snap_hues};
 use std::time::Instant;
 
 /// Events the picker emits to its parent frame (`cx.subscribe` in
@@ -662,10 +662,10 @@ impl ThemePickerView {
         position: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) {
-        if let (Some(ix), Some(working)) = (seed_index, self.working.as_mut()) {
-            if ix < working.seeds.len() {
-                working.active = ix;
-            }
+        if let (Some(ix), Some(working)) = (seed_index, self.working.as_mut())
+            && ix < working.seeds.len()
+        {
+            working.active = ix;
         }
         self.drag = Some(PickerDrag::ColorField);
         self.update_color_field(position, cx);
@@ -896,10 +896,10 @@ impl ThemePickerView {
         let value = ((f32::from(position.x) - origin_x - GLASS_THUMB * 0.5)
             / (width - GLASS_THUMB))
             .clamp(0.0, 1.0);
-        if let Some(working) = self.working.as_mut() {
-            if target == PickerDrag::Translucency {
-                working.translucency = value;
-            }
+        if let Some(working) = self.working.as_mut()
+            && target == PickerDrag::Translucency
+        {
+            working.translucency = value;
         }
         if let Some((id, theme)) = self.edit_target_space_theme(|theme| {
             if target == PickerDrag::Translucency {
@@ -931,15 +931,15 @@ impl ThemePickerView {
                 // suggests Light ink — applied only while the user hasn't
                 // explicitly chosen an appearance since opening the picker.
                 // Keyed off the ACTIVE seed (the one the drag just moved).
-                if !self.appearance_overridden {
-                    if let Some(working) = self.working.as_ref() {
-                        let suggested = if working.active_pos().l >= 0.62 {
-                            Appearance::Light
-                        } else {
-                            Appearance::Dark
-                        };
-                        self.edit_target_space_theme(|theme| theme.appearance = suggested);
-                    }
+                if !self.appearance_overridden
+                    && let Some(working) = self.working.as_ref()
+                {
+                    let suggested = if working.active_pos().l >= 0.62 {
+                        Appearance::Light
+                    } else {
+                        Appearance::Dark
+                    };
+                    self.edit_target_space_theme(|theme| theme.appearance = suggested);
                 }
             }
             PickerDrag::Saturation => {
@@ -979,7 +979,7 @@ impl ThemePickerView {
     /// closures cannot write entity fields — hence the `Rc<RefCell<..>>` +
     /// `try_borrow_mut` (paint can run while a render helper still holds a
     /// borrow). Overlays its (relative) parent.
-    fn picker_bounds_probe(&self, target: PickerDrag) -> impl IntoElement {
+    fn picker_bounds_probe(&self, target: PickerDrag) -> impl IntoElement + use<> {
         let cell = self.bounds.clone();
         gpui::canvas(
             move |bounds, _window, _cx| {
@@ -1004,7 +1004,7 @@ impl ThemePickerView {
     /// captured) and maps absolute positions through the probed control
     /// bounds. Replaces the root frame's old `.when(picker_dragging, …)`
     /// window-level listener block.
-    fn render_drag_capture(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_drag_capture(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         div()
             .id("theme-picker-drag-capture")
             .absolute()
@@ -1113,7 +1113,7 @@ impl ThemePickerView {
         space_theme: &SpaceTheme,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let is_dark = space_theme.appearance.is_dark();
         div()
             .flex()
@@ -1149,7 +1149,7 @@ impl ThemePickerView {
         active: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let mut segment = div()
             .id(id)
             .flex_1()
@@ -1187,7 +1187,7 @@ impl ThemePickerView {
         working: &Working,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let count = working.seeds.len();
         let control = |id: &'static str, glyph: &'static str, enabled: bool| {
             let mut button = div()
@@ -1303,7 +1303,7 @@ impl ThemePickerView {
         working: &Working,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let active = working.active_pos();
         let s = active.s;
         let dots = gpui::canvas(
@@ -1441,7 +1441,7 @@ impl ThemePickerView {
         active: SeedPos,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let s = active.s;
         let (phase, animating) = self.wave_phase();
         let accent = theme.accent;
@@ -1492,15 +1492,11 @@ impl ThemePickerView {
                     }
                     x += 2.0;
                 }
-                if left_started {
-                    if let Ok(path) = left.build() {
-                        window.paint_path(path, accent);
-                    }
+                if left_started && let Ok(path) = left.build() {
+                    window.paint_path(path, accent);
                 }
-                if right_started {
-                    if let Ok(path) = right.build() {
-                        window.paint_path(path, rest);
-                    }
+                if right_started && let Ok(path) = right.build() {
+                    window.paint_path(path, rest);
                 }
 
                 // Fixed vertical extent: only x follows saturation. The wave
@@ -1572,7 +1568,11 @@ impl ThemePickerView {
     /// gradient otherwise — plus grain at the current settings, with a
     /// miniature sidebar skeleton so ink contrast is visible, not just paint.
     /// Non-interactive.
-    fn render_picker_preview(&self, space_theme: &SpaceTheme, theme: &Theme) -> impl IntoElement {
+    fn render_picker_preview(
+        &self,
+        space_theme: &SpaceTheme,
+        theme: &Theme,
+    ) -> impl IntoElement + use<> {
         let preview = Theme::resolve(space_theme);
         let pill = |width: f32| {
             div()
@@ -1630,7 +1630,7 @@ impl ThemePickerView {
         space_theme: &SpaceTheme,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let active_name = PRESETS
             .iter()
             .find(|preset| space_theme.approx_eq(&preset.space_theme()))
@@ -1705,7 +1705,7 @@ impl ThemePickerView {
         g: f32,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let display_angle = knob_display_angle(g);
         let accent = theme.accent;
         let rest = theme.border_strong;
@@ -1740,10 +1740,10 @@ impl ThemePickerView {
                 if let Some(path) = arc(KNOB_START, -KNOB_START, 2.0) {
                     window.paint_path(path, rest);
                 }
-                if display_angle > KNOB_START + 0.5 {
-                    if let Some(path) = arc(KNOB_START, display_angle, 2.0) {
-                        window.paint_path(path, accent);
-                    }
+                if display_angle > KNOB_START + 0.5
+                    && let Some(path) = arc(KNOB_START, display_angle, 2.0)
+                {
+                    window.paint_path(path, accent);
                 }
                 // Pointer: a 2×10 px line from the hub toward the rim.
                 let (dx, dy) = knob_dir(display_angle);
@@ -1836,7 +1836,7 @@ impl ThemePickerView {
         target: PickerDrag,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let value = value.clamp(0.0, 1.0);
         let thumb_left = value * (GLASS_W - GLASS_THUMB);
         div()
@@ -1920,7 +1920,7 @@ impl ThemePickerView {
         working: &Working,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         div()
             .flex()
             .flex_col()

@@ -16,16 +16,15 @@ use crate::embedded_platform::TangentPlatform;
 use crate::embedded_window::EmbeddedWindowInner;
 use crate::host_event::HostEvent;
 use crate::state::{
-    ContentBoundsCallback, EventCallback, PaletteMode, PickerDrag, WindowState, BROWSER,
+    BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, PickerDrag, WindowState,
 };
 use crate::theme::{Appearance, SpaceTheme, Theme};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, img, percentage, px, Animation, AnimationExt, App, AppContext, Application,
-    ApplicationHandle, Bounds, Context, ElementId, Entity, FocusHandle, Image, ImageFormat,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Transformation, Window, WindowBounds, WindowHandle,
-    WindowOptions,
+    Animation, AnimationExt, App, AppContext, Application, ApplicationHandle, Bounds, Context,
+    ElementId, Entity, FocusHandle, Image, ImageFormat, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled,
+    Transformation, Window, WindowBounds, WindowHandle, WindowOptions, div, img, percentage, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -47,7 +46,7 @@ mod swipe;
 mod theme_picker;
 mod top_bar;
 
-pub(crate) use anim::{eased_out_cubic, AnimClock};
+pub(crate) use anim::{AnimClock, eased_out_cubic};
 pub(crate) use space_ftux::ProfileCreationTarget;
 
 use drag::DragUi;
@@ -1243,7 +1242,7 @@ pub(crate) fn frame_fill_children(
     y0: gpui::Pixels,
     y1: gpui::Pixels,
     window_height: gpui::Pixels,
-) -> impl Iterator<Item = impl IntoElement> {
+) -> impl Iterator<Item = impl IntoElement + use<>> + use<> {
     theme
         .frame_fill_stack(y0, y1, window_height)
         .into_iter()
@@ -2412,11 +2411,7 @@ impl Render for BrowserFrame {
                 Some((started, target)) => {
                     let t = (started.elapsed().as_secs_f32() * 1000.0 / 120.0).min(1.0);
                     let eased = eased_out_cubic(t);
-                    if target {
-                        eased
-                    } else {
-                        1.0 - eased
-                    }
+                    if target { eased } else { 1.0 - eased }
                 }
                 None => {
                     if as_tile {
@@ -2507,8 +2502,8 @@ fn format_url(url: &str) -> String {
 #[cfg(test)]
 mod draft_presentation_tests {
     use super::{
-        page_card_surface, resolved_frame_target_theme, space_ftux::SpaceDraftController,
-        PageCardSurface,
+        PageCardSurface, page_card_surface, resolved_frame_target_theme,
+        space_ftux::SpaceDraftController,
     };
     use crate::state::{ProfileOption, Space};
     use crate::theme::{Appearance, SpaceTheme, Theme};
@@ -2611,7 +2606,7 @@ mod draft_presentation_tests {
 mod island_shadow_band_tests {
     use super::{island_shadow_bands, island_shadow_surface};
     use crate::theme::Theme;
-    use gpui::{px, Bounds, Pixels};
+    use gpui::{Bounds, Pixels, px};
 
     const W: f32 = 1440.0;
     const H: f32 = 900.0;

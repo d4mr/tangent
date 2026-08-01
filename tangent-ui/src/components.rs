@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, img, percentage, px, Animation, AnimationExt, App, AppContext, Context, Div, ElementId,
-    Hsla, Image, ImageFormat, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ObjectFit, ParentElement, Pixels, Point, Render, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage, Transformation, Window,
+    Animation, AnimationExt, App, AppContext, Context, Div, ElementId, Hsla, Image, ImageFormat,
+    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, ObjectFit, ParentElement, Pixels,
+    Point, Render, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    StyledImage, Transformation, Window, div, img, percentage, px,
 };
 use uuid::Uuid;
 

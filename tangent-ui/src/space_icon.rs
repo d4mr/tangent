@@ -3,7 +3,7 @@
 //! The current shape accepts `phosphor:*`, unnamespaced Unicode emoji, or
 //! empty. Unknown namespaces are invalid and render nothing.
 
-use gpui::{div, px, AnyElement, Hsla, IntoElement, ParentElement, Pixels, Styled};
+use gpui::{AnyElement, Hsla, IntoElement, ParentElement, Pixels, Styled, div, px};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpaceIconValue<'a> {

@@ -457,8 +457,8 @@ fn release_dylib_exports_every_exact_unmangled_symbol() {
 /// only the size constant here plus the header struct and its layout comment.
 macro_rules! assert_layout {
     (
-        $ty:ty { size: $size:expr, align: $align:expr,
-                 offsets: { $($field:ident: $offset:expr),+ $(,)? } }
+        $ty:ty { size: $size:expr_2021, align: $align:expr_2021,
+                 offsets: { $($field:ident: $offset:expr_2021),+ $(,)? } }
     ) => {{
         assert_eq!(
             size_of::<$ty>(), $size,

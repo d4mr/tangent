@@ -6,7 +6,10 @@ use crate::host_event::HostEvent;
 use crate::theme::InkRole;
 
 impl SidebarView {
-    pub(super) fn render_reading_list_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_reading_list_section(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         // Per-column tokens (theme_tokens): the reading list renders inside a
         // swipe-sheet column and must carry that COLUMN's ink.
         let theme = self.theme_tokens();
@@ -133,7 +136,7 @@ impl SidebarView {
         &self,
         entry: &crate::state::ReadingListEntry,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
         let theme = &theme;
         let is_read = entry.is_read;

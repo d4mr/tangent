@@ -56,16 +56,16 @@ pub(super) fn panel_probe(
 ) -> impl IntoElement {
     gpui::canvas(
         move |bounds: Bounds<Pixels>, _window, _cx| {
-            if let Ok(mut ui) = cell.try_borrow_mut() {
-                if ui.desired == Some(surface) {
-                    ui.geometry = Some(OverlayGlassGeometry {
-                        x: bounds.origin.x.into(),
-                        y: bounds.origin.y.into(),
-                        w: bounds.size.width.into(),
-                        h: bounds.size.height.into(),
-                        corner_radius: corner_radius.into(),
-                    });
-                }
+            if let Ok(mut ui) = cell.try_borrow_mut()
+                && ui.desired == Some(surface)
+            {
+                ui.geometry = Some(OverlayGlassGeometry {
+                    x: bounds.origin.x.into(),
+                    y: bounds.origin.y.into(),
+                    w: bounds.size.width.into(),
+                    h: bounds.size.height.into(),
+                    corner_radius: corner_radius.into(),
+                });
             }
         },
         |_bounds, _prepaint, _window, _cx| {},

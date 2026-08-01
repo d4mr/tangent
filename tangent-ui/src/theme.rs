@@ -27,7 +27,7 @@
 
 use crate::oklch::{self, Oklch};
 use gpui::{
-    hsla, linear_color_stop, linear_gradient, point, px, Background, BoxShadow, Hsla, Pixels,
+    Background, BoxShadow, Hsla, Pixels, hsla, linear_color_stop, linear_gradient, point, px,
 };
 
 /// Light or dark resolution of a space's seed colors.
@@ -767,11 +767,7 @@ impl Theme {
             let steps = 128;
             let candidates = (0..=steps).map(|step| {
                 let t = step as f32 / steps as f32;
-                if limit > 0.5 {
-                    t
-                } else {
-                    1.0 - t
-                }
+                if limit > 0.5 { t } else { 1.0 - t }
             });
             let mut best_l = None;
             let mut best_err = f32::INFINITY;
@@ -2159,9 +2155,11 @@ mod tests {
             assert_eq!(preset.name, name);
             assert_hexish(preset.seed().to_hsla(), hex);
             // Grain is always a knob detent.
-            assert!([0.0, 0.25, 0.5, 0.75, 1.0]
-                .iter()
-                .any(|d| (preset.grain - d).abs() < 1e-6));
+            assert!(
+                [0.0, 0.25, 0.5, 0.75, 1.0]
+                    .iter()
+                    .any(|d| (preset.grain - d).abs() < 1e-6)
+            );
         }
         assert!(PRESETS.iter().any(|p| p.appearance == Appearance::Light));
         assert!(PRESETS.iter().any(|p| p.appearance == Appearance::Dark));
@@ -2326,10 +2324,12 @@ mod tests {
         });
         assert_eq!(glass.translucency, 1.0);
         assert!((glass.frame_base.a - 0.18).abs() < 1e-6);
-        assert!(glass
-            .frame_stops
-            .iter()
-            .all(|stop| (stop.a - 0.18).abs() < 1e-6));
+        assert!(
+            glass
+                .frame_stops
+                .iter()
+                .all(|stop| (stop.a - 0.18).abs() < 1e-6)
+        );
         // The material knob moves ALPHA and nothing else: a deep theme stays
         // exactly as deep at full glass, so the RGB is required to be identical
         // and only `a` differs.

@@ -26,7 +26,7 @@ impl BrowserFrame {
     /// Rhythm: the surface pads `space.md`, rows/tiles sit `space.sm` apart,
     /// and each section header carries an extra `space.sm` of lead-in — so
     /// intra-section gaps read as 4px and section breaks as 8px, everywhere.
-    pub(super) fn render_site_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_site_menu(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let state = self.state.borrow();
         let actions = state.extension_actions.clone();
@@ -335,7 +335,7 @@ impl BrowserFrame {
         pos: gpui::Point<gpui::Pixels>,
         active_space_id: Option<uuid::Uuid>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let space_id = active_space_id.map(|id| id.to_string()).unwrap_or_default();
         let row = |id: &'static str, label: &'static str, glyph: &'static str| {
@@ -414,7 +414,7 @@ impl BrowserFrame {
         tab_id: uuid::Uuid,
         pos: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let tab_id_s = tab_id.to_string();
         // Split-slot variant data: the item shifts

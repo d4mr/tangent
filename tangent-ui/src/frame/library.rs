@@ -180,23 +180,23 @@ impl SidebarView {
                 // the live zones so an actively-maintained hover never
                 // expires under a resting pointer (the TTL only bounds the
                 // no-evidence case).
-                if frame.dl_zone_hover.is_live() || frame.dl_sheet_hover.is_live() {
-                    if let Some(pos) = frame.last_mouse.get() {
-                        let (sheet_top, sidebar_w) = frame.dl_sheet_geometry();
-                        let x = f32::from(pos.x);
-                        let y = f32::from(pos.y);
-                        let inside = x >= 0.0 && x <= sidebar_w && y >= sheet_top - 8.0;
-                        if !inside {
-                            frame.dl_zone_hover.clear();
-                            frame.dl_sheet_hover.clear();
-                            frame.dl_hover_gone.arm(());
-                        } else {
-                            if frame.dl_zone_hover.is_live() {
-                                frame.dl_zone_hover.arm(());
-                            }
-                            if frame.dl_sheet_hover.is_live() {
-                                frame.dl_sheet_hover.arm(());
-                            }
+                if (frame.dl_zone_hover.is_live() || frame.dl_sheet_hover.is_live())
+                    && let Some(pos) = frame.last_mouse.get()
+                {
+                    let (sheet_top, sidebar_w) = frame.dl_sheet_geometry();
+                    let x = f32::from(pos.x);
+                    let y = f32::from(pos.y);
+                    let inside = x >= 0.0 && x <= sidebar_w && y >= sheet_top - 8.0;
+                    if !inside {
+                        frame.dl_zone_hover.clear();
+                        frame.dl_sheet_hover.clear();
+                        frame.dl_hover_gone.arm(());
+                    } else {
+                        if frame.dl_zone_hover.is_live() {
+                            frame.dl_zone_hover.arm(());
+                        }
+                        if frame.dl_sheet_hover.is_live() {
+                            frame.dl_sheet_hover.arm(());
                         }
                     }
                 }
@@ -504,10 +504,10 @@ impl SidebarView {
     pub(super) fn close_downloads_panel(&mut self, cx: &mut Context<Self>) {
         {
             let mut s = self.state.borrow_mut();
-            if let Some(lib) = s.library.as_mut() {
-                if lib.closing.is_none() {
-                    lib.closing = Some(std::time::Instant::now());
-                }
+            if let Some(lib) = s.library.as_mut()
+                && lib.closing.is_none()
+            {
+                lib.closing = Some(std::time::Instant::now());
             }
         }
         self.downloads_panel = None;
@@ -565,13 +565,13 @@ impl SidebarView {
                 if modifiers.platform || modifiers.control {
                     return;
                 }
-                if let Some(key_char) = &keystroke.key_char {
-                    if let Some(p) = self.downloads_panel.as_mut() {
-                        p.input.push_str(key_char);
-                        p.cursor = p.input.len();
-                        p.selection = 0;
-                        query_changed = true;
-                    }
+                if let Some(key_char) = &keystroke.key_char
+                    && let Some(p) = self.downloads_panel.as_mut()
+                {
+                    p.input.push_str(key_char);
+                    p.cursor = p.input.len();
+                    p.selection = 0;
+                    query_changed = true;
                 }
             }
         }
@@ -1000,12 +1000,12 @@ impl SidebarView {
                     cx.listener(move |this, _, _, cx| {
                         // A stray click under the open filter menu dismisses
                         // the menu; it must not open a file.
-                        if let Some(p) = this.downloads_panel.as_mut() {
-                            if p.filter_open {
-                                p.filter_open = false;
-                                cx.notify();
-                                return;
-                            }
+                        if let Some(p) = this.downloads_panel.as_mut()
+                            && p.filter_open
+                        {
+                            p.filter_open = false;
+                            cx.notify();
+                            return;
                         }
                         this.bridge.emit(HostEvent::DownloadsOpen { id: id_open });
                         this.close_downloads_panel(cx);

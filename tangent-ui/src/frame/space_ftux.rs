@@ -2118,9 +2118,11 @@ mod tests {
             draft.is_open(),
             profile_creation.is_open()
         ));
-        assert!(profile_creation
-            .finish(generation, Some("retry".into()))
-            .is_some());
+        assert!(
+            profile_creation
+                .finish(generation, Some("retry".into()))
+                .is_some()
+        );
         assert!(!ftux_allows_drag_zones(
             draft.is_open(),
             profile_creation.is_open()

@@ -643,7 +643,7 @@ impl SidebarView {
         spaces: &[crate::state::Space],
         active_space_id: Option<uuid::Uuid>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = self.theme.borrow().clone();
         let theme = &theme;
         let draft = self.space_draft.borrow().presentation();
@@ -1016,7 +1016,10 @@ impl BrowserFrame {
         }
     }
 
-    pub(super) fn render_space_icon_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_space_icon_picker(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let (query, tab, emoji_group, picker_target, sidebar_width) = {
             let state = self.state.borrow();
@@ -1583,9 +1586,11 @@ mod picker_tests {
     fn multi_token_search_requires_every_term() {
         let results = filtered_phosphor_icons("travel map");
         assert!(!results.is_empty());
-        assert!(results
-            .iter()
-            .all(|icon| icon.search.contains("travel") && icon.search.contains("map")));
+        assert!(
+            results
+                .iter()
+                .all(|icon| icon.search.contains("travel") && icon.search.contains("map"))
+        );
     }
 
     #[test]

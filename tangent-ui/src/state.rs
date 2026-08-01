@@ -9,10 +9,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use core_video::pixel_buffer::CVPixelBuffer;
-use gpui::{px, Pixels, Point};
+use gpui::{Pixels, Point, px};
 use uuid::Uuid;
 
-use crate::theme::{SpaceTheme, INCOGNITO_PRESET};
+use crate::theme::{INCOGNITO_PRESET, SpaceTheme};
 
 /// One endpoint of the discrete space-sheet slide. The create-Space draft is
 /// presented as a virtual space column, so it travels on the same clock and

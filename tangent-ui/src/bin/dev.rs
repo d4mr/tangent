@@ -3,9 +3,10 @@
 //! Run with: cargo run --bin tangent-ui-dev
 
 use gpui::{
-    div, hsla, px, size, App, AppContext, Application, Bounds, Context, CursorStyle, ElementId,
-    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseMoveEvent, ParentElement, Pixels, Render, Styled, Window, WindowBounds, WindowOptions,
+    App, AppContext, Application, Bounds, Context, CursorStyle, ElementId, FocusHandle, Focusable,
+    Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseMoveEvent,
+    ParentElement, Pixels, Render, Styled, Window, WindowBounds, WindowOptions, div, hsla, px,
+    size,
 };
 
 fn main() {
@@ -219,12 +220,13 @@ impl TangentDevApp {
                 }
             }
             _ => {
-                if let Some(ch) = &event.keystroke.key_char {
-                    if !event.keystroke.modifiers.platform && !event.keystroke.modifiers.control {
-                        self.command_input.insert_str(self.cursor_position, ch);
-                        self.cursor_position += ch.len();
-                        cx.notify();
-                    }
+                if let Some(ch) = &event.keystroke.key_char
+                    && !event.keystroke.modifiers.platform
+                    && !event.keystroke.modifiers.control
+                {
+                    self.command_input.insert_str(self.cursor_position, ch);
+                    self.cursor_position += ch.len();
+                    cx.notify();
                 }
             }
         }
@@ -440,7 +442,7 @@ fn render_new_tab_button(
     palette_open: bool,
     palette_mode: CommandPaletteMode,
     cx: &mut Context<TangentDevApp>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let is_active = palette_open && palette_mode == CommandPaletteMode::NewTab;
 
     let mut btn = div()
@@ -475,7 +477,7 @@ fn render_tab(
     title: &str,
     is_active: bool,
     cx: &mut Context<TangentDevApp>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let title = title.to_string();
 
     let mut tab = div()
@@ -508,7 +510,7 @@ fn render_command_palette(
     input: &str,
     cursor_pos: usize,
     cx: &mut Context<TangentDevApp>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let input = input.to_string();
 
     div()
@@ -568,7 +570,7 @@ fn render_command_palette(
         )
 }
 
-fn render_input_with_cursor(text: &str, cursor_pos: usize) -> impl IntoElement {
+fn render_input_with_cursor(text: &str, cursor_pos: usize) -> impl IntoElement + use<> {
     let before = &text[..cursor_pos.min(text.len())];
     let after = &text[cursor_pos.min(text.len())..];
 

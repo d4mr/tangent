@@ -166,13 +166,13 @@ impl HistoryPanelView {
                 if modifiers.platform || modifiers.control {
                     return;
                 }
-                if let Some(key_char) = &keystroke.key_char {
-                    if let Some(p) = self.panel.as_mut() {
-                        p.input.push_str(key_char);
-                        p.cursor = p.input.len();
-                        p.selection = 0;
-                        query_changed = true;
-                    }
+                if let Some(key_char) = &keystroke.key_char
+                    && let Some(p) = self.panel.as_mut()
+                {
+                    p.input.push_str(key_char);
+                    p.cursor = p.input.len();
+                    p.selection = 0;
+                    query_changed = true;
                 }
             }
         }
@@ -194,7 +194,7 @@ impl HistoryPanelView {
         panel: &HistoryPanel,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let (history, midnight) = {
             let s = self.state.borrow();
             (s.history.clone(), s.history_midnight_unix_sec)

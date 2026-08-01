@@ -22,9 +22,9 @@
 //! plates that are actually visible.
 
 use gpui::{
-    canvas, div, linear_color_stop, linear_gradient, point, px, Bounds, ContentMask, Div, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Path, PathBuilder, Pixels, Point, SharedString,
-    Styled,
+    Bounds, ContentMask, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Path,
+    PathBuilder, Pixels, Point, SharedString, Styled, canvas, div, linear_color_stop,
+    linear_gradient, point, px,
 };
 
 /// One corner-smoothing constant for the whole chrome. 0 is a plain rounded
@@ -183,10 +183,10 @@ fn plate_canvas(
     canvas(
         |_, _, _| (),
         move |bounds, _, window, _| {
-            if let Some(color) = fill.filter(|color| color.a > 0.0) {
-                if let Some(path) = build_path(bounds, radius, PathBuilder::fill()) {
-                    window.paint_path(path, color);
-                }
+            if let Some(color) = fill.filter(|color| color.a > 0.0)
+                && let Some(path) = build_path(bounds, radius, PathBuilder::fill())
+            {
+                window.paint_path(path, color);
             }
             if let Some((width, color)) = stroke {
                 let w = f32::from(width);

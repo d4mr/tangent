@@ -33,7 +33,7 @@ while IFS= read -r -d '' source; do
     RUST_SOURCES+=("$source")
 done < <(find src tests -type f -name '*.rs' -print0)
 
-"$RUSTFMT_BIN" --edition 2021 --check "${RUST_SOURCES[@]}"
+"$RUSTFMT_BIN" --edition 2024 --check "${RUST_SOURCES[@]}"
 "$CARGO_BIN" test --locked
 "$CARGO_BIN" clippy --locked --all-targets -- -D warnings
 

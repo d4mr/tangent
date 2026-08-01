@@ -1,6 +1,6 @@
 //! FFI utilities for C interop
 
-use std::ffi::{c_char, CStr};
+use std::ffi::{CStr, c_char};
 
 /// Convert a C string to a Rust String
 /// Returns an empty string if the pointer is null or invalid

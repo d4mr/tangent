@@ -620,7 +620,7 @@ impl SidebarView {
     /// space-header row (the "drop under the space name" half of the saved
     /// target), 5 = the scroll viewport (clips zone 2/3 hit-tests in
     /// drag.rs — those zones live in scroll-content space).
-    pub(super) fn drop_zone_probe(&self, zone: u8) -> impl IntoElement {
+    pub(super) fn drop_zone_probe(&self, zone: u8) -> impl IntoElement + use<> {
         let drag_ui = self.drag_ui.clone();
         gpui::canvas(
             move |bounds, _window, _cx| {
@@ -647,7 +647,7 @@ impl SidebarView {
     /// a change so render picks the flip up — event-driven, no polling. Must
     /// be a LATER sibling of the tracked scroll container (prepaint runs in
     /// child order, so the handle's `max_offset` is current by this paint).
-    fn hairline_probe(&self) -> impl IntoElement {
+    fn hairline_probe(&self) -> impl IntoElement + use<> {
         let handle = self.scroll_handle.clone();
         let targets = self.hairline_targets.clone();
         gpui::canvas(
@@ -670,7 +670,7 @@ impl SidebarView {
         &self,
         palette_mode: PaletteMode,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
         let is_active = palette_mode == PaletteMode::NewTab;
 
@@ -766,7 +766,7 @@ impl SidebarView {
         has_saved: bool,
         drag_highlight: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
         let collapsed = self.saved_collapsed;
         let show_identity = !collapsed || !has_saved;
@@ -962,7 +962,7 @@ impl SidebarView {
         &self,
         hovered: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
         let mut card = div()
             .relative()
@@ -1055,7 +1055,7 @@ impl SidebarView {
 
     /// The insertion-slot indicator shown between Today rows while a dragged
     /// tab hovers the list — [`components::insert_line`].
-    pub(super) fn render_insert_line(&self) -> impl IntoElement {
+    pub(super) fn render_insert_line(&self) -> impl IntoElement + use<> {
         components::insert_line(&self.theme_tokens())
     }
 
@@ -1065,7 +1065,7 @@ impl SidebarView {
         &self,
         saved: &crate::state::SavedTab,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
         let title = if saved.title.is_empty() {
             saved.url.clone()
@@ -1195,7 +1195,7 @@ impl SidebarView {
         child_count: usize,
         drop_target: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
         let folder_id = folder.id;
         let title = if folder.title.is_empty() {
@@ -1407,7 +1407,7 @@ impl SidebarView {
         viewed_elsewhere: bool,
         ix: usize,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
         let is_active = Some(tab.id) == active_tab_id;
         let tab_id_string = tab.id.to_string();
@@ -1598,7 +1598,7 @@ impl SidebarView {
         // tile lands; it renders dimmed under the tile ghost.
         preview: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
         let is_active = favorite.is_active;
         // The grid sits at the very top of the sidebar, so the surface under
@@ -1783,7 +1783,7 @@ impl SidebarView {
         role: ColumnRole,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         // Per-column ink: the column renders with ITS
         // space's resolved theme, not the shared cell — mid-swipe the shared
         // cell holds the progress-BLENDED frame theme, and a column adopting
@@ -1870,11 +1870,7 @@ impl SidebarView {
                 let t = eased_out_cubic(
                     (since.elapsed().as_secs_f32() * 1000.0 / HAIRLINE_FADE_MS).min(1.0),
                 );
-                if visible {
-                    t
-                } else {
-                    1.0 - t
-                }
+                if visible { t } else { 1.0 - t }
             };
             let fading = |view: &SidebarView| {
                 view.hairline_top.1.elapsed().as_millis() < HAIRLINE_FADE_MS as u128 + 20
@@ -2006,18 +2002,18 @@ impl SidebarView {
         // slot, dimmed — the other tiles reflow to exactly the arrangement
         // the drop commits (the Today list's reorder feel, in grid form).
         let mut favorite_preview_ix: Option<usize> = None;
-        if let Some((drag_id, slot)) = favorite_preview {
-            if let Some(cur) = favorites.iter().position(|favorite| {
+        if let Some((drag_id, slot)) = favorite_preview
+            && let Some(cur) = favorites.iter().position(|favorite| {
                 matches!(
                     favorite.identity,
                     FavoriteIdentity::Live(id) | FavoriteIdentity::Saved(id) if id == drag_id
                 )
-            }) {
-                let item = favorites.remove(cur);
-                let at = slot.min(favorites.len());
-                favorites.insert(at, item);
-                favorite_preview_ix = Some(at);
-            }
+            })
+        {
+            let item = favorites.remove(cur);
+            let at = slot.min(favorites.len());
+            favorites.insert(at, item);
+            favorite_preview_ix = Some(at);
         }
         // Favorite-tile palette pass: resolve each pinned favicon's 1..=4
         // dominant colors once, cached by decoded-image content id (the cache
@@ -2035,12 +2031,14 @@ impl SidebarView {
                     let image_id = image.id();
                     if let Some(cached) = self.tile_palettes.get(&image_id) {
                         palette.clone_from(cached);
-                    } else if let Some(decoded) = image.use_render_image(window, cx) {
-                        palette = components::favicon_palette(&decoded);
-                        if self.tile_palettes.len() > 256 {
-                            self.tile_palettes.clear();
+                    } else {
+                        if let Some(decoded) = image.use_render_image(window, cx) {
+                            palette = components::favicon_palette(&decoded);
+                            if self.tile_palettes.len() > 256 {
+                                self.tile_palettes.clear();
+                            }
+                            self.tile_palettes.insert(image_id, palette.clone());
                         }
-                        self.tile_palettes.insert(image_id, palette.clone());
                     }
                 }
                 palettes.push(palette);
@@ -2305,7 +2303,7 @@ impl SidebarView {
         drag_insert_slot: Option<usize>,
         interactive: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
         {
             // Today list. While a List drag hovers it, a
@@ -2324,15 +2322,15 @@ impl SidebarView {
                     }
                     used.insert(tab.id);
                     ordered.push(tab);
-                    if tab.split_group != 0 {
-                        if let Some(partner) = regular.iter().copied().find(|t| {
+                    if tab.split_group != 0
+                        && let Some(partner) = regular.iter().copied().find(|t| {
                             t.split_group == tab.split_group
                                 && t.id != tab.id
                                 && !used.contains(&t.id)
-                        }) {
-                            used.insert(partner.id);
-                            ordered.push(partner);
-                        }
+                        })
+                    {
+                        used.insert(partner.id);
+                        ordered.push(partner);
                     }
                 }
                 ordered
@@ -2778,7 +2776,8 @@ impl Render for SidebarView {
             } else {
                 0.0
             };
-        let root = div()
+
+        div()
             .id("sidebar-view")
             .relative()
             .size_full()
@@ -3137,15 +3136,13 @@ impl Render for SidebarView {
             })
             // Downloads hover sheet: sidebar-level so it occludes the
             // strip rows and stays interactive under the pointer.
-            .children(self.render_downloads_sheet(cx));
-
-        root
+            .children(self.render_downloads_sheet(cx))
     }
 }
 
 #[cfg(test)]
 mod row_title_role_tests {
-    use super::{row_title_role, InkRole};
+    use super::{InkRole, row_title_role};
 
     #[test]
     fn equivalent_saved_and_today_title_states_choose_the_same_role() {

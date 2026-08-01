@@ -470,12 +470,10 @@ impl BrowserFrame {
                     // Dropping back onto its own position is a no-op.
                     if let Some((cur_parent, cur_ix)) =
                         state.saved_row_position(space_id, for_saved_id)
+                        && cur_parent == target.parent_folder
+                        && (target.index == cur_ix || target.index == cur_ix + 1)
                     {
-                        if cur_parent == target.parent_folder
-                            && (target.index == cur_ix || target.index == cur_ix + 1)
-                        {
-                            return None;
-                        }
+                        return None;
                     }
                     Some(HostEvent::SavedTabMovedToFolder {
                         saved_id: for_saved_id.to_string(),
@@ -771,7 +769,7 @@ pub(super) fn durable_drop_action(
 
 #[cfg(test)]
 mod tests {
-    use super::{durable_drop_action, durable_drop_zone, DurableDropAction, DurableDropZone};
+    use super::{DurableDropAction, DurableDropZone, durable_drop_action, durable_drop_zone};
 
     #[test]
     fn today_is_a_real_destination_and_no_zone_cancels() {

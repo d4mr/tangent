@@ -124,18 +124,20 @@ impl AnimClock {
     ) {
         let running = Rc::new(Cell::new(true));
         self.running = running.clone();
-        self.task = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(interval_ms))
-                .await;
-            let keep_going = this.update(cx, |frame, cx| {
-                let keep_going = live(frame);
-                cx.notify();
-                keep_going
-            });
-            if !matches!(keep_going, Ok(true)) {
-                running.set(false);
-                break;
+        self.task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(interval_ms))
+                    .await;
+                let keep_going = this.update(cx, |frame, cx| {
+                    let keep_going = live(frame);
+                    cx.notify();
+                    keep_going
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    running.set(false);
+                    break;
+                }
             }
         }));
     }

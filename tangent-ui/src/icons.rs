@@ -29,7 +29,7 @@
 
 use std::borrow::Cow;
 
-use gpui::{svg, AssetSource, Hsla, Pixels, Result, SharedString, Styled, Svg};
+use gpui::{AssetSource, Hsla, Pixels, Result, SharedString, Styled, Svg, svg};
 
 // =============================================================================
 // Icon names
@@ -401,7 +401,7 @@ mod tests {
     fn call_site_chain_compiles() {
         // Mirrors the exact composition the frame.rs/components.rs patches use:
         // a themed icon inside a grouped button, brightening via group_hover.
-        use gpui::{div, px, InteractiveElement, ParentElement, Styled};
+        use gpui::{InteractiveElement, ParentElement, Styled, div, px};
         let color = gpui::hsla(0.0, 0.0, 0.5, 1.0);
         let _button = div().group("icon-btn").size(px(28.0)).child(
             icon(CHEVRON_LEFT, px(16.0), color)

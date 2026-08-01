@@ -770,7 +770,7 @@ impl PaletteView {
         input: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let suggestions = self.palette_tab_suggestions(input);
         // §3.4 focus bloom: over 120ms the panel fades 0→1 and rises 6px, and
         // the scrim fades in on the same eased t.
@@ -956,7 +956,7 @@ impl PaletteView {
     /// The palette's location field. Its editing surface is the reusable GPUI
     /// component; this wrapper only supplies Tangent's search affordance and
     /// chrome sizing.
-    fn render_palette_input_row(&self, theme: &Theme) -> impl IntoElement {
+    fn render_palette_input_row(&self, theme: &Theme) -> impl IntoElement + use<> {
         div()
             .flex()
             .items_center()

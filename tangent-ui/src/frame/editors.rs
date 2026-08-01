@@ -88,7 +88,7 @@ impl BrowserFrame {
         &self,
         editor: &crate::state::BoostEditor,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let edge = theme.metrics.edge_padding;
         let top = edge + theme.metrics.top_bar_height + px(12.0);

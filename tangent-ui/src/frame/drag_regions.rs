@@ -29,8 +29,8 @@ use std::rc::Rc;
 
 use gpui::{Bounds, IntoElement, Pixels, Styled};
 
-use super::drag::DragUi;
 use super::HostBridge;
+use super::drag::DragUi;
 use crate::host_event::{DragZone, HostEvent};
 
 /// Margin (logical px) kept between a drag zone and any adjacent interactive

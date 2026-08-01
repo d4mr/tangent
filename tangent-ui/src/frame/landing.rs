@@ -237,7 +237,7 @@ impl BrowserFrame {
         sidebar_width: gpui::Pixels,
         content_top: gpui::Pixels,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let tab_id_string = tab_id.to_string();
         let display_title = if title.is_empty() {
@@ -348,7 +348,7 @@ impl BrowserFrame {
         input: &str,
         sidebar_width: gpui::Pixels,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let edge = theme.metrics.edge_padding;
         let bar_height = theme.metrics.top_bar_height;

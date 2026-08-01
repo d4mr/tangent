@@ -8,1726 +8,6877 @@ pub struct SpaceIcon {
 }
 
 pub static ALL: &[SpaceIcon] = &[
-    SpaceIcon { name: "acorn", search: "acorn *new* savings nut vegetable veggies food groceries market finance nature" },
-    SpaceIcon { name: "address-book", search: "address-book address book contacts directory roledex communication" },
-    SpaceIcon { name: "address-book-tabs", search: "address-book-tabs address book tabs *new* contacts directory roledex communication" },
-    SpaceIcon { name: "air-traffic-control", search: "air-traffic-control air traffic control airport travel transportation buildings map" },
-    SpaceIcon { name: "airplane", search: "airplane vehicles airports flights flying planes transit transportation traveling map objects travel trip vacation holiday flight flying" },
-    SpaceIcon { name: "airplane-in-flight", search: "airplane-in-flight airplane in flight vehicles airports flights flying planes transit transportation traveling arrival map objects" },
-    SpaceIcon { name: "airplane-landing", search: "airplane-landing airplane landing vehicles airports flights flying planes transit transportation traveling arrival map objects" },
-    SpaceIcon { name: "airplane-takeoff", search: "airplane-takeoff airplane takeoff vehicles airports flights flying planes transit transportation traveling departure map objects" },
-    SpaceIcon { name: "airplane-taxiing", search: "airplane-taxiing airplane taxiing *new* vehicles airports flights flying planes transit transportation traveling arrival map objects" },
-    SpaceIcon { name: "airplane-tilt", search: "airplane-tilt airplane tilt vehicles airports flights flying planes transit transportation traveling departure map objects" },
-    SpaceIcon { name: "airplay", search: "airplay apple screencasting television tv media system" },
-    SpaceIcon { name: "alarm", search: "alarm times timer clock schedule events watch system" },
-    SpaceIcon { name: "alien", search: "alien ufo space flying saucer extra terrestrial sci-fi games" },
-    SpaceIcon { name: "align-bottom", search: "align-bottom align bottom alignment arrangement layout flush bottom design editor" },
-    SpaceIcon { name: "align-bottom-simple", search: "align-bottom-simple align bottom simple alignment arrangement layout flush bottom design editor" },
-    SpaceIcon { name: "align-center-horizontal", search: "align-center-horizontal align center horizontal alignment arrangement layout centered middle design editor" },
-    SpaceIcon { name: "align-center-horizontal-simple", search: "align-center-horizontal-simple align center horizontal simple alignment arrangement layout centered middle design editor" },
-    SpaceIcon { name: "align-center-vertical", search: "align-center-vertical align center vertical alignment arrangement layout centered middle design editor" },
-    SpaceIcon { name: "align-center-vertical-simple", search: "align-center-vertical-simple align center vertical simple alignment arrangement layout centered middle design editor" },
-    SpaceIcon { name: "align-left", search: "align-left align left alignment arrangement layout flush left design editor" },
-    SpaceIcon { name: "align-left-simple", search: "align-left-simple align left simple alignment arrangement layout flush left design editor" },
-    SpaceIcon { name: "align-right", search: "align-right align right alignment arrangement layout flush right design editor" },
-    SpaceIcon { name: "align-right-simple", search: "align-right-simple align right simple alignment arrangement layout flush right design editor" },
-    SpaceIcon { name: "align-top", search: "align-top align top alignment arrangement layout flush top design editor" },
-    SpaceIcon { name: "align-top-simple", search: "align-top-simple align top simple alignment arrangement layout flush top design editor" },
-    SpaceIcon { name: "amazon-logo", search: "amazon-logo amazon logo ecommerce shopping logos brand" },
-    SpaceIcon { name: "ambulance", search: "ambulance *new* first-aid emt medical medicine injury safety emergency doctor vehicles health map objects" },
-    SpaceIcon { name: "anchor", search: "anchor nautical boats ships hope safety insurance communication map objects" },
-    SpaceIcon { name: "anchor-simple", search: "anchor-simple anchor simple nautical boats ships hope safety insurance communication map objects" },
-    SpaceIcon { name: "android-logo", search: "android-logo android logo logos google mobile phone cellular cellphone brand development system" },
-    SpaceIcon { name: "angle", search: "angle *new* geometry trigonometry degrees radians measurement protractor compass arc design objects" },
-    SpaceIcon { name: "angular-logo", search: "angular-logo angular logo framework javascript google web brand development" },
-    SpaceIcon { name: "aperture", search: "aperture photography cameras pictures lens design media" },
-    SpaceIcon { name: "app-store-logo", search: "app-store-logo app store logo macintosh imac iphone ipad macos ios brand" },
-    SpaceIcon { name: "app-window", search: "app-window app window windows software programs applications communication system" },
-    SpaceIcon { name: "apple-logo", search: "apple-logo apple logo macintosh imac iphone ipad macos ios brand" },
-    SpaceIcon { name: "apple-podcasts-logo", search: "apple-podcasts-logo apple podcasts logo macintosh imac iphone ipad macos ios brand media" },
-    SpaceIcon { name: "approximate-equals", search: "approximate-equals approximate equals *new* ≈ is approximately equal to congruent equality equivalent equivalence comparison mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "archive", search: "archive saved saving archived archiving archival downloaded downloading office system archive storage old later saved" },
-    SpaceIcon { name: "armchair", search: "armchair seat furniture objects commerce" },
-    SpaceIcon { name: "arrow-arc-left", search: "arrow-arc-left arrow arc left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-arc-right", search: "arrow-arc-right arrow arc right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-bend-double-up-left", search: "arrow-bend-double-up-left arrow bend double up left directional pointer pointing arrowhead reply-all arrows" },
-    SpaceIcon { name: "arrow-bend-double-up-right", search: "arrow-bend-double-up-right arrow bend double up right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-bend-down-left", search: "arrow-bend-down-left arrow bend down left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-bend-down-right", search: "arrow-bend-down-right arrow bend down right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-bend-left-down", search: "arrow-bend-left-down arrow bend left down directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-bend-left-up", search: "arrow-bend-left-up arrow bend left up directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-bend-right-down", search: "arrow-bend-right-down arrow bend right down directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-bend-right-up", search: "arrow-bend-right-up arrow bend right up directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-bend-up-left", search: "arrow-bend-up-left arrow bend up left directional pointer pointing arrowhead reply re arrows" },
-    SpaceIcon { name: "arrow-bend-up-right", search: "arrow-bend-up-right arrow bend up right directional pointer pointing arrowhead forward fwd arrows" },
-    SpaceIcon { name: "arrow-circle-down", search: "arrow-circle-down arrow circle down directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-circle-down-left", search: "arrow-circle-down-left arrow circle down left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-circle-down-right", search: "arrow-circle-down-right arrow circle down right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-circle-left", search: "arrow-circle-left arrow circle left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-circle-right", search: "arrow-circle-right arrow circle right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-circle-up", search: "arrow-circle-up arrow circle up directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-circle-up-left", search: "arrow-circle-up-left arrow circle up left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-circle-up-right", search: "arrow-circle-up-right arrow circle up right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-clockwise", search: "arrow-clockwise arrow clockwise *updated* directional pointer pointing arrowhead redo refreshing rotate spin flip arrows" },
-    SpaceIcon { name: "arrow-counter-clockwise", search: "arrow-counter-clockwise arrow counter clockwise *updated* directional pointer pointing arrowhead undo refreshing rotate spin flip arrows" },
-    SpaceIcon { name: "arrow-down", search: "arrow-down arrow down directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-down-left", search: "arrow-down-left arrow down left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-down-right", search: "arrow-down-right arrow down right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-elbow-down-left", search: "arrow-elbow-down-left arrow elbow down left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-elbow-down-right", search: "arrow-elbow-down-right arrow elbow down right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-elbow-left", search: "arrow-elbow-left arrow elbow left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-elbow-left-down", search: "arrow-elbow-left-down arrow elbow left down directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-elbow-left-up", search: "arrow-elbow-left-up arrow elbow left up directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-elbow-right", search: "arrow-elbow-right arrow elbow right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-elbow-right-down", search: "arrow-elbow-right-down arrow elbow right down directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-elbow-right-up", search: "arrow-elbow-right-up arrow elbow right up directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-elbow-up-left", search: "arrow-elbow-up-left arrow elbow up left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-elbow-up-right", search: "arrow-elbow-up-right arrow elbow up right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-fat-down", search: "arrow-fat-down arrow fat down directional pointer pointing arrowhead outlined arrows" },
-    SpaceIcon { name: "arrow-fat-left", search: "arrow-fat-left arrow fat left directional pointer pointing arrowhead outlined arrows" },
-    SpaceIcon { name: "arrow-fat-line-down", search: "arrow-fat-line-down arrow fat line down directional pointer pointing arrowhead outlined arrows" },
-    SpaceIcon { name: "arrow-fat-line-left", search: "arrow-fat-line-left arrow fat line left directional pointer pointing arrowhead outlined arrows" },
-    SpaceIcon { name: "arrow-fat-line-right", search: "arrow-fat-line-right arrow fat line right directional pointer pointing arrowhead outlined arrows" },
-    SpaceIcon { name: "arrow-fat-line-up", search: "arrow-fat-line-up arrow fat line up directional pointer pointing arrowhead caps lock outlined arrows" },
-    SpaceIcon { name: "arrow-fat-lines-down", search: "arrow-fat-lines-down arrow fat lines down directional pointer pointing arrowhead outlined arrows" },
-    SpaceIcon { name: "arrow-fat-lines-left", search: "arrow-fat-lines-left arrow fat lines left directional pointer pointing arrowhead outlined arrows" },
-    SpaceIcon { name: "arrow-fat-lines-right", search: "arrow-fat-lines-right arrow fat lines right directional pointer pointing arrowhead outlined arrows" },
-    SpaceIcon { name: "arrow-fat-lines-up", search: "arrow-fat-lines-up arrow fat lines up directional pointer pointing arrowhead outlined arrows" },
-    SpaceIcon { name: "arrow-fat-right", search: "arrow-fat-right arrow fat right directional pointer pointing arrowhead outlined arrows" },
-    SpaceIcon { name: "arrow-fat-up", search: "arrow-fat-up arrow fat up directional pointer pointing arrowhead shift outlined arrows" },
-    SpaceIcon { name: "arrow-left", search: "arrow-left arrow left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-line-down", search: "arrow-line-down arrow line down directional pointer pointing arrowhead bottom arrows" },
-    SpaceIcon { name: "arrow-line-down-left", search: "arrow-line-down-left arrow line down left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-line-down-right", search: "arrow-line-down-right arrow line down right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-line-left", search: "arrow-line-left arrow line left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-line-right", search: "arrow-line-right arrow line right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-line-up", search: "arrow-line-up arrow line up directional pointer pointing arrowhead top arrows" },
-    SpaceIcon { name: "arrow-line-up-left", search: "arrow-line-up-left arrow line up left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-line-up-right", search: "arrow-line-up-right arrow line up right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-right", search: "arrow-right arrow right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-square-down", search: "arrow-square-down arrow square down directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-square-down-left", search: "arrow-square-down-left arrow square down left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-square-down-right", search: "arrow-square-down-right arrow square down right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-square-in", search: "arrow-square-in arrow square in import directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-square-left", search: "arrow-square-left arrow square left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-square-out", search: "arrow-square-out arrow square out export external directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-square-right", search: "arrow-square-right arrow square right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-square-up", search: "arrow-square-up arrow square up directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-square-up-left", search: "arrow-square-up-left arrow square up left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-square-up-right", search: "arrow-square-up-right arrow square up right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-u-down-left", search: "arrow-u-down-left arrow u down left directional pointer pointing arrowhead undo return u-turns arrows" },
-    SpaceIcon { name: "arrow-u-down-right", search: "arrow-u-down-right arrow u down right directional pointer pointing arrowhead redo u-turns arrows" },
-    SpaceIcon { name: "arrow-u-left-down", search: "arrow-u-left-down arrow u left down directional pointer pointing arrowhead undo return u-turns arrows" },
-    SpaceIcon { name: "arrow-u-left-up", search: "arrow-u-left-up arrow u left up directional pointer pointing arrowhead redo u-turns arrows" },
-    SpaceIcon { name: "arrow-u-right-down", search: "arrow-u-right-down arrow u right down directional pointer pointing arrowhead undo return u-turns arrows" },
-    SpaceIcon { name: "arrow-u-right-up", search: "arrow-u-right-up arrow u right up directional pointer pointing arrowhead redo u-turns arrows" },
-    SpaceIcon { name: "arrow-u-up-left", search: "arrow-u-up-left arrow u up left directional pointer pointing arrowhead undo return u-turns arrows" },
-    SpaceIcon { name: "arrow-u-up-right", search: "arrow-u-up-right arrow u up right directional pointer pointing arrowhead redo u-turns arrows" },
-    SpaceIcon { name: "arrow-up", search: "arrow-up arrow up directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-up-left", search: "arrow-up-left arrow up left directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrow-up-right", search: "arrow-up-right arrow up right directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrows-clockwise", search: "arrows-clockwise arrows clockwise *updated* directional pointer pointing arrowhead redo refreshing sync synchronize rotate spin flip arrows" },
-    SpaceIcon { name: "arrows-counter-clockwise", search: "arrows-counter-clockwise arrows counter clockwise *updated* directional pointer pointing arrowhead undo refreshing rotate spin flip arrows" },
-    SpaceIcon { name: "arrows-down-up", search: "arrows-down-up arrows down up *updated* directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrows-horizontal", search: "arrows-horizontal arrows horizontal *updated* directional pointer cursor resize expand left right arrows" },
-    SpaceIcon { name: "arrows-in", search: "arrows-in arrows in *updated* directional pointer pointing arrowhead collapse minimize resize shrink arrows" },
-    SpaceIcon { name: "arrows-in-cardinal", search: "arrows-in-cardinal arrows in cardinal *updated* directional pointer pointing arrowhead collapse minimize resize shrink arrows" },
-    SpaceIcon { name: "arrows-in-line-horizontal", search: "arrows-in-line-horizontal arrows in line horizontal *updated* directional pointer pointing arrowhead close center align arrows design editor" },
-    SpaceIcon { name: "arrows-in-line-vertical", search: "arrows-in-line-vertical arrows in line vertical *updated* directional pointer pointing arrowhead close center align arrows design editor" },
-    SpaceIcon { name: "arrows-in-simple", search: "arrows-in-simple arrows in simple *updated* directional pointer pointing arrowhead collapse minimize resize arrows" },
-    SpaceIcon { name: "arrows-left-right", search: "arrows-left-right arrows left right *updated* directional pointer pointing arrowhead arrows" },
-    SpaceIcon { name: "arrows-merge", search: "arrows-merge arrows merge *updated* arrowheads join combine arrows" },
-    SpaceIcon { name: "arrows-out", search: "arrows-out arrows out *updated* directional pointer pointing arrowhead expand fullscreen resize grow arrows" },
-    SpaceIcon { name: "arrows-out-cardinal", search: "arrows-out-cardinal arrows out cardinal *updated* directional pointer pointing arrowhead expand fullscreen resize pan move grow arrows" },
-    SpaceIcon { name: "arrows-out-line-horizontal", search: "arrows-out-line-horizontal arrows out line horizontal *updated* directional pointer pointing arrowhead open split arrows design editor" },
-    SpaceIcon { name: "arrows-out-line-vertical", search: "arrows-out-line-vertical arrows out line vertical *updated* directional pointer pointing arrowhead open split arrows design editor" },
-    SpaceIcon { name: "arrows-out-simple", search: "arrows-out-simple arrows out simple *updated* directional pointer pointing arrowhead expand fullscreen resize arrows" },
-    SpaceIcon { name: "arrows-split", search: "arrows-split arrows split *updated* arrowheads fork arrows" },
-    SpaceIcon { name: "arrows-vertical", search: "arrows-vertical arrows vertical *updated* directional pointer cursor resize expand up down arrows" },
-    SpaceIcon { name: "article", search: "article reading writing journals periodicals text newspaper media objects" },
-    SpaceIcon { name: "article-medium", search: "article-medium article medium *updated* reading writing journals periodicals text newspaper media objects" },
-    SpaceIcon { name: "article-ny-times", search: "article-ny-times article ny times *updated* reading writing journals periodicals text news newspaper nyt new york times media objects" },
-    SpaceIcon { name: "asclepius", search: "asclepius *new* caduceus staff mythology rx medicine drugs pharmacy pharmacist pharmaceuticals doctor hospital snake mercury hermes health" },
-    SpaceIcon { name: "asterisk", search: "asterisk star wildcard bullet point 6 emergency communication" },
-    SpaceIcon { name: "asterisk-simple", search: "asterisk-simple asterisk simple *updated* star wildcard bullet point 5 emergency communication" },
-    SpaceIcon { name: "at", search: "at @ address email at symbol commercial at arobase communication" },
-    SpaceIcon { name: "atom", search: "atom atomic nucleus nuclear reactor science physics electron automation react development nature" },
-    SpaceIcon { name: "avocado", search: "avocado *new* food vegetable veggie fruit groceries market commerce nature" },
-    SpaceIcon { name: "axe", search: "axe *new* tools carpentry forestry construction commerce objects" },
-    SpaceIcon { name: "baby", search: "baby infant child children toddler people health kids children parenting family" },
-    SpaceIcon { name: "baby-carriage", search: "baby-carriage baby carriage *new* pram stroller infant child children toddler commerce people" },
-    SpaceIcon { name: "backpack", search: "backpack knapsack camping school bag commerce objects" },
-    SpaceIcon { name: "backspace", search: "backspace keyboard remove delete system" },
-    SpaceIcon { name: "bag", search: "bag suitcase valise baggage folders portfolio commerce objects" },
-    SpaceIcon { name: "bag-simple", search: "bag-simple bag simple suitcase valise baggage folders portfolio commerce objects" },
-    SpaceIcon { name: "balloon", search: "balloon helium birthday party commerce objects" },
-    SpaceIcon { name: "bandaids", search: "bandaids bandages medical medicine first aid injury health" },
-    SpaceIcon { name: "bank", search: "bank banking checking money savings deposit withdraw places locations finance map finance money banking accounts investing" },
-    SpaceIcon { name: "barbell", search: "barbell gym weights dumbbells strength training workout exercises fitness health gym workout fitness lifting weights exercise health" },
-    SpaceIcon { name: "barcode", search: "barcode upc qr products shopping scanner commerce system" },
-    SpaceIcon { name: "barn", search: "barn *new* animals livestock buildings farming agriculture commerce map" },
-    SpaceIcon { name: "barricade", search: "barricade construction safety gate map objects" },
-    SpaceIcon { name: "baseball", search: "baseball sports mlb games health objects" },
-    SpaceIcon { name: "baseball-cap", search: "baseball-cap baseball cap clothes clothing sports hat commerce objects" },
-    SpaceIcon { name: "baseball-helmet", search: "baseball-helmet baseball helmet *new* sports mlb games health objects" },
-    SpaceIcon { name: "basket", search: "basket ecommerce market cart buying shopping groceries checkout places locations commerce objects" },
-    SpaceIcon { name: "basketball", search: "basketball sports nba games health objects" },
-    SpaceIcon { name: "bathtub", search: "bathtub bath shower bathroom faucet objects" },
-    SpaceIcon { name: "battery-charging", search: "battery-charging battery charging charged charger charging power system" },
-    SpaceIcon { name: "battery-charging-vertical", search: "battery-charging-vertical battery charging vertical charged charger charging power system" },
-    SpaceIcon { name: "battery-empty", search: "battery-empty battery empty charged charger charging power dead system" },
-    SpaceIcon { name: "battery-full", search: "battery-full battery full charged charger charging power filled system" },
-    SpaceIcon { name: "battery-high", search: "battery-high battery high charged charger charging power system" },
-    SpaceIcon { name: "battery-low", search: "battery-low battery low charged charger charging power system" },
-    SpaceIcon { name: "battery-medium", search: "battery-medium battery medium charged charger charging power system" },
-    SpaceIcon { name: "battery-plus", search: "battery-plus battery plus charged charger charging power system" },
-    SpaceIcon { name: "battery-plus-vertical", search: "battery-plus-vertical battery plus vertical charged charger charging power system" },
-    SpaceIcon { name: "battery-vertical-empty", search: "battery-vertical-empty battery vertical empty charged charger charging power dead system" },
-    SpaceIcon { name: "battery-vertical-full", search: "battery-vertical-full battery vertical full charged charger charging power system" },
-    SpaceIcon { name: "battery-vertical-high", search: "battery-vertical-high battery vertical high charged charger charging power system" },
-    SpaceIcon { name: "battery-vertical-low", search: "battery-vertical-low battery vertical low charged charger charging power system" },
-    SpaceIcon { name: "battery-vertical-medium", search: "battery-vertical-medium battery vertical medium charged charger charging power system" },
-    SpaceIcon { name: "battery-warning", search: "battery-warning battery warning charged charger charging power empty critical system" },
-    SpaceIcon { name: "battery-warning-vertical", search: "battery-warning-vertical battery warning vertical charged charger charging power empty critical system" },
-    SpaceIcon { name: "beach-ball", search: "beach-ball beach ball *new* sports ocean party games health objects" },
-    SpaceIcon { name: "beanie", search: "beanie *new* clothes clothing sports hat winter commerce objects" },
-    SpaceIcon { name: "bed", search: "bed hotels accommodations sleeping places locations medical hospital health map objects" },
-    SpaceIcon { name: "beer-bottle", search: "beer-bottle beer bottle drinks beverages places locations bars restaurants food dining commerce map objects" },
-    SpaceIcon { name: "beer-stein", search: "beer-stein beer stein drinks beverages places locations bars restaurants food dining commerce map objects" },
-    SpaceIcon { name: "behance-logo", search: "behance-logo behance logo logos illustration ui interface brand design" },
-    SpaceIcon { name: "bell", search: "bell alarm notifications times timer clock schedule events ringer calls system objects" },
-    SpaceIcon { name: "bell-ringing", search: "bell-ringing bell ringing alarm notifications times timer clock schedule events ringer calls system" },
-    SpaceIcon { name: "bell-simple", search: "bell-simple bell simple alarm notifications times timer clock schedule events ringer calls system objects" },
-    SpaceIcon { name: "bell-simple-ringing", search: "bell-simple-ringing bell simple ringing alarm notifications times timer clock schedule events ringer calls system" },
-    SpaceIcon { name: "bell-simple-slash", search: "bell-simple-slash bell simple slash alarm notifications times timer clock schedule events ringer silent silenced disabled system" },
-    SpaceIcon { name: "bell-simple-z", search: "bell-simple-z bell simple z alarm notifications times timer clock schedule events ringer snooze system" },
-    SpaceIcon { name: "bell-slash", search: "bell-slash bell slash alarm notifications times timer clock schedule events silent silenced ringer calls disabled system" },
-    SpaceIcon { name: "bell-z", search: "bell-z bell z alarm notifications times timer clock schedule events ringer snooze system" },
-    SpaceIcon { name: "belt", search: "belt *new* clothes clothing commerce objects" },
-    SpaceIcon { name: "bezier-curve", search: "bezier-curve bezier curve shapes drawing path pen vector design" },
-    SpaceIcon { name: "bicycle", search: "bicycle bikers bicycling cyclists transit transportation commuter exercises fitness health map objects" },
-    SpaceIcon { name: "binary", search: "binary *new* digital 0 1 programming coding executable development system" },
-    SpaceIcon { name: "binoculars", search: "binoculars telescope glasses search find explore nature objects map" },
-    SpaceIcon { name: "biohazard", search: "biohazard *new* contamination quarantine toxic poison danger caution health" },
-    SpaceIcon { name: "bird", search: "bird *updated* animals pets nature" },
-    SpaceIcon { name: "blueprint", search: "blueprint *new* architecture layout floorplan building construction commerce design" },
-    SpaceIcon { name: "bluetooth", search: "bluetooth wireless connection connected connectivity system" },
-    SpaceIcon { name: "bluetooth-connected", search: "bluetooth-connected bluetooth connected wireless connection connected connectivity system" },
-    SpaceIcon { name: "bluetooth-slash", search: "bluetooth-slash bluetooth slash wireless connection connectivity disconnected disabled system" },
-    SpaceIcon { name: "bluetooth-x", search: "bluetooth-x bluetooth x wireless connection connectivity disconnected errors system" },
-    SpaceIcon { name: "boat", search: "boat ferry ship cruise vehicles public transit transportation commuter traveling sailing places locations map objects" },
-    SpaceIcon { name: "bomb", search: "bomb *new* gaming grenade explosive war weapon fuse games objects" },
-    SpaceIcon { name: "bone", search: "bone dogbone nature health" },
-    SpaceIcon { name: "book", search: "book reading reader novel story library office media objects" },
-    SpaceIcon { name: "book-bookmark", search: "book-bookmark book bookmark reading reader novel story library favorites favorited office media objects" },
-    SpaceIcon { name: "book-open", search: "book-open book open *updated* reading reader novel story library office media objects read reading research library study knowledge" },
-    SpaceIcon { name: "book-open-text", search: "book-open-text book open text *updated* reading reader novel story library office media objects map" },
-    SpaceIcon { name: "book-open-user", search: "book-open-user book open user *new* reading reader easy read library places locations office media objects" },
-    SpaceIcon { name: "bookmark", search: "bookmark reading reader novel story placeholder favorites favorited library office media objects" },
-    SpaceIcon { name: "bookmark-simple", search: "bookmark-simple bookmark simple reading reader novel story placeholder favorites favorited library office media objects" },
-    SpaceIcon { name: "bookmarks", search: "bookmarks reading reader novel story placeholder favorites favorited library office objects" },
-    SpaceIcon { name: "bookmarks-simple", search: "bookmarks-simple bookmarks simple reading reader novel story placeholder favorites favorited library office objects" },
-    SpaceIcon { name: "books", search: "books reading reader bookshelf library places locations office map media objects" },
-    SpaceIcon { name: "boot", search: "boot hiking shoes sports exercise commerce objects health" },
-    SpaceIcon { name: "boules", search: "boules *new* balls sports pétanque raffa bocce boule lyonnaise lawn bowls games health objects" },
-    SpaceIcon { name: "bounding-box", search: "bounding-box bounding box polygon shapes outline corners rectangle design" },
-    SpaceIcon { name: "bowl-food", search: "bowl-food bowl food ramen food meal eating restaurants dining locations commerce map objects" },
-    SpaceIcon { name: "bowl-steam", search: "bowl-steam bowl steam *new* food meal eating restaurants dining locations commerce objects map" },
-    SpaceIcon { name: "bowling-ball", search: "bowling-ball bowling ball *new* sports alley games health objects" },
-    SpaceIcon { name: "box-arrow-down", search: "box-arrow-down box arrow down saved saving archived archiving archival downloaded downloading office system" },
-    SpaceIcon { name: "box-arrow-up", search: "box-arrow-up box arrow up *new* unarchive archival upload office system" },
-    SpaceIcon { name: "boxing-glove", search: "boxing-glove boxing glove *new* sports combat martial arts fight gym games health objects" },
-    SpaceIcon { name: "brackets-angle", search: "brackets-angle brackets angle code angle brackets angle braces development editor" },
-    SpaceIcon { name: "brackets-curly", search: "brackets-curly brackets curly code curly brackets curly braces development editor" },
-    SpaceIcon { name: "brackets-round", search: "brackets-round brackets round code parentheses round brackets round braces development editor" },
-    SpaceIcon { name: "brackets-square", search: "brackets-square brackets square code square brackets square braces array development editor" },
-    SpaceIcon { name: "brain", search: "brain mind mental health nature ideas thinking research knowledge ai intelligence" },
-    SpaceIcon { name: "brandy", search: "brandy drinks beverages whiskey cocktail places locations bars restaurants food dining commerce map objects" },
-    SpaceIcon { name: "bread", search: "bread *new* food meal bakery sandwich gluten loaf toast slice commerce map" },
-    SpaceIcon { name: "bridge", search: "bridge travel transportation infrastucture map objects" },
-    SpaceIcon { name: "briefcase", search: "briefcase suitcase valise baggage folders portfolio office objects work job office business career professional client" },
-    SpaceIcon { name: "briefcase-metal", search: "briefcase-metal briefcase metal suitcase valise baggage folders portfolio office objects" },
-    SpaceIcon { name: "broadcast", search: "broadcast radio hotspot wifi emit communication media system" },
-    SpaceIcon { name: "broom", search: "broom sweeping cleaning objects" },
-    SpaceIcon { name: "browser", search: "browser web browsers windows internet website webpage chrome edge firefox communication system web internet online tabs browsing" },
-    SpaceIcon { name: "browsers", search: "browsers web browsers windows internet website webpage chrome edge firefox communication system" },
-    SpaceIcon { name: "bug", search: "bug debug errors insect ladybug development nature" },
-    SpaceIcon { name: "bug-beetle", search: "bug-beetle bug beetle debug errors insect ladybug development nature" },
-    SpaceIcon { name: "bug-droid", search: "bug-droid bug droid debug errors insect android google development nature" },
-    SpaceIcon { name: "building", search: "building *new* places locations company business buildings commerce map" },
-    SpaceIcon { name: "building-apartment", search: "building-apartment building apartment *new* places locations buildings commerce map" },
-    SpaceIcon { name: "building-office", search: "building-office building office *new* places locations company business buildings commerce map work job office company corporate business" },
-    SpaceIcon { name: "buildings", search: "buildings places locations company business commerce map" },
-    SpaceIcon { name: "bulldozer", search: "bulldozer *new* vehicles construction earth mover dig digger commerce objects" },
-    SpaceIcon { name: "bus", search: "bus vehicles automobile public transit transportation commuter traveling places locations map objects" },
-    SpaceIcon { name: "butterfly", search: "butterfly animals insects moth nature" },
-    SpaceIcon { name: "cable-car", search: "cable-car cable car *new* vehicles gondola skiing mountains public transit transportation commuter traveling places locations map objects" },
-    SpaceIcon { name: "cactus", search: "cactus *updated* plants cacti desert western nature" },
-    SpaceIcon { name: "cake", search: "cake dessert birthday celebration event objects" },
-    SpaceIcon { name: "calculator", search: "calculator addition sum subtraction difference multiply multiplication product divide division divisor dividend quotient equals equality mathematics arithmetic + - ± × ÷ = development finance office objects" },
-    SpaceIcon { name: "calendar", search: "calendar dates times events schedule 12 office system" },
-    SpaceIcon { name: "calendar-blank", search: "calendar-blank calendar blank dates times events schedule none office system" },
-    SpaceIcon { name: "calendar-check", search: "calendar-check calendar check dates times events schedule todo checklist office system" },
-    SpaceIcon { name: "calendar-dot", search: "calendar-dot calendar dot *new* dates times events schedule today office system" },
-    SpaceIcon { name: "calendar-dots", search: "calendar-dots calendar dots *new* dates times events schedule office system schedule planning events appointments productivity" },
-    SpaceIcon { name: "calendar-heart", search: "calendar-heart calendar heart *new* dates times events schedule favorite star office system" },
-    SpaceIcon { name: "calendar-minus", search: "calendar-minus calendar minus *new* dates times events schedule remove delete office system" },
-    SpaceIcon { name: "calendar-plus", search: "calendar-plus calendar plus dates times events schedule add office system" },
-    SpaceIcon { name: "calendar-slash", search: "calendar-slash calendar slash *new* dates times events schedule remove delete cancel. unavailable office system" },
-    SpaceIcon { name: "calendar-star", search: "calendar-star calendar star *new* dates times events schedule favorite star office system" },
-    SpaceIcon { name: "calendar-x", search: "calendar-x calendar x dates times events schedule closed cancelled office system" },
-    SpaceIcon { name: "call-bell", search: "call-bell call bell service bell reception attendant concierge bell map objects" },
-    SpaceIcon { name: "camera", search: "camera photography pictures lens media system objects photo photography pictures creative travel" },
-    SpaceIcon { name: "camera-plus", search: "camera-plus camera plus photography pictures album add media system" },
-    SpaceIcon { name: "camera-rotate", search: "camera-rotate camera rotate photography pictures orientation portrait landscape selfie flip media system" },
-    SpaceIcon { name: "camera-slash", search: "camera-slash camera slash photography pictures lens disabled media system" },
-    SpaceIcon { name: "campfire", search: "campfire camping flame bonfire outdoors nature" },
-    SpaceIcon { name: "car", search: "car *updated* cars vehicles automobile transit transportation traveling map objects" },
-    SpaceIcon { name: "car-battery", search: "car-battery car battery *new* charged charger charging power voltage electricity commerce objects" },
-    SpaceIcon { name: "car-profile", search: "car-profile car profile cars vehicles automobile transit transportation traveling map objects" },
-    SpaceIcon { name: "car-simple", search: "car-simple car simple cars vehicles automobile transit transportation traveling map objects" },
-    SpaceIcon { name: "cardholder", search: "cardholder wallet money payment paying purchase commerce finance objects" },
-    SpaceIcon { name: "cards", search: "cards card slides slideshow windows website webpage layers design system" },
-    SpaceIcon { name: "cards-three", search: "cards-three cards three *new* card slides slideshow windows website webpage layers stack design system" },
-    SpaceIcon { name: "caret-circle-double-down", search: "caret-circle-double-down caret circle double down chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-circle-double-left", search: "caret-circle-double-left caret circle double left chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-circle-double-right", search: "caret-circle-double-right caret circle double right chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-circle-double-up", search: "caret-circle-double-up caret circle double up chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-circle-down", search: "caret-circle-down caret circle down chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-circle-left", search: "caret-circle-left caret circle left chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-circle-right", search: "caret-circle-right caret circle right chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-circle-up", search: "caret-circle-up caret circle up chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-circle-up-down", search: "caret-circle-up-down caret circle up down chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-double-down", search: "caret-double-down caret double down chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-double-left", search: "caret-double-left caret double left chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-double-right", search: "caret-double-right caret double right chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-double-up", search: "caret-double-up caret double up chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-down", search: "caret-down caret down chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-left", search: "caret-left caret left chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-line-down", search: "caret-line-down caret line down *new* chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-line-left", search: "caret-line-left caret line left *new* chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-line-right", search: "caret-line-right caret line right *new* chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-line-up", search: "caret-line-up caret line up *new* chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-right", search: "caret-right caret right chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-up", search: "caret-up caret up chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "caret-up-down", search: "caret-up-down caret up down chevron directional pointer pointing arrowhead triangle arrows" },
-    SpaceIcon { name: "carrot", search: "carrot food vegetable veggie groceries market commerce nature" },
-    SpaceIcon { name: "cash-register", search: "cash-register cash register *new* retail point-of-sale pos transaction sales till commerce objects" },
-    SpaceIcon { name: "cassette-tape", search: "cassette-tape cassette tape recording audio album music media objects" },
-    SpaceIcon { name: "castle-turret", search: "castle-turret castle turret *updated* chess rook map objects games" },
-    SpaceIcon { name: "cat", search: "cat pets animals kitty kitten nature" },
-    SpaceIcon { name: "cell-signal-full", search: "cell-signal-full cell signal full wireless cellular phone mobile network connection connectivity reception service system" },
-    SpaceIcon { name: "cell-signal-high", search: "cell-signal-high cell signal high wireless cellular phone mobile network connection connectivity reception service system" },
-    SpaceIcon { name: "cell-signal-low", search: "cell-signal-low cell signal low wireless cellular phone mobile network connection connectivity reception service system" },
-    SpaceIcon { name: "cell-signal-medium", search: "cell-signal-medium cell signal medium wireless cellular phone mobile network connection connectivity reception service system" },
-    SpaceIcon { name: "cell-signal-none", search: "cell-signal-none cell signal none wireless cellular phone mobile network connection connectivity reception service system" },
-    SpaceIcon { name: "cell-signal-slash", search: "cell-signal-slash cell signal slash wireless cellular phone mobile network connection connectivity disconnected disabled reception service system" },
-    SpaceIcon { name: "cell-signal-x", search: "cell-signal-x cell signal x wireless cellular phone mobile network connection connectivity reception disconnected errors service system" },
-    SpaceIcon { name: "cell-tower", search: "cell-tower cell tower *new* wireless cellular broadcast phone mobile network connection connectivity system" },
-    SpaceIcon { name: "certificate", search: "certificate *updated* awards certification degree diploma objects" },
-    SpaceIcon { name: "chair", search: "chair seat furniture objects commerce" },
-    SpaceIcon { name: "chalkboard", search: "chalkboard blackboard whiteboard classroom teacher education school college university map objects" },
-    SpaceIcon { name: "chalkboard-simple", search: "chalkboard-simple chalkboard simple *updated* blackboard whiteboard classroom teacher education school college university map objects" },
-    SpaceIcon { name: "chalkboard-teacher", search: "chalkboard-teacher chalkboard teacher blackboard whiteboard classroom education school college university map objects people" },
-    SpaceIcon { name: "champagne", search: "champagne glass drinks beverages wine places locations bars restaurants food dining map commerce objects" },
-    SpaceIcon { name: "charging-station", search: "charging-station charging station ev charge fuel pump map objects" },
-    SpaceIcon { name: "chart-bar", search: "chart-bar chart bar graphs graphing charts statistics histogram analyze analysis finance office" },
-    SpaceIcon { name: "chart-bar-horizontal", search: "chart-bar-horizontal chart bar horizontal graphs graphing charts statistics histogram analyze analysis finance office" },
-    SpaceIcon { name: "chart-donut", search: "chart-donut chart donut graphs graphing charts statistics analyze analysis circle finance office" },
-    SpaceIcon { name: "chart-line", search: "chart-line chart line graphs graphing charts statistics analyze analysis stocks finance office" },
-    SpaceIcon { name: "chart-line-down", search: "chart-line-down chart line down *updated* graphs graphing charts statistics analyze analysis stocks finance office" },
-    SpaceIcon { name: "chart-line-up", search: "chart-line-up chart line up *updated* graphs graphing charts statistics analyze analysis stocks finance office finance investing stocks growth analytics business" },
-    SpaceIcon { name: "chart-pie", search: "chart-pie chart pie graphs graphing charts statistics circle analyze analysis finance office" },
-    SpaceIcon { name: "chart-pie-slice", search: "chart-pie-slice chart pie slice *updated* graphs graphing charts statistics circle analyze analysis finance office" },
-    SpaceIcon { name: "chart-polar", search: "chart-polar chart polar graphs graphing charts statistics analyze analysis circle finance office" },
-    SpaceIcon { name: "chart-scatter", search: "chart-scatter chart scatter graphs graphing charts statistics analyze analysis finance office" },
-    SpaceIcon { name: "chat", search: "chat send sent messages messaging sms texting comment square bubble communication" },
-    SpaceIcon { name: "chat-centered", search: "chat-centered chat centered send sent messages messaging sms texting comment square bubble communication" },
-    SpaceIcon { name: "chat-centered-dots", search: "chat-centered-dots chat centered dots send sent messages messaging sms texting comment square bubble communication" },
-    SpaceIcon { name: "chat-centered-slash", search: "chat-centered-slash chat centered slash *new* messages messaging sms texting comment square bubble communication" },
-    SpaceIcon { name: "chat-centered-text", search: "chat-centered-text chat centered text send sent messages messaging sms texting comment square bubble communication" },
-    SpaceIcon { name: "chat-circle", search: "chat-circle chat circle send sent messages messaging sms texting comment round bubble communication" },
-    SpaceIcon { name: "chat-circle-dots", search: "chat-circle-dots chat circle dots send sent messages messaging sms texting comment round bubble communication" },
-    SpaceIcon { name: "chat-circle-slash", search: "chat-circle-slash chat circle slash *new* messages messaging sms texting comment round bubble communication" },
-    SpaceIcon { name: "chat-circle-text", search: "chat-circle-text chat circle text send sent messages messaging sms texting comment round bubble communication" },
-    SpaceIcon { name: "chat-dots", search: "chat-dots chat dots send sent messages messaging sms texting comment square bubble communication" },
-    SpaceIcon { name: "chat-slash", search: "chat-slash chat slash *new* messages messaging sms texting comment square bubble communication" },
-    SpaceIcon { name: "chat-teardrop", search: "chat-teardrop chat teardrop send sent messages messaging sms texting comment bubble communication" },
-    SpaceIcon { name: "chat-teardrop-dots", search: "chat-teardrop-dots chat teardrop dots send sent messages messaging sms texting comment bubble communication" },
-    SpaceIcon { name: "chat-teardrop-slash", search: "chat-teardrop-slash chat teardrop slash *new* messages messaging sms texting comment bubble communication" },
-    SpaceIcon { name: "chat-teardrop-text", search: "chat-teardrop-text chat teardrop text send sent messages messaging sms texting comment bubble communication" },
-    SpaceIcon { name: "chat-text", search: "chat-text chat text send sent messages messaging sms texting comment square bubble communication" },
-    SpaceIcon { name: "chats", search: "chats send sent messages messaging sms texting comment square bubble communication" },
-    SpaceIcon { name: "chats-circle", search: "chats-circle chats circle send sent messages messaging sms texting comment round bubble communication social messages chat communication friends" },
-    SpaceIcon { name: "chats-teardrop", search: "chats-teardrop chats teardrop send sent messages messaging sms texting comment bubble communication" },
-    SpaceIcon { name: "check", search: "check todo to-do task list checkbox ok done system" },
-    SpaceIcon { name: "check-circle", search: "check-circle check circle todo to-do task list checkbox round ok done system" },
-    SpaceIcon { name: "check-fat", search: "check-fat check fat todo to-do task list checkbox ok done system" },
-    SpaceIcon { name: "check-square", search: "check-square check square todo to-do task list checkbox rectangle ok done system" },
-    SpaceIcon { name: "check-square-offset", search: "check-square-offset check square offset *updated* todo to-do task list checkbox rectangle ok done system" },
-    SpaceIcon { name: "checkerboard", search: "checkerboard *new* crossword games" },
-    SpaceIcon { name: "checks", search: "checks *updated* todo task to-do list checkbox ok done system" },
-    SpaceIcon { name: "cheers", search: "cheers *new* glass drinks beverages champagne toast places locations bars restaurants food dining commerce map" },
-    SpaceIcon { name: "cheese", search: "cheese *new* dairy wedge food dining commerce" },
-    SpaceIcon { name: "chef-hat", search: "chef-hat chef hat *new* cooking cuisine kitchen clothes clothing commerce objects" },
-    SpaceIcon { name: "cherries", search: "cherries *new* food fruit cherry groceries market nature commerce" },
-    SpaceIcon { name: "church", search: "church christ christianity cathedral religion worship map religion faith christian worship spiritual" },
-    SpaceIcon { name: "cigarette", search: "cigarette *new* smoking tobacco commerce health" },
-    SpaceIcon { name: "cigarette-slash", search: "cigarette-slash cigarette slash *new* non-smoking tobacco commerce health" },
-    SpaceIcon { name: "circle", search: "circle round shapes polygons design" },
-    SpaceIcon { name: "circle-dashed", search: "circle-dashed circle dashed missing round shapes polygons design" },
-    SpaceIcon { name: "circle-half", search: "circle-half circle half round shapes contrast brightness design editor" },
-    SpaceIcon { name: "circle-half-tilt", search: "circle-half-tilt circle half tilt round shapes contrast brightness design editor" },
-    SpaceIcon { name: "circle-notch", search: "circle-notch circle notch round shapes loading loader spinner waiting progress system" },
-    SpaceIcon { name: "circles-four", search: "circles-four circles four round shapes polygons 4 design" },
-    SpaceIcon { name: "circles-three", search: "circles-three circles three round shapes polygons 3 asana design" },
-    SpaceIcon { name: "circles-three-plus", search: "circles-three-plus circles three plus round shapes polygons 3 + design" },
-    SpaceIcon { name: "circuitry", search: "circuitry processor microchip computer circuit electronics motherboard development" },
-    SpaceIcon { name: "city", search: "city *new* skyline skyscrapers places locations buildings map commerce" },
-    SpaceIcon { name: "clipboard", search: "clipboard copy copied checklist office editor system" },
-    SpaceIcon { name: "clipboard-text", search: "clipboard-text clipboard text copy copied checklist office editor system" },
-    SpaceIcon { name: "clock", search: "clock times timer alarm schedule events watch system objects" },
-    SpaceIcon { name: "clock-afternoon", search: "clock-afternoon clock afternoon times timer alarm schedule events watch system" },
-    SpaceIcon { name: "clock-clockwise", search: "clock-clockwise clock clockwise times timer alarm schedule events restore fast forward update system" },
-    SpaceIcon { name: "clock-countdown", search: "clock-countdown clock countdown times timer alarm schedule events watch system" },
-    SpaceIcon { name: "clock-counter-clockwise", search: "clock-counter-clockwise clock counter clockwise times timer alarm schedule events backup rewind history system" },
-    SpaceIcon { name: "clock-user", search: "clock-user clock user *new* times timer shift schedule events watch system" },
-    SpaceIcon { name: "closed-captioning", search: "closed-captioning closed captioning subtitles television tv transcribed transcription accessibility a11y media" },
-    SpaceIcon { name: "cloud", search: "cloud serverless backup storage meteorology cloudy overcast system weather" },
-    SpaceIcon { name: "cloud-arrow-down", search: "cloud-arrow-down cloud arrow down serverless backup storage download system" },
-    SpaceIcon { name: "cloud-arrow-up", search: "cloud-arrow-up cloud arrow up serverless backup storage upload system" },
-    SpaceIcon { name: "cloud-check", search: "cloud-check cloud check serverless backup storage sync synchronized system" },
-    SpaceIcon { name: "cloud-fog", search: "cloud-fog cloud fog meteorology cloudy overcast foggy mist haze weather" },
-    SpaceIcon { name: "cloud-lightning", search: "cloud-lightning cloud lightning meteorology cloudy overcast stormy thunderstorm weather" },
-    SpaceIcon { name: "cloud-moon", search: "cloud-moon cloud moon meteorology cloudy partly cloudy night evening weather" },
-    SpaceIcon { name: "cloud-rain", search: "cloud-rain cloud rain meteorology cloudy rainy raining stormy rainstorm weather" },
-    SpaceIcon { name: "cloud-slash", search: "cloud-slash cloud slash serverless backup storage sync disabled system" },
-    SpaceIcon { name: "cloud-snow", search: "cloud-snow cloud snow meteorology cloudy snowy snowing stormy snowstorm weather" },
-    SpaceIcon { name: "cloud-sun", search: "cloud-sun cloud sun meteorology cloudy partly cloudy partly sunny weather" },
-    SpaceIcon { name: "cloud-warning", search: "cloud-warning cloud warning serverless backup storage errors system" },
-    SpaceIcon { name: "cloud-x", search: "cloud-x cloud x serverless backup storage errors system" },
-    SpaceIcon { name: "clover", search: "clover *new* four leaf clover plants luck lucky irish nature" },
-    SpaceIcon { name: "club", search: "club clubs suits cards gambling casino gaming games" },
-    SpaceIcon { name: "coat-hanger", search: "coat-hanger coat hanger clothing clothes closet commerce objects" },
-    SpaceIcon { name: "coda-logo", search: "coda-logo coda logo project management productivity documentation wiki logos brand" },
-    SpaceIcon { name: "code", search: "code angle brackets angle braces snippets development editor coding programming developer engineering software dev" },
-    SpaceIcon { name: "code-block", search: "code-block code block angle brackets angle braces snippets development editor" },
-    SpaceIcon { name: "code-simple", search: "code-simple code simple angle brackets angle braces snippets development editor" },
-    SpaceIcon { name: "codepen-logo", search: "codepen-logo codepen logo ide logos brand development" },
-    SpaceIcon { name: "codesandbox-logo", search: "codesandbox-logo codesandbox logo ide logos brand development" },
-    SpaceIcon { name: "coffee", search: "coffee tea java beverages drinks cafe cup mug espresso cappuccino latte places locations bars restaurants food dining commerce objects map cafe break morning focus food drink" },
-    SpaceIcon { name: "coffee-bean", search: "coffee-bean coffee bean *new* tea java beverages drinks cafe cup mug espresso cappuccino latte places locations bars restaurants food dining commerce map nature" },
-    SpaceIcon { name: "coin", search: "coin coins cents change money currency payment paying purchase price sell commerce finance" },
-    SpaceIcon { name: "coin-vertical", search: "coin-vertical coin vertical cents change money currency payment paying purchase price sell commerce finance" },
-    SpaceIcon { name: "coins", search: "coins cents change money currency payment paying purchase price sell commerce finance" },
-    SpaceIcon { name: "columns", search: "columns 2 shapes polygons box stack list table cards design" },
-    SpaceIcon { name: "columns-plus-left", search: "columns-plus-left columns plus left *new* 2 shapes polygons box stack list table cards prepend insert design" },
-    SpaceIcon { name: "columns-plus-right", search: "columns-plus-right columns plus right *new* 2 shapes polygons box stack list table cards append insert design" },
-    SpaceIcon { name: "command", search: "command apple keyboard shortcut modifier looped square bowen knot saint john's arms editor system" },
-    SpaceIcon { name: "compass", search: "compass navigation directions maps safari apple map objects" },
-    SpaceIcon { name: "compass-rose", search: "compass-rose compass rose *new* navigation directions maps cardinal cartography map objects" },
-    SpaceIcon { name: "compass-tool", search: "compass-tool compass tool drawing geometry trigonometry degrees radians measurement protractor compass arc design objects" },
-    SpaceIcon { name: "computer-tower", search: "computer-tower computer tower desktop pc imac development objects" },
-    SpaceIcon { name: "confetti", search: "confetti tada party emoji communication" },
-    SpaceIcon { name: "contactless-payment", search: "contactless-payment contactless payment purchase credit card nfc commerce" },
-    SpaceIcon { name: "control", search: "control ctrl key keyboard shortcut caret system" },
-    SpaceIcon { name: "cookie", search: "cookie privacy dessert food dining map objects development" },
-    SpaceIcon { name: "cooking-pot", search: "cooking-pot cooking pot stew kitchen steaming restaurants food dining objects commerce food cooking kitchen recipes meals" },
-    SpaceIcon { name: "copy", search: "copy duplicated copied clipboard editor system" },
-    SpaceIcon { name: "copy-simple", search: "copy-simple copy simple duplicated copied clipboard editor system" },
-    SpaceIcon { name: "copyleft", search: "copyleft 🄯 intellectual property copr. symbol commerce media" },
-    SpaceIcon { name: "copyright", search: "copyright © intellectual property copr. symbol commerce media" },
-    SpaceIcon { name: "corners-in", search: "corners-in corners in *updated* collapse windowed minimized system" },
-    SpaceIcon { name: "corners-out", search: "corners-out corners out *updated* expand fullscreen maximized system" },
-    SpaceIcon { name: "couch", search: "couch furniture seat objects commerce" },
-    SpaceIcon { name: "court-basketball", search: "court-basketball court basketball *new* sports nba games health map" },
-    SpaceIcon { name: "cow", search: "cow *new* animals livestock beef bull milk dairy commerce nature" },
-    SpaceIcon { name: "cowboy-hat", search: "cowboy-hat cowboy hat *new* clothes clothing stetson commerce objects" },
-    SpaceIcon { name: "cpu", search: "cpu processor microchip computer circuit development" },
-    SpaceIcon { name: "crane", search: "crane *new* construction industry commerce development" },
-    SpaceIcon { name: "crane-tower", search: "crane-tower crane tower *new* construction industry commerce development" },
-    SpaceIcon { name: "credit-card", search: "credit-card credit card debit visa mastercard money payment paying purchase swipe commerce finance" },
-    SpaceIcon { name: "cricket", search: "cricket *new* sports ball bat games health" },
-    SpaceIcon { name: "crop", search: "crop photography clip screenshots design editor" },
-    SpaceIcon { name: "cross", search: "cross dagger crucifix christ christianity religion worship symbol design communication" },
-    SpaceIcon { name: "crosshair", search: "crosshair geolocation gps aiming targeting map system" },
-    SpaceIcon { name: "crosshair-simple", search: "crosshair-simple crosshair simple geolocation gps aiming targeting map system" },
-    SpaceIcon { name: "crown", search: "crown *updated* king queen royalty monarch ruler leader chess games objects" },
-    SpaceIcon { name: "crown-cross", search: "crown-cross crown cross *new* king queen royalty monarch ruler leader chess games objects" },
-    SpaceIcon { name: "crown-simple", search: "crown-simple crown simple *updated* king queen royalty monarch ruler leader chess games objects" },
-    SpaceIcon { name: "cube", search: "cube square box 3d volume blocks design games objects" },
-    SpaceIcon { name: "cube-focus", search: "cube-focus cube focus augmented reality ar virual reality vr 3d scan games objects" },
-    SpaceIcon { name: "cube-transparent", search: "cube-transparent cube transparent square box 3d volume blocks necker design games objects" },
-    SpaceIcon { name: "currency-btc", search: "currency-btc currency btc money btc bitcoin crypto cryptocurrency payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-circle-dollar", search: "currency-circle-dollar currency circle dollar money usd payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-cny", search: "currency-cny currency cny money yuan payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-dollar", search: "currency-dollar currency dollar money usd payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-dollar-simple", search: "currency-dollar-simple currency dollar simple money usd payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-eth", search: "currency-eth currency eth money ethereum crypto cryptocurrency payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-eur", search: "currency-eur currency eur money euros payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-gbp", search: "currency-gbp currency gbp money pounds sterling payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-inr", search: "currency-inr currency inr money rupees payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-jpy", search: "currency-jpy currency jpy money yen payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-krw", search: "currency-krw currency krw money won payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-kzt", search: "currency-kzt currency kzt money kazakhstan tenge payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-ngn", search: "currency-ngn currency ngn money nigeria naira payment paying purchase commerce finance" },
-    SpaceIcon { name: "currency-rub", search: "currency-rub currency rub money rubles payment paying purchase commerce finance" },
-    SpaceIcon { name: "cursor", search: "cursor pointer arrowhead mouse click design system" },
-    SpaceIcon { name: "cursor-click", search: "cursor-click cursor click pointer arrowhead mouse design system" },
-    SpaceIcon { name: "cursor-text", search: "cursor-text cursor text i-beam input select editor system" },
-    SpaceIcon { name: "cylinder", search: "cylinder shapes tube design" },
-    SpaceIcon { name: "database", search: "database saved saving archived archiving archival hard disk storage hdd servers databases development system" },
-    SpaceIcon { name: "desk", search: "desk *new* furniture workspace table commerce objects office" },
-    SpaceIcon { name: "desktop", search: "desktop computer pc imac tower development objects" },
-    SpaceIcon { name: "desktop-tower", search: "desktop-tower desktop tower *updated* computer pc imac development objects" },
-    SpaceIcon { name: "detective", search: "detective incognito police law enforcement spy secret people system" },
-    SpaceIcon { name: "dev-to-logo", search: "dev-to-logo dev to logo reading writing social media logos brand development" },
-    SpaceIcon { name: "device-mobile", search: "device-mobile device mobile cellphone cellular objects" },
-    SpaceIcon { name: "device-mobile-camera", search: "device-mobile-camera device mobile camera cellphone cellular objects" },
-    SpaceIcon { name: "device-mobile-slash", search: "device-mobile-slash device mobile slash *new* cellphone cellular objects system" },
-    SpaceIcon { name: "device-mobile-speaker", search: "device-mobile-speaker device mobile speaker cellphone cellular objects" },
-    SpaceIcon { name: "device-rotate", search: "device-rotate device rotate *new* orientation landscape portrait spin flip objects system" },
-    SpaceIcon { name: "device-tablet", search: "device-tablet device tablet cellphone cellular ipad phablet objects" },
-    SpaceIcon { name: "device-tablet-camera", search: "device-tablet-camera device tablet camera cellphone cellular ipad phablet objects" },
-    SpaceIcon { name: "device-tablet-speaker", search: "device-tablet-speaker device tablet speaker cellphone cellular ipad phablet objects" },
-    SpaceIcon { name: "devices", search: "devices responsive cellphone cellular tablet desktop objects" },
-    SpaceIcon { name: "diamond", search: "diamond rectangle shapes polygons diamonds suits cards gambling casino gaming design games" },
-    SpaceIcon { name: "diamonds-four", search: "diamonds-four diamonds four shapes grid component design" },
-    SpaceIcon { name: "dice-five", search: "dice-five dice five die rolling gamble gambling casino gaming 5 games objects" },
-    SpaceIcon { name: "dice-four", search: "dice-four dice four die rolling gamble gambling casino gaming 4 games objects" },
-    SpaceIcon { name: "dice-one", search: "dice-one dice one die rolling gamble gambling casino gaming 1 games objects" },
-    SpaceIcon { name: "dice-six", search: "dice-six dice six die rolling gamble gambling casino gaming 6 games objects" },
-    SpaceIcon { name: "dice-three", search: "dice-three dice three die rolling gamble gambling casino gaming 3 games objects" },
-    SpaceIcon { name: "dice-two", search: "dice-two dice two die rolling gamble gambling casino gaming 2 games objects" },
-    SpaceIcon { name: "disc", search: "disc cd-rom compact disk album record development media objects" },
-    SpaceIcon { name: "disco-ball", search: "disco-ball disco ball *new* danging club 70s games map objects" },
-    SpaceIcon { name: "discord-logo", search: "discord-logo discord logo logos messages messaging chat brand communication" },
-    SpaceIcon { name: "divide", search: "divide division divisor dividend quotient mathematics arithmetic calculator development finance" },
-    SpaceIcon { name: "dna", search: "dna double helix gene genetics health nature" },
-    SpaceIcon { name: "dog", search: "dog pets animals puppy nature" },
-    SpaceIcon { name: "door", search: "door entrance exit objects" },
-    SpaceIcon { name: "door-open", search: "door-open door open entrance exit objects" },
-    SpaceIcon { name: "dot", search: "dot dots circles shapes polygons system" },
-    SpaceIcon { name: "dot-outline", search: "dot-outline dot outline dots circles shapes polygons system" },
-    SpaceIcon { name: "dots-nine", search: "dots-nine dots nine grid circles shapes polygons 9 design" },
-    SpaceIcon { name: "dots-six", search: "dots-six dots six *updated* drag handle knurling circles shapes polygons 6 system" },
-    SpaceIcon { name: "dots-six-vertical", search: "dots-six-vertical dots six vertical *updated* drag handle knurling circles shapes polygons 6 system" },
-    SpaceIcon { name: "dots-three", search: "dots-three dots three menu overflow circles shapes polygons 3 ellipsis ellipses more system" },
-    SpaceIcon { name: "dots-three-circle", search: "dots-three-circle dots three circle menu overflow circles shapes polygons 3 ellipsis ellipses more system" },
-    SpaceIcon { name: "dots-three-circle-vertical", search: "dots-three-circle-vertical dots three circle vertical menu overflow circles shapes polygons 3 ellipsis ellipses more system" },
-    SpaceIcon { name: "dots-three-outline", search: "dots-three-outline dots three outline menu overflow circles shapes polygons 3 ellipsis ellipses more system" },
-    SpaceIcon { name: "dots-three-outline-vertical", search: "dots-three-outline-vertical dots three outline vertical menu overflow circles shapes polygons 3 ellipsis ellipses more system" },
-    SpaceIcon { name: "dots-three-vertical", search: "dots-three-vertical dots three vertical menu overflow circles shapes polygons 3 ellipsis ellipses more system" },
-    SpaceIcon { name: "download", search: "download saved saving archived archiving archival downloaded downloading hard drive disk system" },
-    SpaceIcon { name: "download-simple", search: "download-simple download simple *updated* saved saving archived archiving archival downloaded downloading hard drive disk import system" },
-    SpaceIcon { name: "dress", search: "dress clothes clothing commerce objects" },
-    SpaceIcon { name: "dresser", search: "dresser *new* furniture bedroom storage drawers wardrobe commerce objects" },
-    SpaceIcon { name: "dribbble-logo", search: "dribbble-logo dribbble logo logos round basketball sports design brand" },
-    SpaceIcon { name: "drone", search: "drone *new* aerial uav photography remote games objects development" },
-    SpaceIcon { name: "drop", search: "drop droplet teardrop raindrop raining meteorology water blur nature weather" },
-    SpaceIcon { name: "drop-half", search: "drop-half drop half droplet teardrop raindrop humidity water contrast brightness design editor nature weather" },
-    SpaceIcon { name: "drop-half-bottom", search: "drop-half-bottom drop half bottom droplet teardrop raindrop humidity water contrast brightness design editor nature weather" },
-    SpaceIcon { name: "drop-simple", search: "drop-simple drop simple *new* droplet teardrop raindrop raining humidity meteorology water blur design editor nature weather" },
-    SpaceIcon { name: "drop-slash", search: "drop-slash drop slash *new* droplet teardrop raindrop raining humidity meteorology water blur disabled design editor nature weather" },
-    SpaceIcon { name: "dropbox-logo", search: "dropbox-logo dropbox logo cloud storage backup logos brand" },
-    SpaceIcon { name: "ear", search: "ear hearing audio sound media system" },
-    SpaceIcon { name: "ear-slash", search: "ear-slash ear slash hearing audio sound mute accessible media system" },
-    SpaceIcon { name: "egg", search: "egg chicken food meal baby hatch commerce nature" },
-    SpaceIcon { name: "egg-crack", search: "egg-crack egg crack chicken food meal baby hatch break commerce nature" },
-    SpaceIcon { name: "eject", search: "eject disconnect media" },
-    SpaceIcon { name: "eject-simple", search: "eject-simple eject simple disconnect media" },
-    SpaceIcon { name: "elevator", search: "elevator lift objects map" },
-    SpaceIcon { name: "empty", search: "empty *new* ∅ empty set member mathematics arithmetic calculator null finance development" },
-    SpaceIcon { name: "engine", search: "engine *updated* motor repair vehicles automobile map objects" },
-    SpaceIcon { name: "envelope", search: "envelope mail email send sent message post letter communication" },
-    SpaceIcon { name: "envelope-open", search: "envelope-open envelope open mail email send sent message read post letter communication" },
-    SpaceIcon { name: "envelope-simple", search: "envelope-simple envelope simple mail email send sent message post letter communication" },
-    SpaceIcon { name: "envelope-simple-open", search: "envelope-simple-open envelope simple open mail email send sent message read post letter communication" },
-    SpaceIcon { name: "equalizer", search: "equalizer music audio meter volume spectrum eq deezer media system" },
-    SpaceIcon { name: "equals", search: "equals = equality equivalent equivalence mathematics arithmetic calculator development finance" },
-    SpaceIcon { name: "eraser", search: "eraser write writing editing undo deleted design editor" },
-    SpaceIcon { name: "escalator-down", search: "escalator-down escalator down stairs map objects" },
-    SpaceIcon { name: "escalator-up", search: "escalator-up escalator up stairs map objects" },
-    SpaceIcon { name: "exam", search: "exam text examination paper school grade objects" },
-    SpaceIcon { name: "exclamation-mark", search: "exclamation-mark exclamation mark *new* ! alert warning caution interjection punctuation symbol system" },
-    SpaceIcon { name: "exclude", search: "exclude venn-diagram difference intersection design editor" },
-    SpaceIcon { name: "exclude-square", search: "exclude-square exclude square venn-diagram difference intersection design editor" },
-    SpaceIcon { name: "export", search: "export share send to arrows communication system" },
-    SpaceIcon { name: "eye", search: "eye visible hidden show hide visibility view design editor" },
-    SpaceIcon { name: "eye-closed", search: "eye-closed eye closed visible hidden show hide visibility view invisible private design editor" },
-    SpaceIcon { name: "eye-slash", search: "eye-slash eye slash visible hidden show hide visibility view invisible eyelashes disabled private design editor" },
-    SpaceIcon { name: "eyedropper", search: "eyedropper colors color picker sample arts design editor objects" },
-    SpaceIcon { name: "eyedropper-sample", search: "eyedropper-sample eyedropper sample colors color picker arts design editor objects" },
-    SpaceIcon { name: "eyeglasses", search: "eyeglasses vision spectacles health objects" },
-    SpaceIcon { name: "eyes", search: "eyes *new* look glance people" },
-    SpaceIcon { name: "face-mask", search: "face-mask face mask ppe facemask covid-19 coronavirus flu cold health" },
-    SpaceIcon { name: "facebook-logo", search: "facebook-logo facebook logo logos social media brand communication" },
-    SpaceIcon { name: "factory", search: "factory industry manufacture buildings places locations commerce map" },
-    SpaceIcon { name: "faders", search: "faders music audio sliders filters equalizer volume settings preferences media system" },
-    SpaceIcon { name: "faders-horizontal", search: "faders-horizontal faders horizontal music audio sliders filters equalizer volume settings preferences media system" },
-    SpaceIcon { name: "fallout-shelter", search: "fallout-shelter fallout shelter *new* radiation radioactive nuclear bunker contamination quarantine toxic danger caution health" },
-    SpaceIcon { name: "fan", search: "fan desk fan air conditioning commerce objects" },
-    SpaceIcon { name: "farm", search: "farm *new* farmer field farming agriculture commerce nature map" },
-    SpaceIcon { name: "fast-forward", search: "fast-forward fast forward audio music seek scrub scan ahead skip media system" },
-    SpaceIcon { name: "fast-forward-circle", search: "fast-forward-circle fast forward circle audio music seek scrub scan ahead skip media system" },
-    SpaceIcon { name: "feather", search: "feather bird nature objects" },
-    SpaceIcon { name: "fediverse-logo", search: "fediverse-logo fediverse logo *new* social media decentralized brand communication" },
-    SpaceIcon { name: "figma-logo", search: "figma-logo figma logo *updated* logos drawing art illustration ui interface prototype prototyping brand design" },
-    SpaceIcon { name: "file", search: "file documents files save write page office editor" },
-    SpaceIcon { name: "file-archive", search: "file-archive file archive documents zip compression system office editor" },
-    SpaceIcon { name: "file-arrow-down", search: "file-arrow-down file arrow down documents files save write download directional pointer pointing arrowhead office editor" },
-    SpaceIcon { name: "file-arrow-up", search: "file-arrow-up file arrow up documents files save write upload directional pointer pointing arrowhead office editor" },
-    SpaceIcon { name: "file-audio", search: "file-audio file audio documents music sound office editor media" },
-    SpaceIcon { name: "file-c", search: "file-c file c *new* documents code office editor development" },
-    SpaceIcon { name: "file-c-sharp", search: "file-c-sharp file c sharp *new* documents code c# office editor development" },
-    SpaceIcon { name: "file-cloud", search: "file-cloud file cloud documents sync office editor system" },
-    SpaceIcon { name: "file-code", search: "file-code file code documents office editor development" },
-    SpaceIcon { name: "file-cpp", search: "file-cpp file cpp *new* documents code c++ office editor development" },
-    SpaceIcon { name: "file-css", search: "file-css file css documents code office editor development" },
-    SpaceIcon { name: "file-csv", search: "file-csv file csv documents data office editor" },
-    SpaceIcon { name: "file-dashed", search: "file-dashed file dashed documents files browse draft open dotted office editor" },
-    SpaceIcon { name: "file-doc", search: "file-doc file doc documents word microsoft office editor" },
-    SpaceIcon { name: "file-html", search: "file-html file html *updated* documents code office editor development" },
-    SpaceIcon { name: "file-image", search: "file-image file image documents pictures photograph office editor media" },
-    SpaceIcon { name: "file-ini", search: "file-ini file ini *new* documents office editor development" },
-    SpaceIcon { name: "file-jpg", search: "file-jpg file jpg documents pictures photograph jpeg office editor media" },
-    SpaceIcon { name: "file-js", search: "file-js file js documents code javascript office editor development" },
-    SpaceIcon { name: "file-jsx", search: "file-jsx file jsx documents code javascript office editor development" },
-    SpaceIcon { name: "file-lock", search: "file-lock file lock documents secure locked private office editor system" },
-    SpaceIcon { name: "file-magnifying-glass", search: "file-magnifying-glass file magnifying glass documents files search find locate browse missing office editor" },
-    SpaceIcon { name: "file-md", search: "file-md file md *new* documents notes markdown office editor development" },
-    SpaceIcon { name: "file-minus", search: "file-minus file minus documents files delete write remove - office editor" },
-    SpaceIcon { name: "file-pdf", search: "file-pdf file pdf documents files acrobat office editor" },
-    SpaceIcon { name: "file-plus", search: "file-plus file plus documents files save write add new create + office editor" },
-    SpaceIcon { name: "file-png", search: "file-png file png documents pictures photograph office editor media" },
-    SpaceIcon { name: "file-ppt", search: "file-ppt file ppt documents powerpoint microsoft office editor" },
-    SpaceIcon { name: "file-py", search: "file-py file py *new* documents code python office editor development" },
-    SpaceIcon { name: "file-rs", search: "file-rs file rs documents code rust office editor development" },
-    SpaceIcon { name: "file-sql", search: "file-sql file sql documents database system development" },
-    SpaceIcon { name: "file-svg", search: "file-svg file svg documents images vector system media" },
-    SpaceIcon { name: "file-text", search: "file-text file text documents files save write office editor" },
-    SpaceIcon { name: "file-ts", search: "file-ts file ts documents code typescript office editor development" },
-    SpaceIcon { name: "file-tsx", search: "file-tsx file tsx documents code typescript office editor development" },
-    SpaceIcon { name: "file-txt", search: "file-txt file txt *new* documents office editor development" },
-    SpaceIcon { name: "file-video", search: "file-video file video documents movie office editor media" },
-    SpaceIcon { name: "file-vue", search: "file-vue file vue documents code office editor development" },
-    SpaceIcon { name: "file-x", search: "file-x file x documents files cancelled deleted removed errors office editor" },
-    SpaceIcon { name: "file-xls", search: "file-xls file xls documents excel microsoft office editor" },
-    SpaceIcon { name: "file-zip", search: "file-zip file zip documents archive compression office editor system" },
-    SpaceIcon { name: "files", search: "files documents open library office editor" },
-    SpaceIcon { name: "film-reel", search: "film-reel film reel videography films movies recording media objects movies cinema video entertainment watch" },
-    SpaceIcon { name: "film-script", search: "film-script film script screenplay movie office media" },
-    SpaceIcon { name: "film-slate", search: "film-slate film slate *updated* clapper movie media objects" },
-    SpaceIcon { name: "film-strip", search: "film-strip film strip camera photography darkroom movie analog media" },
-    SpaceIcon { name: "fingerprint", search: "fingerprint security secured authentication authenticated login locked biometrics encrypted encryption system" },
-    SpaceIcon { name: "fingerprint-simple", search: "fingerprint-simple fingerprint simple security secured authentication authenticated login locked biometrics encrypted encryption system" },
-    SpaceIcon { name: "finn-the-human", search: "finn-the-human finn the human adventure time cartoons television tv character games" },
-    SpaceIcon { name: "fire", search: "fire flame burning match lighter nature weather" },
-    SpaceIcon { name: "fire-extinguisher", search: "fire-extinguisher fire extinguisher safety prevention emergency hazard danger caution objects" },
-    SpaceIcon { name: "fire-simple", search: "fire-simple fire simple flame burning match lighter nature weather" },
-    SpaceIcon { name: "fire-truck", search: "fire-truck fire truck *new* first-aid emt medical medicine injury safety emergency firefighter health" },
-    SpaceIcon { name: "first-aid", search: "first-aid first aid hospital cross medical medicine injury safety emergency doctor health" },
-    SpaceIcon { name: "first-aid-kit", search: "first-aid-kit first aid kit bandages medical medicine injury safety emergency doctor health health medical emergency care hospital" },
-    SpaceIcon { name: "fish", search: "fish animals pets food seafood restaurants dining nature commerce" },
-    SpaceIcon { name: "fish-simple", search: "fish-simple fish simple animals pets food seafood restaurants dining nature commerce" },
-    SpaceIcon { name: "flag", search: "flag country countries finished completed flags objects map system" },
-    SpaceIcon { name: "flag-banner", search: "flag-banner flag banner ribbon country countries finished completed flags swallowtail objects map system" },
-    SpaceIcon { name: "flag-banner-fold", search: "flag-banner-fold flag banner fold *new* ribbon country countries finished completed flags swallowtail objects map system" },
-    SpaceIcon { name: "flag-checkered", search: "flag-checkered flag checkered flags race racing finish line map objects games" },
-    SpaceIcon { name: "flag-pennant", search: "flag-pennant flag pennant flags race sports team objects map system games" },
-    SpaceIcon { name: "flame", search: "flame fire burning match lighter nature weather" },
-    SpaceIcon { name: "flashlight", search: "flashlight torch find search locate system objects" },
-    SpaceIcon { name: "flask", search: "flask beaker science chemistry experiment erlenmeyer development nature objects" },
-    SpaceIcon { name: "flip-horizontal", search: "flip-horizontal flip horizontal *new* mirror rotate invert design editor" },
-    SpaceIcon { name: "flip-vertical", search: "flip-vertical flip vertical *new* mirror rotate invert design editor" },
-    SpaceIcon { name: "floppy-disk", search: "floppy-disk floppy disk diskette directory directories folders documents files save write office editor system" },
-    SpaceIcon { name: "floppy-disk-back", search: "floppy-disk-back floppy disk back *updated* diskette directory directories folders documents files save write office editor system" },
-    SpaceIcon { name: "flow-arrow", search: "flow-arrow flow arrow *updated* flowchart arrowhead arrows design office" },
-    SpaceIcon { name: "flower", search: "flower plants green environmental nature" },
-    SpaceIcon { name: "flower-lotus", search: "flower-lotus flower lotus plants green environmental spirituality nature" },
-    SpaceIcon { name: "flower-tulip", search: "flower-tulip flower tulip plants green environmental nature" },
-    SpaceIcon { name: "flying-saucer", search: "flying-saucer flying saucer ufo space aliens extra terrestrial sci-fi games objects" },
-    SpaceIcon { name: "folder", search: "folder directory directories files folders office editor system files folder projects organization archive" },
-    SpaceIcon { name: "folder-dashed", search: "folder-dashed folder dashed directory directories files folders missing temporary dotted office editor system" },
-    SpaceIcon { name: "folder-lock", search: "folder-lock folder lock directory directories files folders private secure office editor system" },
-    SpaceIcon { name: "folder-minus", search: "folder-minus folder minus directory directories files delete write remove - office editor system" },
-    SpaceIcon { name: "folder-open", search: "folder-open folder open directory directories files folders load office editor system" },
-    SpaceIcon { name: "folder-plus", search: "folder-plus folder plus directory directories files save write add new create + office editor system" },
-    SpaceIcon { name: "folder-simple", search: "folder-simple folder simple directory directories files folders office editor system" },
-    SpaceIcon { name: "folder-simple-dashed", search: "folder-simple-dashed folder simple dashed directory directories files folders missing temporary dotted office editor system" },
-    SpaceIcon { name: "folder-simple-lock", search: "folder-simple-lock folder simple lock directory directories files folders private secure office editor system" },
-    SpaceIcon { name: "folder-simple-minus", search: "folder-simple-minus folder simple minus directory directories files delete write remove - office editor system" },
-    SpaceIcon { name: "folder-simple-plus", search: "folder-simple-plus folder simple plus directory directories files save write add new create + office editor system" },
-    SpaceIcon { name: "folder-simple-star", search: "folder-simple-star folder simple star directory directories files folders favorite starred office editor system" },
-    SpaceIcon { name: "folder-simple-user", search: "folder-simple-user folder simple user directory directories files folders personal office editor system" },
-    SpaceIcon { name: "folder-star", search: "folder-star folder star directory directories files folders favorite starred office editor system" },
-    SpaceIcon { name: "folder-user", search: "folder-user folder user directory directories files folders personal office editor system" },
-    SpaceIcon { name: "folders", search: "folders directory directories files copy copied duplicated office editor system" },
-    SpaceIcon { name: "football", search: "football sports american football nfl games health objects" },
-    SpaceIcon { name: "football-helmet", search: "football-helmet football helmet *new* sports american football nfl games health objects" },
-    SpaceIcon { name: "footprints", search: "footprints path trail walk route hike hiking health map" },
-    SpaceIcon { name: "fork-knife", search: "fork-knife fork knife food meal eating restaurants dining utensils commerce map objects food restaurant dining recipes cooking meals" },
-    SpaceIcon { name: "four-k", search: "four-k four k *new* uhd resolution video media" },
-    SpaceIcon { name: "frame-corners", search: "frame-corners frame corners expand fullscreen maximized resize windowed capture system" },
-    SpaceIcon { name: "framer-logo", search: "framer-logo framer logo logos interface ui motion prototype prototyping brand design" },
-    SpaceIcon { name: "function", search: "function mathematics arithmetic f-stop development" },
-    SpaceIcon { name: "funnel", search: "funnel filters refine sorting editor objects" },
-    SpaceIcon { name: "funnel-simple", search: "funnel-simple funnel simple filters refine sorting editor objects" },
-    SpaceIcon { name: "funnel-simple-x", search: "funnel-simple-x funnel simple x *new* filters refine sorting editor objects" },
-    SpaceIcon { name: "funnel-x", search: "funnel-x funnel x *new* filters refine sorting editor objects" },
-    SpaceIcon { name: "game-controller", search: "game-controller game controller gaming video games nintendo switch sony playstation microsoft xbox games media objects games gaming play entertainment fun" },
-    SpaceIcon { name: "garage", search: "garage vehicles automobile buildings transportation commerce map" },
-    SpaceIcon { name: "gas-can", search: "gas-can gas can jerrycan petrol fuel gasoline map objects" },
-    SpaceIcon { name: "gas-pump", search: "gas-pump gas pump gas station petrol fuel gasoline map objects" },
-    SpaceIcon { name: "gauge", search: "gauge dashboard meter speed speedometer odometer performance development objects system" },
-    SpaceIcon { name: "gavel", search: "gavel judge justice legal law court hammer government commerce objects" },
-    SpaceIcon { name: "gear", search: "gear 8 settings setup preferences cogs gears machinery mechanical system" },
-    SpaceIcon { name: "gear-fine", search: "gear-fine gear fine setup preferences cogs gears machinery mechanical system" },
-    SpaceIcon { name: "gear-six", search: "gear-six gear six 6 settings setup preferences cogs gears machinery mechanical system" },
-    SpaceIcon { name: "gender-female", search: "gender-female gender female woman feminine venus people" },
-    SpaceIcon { name: "gender-intersex", search: "gender-intersex gender intersex transgender non-binary people" },
-    SpaceIcon { name: "gender-male", search: "gender-male gender male man masculine mars people" },
-    SpaceIcon { name: "gender-neuter", search: "gender-neuter gender neuter agender non-binary asexual people" },
-    SpaceIcon { name: "gender-nonbinary", search: "gender-nonbinary gender nonbinary intersex non-binary people" },
-    SpaceIcon { name: "gender-transgender", search: "gender-transgender gender transgender intersex non-binary people" },
-    SpaceIcon { name: "ghost", search: "ghost pac-man spirit scary halloween games objects" },
-    SpaceIcon { name: "gif", search: "gif gifs .gif giphy media" },
-    SpaceIcon { name: "gift", search: "gift presents holiday birthday commerce objects" },
-    SpaceIcon { name: "git-branch", search: "git-branch git branch *updated* github vcs source control version control versioning branches development" },
-    SpaceIcon { name: "git-commit", search: "git-commit git commit github vcs source control version control versioning commits development" },
-    SpaceIcon { name: "git-diff", search: "git-diff git diff *updated* github vcs source control version control versioning difference compare development" },
-    SpaceIcon { name: "git-fork", search: "git-fork git fork *updated* github vcs source control version control versioning split development" },
-    SpaceIcon { name: "git-merge", search: "git-merge git merge *updated* github vcs source control version control versioning split development" },
-    SpaceIcon { name: "git-pull-request", search: "git-pull-request git pull request *updated* github vcs source control version control versioning merge request development" },
-    SpaceIcon { name: "github-logo", search: "github-logo github logo octocat vcs source control version control versioning branches development brand" },
-    SpaceIcon { name: "gitlab-logo", search: "gitlab-logo gitlab logo vcs source control version control versioning branches brand development" },
-    SpaceIcon { name: "gitlab-logo-simple", search: "gitlab-logo-simple gitlab logo simple vcs source control version control versioning branches brand development" },
-    SpaceIcon { name: "globe", search: "globe world earth global planet circle round internationalization i18n languages country countries geography internet map" },
-    SpaceIcon { name: "globe-hemisphere-east", search: "globe-hemisphere-east globe hemisphere east world earth global planet circle round internationalization i18n languages country countries geography europe africa asia australia map" },
-    SpaceIcon { name: "globe-hemisphere-west", search: "globe-hemisphere-west globe hemisphere west world earth global planet circle round internationalization i18n languages country countries geography north america south america map" },
-    SpaceIcon { name: "globe-simple", search: "globe-simple globe simple world earth global planet circle round internationalization i18n languages country countries geography map" },
-    SpaceIcon { name: "globe-simple-x", search: "globe-simple-x globe simple x *new* world earth global planet circle round internationalization i18n languages country countries geography internet map" },
-    SpaceIcon { name: "globe-stand", search: "globe-stand globe stand world global planet circle round internationalization i18n languages country countries geography map" },
-    SpaceIcon { name: "globe-x", search: "globe-x globe x *new* world earth global planet circle round internationalization i18n languages country countries geography internet map" },
-    SpaceIcon { name: "goggles", search: "goggles swim swimming sports exercise olympics aquatics health objects" },
-    SpaceIcon { name: "golf", search: "golf *new* sports pga tee ball games health objects" },
-    SpaceIcon { name: "goodreads-logo", search: "goodreads-logo goodreads logo *updated* reading books social media logos brand" },
-    SpaceIcon { name: "google-cardboard-logo", search: "google-cardboard-logo google cardboard logo virtual reality vr logos brand" },
-    SpaceIcon { name: "google-chrome-logo", search: "google-chrome-logo google chrome logo web browsers internet brand" },
-    SpaceIcon { name: "google-drive-logo", search: "google-drive-logo google drive logo cloud storage backup logos brand" },
-    SpaceIcon { name: "google-logo", search: "google-logo google logo logos search engine phone mobile android brand" },
-    SpaceIcon { name: "google-photos-logo", search: "google-photos-logo google photos logo album pictures photography brand media" },
-    SpaceIcon { name: "google-play-logo", search: "google-play-logo google play logo logos games apps applications play store app store phone mobile android brand system media" },
-    SpaceIcon { name: "google-podcasts-logo", search: "google-podcasts-logo google podcasts logo audio brand media" },
-    SpaceIcon { name: "gps", search: "gps *new* geolocation location navigation map system" },
-    SpaceIcon { name: "gps-fix", search: "gps-fix gps fix *new* geolocation location navigation map system" },
-    SpaceIcon { name: "gps-slash", search: "gps-slash gps slash *new* geolocation location navigation disabled map system" },
-    SpaceIcon { name: "gradient", search: "gradient fade ombre opacity design" },
-    SpaceIcon { name: "graduation-cap", search: "graduation-cap graduation cap classroom teacher education school college university degree graduate hat map objects school university college learning study education" },
-    SpaceIcon { name: "grains", search: "grains wheat gluten farm farming agriculture commerce nature" },
-    SpaceIcon { name: "grains-slash", search: "grains-slash grains slash gluten-free wheat gluten farm farming agriculture commerce" },
-    SpaceIcon { name: "graph", search: "graph nodes tree office development" },
-    SpaceIcon { name: "graphics-card", search: "graphics-card graphics card *new* microchip computer circuit development" },
-    SpaceIcon { name: "greater-than", search: "greater-than greater than *new* > gt comparison mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "greater-than-or-equal", search: "greater-than-or-equal greater than or equal *new* ≥ gte comparison mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "grid-four", search: "grid-four grid four 4 apps applications squares tiles cells tables tabular spreadsheets excel design system" },
-    SpaceIcon { name: "grid-nine", search: "grid-nine grid nine 9 apps applications squares tiles cells tables tabular spreadsheets excel design system" },
-    SpaceIcon { name: "guitar", search: "guitar music instrument media objects" },
-    SpaceIcon { name: "hair-dryer", search: "hair-dryer hair dryer *new* blow dryer beauty grooming salon commerce objects" },
-    SpaceIcon { name: "hamburger", search: "hamburger fast food party places locations restaurants food dining commerce map" },
-    SpaceIcon { name: "hammer", search: "hammer tools carpentry construction objects system commerce" },
-    SpaceIcon { name: "hand", search: "hand pointers cursors emoji backhand system people" },
-    SpaceIcon { name: "hand-arrow-down", search: "hand-arrow-down hand arrow down *new* take receive remove withdraw emoji people commerce finance" },
-    SpaceIcon { name: "hand-arrow-up", search: "hand-arrow-up hand arrow up *new* give insert deposit donation emoji people commerce finance" },
-    SpaceIcon { name: "hand-coins", search: "hand-coins hand coins donation payment money paying purchase people commerce finance" },
-    SpaceIcon { name: "hand-deposit", search: "hand-deposit hand deposit *new* give insert donation atm emoji people commerce finance" },
-    SpaceIcon { name: "hand-eye", search: "hand-eye hand eye *updated* emoji hamsa evil eye people" },
-    SpaceIcon { name: "hand-fist", search: "hand-fist hand fist emoji power protest blm people" },
-    SpaceIcon { name: "hand-grabbing", search: "hand-grabbing hand grabbing pointers cursors emoji drag hold system people" },
-    SpaceIcon { name: "hand-heart", search: "hand-heart hand heart donation care emoji people" },
-    SpaceIcon { name: "hand-palm", search: "hand-palm hand palm pointers cursors emoji palm stop wait hamsa 5 system people" },
-    SpaceIcon { name: "hand-peace", search: "hand-peace hand peace *new* emoji victory people communication" },
-    SpaceIcon { name: "hand-pointing", search: "hand-pointing hand pointing pointers cursors emoji fingers clicks mouse system people" },
-    SpaceIcon { name: "hand-soap", search: "hand-soap hand soap dispenser pump sanitizer disinfectant lotion bottle health objects" },
-    SpaceIcon { name: "hand-swipe-left", search: "hand-swipe-left hand swipe left pointers cursors gesture people system" },
-    SpaceIcon { name: "hand-swipe-right", search: "hand-swipe-right hand swipe right pointers cursors gesture people system" },
-    SpaceIcon { name: "hand-tap", search: "hand-tap hand tap pointers cursors gesture people system" },
-    SpaceIcon { name: "hand-waving", search: "hand-waving hand waving emoji palm wave hello goodbye system people" },
-    SpaceIcon { name: "hand-withdraw", search: "hand-withdraw hand withdraw *new* take remove withdrawal atm emoji people commerce finance" },
-    SpaceIcon { name: "handbag", search: "handbag suitcases valises baggage purses commerce objects" },
-    SpaceIcon { name: "handbag-simple", search: "handbag-simple handbag simple suitcases valises baggage purses commerce objects" },
-    SpaceIcon { name: "hands-clapping", search: "hands-clapping hands clapping emoji clap applause system people" },
-    SpaceIcon { name: "hands-praying", search: "hands-praying hands praying emoji religion worship prayer thanks thank you people religion faith prayer gratitude spiritual" },
-    SpaceIcon { name: "handshake", search: "handshake emoji deal agreement people commerce" },
-    SpaceIcon { name: "hard-drive", search: "hard-drive hard drive saved saving archived archiving archival hard disk storage hdd servers databases system" },
-    SpaceIcon { name: "hard-drives", search: "hard-drives hard drives saved saving archived archiving archival hard disk storage hdd servers databases system" },
-    SpaceIcon { name: "hard-hat", search: "hard-hat hard hat *new* safety construction industry helmet ppe commerce objects development" },
-    SpaceIcon { name: "hash", search: "hash hashtag octothorpe pound sign number sign tic-tac-toe symbol communication" },
-    SpaceIcon { name: "hash-straight", search: "hash-straight hash straight hashtag octothorpe pound sign number sign tic-tac-toe symbol communication" },
-    SpaceIcon { name: "head-circuit", search: "head-circuit head circuit *new* automaton artificial intelligence ai development" },
-    SpaceIcon { name: "headlights", search: "headlights brights high beams map objects" },
-    SpaceIcon { name: "headphones", search: "headphones music audio listening media objects" },
-    SpaceIcon { name: "headset", search: "headset music audio listening gaming voice chat microphone headphones support customer-service call-center media games objects" },
-    SpaceIcon { name: "heart", search: "heart wellness love healthy like favorites favorited suits cards gambling casino gaming emoji communication games health love favorites family relationship personal" },
-    SpaceIcon { name: "heart-break", search: "heart-break heart break love hate crack split divorce emoji communication" },
-    SpaceIcon { name: "heart-half", search: "heart-half heart half wellness love healthy like favorites favorited communication games health" },
-    SpaceIcon { name: "heart-straight", search: "heart-straight heart straight wellness love healthy like favorites favorited suits cards gambling casino gaming emoji communication games health" },
-    SpaceIcon { name: "heart-straight-break", search: "heart-straight-break heart straight break love hate crack split divorce emoji communication" },
-    SpaceIcon { name: "heartbeat", search: "heartbeat wellness healthy ecg ekg vitals monitor health system health wellness medical doctor hospital care" },
-    SpaceIcon { name: "hexagon", search: "hexagon 6 shapes polygons design" },
-    SpaceIcon { name: "high-definition", search: "high-definition high definition *new* hd resolution video media" },
-    SpaceIcon { name: "high-heel", search: "high-heel high heel *updated* pumps clothes clothing shoes commerce objects" },
-    SpaceIcon { name: "highlighter", search: "highlighter *new* marker write writing editing design editor office" },
-    SpaceIcon { name: "highlighter-circle", search: "highlighter-circle highlighter circle write writing editing drawing design editor office" },
-    SpaceIcon { name: "hockey", search: "hockey *new* sports nhl stick puck games health objects" },
-    SpaceIcon { name: "hoodie", search: "hoodie clothes clothing sweatshirt commerce objects" },
-    SpaceIcon { name: "horse", search: "horse animals equestrian chess knight sports games health nature" },
-    SpaceIcon { name: "hospital", search: "hospital *new* places locations medical medicine emergency doctor buildings map health" },
-    SpaceIcon { name: "hourglass", search: "hourglass times timer alarms clock schedule events waiting progress system objects" },
-    SpaceIcon { name: "hourglass-high", search: "hourglass-high hourglass high times timer alarms clock schedule events waiting progress system objects" },
-    SpaceIcon { name: "hourglass-low", search: "hourglass-low hourglass low times timer alarms clock schedule events waiting progress system objects" },
-    SpaceIcon { name: "hourglass-medium", search: "hourglass-medium hourglass medium times timer alarms clock schedule events waiting progress system objects" },
-    SpaceIcon { name: "hourglass-simple", search: "hourglass-simple hourglass simple times timer alarms clock schedule events waiting progress system objects" },
-    SpaceIcon { name: "hourglass-simple-high", search: "hourglass-simple-high hourglass simple high times timer alarms clock schedule events waiting progress system objects" },
-    SpaceIcon { name: "hourglass-simple-low", search: "hourglass-simple-low hourglass simple low times timer alarms clock schedule events waiting progress system objects" },
-    SpaceIcon { name: "hourglass-simple-medium", search: "hourglass-simple-medium hourglass simple medium times timer alarms clock schedule events waiting progress system objects" },
-    SpaceIcon { name: "house", search: "house homes buildings places locations map system home personal family household" },
-    SpaceIcon { name: "house-line", search: "house-line house line *updated* homes buildings places locations map system" },
-    SpaceIcon { name: "house-simple", search: "house-simple house simple homes buildings places locations map system" },
-    SpaceIcon { name: "hurricane", search: "hurricane *new* meteorology cyclone storm disaster wind weather" },
-    SpaceIcon { name: "ice-cream", search: "ice-cream ice cream food dessert cone commerce map objects" },
-    SpaceIcon { name: "identification-badge", search: "identification-badge identification badge license credentials nametag user verification people" },
-    SpaceIcon { name: "identification-card", search: "identification-card identification card license badge credentials nametag user verification people" },
-    SpaceIcon { name: "image", search: "image *updated* pictures photographs photography wallpapers gallery landscape media system" },
-    SpaceIcon { name: "image-broken", search: "image-broken image broken *new* pictures photographs photography wallpapers gallery landscape missing error 404 media system" },
-    SpaceIcon { name: "image-square", search: "image-square image square pictures photographs photography wallpapers gallery landscape media system" },
-    SpaceIcon { name: "images", search: "images *updated* pictures photographs photography wallpapers gallery landscape album media system" },
-    SpaceIcon { name: "images-square", search: "images-square images square pictures photographs photography wallpapers gallery landscape album media system" },
-    SpaceIcon { name: "infinity", search: "infinity infinite lemniscate figure-eight mathematics arithmetic calculator ∞ development finance" },
-    SpaceIcon { name: "info", search: "info information help support system" },
-    SpaceIcon { name: "instagram-logo", search: "instagram-logo instagram logo logos social media photography camera brand communication" },
-    SpaceIcon { name: "intersect", search: "intersect round join union merge combine intersecting intersection design editor" },
-    SpaceIcon { name: "intersect-square", search: "intersect-square intersect square venn-diagram join intersection design editor" },
-    SpaceIcon { name: "intersect-three", search: "intersect-three intersect three venn-diagram join intersection gender pronouns people design editor" },
-    SpaceIcon { name: "intersection", search: "intersection *new* ∩ set member mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "invoice", search: "invoice *new* receipt expense bill commerce finance office" },
-    SpaceIcon { name: "island", search: "island *new* geography beach ocean tropical palm vacation trip locations places map nature beach tropical vacation getaway travel" },
-    SpaceIcon { name: "jar", search: "jar *new* mason jar kitchen pantry canning preserves food condiments commerce objects" },
-    SpaceIcon { name: "jar-label", search: "jar-label jar label *new* mason jar kitchen pantry canning preserves food condiments commerce objects" },
-    SpaceIcon { name: "jeep", search: "jeep *updated* vehicles automobile suv cars trucks wrangler off-road transit transportation traveling map objects" },
-    SpaceIcon { name: "joystick", search: "joystick *new* gaming game controller video games arcade game atari games media objects" },
-    SpaceIcon { name: "kanban", search: "kanban scheduling tasks project management process lean agile office" },
-    SpaceIcon { name: "key", search: "key padlock security secured authentication authenticated login locked encrypted encryption objects system" },
-    SpaceIcon { name: "key-return", search: "key-return key return keyboard enter system" },
-    SpaceIcon { name: "keyboard", search: "keyboard typing type keys input system" },
-    SpaceIcon { name: "keyhole", search: "keyhole lock security secured authentication authenticated login locked encrypted encryption privacy private objects system" },
-    SpaceIcon { name: "knife", search: "knife tools food meal eating restaurants dining utensils commerce objects" },
-    SpaceIcon { name: "ladder", search: "ladder stairs steps climbing objects" },
-    SpaceIcon { name: "ladder-simple", search: "ladder-simple ladder simple stairs steps climbing objects" },
-    SpaceIcon { name: "lamp", search: "lamp light furniture appliances objects commerce" },
-    SpaceIcon { name: "lamp-pendant", search: "lamp-pendant lamp pendant *new* light furniture appliances commerce objects" },
-    SpaceIcon { name: "laptop", search: "laptop computer notebook pc macbook development objects" },
-    SpaceIcon { name: "lasso", search: "lasso *new* select selection loop rope cowboy design objects" },
-    SpaceIcon { name: "lastfm-logo", search: "lastfm-logo lastfm logo *new* scrobble music social media brand media" },
-    SpaceIcon { name: "layout", search: "layout wireframe sidebar ui interface design editor" },
-    SpaceIcon { name: "leaf", search: "leaf plants trees branches leaves nodes green environmental nature" },
-    SpaceIcon { name: "lectern", search: "lectern *new* lecture podium pulpit stand speech presentation keynote objects finance office" },
-    SpaceIcon { name: "lego", search: "lego *new* toys blocks bricks games" },
-    SpaceIcon { name: "lego-smiley", search: "lego-smiley lego smiley *new* face emoji toys blocks bricks games communication people" },
-    SpaceIcon { name: "less-than", search: "less-than less than *new* < lt comparison mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "less-than-or-equal", search: "less-than-or-equal less than or equal *new* ≤ lte comparison mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "letter-circle-h", search: "letter-circle-h letter circle h *new* hospital letter glyph character editor map design" },
-    SpaceIcon { name: "letter-circle-p", search: "letter-circle-p letter circle p *new* parking lot valet vehicles letter glyph character editor map design" },
-    SpaceIcon { name: "letter-circle-v", search: "letter-circle-v letter circle v *new* vegan letter glyph character editor design commerce" },
-    SpaceIcon { name: "lifebuoy", search: "lifebuoy lifebelt lifesaver safety help support nautical boats ships health objects system" },
-    SpaceIcon { name: "lightbulb", search: "lightbulb flashlight bulbs lighting led energy idea system objects ideas inspiration brainstorm learn knowledge" },
-    SpaceIcon { name: "lightbulb-filament", search: "lightbulb-filament lightbulb filament flashlight bulbs lighting led energy idea system objects" },
-    SpaceIcon { name: "lighthouse", search: "lighthouse buildings nautical navigation boats ships safety map" },
-    SpaceIcon { name: "lightning", search: "lightning meteorology stormy thunderstorm thunderbolt charged charger charging power electricity flash weather system" },
-    SpaceIcon { name: "lightning-a", search: "lightning-a lightning a flash auto system" },
-    SpaceIcon { name: "lightning-slash", search: "lightning-slash lightning slash thunderbolt charged charger charging power electricity disabled flash system" },
-    SpaceIcon { name: "line-segment", search: "line-segment line segment shapes drawing path pen vector design" },
-    SpaceIcon { name: "line-segments", search: "line-segments line segments shapes drawing path pen vector design" },
-    SpaceIcon { name: "line-vertical", search: "line-vertical line vertical *new* bar pipe | divider. symbol design development" },
-    SpaceIcon { name: "link", search: "link *updated* anchor hyperlink hypertext chains chained communication objects" },
-    SpaceIcon { name: "link-break", search: "link-break link break anchor hyperlink hypertext chains chained errors broken communication objects" },
-    SpaceIcon { name: "link-simple", search: "link-simple link simple anchor hyperlink hypertext chains chained communication objects" },
-    SpaceIcon { name: "link-simple-break", search: "link-simple-break link simple break anchor hyperlink hypertext chains chained errors broken communication objects" },
-    SpaceIcon { name: "link-simple-horizontal", search: "link-simple-horizontal link simple horizontal anchor hyperlink hypertext chains chained communication objects" },
-    SpaceIcon { name: "link-simple-horizontal-break", search: "link-simple-horizontal-break link simple horizontal break anchor hyperlink hypertext chains chained errors broken communication objects" },
-    SpaceIcon { name: "linkedin-logo", search: "linkedin-logo linkedin logo logos jobs employment social media brand communication" },
-    SpaceIcon { name: "linktree-logo", search: "linktree-logo linktree logo *new* social media links brand communication" },
-    SpaceIcon { name: "linux-logo", search: "linux-logo linux logo penguin computer animals brand development" },
-    SpaceIcon { name: "list", search: "list *updated* hamburger menu overflow menu sidebar 3 ul ol unordered list ordered list checklist lines system editor" },
-    SpaceIcon { name: "list-bullets", search: "list-bullets list bullets *updated* ul unordered list bulleted list checklist editor" },
-    SpaceIcon { name: "list-checks", search: "list-checks list checks *updated* checklist todo office editor" },
-    SpaceIcon { name: "list-dashes", search: "list-dashes list dashes *updated* ul unordered list dashed list checklist editor" },
-    SpaceIcon { name: "list-heart", search: "list-heart list heart *new* favorites wishlist liked editor system" },
-    SpaceIcon { name: "list-magnifying-glass", search: "list-magnifying-glass list magnifying glass search find locate query inspect editor system" },
-    SpaceIcon { name: "list-numbers", search: "list-numbers list numbers *updated* ol ordered list numbered list checklist editor" },
-    SpaceIcon { name: "list-plus", search: "list-plus list plus *updated* ul ol unordered list ordered list checklist add + editor" },
-    SpaceIcon { name: "list-star", search: "list-star list star *new* favorites wishlist liked editor system" },
-    SpaceIcon { name: "lock", search: "lock padlock security secured authentication authenticated login locked encrypted encryption privacy private objects system" },
-    SpaceIcon { name: "lock-key", search: "lock-key lock key padlock security secured authentication authenticated login locked encrypted encryption privacy private objects system security private secrets passwords vault" },
-    SpaceIcon { name: "lock-key-open", search: "lock-key-open lock key open padlock security unsecured authentication unauthenticated login unlocked unencrypted encryption privacy objects system" },
-    SpaceIcon { name: "lock-laminated", search: "lock-laminated lock laminated padlock security secured authentication authenticated login locked encrypted encryption privacy private objects system" },
-    SpaceIcon { name: "lock-laminated-open", search: "lock-laminated-open lock laminated open padlock security unsecured authentication unauthenticated login unlocked unencrypted encryption privacy private objects system" },
-    SpaceIcon { name: "lock-open", search: "lock-open lock open padlock security unsecured authentication unauthenticated login unlocked unencrypted encryption privacy objects system" },
-    SpaceIcon { name: "lock-simple", search: "lock-simple lock simple padlock security secured authentication authenticated login locked encrypted encryption privacy private objects system" },
-    SpaceIcon { name: "lock-simple-open", search: "lock-simple-open lock simple open padlock security unsecured authentication unauthenticated login unlocked unencrypted encryption privacy private objects system" },
-    SpaceIcon { name: "lockers", search: "lockers locker room gym storage map" },
-    SpaceIcon { name: "log", search: "log *new* tree stump stick branch nature" },
-    SpaceIcon { name: "magic-wand", search: "magic-wand magic wand selection wizard games design objects" },
-    SpaceIcon { name: "magnet", search: "magnet magnetism science physics development objects" },
-    SpaceIcon { name: "magnet-straight", search: "magnet-straight magnet straight magnetism science physics development objects" },
-    SpaceIcon { name: "magnifying-glass", search: "magnifying-glass magnifying glass search find locate query inspect editor system" },
-    SpaceIcon { name: "magnifying-glass-minus", search: "magnifying-glass-minus magnifying glass minus search find locate query inspect zoom out - editor system" },
-    SpaceIcon { name: "magnifying-glass-plus", search: "magnifying-glass-plus magnifying glass plus search find locate query inspect zoom in + editor system" },
-    SpaceIcon { name: "mailbox", search: "mailbox *new* email letters messaging post communication objects map" },
-    SpaceIcon { name: "map-pin", search: "map-pin map pin maps places markers pins locations poi point of interest map" },
-    SpaceIcon { name: "map-pin-area", search: "map-pin-area map pin area *new* maps places markers pins locations poi point of interest map" },
-    SpaceIcon { name: "map-pin-line", search: "map-pin-line map pin line maps places markers pins locations poi point of interest map" },
-    SpaceIcon { name: "map-pin-plus", search: "map-pin-plus map pin plus *new* maps places markers pins locations add point of interest map" },
-    SpaceIcon { name: "map-pin-simple", search: "map-pin-simple map pin simple *new* maps places markers pins locations poi point of interest map" },
-    SpaceIcon { name: "map-pin-simple-area", search: "map-pin-simple-area map pin simple area *new* maps places markers pins locations poi point of interest map" },
-    SpaceIcon { name: "map-pin-simple-line", search: "map-pin-simple-line map pin simple line *new* maps places markers pins locations poi point of interest map" },
-    SpaceIcon { name: "map-trifold", search: "map-trifold map trifold maps places locations cartography geography map travel trip journey explore navigation vacation" },
-    SpaceIcon { name: "markdown-logo", search: "markdown-logo markdown logo *new* markup editor .md development office media brand" },
-    SpaceIcon { name: "marker-circle", search: "marker-circle marker circle write writing editing drawing design editor office" },
-    SpaceIcon { name: "martini", search: "martini glass drinks beverages cocktails places locations bars restaurants food dining commerce map objects" },
-    SpaceIcon { name: "mask-happy", search: "mask-happy mask happy theater costume smile smiling thalia communication games" },
-    SpaceIcon { name: "mask-sad", search: "mask-sad mask sad theater costume cry crying melpomene communication games" },
-    SpaceIcon { name: "mastodon-logo", search: "mastodon-logo mastodon logo *new* fediverse social media decentralized brand communication" },
-    SpaceIcon { name: "math-operations", search: "math-operations math operations addition sum subtraction difference multiply multiplication product divide division divisor dividend quotient equals equality mathematics arithmetic calculator + - ± × ÷ = development finance" },
-    SpaceIcon { name: "matrix-logo", search: "matrix-logo matrix logo *new* matrix protocol brands logos brand communication" },
-    SpaceIcon { name: "medal", search: "medal ribbons winning victory awards rosette objects games" },
-    SpaceIcon { name: "medal-military", search: "medal-military medal military ribbons winning victory awards military objects games" },
-    SpaceIcon { name: "medium-logo", search: "medium-logo medium logo logos reading writing news social media brand" },
-    SpaceIcon { name: "megaphone", search: "megaphone bullhorn announcements loudspeaker broadcast communication objects" },
-    SpaceIcon { name: "megaphone-simple", search: "megaphone-simple megaphone simple bullhorn announcements loudspeaker broadcast communication objects" },
-    SpaceIcon { name: "member-of", search: "member-of member of *new* ∈ is element of set member mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "memory", search: "memory *new* ram microchip computer circuit electronics development" },
-    SpaceIcon { name: "messenger-logo", search: "messenger-logo messenger logo logos facebook social media brand communication" },
-    SpaceIcon { name: "meta-logo", search: "meta-logo meta logo *updated* facebook logos social media brand" },
-    SpaceIcon { name: "meteor", search: "meteor *new* astronomy asteroid fireball weather nature" },
-    SpaceIcon { name: "metronome", search: "metronome music beat tempo bpm objects media" },
-    SpaceIcon { name: "microphone", search: "microphone audio recording music sound podcast studio communication media system" },
-    SpaceIcon { name: "microphone-slash", search: "microphone-slash microphone slash audio recording music sound podcast studio muted disabled communication media system" },
-    SpaceIcon { name: "microphone-stage", search: "microphone-stage microphone stage audio recording music sound performance concert communication media system" },
-    SpaceIcon { name: "microscope", search: "microscope *new* science biology experiment magnify nature development objects health" },
-    SpaceIcon { name: "microsoft-excel-logo", search: "microsoft-excel-logo microsoft excel logo tables spreadsheets tabular brand office" },
-    SpaceIcon { name: "microsoft-outlook-logo", search: "microsoft-outlook-logo microsoft outlook logo email logos brand communication office" },
-    SpaceIcon { name: "microsoft-powerpoint-logo", search: "microsoft-powerpoint-logo microsoft powerpoint logo slides slideshow presentation brand office" },
-    SpaceIcon { name: "microsoft-teams-logo", search: "microsoft-teams-logo microsoft teams logo chat video conference brand communication" },
-    SpaceIcon { name: "microsoft-word-logo", search: "microsoft-word-logo microsoft word logo documents word processor doc docx brand editor office" },
-    SpaceIcon { name: "minus", search: "minus - subtraction difference mathematics arithmetic calculator line horizontal divider development finance system" },
-    SpaceIcon { name: "minus-circle", search: "minus-circle minus circle - subtraction difference mathematics arithmetic calculator round development finance system" },
-    SpaceIcon { name: "minus-square", search: "minus-square minus square - subtraction difference mathematics arithmetic calculator finance system" },
-    SpaceIcon { name: "money", search: "money cash dollars paper bills payment paying purchase commerce finance" },
-    SpaceIcon { name: "money-wavy", search: "money-wavy money wavy *new* cash dollars paper bills payment paying purchase finance commerce" },
-    SpaceIcon { name: "monitor", search: "monitor screen television tv displays system" },
-    SpaceIcon { name: "monitor-arrow-up", search: "monitor-arrow-up monitor arrow up *new* screen screencast screenshare upload video movie system media" },
-    SpaceIcon { name: "monitor-play", search: "monitor-play monitor play screen television tv displays screencast video movie system media" },
-    SpaceIcon { name: "moon", search: "moon night evening clear sleep snooze night mode dark mode astronomy stargazing nature system weather" },
-    SpaceIcon { name: "moon-stars", search: "moon-stars moon stars night evening clear sleep snooze night mode dark mode astronomy stargazing constellation nature weather" },
-    SpaceIcon { name: "moped", search: "moped scooter vehicles vespa transportation travel map objects" },
-    SpaceIcon { name: "moped-front", search: "moped-front moped front scooter vehicles vespa transportation travel map objects" },
-    SpaceIcon { name: "mosque", search: "mosque islam muslim religion worship map religion faith islam worship spiritual" },
-    SpaceIcon { name: "motorcycle", search: "motorcycle vehicles motorbike transportation travel map objects" },
-    SpaceIcon { name: "mountains", search: "mountains *updated* hills outdoors terrain geology adventure nature map outdoors hiking nature adventure travel" },
-    SpaceIcon { name: "mouse", search: "mouse *updated* clicks input system" },
-    SpaceIcon { name: "mouse-left-click", search: "mouse-left-click mouse left click *new* clicks input system" },
-    SpaceIcon { name: "mouse-middle-click", search: "mouse-middle-click mouse middle click *new* clicks input system" },
-    SpaceIcon { name: "mouse-right-click", search: "mouse-right-click mouse right click *new* clicks input system" },
-    SpaceIcon { name: "mouse-scroll", search: "mouse-scroll mouse scroll *new* clicks input system" },
-    SpaceIcon { name: "mouse-simple", search: "mouse-simple mouse simple clicks input system" },
-    SpaceIcon { name: "music-note", search: "music-note music note songs audio playlist albums media" },
-    SpaceIcon { name: "music-note-simple", search: "music-note-simple music note simple songs audio playlist albums media" },
-    SpaceIcon { name: "music-notes", search: "music-notes music notes songs audio playlist albums media music audio songs playlists entertainment" },
-    SpaceIcon { name: "music-notes-minus", search: "music-notes-minus music notes minus *new* songs audio playlist albums remove subtract media" },
-    SpaceIcon { name: "music-notes-plus", search: "music-notes-plus music notes plus songs audio playlist albums add media" },
-    SpaceIcon { name: "music-notes-simple", search: "music-notes-simple music notes simple songs audio playlist albums media" },
-    SpaceIcon { name: "navigation-arrow", search: "navigation-arrow navigation arrow location directions compass gps map" },
-    SpaceIcon { name: "needle", search: "needle sewing thread awl tailor objects commerce" },
-    SpaceIcon { name: "network", search: "network *new* internet ethernet lan system" },
-    SpaceIcon { name: "network-slash", search: "network-slash network slash *new* internet ethernet lan error system" },
-    SpaceIcon { name: "network-x", search: "network-x network x *new* internet ethernet lan disabled system" },
-    SpaceIcon { name: "newspaper", search: "newspaper reading writing journals periodicals media objects" },
-    SpaceIcon { name: "newspaper-clipping", search: "newspaper-clipping newspaper clipping *updated* reading writing journals periodicals media objects" },
-    SpaceIcon { name: "not-equals", search: "not-equals not equals *new* ≠ equality equivalent equivalence mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "not-member-of", search: "not-member-of not member of *new* ∉ is not element of set member mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "not-subset-of", search: "not-subset-of not subset of *new* ⊄ set member mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "not-superset-of", search: "not-superset-of not superset of *new* ⊉ set member mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "notches", search: "notches textarea resize drag handle knurling system editor" },
-    SpaceIcon { name: "note", search: "note notes note-taking memorandum post-it reminders office editor" },
-    SpaceIcon { name: "note-blank", search: "note-blank note blank notes note-taking memorandum post-it reminders office editor" },
-    SpaceIcon { name: "note-pencil", search: "note-pencil note pencil notes note-taking memorandum post-it reminders office editor" },
-    SpaceIcon { name: "notebook", search: "notebook notes note-taking memorandum journal diary logs logbook office editor" },
-    SpaceIcon { name: "notepad", search: "notepad *updated* logs logbook notes note-taking memorandum journal diary office editor" },
-    SpaceIcon { name: "notification", search: "notification badge pip system" },
-    SpaceIcon { name: "notion-logo", search: "notion-logo notion logo documentation productivity wiki logos brand" },
-    SpaceIcon { name: "nuclear-plant", search: "nuclear-plant nuclear plant *new* renewable energy power electricity commerce objects" },
-    SpaceIcon { name: "number-circle-eight", search: "number-circle-eight number circle eight 8 round numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-circle-five", search: "number-circle-five number circle five 5 round numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-circle-four", search: "number-circle-four number circle four *updated* 4 round numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-circle-nine", search: "number-circle-nine number circle nine 9 round numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-circle-one", search: "number-circle-one number circle one 1 round numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-circle-seven", search: "number-circle-seven number circle seven 7 round numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-circle-six", search: "number-circle-six number circle six 6 round numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-circle-three", search: "number-circle-three number circle three 3 round numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-circle-two", search: "number-circle-two number circle two 2 round numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-circle-zero", search: "number-circle-zero number circle zero 0 round numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-eight", search: "number-eight number eight 8 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-five", search: "number-five number five 5 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-four", search: "number-four number four *updated* 4 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-nine", search: "number-nine number nine 9 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-one", search: "number-one number one 1 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-seven", search: "number-seven number seven 7 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-six", search: "number-six number six 6 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-square-eight", search: "number-square-eight number square eight 8 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-square-five", search: "number-square-five number square five 5 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-square-four", search: "number-square-four number square four *updated* 4 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-square-nine", search: "number-square-nine number square nine 9 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-square-one", search: "number-square-one number square one 1 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-square-seven", search: "number-square-seven number square seven 7 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-square-six", search: "number-square-six number square six 6 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-square-three", search: "number-square-three number square three 3 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-square-two", search: "number-square-two number square two 2 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-square-zero", search: "number-square-zero number square zero 0 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-three", search: "number-three number three 3 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-two", search: "number-two number two 2 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "number-zero", search: "number-zero number zero 0 numbers numerals digits mathematics arithmetic calculator finance" },
-    SpaceIcon { name: "numpad", search: "numpad *new* dialer dialpad call-center telephone landline password passcode communication system" },
-    SpaceIcon { name: "nut", search: "nut bolts screws machinery tools hexagon objects system" },
-    SpaceIcon { name: "ny-times-logo", search: "ny-times-logo ny times logo nyt new york times logos reading writing news newspaper brand" },
-    SpaceIcon { name: "octagon", search: "octagon 8 shapes polygons design" },
-    SpaceIcon { name: "office-chair", search: "office-chair office chair furniture seat objects commerce" },
-    SpaceIcon { name: "onigiri", search: "onigiri *new* rice ball japanese food restaurant commerce map" },
-    SpaceIcon { name: "open-ai-logo", search: "open-ai-logo open ai logo *new* artificial intelligence ai chatgpt llm logos development brand" },
-    SpaceIcon { name: "option", search: "option keyboard shortcut modifier system editor" },
-    SpaceIcon { name: "orange", search: "orange *new* food fruit juice citrus groceries market commerce nature" },
-    SpaceIcon { name: "orange-slice", search: "orange-slice orange slice food fruit juice citrus groceries market map commerce nature" },
-    SpaceIcon { name: "oven", search: "oven *new* stove stovetop food cooking cuisine kitchen commerce objects" },
-    SpaceIcon { name: "package", search: "package packages boxes delivery mail postal service bundles library libraries shipping development objects" },
-    SpaceIcon { name: "paint-brush", search: "paint-brush paint brush colors color picker arts design editor objects" },
-    SpaceIcon { name: "paint-brush-broad", search: "paint-brush-broad paint brush broad fill colors color picker arts design editor objects" },
-    SpaceIcon { name: "paint-brush-household", search: "paint-brush-household paint brush household colors color picker arts design editor objects" },
-    SpaceIcon { name: "paint-bucket", search: "paint-bucket paint bucket *updated* paintbucket colors color picker fill arts design editor objects" },
-    SpaceIcon { name: "paint-roller", search: "paint-roller paint roller colors color picker fill arts theme design editor objects" },
-    SpaceIcon { name: "palette", search: "palette paint colors color picker arts design editor objects art design creative creativity illustration" },
-    SpaceIcon { name: "panorama", search: "panorama *new* image picture photography landscape 360 media" },
-    SpaceIcon { name: "pants", search: "pants clothing clothes jeans commerce objects" },
-    SpaceIcon { name: "paper-plane", search: "paper-plane paper plane mail email send sent messages messaging toys games communication map objects" },
-    SpaceIcon { name: "paper-plane-right", search: "paper-plane-right paper plane right mail email send sent messages messaging toys games communication map objects" },
-    SpaceIcon { name: "paper-plane-tilt", search: "paper-plane-tilt paper plane tilt mail email send sent messages messaging toys games communication map objects" },
-    SpaceIcon { name: "paperclip", search: "paperclip attachments mail email office communication editor objects" },
-    SpaceIcon { name: "paperclip-horizontal", search: "paperclip-horizontal paperclip horizontal attachments mail email office communication editor objects" },
-    SpaceIcon { name: "parachute", search: "parachute skydiving safety objects development" },
-    SpaceIcon { name: "paragraph", search: "paragraph pilcrow editor" },
-    SpaceIcon { name: "parallelogram", search: "parallelogram shapes bandcamp logos brand media design" },
-    SpaceIcon { name: "park", search: "park bench outdoors map nature" },
-    SpaceIcon { name: "password", search: "password security secured authentication authenticated login locked encrypted encryption system" },
-    SpaceIcon { name: "path", search: "path transit travel trail gps navigation route destination vector design map" },
-    SpaceIcon { name: "patreon-logo", search: "patreon-logo patreon logo *updated* crowdfunding logos brand" },
-    SpaceIcon { name: "pause", search: "pause music audio resume start stop media system" },
-    SpaceIcon { name: "pause-circle", search: "pause-circle pause circle music audio resume start stop round media system" },
-    SpaceIcon { name: "paw-print", search: "paw-print paw print pets pet store pet shop animals cat dog veterinarian nature commerce health pets animals dog cat veterinary" },
-    SpaceIcon { name: "paypal-logo", search: "paypal-logo paypal logo payments paying purchase logos brand finance commerce" },
-    SpaceIcon { name: "peace", search: "peace love hippies peace sign symbols communication" },
-    SpaceIcon { name: "pen", search: "pen ink write writing editing sign signature design editor office" },
-    SpaceIcon { name: "pen-nib", search: "pen-nib pen nib ink write writing editing sign signature fountain pen illustrator design editor office" },
-    SpaceIcon { name: "pen-nib-straight", search: "pen-nib-straight pen nib straight ink write writing editing sign signature fountain pen illustrator design editor office" },
-    SpaceIcon { name: "pencil", search: "pencil write writing editing sign signature design editor office" },
-    SpaceIcon { name: "pencil-circle", search: "pencil-circle pencil circle write writing editing sign signature design editor office" },
-    SpaceIcon { name: "pencil-line", search: "pencil-line pencil line write writing editing sign signature design editor office" },
-    SpaceIcon { name: "pencil-ruler", search: "pencil-ruler pencil ruler *new* drawing drafting construction tools design editor office" },
-    SpaceIcon { name: "pencil-simple", search: "pencil-simple pencil simple write writing editing sign signature design editor office" },
-    SpaceIcon { name: "pencil-simple-line", search: "pencil-simple-line pencil simple line write writing editing sign signature design editor office" },
-    SpaceIcon { name: "pencil-simple-slash", search: "pencil-simple-slash pencil simple slash read-only write writing editing design editor office" },
-    SpaceIcon { name: "pencil-slash", search: "pencil-slash pencil slash read-only write writing editing design editor office" },
-    SpaceIcon { name: "pentagon", search: "pentagon *new* shapes polygons 5 design" },
-    SpaceIcon { name: "pentagram", search: "pentagram star wicca satan satanism religion spirituality evil magic games design" },
-    SpaceIcon { name: "pepper", search: "pepper food spicy chile vegetable commerce nature" },
-    SpaceIcon { name: "percent", search: "percent % percentage percentile ratio delta mathematics arithmetic calculator development finance" },
-    SpaceIcon { name: "person", search: "person walking human woman man body transit transportation travel commuter user map people" },
-    SpaceIcon { name: "person-arms-spread", search: "person-arms-spread person arms spread accessibility vitruvian stretch sports health map people" },
-    SpaceIcon { name: "person-simple", search: "person-simple person simple pedestrian walking human woman man body transit transportation travel commuter user exercise map people health" },
-    SpaceIcon { name: "person-simple-bike", search: "person-simple-bike person simple bike pedestrian biking bicycle human woman man body sports exercise map people health" },
-    SpaceIcon { name: "person-simple-circle", search: "person-simple-circle person simple circle *new* human accessibility a11y vitruvius vitruvian people" },
-    SpaceIcon { name: "person-simple-hike", search: "person-simple-hike person simple hike *new* pedestrian climbing mountaineering bouldering nature health map people hiking outdoors trail camping adventure" },
-    SpaceIcon { name: "person-simple-run", search: "person-simple-run person simple run pedestrian running human woman man body transit transportation travel commuter user exercise map people health running cardio exercise fitness sport gym" },
-    SpaceIcon { name: "person-simple-ski", search: "person-simple-ski person simple ski *new* sports skiing winter mountain games health" },
-    SpaceIcon { name: "person-simple-snowboard", search: "person-simple-snowboard person simple snowboard *new* sports snowboarding winter mountain games health" },
-    SpaceIcon { name: "person-simple-swim", search: "person-simple-swim person simple swim *new* pedestrian swimming human woman man body sports exercise map people health" },
-    SpaceIcon { name: "person-simple-tai-chi", search: "person-simple-tai-chi person simple tai chi *new* mindfulness martial arts meditation sports exercise yoga health map people" },
-    SpaceIcon { name: "person-simple-throw", search: "person-simple-throw person simple throw pedestrian tennis human woman man body sports exercise map people health" },
-    SpaceIcon { name: "person-simple-walk", search: "person-simple-walk person simple walk pedestrian walking human woman man body transit transportation travel commuter user exercise map people health" },
-    SpaceIcon { name: "perspective", search: "perspective 3d skew warp trapezoid design editor" },
-    SpaceIcon { name: "phone", search: "phone calls telephone landline talk communication system" },
-    SpaceIcon { name: "phone-call", search: "phone-call phone call calls calling ringing telephone landline talk communication system" },
-    SpaceIcon { name: "phone-disconnect", search: "phone-disconnect phone disconnect calls hang up disconnected telephone landline talk communication system" },
-    SpaceIcon { name: "phone-incoming", search: "phone-incoming phone incoming calls calling telephone landline talk communication system" },
-    SpaceIcon { name: "phone-list", search: "phone-list phone list *new* calls call-center telephone landline talk communication system" },
-    SpaceIcon { name: "phone-outgoing", search: "phone-outgoing phone outgoing calls calling telephone landline talk communication system" },
-    SpaceIcon { name: "phone-pause", search: "phone-pause phone pause *new* calls hold call-center telephone landline talk communication system" },
-    SpaceIcon { name: "phone-plus", search: "phone-plus phone plus calls telephone landline talk conference add communication system" },
-    SpaceIcon { name: "phone-slash", search: "phone-slash phone slash calls disabled disconnected telephone landline talk communication system" },
-    SpaceIcon { name: "phone-transfer", search: "phone-transfer phone transfer *new* calls call-center telephone landline talk communication system" },
-    SpaceIcon { name: "phone-x", search: "phone-x phone x calls missed errors telephone landline talk communication system" },
-    SpaceIcon { name: "phosphor-logo", search: "phosphor-logo phosphor logo logos brand" },
-    SpaceIcon { name: "pi", search: "pi π symbol mathematics circle finance development" },
-    SpaceIcon { name: "piano-keys", search: "piano-keys piano keys music instrument keyboard media objects" },
-    SpaceIcon { name: "picnic-table", search: "picnic-table picnic table *new* bench park outdoors map nature" },
-    SpaceIcon { name: "picture-in-picture", search: "picture-in-picture picture in picture pip pop-out minimize maximize media system" },
-    SpaceIcon { name: "piggy-bank", search: "piggy-bank piggy bank savings deposit money coins finance objects" },
-    SpaceIcon { name: "pill", search: "pill capsule medicine rx pharmacy pharmacist pharmaceuticals prescription drugs health health medicine medication pharmacy medical" },
-    SpaceIcon { name: "ping-pong", search: "ping-pong ping pong *new* sports paddle games health objects" },
-    SpaceIcon { name: "pint-glass", search: "pint-glass pint glass *new* water beverage drinks beverages food dining commerce health objects" },
-    SpaceIcon { name: "pinterest-logo", search: "pinterest-logo pinterest logo logos vision board mood board social media brand communication" },
-    SpaceIcon { name: "pinwheel", search: "pinwheel toys whirligig games objects" },
-    SpaceIcon { name: "pipe", search: "pipe *new* tube plumber plumbing construction commerce objects" },
-    SpaceIcon { name: "pipe-wrench", search: "pipe-wrench pipe wrench *new* plumber plumbing tools construction commerce objects" },
-    SpaceIcon { name: "pix-logo", search: "pix-logo pix logo *new* payments paying purchase logos commerce finance" },
-    SpaceIcon { name: "pizza", search: "pizza fast food party places locations restaurants food dining commerce map" },
-    SpaceIcon { name: "placeholder", search: "placeholder empty notdef tofu rectangle slash missing design editor" },
-    SpaceIcon { name: "planet", search: "planet saturn world globe astronomy space nature" },
-    SpaceIcon { name: "plant", search: "plant sprout vegan farm farming garden gardening commerce nature garden gardening plants home nature" },
-    SpaceIcon { name: "play", search: "play music audio resume start media system" },
-    SpaceIcon { name: "play-circle", search: "play-circle play circle music audio resume start round media system" },
-    SpaceIcon { name: "play-pause", search: "play-pause play pause music audio resume start stop media system" },
-    SpaceIcon { name: "playlist", search: "playlist *updated* music audio queue media system" },
-    SpaceIcon { name: "plug", search: "plug outlet socket plugin integration system objects" },
-    SpaceIcon { name: "plug-charging", search: "plug-charging plug charging outlet socket plugin integration charge charging system objects" },
-    SpaceIcon { name: "plugs", search: "plugs outlet socket plugin integration disconnected system objects" },
-    SpaceIcon { name: "plugs-connected", search: "plugs-connected plugs connected *updated* outlet socket plugin integration system objects" },
-    SpaceIcon { name: "plus", search: "plus addition sum mathematics arithmetic calculator + development finance system" },
-    SpaceIcon { name: "plus-circle", search: "plus-circle plus circle addition sum mathematics arithmetic calculator round + development finance system" },
-    SpaceIcon { name: "plus-minus", search: "plus-minus plus minus plus or minus plus/minus add/subtract addition sum subtraction difference mathematics arithmetic calculator + - ± development finance" },
-    SpaceIcon { name: "plus-square", search: "plus-square plus square addition sum mathematics arithmetic calculator + finance development system" },
-    SpaceIcon { name: "poker-chip", search: "poker-chip poker chip chips tokens cards gambling casino games" },
-    SpaceIcon { name: "police-car", search: "police-car police car *updated* vehicles cars automobiles law enforcement map objects" },
-    SpaceIcon { name: "polygon", search: "polygon shapes drawing design" },
-    SpaceIcon { name: "popcorn", search: "popcorn food movies theater map commerce" },
-    SpaceIcon { name: "popsicle", search: "popsicle *new* ice cream dessert summer food commerce map" },
-    SpaceIcon { name: "potted-plant", search: "potted-plant potted plant sprout vegan garden gardening commerce nature" },
-    SpaceIcon { name: "power", search: "power charged charger charging on off on/off switch power switch system" },
-    SpaceIcon { name: "prescription", search: "prescription rx medicine drugs pharmacy pharmacist pharmaceuticals doctor health" },
-    SpaceIcon { name: "presentation", search: "presentation whiteboard flipchart charts statistics analyze analysis meeting finance office" },
-    SpaceIcon { name: "presentation-chart", search: "presentation-chart presentation chart whiteboard flipchart graphs graphing charts statistics analyze analysis meeting finance office" },
-    SpaceIcon { name: "printer", search: "printer printing editor office" },
-    SpaceIcon { name: "prohibit", search: "prohibit forbidden prohibited cancelled prevent stop do not enter map system" },
-    SpaceIcon { name: "prohibit-inset", search: "prohibit-inset prohibit inset forbidden prohibited cancelled prevent stop do not enter map system" },
-    SpaceIcon { name: "projector-screen", search: "projector-screen projector screen projection presentation slideshow movies charts statistics analyze analysis finance media office" },
-    SpaceIcon { name: "projector-screen-chart", search: "projector-screen-chart projector screen chart projection presentation slideshow graphs graphing charts statistics analyze analysis finance office" },
-    SpaceIcon { name: "pulse", search: "pulse activity heartbeat medical ecg ekg vitals monitor medicine health" },
-    SpaceIcon { name: "push-pin", search: "push-pin push pin favorites favorited pushpin office map objects" },
-    SpaceIcon { name: "push-pin-simple", search: "push-pin-simple push pin simple favorites favorited pushpin office map objects" },
-    SpaceIcon { name: "push-pin-simple-slash", search: "push-pin-simple-slash push pin simple slash favorites favorited pushpin disabled office map objects" },
-    SpaceIcon { name: "push-pin-slash", search: "push-pin-slash push pin slash favorites favorited pushpin disabled office map objects" },
-    SpaceIcon { name: "puzzle-piece", search: "puzzle-piece puzzle piece board game element component extension plugin games development" },
-    SpaceIcon { name: "qr-code", search: "qr-code qr code upc barcode products shopping scanner system" },
-    SpaceIcon { name: "question", search: "question information help support questions system" },
-    SpaceIcon { name: "question-mark", search: "question-mark question mark *new* ? information help support questions punctuation symbol system" },
-    SpaceIcon { name: "queue", search: "queue *updated* music audio playlist media system" },
-    SpaceIcon { name: "quotes", search: "quotes quoations quotation marks double-quotes writing books communication editor media" },
-    SpaceIcon { name: "rabbit", search: "rabbit *new* hare fast animal nature" },
-    SpaceIcon { name: "racquet", search: "racquet *new* sports tennis squash pickleball games health objects" },
-    SpaceIcon { name: "radical", search: "radical √ radix radicand square root squareroot mathematics arithmetic calculator development finance" },
-    SpaceIcon { name: "radio", search: "radio broadcast fm am xm transmitter receiver communication media objects" },
-    SpaceIcon { name: "radio-button", search: "radio-button radio button input checkbox checked system" },
-    SpaceIcon { name: "radioactive", search: "radioactive radiation danger warning nuclear atomic nature health" },
-    SpaceIcon { name: "rainbow", search: "rainbow meteorology rainstorm arc pride lgbtq+ leprechaun weather" },
-    SpaceIcon { name: "rainbow-cloud", search: "rainbow-cloud rainbow cloud meteorology rainstorm cloudy partly cloudy partly sunny pride lgbtq+ leprechaun weather" },
-    SpaceIcon { name: "ranking", search: "ranking *new* medal rank leaderboard winner sports games objects" },
-    SpaceIcon { name: "read-cv-logo", search: "read-cv-logo read cv logo resume jobs logos brand" },
-    SpaceIcon { name: "receipt", search: "receipt purchase money clipping expense commerce finance" },
-    SpaceIcon { name: "receipt-x", search: "receipt-x receipt x purchase money clipping expense cancel commerce finance" },
-    SpaceIcon { name: "record", search: "record music audio recording recorder voice memo media system" },
-    SpaceIcon { name: "rectangle", search: "rectangle 4 shapes polygons box design" },
-    SpaceIcon { name: "rectangle-dashed", search: "rectangle-dashed rectangle dashed *new* 4 shapes polygons box missing design" },
-    SpaceIcon { name: "recycle", search: "recycle recycling trash environmental green arrows nature" },
-    SpaceIcon { name: "reddit-logo", search: "reddit-logo reddit logo logos subreddit snoo social media brand communication" },
-    SpaceIcon { name: "repeat", search: "repeat music audio recycle media system" },
-    SpaceIcon { name: "repeat-once", search: "repeat-once repeat once music audio recycle media system" },
-    SpaceIcon { name: "replit-logo", search: "replit-logo replit logo *new* logos ide editor coding brand development" },
-    SpaceIcon { name: "resize", search: "resize *new* maximize expand grow design editor" },
-    SpaceIcon { name: "rewind", search: "rewind music audio seek scrub scan skip back backwards reverse media system" },
-    SpaceIcon { name: "rewind-circle", search: "rewind-circle rewind circle music audio seek scrub scan skip back backwards reverse media system" },
-    SpaceIcon { name: "road-horizon", search: "road-horizon road horizon trip drive road travel transportation highway map" },
-    SpaceIcon { name: "robot", search: "robot automaton artificial intelligence ai development objects ai automation bot assistant technology" },
-    SpaceIcon { name: "rocket", search: "rocket spaceship launch deployment rocketship development map objects" },
-    SpaceIcon { name: "rocket-launch", search: "rocket-launch rocket launch *updated* spaceship flying blastoff deployment rocketship development map objects startup launch project side project goals" },
-    SpaceIcon { name: "rows", search: "rows 2 shapes polygons box stack list table cards design" },
-    SpaceIcon { name: "rows-plus-bottom", search: "rows-plus-bottom rows plus bottom *new* 2 shapes polygons box stack list table cards prepend insert design" },
-    SpaceIcon { name: "rows-plus-top", search: "rows-plus-top rows plus top *new* 2 shapes polygons box stack list table cards prepend insert design" },
-    SpaceIcon { name: "rss", search: "rss radio broadcast web feed news aggregator communication" },
-    SpaceIcon { name: "rss-simple", search: "rss-simple rss simple radio broadcast web feed news aggregator communication" },
-    SpaceIcon { name: "rug", search: "rug *updated* tapestry carpet objects" },
-    SpaceIcon { name: "ruler", search: "ruler measure scale distance design editor objects" },
-    SpaceIcon { name: "sailboat", search: "sailboat *new* sailing ship vehicles transportation sports places locations map objects" },
-    SpaceIcon { name: "scales", search: "scales measure balance law justice government commerce map objects" },
-    SpaceIcon { name: "scan", search: "scan upc barcode products shopping scanner system" },
-    SpaceIcon { name: "scan-smiley", search: "scan-smiley scan smiley *new* facial recognition face unlock scanner system people" },
-    SpaceIcon { name: "scissors", search: "scissors *updated* cut snip clipboard design editor office system" },
-    SpaceIcon { name: "scooter", search: "scooter vehicles transportation travel transit map health" },
-    SpaceIcon { name: "screencast", search: "screencast apple airplay screencasting screen share television tv media system" },
-    SpaceIcon { name: "screwdriver", search: "screwdriver *new* tools construction flathead drill commerce objects" },
-    SpaceIcon { name: "scribble", search: "scribble *new* doodles squiggle drawing sign signature design" },
-    SpaceIcon { name: "scribble-loop", search: "scribble-loop scribble loop doodles drawing sign signature design" },
-    SpaceIcon { name: "scroll", search: "scroll *updated* parchment paper script spell fantasy games objects" },
-    SpaceIcon { name: "seal", search: "seal badge verified verification shapes polygons circle-wavy design" },
-    SpaceIcon { name: "seal-check", search: "seal-check seal check badge verified verification shapes polygons circle-wavy design" },
-    SpaceIcon { name: "seal-percent", search: "seal-percent seal percent *new* badge discount sale shapes polygons circle-wavy design" },
-    SpaceIcon { name: "seal-question", search: "seal-question seal question badge unverified verification shapes polygons circle-wavy design" },
-    SpaceIcon { name: "seal-warning", search: "seal-warning seal warning badge unverified verification errors shapes polygons circle-wavy design" },
-    SpaceIcon { name: "seat", search: "seat *new* chair car seat airplane seat transit transportation traveling map objects" },
-    SpaceIcon { name: "seatbelt", search: "seatbelt *new* vehicles safety commerce objects" },
-    SpaceIcon { name: "security-camera", search: "security-camera security camera *new* cctv surveillance video monitor motion detector safety objects system" },
-    SpaceIcon { name: "selection", search: "selection marquis select square dashed design editor" },
-    SpaceIcon { name: "selection-all", search: "selection-all selection all marquis select all design editor" },
-    SpaceIcon { name: "selection-background", search: "selection-background selection background marquis design editor" },
-    SpaceIcon { name: "selection-foreground", search: "selection-foreground selection foreground marquis design editor" },
-    SpaceIcon { name: "selection-inverse", search: "selection-inverse selection inverse marquis invert design editor" },
-    SpaceIcon { name: "selection-plus", search: "selection-plus selection plus marquis add design editor" },
-    SpaceIcon { name: "selection-slash", search: "selection-slash selection slash marquis unselect design editor" },
-    SpaceIcon { name: "shapes", search: "shapes geometry square circle triangle design" },
-    SpaceIcon { name: "share", search: "share send to export arrows communication system" },
-    SpaceIcon { name: "share-fat", search: "share-fat share fat export send to arrows system communication" },
-    SpaceIcon { name: "share-network", search: "share-network share network send to export communication system" },
-    SpaceIcon { name: "shield", search: "shield badge security secured defense defended authentication authenticated guarded locked encrypted encryption system objects security privacy safe protected work" },
-    SpaceIcon { name: "shield-check", search: "shield-check shield check badge security defense authentication authenticated guarded locked encrypted encryption system objects" },
-    SpaceIcon { name: "shield-checkered", search: "shield-checkered shield checkered badge security defense authentication authenticated guarded locked encrypted encryption system objects" },
-    SpaceIcon { name: "shield-chevron", search: "shield-chevron shield chevron badge security defense authentication authenticated guarded locked encrypted encryption system objects" },
-    SpaceIcon { name: "shield-plus", search: "shield-plus shield plus badge security defense authentication authenticated guarded locked encrypted encryption system objects" },
-    SpaceIcon { name: "shield-slash", search: "shield-slash shield slash badge security unsecured defense undefended authentication unauthenticated unguarded unlocked unencrypted encryption disabled system objects" },
-    SpaceIcon { name: "shield-star", search: "shield-star shield star badge security defense authentication authenticated guarded locked encrypted encryption objects system" },
-    SpaceIcon { name: "shield-warning", search: "shield-warning shield warning badge security unsecured defense undefended authentication unauthenticated unguarded unlocked unencrypted encryption errors system objects" },
-    SpaceIcon { name: "shipping-container", search: "shipping-container shipping container *new* shipping transportation places locations map objects commerce" },
-    SpaceIcon { name: "shirt-folded", search: "shirt-folded shirt folded clothes clothing commerce objects" },
-    SpaceIcon { name: "shooting-star", search: "shooting-star shooting star wish comet meteor nature" },
-    SpaceIcon { name: "shopping-bag", search: "shopping-bag shopping bag ecommerce market basket cart buying checkout places locations commerce map objects shopping buy purchases retail store" },
-    SpaceIcon { name: "shopping-bag-open", search: "shopping-bag-open shopping bag open ecommerce market basket cart buying checkout places locations commerce map objects" },
-    SpaceIcon { name: "shopping-cart", search: "shopping-cart shopping cart ecommerce market basket buying groceries checkout places locations commerce map objects" },
-    SpaceIcon { name: "shopping-cart-simple", search: "shopping-cart-simple shopping cart simple ecommerce market basket buying groceries checkout places locations commerce map objects" },
-    SpaceIcon { name: "shovel", search: "shovel *new* tools digging construction commerce objects" },
-    SpaceIcon { name: "shower", search: "shower bath bathtub bathroom faucet objects" },
-    SpaceIcon { name: "shrimp", search: "shrimp food seafood prawn commerce nature" },
-    SpaceIcon { name: "shuffle", search: "shuffle music audio randomize crossed media arrows system" },
-    SpaceIcon { name: "shuffle-angular", search: "shuffle-angular shuffle angular music audio randomize crossed media arrows system" },
-    SpaceIcon { name: "shuffle-simple", search: "shuffle-simple shuffle simple music audio randomize crossed media arrows system" },
-    SpaceIcon { name: "sidebar", search: "sidebar left rail wireframe ui interface design editor" },
-    SpaceIcon { name: "sidebar-simple", search: "sidebar-simple sidebar simple left rail wireframe ui interface design editor" },
-    SpaceIcon { name: "sigma", search: "sigma σ symbol mathematics sum finance development" },
-    SpaceIcon { name: "sign-in", search: "sign-in sign in *updated* signin login log in enter system" },
-    SpaceIcon { name: "sign-out", search: "sign-out sign out *updated* signout logout log out exit system" },
-    SpaceIcon { name: "signature", search: "signature *updated* sign autograph verify communication office" },
-    SpaceIcon { name: "signpost", search: "signpost direction traffic road sign transit transportation map" },
-    SpaceIcon { name: "sim-card", search: "sim-card sim card *updated* cellular cellphone mobile communication system" },
-    SpaceIcon { name: "siren", search: "siren alarm police lights warning objects map" },
-    SpaceIcon { name: "sketch-logo", search: "sketch-logo sketch logo drawing art illustration ui interface prototype prototyping gemstone diamond design" },
-    SpaceIcon { name: "skip-back", search: "skip-back skip back music audio seek scrub scan back backwards reverse previous media system" },
-    SpaceIcon { name: "skip-back-circle", search: "skip-back-circle skip back circle music audio seek scrub scan back backwards reverse previous media system" },
-    SpaceIcon { name: "skip-forward", search: "skip-forward skip forward music audio seek scrub scan ahead next media system" },
-    SpaceIcon { name: "skip-forward-circle", search: "skip-forward-circle skip forward circle music audio seek scrub scan ahead next media system" },
-    SpaceIcon { name: "skull", search: "skull death dead kill games" },
-    SpaceIcon { name: "skype-logo", search: "skype-logo skype logo *new* chat video conference brand communication" },
-    SpaceIcon { name: "slack-logo", search: "slack-logo slack logo logos messaging brand communication" },
-    SpaceIcon { name: "sliders", search: "sliders music audio faders filters equalizer volume settings preferences media system" },
-    SpaceIcon { name: "sliders-horizontal", search: "sliders-horizontal sliders horizontal music audio faders filters equalizer volume settings preferences media system" },
-    SpaceIcon { name: "slideshow", search: "slideshow pictures images photography gallery carousel media system" },
-    SpaceIcon { name: "smiley", search: "smiley face emoji happy grinning smiling communication people" },
-    SpaceIcon { name: "smiley-angry", search: "smiley-angry smiley angry face emoji mad frown communication people" },
-    SpaceIcon { name: "smiley-blank", search: "smiley-blank smiley blank face emoji unimpressed no face communication people" },
-    SpaceIcon { name: "smiley-meh", search: "smiley-meh smiley meh face emoji unimpressed neutral communication people" },
-    SpaceIcon { name: "smiley-melting", search: "smiley-melting smiley melting *new* face emoji embarrassment sarcasm shame hot heat communication people" },
-    SpaceIcon { name: "smiley-nervous", search: "smiley-nervous smiley nervous *updated* face emoji anxious uncomfortable uneasy queasy sick ill communication people" },
-    SpaceIcon { name: "smiley-sad", search: "smiley-sad smiley sad face emoji unhappy frowning communication people" },
-    SpaceIcon { name: "smiley-sticker", search: "smiley-sticker smiley sticker face emoji happy grinning smiling communication people" },
-    SpaceIcon { name: "smiley-wink", search: "smiley-wink smiley wink face emoji winking flirting cute communication people" },
-    SpaceIcon { name: "smiley-x-eyes", search: "smiley-x-eyes smiley x eyes face emoji dead killed unconscious communication people" },
-    SpaceIcon { name: "snapchat-logo", search: "snapchat-logo snapchat logo logos messaging social media brand communication" },
-    SpaceIcon { name: "sneaker", search: "sneaker clothes clothing shoes trainers sports commerce objects health" },
-    SpaceIcon { name: "sneaker-move", search: "sneaker-move sneaker move *updated* clothes clothing shoes trainers sports commerce objects health" },
-    SpaceIcon { name: "snowflake", search: "snowflake meteorology snowy snowing snowstorm weather" },
-    SpaceIcon { name: "soccer-ball", search: "soccer-ball soccer ball *updated* sports football mls games health objects" },
-    SpaceIcon { name: "sock", search: "sock *new* clothes clothing commerce objects" },
-    SpaceIcon { name: "solar-panel", search: "solar-panel solar panel *new* renewable energy power electricity commerce objects" },
-    SpaceIcon { name: "solar-roof", search: "solar-roof solar roof *new* renewable energy power electricity commerce objects" },
-    SpaceIcon { name: "sort-ascending", search: "sort-ascending sort ascending *updated* sorted sorting increasing a to z arrows list editor" },
-    SpaceIcon { name: "sort-descending", search: "sort-descending sort descending *updated* sorted sorting decreasing z to a arrows list editor" },
-    SpaceIcon { name: "soundcloud-logo", search: "soundcloud-logo soundcloud logo music social media logos brand media" },
-    SpaceIcon { name: "spade", search: "spade spades suits cards gambling casino gaming games" },
-    SpaceIcon { name: "sparkle", search: "sparkle star rate ratings favorites favorited communication nature" },
-    SpaceIcon { name: "speaker-hifi", search: "speaker-hifi speaker hifi music audio sound stereo media objects" },
-    SpaceIcon { name: "speaker-high", search: "speaker-high speaker high *updated* music audio volume sound media system" },
-    SpaceIcon { name: "speaker-low", search: "speaker-low speaker low *updated* music audio volume sound media system" },
-    SpaceIcon { name: "speaker-none", search: "speaker-none speaker none *updated* music audio muted volume sound media system" },
-    SpaceIcon { name: "speaker-simple-high", search: "speaker-simple-high speaker simple high music audio volume sound media system" },
-    SpaceIcon { name: "speaker-simple-low", search: "speaker-simple-low speaker simple low music audio volume sound media system" },
-    SpaceIcon { name: "speaker-simple-none", search: "speaker-simple-none speaker simple none music audio muted volume sound media system" },
-    SpaceIcon { name: "speaker-simple-slash", search: "speaker-simple-slash speaker simple slash music audio muted volume sound disabled media system" },
-    SpaceIcon { name: "speaker-simple-x", search: "speaker-simple-x speaker simple x music audio muted volume sound disabled errors media system" },
-    SpaceIcon { name: "speaker-slash", search: "speaker-slash speaker slash *updated* music audio muted volume sound disabled media system" },
-    SpaceIcon { name: "speaker-x", search: "speaker-x speaker x *updated* music audio muted volume sound disabled errors media system" },
-    SpaceIcon { name: "speedometer", search: "speedometer *new* gauge dashboard meter speed odometer performance development objects system" },
-    SpaceIcon { name: "sphere", search: "sphere *new* circle ball 3d mesh cad model design" },
-    SpaceIcon { name: "spinner", search: "spinner loading loader waiting progress system" },
-    SpaceIcon { name: "spinner-ball", search: "spinner-ball spinner ball *new* loading loader waiting progress system" },
-    SpaceIcon { name: "spinner-gap", search: "spinner-gap spinner gap loading loader waiting progress system" },
-    SpaceIcon { name: "spiral", search: "spiral *updated* spin rotate dizzy communication design" },
-    SpaceIcon { name: "split-horizontal", search: "split-horizontal split horizontal resize columns arrows design editor" },
-    SpaceIcon { name: "split-vertical", search: "split-vertical split vertical resize rows arrows design editor" },
-    SpaceIcon { name: "spotify-logo", search: "spotify-logo spotify logo music player streaming brand media" },
-    SpaceIcon { name: "spray-bottle", search: "spray-bottle spray bottle *new* cleaner cleaning objects health" },
-    SpaceIcon { name: "square", search: "square 4 shapes polygons box design" },
-    SpaceIcon { name: "square-half", search: "square-half square half 4 shapes polygons box columns sidebar split vertical design" },
-    SpaceIcon { name: "square-half-bottom", search: "square-half-bottom square half bottom 4 shapes polygons box columns sidebar split vertical design" },
-    SpaceIcon { name: "square-logo", search: "square-logo square logo squareup payment brand commerce finance" },
-    SpaceIcon { name: "square-split-horizontal", search: "square-split-horizontal square split horizontal shapes polygons columns design editor" },
-    SpaceIcon { name: "square-split-vertical", search: "square-split-vertical square split vertical shapes polygons rows design editor" },
-    SpaceIcon { name: "squares-four", search: "squares-four squares four 4 shapes polygons apps applications grid table microsoft logos design system" },
-    SpaceIcon { name: "stack", search: "stack cards layers design office editor" },
-    SpaceIcon { name: "stack-minus", search: "stack-minus stack minus *new* cards layers remove delete design office editor" },
-    SpaceIcon { name: "stack-overflow-logo", search: "stack-overflow-logo stack overflow logo logos code brand development" },
-    SpaceIcon { name: "stack-plus", search: "stack-plus stack plus *new* cards layers add design office editor" },
-    SpaceIcon { name: "stack-simple", search: "stack-simple stack simple cards layers design office editor" },
-    SpaceIcon { name: "stairs", search: "stairs staircase steps escalator exit signs commerce objects" },
-    SpaceIcon { name: "stamp", search: "stamp clone seal official design objects" },
-    SpaceIcon { name: "standard-definition", search: "standard-definition standard definition *new* sd resolution video media" },
-    SpaceIcon { name: "star", search: "star rate ratings favorites favorited communication map nature" },
-    SpaceIcon { name: "star-and-crescent", search: "star-and-crescent star and crescent islam muslim moon religion worship symbol communication people" },
-    SpaceIcon { name: "star-four", search: "star-four star four rate ratings favorites favorited communication nature" },
-    SpaceIcon { name: "star-half", search: "star-half star half rate ratings communication" },
-    SpaceIcon { name: "star-of-david", search: "star-of-david star of david judaism jewish hexagram religion worship symbol communication people" },
-    SpaceIcon { name: "steam-logo", search: "steam-logo steam logo *new* gaming games brand" },
-    SpaceIcon { name: "steering-wheel", search: "steering-wheel steering wheel cars vehicles automobiles driving map objects" },
-    SpaceIcon { name: "steps", search: "steps stairs staircase exit signs commerce objects" },
-    SpaceIcon { name: "stethoscope", search: "stethoscope hospital medical medicine injury safety emergency doctor heart health objects" },
-    SpaceIcon { name: "sticker", search: "sticker stickers sticker pack labels communication" },
-    SpaceIcon { name: "stool", search: "stool chair seat furniture objects commerce" },
-    SpaceIcon { name: "stop", search: "stop music audio media system" },
-    SpaceIcon { name: "stop-circle", search: "stop-circle stop circle music audio round media system" },
-    SpaceIcon { name: "storefront", search: "storefront shops shopping markets stores buildings places locations commerce map" },
-    SpaceIcon { name: "strategy", search: "strategy sports strategem plan tic-tac-toe games finance" },
-    SpaceIcon { name: "stripe-logo", search: "stripe-logo stripe logo payment brand commerce finance" },
-    SpaceIcon { name: "student", search: "student pupil graduate classroom teacher education school college university people school university college class learning study education" },
-    SpaceIcon { name: "subset-of", search: "subset-of subset of *new* ⊆ set member mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "subset-proper-of", search: "subset-proper-of subset proper of *new* ⊂ proper subset of set member mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "subtitles", search: "subtitles television tv transcribed transcription accessibility a11y media" },
-    SpaceIcon { name: "subtitles-slash", search: "subtitles-slash subtitles slash *new* subtitles television tv transcribed transcription accessibility a11y disabled media" },
-    SpaceIcon { name: "subtract", search: "subtract boolean intersection combine split merge union design editor" },
-    SpaceIcon { name: "subtract-square", search: "subtract-square subtract square boolean intersection combine split merge union design editor" },
-    SpaceIcon { name: "subway", search: "subway *new* vehicles underground train tunnel metro light rail public transit transportation commuter traveling places locations map objects" },
-    SpaceIcon { name: "suitcase", search: "suitcase briefcase valise baggage folders portfolio office objects" },
-    SpaceIcon { name: "suitcase-rolling", search: "suitcase-rolling suitcase rolling suitcase luggage travel transportation map objects travel trip vacation holiday luggage" },
-    SpaceIcon { name: "suitcase-simple", search: "suitcase-simple suitcase simple briefcase valise baggage folders portfolio office objects" },
-    SpaceIcon { name: "sun", search: "sun day daytime daylight clear sunny sunshine light mode brightness lighten brighten nature system weather" },
-    SpaceIcon { name: "sun-dim", search: "sun-dim sun dim day daytime daylight clear sunny sunshine light mode brightness darken nature system weather" },
-    SpaceIcon { name: "sun-horizon", search: "sun-horizon sun horizon day daytime daylight clear sunny sunshine sunrise sunset nature weather" },
-    SpaceIcon { name: "sunglasses", search: "sunglasses vision sun spectacles health objects" },
-    SpaceIcon { name: "superset-of", search: "superset-of superset of *new* ⊇ set member mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "superset-proper-of", search: "superset-proper-of superset proper of *new* ⊃ proper superset of set member mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "swap", search: "swap layers replace exchange reverse design editor" },
-    SpaceIcon { name: "swatches", search: "swatches colors color picker samples pantone design editor objects" },
-    SpaceIcon { name: "swimming-pool", search: "swimming-pool swimming pool swim sports exercise olympics aquatics health map games" },
-    SpaceIcon { name: "sword", search: "sword weapon knife dagger gladius video games rpg gaming war games objects" },
-    SpaceIcon { name: "synagogue", search: "synagogue jewish judaism temple religion worship map religion faith judaism worship spiritual" },
-    SpaceIcon { name: "syringe", search: "syringe needle hypodermic vaccine medicine doctor shot hospital health" },
-    SpaceIcon { name: "t-shirt", search: "t-shirt t shirt clothes clothing objects commerce" },
-    SpaceIcon { name: "table", search: "table tables tabular spreadsheets excel grid form finance office editor" },
-    SpaceIcon { name: "tabs", search: "tabs *updated* browser window folders files system" },
-    SpaceIcon { name: "tag", search: "tag tags hashtag labels sale sell price discount commerce development objects" },
-    SpaceIcon { name: "tag-chevron", search: "tag-chevron tag chevron tags hashtag labels sale commerce development objects" },
-    SpaceIcon { name: "tag-simple", search: "tag-simple tag simple tags hashtag labels sale sell price discount commerce development objects" },
-    SpaceIcon { name: "target", search: "target bullseye radar archery accuracy precision map objects goals focus objective priorities productivity" },
-    SpaceIcon { name: "taxi", search: "taxi *updated* vehicles cars automobiles livery limousine uber map objects" },
-    SpaceIcon { name: "tea-bag", search: "tea-bag tea bag *new* drinks beverages sachet caffeine places locations bars restaurants food dining commerce map objects" },
-    SpaceIcon { name: "telegram-logo", search: "telegram-logo telegram logo logos messages messaging brand communication" },
-    SpaceIcon { name: "television", search: "television screen tv displays system objects" },
-    SpaceIcon { name: "television-simple", search: "television-simple television simple *updated* screen tv displays system objects" },
-    SpaceIcon { name: "tennis-ball", search: "tennis-ball tennis ball sports mlb games health objects" },
-    SpaceIcon { name: "tent", search: "tent camping outdoors tarp health objects nature map camping outdoors hiking nature adventure" },
-    SpaceIcon { name: "terminal", search: "terminal command line cli bash shell caret console development system" },
-    SpaceIcon { name: "terminal-window", search: "terminal-window terminal window command line cli bash shell caret console development system terminal shell command line coding developer" },
-    SpaceIcon { name: "test-tube", search: "test-tube test tube science chemistry experiment vial development nature health objects" },
-    SpaceIcon { name: "text-a-underline", search: "text-a-underline text a underline typography typeface print font underscore emphasis design editor" },
-    SpaceIcon { name: "text-aa", search: "text-aa text aa typography typeface print font design editor" },
-    SpaceIcon { name: "text-align-center", search: "text-align-center text align center *updated* typography print font alignment centered design editor" },
-    SpaceIcon { name: "text-align-justify", search: "text-align-justify text align justify *updated* typography print font alignment justified design editor" },
-    SpaceIcon { name: "text-align-left", search: "text-align-left text align left *updated* typography print font alignment flush left design editor" },
-    SpaceIcon { name: "text-align-right", search: "text-align-right text align right *updated* typography print font alignment flush right design editor" },
-    SpaceIcon { name: "text-b", search: "text-b text b typography typeface print font bold boldface emphasis design editor" },
-    SpaceIcon { name: "text-columns", search: "text-columns text columns *updated* typography print font alignment article design editor" },
-    SpaceIcon { name: "text-h", search: "text-h text h heading typography print design editor" },
-    SpaceIcon { name: "text-h-five", search: "text-h-five text h five heading h5 typography print design editor" },
-    SpaceIcon { name: "text-h-four", search: "text-h-four text h four *updated* heading h4 typography print design editor" },
-    SpaceIcon { name: "text-h-one", search: "text-h-one text h one heading h1 typography print design editor" },
-    SpaceIcon { name: "text-h-six", search: "text-h-six text h six heading h6 typography print design editor" },
-    SpaceIcon { name: "text-h-three", search: "text-h-three text h three heading h3 typography print design editor" },
-    SpaceIcon { name: "text-h-two", search: "text-h-two text h two heading h2 typography print design editor" },
-    SpaceIcon { name: "text-indent", search: "text-indent text indent *updated* alignment tab menu design editor" },
-    SpaceIcon { name: "text-italic", search: "text-italic text italic typography typeface print font slant oblique stress emphasis calligraphy design editor" },
-    SpaceIcon { name: "text-outdent", search: "text-outdent text outdent *updated* alignment tab unindent dedent menu design editor" },
-    SpaceIcon { name: "text-strikethrough", search: "text-strikethrough text strikethrough typography typeface print font struck remove delete change design editor" },
-    SpaceIcon { name: "text-subscript", search: "text-subscript text subscript *new* typography font formatting mathematics power exponent calculator design editor finance" },
-    SpaceIcon { name: "text-superscript", search: "text-superscript text superscript *new* typography font formatting mathematics calculator design editor finance" },
-    SpaceIcon { name: "text-t", search: "text-t text t typography typeface print font design editor" },
-    SpaceIcon { name: "text-t-slash", search: "text-t-slash text t slash *new* typography typeface print font formatting clear design editor" },
-    SpaceIcon { name: "text-underline", search: "text-underline text underline typography typeface print font underscore emphasis design editor" },
-    SpaceIcon { name: "textbox", search: "textbox input cursor field editor system" },
-    SpaceIcon { name: "thermometer", search: "thermometer meteorology temperature degrees ° celcius centigrade kelvin fahrenheit hot warm cold weather health objects" },
-    SpaceIcon { name: "thermometer-cold", search: "thermometer-cold thermometer cold meteorology temperature degrees ° celcius centigrade kelvin fahrenheit weather health objects" },
-    SpaceIcon { name: "thermometer-hot", search: "thermometer-hot thermometer hot meteorology temperature degrees ° celcius centigrade kelvin fahrenheit warm weather health objects" },
-    SpaceIcon { name: "thermometer-simple", search: "thermometer-simple thermometer simple meteorology temperature degrees ° celcius centigrade kelvin fahrenheit hot warm cold weather health objects" },
-    SpaceIcon { name: "threads-logo", search: "threads-logo threads logo *new* meta instagram social media brand communication" },
-    SpaceIcon { name: "three-d", search: "three-d three d *new* 3d cad model media development" },
-    SpaceIcon { name: "thumbs-down", search: "thumbs-down thumbs down dislike hate emoji no communication people" },
-    SpaceIcon { name: "thumbs-up", search: "thumbs-up thumbs up like love favorited favorites emoji yes communication people" },
-    SpaceIcon { name: "ticket", search: "ticket ticketstub movie ticket entry admissions events commerce map objects" },
-    SpaceIcon { name: "tidal-logo", search: "tidal-logo tidal logo music logos brand media" },
-    SpaceIcon { name: "tiktok-logo", search: "tiktok-logo tiktok logo logos social media brand communication" },
-    SpaceIcon { name: "tilde", search: "tilde *new* ~ ∼ proportional comparison mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "timer", search: "timer clock alarm schedule events stopwatch sports system objects" },
-    SpaceIcon { name: "tip-jar", search: "tip-jar tip jar *new* give deposit donation savings money commerce finance objects" },
-    SpaceIcon { name: "tipi", search: "tipi teepee lodge tent outdoors camping tarp nature objects map" },
-    SpaceIcon { name: "tire", search: "tire *new* wheel vehicles transportation commerce objects" },
-    SpaceIcon { name: "toggle-left", search: "toggle-left toggle left switch controls settings preferences system" },
-    SpaceIcon { name: "toggle-right", search: "toggle-right toggle right switch controls settings preferences system" },
-    SpaceIcon { name: "toilet", search: "toilet bathroom restroom lavatory water closet health objects" },
-    SpaceIcon { name: "toilet-paper", search: "toilet-paper toilet paper bathroom restroom lavatory water closet health objects" },
-    SpaceIcon { name: "toolbox", search: "toolbox tools carpentry construction objects system commerce" },
-    SpaceIcon { name: "tooth", search: "tooth teeth dentistry medical medicine doctor cavity health" },
-    SpaceIcon { name: "tornado", search: "tornado *new* meteorology twister storm wind disaster weather" },
-    SpaceIcon { name: "tote", search: "tote suitcases valises baggage tote-bag portfolios commerce objects" },
-    SpaceIcon { name: "tote-simple", search: "tote-simple tote simple suitcases valises baggage tote-bag portfolios commerce objects" },
-    SpaceIcon { name: "towel", search: "towel *new* clothing linen hotel beach pool swimming shower bath commerce objects" },
-    SpaceIcon { name: "tractor", search: "tractor *new* vehicles farmer field farming agriculture commerce objects" },
-    SpaceIcon { name: "trademark", search: "trademark tm ® ™ intellectual property commerce" },
-    SpaceIcon { name: "trademark-registered", search: "trademark-registered trademark registered ® ™ intellectual property commerce" },
-    SpaceIcon { name: "traffic-cone", search: "traffic-cone traffic cone pylon safety transit transportation map" },
-    SpaceIcon { name: "traffic-sign", search: "traffic-sign traffic sign road signs transit transportation map" },
-    SpaceIcon { name: "traffic-signal", search: "traffic-signal traffic signal stop light safety transit transportation map" },
-    SpaceIcon { name: "train", search: "train vehicles subway light rail public transit transportation commuter traveling places locations map objects" },
-    SpaceIcon { name: "train-regional", search: "train-regional train regional vehicles subway railroad public transit transportation commuter freight shipping traveling places locations map objects" },
-    SpaceIcon { name: "train-simple", search: "train-simple train simple vehicles subway light rail public transit transportation commuter traveling places locations map objects" },
-    SpaceIcon { name: "tram", search: "tram vehicles subway railroad public transit transportation commuter light rail shipping traveling places locations map objects" },
-    SpaceIcon { name: "translate", search: "translate translation languages internationalization i18n speech communication system" },
-    SpaceIcon { name: "trash", search: "trash garbage remove delete destroy recycle recycling office system" },
-    SpaceIcon { name: "trash-simple", search: "trash-simple trash simple garbage remove delete destroy recycle recycling office system trash bin delete deleted junk cleanup" },
-    SpaceIcon { name: "tray", search: "tray inbox mailbox bin office communication system" },
-    SpaceIcon { name: "tray-arrow-down", search: "tray-arrow-down tray arrow down inbox saved saving archived archiving archival downloaded downloading office system" },
-    SpaceIcon { name: "tray-arrow-up", search: "tray-arrow-up tray arrow up *new* outbox archival unarchive uploaded uploading office system" },
-    SpaceIcon { name: "treasure-chest", search: "treasure-chest treasure chest *new* loot lootbox inventory rewards gaming pirate games objects" },
-    SpaceIcon { name: "tree", search: "tree plants branches leaves green environmental nature" },
-    SpaceIcon { name: "tree-evergreen", search: "tree-evergreen tree evergreen plants branches leaves pine conifer green environmental nature" },
-    SpaceIcon { name: "tree-palm", search: "tree-palm tree palm tropical beach plants branches leaves green environmental nature beach tropical vacation holiday island summer" },
-    SpaceIcon { name: "tree-structure", search: "tree-structure tree structure data structures family tree genealogy hierarchy taxonomy charts flowchart development office" },
-    SpaceIcon { name: "tree-view", search: "tree-view tree view *new* hierarchy system" },
-    SpaceIcon { name: "trend-down", search: "trend-down trend down graphs graphing charts statistics analyze analysis decrease arrows finance office" },
-    SpaceIcon { name: "trend-up", search: "trend-up trend up graphs graphing charts statistics analyze analysis increase arrows finance office" },
-    SpaceIcon { name: "triangle", search: "triangle 3 shapes polygons design" },
-    SpaceIcon { name: "triangle-dashed", search: "triangle-dashed triangle dashed *new* 3 shapes polygons missing design" },
-    SpaceIcon { name: "trolley", search: "trolley *new* airport briefcase valise baggage office objects" },
-    SpaceIcon { name: "trolley-suitcase", search: "trolley-suitcase trolley suitcase *new* airport briefcase valise baggage office objects" },
-    SpaceIcon { name: "trophy", search: "trophy ribbons medals winning victory awards prize games objects wins achievements success goals sports" },
-    SpaceIcon { name: "truck", search: "truck trucks cars vehicles automobile shipping delivery commerce map objects" },
-    SpaceIcon { name: "truck-trailer", search: "truck-trailer truck trailer *new* vehicles automobile shipping tractor semi commerce map objects" },
-    SpaceIcon { name: "tumblr-logo", search: "tumblr-logo tumblr logo *new* social media logos brand communication" },
-    SpaceIcon { name: "twitch-logo", search: "twitch-logo twitch logo logos streaming livestream gaming video games social media brand communication games" },
-    SpaceIcon { name: "twitter-logo", search: "twitter-logo twitter logo logos social media tweets birds brand communication" },
-    SpaceIcon { name: "umbrella", search: "umbrella raining rainy insurance objects weather" },
-    SpaceIcon { name: "umbrella-simple", search: "umbrella-simple umbrella simple raining rainy insurance objects weather" },
-    SpaceIcon { name: "union", search: "union *new* ∪ set member mathematics arithmetic calculator finance development" },
-    SpaceIcon { name: "unite", search: "unite *updated* round join union merge combine intersecting intersection design editor" },
-    SpaceIcon { name: "unite-square", search: "unite-square unite square join union merge combine intersecting intersection design editor" },
-    SpaceIcon { name: "upload", search: "upload saved saving archived archiving archival uploaded uploading hard drive disk system" },
-    SpaceIcon { name: "upload-simple", search: "upload-simple upload simple *updated* saved saving archived archiving archival uploaded uploading hard drive disk system" },
-    SpaceIcon { name: "usb", search: "usb serial port plug peripheral device objects system" },
-    SpaceIcon { name: "user", search: "user person users profile account contact login people" },
-    SpaceIcon { name: "user-check", search: "user-check user check *new* person users profile account contact login verified people" },
-    SpaceIcon { name: "user-circle", search: "user-circle user circle person users profile account contact login people" },
-    SpaceIcon { name: "user-circle-check", search: "user-circle-check user circle check *new* person users profile account contact login verified people" },
-    SpaceIcon { name: "user-circle-dashed", search: "user-circle-dashed user circle dashed *new* person users profile account contact login pending missing removed people" },
-    SpaceIcon { name: "user-circle-gear", search: "user-circle-gear user circle gear person users profile account contact settings preferences people" },
-    SpaceIcon { name: "user-circle-minus", search: "user-circle-minus user circle minus person users profile account contact delete remove - people" },
-    SpaceIcon { name: "user-circle-plus", search: "user-circle-plus user circle plus person users profile account contact add create + people" },
-    SpaceIcon { name: "user-focus", search: "user-focus user focus identification biometrics facial recognition profile person account autofocus people" },
-    SpaceIcon { name: "user-gear", search: "user-gear user gear person users profile account contact settings preferences people" },
-    SpaceIcon { name: "user-list", search: "user-list user list person users profiles accounts members address book people" },
-    SpaceIcon { name: "user-minus", search: "user-minus user minus person users profile account contact delete remove - people" },
-    SpaceIcon { name: "user-plus", search: "user-plus user plus person users profile account contact add create + people" },
-    SpaceIcon { name: "user-rectangle", search: "user-rectangle user rectangle person users profile account contact login people" },
-    SpaceIcon { name: "user-sound", search: "user-sound user sound *new* person users profile speech speaking voice people" },
-    SpaceIcon { name: "user-square", search: "user-square user square person users profile account contact login people" },
-    SpaceIcon { name: "user-switch", search: "user-switch user switch person users profile account login logout signin signout settings preferences people" },
-    SpaceIcon { name: "users", search: "users user group team people profiles accounts contacts" },
-    SpaceIcon { name: "users-four", search: "users-four users four user group team department community people profiles accounts contacts" },
-    SpaceIcon { name: "users-three", search: "users-three users three user group team community people profiles accounts contacts friends social community family team people" },
-    SpaceIcon { name: "van", search: "van westfalia microbus vanagon cars vehicles automobile transit transportation traveling map objects" },
-    SpaceIcon { name: "vault", search: "vault safe bank security secured authentication authenticated locked encrypted encryption objects system finance" },
-    SpaceIcon { name: "vector-three", search: "vector-three vector three *new* 3d xyz cartesian coordinates plane volume dimensions mathematics arrows development design" },
-    SpaceIcon { name: "vector-two", search: "vector-two vector two *new* 2d xy cartesian coordinates plane dimensions mathematics arrows development design" },
-    SpaceIcon { name: "vibrate", search: "vibrate audio volume viration ringer calls silent silenced system" },
-    SpaceIcon { name: "video", search: "video training course education tutorial people" },
-    SpaceIcon { name: "video-camera", search: "video-camera video camera videography films movies recording media system objects" },
-    SpaceIcon { name: "video-camera-slash", search: "video-camera-slash video camera slash videography films movies recording disabled media system" },
-    SpaceIcon { name: "video-conference", search: "video-conference video conference *new* video call zoom skype discord facetime meeting media system communication" },
-    SpaceIcon { name: "vignette", search: "vignette photography darkroom movie analog design" },
-    SpaceIcon { name: "vinyl-record", search: "vinyl-record vinyl record recording audio album music ep lp media office" },
-    SpaceIcon { name: "virtual-reality", search: "virtual-reality virtual reality vr headset metaverse games media" },
-    SpaceIcon { name: "virus", search: "virus germs disease illness health" },
-    SpaceIcon { name: "visor", search: "visor *new* goggles vision development media objects" },
-    SpaceIcon { name: "voicemail", search: "voicemail phonecalls missed recording telephone landline system" },
-    SpaceIcon { name: "volleyball", search: "volleyball sports games health objects" },
-    SpaceIcon { name: "wall", search: "wall firewall security secured blocks bricks objects system" },
-    SpaceIcon { name: "wallet", search: "wallet money payment paying purchase commerce finance objects finance money budget personal spending" },
-    SpaceIcon { name: "warehouse", search: "warehouse storage industry manufacture buildings places locations commerce map" },
-    SpaceIcon { name: "warning", search: "warning alert danger dangerous caution errors system" },
-    SpaceIcon { name: "warning-circle", search: "warning-circle warning circle alert danger dangerous caution errors round system" },
-    SpaceIcon { name: "warning-diamond", search: "warning-diamond warning diamond alert danger dangerous caution errors system" },
-    SpaceIcon { name: "warning-octagon", search: "warning-octagon warning octagon alert danger dangerous caution errors 8 eight system" },
-    SpaceIcon { name: "washing-machine", search: "washing-machine washing machine *new* clothing laundry cleaning commerce map objects" },
-    SpaceIcon { name: "watch", search: "watch times timer alarm schedule events clock wristwatch wearable system objects" },
-    SpaceIcon { name: "wave-sawtooth", search: "wave-sawtooth wave sawtooth synth synthesizer sound audio music waveform media" },
-    SpaceIcon { name: "wave-sine", search: "wave-sine wave sine synth synthesizer sound audio music waveform media" },
-    SpaceIcon { name: "wave-square", search: "wave-square wave square synth synthesizer sound audio music waveform media" },
-    SpaceIcon { name: "wave-triangle", search: "wave-triangle wave triangle synth synthesizer sound audio music waveform media" },
-    SpaceIcon { name: "waveform", search: "waveform *updated* audio sound spectrum spectrograph music media" },
-    SpaceIcon { name: "waveform-slash", search: "waveform-slash waveform slash *new* audio sound spectrum spectrograph music media" },
-    SpaceIcon { name: "waves", search: "waves ocean tides surf nature weather beach ocean sea surf water vacation" },
-    SpaceIcon { name: "webcam", search: "webcam camera video conference objects system communication" },
-    SpaceIcon { name: "webcam-slash", search: "webcam-slash webcam slash camera video conference communication objects system" },
-    SpaceIcon { name: "webhooks-logo", search: "webhooks-logo webhooks logo api development brand" },
-    SpaceIcon { name: "wechat-logo", search: "wechat-logo wechat logo weixin logos brand" },
-    SpaceIcon { name: "whatsapp-logo", search: "whatsapp-logo whatsapp logo logos messages messaging brand communication" },
-    SpaceIcon { name: "wheelchair", search: "wheelchair handicapped medical disabled differently abled accessible accessibility a11y health map people" },
-    SpaceIcon { name: "wheelchair-motion", search: "wheelchair-motion wheelchair motion handicapped medical disabled differently abled accessible accessibility a11y health map people" },
-    SpaceIcon { name: "wifi-high", search: "wifi-high wifi high wireless internet network connection connectivity system" },
-    SpaceIcon { name: "wifi-low", search: "wifi-low wifi low wireless internet network connection connectivity system" },
-    SpaceIcon { name: "wifi-medium", search: "wifi-medium wifi medium wireless internet network connection connectivity system" },
-    SpaceIcon { name: "wifi-none", search: "wifi-none wifi none wireless internet network connection connectivity system" },
-    SpaceIcon { name: "wifi-slash", search: "wifi-slash wifi slash wireless internet network connection connectivity disabled disconnected system" },
-    SpaceIcon { name: "wifi-x", search: "wifi-x wifi x wireless internet network connection connectivity disconnected errors system" },
-    SpaceIcon { name: "wind", search: "wind meteorology windy stormy blustery gusty air weather" },
-    SpaceIcon { name: "windmill", search: "windmill *new* turbine energy renewable sustainability countryside landscape green power buildings commerce" },
-    SpaceIcon { name: "windows-logo", search: "windows-logo windows logo microsoft computers brand development" },
-    SpaceIcon { name: "wine", search: "wine drinks beverages vineyard places locations bars restaurants food dining commerce map objects" },
-    SpaceIcon { name: "wrench", search: "wrench settings setup preferences tools machinery mechanical repairs system objects commerce" },
-    SpaceIcon { name: "x", search: "x × closed cancelled dismissed times multiply mulitplication product mathematics arithmetic calculator development finance system" },
-    SpaceIcon { name: "x-circle", search: "x-circle x circle closed cancelled dismissed round system" },
-    SpaceIcon { name: "x-logo", search: "x-logo x logo *new* twitter logos social media tweets brand communication" },
-    SpaceIcon { name: "x-square", search: "x-square x square closed cancelled dismissed system" },
-    SpaceIcon { name: "yarn", search: "yarn *new* knitting sewing games commerce" },
-    SpaceIcon { name: "yin-yang", search: "yin-yang yin yang symbol good evil black white communication" },
-    SpaceIcon { name: "youtube-logo", search: "youtube-logo youtube logo logos google videos movies social media brand communication media" },
+    SpaceIcon {
+        name: "acorn",
+        search: "acorn *new* savings nut vegetable veggies food groceries market finance nature",
+    },
+    SpaceIcon {
+        name: "address-book",
+        search: "address-book address book contacts directory roledex communication",
+    },
+    SpaceIcon {
+        name: "address-book-tabs",
+        search: "address-book-tabs address book tabs *new* contacts directory roledex communication",
+    },
+    SpaceIcon {
+        name: "air-traffic-control",
+        search: "air-traffic-control air traffic control airport travel transportation buildings map",
+    },
+    SpaceIcon {
+        name: "airplane",
+        search: "airplane vehicles airports flights flying planes transit transportation traveling map objects travel trip vacation holiday flight flying",
+    },
+    SpaceIcon {
+        name: "airplane-in-flight",
+        search: "airplane-in-flight airplane in flight vehicles airports flights flying planes transit transportation traveling arrival map objects",
+    },
+    SpaceIcon {
+        name: "airplane-landing",
+        search: "airplane-landing airplane landing vehicles airports flights flying planes transit transportation traveling arrival map objects",
+    },
+    SpaceIcon {
+        name: "airplane-takeoff",
+        search: "airplane-takeoff airplane takeoff vehicles airports flights flying planes transit transportation traveling departure map objects",
+    },
+    SpaceIcon {
+        name: "airplane-taxiing",
+        search: "airplane-taxiing airplane taxiing *new* vehicles airports flights flying planes transit transportation traveling arrival map objects",
+    },
+    SpaceIcon {
+        name: "airplane-tilt",
+        search: "airplane-tilt airplane tilt vehicles airports flights flying planes transit transportation traveling departure map objects",
+    },
+    SpaceIcon {
+        name: "airplay",
+        search: "airplay apple screencasting television tv media system",
+    },
+    SpaceIcon {
+        name: "alarm",
+        search: "alarm times timer clock schedule events watch system",
+    },
+    SpaceIcon {
+        name: "alien",
+        search: "alien ufo space flying saucer extra terrestrial sci-fi games",
+    },
+    SpaceIcon {
+        name: "align-bottom",
+        search: "align-bottom align bottom alignment arrangement layout flush bottom design editor",
+    },
+    SpaceIcon {
+        name: "align-bottom-simple",
+        search: "align-bottom-simple align bottom simple alignment arrangement layout flush bottom design editor",
+    },
+    SpaceIcon {
+        name: "align-center-horizontal",
+        search: "align-center-horizontal align center horizontal alignment arrangement layout centered middle design editor",
+    },
+    SpaceIcon {
+        name: "align-center-horizontal-simple",
+        search: "align-center-horizontal-simple align center horizontal simple alignment arrangement layout centered middle design editor",
+    },
+    SpaceIcon {
+        name: "align-center-vertical",
+        search: "align-center-vertical align center vertical alignment arrangement layout centered middle design editor",
+    },
+    SpaceIcon {
+        name: "align-center-vertical-simple",
+        search: "align-center-vertical-simple align center vertical simple alignment arrangement layout centered middle design editor",
+    },
+    SpaceIcon {
+        name: "align-left",
+        search: "align-left align left alignment arrangement layout flush left design editor",
+    },
+    SpaceIcon {
+        name: "align-left-simple",
+        search: "align-left-simple align left simple alignment arrangement layout flush left design editor",
+    },
+    SpaceIcon {
+        name: "align-right",
+        search: "align-right align right alignment arrangement layout flush right design editor",
+    },
+    SpaceIcon {
+        name: "align-right-simple",
+        search: "align-right-simple align right simple alignment arrangement layout flush right design editor",
+    },
+    SpaceIcon {
+        name: "align-top",
+        search: "align-top align top alignment arrangement layout flush top design editor",
+    },
+    SpaceIcon {
+        name: "align-top-simple",
+        search: "align-top-simple align top simple alignment arrangement layout flush top design editor",
+    },
+    SpaceIcon {
+        name: "amazon-logo",
+        search: "amazon-logo amazon logo ecommerce shopping logos brand",
+    },
+    SpaceIcon {
+        name: "ambulance",
+        search: "ambulance *new* first-aid emt medical medicine injury safety emergency doctor vehicles health map objects",
+    },
+    SpaceIcon {
+        name: "anchor",
+        search: "anchor nautical boats ships hope safety insurance communication map objects",
+    },
+    SpaceIcon {
+        name: "anchor-simple",
+        search: "anchor-simple anchor simple nautical boats ships hope safety insurance communication map objects",
+    },
+    SpaceIcon {
+        name: "android-logo",
+        search: "android-logo android logo logos google mobile phone cellular cellphone brand development system",
+    },
+    SpaceIcon {
+        name: "angle",
+        search: "angle *new* geometry trigonometry degrees radians measurement protractor compass arc design objects",
+    },
+    SpaceIcon {
+        name: "angular-logo",
+        search: "angular-logo angular logo framework javascript google web brand development",
+    },
+    SpaceIcon {
+        name: "aperture",
+        search: "aperture photography cameras pictures lens design media",
+    },
+    SpaceIcon {
+        name: "app-store-logo",
+        search: "app-store-logo app store logo macintosh imac iphone ipad macos ios brand",
+    },
+    SpaceIcon {
+        name: "app-window",
+        search: "app-window app window windows software programs applications communication system",
+    },
+    SpaceIcon {
+        name: "apple-logo",
+        search: "apple-logo apple logo macintosh imac iphone ipad macos ios brand",
+    },
+    SpaceIcon {
+        name: "apple-podcasts-logo",
+        search: "apple-podcasts-logo apple podcasts logo macintosh imac iphone ipad macos ios brand media",
+    },
+    SpaceIcon {
+        name: "approximate-equals",
+        search: "approximate-equals approximate equals *new* ≈ is approximately equal to congruent equality equivalent equivalence comparison mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "archive",
+        search: "archive saved saving archived archiving archival downloaded downloading office system archive storage old later saved",
+    },
+    SpaceIcon {
+        name: "armchair",
+        search: "armchair seat furniture objects commerce",
+    },
+    SpaceIcon {
+        name: "arrow-arc-left",
+        search: "arrow-arc-left arrow arc left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-arc-right",
+        search: "arrow-arc-right arrow arc right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-bend-double-up-left",
+        search: "arrow-bend-double-up-left arrow bend double up left directional pointer pointing arrowhead reply-all arrows",
+    },
+    SpaceIcon {
+        name: "arrow-bend-double-up-right",
+        search: "arrow-bend-double-up-right arrow bend double up right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-bend-down-left",
+        search: "arrow-bend-down-left arrow bend down left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-bend-down-right",
+        search: "arrow-bend-down-right arrow bend down right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-bend-left-down",
+        search: "arrow-bend-left-down arrow bend left down directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-bend-left-up",
+        search: "arrow-bend-left-up arrow bend left up directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-bend-right-down",
+        search: "arrow-bend-right-down arrow bend right down directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-bend-right-up",
+        search: "arrow-bend-right-up arrow bend right up directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-bend-up-left",
+        search: "arrow-bend-up-left arrow bend up left directional pointer pointing arrowhead reply re arrows",
+    },
+    SpaceIcon {
+        name: "arrow-bend-up-right",
+        search: "arrow-bend-up-right arrow bend up right directional pointer pointing arrowhead forward fwd arrows",
+    },
+    SpaceIcon {
+        name: "arrow-circle-down",
+        search: "arrow-circle-down arrow circle down directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-circle-down-left",
+        search: "arrow-circle-down-left arrow circle down left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-circle-down-right",
+        search: "arrow-circle-down-right arrow circle down right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-circle-left",
+        search: "arrow-circle-left arrow circle left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-circle-right",
+        search: "arrow-circle-right arrow circle right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-circle-up",
+        search: "arrow-circle-up arrow circle up directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-circle-up-left",
+        search: "arrow-circle-up-left arrow circle up left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-circle-up-right",
+        search: "arrow-circle-up-right arrow circle up right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-clockwise",
+        search: "arrow-clockwise arrow clockwise *updated* directional pointer pointing arrowhead redo refreshing rotate spin flip arrows",
+    },
+    SpaceIcon {
+        name: "arrow-counter-clockwise",
+        search: "arrow-counter-clockwise arrow counter clockwise *updated* directional pointer pointing arrowhead undo refreshing rotate spin flip arrows",
+    },
+    SpaceIcon {
+        name: "arrow-down",
+        search: "arrow-down arrow down directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-down-left",
+        search: "arrow-down-left arrow down left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-down-right",
+        search: "arrow-down-right arrow down right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-elbow-down-left",
+        search: "arrow-elbow-down-left arrow elbow down left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-elbow-down-right",
+        search: "arrow-elbow-down-right arrow elbow down right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-elbow-left",
+        search: "arrow-elbow-left arrow elbow left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-elbow-left-down",
+        search: "arrow-elbow-left-down arrow elbow left down directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-elbow-left-up",
+        search: "arrow-elbow-left-up arrow elbow left up directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-elbow-right",
+        search: "arrow-elbow-right arrow elbow right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-elbow-right-down",
+        search: "arrow-elbow-right-down arrow elbow right down directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-elbow-right-up",
+        search: "arrow-elbow-right-up arrow elbow right up directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-elbow-up-left",
+        search: "arrow-elbow-up-left arrow elbow up left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-elbow-up-right",
+        search: "arrow-elbow-up-right arrow elbow up right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-down",
+        search: "arrow-fat-down arrow fat down directional pointer pointing arrowhead outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-left",
+        search: "arrow-fat-left arrow fat left directional pointer pointing arrowhead outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-line-down",
+        search: "arrow-fat-line-down arrow fat line down directional pointer pointing arrowhead outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-line-left",
+        search: "arrow-fat-line-left arrow fat line left directional pointer pointing arrowhead outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-line-right",
+        search: "arrow-fat-line-right arrow fat line right directional pointer pointing arrowhead outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-line-up",
+        search: "arrow-fat-line-up arrow fat line up directional pointer pointing arrowhead caps lock outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-lines-down",
+        search: "arrow-fat-lines-down arrow fat lines down directional pointer pointing arrowhead outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-lines-left",
+        search: "arrow-fat-lines-left arrow fat lines left directional pointer pointing arrowhead outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-lines-right",
+        search: "arrow-fat-lines-right arrow fat lines right directional pointer pointing arrowhead outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-lines-up",
+        search: "arrow-fat-lines-up arrow fat lines up directional pointer pointing arrowhead outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-right",
+        search: "arrow-fat-right arrow fat right directional pointer pointing arrowhead outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-fat-up",
+        search: "arrow-fat-up arrow fat up directional pointer pointing arrowhead shift outlined arrows",
+    },
+    SpaceIcon {
+        name: "arrow-left",
+        search: "arrow-left arrow left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-line-down",
+        search: "arrow-line-down arrow line down directional pointer pointing arrowhead bottom arrows",
+    },
+    SpaceIcon {
+        name: "arrow-line-down-left",
+        search: "arrow-line-down-left arrow line down left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-line-down-right",
+        search: "arrow-line-down-right arrow line down right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-line-left",
+        search: "arrow-line-left arrow line left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-line-right",
+        search: "arrow-line-right arrow line right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-line-up",
+        search: "arrow-line-up arrow line up directional pointer pointing arrowhead top arrows",
+    },
+    SpaceIcon {
+        name: "arrow-line-up-left",
+        search: "arrow-line-up-left arrow line up left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-line-up-right",
+        search: "arrow-line-up-right arrow line up right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-right",
+        search: "arrow-right arrow right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-square-down",
+        search: "arrow-square-down arrow square down directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-square-down-left",
+        search: "arrow-square-down-left arrow square down left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-square-down-right",
+        search: "arrow-square-down-right arrow square down right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-square-in",
+        search: "arrow-square-in arrow square in import directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-square-left",
+        search: "arrow-square-left arrow square left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-square-out",
+        search: "arrow-square-out arrow square out export external directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-square-right",
+        search: "arrow-square-right arrow square right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-square-up",
+        search: "arrow-square-up arrow square up directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-square-up-left",
+        search: "arrow-square-up-left arrow square up left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-square-up-right",
+        search: "arrow-square-up-right arrow square up right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-u-down-left",
+        search: "arrow-u-down-left arrow u down left directional pointer pointing arrowhead undo return u-turns arrows",
+    },
+    SpaceIcon {
+        name: "arrow-u-down-right",
+        search: "arrow-u-down-right arrow u down right directional pointer pointing arrowhead redo u-turns arrows",
+    },
+    SpaceIcon {
+        name: "arrow-u-left-down",
+        search: "arrow-u-left-down arrow u left down directional pointer pointing arrowhead undo return u-turns arrows",
+    },
+    SpaceIcon {
+        name: "arrow-u-left-up",
+        search: "arrow-u-left-up arrow u left up directional pointer pointing arrowhead redo u-turns arrows",
+    },
+    SpaceIcon {
+        name: "arrow-u-right-down",
+        search: "arrow-u-right-down arrow u right down directional pointer pointing arrowhead undo return u-turns arrows",
+    },
+    SpaceIcon {
+        name: "arrow-u-right-up",
+        search: "arrow-u-right-up arrow u right up directional pointer pointing arrowhead redo u-turns arrows",
+    },
+    SpaceIcon {
+        name: "arrow-u-up-left",
+        search: "arrow-u-up-left arrow u up left directional pointer pointing arrowhead undo return u-turns arrows",
+    },
+    SpaceIcon {
+        name: "arrow-u-up-right",
+        search: "arrow-u-up-right arrow u up right directional pointer pointing arrowhead redo u-turns arrows",
+    },
+    SpaceIcon {
+        name: "arrow-up",
+        search: "arrow-up arrow up directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-up-left",
+        search: "arrow-up-left arrow up left directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrow-up-right",
+        search: "arrow-up-right arrow up right directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrows-clockwise",
+        search: "arrows-clockwise arrows clockwise *updated* directional pointer pointing arrowhead redo refreshing sync synchronize rotate spin flip arrows",
+    },
+    SpaceIcon {
+        name: "arrows-counter-clockwise",
+        search: "arrows-counter-clockwise arrows counter clockwise *updated* directional pointer pointing arrowhead undo refreshing rotate spin flip arrows",
+    },
+    SpaceIcon {
+        name: "arrows-down-up",
+        search: "arrows-down-up arrows down up *updated* directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrows-horizontal",
+        search: "arrows-horizontal arrows horizontal *updated* directional pointer cursor resize expand left right arrows",
+    },
+    SpaceIcon {
+        name: "arrows-in",
+        search: "arrows-in arrows in *updated* directional pointer pointing arrowhead collapse minimize resize shrink arrows",
+    },
+    SpaceIcon {
+        name: "arrows-in-cardinal",
+        search: "arrows-in-cardinal arrows in cardinal *updated* directional pointer pointing arrowhead collapse minimize resize shrink arrows",
+    },
+    SpaceIcon {
+        name: "arrows-in-line-horizontal",
+        search: "arrows-in-line-horizontal arrows in line horizontal *updated* directional pointer pointing arrowhead close center align arrows design editor",
+    },
+    SpaceIcon {
+        name: "arrows-in-line-vertical",
+        search: "arrows-in-line-vertical arrows in line vertical *updated* directional pointer pointing arrowhead close center align arrows design editor",
+    },
+    SpaceIcon {
+        name: "arrows-in-simple",
+        search: "arrows-in-simple arrows in simple *updated* directional pointer pointing arrowhead collapse minimize resize arrows",
+    },
+    SpaceIcon {
+        name: "arrows-left-right",
+        search: "arrows-left-right arrows left right *updated* directional pointer pointing arrowhead arrows",
+    },
+    SpaceIcon {
+        name: "arrows-merge",
+        search: "arrows-merge arrows merge *updated* arrowheads join combine arrows",
+    },
+    SpaceIcon {
+        name: "arrows-out",
+        search: "arrows-out arrows out *updated* directional pointer pointing arrowhead expand fullscreen resize grow arrows",
+    },
+    SpaceIcon {
+        name: "arrows-out-cardinal",
+        search: "arrows-out-cardinal arrows out cardinal *updated* directional pointer pointing arrowhead expand fullscreen resize pan move grow arrows",
+    },
+    SpaceIcon {
+        name: "arrows-out-line-horizontal",
+        search: "arrows-out-line-horizontal arrows out line horizontal *updated* directional pointer pointing arrowhead open split arrows design editor",
+    },
+    SpaceIcon {
+        name: "arrows-out-line-vertical",
+        search: "arrows-out-line-vertical arrows out line vertical *updated* directional pointer pointing arrowhead open split arrows design editor",
+    },
+    SpaceIcon {
+        name: "arrows-out-simple",
+        search: "arrows-out-simple arrows out simple *updated* directional pointer pointing arrowhead expand fullscreen resize arrows",
+    },
+    SpaceIcon {
+        name: "arrows-split",
+        search: "arrows-split arrows split *updated* arrowheads fork arrows",
+    },
+    SpaceIcon {
+        name: "arrows-vertical",
+        search: "arrows-vertical arrows vertical *updated* directional pointer cursor resize expand up down arrows",
+    },
+    SpaceIcon {
+        name: "article",
+        search: "article reading writing journals periodicals text newspaper media objects",
+    },
+    SpaceIcon {
+        name: "article-medium",
+        search: "article-medium article medium *updated* reading writing journals periodicals text newspaper media objects",
+    },
+    SpaceIcon {
+        name: "article-ny-times",
+        search: "article-ny-times article ny times *updated* reading writing journals periodicals text news newspaper nyt new york times media objects",
+    },
+    SpaceIcon {
+        name: "asclepius",
+        search: "asclepius *new* caduceus staff mythology rx medicine drugs pharmacy pharmacist pharmaceuticals doctor hospital snake mercury hermes health",
+    },
+    SpaceIcon {
+        name: "asterisk",
+        search: "asterisk star wildcard bullet point 6 emergency communication",
+    },
+    SpaceIcon {
+        name: "asterisk-simple",
+        search: "asterisk-simple asterisk simple *updated* star wildcard bullet point 5 emergency communication",
+    },
+    SpaceIcon {
+        name: "at",
+        search: "at @ address email at symbol commercial at arobase communication",
+    },
+    SpaceIcon {
+        name: "atom",
+        search: "atom atomic nucleus nuclear reactor science physics electron automation react development nature",
+    },
+    SpaceIcon {
+        name: "avocado",
+        search: "avocado *new* food vegetable veggie fruit groceries market commerce nature",
+    },
+    SpaceIcon {
+        name: "axe",
+        search: "axe *new* tools carpentry forestry construction commerce objects",
+    },
+    SpaceIcon {
+        name: "baby",
+        search: "baby infant child children toddler people health kids children parenting family",
+    },
+    SpaceIcon {
+        name: "baby-carriage",
+        search: "baby-carriage baby carriage *new* pram stroller infant child children toddler commerce people",
+    },
+    SpaceIcon {
+        name: "backpack",
+        search: "backpack knapsack camping school bag commerce objects",
+    },
+    SpaceIcon {
+        name: "backspace",
+        search: "backspace keyboard remove delete system",
+    },
+    SpaceIcon {
+        name: "bag",
+        search: "bag suitcase valise baggage folders portfolio commerce objects",
+    },
+    SpaceIcon {
+        name: "bag-simple",
+        search: "bag-simple bag simple suitcase valise baggage folders portfolio commerce objects",
+    },
+    SpaceIcon {
+        name: "balloon",
+        search: "balloon helium birthday party commerce objects",
+    },
+    SpaceIcon {
+        name: "bandaids",
+        search: "bandaids bandages medical medicine first aid injury health",
+    },
+    SpaceIcon {
+        name: "bank",
+        search: "bank banking checking money savings deposit withdraw places locations finance map finance money banking accounts investing",
+    },
+    SpaceIcon {
+        name: "barbell",
+        search: "barbell gym weights dumbbells strength training workout exercises fitness health gym workout fitness lifting weights exercise health",
+    },
+    SpaceIcon {
+        name: "barcode",
+        search: "barcode upc qr products shopping scanner commerce system",
+    },
+    SpaceIcon {
+        name: "barn",
+        search: "barn *new* animals livestock buildings farming agriculture commerce map",
+    },
+    SpaceIcon {
+        name: "barricade",
+        search: "barricade construction safety gate map objects",
+    },
+    SpaceIcon {
+        name: "baseball",
+        search: "baseball sports mlb games health objects",
+    },
+    SpaceIcon {
+        name: "baseball-cap",
+        search: "baseball-cap baseball cap clothes clothing sports hat commerce objects",
+    },
+    SpaceIcon {
+        name: "baseball-helmet",
+        search: "baseball-helmet baseball helmet *new* sports mlb games health objects",
+    },
+    SpaceIcon {
+        name: "basket",
+        search: "basket ecommerce market cart buying shopping groceries checkout places locations commerce objects",
+    },
+    SpaceIcon {
+        name: "basketball",
+        search: "basketball sports nba games health objects",
+    },
+    SpaceIcon {
+        name: "bathtub",
+        search: "bathtub bath shower bathroom faucet objects",
+    },
+    SpaceIcon {
+        name: "battery-charging",
+        search: "battery-charging battery charging charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-charging-vertical",
+        search: "battery-charging-vertical battery charging vertical charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-empty",
+        search: "battery-empty battery empty charged charger charging power dead system",
+    },
+    SpaceIcon {
+        name: "battery-full",
+        search: "battery-full battery full charged charger charging power filled system",
+    },
+    SpaceIcon {
+        name: "battery-high",
+        search: "battery-high battery high charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-low",
+        search: "battery-low battery low charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-medium",
+        search: "battery-medium battery medium charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-plus",
+        search: "battery-plus battery plus charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-plus-vertical",
+        search: "battery-plus-vertical battery plus vertical charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-vertical-empty",
+        search: "battery-vertical-empty battery vertical empty charged charger charging power dead system",
+    },
+    SpaceIcon {
+        name: "battery-vertical-full",
+        search: "battery-vertical-full battery vertical full charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-vertical-high",
+        search: "battery-vertical-high battery vertical high charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-vertical-low",
+        search: "battery-vertical-low battery vertical low charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-vertical-medium",
+        search: "battery-vertical-medium battery vertical medium charged charger charging power system",
+    },
+    SpaceIcon {
+        name: "battery-warning",
+        search: "battery-warning battery warning charged charger charging power empty critical system",
+    },
+    SpaceIcon {
+        name: "battery-warning-vertical",
+        search: "battery-warning-vertical battery warning vertical charged charger charging power empty critical system",
+    },
+    SpaceIcon {
+        name: "beach-ball",
+        search: "beach-ball beach ball *new* sports ocean party games health objects",
+    },
+    SpaceIcon {
+        name: "beanie",
+        search: "beanie *new* clothes clothing sports hat winter commerce objects",
+    },
+    SpaceIcon {
+        name: "bed",
+        search: "bed hotels accommodations sleeping places locations medical hospital health map objects",
+    },
+    SpaceIcon {
+        name: "beer-bottle",
+        search: "beer-bottle beer bottle drinks beverages places locations bars restaurants food dining commerce map objects",
+    },
+    SpaceIcon {
+        name: "beer-stein",
+        search: "beer-stein beer stein drinks beverages places locations bars restaurants food dining commerce map objects",
+    },
+    SpaceIcon {
+        name: "behance-logo",
+        search: "behance-logo behance logo logos illustration ui interface brand design",
+    },
+    SpaceIcon {
+        name: "bell",
+        search: "bell alarm notifications times timer clock schedule events ringer calls system objects",
+    },
+    SpaceIcon {
+        name: "bell-ringing",
+        search: "bell-ringing bell ringing alarm notifications times timer clock schedule events ringer calls system",
+    },
+    SpaceIcon {
+        name: "bell-simple",
+        search: "bell-simple bell simple alarm notifications times timer clock schedule events ringer calls system objects",
+    },
+    SpaceIcon {
+        name: "bell-simple-ringing",
+        search: "bell-simple-ringing bell simple ringing alarm notifications times timer clock schedule events ringer calls system",
+    },
+    SpaceIcon {
+        name: "bell-simple-slash",
+        search: "bell-simple-slash bell simple slash alarm notifications times timer clock schedule events ringer silent silenced disabled system",
+    },
+    SpaceIcon {
+        name: "bell-simple-z",
+        search: "bell-simple-z bell simple z alarm notifications times timer clock schedule events ringer snooze system",
+    },
+    SpaceIcon {
+        name: "bell-slash",
+        search: "bell-slash bell slash alarm notifications times timer clock schedule events silent silenced ringer calls disabled system",
+    },
+    SpaceIcon {
+        name: "bell-z",
+        search: "bell-z bell z alarm notifications times timer clock schedule events ringer snooze system",
+    },
+    SpaceIcon {
+        name: "belt",
+        search: "belt *new* clothes clothing commerce objects",
+    },
+    SpaceIcon {
+        name: "bezier-curve",
+        search: "bezier-curve bezier curve shapes drawing path pen vector design",
+    },
+    SpaceIcon {
+        name: "bicycle",
+        search: "bicycle bikers bicycling cyclists transit transportation commuter exercises fitness health map objects",
+    },
+    SpaceIcon {
+        name: "binary",
+        search: "binary *new* digital 0 1 programming coding executable development system",
+    },
+    SpaceIcon {
+        name: "binoculars",
+        search: "binoculars telescope glasses search find explore nature objects map",
+    },
+    SpaceIcon {
+        name: "biohazard",
+        search: "biohazard *new* contamination quarantine toxic poison danger caution health",
+    },
+    SpaceIcon {
+        name: "bird",
+        search: "bird *updated* animals pets nature",
+    },
+    SpaceIcon {
+        name: "blueprint",
+        search: "blueprint *new* architecture layout floorplan building construction commerce design",
+    },
+    SpaceIcon {
+        name: "bluetooth",
+        search: "bluetooth wireless connection connected connectivity system",
+    },
+    SpaceIcon {
+        name: "bluetooth-connected",
+        search: "bluetooth-connected bluetooth connected wireless connection connected connectivity system",
+    },
+    SpaceIcon {
+        name: "bluetooth-slash",
+        search: "bluetooth-slash bluetooth slash wireless connection connectivity disconnected disabled system",
+    },
+    SpaceIcon {
+        name: "bluetooth-x",
+        search: "bluetooth-x bluetooth x wireless connection connectivity disconnected errors system",
+    },
+    SpaceIcon {
+        name: "boat",
+        search: "boat ferry ship cruise vehicles public transit transportation commuter traveling sailing places locations map objects",
+    },
+    SpaceIcon {
+        name: "bomb",
+        search: "bomb *new* gaming grenade explosive war weapon fuse games objects",
+    },
+    SpaceIcon {
+        name: "bone",
+        search: "bone dogbone nature health",
+    },
+    SpaceIcon {
+        name: "book",
+        search: "book reading reader novel story library office media objects",
+    },
+    SpaceIcon {
+        name: "book-bookmark",
+        search: "book-bookmark book bookmark reading reader novel story library favorites favorited office media objects",
+    },
+    SpaceIcon {
+        name: "book-open",
+        search: "book-open book open *updated* reading reader novel story library office media objects read reading research library study knowledge",
+    },
+    SpaceIcon {
+        name: "book-open-text",
+        search: "book-open-text book open text *updated* reading reader novel story library office media objects map",
+    },
+    SpaceIcon {
+        name: "book-open-user",
+        search: "book-open-user book open user *new* reading reader easy read library places locations office media objects",
+    },
+    SpaceIcon {
+        name: "bookmark",
+        search: "bookmark reading reader novel story placeholder favorites favorited library office media objects",
+    },
+    SpaceIcon {
+        name: "bookmark-simple",
+        search: "bookmark-simple bookmark simple reading reader novel story placeholder favorites favorited library office media objects",
+    },
+    SpaceIcon {
+        name: "bookmarks",
+        search: "bookmarks reading reader novel story placeholder favorites favorited library office objects",
+    },
+    SpaceIcon {
+        name: "bookmarks-simple",
+        search: "bookmarks-simple bookmarks simple reading reader novel story placeholder favorites favorited library office objects",
+    },
+    SpaceIcon {
+        name: "books",
+        search: "books reading reader bookshelf library places locations office map media objects",
+    },
+    SpaceIcon {
+        name: "boot",
+        search: "boot hiking shoes sports exercise commerce objects health",
+    },
+    SpaceIcon {
+        name: "boules",
+        search: "boules *new* balls sports pétanque raffa bocce boule lyonnaise lawn bowls games health objects",
+    },
+    SpaceIcon {
+        name: "bounding-box",
+        search: "bounding-box bounding box polygon shapes outline corners rectangle design",
+    },
+    SpaceIcon {
+        name: "bowl-food",
+        search: "bowl-food bowl food ramen food meal eating restaurants dining locations commerce map objects",
+    },
+    SpaceIcon {
+        name: "bowl-steam",
+        search: "bowl-steam bowl steam *new* food meal eating restaurants dining locations commerce objects map",
+    },
+    SpaceIcon {
+        name: "bowling-ball",
+        search: "bowling-ball bowling ball *new* sports alley games health objects",
+    },
+    SpaceIcon {
+        name: "box-arrow-down",
+        search: "box-arrow-down box arrow down saved saving archived archiving archival downloaded downloading office system",
+    },
+    SpaceIcon {
+        name: "box-arrow-up",
+        search: "box-arrow-up box arrow up *new* unarchive archival upload office system",
+    },
+    SpaceIcon {
+        name: "boxing-glove",
+        search: "boxing-glove boxing glove *new* sports combat martial arts fight gym games health objects",
+    },
+    SpaceIcon {
+        name: "brackets-angle",
+        search: "brackets-angle brackets angle code angle brackets angle braces development editor",
+    },
+    SpaceIcon {
+        name: "brackets-curly",
+        search: "brackets-curly brackets curly code curly brackets curly braces development editor",
+    },
+    SpaceIcon {
+        name: "brackets-round",
+        search: "brackets-round brackets round code parentheses round brackets round braces development editor",
+    },
+    SpaceIcon {
+        name: "brackets-square",
+        search: "brackets-square brackets square code square brackets square braces array development editor",
+    },
+    SpaceIcon {
+        name: "brain",
+        search: "brain mind mental health nature ideas thinking research knowledge ai intelligence",
+    },
+    SpaceIcon {
+        name: "brandy",
+        search: "brandy drinks beverages whiskey cocktail places locations bars restaurants food dining commerce map objects",
+    },
+    SpaceIcon {
+        name: "bread",
+        search: "bread *new* food meal bakery sandwich gluten loaf toast slice commerce map",
+    },
+    SpaceIcon {
+        name: "bridge",
+        search: "bridge travel transportation infrastucture map objects",
+    },
+    SpaceIcon {
+        name: "briefcase",
+        search: "briefcase suitcase valise baggage folders portfolio office objects work job office business career professional client",
+    },
+    SpaceIcon {
+        name: "briefcase-metal",
+        search: "briefcase-metal briefcase metal suitcase valise baggage folders portfolio office objects",
+    },
+    SpaceIcon {
+        name: "broadcast",
+        search: "broadcast radio hotspot wifi emit communication media system",
+    },
+    SpaceIcon {
+        name: "broom",
+        search: "broom sweeping cleaning objects",
+    },
+    SpaceIcon {
+        name: "browser",
+        search: "browser web browsers windows internet website webpage chrome edge firefox communication system web internet online tabs browsing",
+    },
+    SpaceIcon {
+        name: "browsers",
+        search: "browsers web browsers windows internet website webpage chrome edge firefox communication system",
+    },
+    SpaceIcon {
+        name: "bug",
+        search: "bug debug errors insect ladybug development nature",
+    },
+    SpaceIcon {
+        name: "bug-beetle",
+        search: "bug-beetle bug beetle debug errors insect ladybug development nature",
+    },
+    SpaceIcon {
+        name: "bug-droid",
+        search: "bug-droid bug droid debug errors insect android google development nature",
+    },
+    SpaceIcon {
+        name: "building",
+        search: "building *new* places locations company business buildings commerce map",
+    },
+    SpaceIcon {
+        name: "building-apartment",
+        search: "building-apartment building apartment *new* places locations buildings commerce map",
+    },
+    SpaceIcon {
+        name: "building-office",
+        search: "building-office building office *new* places locations company business buildings commerce map work job office company corporate business",
+    },
+    SpaceIcon {
+        name: "buildings",
+        search: "buildings places locations company business commerce map",
+    },
+    SpaceIcon {
+        name: "bulldozer",
+        search: "bulldozer *new* vehicles construction earth mover dig digger commerce objects",
+    },
+    SpaceIcon {
+        name: "bus",
+        search: "bus vehicles automobile public transit transportation commuter traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "butterfly",
+        search: "butterfly animals insects moth nature",
+    },
+    SpaceIcon {
+        name: "cable-car",
+        search: "cable-car cable car *new* vehicles gondola skiing mountains public transit transportation commuter traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "cactus",
+        search: "cactus *updated* plants cacti desert western nature",
+    },
+    SpaceIcon {
+        name: "cake",
+        search: "cake dessert birthday celebration event objects",
+    },
+    SpaceIcon {
+        name: "calculator",
+        search: "calculator addition sum subtraction difference multiply multiplication product divide division divisor dividend quotient equals equality mathematics arithmetic + - ± × ÷ = development finance office objects",
+    },
+    SpaceIcon {
+        name: "calendar",
+        search: "calendar dates times events schedule 12 office system",
+    },
+    SpaceIcon {
+        name: "calendar-blank",
+        search: "calendar-blank calendar blank dates times events schedule none office system",
+    },
+    SpaceIcon {
+        name: "calendar-check",
+        search: "calendar-check calendar check dates times events schedule todo checklist office system",
+    },
+    SpaceIcon {
+        name: "calendar-dot",
+        search: "calendar-dot calendar dot *new* dates times events schedule today office system",
+    },
+    SpaceIcon {
+        name: "calendar-dots",
+        search: "calendar-dots calendar dots *new* dates times events schedule office system schedule planning events appointments productivity",
+    },
+    SpaceIcon {
+        name: "calendar-heart",
+        search: "calendar-heart calendar heart *new* dates times events schedule favorite star office system",
+    },
+    SpaceIcon {
+        name: "calendar-minus",
+        search: "calendar-minus calendar minus *new* dates times events schedule remove delete office system",
+    },
+    SpaceIcon {
+        name: "calendar-plus",
+        search: "calendar-plus calendar plus dates times events schedule add office system",
+    },
+    SpaceIcon {
+        name: "calendar-slash",
+        search: "calendar-slash calendar slash *new* dates times events schedule remove delete cancel. unavailable office system",
+    },
+    SpaceIcon {
+        name: "calendar-star",
+        search: "calendar-star calendar star *new* dates times events schedule favorite star office system",
+    },
+    SpaceIcon {
+        name: "calendar-x",
+        search: "calendar-x calendar x dates times events schedule closed cancelled office system",
+    },
+    SpaceIcon {
+        name: "call-bell",
+        search: "call-bell call bell service bell reception attendant concierge bell map objects",
+    },
+    SpaceIcon {
+        name: "camera",
+        search: "camera photography pictures lens media system objects photo photography pictures creative travel",
+    },
+    SpaceIcon {
+        name: "camera-plus",
+        search: "camera-plus camera plus photography pictures album add media system",
+    },
+    SpaceIcon {
+        name: "camera-rotate",
+        search: "camera-rotate camera rotate photography pictures orientation portrait landscape selfie flip media system",
+    },
+    SpaceIcon {
+        name: "camera-slash",
+        search: "camera-slash camera slash photography pictures lens disabled media system",
+    },
+    SpaceIcon {
+        name: "campfire",
+        search: "campfire camping flame bonfire outdoors nature",
+    },
+    SpaceIcon {
+        name: "car",
+        search: "car *updated* cars vehicles automobile transit transportation traveling map objects",
+    },
+    SpaceIcon {
+        name: "car-battery",
+        search: "car-battery car battery *new* charged charger charging power voltage electricity commerce objects",
+    },
+    SpaceIcon {
+        name: "car-profile",
+        search: "car-profile car profile cars vehicles automobile transit transportation traveling map objects",
+    },
+    SpaceIcon {
+        name: "car-simple",
+        search: "car-simple car simple cars vehicles automobile transit transportation traveling map objects",
+    },
+    SpaceIcon {
+        name: "cardholder",
+        search: "cardholder wallet money payment paying purchase commerce finance objects",
+    },
+    SpaceIcon {
+        name: "cards",
+        search: "cards card slides slideshow windows website webpage layers design system",
+    },
+    SpaceIcon {
+        name: "cards-three",
+        search: "cards-three cards three *new* card slides slideshow windows website webpage layers stack design system",
+    },
+    SpaceIcon {
+        name: "caret-circle-double-down",
+        search: "caret-circle-double-down caret circle double down chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-circle-double-left",
+        search: "caret-circle-double-left caret circle double left chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-circle-double-right",
+        search: "caret-circle-double-right caret circle double right chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-circle-double-up",
+        search: "caret-circle-double-up caret circle double up chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-circle-down",
+        search: "caret-circle-down caret circle down chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-circle-left",
+        search: "caret-circle-left caret circle left chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-circle-right",
+        search: "caret-circle-right caret circle right chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-circle-up",
+        search: "caret-circle-up caret circle up chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-circle-up-down",
+        search: "caret-circle-up-down caret circle up down chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-double-down",
+        search: "caret-double-down caret double down chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-double-left",
+        search: "caret-double-left caret double left chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-double-right",
+        search: "caret-double-right caret double right chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-double-up",
+        search: "caret-double-up caret double up chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-down",
+        search: "caret-down caret down chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-left",
+        search: "caret-left caret left chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-line-down",
+        search: "caret-line-down caret line down *new* chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-line-left",
+        search: "caret-line-left caret line left *new* chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-line-right",
+        search: "caret-line-right caret line right *new* chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-line-up",
+        search: "caret-line-up caret line up *new* chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-right",
+        search: "caret-right caret right chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-up",
+        search: "caret-up caret up chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "caret-up-down",
+        search: "caret-up-down caret up down chevron directional pointer pointing arrowhead triangle arrows",
+    },
+    SpaceIcon {
+        name: "carrot",
+        search: "carrot food vegetable veggie groceries market commerce nature",
+    },
+    SpaceIcon {
+        name: "cash-register",
+        search: "cash-register cash register *new* retail point-of-sale pos transaction sales till commerce objects",
+    },
+    SpaceIcon {
+        name: "cassette-tape",
+        search: "cassette-tape cassette tape recording audio album music media objects",
+    },
+    SpaceIcon {
+        name: "castle-turret",
+        search: "castle-turret castle turret *updated* chess rook map objects games",
+    },
+    SpaceIcon {
+        name: "cat",
+        search: "cat pets animals kitty kitten nature",
+    },
+    SpaceIcon {
+        name: "cell-signal-full",
+        search: "cell-signal-full cell signal full wireless cellular phone mobile network connection connectivity reception service system",
+    },
+    SpaceIcon {
+        name: "cell-signal-high",
+        search: "cell-signal-high cell signal high wireless cellular phone mobile network connection connectivity reception service system",
+    },
+    SpaceIcon {
+        name: "cell-signal-low",
+        search: "cell-signal-low cell signal low wireless cellular phone mobile network connection connectivity reception service system",
+    },
+    SpaceIcon {
+        name: "cell-signal-medium",
+        search: "cell-signal-medium cell signal medium wireless cellular phone mobile network connection connectivity reception service system",
+    },
+    SpaceIcon {
+        name: "cell-signal-none",
+        search: "cell-signal-none cell signal none wireless cellular phone mobile network connection connectivity reception service system",
+    },
+    SpaceIcon {
+        name: "cell-signal-slash",
+        search: "cell-signal-slash cell signal slash wireless cellular phone mobile network connection connectivity disconnected disabled reception service system",
+    },
+    SpaceIcon {
+        name: "cell-signal-x",
+        search: "cell-signal-x cell signal x wireless cellular phone mobile network connection connectivity reception disconnected errors service system",
+    },
+    SpaceIcon {
+        name: "cell-tower",
+        search: "cell-tower cell tower *new* wireless cellular broadcast phone mobile network connection connectivity system",
+    },
+    SpaceIcon {
+        name: "certificate",
+        search: "certificate *updated* awards certification degree diploma objects",
+    },
+    SpaceIcon {
+        name: "chair",
+        search: "chair seat furniture objects commerce",
+    },
+    SpaceIcon {
+        name: "chalkboard",
+        search: "chalkboard blackboard whiteboard classroom teacher education school college university map objects",
+    },
+    SpaceIcon {
+        name: "chalkboard-simple",
+        search: "chalkboard-simple chalkboard simple *updated* blackboard whiteboard classroom teacher education school college university map objects",
+    },
+    SpaceIcon {
+        name: "chalkboard-teacher",
+        search: "chalkboard-teacher chalkboard teacher blackboard whiteboard classroom education school college university map objects people",
+    },
+    SpaceIcon {
+        name: "champagne",
+        search: "champagne glass drinks beverages wine places locations bars restaurants food dining map commerce objects",
+    },
+    SpaceIcon {
+        name: "charging-station",
+        search: "charging-station charging station ev charge fuel pump map objects",
+    },
+    SpaceIcon {
+        name: "chart-bar",
+        search: "chart-bar chart bar graphs graphing charts statistics histogram analyze analysis finance office",
+    },
+    SpaceIcon {
+        name: "chart-bar-horizontal",
+        search: "chart-bar-horizontal chart bar horizontal graphs graphing charts statistics histogram analyze analysis finance office",
+    },
+    SpaceIcon {
+        name: "chart-donut",
+        search: "chart-donut chart donut graphs graphing charts statistics analyze analysis circle finance office",
+    },
+    SpaceIcon {
+        name: "chart-line",
+        search: "chart-line chart line graphs graphing charts statistics analyze analysis stocks finance office",
+    },
+    SpaceIcon {
+        name: "chart-line-down",
+        search: "chart-line-down chart line down *updated* graphs graphing charts statistics analyze analysis stocks finance office",
+    },
+    SpaceIcon {
+        name: "chart-line-up",
+        search: "chart-line-up chart line up *updated* graphs graphing charts statistics analyze analysis stocks finance office finance investing stocks growth analytics business",
+    },
+    SpaceIcon {
+        name: "chart-pie",
+        search: "chart-pie chart pie graphs graphing charts statistics circle analyze analysis finance office",
+    },
+    SpaceIcon {
+        name: "chart-pie-slice",
+        search: "chart-pie-slice chart pie slice *updated* graphs graphing charts statistics circle analyze analysis finance office",
+    },
+    SpaceIcon {
+        name: "chart-polar",
+        search: "chart-polar chart polar graphs graphing charts statistics analyze analysis circle finance office",
+    },
+    SpaceIcon {
+        name: "chart-scatter",
+        search: "chart-scatter chart scatter graphs graphing charts statistics analyze analysis finance office",
+    },
+    SpaceIcon {
+        name: "chat",
+        search: "chat send sent messages messaging sms texting comment square bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-centered",
+        search: "chat-centered chat centered send sent messages messaging sms texting comment square bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-centered-dots",
+        search: "chat-centered-dots chat centered dots send sent messages messaging sms texting comment square bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-centered-slash",
+        search: "chat-centered-slash chat centered slash *new* messages messaging sms texting comment square bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-centered-text",
+        search: "chat-centered-text chat centered text send sent messages messaging sms texting comment square bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-circle",
+        search: "chat-circle chat circle send sent messages messaging sms texting comment round bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-circle-dots",
+        search: "chat-circle-dots chat circle dots send sent messages messaging sms texting comment round bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-circle-slash",
+        search: "chat-circle-slash chat circle slash *new* messages messaging sms texting comment round bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-circle-text",
+        search: "chat-circle-text chat circle text send sent messages messaging sms texting comment round bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-dots",
+        search: "chat-dots chat dots send sent messages messaging sms texting comment square bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-slash",
+        search: "chat-slash chat slash *new* messages messaging sms texting comment square bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-teardrop",
+        search: "chat-teardrop chat teardrop send sent messages messaging sms texting comment bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-teardrop-dots",
+        search: "chat-teardrop-dots chat teardrop dots send sent messages messaging sms texting comment bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-teardrop-slash",
+        search: "chat-teardrop-slash chat teardrop slash *new* messages messaging sms texting comment bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-teardrop-text",
+        search: "chat-teardrop-text chat teardrop text send sent messages messaging sms texting comment bubble communication",
+    },
+    SpaceIcon {
+        name: "chat-text",
+        search: "chat-text chat text send sent messages messaging sms texting comment square bubble communication",
+    },
+    SpaceIcon {
+        name: "chats",
+        search: "chats send sent messages messaging sms texting comment square bubble communication",
+    },
+    SpaceIcon {
+        name: "chats-circle",
+        search: "chats-circle chats circle send sent messages messaging sms texting comment round bubble communication social messages chat communication friends",
+    },
+    SpaceIcon {
+        name: "chats-teardrop",
+        search: "chats-teardrop chats teardrop send sent messages messaging sms texting comment bubble communication",
+    },
+    SpaceIcon {
+        name: "check",
+        search: "check todo to-do task list checkbox ok done system",
+    },
+    SpaceIcon {
+        name: "check-circle",
+        search: "check-circle check circle todo to-do task list checkbox round ok done system",
+    },
+    SpaceIcon {
+        name: "check-fat",
+        search: "check-fat check fat todo to-do task list checkbox ok done system",
+    },
+    SpaceIcon {
+        name: "check-square",
+        search: "check-square check square todo to-do task list checkbox rectangle ok done system",
+    },
+    SpaceIcon {
+        name: "check-square-offset",
+        search: "check-square-offset check square offset *updated* todo to-do task list checkbox rectangle ok done system",
+    },
+    SpaceIcon {
+        name: "checkerboard",
+        search: "checkerboard *new* crossword games",
+    },
+    SpaceIcon {
+        name: "checks",
+        search: "checks *updated* todo task to-do list checkbox ok done system",
+    },
+    SpaceIcon {
+        name: "cheers",
+        search: "cheers *new* glass drinks beverages champagne toast places locations bars restaurants food dining commerce map",
+    },
+    SpaceIcon {
+        name: "cheese",
+        search: "cheese *new* dairy wedge food dining commerce",
+    },
+    SpaceIcon {
+        name: "chef-hat",
+        search: "chef-hat chef hat *new* cooking cuisine kitchen clothes clothing commerce objects",
+    },
+    SpaceIcon {
+        name: "cherries",
+        search: "cherries *new* food fruit cherry groceries market nature commerce",
+    },
+    SpaceIcon {
+        name: "church",
+        search: "church christ christianity cathedral religion worship map religion faith christian worship spiritual",
+    },
+    SpaceIcon {
+        name: "cigarette",
+        search: "cigarette *new* smoking tobacco commerce health",
+    },
+    SpaceIcon {
+        name: "cigarette-slash",
+        search: "cigarette-slash cigarette slash *new* non-smoking tobacco commerce health",
+    },
+    SpaceIcon {
+        name: "circle",
+        search: "circle round shapes polygons design",
+    },
+    SpaceIcon {
+        name: "circle-dashed",
+        search: "circle-dashed circle dashed missing round shapes polygons design",
+    },
+    SpaceIcon {
+        name: "circle-half",
+        search: "circle-half circle half round shapes contrast brightness design editor",
+    },
+    SpaceIcon {
+        name: "circle-half-tilt",
+        search: "circle-half-tilt circle half tilt round shapes contrast brightness design editor",
+    },
+    SpaceIcon {
+        name: "circle-notch",
+        search: "circle-notch circle notch round shapes loading loader spinner waiting progress system",
+    },
+    SpaceIcon {
+        name: "circles-four",
+        search: "circles-four circles four round shapes polygons 4 design",
+    },
+    SpaceIcon {
+        name: "circles-three",
+        search: "circles-three circles three round shapes polygons 3 asana design",
+    },
+    SpaceIcon {
+        name: "circles-three-plus",
+        search: "circles-three-plus circles three plus round shapes polygons 3 + design",
+    },
+    SpaceIcon {
+        name: "circuitry",
+        search: "circuitry processor microchip computer circuit electronics motherboard development",
+    },
+    SpaceIcon {
+        name: "city",
+        search: "city *new* skyline skyscrapers places locations buildings map commerce",
+    },
+    SpaceIcon {
+        name: "clipboard",
+        search: "clipboard copy copied checklist office editor system",
+    },
+    SpaceIcon {
+        name: "clipboard-text",
+        search: "clipboard-text clipboard text copy copied checklist office editor system",
+    },
+    SpaceIcon {
+        name: "clock",
+        search: "clock times timer alarm schedule events watch system objects",
+    },
+    SpaceIcon {
+        name: "clock-afternoon",
+        search: "clock-afternoon clock afternoon times timer alarm schedule events watch system",
+    },
+    SpaceIcon {
+        name: "clock-clockwise",
+        search: "clock-clockwise clock clockwise times timer alarm schedule events restore fast forward update system",
+    },
+    SpaceIcon {
+        name: "clock-countdown",
+        search: "clock-countdown clock countdown times timer alarm schedule events watch system",
+    },
+    SpaceIcon {
+        name: "clock-counter-clockwise",
+        search: "clock-counter-clockwise clock counter clockwise times timer alarm schedule events backup rewind history system",
+    },
+    SpaceIcon {
+        name: "clock-user",
+        search: "clock-user clock user *new* times timer shift schedule events watch system",
+    },
+    SpaceIcon {
+        name: "closed-captioning",
+        search: "closed-captioning closed captioning subtitles television tv transcribed transcription accessibility a11y media",
+    },
+    SpaceIcon {
+        name: "cloud",
+        search: "cloud serverless backup storage meteorology cloudy overcast system weather",
+    },
+    SpaceIcon {
+        name: "cloud-arrow-down",
+        search: "cloud-arrow-down cloud arrow down serverless backup storage download system",
+    },
+    SpaceIcon {
+        name: "cloud-arrow-up",
+        search: "cloud-arrow-up cloud arrow up serverless backup storage upload system",
+    },
+    SpaceIcon {
+        name: "cloud-check",
+        search: "cloud-check cloud check serverless backup storage sync synchronized system",
+    },
+    SpaceIcon {
+        name: "cloud-fog",
+        search: "cloud-fog cloud fog meteorology cloudy overcast foggy mist haze weather",
+    },
+    SpaceIcon {
+        name: "cloud-lightning",
+        search: "cloud-lightning cloud lightning meteorology cloudy overcast stormy thunderstorm weather",
+    },
+    SpaceIcon {
+        name: "cloud-moon",
+        search: "cloud-moon cloud moon meteorology cloudy partly cloudy night evening weather",
+    },
+    SpaceIcon {
+        name: "cloud-rain",
+        search: "cloud-rain cloud rain meteorology cloudy rainy raining stormy rainstorm weather",
+    },
+    SpaceIcon {
+        name: "cloud-slash",
+        search: "cloud-slash cloud slash serverless backup storage sync disabled system",
+    },
+    SpaceIcon {
+        name: "cloud-snow",
+        search: "cloud-snow cloud snow meteorology cloudy snowy snowing stormy snowstorm weather",
+    },
+    SpaceIcon {
+        name: "cloud-sun",
+        search: "cloud-sun cloud sun meteorology cloudy partly cloudy partly sunny weather",
+    },
+    SpaceIcon {
+        name: "cloud-warning",
+        search: "cloud-warning cloud warning serverless backup storage errors system",
+    },
+    SpaceIcon {
+        name: "cloud-x",
+        search: "cloud-x cloud x serverless backup storage errors system",
+    },
+    SpaceIcon {
+        name: "clover",
+        search: "clover *new* four leaf clover plants luck lucky irish nature",
+    },
+    SpaceIcon {
+        name: "club",
+        search: "club clubs suits cards gambling casino gaming games",
+    },
+    SpaceIcon {
+        name: "coat-hanger",
+        search: "coat-hanger coat hanger clothing clothes closet commerce objects",
+    },
+    SpaceIcon {
+        name: "coda-logo",
+        search: "coda-logo coda logo project management productivity documentation wiki logos brand",
+    },
+    SpaceIcon {
+        name: "code",
+        search: "code angle brackets angle braces snippets development editor coding programming developer engineering software dev",
+    },
+    SpaceIcon {
+        name: "code-block",
+        search: "code-block code block angle brackets angle braces snippets development editor",
+    },
+    SpaceIcon {
+        name: "code-simple",
+        search: "code-simple code simple angle brackets angle braces snippets development editor",
+    },
+    SpaceIcon {
+        name: "codepen-logo",
+        search: "codepen-logo codepen logo ide logos brand development",
+    },
+    SpaceIcon {
+        name: "codesandbox-logo",
+        search: "codesandbox-logo codesandbox logo ide logos brand development",
+    },
+    SpaceIcon {
+        name: "coffee",
+        search: "coffee tea java beverages drinks cafe cup mug espresso cappuccino latte places locations bars restaurants food dining commerce objects map cafe break morning focus food drink",
+    },
+    SpaceIcon {
+        name: "coffee-bean",
+        search: "coffee-bean coffee bean *new* tea java beverages drinks cafe cup mug espresso cappuccino latte places locations bars restaurants food dining commerce map nature",
+    },
+    SpaceIcon {
+        name: "coin",
+        search: "coin coins cents change money currency payment paying purchase price sell commerce finance",
+    },
+    SpaceIcon {
+        name: "coin-vertical",
+        search: "coin-vertical coin vertical cents change money currency payment paying purchase price sell commerce finance",
+    },
+    SpaceIcon {
+        name: "coins",
+        search: "coins cents change money currency payment paying purchase price sell commerce finance",
+    },
+    SpaceIcon {
+        name: "columns",
+        search: "columns 2 shapes polygons box stack list table cards design",
+    },
+    SpaceIcon {
+        name: "columns-plus-left",
+        search: "columns-plus-left columns plus left *new* 2 shapes polygons box stack list table cards prepend insert design",
+    },
+    SpaceIcon {
+        name: "columns-plus-right",
+        search: "columns-plus-right columns plus right *new* 2 shapes polygons box stack list table cards append insert design",
+    },
+    SpaceIcon {
+        name: "command",
+        search: "command apple keyboard shortcut modifier looped square bowen knot saint john's arms editor system",
+    },
+    SpaceIcon {
+        name: "compass",
+        search: "compass navigation directions maps safari apple map objects",
+    },
+    SpaceIcon {
+        name: "compass-rose",
+        search: "compass-rose compass rose *new* navigation directions maps cardinal cartography map objects",
+    },
+    SpaceIcon {
+        name: "compass-tool",
+        search: "compass-tool compass tool drawing geometry trigonometry degrees radians measurement protractor compass arc design objects",
+    },
+    SpaceIcon {
+        name: "computer-tower",
+        search: "computer-tower computer tower desktop pc imac development objects",
+    },
+    SpaceIcon {
+        name: "confetti",
+        search: "confetti tada party emoji communication",
+    },
+    SpaceIcon {
+        name: "contactless-payment",
+        search: "contactless-payment contactless payment purchase credit card nfc commerce",
+    },
+    SpaceIcon {
+        name: "control",
+        search: "control ctrl key keyboard shortcut caret system",
+    },
+    SpaceIcon {
+        name: "cookie",
+        search: "cookie privacy dessert food dining map objects development",
+    },
+    SpaceIcon {
+        name: "cooking-pot",
+        search: "cooking-pot cooking pot stew kitchen steaming restaurants food dining objects commerce food cooking kitchen recipes meals",
+    },
+    SpaceIcon {
+        name: "copy",
+        search: "copy duplicated copied clipboard editor system",
+    },
+    SpaceIcon {
+        name: "copy-simple",
+        search: "copy-simple copy simple duplicated copied clipboard editor system",
+    },
+    SpaceIcon {
+        name: "copyleft",
+        search: "copyleft 🄯 intellectual property copr. symbol commerce media",
+    },
+    SpaceIcon {
+        name: "copyright",
+        search: "copyright © intellectual property copr. symbol commerce media",
+    },
+    SpaceIcon {
+        name: "corners-in",
+        search: "corners-in corners in *updated* collapse windowed minimized system",
+    },
+    SpaceIcon {
+        name: "corners-out",
+        search: "corners-out corners out *updated* expand fullscreen maximized system",
+    },
+    SpaceIcon {
+        name: "couch",
+        search: "couch furniture seat objects commerce",
+    },
+    SpaceIcon {
+        name: "court-basketball",
+        search: "court-basketball court basketball *new* sports nba games health map",
+    },
+    SpaceIcon {
+        name: "cow",
+        search: "cow *new* animals livestock beef bull milk dairy commerce nature",
+    },
+    SpaceIcon {
+        name: "cowboy-hat",
+        search: "cowboy-hat cowboy hat *new* clothes clothing stetson commerce objects",
+    },
+    SpaceIcon {
+        name: "cpu",
+        search: "cpu processor microchip computer circuit development",
+    },
+    SpaceIcon {
+        name: "crane",
+        search: "crane *new* construction industry commerce development",
+    },
+    SpaceIcon {
+        name: "crane-tower",
+        search: "crane-tower crane tower *new* construction industry commerce development",
+    },
+    SpaceIcon {
+        name: "credit-card",
+        search: "credit-card credit card debit visa mastercard money payment paying purchase swipe commerce finance",
+    },
+    SpaceIcon {
+        name: "cricket",
+        search: "cricket *new* sports ball bat games health",
+    },
+    SpaceIcon {
+        name: "crop",
+        search: "crop photography clip screenshots design editor",
+    },
+    SpaceIcon {
+        name: "cross",
+        search: "cross dagger crucifix christ christianity religion worship symbol design communication",
+    },
+    SpaceIcon {
+        name: "crosshair",
+        search: "crosshair geolocation gps aiming targeting map system",
+    },
+    SpaceIcon {
+        name: "crosshair-simple",
+        search: "crosshair-simple crosshair simple geolocation gps aiming targeting map system",
+    },
+    SpaceIcon {
+        name: "crown",
+        search: "crown *updated* king queen royalty monarch ruler leader chess games objects",
+    },
+    SpaceIcon {
+        name: "crown-cross",
+        search: "crown-cross crown cross *new* king queen royalty monarch ruler leader chess games objects",
+    },
+    SpaceIcon {
+        name: "crown-simple",
+        search: "crown-simple crown simple *updated* king queen royalty monarch ruler leader chess games objects",
+    },
+    SpaceIcon {
+        name: "cube",
+        search: "cube square box 3d volume blocks design games objects",
+    },
+    SpaceIcon {
+        name: "cube-focus",
+        search: "cube-focus cube focus augmented reality ar virual reality vr 3d scan games objects",
+    },
+    SpaceIcon {
+        name: "cube-transparent",
+        search: "cube-transparent cube transparent square box 3d volume blocks necker design games objects",
+    },
+    SpaceIcon {
+        name: "currency-btc",
+        search: "currency-btc currency btc money btc bitcoin crypto cryptocurrency payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-circle-dollar",
+        search: "currency-circle-dollar currency circle dollar money usd payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-cny",
+        search: "currency-cny currency cny money yuan payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-dollar",
+        search: "currency-dollar currency dollar money usd payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-dollar-simple",
+        search: "currency-dollar-simple currency dollar simple money usd payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-eth",
+        search: "currency-eth currency eth money ethereum crypto cryptocurrency payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-eur",
+        search: "currency-eur currency eur money euros payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-gbp",
+        search: "currency-gbp currency gbp money pounds sterling payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-inr",
+        search: "currency-inr currency inr money rupees payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-jpy",
+        search: "currency-jpy currency jpy money yen payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-krw",
+        search: "currency-krw currency krw money won payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-kzt",
+        search: "currency-kzt currency kzt money kazakhstan tenge payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-ngn",
+        search: "currency-ngn currency ngn money nigeria naira payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "currency-rub",
+        search: "currency-rub currency rub money rubles payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "cursor",
+        search: "cursor pointer arrowhead mouse click design system",
+    },
+    SpaceIcon {
+        name: "cursor-click",
+        search: "cursor-click cursor click pointer arrowhead mouse design system",
+    },
+    SpaceIcon {
+        name: "cursor-text",
+        search: "cursor-text cursor text i-beam input select editor system",
+    },
+    SpaceIcon {
+        name: "cylinder",
+        search: "cylinder shapes tube design",
+    },
+    SpaceIcon {
+        name: "database",
+        search: "database saved saving archived archiving archival hard disk storage hdd servers databases development system",
+    },
+    SpaceIcon {
+        name: "desk",
+        search: "desk *new* furniture workspace table commerce objects office",
+    },
+    SpaceIcon {
+        name: "desktop",
+        search: "desktop computer pc imac tower development objects",
+    },
+    SpaceIcon {
+        name: "desktop-tower",
+        search: "desktop-tower desktop tower *updated* computer pc imac development objects",
+    },
+    SpaceIcon {
+        name: "detective",
+        search: "detective incognito police law enforcement spy secret people system",
+    },
+    SpaceIcon {
+        name: "dev-to-logo",
+        search: "dev-to-logo dev to logo reading writing social media logos brand development",
+    },
+    SpaceIcon {
+        name: "device-mobile",
+        search: "device-mobile device mobile cellphone cellular objects",
+    },
+    SpaceIcon {
+        name: "device-mobile-camera",
+        search: "device-mobile-camera device mobile camera cellphone cellular objects",
+    },
+    SpaceIcon {
+        name: "device-mobile-slash",
+        search: "device-mobile-slash device mobile slash *new* cellphone cellular objects system",
+    },
+    SpaceIcon {
+        name: "device-mobile-speaker",
+        search: "device-mobile-speaker device mobile speaker cellphone cellular objects",
+    },
+    SpaceIcon {
+        name: "device-rotate",
+        search: "device-rotate device rotate *new* orientation landscape portrait spin flip objects system",
+    },
+    SpaceIcon {
+        name: "device-tablet",
+        search: "device-tablet device tablet cellphone cellular ipad phablet objects",
+    },
+    SpaceIcon {
+        name: "device-tablet-camera",
+        search: "device-tablet-camera device tablet camera cellphone cellular ipad phablet objects",
+    },
+    SpaceIcon {
+        name: "device-tablet-speaker",
+        search: "device-tablet-speaker device tablet speaker cellphone cellular ipad phablet objects",
+    },
+    SpaceIcon {
+        name: "devices",
+        search: "devices responsive cellphone cellular tablet desktop objects",
+    },
+    SpaceIcon {
+        name: "diamond",
+        search: "diamond rectangle shapes polygons diamonds suits cards gambling casino gaming design games",
+    },
+    SpaceIcon {
+        name: "diamonds-four",
+        search: "diamonds-four diamonds four shapes grid component design",
+    },
+    SpaceIcon {
+        name: "dice-five",
+        search: "dice-five dice five die rolling gamble gambling casino gaming 5 games objects",
+    },
+    SpaceIcon {
+        name: "dice-four",
+        search: "dice-four dice four die rolling gamble gambling casino gaming 4 games objects",
+    },
+    SpaceIcon {
+        name: "dice-one",
+        search: "dice-one dice one die rolling gamble gambling casino gaming 1 games objects",
+    },
+    SpaceIcon {
+        name: "dice-six",
+        search: "dice-six dice six die rolling gamble gambling casino gaming 6 games objects",
+    },
+    SpaceIcon {
+        name: "dice-three",
+        search: "dice-three dice three die rolling gamble gambling casino gaming 3 games objects",
+    },
+    SpaceIcon {
+        name: "dice-two",
+        search: "dice-two dice two die rolling gamble gambling casino gaming 2 games objects",
+    },
+    SpaceIcon {
+        name: "disc",
+        search: "disc cd-rom compact disk album record development media objects",
+    },
+    SpaceIcon {
+        name: "disco-ball",
+        search: "disco-ball disco ball *new* danging club 70s games map objects",
+    },
+    SpaceIcon {
+        name: "discord-logo",
+        search: "discord-logo discord logo logos messages messaging chat brand communication",
+    },
+    SpaceIcon {
+        name: "divide",
+        search: "divide division divisor dividend quotient mathematics arithmetic calculator development finance",
+    },
+    SpaceIcon {
+        name: "dna",
+        search: "dna double helix gene genetics health nature",
+    },
+    SpaceIcon {
+        name: "dog",
+        search: "dog pets animals puppy nature",
+    },
+    SpaceIcon {
+        name: "door",
+        search: "door entrance exit objects",
+    },
+    SpaceIcon {
+        name: "door-open",
+        search: "door-open door open entrance exit objects",
+    },
+    SpaceIcon {
+        name: "dot",
+        search: "dot dots circles shapes polygons system",
+    },
+    SpaceIcon {
+        name: "dot-outline",
+        search: "dot-outline dot outline dots circles shapes polygons system",
+    },
+    SpaceIcon {
+        name: "dots-nine",
+        search: "dots-nine dots nine grid circles shapes polygons 9 design",
+    },
+    SpaceIcon {
+        name: "dots-six",
+        search: "dots-six dots six *updated* drag handle knurling circles shapes polygons 6 system",
+    },
+    SpaceIcon {
+        name: "dots-six-vertical",
+        search: "dots-six-vertical dots six vertical *updated* drag handle knurling circles shapes polygons 6 system",
+    },
+    SpaceIcon {
+        name: "dots-three",
+        search: "dots-three dots three menu overflow circles shapes polygons 3 ellipsis ellipses more system",
+    },
+    SpaceIcon {
+        name: "dots-three-circle",
+        search: "dots-three-circle dots three circle menu overflow circles shapes polygons 3 ellipsis ellipses more system",
+    },
+    SpaceIcon {
+        name: "dots-three-circle-vertical",
+        search: "dots-three-circle-vertical dots three circle vertical menu overflow circles shapes polygons 3 ellipsis ellipses more system",
+    },
+    SpaceIcon {
+        name: "dots-three-outline",
+        search: "dots-three-outline dots three outline menu overflow circles shapes polygons 3 ellipsis ellipses more system",
+    },
+    SpaceIcon {
+        name: "dots-three-outline-vertical",
+        search: "dots-three-outline-vertical dots three outline vertical menu overflow circles shapes polygons 3 ellipsis ellipses more system",
+    },
+    SpaceIcon {
+        name: "dots-three-vertical",
+        search: "dots-three-vertical dots three vertical menu overflow circles shapes polygons 3 ellipsis ellipses more system",
+    },
+    SpaceIcon {
+        name: "download",
+        search: "download saved saving archived archiving archival downloaded downloading hard drive disk system",
+    },
+    SpaceIcon {
+        name: "download-simple",
+        search: "download-simple download simple *updated* saved saving archived archiving archival downloaded downloading hard drive disk import system",
+    },
+    SpaceIcon {
+        name: "dress",
+        search: "dress clothes clothing commerce objects",
+    },
+    SpaceIcon {
+        name: "dresser",
+        search: "dresser *new* furniture bedroom storage drawers wardrobe commerce objects",
+    },
+    SpaceIcon {
+        name: "dribbble-logo",
+        search: "dribbble-logo dribbble logo logos round basketball sports design brand",
+    },
+    SpaceIcon {
+        name: "drone",
+        search: "drone *new* aerial uav photography remote games objects development",
+    },
+    SpaceIcon {
+        name: "drop",
+        search: "drop droplet teardrop raindrop raining meteorology water blur nature weather",
+    },
+    SpaceIcon {
+        name: "drop-half",
+        search: "drop-half drop half droplet teardrop raindrop humidity water contrast brightness design editor nature weather",
+    },
+    SpaceIcon {
+        name: "drop-half-bottom",
+        search: "drop-half-bottom drop half bottom droplet teardrop raindrop humidity water contrast brightness design editor nature weather",
+    },
+    SpaceIcon {
+        name: "drop-simple",
+        search: "drop-simple drop simple *new* droplet teardrop raindrop raining humidity meteorology water blur design editor nature weather",
+    },
+    SpaceIcon {
+        name: "drop-slash",
+        search: "drop-slash drop slash *new* droplet teardrop raindrop raining humidity meteorology water blur disabled design editor nature weather",
+    },
+    SpaceIcon {
+        name: "dropbox-logo",
+        search: "dropbox-logo dropbox logo cloud storage backup logos brand",
+    },
+    SpaceIcon {
+        name: "ear",
+        search: "ear hearing audio sound media system",
+    },
+    SpaceIcon {
+        name: "ear-slash",
+        search: "ear-slash ear slash hearing audio sound mute accessible media system",
+    },
+    SpaceIcon {
+        name: "egg",
+        search: "egg chicken food meal baby hatch commerce nature",
+    },
+    SpaceIcon {
+        name: "egg-crack",
+        search: "egg-crack egg crack chicken food meal baby hatch break commerce nature",
+    },
+    SpaceIcon {
+        name: "eject",
+        search: "eject disconnect media",
+    },
+    SpaceIcon {
+        name: "eject-simple",
+        search: "eject-simple eject simple disconnect media",
+    },
+    SpaceIcon {
+        name: "elevator",
+        search: "elevator lift objects map",
+    },
+    SpaceIcon {
+        name: "empty",
+        search: "empty *new* ∅ empty set member mathematics arithmetic calculator null finance development",
+    },
+    SpaceIcon {
+        name: "engine",
+        search: "engine *updated* motor repair vehicles automobile map objects",
+    },
+    SpaceIcon {
+        name: "envelope",
+        search: "envelope mail email send sent message post letter communication",
+    },
+    SpaceIcon {
+        name: "envelope-open",
+        search: "envelope-open envelope open mail email send sent message read post letter communication",
+    },
+    SpaceIcon {
+        name: "envelope-simple",
+        search: "envelope-simple envelope simple mail email send sent message post letter communication",
+    },
+    SpaceIcon {
+        name: "envelope-simple-open",
+        search: "envelope-simple-open envelope simple open mail email send sent message read post letter communication",
+    },
+    SpaceIcon {
+        name: "equalizer",
+        search: "equalizer music audio meter volume spectrum eq deezer media system",
+    },
+    SpaceIcon {
+        name: "equals",
+        search: "equals = equality equivalent equivalence mathematics arithmetic calculator development finance",
+    },
+    SpaceIcon {
+        name: "eraser",
+        search: "eraser write writing editing undo deleted design editor",
+    },
+    SpaceIcon {
+        name: "escalator-down",
+        search: "escalator-down escalator down stairs map objects",
+    },
+    SpaceIcon {
+        name: "escalator-up",
+        search: "escalator-up escalator up stairs map objects",
+    },
+    SpaceIcon {
+        name: "exam",
+        search: "exam text examination paper school grade objects",
+    },
+    SpaceIcon {
+        name: "exclamation-mark",
+        search: "exclamation-mark exclamation mark *new* ! alert warning caution interjection punctuation symbol system",
+    },
+    SpaceIcon {
+        name: "exclude",
+        search: "exclude venn-diagram difference intersection design editor",
+    },
+    SpaceIcon {
+        name: "exclude-square",
+        search: "exclude-square exclude square venn-diagram difference intersection design editor",
+    },
+    SpaceIcon {
+        name: "export",
+        search: "export share send to arrows communication system",
+    },
+    SpaceIcon {
+        name: "eye",
+        search: "eye visible hidden show hide visibility view design editor",
+    },
+    SpaceIcon {
+        name: "eye-closed",
+        search: "eye-closed eye closed visible hidden show hide visibility view invisible private design editor",
+    },
+    SpaceIcon {
+        name: "eye-slash",
+        search: "eye-slash eye slash visible hidden show hide visibility view invisible eyelashes disabled private design editor",
+    },
+    SpaceIcon {
+        name: "eyedropper",
+        search: "eyedropper colors color picker sample arts design editor objects",
+    },
+    SpaceIcon {
+        name: "eyedropper-sample",
+        search: "eyedropper-sample eyedropper sample colors color picker arts design editor objects",
+    },
+    SpaceIcon {
+        name: "eyeglasses",
+        search: "eyeglasses vision spectacles health objects",
+    },
+    SpaceIcon {
+        name: "eyes",
+        search: "eyes *new* look glance people",
+    },
+    SpaceIcon {
+        name: "face-mask",
+        search: "face-mask face mask ppe facemask covid-19 coronavirus flu cold health",
+    },
+    SpaceIcon {
+        name: "facebook-logo",
+        search: "facebook-logo facebook logo logos social media brand communication",
+    },
+    SpaceIcon {
+        name: "factory",
+        search: "factory industry manufacture buildings places locations commerce map",
+    },
+    SpaceIcon {
+        name: "faders",
+        search: "faders music audio sliders filters equalizer volume settings preferences media system",
+    },
+    SpaceIcon {
+        name: "faders-horizontal",
+        search: "faders-horizontal faders horizontal music audio sliders filters equalizer volume settings preferences media system",
+    },
+    SpaceIcon {
+        name: "fallout-shelter",
+        search: "fallout-shelter fallout shelter *new* radiation radioactive nuclear bunker contamination quarantine toxic danger caution health",
+    },
+    SpaceIcon {
+        name: "fan",
+        search: "fan desk fan air conditioning commerce objects",
+    },
+    SpaceIcon {
+        name: "farm",
+        search: "farm *new* farmer field farming agriculture commerce nature map",
+    },
+    SpaceIcon {
+        name: "fast-forward",
+        search: "fast-forward fast forward audio music seek scrub scan ahead skip media system",
+    },
+    SpaceIcon {
+        name: "fast-forward-circle",
+        search: "fast-forward-circle fast forward circle audio music seek scrub scan ahead skip media system",
+    },
+    SpaceIcon {
+        name: "feather",
+        search: "feather bird nature objects",
+    },
+    SpaceIcon {
+        name: "fediverse-logo",
+        search: "fediverse-logo fediverse logo *new* social media decentralized brand communication",
+    },
+    SpaceIcon {
+        name: "figma-logo",
+        search: "figma-logo figma logo *updated* logos drawing art illustration ui interface prototype prototyping brand design",
+    },
+    SpaceIcon {
+        name: "file",
+        search: "file documents files save write page office editor",
+    },
+    SpaceIcon {
+        name: "file-archive",
+        search: "file-archive file archive documents zip compression system office editor",
+    },
+    SpaceIcon {
+        name: "file-arrow-down",
+        search: "file-arrow-down file arrow down documents files save write download directional pointer pointing arrowhead office editor",
+    },
+    SpaceIcon {
+        name: "file-arrow-up",
+        search: "file-arrow-up file arrow up documents files save write upload directional pointer pointing arrowhead office editor",
+    },
+    SpaceIcon {
+        name: "file-audio",
+        search: "file-audio file audio documents music sound office editor media",
+    },
+    SpaceIcon {
+        name: "file-c",
+        search: "file-c file c *new* documents code office editor development",
+    },
+    SpaceIcon {
+        name: "file-c-sharp",
+        search: "file-c-sharp file c sharp *new* documents code c# office editor development",
+    },
+    SpaceIcon {
+        name: "file-cloud",
+        search: "file-cloud file cloud documents sync office editor system",
+    },
+    SpaceIcon {
+        name: "file-code",
+        search: "file-code file code documents office editor development",
+    },
+    SpaceIcon {
+        name: "file-cpp",
+        search: "file-cpp file cpp *new* documents code c++ office editor development",
+    },
+    SpaceIcon {
+        name: "file-css",
+        search: "file-css file css documents code office editor development",
+    },
+    SpaceIcon {
+        name: "file-csv",
+        search: "file-csv file csv documents data office editor",
+    },
+    SpaceIcon {
+        name: "file-dashed",
+        search: "file-dashed file dashed documents files browse draft open dotted office editor",
+    },
+    SpaceIcon {
+        name: "file-doc",
+        search: "file-doc file doc documents word microsoft office editor",
+    },
+    SpaceIcon {
+        name: "file-html",
+        search: "file-html file html *updated* documents code office editor development",
+    },
+    SpaceIcon {
+        name: "file-image",
+        search: "file-image file image documents pictures photograph office editor media",
+    },
+    SpaceIcon {
+        name: "file-ini",
+        search: "file-ini file ini *new* documents office editor development",
+    },
+    SpaceIcon {
+        name: "file-jpg",
+        search: "file-jpg file jpg documents pictures photograph jpeg office editor media",
+    },
+    SpaceIcon {
+        name: "file-js",
+        search: "file-js file js documents code javascript office editor development",
+    },
+    SpaceIcon {
+        name: "file-jsx",
+        search: "file-jsx file jsx documents code javascript office editor development",
+    },
+    SpaceIcon {
+        name: "file-lock",
+        search: "file-lock file lock documents secure locked private office editor system",
+    },
+    SpaceIcon {
+        name: "file-magnifying-glass",
+        search: "file-magnifying-glass file magnifying glass documents files search find locate browse missing office editor",
+    },
+    SpaceIcon {
+        name: "file-md",
+        search: "file-md file md *new* documents notes markdown office editor development",
+    },
+    SpaceIcon {
+        name: "file-minus",
+        search: "file-minus file minus documents files delete write remove - office editor",
+    },
+    SpaceIcon {
+        name: "file-pdf",
+        search: "file-pdf file pdf documents files acrobat office editor",
+    },
+    SpaceIcon {
+        name: "file-plus",
+        search: "file-plus file plus documents files save write add new create + office editor",
+    },
+    SpaceIcon {
+        name: "file-png",
+        search: "file-png file png documents pictures photograph office editor media",
+    },
+    SpaceIcon {
+        name: "file-ppt",
+        search: "file-ppt file ppt documents powerpoint microsoft office editor",
+    },
+    SpaceIcon {
+        name: "file-py",
+        search: "file-py file py *new* documents code python office editor development",
+    },
+    SpaceIcon {
+        name: "file-rs",
+        search: "file-rs file rs documents code rust office editor development",
+    },
+    SpaceIcon {
+        name: "file-sql",
+        search: "file-sql file sql documents database system development",
+    },
+    SpaceIcon {
+        name: "file-svg",
+        search: "file-svg file svg documents images vector system media",
+    },
+    SpaceIcon {
+        name: "file-text",
+        search: "file-text file text documents files save write office editor",
+    },
+    SpaceIcon {
+        name: "file-ts",
+        search: "file-ts file ts documents code typescript office editor development",
+    },
+    SpaceIcon {
+        name: "file-tsx",
+        search: "file-tsx file tsx documents code typescript office editor development",
+    },
+    SpaceIcon {
+        name: "file-txt",
+        search: "file-txt file txt *new* documents office editor development",
+    },
+    SpaceIcon {
+        name: "file-video",
+        search: "file-video file video documents movie office editor media",
+    },
+    SpaceIcon {
+        name: "file-vue",
+        search: "file-vue file vue documents code office editor development",
+    },
+    SpaceIcon {
+        name: "file-x",
+        search: "file-x file x documents files cancelled deleted removed errors office editor",
+    },
+    SpaceIcon {
+        name: "file-xls",
+        search: "file-xls file xls documents excel microsoft office editor",
+    },
+    SpaceIcon {
+        name: "file-zip",
+        search: "file-zip file zip documents archive compression office editor system",
+    },
+    SpaceIcon {
+        name: "files",
+        search: "files documents open library office editor",
+    },
+    SpaceIcon {
+        name: "film-reel",
+        search: "film-reel film reel videography films movies recording media objects movies cinema video entertainment watch",
+    },
+    SpaceIcon {
+        name: "film-script",
+        search: "film-script film script screenplay movie office media",
+    },
+    SpaceIcon {
+        name: "film-slate",
+        search: "film-slate film slate *updated* clapper movie media objects",
+    },
+    SpaceIcon {
+        name: "film-strip",
+        search: "film-strip film strip camera photography darkroom movie analog media",
+    },
+    SpaceIcon {
+        name: "fingerprint",
+        search: "fingerprint security secured authentication authenticated login locked biometrics encrypted encryption system",
+    },
+    SpaceIcon {
+        name: "fingerprint-simple",
+        search: "fingerprint-simple fingerprint simple security secured authentication authenticated login locked biometrics encrypted encryption system",
+    },
+    SpaceIcon {
+        name: "finn-the-human",
+        search: "finn-the-human finn the human adventure time cartoons television tv character games",
+    },
+    SpaceIcon {
+        name: "fire",
+        search: "fire flame burning match lighter nature weather",
+    },
+    SpaceIcon {
+        name: "fire-extinguisher",
+        search: "fire-extinguisher fire extinguisher safety prevention emergency hazard danger caution objects",
+    },
+    SpaceIcon {
+        name: "fire-simple",
+        search: "fire-simple fire simple flame burning match lighter nature weather",
+    },
+    SpaceIcon {
+        name: "fire-truck",
+        search: "fire-truck fire truck *new* first-aid emt medical medicine injury safety emergency firefighter health",
+    },
+    SpaceIcon {
+        name: "first-aid",
+        search: "first-aid first aid hospital cross medical medicine injury safety emergency doctor health",
+    },
+    SpaceIcon {
+        name: "first-aid-kit",
+        search: "first-aid-kit first aid kit bandages medical medicine injury safety emergency doctor health health medical emergency care hospital",
+    },
+    SpaceIcon {
+        name: "fish",
+        search: "fish animals pets food seafood restaurants dining nature commerce",
+    },
+    SpaceIcon {
+        name: "fish-simple",
+        search: "fish-simple fish simple animals pets food seafood restaurants dining nature commerce",
+    },
+    SpaceIcon {
+        name: "flag",
+        search: "flag country countries finished completed flags objects map system",
+    },
+    SpaceIcon {
+        name: "flag-banner",
+        search: "flag-banner flag banner ribbon country countries finished completed flags swallowtail objects map system",
+    },
+    SpaceIcon {
+        name: "flag-banner-fold",
+        search: "flag-banner-fold flag banner fold *new* ribbon country countries finished completed flags swallowtail objects map system",
+    },
+    SpaceIcon {
+        name: "flag-checkered",
+        search: "flag-checkered flag checkered flags race racing finish line map objects games",
+    },
+    SpaceIcon {
+        name: "flag-pennant",
+        search: "flag-pennant flag pennant flags race sports team objects map system games",
+    },
+    SpaceIcon {
+        name: "flame",
+        search: "flame fire burning match lighter nature weather",
+    },
+    SpaceIcon {
+        name: "flashlight",
+        search: "flashlight torch find search locate system objects",
+    },
+    SpaceIcon {
+        name: "flask",
+        search: "flask beaker science chemistry experiment erlenmeyer development nature objects",
+    },
+    SpaceIcon {
+        name: "flip-horizontal",
+        search: "flip-horizontal flip horizontal *new* mirror rotate invert design editor",
+    },
+    SpaceIcon {
+        name: "flip-vertical",
+        search: "flip-vertical flip vertical *new* mirror rotate invert design editor",
+    },
+    SpaceIcon {
+        name: "floppy-disk",
+        search: "floppy-disk floppy disk diskette directory directories folders documents files save write office editor system",
+    },
+    SpaceIcon {
+        name: "floppy-disk-back",
+        search: "floppy-disk-back floppy disk back *updated* diskette directory directories folders documents files save write office editor system",
+    },
+    SpaceIcon {
+        name: "flow-arrow",
+        search: "flow-arrow flow arrow *updated* flowchart arrowhead arrows design office",
+    },
+    SpaceIcon {
+        name: "flower",
+        search: "flower plants green environmental nature",
+    },
+    SpaceIcon {
+        name: "flower-lotus",
+        search: "flower-lotus flower lotus plants green environmental spirituality nature",
+    },
+    SpaceIcon {
+        name: "flower-tulip",
+        search: "flower-tulip flower tulip plants green environmental nature",
+    },
+    SpaceIcon {
+        name: "flying-saucer",
+        search: "flying-saucer flying saucer ufo space aliens extra terrestrial sci-fi games objects",
+    },
+    SpaceIcon {
+        name: "folder",
+        search: "folder directory directories files folders office editor system files folder projects organization archive",
+    },
+    SpaceIcon {
+        name: "folder-dashed",
+        search: "folder-dashed folder dashed directory directories files folders missing temporary dotted office editor system",
+    },
+    SpaceIcon {
+        name: "folder-lock",
+        search: "folder-lock folder lock directory directories files folders private secure office editor system",
+    },
+    SpaceIcon {
+        name: "folder-minus",
+        search: "folder-minus folder minus directory directories files delete write remove - office editor system",
+    },
+    SpaceIcon {
+        name: "folder-open",
+        search: "folder-open folder open directory directories files folders load office editor system",
+    },
+    SpaceIcon {
+        name: "folder-plus",
+        search: "folder-plus folder plus directory directories files save write add new create + office editor system",
+    },
+    SpaceIcon {
+        name: "folder-simple",
+        search: "folder-simple folder simple directory directories files folders office editor system",
+    },
+    SpaceIcon {
+        name: "folder-simple-dashed",
+        search: "folder-simple-dashed folder simple dashed directory directories files folders missing temporary dotted office editor system",
+    },
+    SpaceIcon {
+        name: "folder-simple-lock",
+        search: "folder-simple-lock folder simple lock directory directories files folders private secure office editor system",
+    },
+    SpaceIcon {
+        name: "folder-simple-minus",
+        search: "folder-simple-minus folder simple minus directory directories files delete write remove - office editor system",
+    },
+    SpaceIcon {
+        name: "folder-simple-plus",
+        search: "folder-simple-plus folder simple plus directory directories files save write add new create + office editor system",
+    },
+    SpaceIcon {
+        name: "folder-simple-star",
+        search: "folder-simple-star folder simple star directory directories files folders favorite starred office editor system",
+    },
+    SpaceIcon {
+        name: "folder-simple-user",
+        search: "folder-simple-user folder simple user directory directories files folders personal office editor system",
+    },
+    SpaceIcon {
+        name: "folder-star",
+        search: "folder-star folder star directory directories files folders favorite starred office editor system",
+    },
+    SpaceIcon {
+        name: "folder-user",
+        search: "folder-user folder user directory directories files folders personal office editor system",
+    },
+    SpaceIcon {
+        name: "folders",
+        search: "folders directory directories files copy copied duplicated office editor system",
+    },
+    SpaceIcon {
+        name: "football",
+        search: "football sports american football nfl games health objects",
+    },
+    SpaceIcon {
+        name: "football-helmet",
+        search: "football-helmet football helmet *new* sports american football nfl games health objects",
+    },
+    SpaceIcon {
+        name: "footprints",
+        search: "footprints path trail walk route hike hiking health map",
+    },
+    SpaceIcon {
+        name: "fork-knife",
+        search: "fork-knife fork knife food meal eating restaurants dining utensils commerce map objects food restaurant dining recipes cooking meals",
+    },
+    SpaceIcon {
+        name: "four-k",
+        search: "four-k four k *new* uhd resolution video media",
+    },
+    SpaceIcon {
+        name: "frame-corners",
+        search: "frame-corners frame corners expand fullscreen maximized resize windowed capture system",
+    },
+    SpaceIcon {
+        name: "framer-logo",
+        search: "framer-logo framer logo logos interface ui motion prototype prototyping brand design",
+    },
+    SpaceIcon {
+        name: "function",
+        search: "function mathematics arithmetic f-stop development",
+    },
+    SpaceIcon {
+        name: "funnel",
+        search: "funnel filters refine sorting editor objects",
+    },
+    SpaceIcon {
+        name: "funnel-simple",
+        search: "funnel-simple funnel simple filters refine sorting editor objects",
+    },
+    SpaceIcon {
+        name: "funnel-simple-x",
+        search: "funnel-simple-x funnel simple x *new* filters refine sorting editor objects",
+    },
+    SpaceIcon {
+        name: "funnel-x",
+        search: "funnel-x funnel x *new* filters refine sorting editor objects",
+    },
+    SpaceIcon {
+        name: "game-controller",
+        search: "game-controller game controller gaming video games nintendo switch sony playstation microsoft xbox games media objects games gaming play entertainment fun",
+    },
+    SpaceIcon {
+        name: "garage",
+        search: "garage vehicles automobile buildings transportation commerce map",
+    },
+    SpaceIcon {
+        name: "gas-can",
+        search: "gas-can gas can jerrycan petrol fuel gasoline map objects",
+    },
+    SpaceIcon {
+        name: "gas-pump",
+        search: "gas-pump gas pump gas station petrol fuel gasoline map objects",
+    },
+    SpaceIcon {
+        name: "gauge",
+        search: "gauge dashboard meter speed speedometer odometer performance development objects system",
+    },
+    SpaceIcon {
+        name: "gavel",
+        search: "gavel judge justice legal law court hammer government commerce objects",
+    },
+    SpaceIcon {
+        name: "gear",
+        search: "gear 8 settings setup preferences cogs gears machinery mechanical system",
+    },
+    SpaceIcon {
+        name: "gear-fine",
+        search: "gear-fine gear fine setup preferences cogs gears machinery mechanical system",
+    },
+    SpaceIcon {
+        name: "gear-six",
+        search: "gear-six gear six 6 settings setup preferences cogs gears machinery mechanical system",
+    },
+    SpaceIcon {
+        name: "gender-female",
+        search: "gender-female gender female woman feminine venus people",
+    },
+    SpaceIcon {
+        name: "gender-intersex",
+        search: "gender-intersex gender intersex transgender non-binary people",
+    },
+    SpaceIcon {
+        name: "gender-male",
+        search: "gender-male gender male man masculine mars people",
+    },
+    SpaceIcon {
+        name: "gender-neuter",
+        search: "gender-neuter gender neuter agender non-binary asexual people",
+    },
+    SpaceIcon {
+        name: "gender-nonbinary",
+        search: "gender-nonbinary gender nonbinary intersex non-binary people",
+    },
+    SpaceIcon {
+        name: "gender-transgender",
+        search: "gender-transgender gender transgender intersex non-binary people",
+    },
+    SpaceIcon {
+        name: "ghost",
+        search: "ghost pac-man spirit scary halloween games objects",
+    },
+    SpaceIcon {
+        name: "gif",
+        search: "gif gifs .gif giphy media",
+    },
+    SpaceIcon {
+        name: "gift",
+        search: "gift presents holiday birthday commerce objects",
+    },
+    SpaceIcon {
+        name: "git-branch",
+        search: "git-branch git branch *updated* github vcs source control version control versioning branches development",
+    },
+    SpaceIcon {
+        name: "git-commit",
+        search: "git-commit git commit github vcs source control version control versioning commits development",
+    },
+    SpaceIcon {
+        name: "git-diff",
+        search: "git-diff git diff *updated* github vcs source control version control versioning difference compare development",
+    },
+    SpaceIcon {
+        name: "git-fork",
+        search: "git-fork git fork *updated* github vcs source control version control versioning split development",
+    },
+    SpaceIcon {
+        name: "git-merge",
+        search: "git-merge git merge *updated* github vcs source control version control versioning split development",
+    },
+    SpaceIcon {
+        name: "git-pull-request",
+        search: "git-pull-request git pull request *updated* github vcs source control version control versioning merge request development",
+    },
+    SpaceIcon {
+        name: "github-logo",
+        search: "github-logo github logo octocat vcs source control version control versioning branches development brand",
+    },
+    SpaceIcon {
+        name: "gitlab-logo",
+        search: "gitlab-logo gitlab logo vcs source control version control versioning branches brand development",
+    },
+    SpaceIcon {
+        name: "gitlab-logo-simple",
+        search: "gitlab-logo-simple gitlab logo simple vcs source control version control versioning branches brand development",
+    },
+    SpaceIcon {
+        name: "globe",
+        search: "globe world earth global planet circle round internationalization i18n languages country countries geography internet map",
+    },
+    SpaceIcon {
+        name: "globe-hemisphere-east",
+        search: "globe-hemisphere-east globe hemisphere east world earth global planet circle round internationalization i18n languages country countries geography europe africa asia australia map",
+    },
+    SpaceIcon {
+        name: "globe-hemisphere-west",
+        search: "globe-hemisphere-west globe hemisphere west world earth global planet circle round internationalization i18n languages country countries geography north america south america map",
+    },
+    SpaceIcon {
+        name: "globe-simple",
+        search: "globe-simple globe simple world earth global planet circle round internationalization i18n languages country countries geography map",
+    },
+    SpaceIcon {
+        name: "globe-simple-x",
+        search: "globe-simple-x globe simple x *new* world earth global planet circle round internationalization i18n languages country countries geography internet map",
+    },
+    SpaceIcon {
+        name: "globe-stand",
+        search: "globe-stand globe stand world global planet circle round internationalization i18n languages country countries geography map",
+    },
+    SpaceIcon {
+        name: "globe-x",
+        search: "globe-x globe x *new* world earth global planet circle round internationalization i18n languages country countries geography internet map",
+    },
+    SpaceIcon {
+        name: "goggles",
+        search: "goggles swim swimming sports exercise olympics aquatics health objects",
+    },
+    SpaceIcon {
+        name: "golf",
+        search: "golf *new* sports pga tee ball games health objects",
+    },
+    SpaceIcon {
+        name: "goodreads-logo",
+        search: "goodreads-logo goodreads logo *updated* reading books social media logos brand",
+    },
+    SpaceIcon {
+        name: "google-cardboard-logo",
+        search: "google-cardboard-logo google cardboard logo virtual reality vr logos brand",
+    },
+    SpaceIcon {
+        name: "google-chrome-logo",
+        search: "google-chrome-logo google chrome logo web browsers internet brand",
+    },
+    SpaceIcon {
+        name: "google-drive-logo",
+        search: "google-drive-logo google drive logo cloud storage backup logos brand",
+    },
+    SpaceIcon {
+        name: "google-logo",
+        search: "google-logo google logo logos search engine phone mobile android brand",
+    },
+    SpaceIcon {
+        name: "google-photos-logo",
+        search: "google-photos-logo google photos logo album pictures photography brand media",
+    },
+    SpaceIcon {
+        name: "google-play-logo",
+        search: "google-play-logo google play logo logos games apps applications play store app store phone mobile android brand system media",
+    },
+    SpaceIcon {
+        name: "google-podcasts-logo",
+        search: "google-podcasts-logo google podcasts logo audio brand media",
+    },
+    SpaceIcon {
+        name: "gps",
+        search: "gps *new* geolocation location navigation map system",
+    },
+    SpaceIcon {
+        name: "gps-fix",
+        search: "gps-fix gps fix *new* geolocation location navigation map system",
+    },
+    SpaceIcon {
+        name: "gps-slash",
+        search: "gps-slash gps slash *new* geolocation location navigation disabled map system",
+    },
+    SpaceIcon {
+        name: "gradient",
+        search: "gradient fade ombre opacity design",
+    },
+    SpaceIcon {
+        name: "graduation-cap",
+        search: "graduation-cap graduation cap classroom teacher education school college university degree graduate hat map objects school university college learning study education",
+    },
+    SpaceIcon {
+        name: "grains",
+        search: "grains wheat gluten farm farming agriculture commerce nature",
+    },
+    SpaceIcon {
+        name: "grains-slash",
+        search: "grains-slash grains slash gluten-free wheat gluten farm farming agriculture commerce",
+    },
+    SpaceIcon {
+        name: "graph",
+        search: "graph nodes tree office development",
+    },
+    SpaceIcon {
+        name: "graphics-card",
+        search: "graphics-card graphics card *new* microchip computer circuit development",
+    },
+    SpaceIcon {
+        name: "greater-than",
+        search: "greater-than greater than *new* > gt comparison mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "greater-than-or-equal",
+        search: "greater-than-or-equal greater than or equal *new* ≥ gte comparison mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "grid-four",
+        search: "grid-four grid four 4 apps applications squares tiles cells tables tabular spreadsheets excel design system",
+    },
+    SpaceIcon {
+        name: "grid-nine",
+        search: "grid-nine grid nine 9 apps applications squares tiles cells tables tabular spreadsheets excel design system",
+    },
+    SpaceIcon {
+        name: "guitar",
+        search: "guitar music instrument media objects",
+    },
+    SpaceIcon {
+        name: "hair-dryer",
+        search: "hair-dryer hair dryer *new* blow dryer beauty grooming salon commerce objects",
+    },
+    SpaceIcon {
+        name: "hamburger",
+        search: "hamburger fast food party places locations restaurants food dining commerce map",
+    },
+    SpaceIcon {
+        name: "hammer",
+        search: "hammer tools carpentry construction objects system commerce",
+    },
+    SpaceIcon {
+        name: "hand",
+        search: "hand pointers cursors emoji backhand system people",
+    },
+    SpaceIcon {
+        name: "hand-arrow-down",
+        search: "hand-arrow-down hand arrow down *new* take receive remove withdraw emoji people commerce finance",
+    },
+    SpaceIcon {
+        name: "hand-arrow-up",
+        search: "hand-arrow-up hand arrow up *new* give insert deposit donation emoji people commerce finance",
+    },
+    SpaceIcon {
+        name: "hand-coins",
+        search: "hand-coins hand coins donation payment money paying purchase people commerce finance",
+    },
+    SpaceIcon {
+        name: "hand-deposit",
+        search: "hand-deposit hand deposit *new* give insert donation atm emoji people commerce finance",
+    },
+    SpaceIcon {
+        name: "hand-eye",
+        search: "hand-eye hand eye *updated* emoji hamsa evil eye people",
+    },
+    SpaceIcon {
+        name: "hand-fist",
+        search: "hand-fist hand fist emoji power protest blm people",
+    },
+    SpaceIcon {
+        name: "hand-grabbing",
+        search: "hand-grabbing hand grabbing pointers cursors emoji drag hold system people",
+    },
+    SpaceIcon {
+        name: "hand-heart",
+        search: "hand-heart hand heart donation care emoji people",
+    },
+    SpaceIcon {
+        name: "hand-palm",
+        search: "hand-palm hand palm pointers cursors emoji palm stop wait hamsa 5 system people",
+    },
+    SpaceIcon {
+        name: "hand-peace",
+        search: "hand-peace hand peace *new* emoji victory people communication",
+    },
+    SpaceIcon {
+        name: "hand-pointing",
+        search: "hand-pointing hand pointing pointers cursors emoji fingers clicks mouse system people",
+    },
+    SpaceIcon {
+        name: "hand-soap",
+        search: "hand-soap hand soap dispenser pump sanitizer disinfectant lotion bottle health objects",
+    },
+    SpaceIcon {
+        name: "hand-swipe-left",
+        search: "hand-swipe-left hand swipe left pointers cursors gesture people system",
+    },
+    SpaceIcon {
+        name: "hand-swipe-right",
+        search: "hand-swipe-right hand swipe right pointers cursors gesture people system",
+    },
+    SpaceIcon {
+        name: "hand-tap",
+        search: "hand-tap hand tap pointers cursors gesture people system",
+    },
+    SpaceIcon {
+        name: "hand-waving",
+        search: "hand-waving hand waving emoji palm wave hello goodbye system people",
+    },
+    SpaceIcon {
+        name: "hand-withdraw",
+        search: "hand-withdraw hand withdraw *new* take remove withdrawal atm emoji people commerce finance",
+    },
+    SpaceIcon {
+        name: "handbag",
+        search: "handbag suitcases valises baggage purses commerce objects",
+    },
+    SpaceIcon {
+        name: "handbag-simple",
+        search: "handbag-simple handbag simple suitcases valises baggage purses commerce objects",
+    },
+    SpaceIcon {
+        name: "hands-clapping",
+        search: "hands-clapping hands clapping emoji clap applause system people",
+    },
+    SpaceIcon {
+        name: "hands-praying",
+        search: "hands-praying hands praying emoji religion worship prayer thanks thank you people religion faith prayer gratitude spiritual",
+    },
+    SpaceIcon {
+        name: "handshake",
+        search: "handshake emoji deal agreement people commerce",
+    },
+    SpaceIcon {
+        name: "hard-drive",
+        search: "hard-drive hard drive saved saving archived archiving archival hard disk storage hdd servers databases system",
+    },
+    SpaceIcon {
+        name: "hard-drives",
+        search: "hard-drives hard drives saved saving archived archiving archival hard disk storage hdd servers databases system",
+    },
+    SpaceIcon {
+        name: "hard-hat",
+        search: "hard-hat hard hat *new* safety construction industry helmet ppe commerce objects development",
+    },
+    SpaceIcon {
+        name: "hash",
+        search: "hash hashtag octothorpe pound sign number sign tic-tac-toe symbol communication",
+    },
+    SpaceIcon {
+        name: "hash-straight",
+        search: "hash-straight hash straight hashtag octothorpe pound sign number sign tic-tac-toe symbol communication",
+    },
+    SpaceIcon {
+        name: "head-circuit",
+        search: "head-circuit head circuit *new* automaton artificial intelligence ai development",
+    },
+    SpaceIcon {
+        name: "headlights",
+        search: "headlights brights high beams map objects",
+    },
+    SpaceIcon {
+        name: "headphones",
+        search: "headphones music audio listening media objects",
+    },
+    SpaceIcon {
+        name: "headset",
+        search: "headset music audio listening gaming voice chat microphone headphones support customer-service call-center media games objects",
+    },
+    SpaceIcon {
+        name: "heart",
+        search: "heart wellness love healthy like favorites favorited suits cards gambling casino gaming emoji communication games health love favorites family relationship personal",
+    },
+    SpaceIcon {
+        name: "heart-break",
+        search: "heart-break heart break love hate crack split divorce emoji communication",
+    },
+    SpaceIcon {
+        name: "heart-half",
+        search: "heart-half heart half wellness love healthy like favorites favorited communication games health",
+    },
+    SpaceIcon {
+        name: "heart-straight",
+        search: "heart-straight heart straight wellness love healthy like favorites favorited suits cards gambling casino gaming emoji communication games health",
+    },
+    SpaceIcon {
+        name: "heart-straight-break",
+        search: "heart-straight-break heart straight break love hate crack split divorce emoji communication",
+    },
+    SpaceIcon {
+        name: "heartbeat",
+        search: "heartbeat wellness healthy ecg ekg vitals monitor health system health wellness medical doctor hospital care",
+    },
+    SpaceIcon {
+        name: "hexagon",
+        search: "hexagon 6 shapes polygons design",
+    },
+    SpaceIcon {
+        name: "high-definition",
+        search: "high-definition high definition *new* hd resolution video media",
+    },
+    SpaceIcon {
+        name: "high-heel",
+        search: "high-heel high heel *updated* pumps clothes clothing shoes commerce objects",
+    },
+    SpaceIcon {
+        name: "highlighter",
+        search: "highlighter *new* marker write writing editing design editor office",
+    },
+    SpaceIcon {
+        name: "highlighter-circle",
+        search: "highlighter-circle highlighter circle write writing editing drawing design editor office",
+    },
+    SpaceIcon {
+        name: "hockey",
+        search: "hockey *new* sports nhl stick puck games health objects",
+    },
+    SpaceIcon {
+        name: "hoodie",
+        search: "hoodie clothes clothing sweatshirt commerce objects",
+    },
+    SpaceIcon {
+        name: "horse",
+        search: "horse animals equestrian chess knight sports games health nature",
+    },
+    SpaceIcon {
+        name: "hospital",
+        search: "hospital *new* places locations medical medicine emergency doctor buildings map health",
+    },
+    SpaceIcon {
+        name: "hourglass",
+        search: "hourglass times timer alarms clock schedule events waiting progress system objects",
+    },
+    SpaceIcon {
+        name: "hourglass-high",
+        search: "hourglass-high hourglass high times timer alarms clock schedule events waiting progress system objects",
+    },
+    SpaceIcon {
+        name: "hourglass-low",
+        search: "hourglass-low hourglass low times timer alarms clock schedule events waiting progress system objects",
+    },
+    SpaceIcon {
+        name: "hourglass-medium",
+        search: "hourglass-medium hourglass medium times timer alarms clock schedule events waiting progress system objects",
+    },
+    SpaceIcon {
+        name: "hourglass-simple",
+        search: "hourglass-simple hourglass simple times timer alarms clock schedule events waiting progress system objects",
+    },
+    SpaceIcon {
+        name: "hourglass-simple-high",
+        search: "hourglass-simple-high hourglass simple high times timer alarms clock schedule events waiting progress system objects",
+    },
+    SpaceIcon {
+        name: "hourglass-simple-low",
+        search: "hourglass-simple-low hourglass simple low times timer alarms clock schedule events waiting progress system objects",
+    },
+    SpaceIcon {
+        name: "hourglass-simple-medium",
+        search: "hourglass-simple-medium hourglass simple medium times timer alarms clock schedule events waiting progress system objects",
+    },
+    SpaceIcon {
+        name: "house",
+        search: "house homes buildings places locations map system home personal family household",
+    },
+    SpaceIcon {
+        name: "house-line",
+        search: "house-line house line *updated* homes buildings places locations map system",
+    },
+    SpaceIcon {
+        name: "house-simple",
+        search: "house-simple house simple homes buildings places locations map system",
+    },
+    SpaceIcon {
+        name: "hurricane",
+        search: "hurricane *new* meteorology cyclone storm disaster wind weather",
+    },
+    SpaceIcon {
+        name: "ice-cream",
+        search: "ice-cream ice cream food dessert cone commerce map objects",
+    },
+    SpaceIcon {
+        name: "identification-badge",
+        search: "identification-badge identification badge license credentials nametag user verification people",
+    },
+    SpaceIcon {
+        name: "identification-card",
+        search: "identification-card identification card license badge credentials nametag user verification people",
+    },
+    SpaceIcon {
+        name: "image",
+        search: "image *updated* pictures photographs photography wallpapers gallery landscape media system",
+    },
+    SpaceIcon {
+        name: "image-broken",
+        search: "image-broken image broken *new* pictures photographs photography wallpapers gallery landscape missing error 404 media system",
+    },
+    SpaceIcon {
+        name: "image-square",
+        search: "image-square image square pictures photographs photography wallpapers gallery landscape media system",
+    },
+    SpaceIcon {
+        name: "images",
+        search: "images *updated* pictures photographs photography wallpapers gallery landscape album media system",
+    },
+    SpaceIcon {
+        name: "images-square",
+        search: "images-square images square pictures photographs photography wallpapers gallery landscape album media system",
+    },
+    SpaceIcon {
+        name: "infinity",
+        search: "infinity infinite lemniscate figure-eight mathematics arithmetic calculator ∞ development finance",
+    },
+    SpaceIcon {
+        name: "info",
+        search: "info information help support system",
+    },
+    SpaceIcon {
+        name: "instagram-logo",
+        search: "instagram-logo instagram logo logos social media photography camera brand communication",
+    },
+    SpaceIcon {
+        name: "intersect",
+        search: "intersect round join union merge combine intersecting intersection design editor",
+    },
+    SpaceIcon {
+        name: "intersect-square",
+        search: "intersect-square intersect square venn-diagram join intersection design editor",
+    },
+    SpaceIcon {
+        name: "intersect-three",
+        search: "intersect-three intersect three venn-diagram join intersection gender pronouns people design editor",
+    },
+    SpaceIcon {
+        name: "intersection",
+        search: "intersection *new* ∩ set member mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "invoice",
+        search: "invoice *new* receipt expense bill commerce finance office",
+    },
+    SpaceIcon {
+        name: "island",
+        search: "island *new* geography beach ocean tropical palm vacation trip locations places map nature beach tropical vacation getaway travel",
+    },
+    SpaceIcon {
+        name: "jar",
+        search: "jar *new* mason jar kitchen pantry canning preserves food condiments commerce objects",
+    },
+    SpaceIcon {
+        name: "jar-label",
+        search: "jar-label jar label *new* mason jar kitchen pantry canning preserves food condiments commerce objects",
+    },
+    SpaceIcon {
+        name: "jeep",
+        search: "jeep *updated* vehicles automobile suv cars trucks wrangler off-road transit transportation traveling map objects",
+    },
+    SpaceIcon {
+        name: "joystick",
+        search: "joystick *new* gaming game controller video games arcade game atari games media objects",
+    },
+    SpaceIcon {
+        name: "kanban",
+        search: "kanban scheduling tasks project management process lean agile office",
+    },
+    SpaceIcon {
+        name: "key",
+        search: "key padlock security secured authentication authenticated login locked encrypted encryption objects system",
+    },
+    SpaceIcon {
+        name: "key-return",
+        search: "key-return key return keyboard enter system",
+    },
+    SpaceIcon {
+        name: "keyboard",
+        search: "keyboard typing type keys input system",
+    },
+    SpaceIcon {
+        name: "keyhole",
+        search: "keyhole lock security secured authentication authenticated login locked encrypted encryption privacy private objects system",
+    },
+    SpaceIcon {
+        name: "knife",
+        search: "knife tools food meal eating restaurants dining utensils commerce objects",
+    },
+    SpaceIcon {
+        name: "ladder",
+        search: "ladder stairs steps climbing objects",
+    },
+    SpaceIcon {
+        name: "ladder-simple",
+        search: "ladder-simple ladder simple stairs steps climbing objects",
+    },
+    SpaceIcon {
+        name: "lamp",
+        search: "lamp light furniture appliances objects commerce",
+    },
+    SpaceIcon {
+        name: "lamp-pendant",
+        search: "lamp-pendant lamp pendant *new* light furniture appliances commerce objects",
+    },
+    SpaceIcon {
+        name: "laptop",
+        search: "laptop computer notebook pc macbook development objects",
+    },
+    SpaceIcon {
+        name: "lasso",
+        search: "lasso *new* select selection loop rope cowboy design objects",
+    },
+    SpaceIcon {
+        name: "lastfm-logo",
+        search: "lastfm-logo lastfm logo *new* scrobble music social media brand media",
+    },
+    SpaceIcon {
+        name: "layout",
+        search: "layout wireframe sidebar ui interface design editor",
+    },
+    SpaceIcon {
+        name: "leaf",
+        search: "leaf plants trees branches leaves nodes green environmental nature",
+    },
+    SpaceIcon {
+        name: "lectern",
+        search: "lectern *new* lecture podium pulpit stand speech presentation keynote objects finance office",
+    },
+    SpaceIcon {
+        name: "lego",
+        search: "lego *new* toys blocks bricks games",
+    },
+    SpaceIcon {
+        name: "lego-smiley",
+        search: "lego-smiley lego smiley *new* face emoji toys blocks bricks games communication people",
+    },
+    SpaceIcon {
+        name: "less-than",
+        search: "less-than less than *new* < lt comparison mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "less-than-or-equal",
+        search: "less-than-or-equal less than or equal *new* ≤ lte comparison mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "letter-circle-h",
+        search: "letter-circle-h letter circle h *new* hospital letter glyph character editor map design",
+    },
+    SpaceIcon {
+        name: "letter-circle-p",
+        search: "letter-circle-p letter circle p *new* parking lot valet vehicles letter glyph character editor map design",
+    },
+    SpaceIcon {
+        name: "letter-circle-v",
+        search: "letter-circle-v letter circle v *new* vegan letter glyph character editor design commerce",
+    },
+    SpaceIcon {
+        name: "lifebuoy",
+        search: "lifebuoy lifebelt lifesaver safety help support nautical boats ships health objects system",
+    },
+    SpaceIcon {
+        name: "lightbulb",
+        search: "lightbulb flashlight bulbs lighting led energy idea system objects ideas inspiration brainstorm learn knowledge",
+    },
+    SpaceIcon {
+        name: "lightbulb-filament",
+        search: "lightbulb-filament lightbulb filament flashlight bulbs lighting led energy idea system objects",
+    },
+    SpaceIcon {
+        name: "lighthouse",
+        search: "lighthouse buildings nautical navigation boats ships safety map",
+    },
+    SpaceIcon {
+        name: "lightning",
+        search: "lightning meteorology stormy thunderstorm thunderbolt charged charger charging power electricity flash weather system",
+    },
+    SpaceIcon {
+        name: "lightning-a",
+        search: "lightning-a lightning a flash auto system",
+    },
+    SpaceIcon {
+        name: "lightning-slash",
+        search: "lightning-slash lightning slash thunderbolt charged charger charging power electricity disabled flash system",
+    },
+    SpaceIcon {
+        name: "line-segment",
+        search: "line-segment line segment shapes drawing path pen vector design",
+    },
+    SpaceIcon {
+        name: "line-segments",
+        search: "line-segments line segments shapes drawing path pen vector design",
+    },
+    SpaceIcon {
+        name: "line-vertical",
+        search: "line-vertical line vertical *new* bar pipe | divider. symbol design development",
+    },
+    SpaceIcon {
+        name: "link",
+        search: "link *updated* anchor hyperlink hypertext chains chained communication objects",
+    },
+    SpaceIcon {
+        name: "link-break",
+        search: "link-break link break anchor hyperlink hypertext chains chained errors broken communication objects",
+    },
+    SpaceIcon {
+        name: "link-simple",
+        search: "link-simple link simple anchor hyperlink hypertext chains chained communication objects",
+    },
+    SpaceIcon {
+        name: "link-simple-break",
+        search: "link-simple-break link simple break anchor hyperlink hypertext chains chained errors broken communication objects",
+    },
+    SpaceIcon {
+        name: "link-simple-horizontal",
+        search: "link-simple-horizontal link simple horizontal anchor hyperlink hypertext chains chained communication objects",
+    },
+    SpaceIcon {
+        name: "link-simple-horizontal-break",
+        search: "link-simple-horizontal-break link simple horizontal break anchor hyperlink hypertext chains chained errors broken communication objects",
+    },
+    SpaceIcon {
+        name: "linkedin-logo",
+        search: "linkedin-logo linkedin logo logos jobs employment social media brand communication",
+    },
+    SpaceIcon {
+        name: "linktree-logo",
+        search: "linktree-logo linktree logo *new* social media links brand communication",
+    },
+    SpaceIcon {
+        name: "linux-logo",
+        search: "linux-logo linux logo penguin computer animals brand development",
+    },
+    SpaceIcon {
+        name: "list",
+        search: "list *updated* hamburger menu overflow menu sidebar 3 ul ol unordered list ordered list checklist lines system editor",
+    },
+    SpaceIcon {
+        name: "list-bullets",
+        search: "list-bullets list bullets *updated* ul unordered list bulleted list checklist editor",
+    },
+    SpaceIcon {
+        name: "list-checks",
+        search: "list-checks list checks *updated* checklist todo office editor",
+    },
+    SpaceIcon {
+        name: "list-dashes",
+        search: "list-dashes list dashes *updated* ul unordered list dashed list checklist editor",
+    },
+    SpaceIcon {
+        name: "list-heart",
+        search: "list-heart list heart *new* favorites wishlist liked editor system",
+    },
+    SpaceIcon {
+        name: "list-magnifying-glass",
+        search: "list-magnifying-glass list magnifying glass search find locate query inspect editor system",
+    },
+    SpaceIcon {
+        name: "list-numbers",
+        search: "list-numbers list numbers *updated* ol ordered list numbered list checklist editor",
+    },
+    SpaceIcon {
+        name: "list-plus",
+        search: "list-plus list plus *updated* ul ol unordered list ordered list checklist add + editor",
+    },
+    SpaceIcon {
+        name: "list-star",
+        search: "list-star list star *new* favorites wishlist liked editor system",
+    },
+    SpaceIcon {
+        name: "lock",
+        search: "lock padlock security secured authentication authenticated login locked encrypted encryption privacy private objects system",
+    },
+    SpaceIcon {
+        name: "lock-key",
+        search: "lock-key lock key padlock security secured authentication authenticated login locked encrypted encryption privacy private objects system security private secrets passwords vault",
+    },
+    SpaceIcon {
+        name: "lock-key-open",
+        search: "lock-key-open lock key open padlock security unsecured authentication unauthenticated login unlocked unencrypted encryption privacy objects system",
+    },
+    SpaceIcon {
+        name: "lock-laminated",
+        search: "lock-laminated lock laminated padlock security secured authentication authenticated login locked encrypted encryption privacy private objects system",
+    },
+    SpaceIcon {
+        name: "lock-laminated-open",
+        search: "lock-laminated-open lock laminated open padlock security unsecured authentication unauthenticated login unlocked unencrypted encryption privacy private objects system",
+    },
+    SpaceIcon {
+        name: "lock-open",
+        search: "lock-open lock open padlock security unsecured authentication unauthenticated login unlocked unencrypted encryption privacy objects system",
+    },
+    SpaceIcon {
+        name: "lock-simple",
+        search: "lock-simple lock simple padlock security secured authentication authenticated login locked encrypted encryption privacy private objects system",
+    },
+    SpaceIcon {
+        name: "lock-simple-open",
+        search: "lock-simple-open lock simple open padlock security unsecured authentication unauthenticated login unlocked unencrypted encryption privacy private objects system",
+    },
+    SpaceIcon {
+        name: "lockers",
+        search: "lockers locker room gym storage map",
+    },
+    SpaceIcon {
+        name: "log",
+        search: "log *new* tree stump stick branch nature",
+    },
+    SpaceIcon {
+        name: "magic-wand",
+        search: "magic-wand magic wand selection wizard games design objects",
+    },
+    SpaceIcon {
+        name: "magnet",
+        search: "magnet magnetism science physics development objects",
+    },
+    SpaceIcon {
+        name: "magnet-straight",
+        search: "magnet-straight magnet straight magnetism science physics development objects",
+    },
+    SpaceIcon {
+        name: "magnifying-glass",
+        search: "magnifying-glass magnifying glass search find locate query inspect editor system",
+    },
+    SpaceIcon {
+        name: "magnifying-glass-minus",
+        search: "magnifying-glass-minus magnifying glass minus search find locate query inspect zoom out - editor system",
+    },
+    SpaceIcon {
+        name: "magnifying-glass-plus",
+        search: "magnifying-glass-plus magnifying glass plus search find locate query inspect zoom in + editor system",
+    },
+    SpaceIcon {
+        name: "mailbox",
+        search: "mailbox *new* email letters messaging post communication objects map",
+    },
+    SpaceIcon {
+        name: "map-pin",
+        search: "map-pin map pin maps places markers pins locations poi point of interest map",
+    },
+    SpaceIcon {
+        name: "map-pin-area",
+        search: "map-pin-area map pin area *new* maps places markers pins locations poi point of interest map",
+    },
+    SpaceIcon {
+        name: "map-pin-line",
+        search: "map-pin-line map pin line maps places markers pins locations poi point of interest map",
+    },
+    SpaceIcon {
+        name: "map-pin-plus",
+        search: "map-pin-plus map pin plus *new* maps places markers pins locations add point of interest map",
+    },
+    SpaceIcon {
+        name: "map-pin-simple",
+        search: "map-pin-simple map pin simple *new* maps places markers pins locations poi point of interest map",
+    },
+    SpaceIcon {
+        name: "map-pin-simple-area",
+        search: "map-pin-simple-area map pin simple area *new* maps places markers pins locations poi point of interest map",
+    },
+    SpaceIcon {
+        name: "map-pin-simple-line",
+        search: "map-pin-simple-line map pin simple line *new* maps places markers pins locations poi point of interest map",
+    },
+    SpaceIcon {
+        name: "map-trifold",
+        search: "map-trifold map trifold maps places locations cartography geography map travel trip journey explore navigation vacation",
+    },
+    SpaceIcon {
+        name: "markdown-logo",
+        search: "markdown-logo markdown logo *new* markup editor .md development office media brand",
+    },
+    SpaceIcon {
+        name: "marker-circle",
+        search: "marker-circle marker circle write writing editing drawing design editor office",
+    },
+    SpaceIcon {
+        name: "martini",
+        search: "martini glass drinks beverages cocktails places locations bars restaurants food dining commerce map objects",
+    },
+    SpaceIcon {
+        name: "mask-happy",
+        search: "mask-happy mask happy theater costume smile smiling thalia communication games",
+    },
+    SpaceIcon {
+        name: "mask-sad",
+        search: "mask-sad mask sad theater costume cry crying melpomene communication games",
+    },
+    SpaceIcon {
+        name: "mastodon-logo",
+        search: "mastodon-logo mastodon logo *new* fediverse social media decentralized brand communication",
+    },
+    SpaceIcon {
+        name: "math-operations",
+        search: "math-operations math operations addition sum subtraction difference multiply multiplication product divide division divisor dividend quotient equals equality mathematics arithmetic calculator + - ± × ÷ = development finance",
+    },
+    SpaceIcon {
+        name: "matrix-logo",
+        search: "matrix-logo matrix logo *new* matrix protocol brands logos brand communication",
+    },
+    SpaceIcon {
+        name: "medal",
+        search: "medal ribbons winning victory awards rosette objects games",
+    },
+    SpaceIcon {
+        name: "medal-military",
+        search: "medal-military medal military ribbons winning victory awards military objects games",
+    },
+    SpaceIcon {
+        name: "medium-logo",
+        search: "medium-logo medium logo logos reading writing news social media brand",
+    },
+    SpaceIcon {
+        name: "megaphone",
+        search: "megaphone bullhorn announcements loudspeaker broadcast communication objects",
+    },
+    SpaceIcon {
+        name: "megaphone-simple",
+        search: "megaphone-simple megaphone simple bullhorn announcements loudspeaker broadcast communication objects",
+    },
+    SpaceIcon {
+        name: "member-of",
+        search: "member-of member of *new* ∈ is element of set member mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "memory",
+        search: "memory *new* ram microchip computer circuit electronics development",
+    },
+    SpaceIcon {
+        name: "messenger-logo",
+        search: "messenger-logo messenger logo logos facebook social media brand communication",
+    },
+    SpaceIcon {
+        name: "meta-logo",
+        search: "meta-logo meta logo *updated* facebook logos social media brand",
+    },
+    SpaceIcon {
+        name: "meteor",
+        search: "meteor *new* astronomy asteroid fireball weather nature",
+    },
+    SpaceIcon {
+        name: "metronome",
+        search: "metronome music beat tempo bpm objects media",
+    },
+    SpaceIcon {
+        name: "microphone",
+        search: "microphone audio recording music sound podcast studio communication media system",
+    },
+    SpaceIcon {
+        name: "microphone-slash",
+        search: "microphone-slash microphone slash audio recording music sound podcast studio muted disabled communication media system",
+    },
+    SpaceIcon {
+        name: "microphone-stage",
+        search: "microphone-stage microphone stage audio recording music sound performance concert communication media system",
+    },
+    SpaceIcon {
+        name: "microscope",
+        search: "microscope *new* science biology experiment magnify nature development objects health",
+    },
+    SpaceIcon {
+        name: "microsoft-excel-logo",
+        search: "microsoft-excel-logo microsoft excel logo tables spreadsheets tabular brand office",
+    },
+    SpaceIcon {
+        name: "microsoft-outlook-logo",
+        search: "microsoft-outlook-logo microsoft outlook logo email logos brand communication office",
+    },
+    SpaceIcon {
+        name: "microsoft-powerpoint-logo",
+        search: "microsoft-powerpoint-logo microsoft powerpoint logo slides slideshow presentation brand office",
+    },
+    SpaceIcon {
+        name: "microsoft-teams-logo",
+        search: "microsoft-teams-logo microsoft teams logo chat video conference brand communication",
+    },
+    SpaceIcon {
+        name: "microsoft-word-logo",
+        search: "microsoft-word-logo microsoft word logo documents word processor doc docx brand editor office",
+    },
+    SpaceIcon {
+        name: "minus",
+        search: "minus - subtraction difference mathematics arithmetic calculator line horizontal divider development finance system",
+    },
+    SpaceIcon {
+        name: "minus-circle",
+        search: "minus-circle minus circle - subtraction difference mathematics arithmetic calculator round development finance system",
+    },
+    SpaceIcon {
+        name: "minus-square",
+        search: "minus-square minus square - subtraction difference mathematics arithmetic calculator finance system",
+    },
+    SpaceIcon {
+        name: "money",
+        search: "money cash dollars paper bills payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "money-wavy",
+        search: "money-wavy money wavy *new* cash dollars paper bills payment paying purchase finance commerce",
+    },
+    SpaceIcon {
+        name: "monitor",
+        search: "monitor screen television tv displays system",
+    },
+    SpaceIcon {
+        name: "monitor-arrow-up",
+        search: "monitor-arrow-up monitor arrow up *new* screen screencast screenshare upload video movie system media",
+    },
+    SpaceIcon {
+        name: "monitor-play",
+        search: "monitor-play monitor play screen television tv displays screencast video movie system media",
+    },
+    SpaceIcon {
+        name: "moon",
+        search: "moon night evening clear sleep snooze night mode dark mode astronomy stargazing nature system weather",
+    },
+    SpaceIcon {
+        name: "moon-stars",
+        search: "moon-stars moon stars night evening clear sleep snooze night mode dark mode astronomy stargazing constellation nature weather",
+    },
+    SpaceIcon {
+        name: "moped",
+        search: "moped scooter vehicles vespa transportation travel map objects",
+    },
+    SpaceIcon {
+        name: "moped-front",
+        search: "moped-front moped front scooter vehicles vespa transportation travel map objects",
+    },
+    SpaceIcon {
+        name: "mosque",
+        search: "mosque islam muslim religion worship map religion faith islam worship spiritual",
+    },
+    SpaceIcon {
+        name: "motorcycle",
+        search: "motorcycle vehicles motorbike transportation travel map objects",
+    },
+    SpaceIcon {
+        name: "mountains",
+        search: "mountains *updated* hills outdoors terrain geology adventure nature map outdoors hiking nature adventure travel",
+    },
+    SpaceIcon {
+        name: "mouse",
+        search: "mouse *updated* clicks input system",
+    },
+    SpaceIcon {
+        name: "mouse-left-click",
+        search: "mouse-left-click mouse left click *new* clicks input system",
+    },
+    SpaceIcon {
+        name: "mouse-middle-click",
+        search: "mouse-middle-click mouse middle click *new* clicks input system",
+    },
+    SpaceIcon {
+        name: "mouse-right-click",
+        search: "mouse-right-click mouse right click *new* clicks input system",
+    },
+    SpaceIcon {
+        name: "mouse-scroll",
+        search: "mouse-scroll mouse scroll *new* clicks input system",
+    },
+    SpaceIcon {
+        name: "mouse-simple",
+        search: "mouse-simple mouse simple clicks input system",
+    },
+    SpaceIcon {
+        name: "music-note",
+        search: "music-note music note songs audio playlist albums media",
+    },
+    SpaceIcon {
+        name: "music-note-simple",
+        search: "music-note-simple music note simple songs audio playlist albums media",
+    },
+    SpaceIcon {
+        name: "music-notes",
+        search: "music-notes music notes songs audio playlist albums media music audio songs playlists entertainment",
+    },
+    SpaceIcon {
+        name: "music-notes-minus",
+        search: "music-notes-minus music notes minus *new* songs audio playlist albums remove subtract media",
+    },
+    SpaceIcon {
+        name: "music-notes-plus",
+        search: "music-notes-plus music notes plus songs audio playlist albums add media",
+    },
+    SpaceIcon {
+        name: "music-notes-simple",
+        search: "music-notes-simple music notes simple songs audio playlist albums media",
+    },
+    SpaceIcon {
+        name: "navigation-arrow",
+        search: "navigation-arrow navigation arrow location directions compass gps map",
+    },
+    SpaceIcon {
+        name: "needle",
+        search: "needle sewing thread awl tailor objects commerce",
+    },
+    SpaceIcon {
+        name: "network",
+        search: "network *new* internet ethernet lan system",
+    },
+    SpaceIcon {
+        name: "network-slash",
+        search: "network-slash network slash *new* internet ethernet lan error system",
+    },
+    SpaceIcon {
+        name: "network-x",
+        search: "network-x network x *new* internet ethernet lan disabled system",
+    },
+    SpaceIcon {
+        name: "newspaper",
+        search: "newspaper reading writing journals periodicals media objects",
+    },
+    SpaceIcon {
+        name: "newspaper-clipping",
+        search: "newspaper-clipping newspaper clipping *updated* reading writing journals periodicals media objects",
+    },
+    SpaceIcon {
+        name: "not-equals",
+        search: "not-equals not equals *new* ≠ equality equivalent equivalence mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "not-member-of",
+        search: "not-member-of not member of *new* ∉ is not element of set member mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "not-subset-of",
+        search: "not-subset-of not subset of *new* ⊄ set member mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "not-superset-of",
+        search: "not-superset-of not superset of *new* ⊉ set member mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "notches",
+        search: "notches textarea resize drag handle knurling system editor",
+    },
+    SpaceIcon {
+        name: "note",
+        search: "note notes note-taking memorandum post-it reminders office editor",
+    },
+    SpaceIcon {
+        name: "note-blank",
+        search: "note-blank note blank notes note-taking memorandum post-it reminders office editor",
+    },
+    SpaceIcon {
+        name: "note-pencil",
+        search: "note-pencil note pencil notes note-taking memorandum post-it reminders office editor",
+    },
+    SpaceIcon {
+        name: "notebook",
+        search: "notebook notes note-taking memorandum journal diary logs logbook office editor",
+    },
+    SpaceIcon {
+        name: "notepad",
+        search: "notepad *updated* logs logbook notes note-taking memorandum journal diary office editor",
+    },
+    SpaceIcon {
+        name: "notification",
+        search: "notification badge pip system",
+    },
+    SpaceIcon {
+        name: "notion-logo",
+        search: "notion-logo notion logo documentation productivity wiki logos brand",
+    },
+    SpaceIcon {
+        name: "nuclear-plant",
+        search: "nuclear-plant nuclear plant *new* renewable energy power electricity commerce objects",
+    },
+    SpaceIcon {
+        name: "number-circle-eight",
+        search: "number-circle-eight number circle eight 8 round numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-circle-five",
+        search: "number-circle-five number circle five 5 round numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-circle-four",
+        search: "number-circle-four number circle four *updated* 4 round numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-circle-nine",
+        search: "number-circle-nine number circle nine 9 round numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-circle-one",
+        search: "number-circle-one number circle one 1 round numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-circle-seven",
+        search: "number-circle-seven number circle seven 7 round numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-circle-six",
+        search: "number-circle-six number circle six 6 round numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-circle-three",
+        search: "number-circle-three number circle three 3 round numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-circle-two",
+        search: "number-circle-two number circle two 2 round numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-circle-zero",
+        search: "number-circle-zero number circle zero 0 round numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-eight",
+        search: "number-eight number eight 8 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-five",
+        search: "number-five number five 5 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-four",
+        search: "number-four number four *updated* 4 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-nine",
+        search: "number-nine number nine 9 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-one",
+        search: "number-one number one 1 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-seven",
+        search: "number-seven number seven 7 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-six",
+        search: "number-six number six 6 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-square-eight",
+        search: "number-square-eight number square eight 8 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-square-five",
+        search: "number-square-five number square five 5 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-square-four",
+        search: "number-square-four number square four *updated* 4 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-square-nine",
+        search: "number-square-nine number square nine 9 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-square-one",
+        search: "number-square-one number square one 1 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-square-seven",
+        search: "number-square-seven number square seven 7 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-square-six",
+        search: "number-square-six number square six 6 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-square-three",
+        search: "number-square-three number square three 3 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-square-two",
+        search: "number-square-two number square two 2 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-square-zero",
+        search: "number-square-zero number square zero 0 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-three",
+        search: "number-three number three 3 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-two",
+        search: "number-two number two 2 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "number-zero",
+        search: "number-zero number zero 0 numbers numerals digits mathematics arithmetic calculator finance",
+    },
+    SpaceIcon {
+        name: "numpad",
+        search: "numpad *new* dialer dialpad call-center telephone landline password passcode communication system",
+    },
+    SpaceIcon {
+        name: "nut",
+        search: "nut bolts screws machinery tools hexagon objects system",
+    },
+    SpaceIcon {
+        name: "ny-times-logo",
+        search: "ny-times-logo ny times logo nyt new york times logos reading writing news newspaper brand",
+    },
+    SpaceIcon {
+        name: "octagon",
+        search: "octagon 8 shapes polygons design",
+    },
+    SpaceIcon {
+        name: "office-chair",
+        search: "office-chair office chair furniture seat objects commerce",
+    },
+    SpaceIcon {
+        name: "onigiri",
+        search: "onigiri *new* rice ball japanese food restaurant commerce map",
+    },
+    SpaceIcon {
+        name: "open-ai-logo",
+        search: "open-ai-logo open ai logo *new* artificial intelligence ai chatgpt llm logos development brand",
+    },
+    SpaceIcon {
+        name: "option",
+        search: "option keyboard shortcut modifier system editor",
+    },
+    SpaceIcon {
+        name: "orange",
+        search: "orange *new* food fruit juice citrus groceries market commerce nature",
+    },
+    SpaceIcon {
+        name: "orange-slice",
+        search: "orange-slice orange slice food fruit juice citrus groceries market map commerce nature",
+    },
+    SpaceIcon {
+        name: "oven",
+        search: "oven *new* stove stovetop food cooking cuisine kitchen commerce objects",
+    },
+    SpaceIcon {
+        name: "package",
+        search: "package packages boxes delivery mail postal service bundles library libraries shipping development objects",
+    },
+    SpaceIcon {
+        name: "paint-brush",
+        search: "paint-brush paint brush colors color picker arts design editor objects",
+    },
+    SpaceIcon {
+        name: "paint-brush-broad",
+        search: "paint-brush-broad paint brush broad fill colors color picker arts design editor objects",
+    },
+    SpaceIcon {
+        name: "paint-brush-household",
+        search: "paint-brush-household paint brush household colors color picker arts design editor objects",
+    },
+    SpaceIcon {
+        name: "paint-bucket",
+        search: "paint-bucket paint bucket *updated* paintbucket colors color picker fill arts design editor objects",
+    },
+    SpaceIcon {
+        name: "paint-roller",
+        search: "paint-roller paint roller colors color picker fill arts theme design editor objects",
+    },
+    SpaceIcon {
+        name: "palette",
+        search: "palette paint colors color picker arts design editor objects art design creative creativity illustration",
+    },
+    SpaceIcon {
+        name: "panorama",
+        search: "panorama *new* image picture photography landscape 360 media",
+    },
+    SpaceIcon {
+        name: "pants",
+        search: "pants clothing clothes jeans commerce objects",
+    },
+    SpaceIcon {
+        name: "paper-plane",
+        search: "paper-plane paper plane mail email send sent messages messaging toys games communication map objects",
+    },
+    SpaceIcon {
+        name: "paper-plane-right",
+        search: "paper-plane-right paper plane right mail email send sent messages messaging toys games communication map objects",
+    },
+    SpaceIcon {
+        name: "paper-plane-tilt",
+        search: "paper-plane-tilt paper plane tilt mail email send sent messages messaging toys games communication map objects",
+    },
+    SpaceIcon {
+        name: "paperclip",
+        search: "paperclip attachments mail email office communication editor objects",
+    },
+    SpaceIcon {
+        name: "paperclip-horizontal",
+        search: "paperclip-horizontal paperclip horizontal attachments mail email office communication editor objects",
+    },
+    SpaceIcon {
+        name: "parachute",
+        search: "parachute skydiving safety objects development",
+    },
+    SpaceIcon {
+        name: "paragraph",
+        search: "paragraph pilcrow editor",
+    },
+    SpaceIcon {
+        name: "parallelogram",
+        search: "parallelogram shapes bandcamp logos brand media design",
+    },
+    SpaceIcon {
+        name: "park",
+        search: "park bench outdoors map nature",
+    },
+    SpaceIcon {
+        name: "password",
+        search: "password security secured authentication authenticated login locked encrypted encryption system",
+    },
+    SpaceIcon {
+        name: "path",
+        search: "path transit travel trail gps navigation route destination vector design map",
+    },
+    SpaceIcon {
+        name: "patreon-logo",
+        search: "patreon-logo patreon logo *updated* crowdfunding logos brand",
+    },
+    SpaceIcon {
+        name: "pause",
+        search: "pause music audio resume start stop media system",
+    },
+    SpaceIcon {
+        name: "pause-circle",
+        search: "pause-circle pause circle music audio resume start stop round media system",
+    },
+    SpaceIcon {
+        name: "paw-print",
+        search: "paw-print paw print pets pet store pet shop animals cat dog veterinarian nature commerce health pets animals dog cat veterinary",
+    },
+    SpaceIcon {
+        name: "paypal-logo",
+        search: "paypal-logo paypal logo payments paying purchase logos brand finance commerce",
+    },
+    SpaceIcon {
+        name: "peace",
+        search: "peace love hippies peace sign symbols communication",
+    },
+    SpaceIcon {
+        name: "pen",
+        search: "pen ink write writing editing sign signature design editor office",
+    },
+    SpaceIcon {
+        name: "pen-nib",
+        search: "pen-nib pen nib ink write writing editing sign signature fountain pen illustrator design editor office",
+    },
+    SpaceIcon {
+        name: "pen-nib-straight",
+        search: "pen-nib-straight pen nib straight ink write writing editing sign signature fountain pen illustrator design editor office",
+    },
+    SpaceIcon {
+        name: "pencil",
+        search: "pencil write writing editing sign signature design editor office",
+    },
+    SpaceIcon {
+        name: "pencil-circle",
+        search: "pencil-circle pencil circle write writing editing sign signature design editor office",
+    },
+    SpaceIcon {
+        name: "pencil-line",
+        search: "pencil-line pencil line write writing editing sign signature design editor office",
+    },
+    SpaceIcon {
+        name: "pencil-ruler",
+        search: "pencil-ruler pencil ruler *new* drawing drafting construction tools design editor office",
+    },
+    SpaceIcon {
+        name: "pencil-simple",
+        search: "pencil-simple pencil simple write writing editing sign signature design editor office",
+    },
+    SpaceIcon {
+        name: "pencil-simple-line",
+        search: "pencil-simple-line pencil simple line write writing editing sign signature design editor office",
+    },
+    SpaceIcon {
+        name: "pencil-simple-slash",
+        search: "pencil-simple-slash pencil simple slash read-only write writing editing design editor office",
+    },
+    SpaceIcon {
+        name: "pencil-slash",
+        search: "pencil-slash pencil slash read-only write writing editing design editor office",
+    },
+    SpaceIcon {
+        name: "pentagon",
+        search: "pentagon *new* shapes polygons 5 design",
+    },
+    SpaceIcon {
+        name: "pentagram",
+        search: "pentagram star wicca satan satanism religion spirituality evil magic games design",
+    },
+    SpaceIcon {
+        name: "pepper",
+        search: "pepper food spicy chile vegetable commerce nature",
+    },
+    SpaceIcon {
+        name: "percent",
+        search: "percent % percentage percentile ratio delta mathematics arithmetic calculator development finance",
+    },
+    SpaceIcon {
+        name: "person",
+        search: "person walking human woman man body transit transportation travel commuter user map people",
+    },
+    SpaceIcon {
+        name: "person-arms-spread",
+        search: "person-arms-spread person arms spread accessibility vitruvian stretch sports health map people",
+    },
+    SpaceIcon {
+        name: "person-simple",
+        search: "person-simple person simple pedestrian walking human woman man body transit transportation travel commuter user exercise map people health",
+    },
+    SpaceIcon {
+        name: "person-simple-bike",
+        search: "person-simple-bike person simple bike pedestrian biking bicycle human woman man body sports exercise map people health",
+    },
+    SpaceIcon {
+        name: "person-simple-circle",
+        search: "person-simple-circle person simple circle *new* human accessibility a11y vitruvius vitruvian people",
+    },
+    SpaceIcon {
+        name: "person-simple-hike",
+        search: "person-simple-hike person simple hike *new* pedestrian climbing mountaineering bouldering nature health map people hiking outdoors trail camping adventure",
+    },
+    SpaceIcon {
+        name: "person-simple-run",
+        search: "person-simple-run person simple run pedestrian running human woman man body transit transportation travel commuter user exercise map people health running cardio exercise fitness sport gym",
+    },
+    SpaceIcon {
+        name: "person-simple-ski",
+        search: "person-simple-ski person simple ski *new* sports skiing winter mountain games health",
+    },
+    SpaceIcon {
+        name: "person-simple-snowboard",
+        search: "person-simple-snowboard person simple snowboard *new* sports snowboarding winter mountain games health",
+    },
+    SpaceIcon {
+        name: "person-simple-swim",
+        search: "person-simple-swim person simple swim *new* pedestrian swimming human woman man body sports exercise map people health",
+    },
+    SpaceIcon {
+        name: "person-simple-tai-chi",
+        search: "person-simple-tai-chi person simple tai chi *new* mindfulness martial arts meditation sports exercise yoga health map people",
+    },
+    SpaceIcon {
+        name: "person-simple-throw",
+        search: "person-simple-throw person simple throw pedestrian tennis human woman man body sports exercise map people health",
+    },
+    SpaceIcon {
+        name: "person-simple-walk",
+        search: "person-simple-walk person simple walk pedestrian walking human woman man body transit transportation travel commuter user exercise map people health",
+    },
+    SpaceIcon {
+        name: "perspective",
+        search: "perspective 3d skew warp trapezoid design editor",
+    },
+    SpaceIcon {
+        name: "phone",
+        search: "phone calls telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "phone-call",
+        search: "phone-call phone call calls calling ringing telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "phone-disconnect",
+        search: "phone-disconnect phone disconnect calls hang up disconnected telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "phone-incoming",
+        search: "phone-incoming phone incoming calls calling telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "phone-list",
+        search: "phone-list phone list *new* calls call-center telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "phone-outgoing",
+        search: "phone-outgoing phone outgoing calls calling telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "phone-pause",
+        search: "phone-pause phone pause *new* calls hold call-center telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "phone-plus",
+        search: "phone-plus phone plus calls telephone landline talk conference add communication system",
+    },
+    SpaceIcon {
+        name: "phone-slash",
+        search: "phone-slash phone slash calls disabled disconnected telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "phone-transfer",
+        search: "phone-transfer phone transfer *new* calls call-center telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "phone-x",
+        search: "phone-x phone x calls missed errors telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "phosphor-logo",
+        search: "phosphor-logo phosphor logo logos brand",
+    },
+    SpaceIcon {
+        name: "pi",
+        search: "pi π symbol mathematics circle finance development",
+    },
+    SpaceIcon {
+        name: "piano-keys",
+        search: "piano-keys piano keys music instrument keyboard media objects",
+    },
+    SpaceIcon {
+        name: "picnic-table",
+        search: "picnic-table picnic table *new* bench park outdoors map nature",
+    },
+    SpaceIcon {
+        name: "picture-in-picture",
+        search: "picture-in-picture picture in picture pip pop-out minimize maximize media system",
+    },
+    SpaceIcon {
+        name: "piggy-bank",
+        search: "piggy-bank piggy bank savings deposit money coins finance objects",
+    },
+    SpaceIcon {
+        name: "pill",
+        search: "pill capsule medicine rx pharmacy pharmacist pharmaceuticals prescription drugs health health medicine medication pharmacy medical",
+    },
+    SpaceIcon {
+        name: "ping-pong",
+        search: "ping-pong ping pong *new* sports paddle games health objects",
+    },
+    SpaceIcon {
+        name: "pint-glass",
+        search: "pint-glass pint glass *new* water beverage drinks beverages food dining commerce health objects",
+    },
+    SpaceIcon {
+        name: "pinterest-logo",
+        search: "pinterest-logo pinterest logo logos vision board mood board social media brand communication",
+    },
+    SpaceIcon {
+        name: "pinwheel",
+        search: "pinwheel toys whirligig games objects",
+    },
+    SpaceIcon {
+        name: "pipe",
+        search: "pipe *new* tube plumber plumbing construction commerce objects",
+    },
+    SpaceIcon {
+        name: "pipe-wrench",
+        search: "pipe-wrench pipe wrench *new* plumber plumbing tools construction commerce objects",
+    },
+    SpaceIcon {
+        name: "pix-logo",
+        search: "pix-logo pix logo *new* payments paying purchase logos commerce finance",
+    },
+    SpaceIcon {
+        name: "pizza",
+        search: "pizza fast food party places locations restaurants food dining commerce map",
+    },
+    SpaceIcon {
+        name: "placeholder",
+        search: "placeholder empty notdef tofu rectangle slash missing design editor",
+    },
+    SpaceIcon {
+        name: "planet",
+        search: "planet saturn world globe astronomy space nature",
+    },
+    SpaceIcon {
+        name: "plant",
+        search: "plant sprout vegan farm farming garden gardening commerce nature garden gardening plants home nature",
+    },
+    SpaceIcon {
+        name: "play",
+        search: "play music audio resume start media system",
+    },
+    SpaceIcon {
+        name: "play-circle",
+        search: "play-circle play circle music audio resume start round media system",
+    },
+    SpaceIcon {
+        name: "play-pause",
+        search: "play-pause play pause music audio resume start stop media system",
+    },
+    SpaceIcon {
+        name: "playlist",
+        search: "playlist *updated* music audio queue media system",
+    },
+    SpaceIcon {
+        name: "plug",
+        search: "plug outlet socket plugin integration system objects",
+    },
+    SpaceIcon {
+        name: "plug-charging",
+        search: "plug-charging plug charging outlet socket plugin integration charge charging system objects",
+    },
+    SpaceIcon {
+        name: "plugs",
+        search: "plugs outlet socket plugin integration disconnected system objects",
+    },
+    SpaceIcon {
+        name: "plugs-connected",
+        search: "plugs-connected plugs connected *updated* outlet socket plugin integration system objects",
+    },
+    SpaceIcon {
+        name: "plus",
+        search: "plus addition sum mathematics arithmetic calculator + development finance system",
+    },
+    SpaceIcon {
+        name: "plus-circle",
+        search: "plus-circle plus circle addition sum mathematics arithmetic calculator round + development finance system",
+    },
+    SpaceIcon {
+        name: "plus-minus",
+        search: "plus-minus plus minus plus or minus plus/minus add/subtract addition sum subtraction difference mathematics arithmetic calculator + - ± development finance",
+    },
+    SpaceIcon {
+        name: "plus-square",
+        search: "plus-square plus square addition sum mathematics arithmetic calculator + finance development system",
+    },
+    SpaceIcon {
+        name: "poker-chip",
+        search: "poker-chip poker chip chips tokens cards gambling casino games",
+    },
+    SpaceIcon {
+        name: "police-car",
+        search: "police-car police car *updated* vehicles cars automobiles law enforcement map objects",
+    },
+    SpaceIcon {
+        name: "polygon",
+        search: "polygon shapes drawing design",
+    },
+    SpaceIcon {
+        name: "popcorn",
+        search: "popcorn food movies theater map commerce",
+    },
+    SpaceIcon {
+        name: "popsicle",
+        search: "popsicle *new* ice cream dessert summer food commerce map",
+    },
+    SpaceIcon {
+        name: "potted-plant",
+        search: "potted-plant potted plant sprout vegan garden gardening commerce nature",
+    },
+    SpaceIcon {
+        name: "power",
+        search: "power charged charger charging on off on/off switch power switch system",
+    },
+    SpaceIcon {
+        name: "prescription",
+        search: "prescription rx medicine drugs pharmacy pharmacist pharmaceuticals doctor health",
+    },
+    SpaceIcon {
+        name: "presentation",
+        search: "presentation whiteboard flipchart charts statistics analyze analysis meeting finance office",
+    },
+    SpaceIcon {
+        name: "presentation-chart",
+        search: "presentation-chart presentation chart whiteboard flipchart graphs graphing charts statistics analyze analysis meeting finance office",
+    },
+    SpaceIcon {
+        name: "printer",
+        search: "printer printing editor office",
+    },
+    SpaceIcon {
+        name: "prohibit",
+        search: "prohibit forbidden prohibited cancelled prevent stop do not enter map system",
+    },
+    SpaceIcon {
+        name: "prohibit-inset",
+        search: "prohibit-inset prohibit inset forbidden prohibited cancelled prevent stop do not enter map system",
+    },
+    SpaceIcon {
+        name: "projector-screen",
+        search: "projector-screen projector screen projection presentation slideshow movies charts statistics analyze analysis finance media office",
+    },
+    SpaceIcon {
+        name: "projector-screen-chart",
+        search: "projector-screen-chart projector screen chart projection presentation slideshow graphs graphing charts statistics analyze analysis finance office",
+    },
+    SpaceIcon {
+        name: "pulse",
+        search: "pulse activity heartbeat medical ecg ekg vitals monitor medicine health",
+    },
+    SpaceIcon {
+        name: "push-pin",
+        search: "push-pin push pin favorites favorited pushpin office map objects",
+    },
+    SpaceIcon {
+        name: "push-pin-simple",
+        search: "push-pin-simple push pin simple favorites favorited pushpin office map objects",
+    },
+    SpaceIcon {
+        name: "push-pin-simple-slash",
+        search: "push-pin-simple-slash push pin simple slash favorites favorited pushpin disabled office map objects",
+    },
+    SpaceIcon {
+        name: "push-pin-slash",
+        search: "push-pin-slash push pin slash favorites favorited pushpin disabled office map objects",
+    },
+    SpaceIcon {
+        name: "puzzle-piece",
+        search: "puzzle-piece puzzle piece board game element component extension plugin games development",
+    },
+    SpaceIcon {
+        name: "qr-code",
+        search: "qr-code qr code upc barcode products shopping scanner system",
+    },
+    SpaceIcon {
+        name: "question",
+        search: "question information help support questions system",
+    },
+    SpaceIcon {
+        name: "question-mark",
+        search: "question-mark question mark *new* ? information help support questions punctuation symbol system",
+    },
+    SpaceIcon {
+        name: "queue",
+        search: "queue *updated* music audio playlist media system",
+    },
+    SpaceIcon {
+        name: "quotes",
+        search: "quotes quoations quotation marks double-quotes writing books communication editor media",
+    },
+    SpaceIcon {
+        name: "rabbit",
+        search: "rabbit *new* hare fast animal nature",
+    },
+    SpaceIcon {
+        name: "racquet",
+        search: "racquet *new* sports tennis squash pickleball games health objects",
+    },
+    SpaceIcon {
+        name: "radical",
+        search: "radical √ radix radicand square root squareroot mathematics arithmetic calculator development finance",
+    },
+    SpaceIcon {
+        name: "radio",
+        search: "radio broadcast fm am xm transmitter receiver communication media objects",
+    },
+    SpaceIcon {
+        name: "radio-button",
+        search: "radio-button radio button input checkbox checked system",
+    },
+    SpaceIcon {
+        name: "radioactive",
+        search: "radioactive radiation danger warning nuclear atomic nature health",
+    },
+    SpaceIcon {
+        name: "rainbow",
+        search: "rainbow meteorology rainstorm arc pride lgbtq+ leprechaun weather",
+    },
+    SpaceIcon {
+        name: "rainbow-cloud",
+        search: "rainbow-cloud rainbow cloud meteorology rainstorm cloudy partly cloudy partly sunny pride lgbtq+ leprechaun weather",
+    },
+    SpaceIcon {
+        name: "ranking",
+        search: "ranking *new* medal rank leaderboard winner sports games objects",
+    },
+    SpaceIcon {
+        name: "read-cv-logo",
+        search: "read-cv-logo read cv logo resume jobs logos brand",
+    },
+    SpaceIcon {
+        name: "receipt",
+        search: "receipt purchase money clipping expense commerce finance",
+    },
+    SpaceIcon {
+        name: "receipt-x",
+        search: "receipt-x receipt x purchase money clipping expense cancel commerce finance",
+    },
+    SpaceIcon {
+        name: "record",
+        search: "record music audio recording recorder voice memo media system",
+    },
+    SpaceIcon {
+        name: "rectangle",
+        search: "rectangle 4 shapes polygons box design",
+    },
+    SpaceIcon {
+        name: "rectangle-dashed",
+        search: "rectangle-dashed rectangle dashed *new* 4 shapes polygons box missing design",
+    },
+    SpaceIcon {
+        name: "recycle",
+        search: "recycle recycling trash environmental green arrows nature",
+    },
+    SpaceIcon {
+        name: "reddit-logo",
+        search: "reddit-logo reddit logo logos subreddit snoo social media brand communication",
+    },
+    SpaceIcon {
+        name: "repeat",
+        search: "repeat music audio recycle media system",
+    },
+    SpaceIcon {
+        name: "repeat-once",
+        search: "repeat-once repeat once music audio recycle media system",
+    },
+    SpaceIcon {
+        name: "replit-logo",
+        search: "replit-logo replit logo *new* logos ide editor coding brand development",
+    },
+    SpaceIcon {
+        name: "resize",
+        search: "resize *new* maximize expand grow design editor",
+    },
+    SpaceIcon {
+        name: "rewind",
+        search: "rewind music audio seek scrub scan skip back backwards reverse media system",
+    },
+    SpaceIcon {
+        name: "rewind-circle",
+        search: "rewind-circle rewind circle music audio seek scrub scan skip back backwards reverse media system",
+    },
+    SpaceIcon {
+        name: "road-horizon",
+        search: "road-horizon road horizon trip drive road travel transportation highway map",
+    },
+    SpaceIcon {
+        name: "robot",
+        search: "robot automaton artificial intelligence ai development objects ai automation bot assistant technology",
+    },
+    SpaceIcon {
+        name: "rocket",
+        search: "rocket spaceship launch deployment rocketship development map objects",
+    },
+    SpaceIcon {
+        name: "rocket-launch",
+        search: "rocket-launch rocket launch *updated* spaceship flying blastoff deployment rocketship development map objects startup launch project side project goals",
+    },
+    SpaceIcon {
+        name: "rows",
+        search: "rows 2 shapes polygons box stack list table cards design",
+    },
+    SpaceIcon {
+        name: "rows-plus-bottom",
+        search: "rows-plus-bottom rows plus bottom *new* 2 shapes polygons box stack list table cards prepend insert design",
+    },
+    SpaceIcon {
+        name: "rows-plus-top",
+        search: "rows-plus-top rows plus top *new* 2 shapes polygons box stack list table cards prepend insert design",
+    },
+    SpaceIcon {
+        name: "rss",
+        search: "rss radio broadcast web feed news aggregator communication",
+    },
+    SpaceIcon {
+        name: "rss-simple",
+        search: "rss-simple rss simple radio broadcast web feed news aggregator communication",
+    },
+    SpaceIcon {
+        name: "rug",
+        search: "rug *updated* tapestry carpet objects",
+    },
+    SpaceIcon {
+        name: "ruler",
+        search: "ruler measure scale distance design editor objects",
+    },
+    SpaceIcon {
+        name: "sailboat",
+        search: "sailboat *new* sailing ship vehicles transportation sports places locations map objects",
+    },
+    SpaceIcon {
+        name: "scales",
+        search: "scales measure balance law justice government commerce map objects",
+    },
+    SpaceIcon {
+        name: "scan",
+        search: "scan upc barcode products shopping scanner system",
+    },
+    SpaceIcon {
+        name: "scan-smiley",
+        search: "scan-smiley scan smiley *new* facial recognition face unlock scanner system people",
+    },
+    SpaceIcon {
+        name: "scissors",
+        search: "scissors *updated* cut snip clipboard design editor office system",
+    },
+    SpaceIcon {
+        name: "scooter",
+        search: "scooter vehicles transportation travel transit map health",
+    },
+    SpaceIcon {
+        name: "screencast",
+        search: "screencast apple airplay screencasting screen share television tv media system",
+    },
+    SpaceIcon {
+        name: "screwdriver",
+        search: "screwdriver *new* tools construction flathead drill commerce objects",
+    },
+    SpaceIcon {
+        name: "scribble",
+        search: "scribble *new* doodles squiggle drawing sign signature design",
+    },
+    SpaceIcon {
+        name: "scribble-loop",
+        search: "scribble-loop scribble loop doodles drawing sign signature design",
+    },
+    SpaceIcon {
+        name: "scroll",
+        search: "scroll *updated* parchment paper script spell fantasy games objects",
+    },
+    SpaceIcon {
+        name: "seal",
+        search: "seal badge verified verification shapes polygons circle-wavy design",
+    },
+    SpaceIcon {
+        name: "seal-check",
+        search: "seal-check seal check badge verified verification shapes polygons circle-wavy design",
+    },
+    SpaceIcon {
+        name: "seal-percent",
+        search: "seal-percent seal percent *new* badge discount sale shapes polygons circle-wavy design",
+    },
+    SpaceIcon {
+        name: "seal-question",
+        search: "seal-question seal question badge unverified verification shapes polygons circle-wavy design",
+    },
+    SpaceIcon {
+        name: "seal-warning",
+        search: "seal-warning seal warning badge unverified verification errors shapes polygons circle-wavy design",
+    },
+    SpaceIcon {
+        name: "seat",
+        search: "seat *new* chair car seat airplane seat transit transportation traveling map objects",
+    },
+    SpaceIcon {
+        name: "seatbelt",
+        search: "seatbelt *new* vehicles safety commerce objects",
+    },
+    SpaceIcon {
+        name: "security-camera",
+        search: "security-camera security camera *new* cctv surveillance video monitor motion detector safety objects system",
+    },
+    SpaceIcon {
+        name: "selection",
+        search: "selection marquis select square dashed design editor",
+    },
+    SpaceIcon {
+        name: "selection-all",
+        search: "selection-all selection all marquis select all design editor",
+    },
+    SpaceIcon {
+        name: "selection-background",
+        search: "selection-background selection background marquis design editor",
+    },
+    SpaceIcon {
+        name: "selection-foreground",
+        search: "selection-foreground selection foreground marquis design editor",
+    },
+    SpaceIcon {
+        name: "selection-inverse",
+        search: "selection-inverse selection inverse marquis invert design editor",
+    },
+    SpaceIcon {
+        name: "selection-plus",
+        search: "selection-plus selection plus marquis add design editor",
+    },
+    SpaceIcon {
+        name: "selection-slash",
+        search: "selection-slash selection slash marquis unselect design editor",
+    },
+    SpaceIcon {
+        name: "shapes",
+        search: "shapes geometry square circle triangle design",
+    },
+    SpaceIcon {
+        name: "share",
+        search: "share send to export arrows communication system",
+    },
+    SpaceIcon {
+        name: "share-fat",
+        search: "share-fat share fat export send to arrows system communication",
+    },
+    SpaceIcon {
+        name: "share-network",
+        search: "share-network share network send to export communication system",
+    },
+    SpaceIcon {
+        name: "shield",
+        search: "shield badge security secured defense defended authentication authenticated guarded locked encrypted encryption system objects security privacy safe protected work",
+    },
+    SpaceIcon {
+        name: "shield-check",
+        search: "shield-check shield check badge security defense authentication authenticated guarded locked encrypted encryption system objects",
+    },
+    SpaceIcon {
+        name: "shield-checkered",
+        search: "shield-checkered shield checkered badge security defense authentication authenticated guarded locked encrypted encryption system objects",
+    },
+    SpaceIcon {
+        name: "shield-chevron",
+        search: "shield-chevron shield chevron badge security defense authentication authenticated guarded locked encrypted encryption system objects",
+    },
+    SpaceIcon {
+        name: "shield-plus",
+        search: "shield-plus shield plus badge security defense authentication authenticated guarded locked encrypted encryption system objects",
+    },
+    SpaceIcon {
+        name: "shield-slash",
+        search: "shield-slash shield slash badge security unsecured defense undefended authentication unauthenticated unguarded unlocked unencrypted encryption disabled system objects",
+    },
+    SpaceIcon {
+        name: "shield-star",
+        search: "shield-star shield star badge security defense authentication authenticated guarded locked encrypted encryption objects system",
+    },
+    SpaceIcon {
+        name: "shield-warning",
+        search: "shield-warning shield warning badge security unsecured defense undefended authentication unauthenticated unguarded unlocked unencrypted encryption errors system objects",
+    },
+    SpaceIcon {
+        name: "shipping-container",
+        search: "shipping-container shipping container *new* shipping transportation places locations map objects commerce",
+    },
+    SpaceIcon {
+        name: "shirt-folded",
+        search: "shirt-folded shirt folded clothes clothing commerce objects",
+    },
+    SpaceIcon {
+        name: "shooting-star",
+        search: "shooting-star shooting star wish comet meteor nature",
+    },
+    SpaceIcon {
+        name: "shopping-bag",
+        search: "shopping-bag shopping bag ecommerce market basket cart buying checkout places locations commerce map objects shopping buy purchases retail store",
+    },
+    SpaceIcon {
+        name: "shopping-bag-open",
+        search: "shopping-bag-open shopping bag open ecommerce market basket cart buying checkout places locations commerce map objects",
+    },
+    SpaceIcon {
+        name: "shopping-cart",
+        search: "shopping-cart shopping cart ecommerce market basket buying groceries checkout places locations commerce map objects",
+    },
+    SpaceIcon {
+        name: "shopping-cart-simple",
+        search: "shopping-cart-simple shopping cart simple ecommerce market basket buying groceries checkout places locations commerce map objects",
+    },
+    SpaceIcon {
+        name: "shovel",
+        search: "shovel *new* tools digging construction commerce objects",
+    },
+    SpaceIcon {
+        name: "shower",
+        search: "shower bath bathtub bathroom faucet objects",
+    },
+    SpaceIcon {
+        name: "shrimp",
+        search: "shrimp food seafood prawn commerce nature",
+    },
+    SpaceIcon {
+        name: "shuffle",
+        search: "shuffle music audio randomize crossed media arrows system",
+    },
+    SpaceIcon {
+        name: "shuffle-angular",
+        search: "shuffle-angular shuffle angular music audio randomize crossed media arrows system",
+    },
+    SpaceIcon {
+        name: "shuffle-simple",
+        search: "shuffle-simple shuffle simple music audio randomize crossed media arrows system",
+    },
+    SpaceIcon {
+        name: "sidebar",
+        search: "sidebar left rail wireframe ui interface design editor",
+    },
+    SpaceIcon {
+        name: "sidebar-simple",
+        search: "sidebar-simple sidebar simple left rail wireframe ui interface design editor",
+    },
+    SpaceIcon {
+        name: "sigma",
+        search: "sigma σ symbol mathematics sum finance development",
+    },
+    SpaceIcon {
+        name: "sign-in",
+        search: "sign-in sign in *updated* signin login log in enter system",
+    },
+    SpaceIcon {
+        name: "sign-out",
+        search: "sign-out sign out *updated* signout logout log out exit system",
+    },
+    SpaceIcon {
+        name: "signature",
+        search: "signature *updated* sign autograph verify communication office",
+    },
+    SpaceIcon {
+        name: "signpost",
+        search: "signpost direction traffic road sign transit transportation map",
+    },
+    SpaceIcon {
+        name: "sim-card",
+        search: "sim-card sim card *updated* cellular cellphone mobile communication system",
+    },
+    SpaceIcon {
+        name: "siren",
+        search: "siren alarm police lights warning objects map",
+    },
+    SpaceIcon {
+        name: "sketch-logo",
+        search: "sketch-logo sketch logo drawing art illustration ui interface prototype prototyping gemstone diamond design",
+    },
+    SpaceIcon {
+        name: "skip-back",
+        search: "skip-back skip back music audio seek scrub scan back backwards reverse previous media system",
+    },
+    SpaceIcon {
+        name: "skip-back-circle",
+        search: "skip-back-circle skip back circle music audio seek scrub scan back backwards reverse previous media system",
+    },
+    SpaceIcon {
+        name: "skip-forward",
+        search: "skip-forward skip forward music audio seek scrub scan ahead next media system",
+    },
+    SpaceIcon {
+        name: "skip-forward-circle",
+        search: "skip-forward-circle skip forward circle music audio seek scrub scan ahead next media system",
+    },
+    SpaceIcon {
+        name: "skull",
+        search: "skull death dead kill games",
+    },
+    SpaceIcon {
+        name: "skype-logo",
+        search: "skype-logo skype logo *new* chat video conference brand communication",
+    },
+    SpaceIcon {
+        name: "slack-logo",
+        search: "slack-logo slack logo logos messaging brand communication",
+    },
+    SpaceIcon {
+        name: "sliders",
+        search: "sliders music audio faders filters equalizer volume settings preferences media system",
+    },
+    SpaceIcon {
+        name: "sliders-horizontal",
+        search: "sliders-horizontal sliders horizontal music audio faders filters equalizer volume settings preferences media system",
+    },
+    SpaceIcon {
+        name: "slideshow",
+        search: "slideshow pictures images photography gallery carousel media system",
+    },
+    SpaceIcon {
+        name: "smiley",
+        search: "smiley face emoji happy grinning smiling communication people",
+    },
+    SpaceIcon {
+        name: "smiley-angry",
+        search: "smiley-angry smiley angry face emoji mad frown communication people",
+    },
+    SpaceIcon {
+        name: "smiley-blank",
+        search: "smiley-blank smiley blank face emoji unimpressed no face communication people",
+    },
+    SpaceIcon {
+        name: "smiley-meh",
+        search: "smiley-meh smiley meh face emoji unimpressed neutral communication people",
+    },
+    SpaceIcon {
+        name: "smiley-melting",
+        search: "smiley-melting smiley melting *new* face emoji embarrassment sarcasm shame hot heat communication people",
+    },
+    SpaceIcon {
+        name: "smiley-nervous",
+        search: "smiley-nervous smiley nervous *updated* face emoji anxious uncomfortable uneasy queasy sick ill communication people",
+    },
+    SpaceIcon {
+        name: "smiley-sad",
+        search: "smiley-sad smiley sad face emoji unhappy frowning communication people",
+    },
+    SpaceIcon {
+        name: "smiley-sticker",
+        search: "smiley-sticker smiley sticker face emoji happy grinning smiling communication people",
+    },
+    SpaceIcon {
+        name: "smiley-wink",
+        search: "smiley-wink smiley wink face emoji winking flirting cute communication people",
+    },
+    SpaceIcon {
+        name: "smiley-x-eyes",
+        search: "smiley-x-eyes smiley x eyes face emoji dead killed unconscious communication people",
+    },
+    SpaceIcon {
+        name: "snapchat-logo",
+        search: "snapchat-logo snapchat logo logos messaging social media brand communication",
+    },
+    SpaceIcon {
+        name: "sneaker",
+        search: "sneaker clothes clothing shoes trainers sports commerce objects health",
+    },
+    SpaceIcon {
+        name: "sneaker-move",
+        search: "sneaker-move sneaker move *updated* clothes clothing shoes trainers sports commerce objects health",
+    },
+    SpaceIcon {
+        name: "snowflake",
+        search: "snowflake meteorology snowy snowing snowstorm weather",
+    },
+    SpaceIcon {
+        name: "soccer-ball",
+        search: "soccer-ball soccer ball *updated* sports football mls games health objects",
+    },
+    SpaceIcon {
+        name: "sock",
+        search: "sock *new* clothes clothing commerce objects",
+    },
+    SpaceIcon {
+        name: "solar-panel",
+        search: "solar-panel solar panel *new* renewable energy power electricity commerce objects",
+    },
+    SpaceIcon {
+        name: "solar-roof",
+        search: "solar-roof solar roof *new* renewable energy power electricity commerce objects",
+    },
+    SpaceIcon {
+        name: "sort-ascending",
+        search: "sort-ascending sort ascending *updated* sorted sorting increasing a to z arrows list editor",
+    },
+    SpaceIcon {
+        name: "sort-descending",
+        search: "sort-descending sort descending *updated* sorted sorting decreasing z to a arrows list editor",
+    },
+    SpaceIcon {
+        name: "soundcloud-logo",
+        search: "soundcloud-logo soundcloud logo music social media logos brand media",
+    },
+    SpaceIcon {
+        name: "spade",
+        search: "spade spades suits cards gambling casino gaming games",
+    },
+    SpaceIcon {
+        name: "sparkle",
+        search: "sparkle star rate ratings favorites favorited communication nature",
+    },
+    SpaceIcon {
+        name: "speaker-hifi",
+        search: "speaker-hifi speaker hifi music audio sound stereo media objects",
+    },
+    SpaceIcon {
+        name: "speaker-high",
+        search: "speaker-high speaker high *updated* music audio volume sound media system",
+    },
+    SpaceIcon {
+        name: "speaker-low",
+        search: "speaker-low speaker low *updated* music audio volume sound media system",
+    },
+    SpaceIcon {
+        name: "speaker-none",
+        search: "speaker-none speaker none *updated* music audio muted volume sound media system",
+    },
+    SpaceIcon {
+        name: "speaker-simple-high",
+        search: "speaker-simple-high speaker simple high music audio volume sound media system",
+    },
+    SpaceIcon {
+        name: "speaker-simple-low",
+        search: "speaker-simple-low speaker simple low music audio volume sound media system",
+    },
+    SpaceIcon {
+        name: "speaker-simple-none",
+        search: "speaker-simple-none speaker simple none music audio muted volume sound media system",
+    },
+    SpaceIcon {
+        name: "speaker-simple-slash",
+        search: "speaker-simple-slash speaker simple slash music audio muted volume sound disabled media system",
+    },
+    SpaceIcon {
+        name: "speaker-simple-x",
+        search: "speaker-simple-x speaker simple x music audio muted volume sound disabled errors media system",
+    },
+    SpaceIcon {
+        name: "speaker-slash",
+        search: "speaker-slash speaker slash *updated* music audio muted volume sound disabled media system",
+    },
+    SpaceIcon {
+        name: "speaker-x",
+        search: "speaker-x speaker x *updated* music audio muted volume sound disabled errors media system",
+    },
+    SpaceIcon {
+        name: "speedometer",
+        search: "speedometer *new* gauge dashboard meter speed odometer performance development objects system",
+    },
+    SpaceIcon {
+        name: "sphere",
+        search: "sphere *new* circle ball 3d mesh cad model design",
+    },
+    SpaceIcon {
+        name: "spinner",
+        search: "spinner loading loader waiting progress system",
+    },
+    SpaceIcon {
+        name: "spinner-ball",
+        search: "spinner-ball spinner ball *new* loading loader waiting progress system",
+    },
+    SpaceIcon {
+        name: "spinner-gap",
+        search: "spinner-gap spinner gap loading loader waiting progress system",
+    },
+    SpaceIcon {
+        name: "spiral",
+        search: "spiral *updated* spin rotate dizzy communication design",
+    },
+    SpaceIcon {
+        name: "split-horizontal",
+        search: "split-horizontal split horizontal resize columns arrows design editor",
+    },
+    SpaceIcon {
+        name: "split-vertical",
+        search: "split-vertical split vertical resize rows arrows design editor",
+    },
+    SpaceIcon {
+        name: "spotify-logo",
+        search: "spotify-logo spotify logo music player streaming brand media",
+    },
+    SpaceIcon {
+        name: "spray-bottle",
+        search: "spray-bottle spray bottle *new* cleaner cleaning objects health",
+    },
+    SpaceIcon {
+        name: "square",
+        search: "square 4 shapes polygons box design",
+    },
+    SpaceIcon {
+        name: "square-half",
+        search: "square-half square half 4 shapes polygons box columns sidebar split vertical design",
+    },
+    SpaceIcon {
+        name: "square-half-bottom",
+        search: "square-half-bottom square half bottom 4 shapes polygons box columns sidebar split vertical design",
+    },
+    SpaceIcon {
+        name: "square-logo",
+        search: "square-logo square logo squareup payment brand commerce finance",
+    },
+    SpaceIcon {
+        name: "square-split-horizontal",
+        search: "square-split-horizontal square split horizontal shapes polygons columns design editor",
+    },
+    SpaceIcon {
+        name: "square-split-vertical",
+        search: "square-split-vertical square split vertical shapes polygons rows design editor",
+    },
+    SpaceIcon {
+        name: "squares-four",
+        search: "squares-four squares four 4 shapes polygons apps applications grid table microsoft logos design system",
+    },
+    SpaceIcon {
+        name: "stack",
+        search: "stack cards layers design office editor",
+    },
+    SpaceIcon {
+        name: "stack-minus",
+        search: "stack-minus stack minus *new* cards layers remove delete design office editor",
+    },
+    SpaceIcon {
+        name: "stack-overflow-logo",
+        search: "stack-overflow-logo stack overflow logo logos code brand development",
+    },
+    SpaceIcon {
+        name: "stack-plus",
+        search: "stack-plus stack plus *new* cards layers add design office editor",
+    },
+    SpaceIcon {
+        name: "stack-simple",
+        search: "stack-simple stack simple cards layers design office editor",
+    },
+    SpaceIcon {
+        name: "stairs",
+        search: "stairs staircase steps escalator exit signs commerce objects",
+    },
+    SpaceIcon {
+        name: "stamp",
+        search: "stamp clone seal official design objects",
+    },
+    SpaceIcon {
+        name: "standard-definition",
+        search: "standard-definition standard definition *new* sd resolution video media",
+    },
+    SpaceIcon {
+        name: "star",
+        search: "star rate ratings favorites favorited communication map nature",
+    },
+    SpaceIcon {
+        name: "star-and-crescent",
+        search: "star-and-crescent star and crescent islam muslim moon religion worship symbol communication people",
+    },
+    SpaceIcon {
+        name: "star-four",
+        search: "star-four star four rate ratings favorites favorited communication nature",
+    },
+    SpaceIcon {
+        name: "star-half",
+        search: "star-half star half rate ratings communication",
+    },
+    SpaceIcon {
+        name: "star-of-david",
+        search: "star-of-david star of david judaism jewish hexagram religion worship symbol communication people",
+    },
+    SpaceIcon {
+        name: "steam-logo",
+        search: "steam-logo steam logo *new* gaming games brand",
+    },
+    SpaceIcon {
+        name: "steering-wheel",
+        search: "steering-wheel steering wheel cars vehicles automobiles driving map objects",
+    },
+    SpaceIcon {
+        name: "steps",
+        search: "steps stairs staircase exit signs commerce objects",
+    },
+    SpaceIcon {
+        name: "stethoscope",
+        search: "stethoscope hospital medical medicine injury safety emergency doctor heart health objects",
+    },
+    SpaceIcon {
+        name: "sticker",
+        search: "sticker stickers sticker pack labels communication",
+    },
+    SpaceIcon {
+        name: "stool",
+        search: "stool chair seat furniture objects commerce",
+    },
+    SpaceIcon {
+        name: "stop",
+        search: "stop music audio media system",
+    },
+    SpaceIcon {
+        name: "stop-circle",
+        search: "stop-circle stop circle music audio round media system",
+    },
+    SpaceIcon {
+        name: "storefront",
+        search: "storefront shops shopping markets stores buildings places locations commerce map",
+    },
+    SpaceIcon {
+        name: "strategy",
+        search: "strategy sports strategem plan tic-tac-toe games finance",
+    },
+    SpaceIcon {
+        name: "stripe-logo",
+        search: "stripe-logo stripe logo payment brand commerce finance",
+    },
+    SpaceIcon {
+        name: "student",
+        search: "student pupil graduate classroom teacher education school college university people school university college class learning study education",
+    },
+    SpaceIcon {
+        name: "subset-of",
+        search: "subset-of subset of *new* ⊆ set member mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "subset-proper-of",
+        search: "subset-proper-of subset proper of *new* ⊂ proper subset of set member mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "subtitles",
+        search: "subtitles television tv transcribed transcription accessibility a11y media",
+    },
+    SpaceIcon {
+        name: "subtitles-slash",
+        search: "subtitles-slash subtitles slash *new* subtitles television tv transcribed transcription accessibility a11y disabled media",
+    },
+    SpaceIcon {
+        name: "subtract",
+        search: "subtract boolean intersection combine split merge union design editor",
+    },
+    SpaceIcon {
+        name: "subtract-square",
+        search: "subtract-square subtract square boolean intersection combine split merge union design editor",
+    },
+    SpaceIcon {
+        name: "subway",
+        search: "subway *new* vehicles underground train tunnel metro light rail public transit transportation commuter traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "suitcase",
+        search: "suitcase briefcase valise baggage folders portfolio office objects",
+    },
+    SpaceIcon {
+        name: "suitcase-rolling",
+        search: "suitcase-rolling suitcase rolling suitcase luggage travel transportation map objects travel trip vacation holiday luggage",
+    },
+    SpaceIcon {
+        name: "suitcase-simple",
+        search: "suitcase-simple suitcase simple briefcase valise baggage folders portfolio office objects",
+    },
+    SpaceIcon {
+        name: "sun",
+        search: "sun day daytime daylight clear sunny sunshine light mode brightness lighten brighten nature system weather",
+    },
+    SpaceIcon {
+        name: "sun-dim",
+        search: "sun-dim sun dim day daytime daylight clear sunny sunshine light mode brightness darken nature system weather",
+    },
+    SpaceIcon {
+        name: "sun-horizon",
+        search: "sun-horizon sun horizon day daytime daylight clear sunny sunshine sunrise sunset nature weather",
+    },
+    SpaceIcon {
+        name: "sunglasses",
+        search: "sunglasses vision sun spectacles health objects",
+    },
+    SpaceIcon {
+        name: "superset-of",
+        search: "superset-of superset of *new* ⊇ set member mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "superset-proper-of",
+        search: "superset-proper-of superset proper of *new* ⊃ proper superset of set member mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "swap",
+        search: "swap layers replace exchange reverse design editor",
+    },
+    SpaceIcon {
+        name: "swatches",
+        search: "swatches colors color picker samples pantone design editor objects",
+    },
+    SpaceIcon {
+        name: "swimming-pool",
+        search: "swimming-pool swimming pool swim sports exercise olympics aquatics health map games",
+    },
+    SpaceIcon {
+        name: "sword",
+        search: "sword weapon knife dagger gladius video games rpg gaming war games objects",
+    },
+    SpaceIcon {
+        name: "synagogue",
+        search: "synagogue jewish judaism temple religion worship map religion faith judaism worship spiritual",
+    },
+    SpaceIcon {
+        name: "syringe",
+        search: "syringe needle hypodermic vaccine medicine doctor shot hospital health",
+    },
+    SpaceIcon {
+        name: "t-shirt",
+        search: "t-shirt t shirt clothes clothing objects commerce",
+    },
+    SpaceIcon {
+        name: "table",
+        search: "table tables tabular spreadsheets excel grid form finance office editor",
+    },
+    SpaceIcon {
+        name: "tabs",
+        search: "tabs *updated* browser window folders files system",
+    },
+    SpaceIcon {
+        name: "tag",
+        search: "tag tags hashtag labels sale sell price discount commerce development objects",
+    },
+    SpaceIcon {
+        name: "tag-chevron",
+        search: "tag-chevron tag chevron tags hashtag labels sale commerce development objects",
+    },
+    SpaceIcon {
+        name: "tag-simple",
+        search: "tag-simple tag simple tags hashtag labels sale sell price discount commerce development objects",
+    },
+    SpaceIcon {
+        name: "target",
+        search: "target bullseye radar archery accuracy precision map objects goals focus objective priorities productivity",
+    },
+    SpaceIcon {
+        name: "taxi",
+        search: "taxi *updated* vehicles cars automobiles livery limousine uber map objects",
+    },
+    SpaceIcon {
+        name: "tea-bag",
+        search: "tea-bag tea bag *new* drinks beverages sachet caffeine places locations bars restaurants food dining commerce map objects",
+    },
+    SpaceIcon {
+        name: "telegram-logo",
+        search: "telegram-logo telegram logo logos messages messaging brand communication",
+    },
+    SpaceIcon {
+        name: "television",
+        search: "television screen tv displays system objects",
+    },
+    SpaceIcon {
+        name: "television-simple",
+        search: "television-simple television simple *updated* screen tv displays system objects",
+    },
+    SpaceIcon {
+        name: "tennis-ball",
+        search: "tennis-ball tennis ball sports mlb games health objects",
+    },
+    SpaceIcon {
+        name: "tent",
+        search: "tent camping outdoors tarp health objects nature map camping outdoors hiking nature adventure",
+    },
+    SpaceIcon {
+        name: "terminal",
+        search: "terminal command line cli bash shell caret console development system",
+    },
+    SpaceIcon {
+        name: "terminal-window",
+        search: "terminal-window terminal window command line cli bash shell caret console development system terminal shell command line coding developer",
+    },
+    SpaceIcon {
+        name: "test-tube",
+        search: "test-tube test tube science chemistry experiment vial development nature health objects",
+    },
+    SpaceIcon {
+        name: "text-a-underline",
+        search: "text-a-underline text a underline typography typeface print font underscore emphasis design editor",
+    },
+    SpaceIcon {
+        name: "text-aa",
+        search: "text-aa text aa typography typeface print font design editor",
+    },
+    SpaceIcon {
+        name: "text-align-center",
+        search: "text-align-center text align center *updated* typography print font alignment centered design editor",
+    },
+    SpaceIcon {
+        name: "text-align-justify",
+        search: "text-align-justify text align justify *updated* typography print font alignment justified design editor",
+    },
+    SpaceIcon {
+        name: "text-align-left",
+        search: "text-align-left text align left *updated* typography print font alignment flush left design editor",
+    },
+    SpaceIcon {
+        name: "text-align-right",
+        search: "text-align-right text align right *updated* typography print font alignment flush right design editor",
+    },
+    SpaceIcon {
+        name: "text-b",
+        search: "text-b text b typography typeface print font bold boldface emphasis design editor",
+    },
+    SpaceIcon {
+        name: "text-columns",
+        search: "text-columns text columns *updated* typography print font alignment article design editor",
+    },
+    SpaceIcon {
+        name: "text-h",
+        search: "text-h text h heading typography print design editor",
+    },
+    SpaceIcon {
+        name: "text-h-five",
+        search: "text-h-five text h five heading h5 typography print design editor",
+    },
+    SpaceIcon {
+        name: "text-h-four",
+        search: "text-h-four text h four *updated* heading h4 typography print design editor",
+    },
+    SpaceIcon {
+        name: "text-h-one",
+        search: "text-h-one text h one heading h1 typography print design editor",
+    },
+    SpaceIcon {
+        name: "text-h-six",
+        search: "text-h-six text h six heading h6 typography print design editor",
+    },
+    SpaceIcon {
+        name: "text-h-three",
+        search: "text-h-three text h three heading h3 typography print design editor",
+    },
+    SpaceIcon {
+        name: "text-h-two",
+        search: "text-h-two text h two heading h2 typography print design editor",
+    },
+    SpaceIcon {
+        name: "text-indent",
+        search: "text-indent text indent *updated* alignment tab menu design editor",
+    },
+    SpaceIcon {
+        name: "text-italic",
+        search: "text-italic text italic typography typeface print font slant oblique stress emphasis calligraphy design editor",
+    },
+    SpaceIcon {
+        name: "text-outdent",
+        search: "text-outdent text outdent *updated* alignment tab unindent dedent menu design editor",
+    },
+    SpaceIcon {
+        name: "text-strikethrough",
+        search: "text-strikethrough text strikethrough typography typeface print font struck remove delete change design editor",
+    },
+    SpaceIcon {
+        name: "text-subscript",
+        search: "text-subscript text subscript *new* typography font formatting mathematics power exponent calculator design editor finance",
+    },
+    SpaceIcon {
+        name: "text-superscript",
+        search: "text-superscript text superscript *new* typography font formatting mathematics calculator design editor finance",
+    },
+    SpaceIcon {
+        name: "text-t",
+        search: "text-t text t typography typeface print font design editor",
+    },
+    SpaceIcon {
+        name: "text-t-slash",
+        search: "text-t-slash text t slash *new* typography typeface print font formatting clear design editor",
+    },
+    SpaceIcon {
+        name: "text-underline",
+        search: "text-underline text underline typography typeface print font underscore emphasis design editor",
+    },
+    SpaceIcon {
+        name: "textbox",
+        search: "textbox input cursor field editor system",
+    },
+    SpaceIcon {
+        name: "thermometer",
+        search: "thermometer meteorology temperature degrees ° celcius centigrade kelvin fahrenheit hot warm cold weather health objects",
+    },
+    SpaceIcon {
+        name: "thermometer-cold",
+        search: "thermometer-cold thermometer cold meteorology temperature degrees ° celcius centigrade kelvin fahrenheit weather health objects",
+    },
+    SpaceIcon {
+        name: "thermometer-hot",
+        search: "thermometer-hot thermometer hot meteorology temperature degrees ° celcius centigrade kelvin fahrenheit warm weather health objects",
+    },
+    SpaceIcon {
+        name: "thermometer-simple",
+        search: "thermometer-simple thermometer simple meteorology temperature degrees ° celcius centigrade kelvin fahrenheit hot warm cold weather health objects",
+    },
+    SpaceIcon {
+        name: "threads-logo",
+        search: "threads-logo threads logo *new* meta instagram social media brand communication",
+    },
+    SpaceIcon {
+        name: "three-d",
+        search: "three-d three d *new* 3d cad model media development",
+    },
+    SpaceIcon {
+        name: "thumbs-down",
+        search: "thumbs-down thumbs down dislike hate emoji no communication people",
+    },
+    SpaceIcon {
+        name: "thumbs-up",
+        search: "thumbs-up thumbs up like love favorited favorites emoji yes communication people",
+    },
+    SpaceIcon {
+        name: "ticket",
+        search: "ticket ticketstub movie ticket entry admissions events commerce map objects",
+    },
+    SpaceIcon {
+        name: "tidal-logo",
+        search: "tidal-logo tidal logo music logos brand media",
+    },
+    SpaceIcon {
+        name: "tiktok-logo",
+        search: "tiktok-logo tiktok logo logos social media brand communication",
+    },
+    SpaceIcon {
+        name: "tilde",
+        search: "tilde *new* ~ ∼ proportional comparison mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "timer",
+        search: "timer clock alarm schedule events stopwatch sports system objects",
+    },
+    SpaceIcon {
+        name: "tip-jar",
+        search: "tip-jar tip jar *new* give deposit donation savings money commerce finance objects",
+    },
+    SpaceIcon {
+        name: "tipi",
+        search: "tipi teepee lodge tent outdoors camping tarp nature objects map",
+    },
+    SpaceIcon {
+        name: "tire",
+        search: "tire *new* wheel vehicles transportation commerce objects",
+    },
+    SpaceIcon {
+        name: "toggle-left",
+        search: "toggle-left toggle left switch controls settings preferences system",
+    },
+    SpaceIcon {
+        name: "toggle-right",
+        search: "toggle-right toggle right switch controls settings preferences system",
+    },
+    SpaceIcon {
+        name: "toilet",
+        search: "toilet bathroom restroom lavatory water closet health objects",
+    },
+    SpaceIcon {
+        name: "toilet-paper",
+        search: "toilet-paper toilet paper bathroom restroom lavatory water closet health objects",
+    },
+    SpaceIcon {
+        name: "toolbox",
+        search: "toolbox tools carpentry construction objects system commerce",
+    },
+    SpaceIcon {
+        name: "tooth",
+        search: "tooth teeth dentistry medical medicine doctor cavity health",
+    },
+    SpaceIcon {
+        name: "tornado",
+        search: "tornado *new* meteorology twister storm wind disaster weather",
+    },
+    SpaceIcon {
+        name: "tote",
+        search: "tote suitcases valises baggage tote-bag portfolios commerce objects",
+    },
+    SpaceIcon {
+        name: "tote-simple",
+        search: "tote-simple tote simple suitcases valises baggage tote-bag portfolios commerce objects",
+    },
+    SpaceIcon {
+        name: "towel",
+        search: "towel *new* clothing linen hotel beach pool swimming shower bath commerce objects",
+    },
+    SpaceIcon {
+        name: "tractor",
+        search: "tractor *new* vehicles farmer field farming agriculture commerce objects",
+    },
+    SpaceIcon {
+        name: "trademark",
+        search: "trademark tm ® ™ intellectual property commerce",
+    },
+    SpaceIcon {
+        name: "trademark-registered",
+        search: "trademark-registered trademark registered ® ™ intellectual property commerce",
+    },
+    SpaceIcon {
+        name: "traffic-cone",
+        search: "traffic-cone traffic cone pylon safety transit transportation map",
+    },
+    SpaceIcon {
+        name: "traffic-sign",
+        search: "traffic-sign traffic sign road signs transit transportation map",
+    },
+    SpaceIcon {
+        name: "traffic-signal",
+        search: "traffic-signal traffic signal stop light safety transit transportation map",
+    },
+    SpaceIcon {
+        name: "train",
+        search: "train vehicles subway light rail public transit transportation commuter traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "train-regional",
+        search: "train-regional train regional vehicles subway railroad public transit transportation commuter freight shipping traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "train-simple",
+        search: "train-simple train simple vehicles subway light rail public transit transportation commuter traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "tram",
+        search: "tram vehicles subway railroad public transit transportation commuter light rail shipping traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "translate",
+        search: "translate translation languages internationalization i18n speech communication system",
+    },
+    SpaceIcon {
+        name: "trash",
+        search: "trash garbage remove delete destroy recycle recycling office system",
+    },
+    SpaceIcon {
+        name: "trash-simple",
+        search: "trash-simple trash simple garbage remove delete destroy recycle recycling office system trash bin delete deleted junk cleanup",
+    },
+    SpaceIcon {
+        name: "tray",
+        search: "tray inbox mailbox bin office communication system",
+    },
+    SpaceIcon {
+        name: "tray-arrow-down",
+        search: "tray-arrow-down tray arrow down inbox saved saving archived archiving archival downloaded downloading office system",
+    },
+    SpaceIcon {
+        name: "tray-arrow-up",
+        search: "tray-arrow-up tray arrow up *new* outbox archival unarchive uploaded uploading office system",
+    },
+    SpaceIcon {
+        name: "treasure-chest",
+        search: "treasure-chest treasure chest *new* loot lootbox inventory rewards gaming pirate games objects",
+    },
+    SpaceIcon {
+        name: "tree",
+        search: "tree plants branches leaves green environmental nature",
+    },
+    SpaceIcon {
+        name: "tree-evergreen",
+        search: "tree-evergreen tree evergreen plants branches leaves pine conifer green environmental nature",
+    },
+    SpaceIcon {
+        name: "tree-palm",
+        search: "tree-palm tree palm tropical beach plants branches leaves green environmental nature beach tropical vacation holiday island summer",
+    },
+    SpaceIcon {
+        name: "tree-structure",
+        search: "tree-structure tree structure data structures family tree genealogy hierarchy taxonomy charts flowchart development office",
+    },
+    SpaceIcon {
+        name: "tree-view",
+        search: "tree-view tree view *new* hierarchy system",
+    },
+    SpaceIcon {
+        name: "trend-down",
+        search: "trend-down trend down graphs graphing charts statistics analyze analysis decrease arrows finance office",
+    },
+    SpaceIcon {
+        name: "trend-up",
+        search: "trend-up trend up graphs graphing charts statistics analyze analysis increase arrows finance office",
+    },
+    SpaceIcon {
+        name: "triangle",
+        search: "triangle 3 shapes polygons design",
+    },
+    SpaceIcon {
+        name: "triangle-dashed",
+        search: "triangle-dashed triangle dashed *new* 3 shapes polygons missing design",
+    },
+    SpaceIcon {
+        name: "trolley",
+        search: "trolley *new* airport briefcase valise baggage office objects",
+    },
+    SpaceIcon {
+        name: "trolley-suitcase",
+        search: "trolley-suitcase trolley suitcase *new* airport briefcase valise baggage office objects",
+    },
+    SpaceIcon {
+        name: "trophy",
+        search: "trophy ribbons medals winning victory awards prize games objects wins achievements success goals sports",
+    },
+    SpaceIcon {
+        name: "truck",
+        search: "truck trucks cars vehicles automobile shipping delivery commerce map objects",
+    },
+    SpaceIcon {
+        name: "truck-trailer",
+        search: "truck-trailer truck trailer *new* vehicles automobile shipping tractor semi commerce map objects",
+    },
+    SpaceIcon {
+        name: "tumblr-logo",
+        search: "tumblr-logo tumblr logo *new* social media logos brand communication",
+    },
+    SpaceIcon {
+        name: "twitch-logo",
+        search: "twitch-logo twitch logo logos streaming livestream gaming video games social media brand communication games",
+    },
+    SpaceIcon {
+        name: "twitter-logo",
+        search: "twitter-logo twitter logo logos social media tweets birds brand communication",
+    },
+    SpaceIcon {
+        name: "umbrella",
+        search: "umbrella raining rainy insurance objects weather",
+    },
+    SpaceIcon {
+        name: "umbrella-simple",
+        search: "umbrella-simple umbrella simple raining rainy insurance objects weather",
+    },
+    SpaceIcon {
+        name: "union",
+        search: "union *new* ∪ set member mathematics arithmetic calculator finance development",
+    },
+    SpaceIcon {
+        name: "unite",
+        search: "unite *updated* round join union merge combine intersecting intersection design editor",
+    },
+    SpaceIcon {
+        name: "unite-square",
+        search: "unite-square unite square join union merge combine intersecting intersection design editor",
+    },
+    SpaceIcon {
+        name: "upload",
+        search: "upload saved saving archived archiving archival uploaded uploading hard drive disk system",
+    },
+    SpaceIcon {
+        name: "upload-simple",
+        search: "upload-simple upload simple *updated* saved saving archived archiving archival uploaded uploading hard drive disk system",
+    },
+    SpaceIcon {
+        name: "usb",
+        search: "usb serial port plug peripheral device objects system",
+    },
+    SpaceIcon {
+        name: "user",
+        search: "user person users profile account contact login people",
+    },
+    SpaceIcon {
+        name: "user-check",
+        search: "user-check user check *new* person users profile account contact login verified people",
+    },
+    SpaceIcon {
+        name: "user-circle",
+        search: "user-circle user circle person users profile account contact login people",
+    },
+    SpaceIcon {
+        name: "user-circle-check",
+        search: "user-circle-check user circle check *new* person users profile account contact login verified people",
+    },
+    SpaceIcon {
+        name: "user-circle-dashed",
+        search: "user-circle-dashed user circle dashed *new* person users profile account contact login pending missing removed people",
+    },
+    SpaceIcon {
+        name: "user-circle-gear",
+        search: "user-circle-gear user circle gear person users profile account contact settings preferences people",
+    },
+    SpaceIcon {
+        name: "user-circle-minus",
+        search: "user-circle-minus user circle minus person users profile account contact delete remove - people",
+    },
+    SpaceIcon {
+        name: "user-circle-plus",
+        search: "user-circle-plus user circle plus person users profile account contact add create + people",
+    },
+    SpaceIcon {
+        name: "user-focus",
+        search: "user-focus user focus identification biometrics facial recognition profile person account autofocus people",
+    },
+    SpaceIcon {
+        name: "user-gear",
+        search: "user-gear user gear person users profile account contact settings preferences people",
+    },
+    SpaceIcon {
+        name: "user-list",
+        search: "user-list user list person users profiles accounts members address book people",
+    },
+    SpaceIcon {
+        name: "user-minus",
+        search: "user-minus user minus person users profile account contact delete remove - people",
+    },
+    SpaceIcon {
+        name: "user-plus",
+        search: "user-plus user plus person users profile account contact add create + people",
+    },
+    SpaceIcon {
+        name: "user-rectangle",
+        search: "user-rectangle user rectangle person users profile account contact login people",
+    },
+    SpaceIcon {
+        name: "user-sound",
+        search: "user-sound user sound *new* person users profile speech speaking voice people",
+    },
+    SpaceIcon {
+        name: "user-square",
+        search: "user-square user square person users profile account contact login people",
+    },
+    SpaceIcon {
+        name: "user-switch",
+        search: "user-switch user switch person users profile account login logout signin signout settings preferences people",
+    },
+    SpaceIcon {
+        name: "users",
+        search: "users user group team people profiles accounts contacts",
+    },
+    SpaceIcon {
+        name: "users-four",
+        search: "users-four users four user group team department community people profiles accounts contacts",
+    },
+    SpaceIcon {
+        name: "users-three",
+        search: "users-three users three user group team community people profiles accounts contacts friends social community family team people",
+    },
+    SpaceIcon {
+        name: "van",
+        search: "van westfalia microbus vanagon cars vehicles automobile transit transportation traveling map objects",
+    },
+    SpaceIcon {
+        name: "vault",
+        search: "vault safe bank security secured authentication authenticated locked encrypted encryption objects system finance",
+    },
+    SpaceIcon {
+        name: "vector-three",
+        search: "vector-three vector three *new* 3d xyz cartesian coordinates plane volume dimensions mathematics arrows development design",
+    },
+    SpaceIcon {
+        name: "vector-two",
+        search: "vector-two vector two *new* 2d xy cartesian coordinates plane dimensions mathematics arrows development design",
+    },
+    SpaceIcon {
+        name: "vibrate",
+        search: "vibrate audio volume viration ringer calls silent silenced system",
+    },
+    SpaceIcon {
+        name: "video",
+        search: "video training course education tutorial people",
+    },
+    SpaceIcon {
+        name: "video-camera",
+        search: "video-camera video camera videography films movies recording media system objects",
+    },
+    SpaceIcon {
+        name: "video-camera-slash",
+        search: "video-camera-slash video camera slash videography films movies recording disabled media system",
+    },
+    SpaceIcon {
+        name: "video-conference",
+        search: "video-conference video conference *new* video call zoom skype discord facetime meeting media system communication",
+    },
+    SpaceIcon {
+        name: "vignette",
+        search: "vignette photography darkroom movie analog design",
+    },
+    SpaceIcon {
+        name: "vinyl-record",
+        search: "vinyl-record vinyl record recording audio album music ep lp media office",
+    },
+    SpaceIcon {
+        name: "virtual-reality",
+        search: "virtual-reality virtual reality vr headset metaverse games media",
+    },
+    SpaceIcon {
+        name: "virus",
+        search: "virus germs disease illness health",
+    },
+    SpaceIcon {
+        name: "visor",
+        search: "visor *new* goggles vision development media objects",
+    },
+    SpaceIcon {
+        name: "voicemail",
+        search: "voicemail phonecalls missed recording telephone landline system",
+    },
+    SpaceIcon {
+        name: "volleyball",
+        search: "volleyball sports games health objects",
+    },
+    SpaceIcon {
+        name: "wall",
+        search: "wall firewall security secured blocks bricks objects system",
+    },
+    SpaceIcon {
+        name: "wallet",
+        search: "wallet money payment paying purchase commerce finance objects finance money budget personal spending",
+    },
+    SpaceIcon {
+        name: "warehouse",
+        search: "warehouse storage industry manufacture buildings places locations commerce map",
+    },
+    SpaceIcon {
+        name: "warning",
+        search: "warning alert danger dangerous caution errors system",
+    },
+    SpaceIcon {
+        name: "warning-circle",
+        search: "warning-circle warning circle alert danger dangerous caution errors round system",
+    },
+    SpaceIcon {
+        name: "warning-diamond",
+        search: "warning-diamond warning diamond alert danger dangerous caution errors system",
+    },
+    SpaceIcon {
+        name: "warning-octagon",
+        search: "warning-octagon warning octagon alert danger dangerous caution errors 8 eight system",
+    },
+    SpaceIcon {
+        name: "washing-machine",
+        search: "washing-machine washing machine *new* clothing laundry cleaning commerce map objects",
+    },
+    SpaceIcon {
+        name: "watch",
+        search: "watch times timer alarm schedule events clock wristwatch wearable system objects",
+    },
+    SpaceIcon {
+        name: "wave-sawtooth",
+        search: "wave-sawtooth wave sawtooth synth synthesizer sound audio music waveform media",
+    },
+    SpaceIcon {
+        name: "wave-sine",
+        search: "wave-sine wave sine synth synthesizer sound audio music waveform media",
+    },
+    SpaceIcon {
+        name: "wave-square",
+        search: "wave-square wave square synth synthesizer sound audio music waveform media",
+    },
+    SpaceIcon {
+        name: "wave-triangle",
+        search: "wave-triangle wave triangle synth synthesizer sound audio music waveform media",
+    },
+    SpaceIcon {
+        name: "waveform",
+        search: "waveform *updated* audio sound spectrum spectrograph music media",
+    },
+    SpaceIcon {
+        name: "waveform-slash",
+        search: "waveform-slash waveform slash *new* audio sound spectrum spectrograph music media",
+    },
+    SpaceIcon {
+        name: "waves",
+        search: "waves ocean tides surf nature weather beach ocean sea surf water vacation",
+    },
+    SpaceIcon {
+        name: "webcam",
+        search: "webcam camera video conference objects system communication",
+    },
+    SpaceIcon {
+        name: "webcam-slash",
+        search: "webcam-slash webcam slash camera video conference communication objects system",
+    },
+    SpaceIcon {
+        name: "webhooks-logo",
+        search: "webhooks-logo webhooks logo api development brand",
+    },
+    SpaceIcon {
+        name: "wechat-logo",
+        search: "wechat-logo wechat logo weixin logos brand",
+    },
+    SpaceIcon {
+        name: "whatsapp-logo",
+        search: "whatsapp-logo whatsapp logo logos messages messaging brand communication",
+    },
+    SpaceIcon {
+        name: "wheelchair",
+        search: "wheelchair handicapped medical disabled differently abled accessible accessibility a11y health map people",
+    },
+    SpaceIcon {
+        name: "wheelchair-motion",
+        search: "wheelchair-motion wheelchair motion handicapped medical disabled differently abled accessible accessibility a11y health map people",
+    },
+    SpaceIcon {
+        name: "wifi-high",
+        search: "wifi-high wifi high wireless internet network connection connectivity system",
+    },
+    SpaceIcon {
+        name: "wifi-low",
+        search: "wifi-low wifi low wireless internet network connection connectivity system",
+    },
+    SpaceIcon {
+        name: "wifi-medium",
+        search: "wifi-medium wifi medium wireless internet network connection connectivity system",
+    },
+    SpaceIcon {
+        name: "wifi-none",
+        search: "wifi-none wifi none wireless internet network connection connectivity system",
+    },
+    SpaceIcon {
+        name: "wifi-slash",
+        search: "wifi-slash wifi slash wireless internet network connection connectivity disabled disconnected system",
+    },
+    SpaceIcon {
+        name: "wifi-x",
+        search: "wifi-x wifi x wireless internet network connection connectivity disconnected errors system",
+    },
+    SpaceIcon {
+        name: "wind",
+        search: "wind meteorology windy stormy blustery gusty air weather",
+    },
+    SpaceIcon {
+        name: "windmill",
+        search: "windmill *new* turbine energy renewable sustainability countryside landscape green power buildings commerce",
+    },
+    SpaceIcon {
+        name: "windows-logo",
+        search: "windows-logo windows logo microsoft computers brand development",
+    },
+    SpaceIcon {
+        name: "wine",
+        search: "wine drinks beverages vineyard places locations bars restaurants food dining commerce map objects",
+    },
+    SpaceIcon {
+        name: "wrench",
+        search: "wrench settings setup preferences tools machinery mechanical repairs system objects commerce",
+    },
+    SpaceIcon {
+        name: "x",
+        search: "x × closed cancelled dismissed times multiply mulitplication product mathematics arithmetic calculator development finance system",
+    },
+    SpaceIcon {
+        name: "x-circle",
+        search: "x-circle x circle closed cancelled dismissed round system",
+    },
+    SpaceIcon {
+        name: "x-logo",
+        search: "x-logo x logo *new* twitter logos social media tweets brand communication",
+    },
+    SpaceIcon {
+        name: "x-square",
+        search: "x-square x square closed cancelled dismissed system",
+    },
+    SpaceIcon {
+        name: "yarn",
+        search: "yarn *new* knitting sewing games commerce",
+    },
+    SpaceIcon {
+        name: "yin-yang",
+        search: "yin-yang yin yang symbol good evil black white communication",
+    },
+    SpaceIcon {
+        name: "youtube-logo",
+        search: "youtube-logo youtube logo logos google videos movies social media brand communication media",
+    },
 ];
 
 pub static FEATURED: &[SpaceIcon] = &[
-    SpaceIcon { name: "house", search: "house homes buildings places locations map system home personal family household" },
-    SpaceIcon { name: "briefcase", search: "briefcase suitcase valise baggage folders portfolio office objects work job office business career professional client" },
-    SpaceIcon { name: "user-circle", search: "user-circle user circle person users profile account contact login people" },
-    SpaceIcon { name: "users-three", search: "users-three users three user group team community people profiles accounts contacts friends social community family team people" },
-    SpaceIcon { name: "building-office", search: "building-office building office *new* places locations company business buildings commerce map work job office company corporate business" },
-    SpaceIcon { name: "laptop", search: "laptop computer notebook pc macbook development objects" },
-    SpaceIcon { name: "globe", search: "globe world earth global planet circle round internationalization i18n languages country countries geography internet map" },
-    SpaceIcon { name: "books", search: "books reading reader bookshelf library places locations office map media objects" },
-    SpaceIcon { name: "graduation-cap", search: "graduation-cap graduation cap classroom teacher education school college university degree graduate hat map objects school university college learning study education" },
-    SpaceIcon { name: "palette", search: "palette paint colors color picker arts design editor objects art design creative creativity illustration" },
-    SpaceIcon { name: "camera", search: "camera photography pictures lens media system objects photo photography pictures creative travel" },
-    SpaceIcon { name: "music-notes", search: "music-notes music notes songs audio playlist albums media music audio songs playlists entertainment" },
-    SpaceIcon { name: "code", search: "code angle brackets angle braces snippets development editor coding programming developer engineering software dev" },
-    SpaceIcon { name: "terminal-window", search: "terminal-window terminal window command line cli bash shell caret console development system terminal shell command line coding developer" },
-    SpaceIcon { name: "lightbulb", search: "lightbulb flashlight bulbs lighting led energy idea system objects ideas inspiration brainstorm learn knowledge" },
-    SpaceIcon { name: "brain", search: "brain mind mental health nature ideas thinking research knowledge ai intelligence" },
-    SpaceIcon { name: "barbell", search: "barbell gym weights dumbbells strength training workout exercises fitness health gym workout fitness lifting weights exercise health" },
-    SpaceIcon { name: "heartbeat", search: "heartbeat wellness healthy ecg ekg vitals monitor health system health wellness medical doctor hospital care" },
-    SpaceIcon { name: "bicycle", search: "bicycle bikers bicycling cyclists transit transportation commuter exercises fitness health map objects" },
-    SpaceIcon { name: "trophy", search: "trophy ribbons medals winning victory awards prize games objects wins achievements success goals sports" },
-    SpaceIcon { name: "airplane", search: "airplane vehicles airports flights flying planes transit transportation traveling map objects travel trip vacation holiday flight flying" },
-    SpaceIcon { name: "suitcase-rolling", search: "suitcase-rolling suitcase rolling suitcase luggage travel transportation map objects travel trip vacation holiday luggage" },
-    SpaceIcon { name: "map-trifold", search: "map-trifold map trifold maps places locations cartography geography map travel trip journey explore navigation vacation" },
-    SpaceIcon { name: "compass", search: "compass navigation directions maps safari apple map objects" },
-    SpaceIcon { name: "car-profile", search: "car-profile car profile cars vehicles automobile transit transportation traveling map objects" },
-    SpaceIcon { name: "train", search: "train vehicles subway light rail public transit transportation commuter traveling places locations map objects" },
-    SpaceIcon { name: "sailboat", search: "sailboat *new* sailing ship vehicles transportation sports places locations map objects" },
-    SpaceIcon { name: "mountains", search: "mountains *updated* hills outdoors terrain geology adventure nature map outdoors hiking nature adventure travel" },
-    SpaceIcon { name: "tent", search: "tent camping outdoors tarp health objects nature map camping outdoors hiking nature adventure" },
-    SpaceIcon { name: "tree-palm", search: "tree-palm tree palm tropical beach plants branches leaves green environmental nature beach tropical vacation holiday island summer" },
-    SpaceIcon { name: "waves", search: "waves ocean tides surf nature weather beach ocean sea surf water vacation" },
-    SpaceIcon { name: "sun", search: "sun day daytime daylight clear sunny sunshine light mode brightness lighten brighten nature system weather" },
-    SpaceIcon { name: "moon-stars", search: "moon-stars moon stars night evening clear sleep snooze night mode dark mode astronomy stargazing constellation nature weather" },
-    SpaceIcon { name: "leaf", search: "leaf plants trees branches leaves nodes green environmental nature" },
-    SpaceIcon { name: "flower-lotus", search: "flower-lotus flower lotus plants green environmental spirituality nature" },
-    SpaceIcon { name: "paw-print", search: "paw-print paw print pets pet store pet shop animals cat dog veterinarian nature commerce health pets animals dog cat veterinary" },
-    SpaceIcon { name: "coffee", search: "coffee tea java beverages drinks cafe cup mug espresso cappuccino latte places locations bars restaurants food dining commerce objects map cafe break morning focus food drink" },
-    SpaceIcon { name: "fork-knife", search: "fork-knife fork knife food meal eating restaurants dining utensils commerce map objects food restaurant dining recipes cooking meals" },
-    SpaceIcon { name: "cooking-pot", search: "cooking-pot cooking pot stew kitchen steaming restaurants food dining objects commerce food cooking kitchen recipes meals" },
-    SpaceIcon { name: "shopping-bag", search: "shopping-bag shopping bag ecommerce market basket cart buying checkout places locations commerce map objects shopping buy purchases retail store" },
-    SpaceIcon { name: "wallet", search: "wallet money payment paying purchase commerce finance objects finance money budget personal spending" },
-    SpaceIcon { name: "chart-line-up", search: "chart-line-up chart line up *updated* graphs graphing charts statistics analyze analysis stocks finance office finance investing stocks growth analytics business" },
-    SpaceIcon { name: "calendar-dots", search: "calendar-dots calendar dots *new* dates times events schedule office system schedule planning events appointments productivity" },
-    SpaceIcon { name: "list-checks", search: "list-checks list checks *updated* checklist todo office editor" },
-    SpaceIcon { name: "notebook", search: "notebook notes note-taking memorandum journal diary logs logbook office editor" },
-    SpaceIcon { name: "folder", search: "folder directory directories files folders office editor system files folder projects organization archive" },
-    SpaceIcon { name: "tray", search: "tray inbox mailbox bin office communication system" },
-    SpaceIcon { name: "bookmark-simple", search: "bookmark-simple bookmark simple reading reader novel story placeholder favorites favorited library office media objects" },
-    SpaceIcon { name: "star", search: "star rate ratings favorites favorited communication map nature" },
-    SpaceIcon { name: "heart", search: "heart wellness love healthy like favorites favorited suits cards gambling casino gaming emoji communication games health love favorites family relationship personal" },
-    SpaceIcon { name: "flag-pennant", search: "flag-pennant flag pennant flags race sports team objects map system games" },
-    SpaceIcon { name: "target", search: "target bullseye radar archery accuracy precision map objects goals focus objective priorities productivity" },
-    SpaceIcon { name: "rocket-launch", search: "rocket-launch rocket launch *updated* spaceship flying blastoff deployment rocketship development map objects startup launch project side project goals" },
-    SpaceIcon { name: "fire", search: "fire flame burning match lighter nature weather" },
-    SpaceIcon { name: "gift", search: "gift presents holiday birthday commerce objects" },
-    SpaceIcon { name: "confetti", search: "confetti tada party emoji communication" },
-    SpaceIcon { name: "trash-simple", search: "trash-simple trash simple garbage remove delete destroy recycle recycling office system trash bin delete deleted junk cleanup" },
-    SpaceIcon { name: "lock-key", search: "lock-key lock key padlock security secured authentication authenticated login locked encrypted encryption privacy private objects system security private secrets passwords vault" },
-    SpaceIcon { name: "game-controller", search: "game-controller game controller gaming video games nintendo switch sony playstation microsoft xbox games media objects games gaming play entertainment fun" },
-    SpaceIcon { name: "headphones", search: "headphones music audio listening media objects" },
-    SpaceIcon { name: "film-reel", search: "film-reel film reel videography films movies recording media objects movies cinema video entertainment watch" },
-    SpaceIcon { name: "sparkle", search: "sparkle star rate ratings favorites favorited communication nature" },
-    SpaceIcon { name: "rainbow", search: "rainbow meteorology rainstorm arc pride lgbtq+ leprechaun weather" },
-    SpaceIcon { name: "buildings", search: "buildings places locations company business commerce map" },
-    SpaceIcon { name: "office-chair", search: "office-chair office chair furniture seat objects commerce" },
-    SpaceIcon { name: "desktop", search: "desktop computer pc imac tower development objects" },
-    SpaceIcon { name: "presentation-chart", search: "presentation-chart presentation chart whiteboard flipchart graphs graphing charts statistics analyze analysis meeting finance office" },
-    SpaceIcon { name: "handshake", search: "handshake emoji deal agreement people commerce" },
-    SpaceIcon { name: "envelope", search: "envelope mail email send sent message post letter communication" },
-    SpaceIcon { name: "phone-call", search: "phone-call phone call calls calling ringing telephone landline talk communication system" },
-    SpaceIcon { name: "video-conference", search: "video-conference video conference *new* video call zoom skype discord facetime meeting media system communication" },
-    SpaceIcon { name: "storefront", search: "storefront shops shopping markets stores buildings places locations commerce map" },
-    SpaceIcon { name: "factory", search: "factory industry manufacture buildings places locations commerce map" },
-    SpaceIcon { name: "warehouse", search: "warehouse storage industry manufacture buildings places locations commerce map" },
-    SpaceIcon { name: "student", search: "student pupil graduate classroom teacher education school college university people school university college class learning study education" },
-    SpaceIcon { name: "book-open", search: "book-open book open *updated* reading reader novel story library office media objects read reading research library study knowledge" },
-    SpaceIcon { name: "chalkboard-teacher", search: "chalkboard-teacher chalkboard teacher blackboard whiteboard classroom education school college university map objects people" },
-    SpaceIcon { name: "article", search: "article reading writing journals periodicals text newspaper media objects" },
-    SpaceIcon { name: "newspaper", search: "newspaper reading writing journals periodicals media objects" },
-    SpaceIcon { name: "flask", search: "flask beaker science chemistry experiment erlenmeyer development nature objects" },
-    SpaceIcon { name: "test-tube", search: "test-tube test tube science chemistry experiment vial development nature health objects" },
-    SpaceIcon { name: "microscope", search: "microscope *new* science biology experiment magnify nature development objects health" },
-    SpaceIcon { name: "atom", search: "atom atomic nucleus nuclear reactor science physics electron automation react development nature" },
-    SpaceIcon { name: "dna", search: "dna double helix gene genetics health nature" },
-    SpaceIcon { name: "binoculars", search: "binoculars telescope glasses search find explore nature objects map" },
-    SpaceIcon { name: "paint-brush", search: "paint-brush paint brush colors color picker arts design editor objects" },
-    SpaceIcon { name: "pen-nib", search: "pen-nib pen nib ink write writing editing sign signature fountain pen illustrator design editor office" },
-    SpaceIcon { name: "pencil-line", search: "pencil-line pencil line write writing editing sign signature design editor office" },
-    SpaceIcon { name: "aperture", search: "aperture photography cameras pictures lens design media" },
-    SpaceIcon { name: "image-square", search: "image-square image square pictures photographs photography wallpapers gallery landscape media system" },
-    SpaceIcon { name: "film-slate", search: "film-slate film slate *updated* clapper movie media objects" },
-    SpaceIcon { name: "microphone-stage", search: "microphone-stage microphone stage audio recording music sound performance concert communication media system" },
-    SpaceIcon { name: "guitar", search: "guitar music instrument media objects" },
-    SpaceIcon { name: "piano-keys", search: "piano-keys piano keys music instrument keyboard media objects" },
-    SpaceIcon { name: "mask-happy", search: "mask-happy mask happy theater costume smile smiling thalia communication games" },
-    SpaceIcon { name: "scissors", search: "scissors *updated* cut snip clipboard design editor office system" },
-    SpaceIcon { name: "magic-wand", search: "magic-wand magic wand selection wizard games design objects" },
-    SpaceIcon { name: "brackets-curly", search: "brackets-curly brackets curly code curly brackets curly braces development editor" },
-    SpaceIcon { name: "cpu", search: "cpu processor microchip computer circuit development" },
-    SpaceIcon { name: "circuitry", search: "circuitry processor microchip computer circuit electronics motherboard development" },
-    SpaceIcon { name: "database", search: "database saved saving archived archiving archival hard disk storage hdd servers databases development system" },
-    SpaceIcon { name: "hard-drives", search: "hard-drives hard drives saved saving archived archiving archival hard disk storage hdd servers databases system" },
-    SpaceIcon { name: "cloud", search: "cloud serverless backup storage meteorology cloudy overcast system weather" },
-    SpaceIcon { name: "robot", search: "robot automaton artificial intelligence ai development objects ai automation bot assistant technology" },
-    SpaceIcon { name: "bug", search: "bug debug errors insect ladybug development nature" },
-    SpaceIcon { name: "git-branch", search: "git-branch git branch *updated* github vcs source control version control versioning branches development" },
-    SpaceIcon { name: "cube", search: "cube square box 3d volume blocks design games objects" },
-    SpaceIcon { name: "flow-arrow", search: "flow-arrow flow arrow *updated* flowchart arrowhead arrows design office" },
-    SpaceIcon { name: "shield", search: "shield badge security secured defense defended authentication authenticated guarded locked encrypted encryption system objects security privacy safe protected work" },
-    SpaceIcon { name: "money", search: "money cash dollars paper bills payment paying purchase commerce finance" },
-    SpaceIcon { name: "bank", search: "bank banking checking money savings deposit withdraw places locations finance map finance money banking accounts investing" },
-    SpaceIcon { name: "piggy-bank", search: "piggy-bank piggy bank savings deposit money coins finance objects" },
-    SpaceIcon { name: "chart-bar", search: "chart-bar chart bar graphs graphing charts statistics histogram analyze analysis finance office" },
-    SpaceIcon { name: "chart-pie-slice", search: "chart-pie-slice chart pie slice *updated* graphs graphing charts statistics circle analyze analysis finance office" },
-    SpaceIcon { name: "trend-up", search: "trend-up trend up graphs graphing charts statistics analyze analysis increase arrows finance office" },
-    SpaceIcon { name: "receipt", search: "receipt purchase money clipping expense commerce finance" },
-    SpaceIcon { name: "calculator", search: "calculator addition sum subtraction difference multiply multiplication product divide division divisor dividend quotient equals equality mathematics arithmetic + - ± × ÷ = development finance office objects" },
-    SpaceIcon { name: "scales", search: "scales measure balance law justice government commerce map objects" },
-    SpaceIcon { name: "gavel", search: "gavel judge justice legal law court hammer government commerce objects" },
-    SpaceIcon { name: "signature", search: "signature *updated* sign autograph verify communication office" },
-    SpaceIcon { name: "stethoscope", search: "stethoscope hospital medical medicine injury safety emergency doctor heart health objects" },
-    SpaceIcon { name: "hospital", search: "hospital *new* places locations medical medicine emergency doctor buildings map health" },
-    SpaceIcon { name: "first-aid-kit", search: "first-aid-kit first aid kit bandages medical medicine injury safety emergency doctor health health medical emergency care hospital" },
-    SpaceIcon { name: "pill", search: "pill capsule medicine rx pharmacy pharmacist pharmaceuticals prescription drugs health health medicine medication pharmacy medical" },
-    SpaceIcon { name: "syringe", search: "syringe needle hypodermic vaccine medicine doctor shot hospital health" },
-    SpaceIcon { name: "person-simple-run", search: "person-simple-run person simple run pedestrian running human woman man body transit transportation travel commuter user exercise map people health running cardio exercise fitness sport gym" },
-    SpaceIcon { name: "person-simple-swim", search: "person-simple-swim person simple swim *new* pedestrian swimming human woman man body sports exercise map people health" },
-    SpaceIcon { name: "person-simple-hike", search: "person-simple-hike person simple hike *new* pedestrian climbing mountaineering bouldering nature health map people hiking outdoors trail camping adventure" },
-    SpaceIcon { name: "medal", search: "medal ribbons winning victory awards rosette objects games" },
-    SpaceIcon { name: "basketball", search: "basketball sports nba games health objects" },
-    SpaceIcon { name: "soccer-ball", search: "soccer-ball soccer ball *updated* sports football mls games health objects" },
-    SpaceIcon { name: "tennis-ball", search: "tennis-ball tennis ball sports mlb games health objects" },
-    SpaceIcon { name: "football", search: "football sports american football nfl games health objects" },
-    SpaceIcon { name: "boxing-glove", search: "boxing-glove boxing glove *new* sports combat martial arts fight gym games health objects" },
-    SpaceIcon { name: "map-pin", search: "map-pin map pin maps places markers pins locations poi point of interest map" },
-    SpaceIcon { name: "navigation-arrow", search: "navigation-arrow navigation arrow location directions compass gps map" },
-    SpaceIcon { name: "bus", search: "bus vehicles automobile public transit transportation commuter traveling places locations map objects" },
-    SpaceIcon { name: "subway", search: "subway *new* vehicles underground train tunnel metro light rail public transit transportation commuter traveling places locations map objects" },
-    SpaceIcon { name: "tram", search: "tram vehicles subway railroad public transit transportation commuter light rail shipping traveling places locations map objects" },
-    SpaceIcon { name: "boat", search: "boat ferry ship cruise vehicles public transit transportation commuter traveling sailing places locations map objects" },
-    SpaceIcon { name: "bed", search: "bed hotels accommodations sleeping places locations medical hospital health map objects" },
-    SpaceIcon { name: "ticket", search: "ticket ticketstub movie ticket entry admissions events commerce map objects" },
-    SpaceIcon { name: "lighthouse", search: "lighthouse buildings nautical navigation boats ships safety map" },
-    SpaceIcon { name: "tree-evergreen", search: "tree-evergreen tree evergreen plants branches leaves pine conifer green environmental nature" },
-    SpaceIcon { name: "flower", search: "flower plants green environmental nature" },
-    SpaceIcon { name: "plant", search: "plant sprout vegan farm farming garden gardening commerce nature garden gardening plants home nature" },
-    SpaceIcon { name: "campfire", search: "campfire camping flame bonfire outdoors nature" },
-    SpaceIcon { name: "island", search: "island *new* geography beach ocean tropical palm vacation trip locations places map nature beach tropical vacation getaway travel" },
-    SpaceIcon { name: "cloud-sun", search: "cloud-sun cloud sun meteorology cloudy partly cloudy partly sunny weather" },
-    SpaceIcon { name: "cloud-rain", search: "cloud-rain cloud rain meteorology cloudy rainy raining stormy rainstorm weather" },
-    SpaceIcon { name: "snowflake", search: "snowflake meteorology snowy snowing snowstorm weather" },
-    SpaceIcon { name: "cactus", search: "cactus *updated* plants cacti desert western nature" },
-    SpaceIcon { name: "tea-bag", search: "tea-bag tea bag *new* drinks beverages sachet caffeine places locations bars restaurants food dining commerce map objects" },
-    SpaceIcon { name: "chef-hat", search: "chef-hat chef hat *new* cooking cuisine kitchen clothes clothing commerce objects" },
-    SpaceIcon { name: "pizza", search: "pizza fast food party places locations restaurants food dining commerce map" },
-    SpaceIcon { name: "hamburger", search: "hamburger fast food party places locations restaurants food dining commerce map" },
-    SpaceIcon { name: "bowl-food", search: "bowl-food bowl food ramen food meal eating restaurants dining locations commerce map objects" },
-    SpaceIcon { name: "carrot", search: "carrot food vegetable veggie groceries market commerce nature" },
-    SpaceIcon { name: "avocado", search: "avocado *new* food vegetable veggie fruit groceries market commerce nature" },
-    SpaceIcon { name: "bread", search: "bread *new* food meal bakery sandwich gluten loaf toast slice commerce map" },
-    SpaceIcon { name: "cake", search: "cake dessert birthday celebration event objects" },
-    SpaceIcon { name: "cookie", search: "cookie privacy dessert food dining map objects development" },
-    SpaceIcon { name: "ice-cream", search: "ice-cream ice cream food dessert cone commerce map objects" },
-    SpaceIcon { name: "popcorn", search: "popcorn food movies theater map commerce" },
-    SpaceIcon { name: "martini", search: "martini glass drinks beverages cocktails places locations bars restaurants food dining commerce map objects" },
-    SpaceIcon { name: "wine", search: "wine drinks beverages vineyard places locations bars restaurants food dining commerce map objects" },
-    SpaceIcon { name: "baby", search: "baby infant child children toddler people health kids children parenting family" },
-    SpaceIcon { name: "hand-heart", search: "hand-heart hand heart donation care emoji people" },
-    SpaceIcon { name: "cat", search: "cat pets animals kitty kitten nature" },
-    SpaceIcon { name: "dog", search: "dog pets animals puppy nature" },
-    SpaceIcon { name: "bird", search: "bird *updated* animals pets nature" },
-    SpaceIcon { name: "rabbit", search: "rabbit *new* hare fast animal nature" },
-    SpaceIcon { name: "horse", search: "horse animals equestrian chess knight sports games health nature" },
-    SpaceIcon { name: "fish", search: "fish animals pets food seafood restaurants dining nature commerce" },
-    SpaceIcon { name: "butterfly", search: "butterfly animals insects moth nature" },
-    SpaceIcon { name: "chat-circle", search: "chat-circle chat circle send sent messages messaging sms texting comment round bubble communication" },
-    SpaceIcon { name: "chats-circle", search: "chats-circle chats circle send sent messages messaging sms texting comment round bubble communication social messages chat communication friends" },
-    SpaceIcon { name: "address-book", search: "address-book address book contacts directory roledex communication" },
-    SpaceIcon { name: "megaphone", search: "megaphone bullhorn announcements loudspeaker broadcast communication objects" },
-    SpaceIcon { name: "bell-ringing", search: "bell-ringing bell ringing alarm notifications times timer clock schedule events ringer calls system" },
-    SpaceIcon { name: "clock", search: "clock times timer alarm schedule events watch system objects" },
-    SpaceIcon { name: "timer", search: "timer clock alarm schedule events stopwatch sports system objects" },
-    SpaceIcon { name: "clipboard-text", search: "clipboard-text clipboard text copy copied checklist office editor system" },
-    SpaceIcon { name: "archive", search: "archive saved saving archived archiving archival downloaded downloading office system archive storage old later saved" },
-    SpaceIcon { name: "file-text", search: "file-text file text documents files save write office editor" },
-    SpaceIcon { name: "tag-simple", search: "tag-simple tag simple tags hashtag labels sale sell price discount commerce development objects" },
-    SpaceIcon { name: "push-pin-simple", search: "push-pin-simple push pin simple favorites favorited pushpin office map objects" },
-    SpaceIcon { name: "check-circle", search: "check-circle check circle todo to-do task list checkbox round ok done system" },
-    SpaceIcon { name: "magnifying-glass", search: "magnifying-glass magnifying glass search find locate query inspect editor system" },
-    SpaceIcon { name: "crown", search: "crown *updated* king queen royalty monarch ruler leader chess games objects" },
-    SpaceIcon { name: "diamond", search: "diamond rectangle shapes polygons diamonds suits cards gambling casino gaming design games" },
-    SpaceIcon { name: "lightning", search: "lightning meteorology stormy thunderstorm thunderbolt charged charger charging power electricity flash weather system" },
-    SpaceIcon { name: "balloon", search: "balloon helium birthday party commerce objects" },
-    SpaceIcon { name: "smiley", search: "smiley face emoji happy grinning smiling communication people" },
-    SpaceIcon { name: "ghost", search: "ghost pac-man spirit scary halloween games objects" },
-    SpaceIcon { name: "skull", search: "skull death dead kill games" },
-    SpaceIcon { name: "alien", search: "alien ufo space flying saucer extra terrestrial sci-fi games" },
-    SpaceIcon { name: "peace", search: "peace love hippies peace sign symbols communication" },
-    SpaceIcon { name: "church", search: "church christ christianity cathedral religion worship map religion faith christian worship spiritual" },
-    SpaceIcon { name: "mosque", search: "mosque islam muslim religion worship map religion faith islam worship spiritual" },
-    SpaceIcon { name: "synagogue", search: "synagogue jewish judaism temple religion worship map religion faith judaism worship spiritual" },
-    SpaceIcon { name: "cross", search: "cross dagger crucifix christ christianity religion worship symbol design communication" },
-    SpaceIcon { name: "star-and-crescent", search: "star-and-crescent star and crescent islam muslim moon religion worship symbol communication people" },
-    SpaceIcon { name: "star-of-david", search: "star-of-david star of david judaism jewish hexagram religion worship symbol communication people" },
-    SpaceIcon { name: "hands-praying", search: "hands-praying hands praying emoji religion worship prayer thanks thank you people religion faith prayer gratitude spiritual" },
+    SpaceIcon {
+        name: "house",
+        search: "house homes buildings places locations map system home personal family household",
+    },
+    SpaceIcon {
+        name: "briefcase",
+        search: "briefcase suitcase valise baggage folders portfolio office objects work job office business career professional client",
+    },
+    SpaceIcon {
+        name: "user-circle",
+        search: "user-circle user circle person users profile account contact login people",
+    },
+    SpaceIcon {
+        name: "users-three",
+        search: "users-three users three user group team community people profiles accounts contacts friends social community family team people",
+    },
+    SpaceIcon {
+        name: "building-office",
+        search: "building-office building office *new* places locations company business buildings commerce map work job office company corporate business",
+    },
+    SpaceIcon {
+        name: "laptop",
+        search: "laptop computer notebook pc macbook development objects",
+    },
+    SpaceIcon {
+        name: "globe",
+        search: "globe world earth global planet circle round internationalization i18n languages country countries geography internet map",
+    },
+    SpaceIcon {
+        name: "books",
+        search: "books reading reader bookshelf library places locations office map media objects",
+    },
+    SpaceIcon {
+        name: "graduation-cap",
+        search: "graduation-cap graduation cap classroom teacher education school college university degree graduate hat map objects school university college learning study education",
+    },
+    SpaceIcon {
+        name: "palette",
+        search: "palette paint colors color picker arts design editor objects art design creative creativity illustration",
+    },
+    SpaceIcon {
+        name: "camera",
+        search: "camera photography pictures lens media system objects photo photography pictures creative travel",
+    },
+    SpaceIcon {
+        name: "music-notes",
+        search: "music-notes music notes songs audio playlist albums media music audio songs playlists entertainment",
+    },
+    SpaceIcon {
+        name: "code",
+        search: "code angle brackets angle braces snippets development editor coding programming developer engineering software dev",
+    },
+    SpaceIcon {
+        name: "terminal-window",
+        search: "terminal-window terminal window command line cli bash shell caret console development system terminal shell command line coding developer",
+    },
+    SpaceIcon {
+        name: "lightbulb",
+        search: "lightbulb flashlight bulbs lighting led energy idea system objects ideas inspiration brainstorm learn knowledge",
+    },
+    SpaceIcon {
+        name: "brain",
+        search: "brain mind mental health nature ideas thinking research knowledge ai intelligence",
+    },
+    SpaceIcon {
+        name: "barbell",
+        search: "barbell gym weights dumbbells strength training workout exercises fitness health gym workout fitness lifting weights exercise health",
+    },
+    SpaceIcon {
+        name: "heartbeat",
+        search: "heartbeat wellness healthy ecg ekg vitals monitor health system health wellness medical doctor hospital care",
+    },
+    SpaceIcon {
+        name: "bicycle",
+        search: "bicycle bikers bicycling cyclists transit transportation commuter exercises fitness health map objects",
+    },
+    SpaceIcon {
+        name: "trophy",
+        search: "trophy ribbons medals winning victory awards prize games objects wins achievements success goals sports",
+    },
+    SpaceIcon {
+        name: "airplane",
+        search: "airplane vehicles airports flights flying planes transit transportation traveling map objects travel trip vacation holiday flight flying",
+    },
+    SpaceIcon {
+        name: "suitcase-rolling",
+        search: "suitcase-rolling suitcase rolling suitcase luggage travel transportation map objects travel trip vacation holiday luggage",
+    },
+    SpaceIcon {
+        name: "map-trifold",
+        search: "map-trifold map trifold maps places locations cartography geography map travel trip journey explore navigation vacation",
+    },
+    SpaceIcon {
+        name: "compass",
+        search: "compass navigation directions maps safari apple map objects",
+    },
+    SpaceIcon {
+        name: "car-profile",
+        search: "car-profile car profile cars vehicles automobile transit transportation traveling map objects",
+    },
+    SpaceIcon {
+        name: "train",
+        search: "train vehicles subway light rail public transit transportation commuter traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "sailboat",
+        search: "sailboat *new* sailing ship vehicles transportation sports places locations map objects",
+    },
+    SpaceIcon {
+        name: "mountains",
+        search: "mountains *updated* hills outdoors terrain geology adventure nature map outdoors hiking nature adventure travel",
+    },
+    SpaceIcon {
+        name: "tent",
+        search: "tent camping outdoors tarp health objects nature map camping outdoors hiking nature adventure",
+    },
+    SpaceIcon {
+        name: "tree-palm",
+        search: "tree-palm tree palm tropical beach plants branches leaves green environmental nature beach tropical vacation holiday island summer",
+    },
+    SpaceIcon {
+        name: "waves",
+        search: "waves ocean tides surf nature weather beach ocean sea surf water vacation",
+    },
+    SpaceIcon {
+        name: "sun",
+        search: "sun day daytime daylight clear sunny sunshine light mode brightness lighten brighten nature system weather",
+    },
+    SpaceIcon {
+        name: "moon-stars",
+        search: "moon-stars moon stars night evening clear sleep snooze night mode dark mode astronomy stargazing constellation nature weather",
+    },
+    SpaceIcon {
+        name: "leaf",
+        search: "leaf plants trees branches leaves nodes green environmental nature",
+    },
+    SpaceIcon {
+        name: "flower-lotus",
+        search: "flower-lotus flower lotus plants green environmental spirituality nature",
+    },
+    SpaceIcon {
+        name: "paw-print",
+        search: "paw-print paw print pets pet store pet shop animals cat dog veterinarian nature commerce health pets animals dog cat veterinary",
+    },
+    SpaceIcon {
+        name: "coffee",
+        search: "coffee tea java beverages drinks cafe cup mug espresso cappuccino latte places locations bars restaurants food dining commerce objects map cafe break morning focus food drink",
+    },
+    SpaceIcon {
+        name: "fork-knife",
+        search: "fork-knife fork knife food meal eating restaurants dining utensils commerce map objects food restaurant dining recipes cooking meals",
+    },
+    SpaceIcon {
+        name: "cooking-pot",
+        search: "cooking-pot cooking pot stew kitchen steaming restaurants food dining objects commerce food cooking kitchen recipes meals",
+    },
+    SpaceIcon {
+        name: "shopping-bag",
+        search: "shopping-bag shopping bag ecommerce market basket cart buying checkout places locations commerce map objects shopping buy purchases retail store",
+    },
+    SpaceIcon {
+        name: "wallet",
+        search: "wallet money payment paying purchase commerce finance objects finance money budget personal spending",
+    },
+    SpaceIcon {
+        name: "chart-line-up",
+        search: "chart-line-up chart line up *updated* graphs graphing charts statistics analyze analysis stocks finance office finance investing stocks growth analytics business",
+    },
+    SpaceIcon {
+        name: "calendar-dots",
+        search: "calendar-dots calendar dots *new* dates times events schedule office system schedule planning events appointments productivity",
+    },
+    SpaceIcon {
+        name: "list-checks",
+        search: "list-checks list checks *updated* checklist todo office editor",
+    },
+    SpaceIcon {
+        name: "notebook",
+        search: "notebook notes note-taking memorandum journal diary logs logbook office editor",
+    },
+    SpaceIcon {
+        name: "folder",
+        search: "folder directory directories files folders office editor system files folder projects organization archive",
+    },
+    SpaceIcon {
+        name: "tray",
+        search: "tray inbox mailbox bin office communication system",
+    },
+    SpaceIcon {
+        name: "bookmark-simple",
+        search: "bookmark-simple bookmark simple reading reader novel story placeholder favorites favorited library office media objects",
+    },
+    SpaceIcon {
+        name: "star",
+        search: "star rate ratings favorites favorited communication map nature",
+    },
+    SpaceIcon {
+        name: "heart",
+        search: "heart wellness love healthy like favorites favorited suits cards gambling casino gaming emoji communication games health love favorites family relationship personal",
+    },
+    SpaceIcon {
+        name: "flag-pennant",
+        search: "flag-pennant flag pennant flags race sports team objects map system games",
+    },
+    SpaceIcon {
+        name: "target",
+        search: "target bullseye radar archery accuracy precision map objects goals focus objective priorities productivity",
+    },
+    SpaceIcon {
+        name: "rocket-launch",
+        search: "rocket-launch rocket launch *updated* spaceship flying blastoff deployment rocketship development map objects startup launch project side project goals",
+    },
+    SpaceIcon {
+        name: "fire",
+        search: "fire flame burning match lighter nature weather",
+    },
+    SpaceIcon {
+        name: "gift",
+        search: "gift presents holiday birthday commerce objects",
+    },
+    SpaceIcon {
+        name: "confetti",
+        search: "confetti tada party emoji communication",
+    },
+    SpaceIcon {
+        name: "trash-simple",
+        search: "trash-simple trash simple garbage remove delete destroy recycle recycling office system trash bin delete deleted junk cleanup",
+    },
+    SpaceIcon {
+        name: "lock-key",
+        search: "lock-key lock key padlock security secured authentication authenticated login locked encrypted encryption privacy private objects system security private secrets passwords vault",
+    },
+    SpaceIcon {
+        name: "game-controller",
+        search: "game-controller game controller gaming video games nintendo switch sony playstation microsoft xbox games media objects games gaming play entertainment fun",
+    },
+    SpaceIcon {
+        name: "headphones",
+        search: "headphones music audio listening media objects",
+    },
+    SpaceIcon {
+        name: "film-reel",
+        search: "film-reel film reel videography films movies recording media objects movies cinema video entertainment watch",
+    },
+    SpaceIcon {
+        name: "sparkle",
+        search: "sparkle star rate ratings favorites favorited communication nature",
+    },
+    SpaceIcon {
+        name: "rainbow",
+        search: "rainbow meteorology rainstorm arc pride lgbtq+ leprechaun weather",
+    },
+    SpaceIcon {
+        name: "buildings",
+        search: "buildings places locations company business commerce map",
+    },
+    SpaceIcon {
+        name: "office-chair",
+        search: "office-chair office chair furniture seat objects commerce",
+    },
+    SpaceIcon {
+        name: "desktop",
+        search: "desktop computer pc imac tower development objects",
+    },
+    SpaceIcon {
+        name: "presentation-chart",
+        search: "presentation-chart presentation chart whiteboard flipchart graphs graphing charts statistics analyze analysis meeting finance office",
+    },
+    SpaceIcon {
+        name: "handshake",
+        search: "handshake emoji deal agreement people commerce",
+    },
+    SpaceIcon {
+        name: "envelope",
+        search: "envelope mail email send sent message post letter communication",
+    },
+    SpaceIcon {
+        name: "phone-call",
+        search: "phone-call phone call calls calling ringing telephone landline talk communication system",
+    },
+    SpaceIcon {
+        name: "video-conference",
+        search: "video-conference video conference *new* video call zoom skype discord facetime meeting media system communication",
+    },
+    SpaceIcon {
+        name: "storefront",
+        search: "storefront shops shopping markets stores buildings places locations commerce map",
+    },
+    SpaceIcon {
+        name: "factory",
+        search: "factory industry manufacture buildings places locations commerce map",
+    },
+    SpaceIcon {
+        name: "warehouse",
+        search: "warehouse storage industry manufacture buildings places locations commerce map",
+    },
+    SpaceIcon {
+        name: "student",
+        search: "student pupil graduate classroom teacher education school college university people school university college class learning study education",
+    },
+    SpaceIcon {
+        name: "book-open",
+        search: "book-open book open *updated* reading reader novel story library office media objects read reading research library study knowledge",
+    },
+    SpaceIcon {
+        name: "chalkboard-teacher",
+        search: "chalkboard-teacher chalkboard teacher blackboard whiteboard classroom education school college university map objects people",
+    },
+    SpaceIcon {
+        name: "article",
+        search: "article reading writing journals periodicals text newspaper media objects",
+    },
+    SpaceIcon {
+        name: "newspaper",
+        search: "newspaper reading writing journals periodicals media objects",
+    },
+    SpaceIcon {
+        name: "flask",
+        search: "flask beaker science chemistry experiment erlenmeyer development nature objects",
+    },
+    SpaceIcon {
+        name: "test-tube",
+        search: "test-tube test tube science chemistry experiment vial development nature health objects",
+    },
+    SpaceIcon {
+        name: "microscope",
+        search: "microscope *new* science biology experiment magnify nature development objects health",
+    },
+    SpaceIcon {
+        name: "atom",
+        search: "atom atomic nucleus nuclear reactor science physics electron automation react development nature",
+    },
+    SpaceIcon {
+        name: "dna",
+        search: "dna double helix gene genetics health nature",
+    },
+    SpaceIcon {
+        name: "binoculars",
+        search: "binoculars telescope glasses search find explore nature objects map",
+    },
+    SpaceIcon {
+        name: "paint-brush",
+        search: "paint-brush paint brush colors color picker arts design editor objects",
+    },
+    SpaceIcon {
+        name: "pen-nib",
+        search: "pen-nib pen nib ink write writing editing sign signature fountain pen illustrator design editor office",
+    },
+    SpaceIcon {
+        name: "pencil-line",
+        search: "pencil-line pencil line write writing editing sign signature design editor office",
+    },
+    SpaceIcon {
+        name: "aperture",
+        search: "aperture photography cameras pictures lens design media",
+    },
+    SpaceIcon {
+        name: "image-square",
+        search: "image-square image square pictures photographs photography wallpapers gallery landscape media system",
+    },
+    SpaceIcon {
+        name: "film-slate",
+        search: "film-slate film slate *updated* clapper movie media objects",
+    },
+    SpaceIcon {
+        name: "microphone-stage",
+        search: "microphone-stage microphone stage audio recording music sound performance concert communication media system",
+    },
+    SpaceIcon {
+        name: "guitar",
+        search: "guitar music instrument media objects",
+    },
+    SpaceIcon {
+        name: "piano-keys",
+        search: "piano-keys piano keys music instrument keyboard media objects",
+    },
+    SpaceIcon {
+        name: "mask-happy",
+        search: "mask-happy mask happy theater costume smile smiling thalia communication games",
+    },
+    SpaceIcon {
+        name: "scissors",
+        search: "scissors *updated* cut snip clipboard design editor office system",
+    },
+    SpaceIcon {
+        name: "magic-wand",
+        search: "magic-wand magic wand selection wizard games design objects",
+    },
+    SpaceIcon {
+        name: "brackets-curly",
+        search: "brackets-curly brackets curly code curly brackets curly braces development editor",
+    },
+    SpaceIcon {
+        name: "cpu",
+        search: "cpu processor microchip computer circuit development",
+    },
+    SpaceIcon {
+        name: "circuitry",
+        search: "circuitry processor microchip computer circuit electronics motherboard development",
+    },
+    SpaceIcon {
+        name: "database",
+        search: "database saved saving archived archiving archival hard disk storage hdd servers databases development system",
+    },
+    SpaceIcon {
+        name: "hard-drives",
+        search: "hard-drives hard drives saved saving archived archiving archival hard disk storage hdd servers databases system",
+    },
+    SpaceIcon {
+        name: "cloud",
+        search: "cloud serverless backup storage meteorology cloudy overcast system weather",
+    },
+    SpaceIcon {
+        name: "robot",
+        search: "robot automaton artificial intelligence ai development objects ai automation bot assistant technology",
+    },
+    SpaceIcon {
+        name: "bug",
+        search: "bug debug errors insect ladybug development nature",
+    },
+    SpaceIcon {
+        name: "git-branch",
+        search: "git-branch git branch *updated* github vcs source control version control versioning branches development",
+    },
+    SpaceIcon {
+        name: "cube",
+        search: "cube square box 3d volume blocks design games objects",
+    },
+    SpaceIcon {
+        name: "flow-arrow",
+        search: "flow-arrow flow arrow *updated* flowchart arrowhead arrows design office",
+    },
+    SpaceIcon {
+        name: "shield",
+        search: "shield badge security secured defense defended authentication authenticated guarded locked encrypted encryption system objects security privacy safe protected work",
+    },
+    SpaceIcon {
+        name: "money",
+        search: "money cash dollars paper bills payment paying purchase commerce finance",
+    },
+    SpaceIcon {
+        name: "bank",
+        search: "bank banking checking money savings deposit withdraw places locations finance map finance money banking accounts investing",
+    },
+    SpaceIcon {
+        name: "piggy-bank",
+        search: "piggy-bank piggy bank savings deposit money coins finance objects",
+    },
+    SpaceIcon {
+        name: "chart-bar",
+        search: "chart-bar chart bar graphs graphing charts statistics histogram analyze analysis finance office",
+    },
+    SpaceIcon {
+        name: "chart-pie-slice",
+        search: "chart-pie-slice chart pie slice *updated* graphs graphing charts statistics circle analyze analysis finance office",
+    },
+    SpaceIcon {
+        name: "trend-up",
+        search: "trend-up trend up graphs graphing charts statistics analyze analysis increase arrows finance office",
+    },
+    SpaceIcon {
+        name: "receipt",
+        search: "receipt purchase money clipping expense commerce finance",
+    },
+    SpaceIcon {
+        name: "calculator",
+        search: "calculator addition sum subtraction difference multiply multiplication product divide division divisor dividend quotient equals equality mathematics arithmetic + - ± × ÷ = development finance office objects",
+    },
+    SpaceIcon {
+        name: "scales",
+        search: "scales measure balance law justice government commerce map objects",
+    },
+    SpaceIcon {
+        name: "gavel",
+        search: "gavel judge justice legal law court hammer government commerce objects",
+    },
+    SpaceIcon {
+        name: "signature",
+        search: "signature *updated* sign autograph verify communication office",
+    },
+    SpaceIcon {
+        name: "stethoscope",
+        search: "stethoscope hospital medical medicine injury safety emergency doctor heart health objects",
+    },
+    SpaceIcon {
+        name: "hospital",
+        search: "hospital *new* places locations medical medicine emergency doctor buildings map health",
+    },
+    SpaceIcon {
+        name: "first-aid-kit",
+        search: "first-aid-kit first aid kit bandages medical medicine injury safety emergency doctor health health medical emergency care hospital",
+    },
+    SpaceIcon {
+        name: "pill",
+        search: "pill capsule medicine rx pharmacy pharmacist pharmaceuticals prescription drugs health health medicine medication pharmacy medical",
+    },
+    SpaceIcon {
+        name: "syringe",
+        search: "syringe needle hypodermic vaccine medicine doctor shot hospital health",
+    },
+    SpaceIcon {
+        name: "person-simple-run",
+        search: "person-simple-run person simple run pedestrian running human woman man body transit transportation travel commuter user exercise map people health running cardio exercise fitness sport gym",
+    },
+    SpaceIcon {
+        name: "person-simple-swim",
+        search: "person-simple-swim person simple swim *new* pedestrian swimming human woman man body sports exercise map people health",
+    },
+    SpaceIcon {
+        name: "person-simple-hike",
+        search: "person-simple-hike person simple hike *new* pedestrian climbing mountaineering bouldering nature health map people hiking outdoors trail camping adventure",
+    },
+    SpaceIcon {
+        name: "medal",
+        search: "medal ribbons winning victory awards rosette objects games",
+    },
+    SpaceIcon {
+        name: "basketball",
+        search: "basketball sports nba games health objects",
+    },
+    SpaceIcon {
+        name: "soccer-ball",
+        search: "soccer-ball soccer ball *updated* sports football mls games health objects",
+    },
+    SpaceIcon {
+        name: "tennis-ball",
+        search: "tennis-ball tennis ball sports mlb games health objects",
+    },
+    SpaceIcon {
+        name: "football",
+        search: "football sports american football nfl games health objects",
+    },
+    SpaceIcon {
+        name: "boxing-glove",
+        search: "boxing-glove boxing glove *new* sports combat martial arts fight gym games health objects",
+    },
+    SpaceIcon {
+        name: "map-pin",
+        search: "map-pin map pin maps places markers pins locations poi point of interest map",
+    },
+    SpaceIcon {
+        name: "navigation-arrow",
+        search: "navigation-arrow navigation arrow location directions compass gps map",
+    },
+    SpaceIcon {
+        name: "bus",
+        search: "bus vehicles automobile public transit transportation commuter traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "subway",
+        search: "subway *new* vehicles underground train tunnel metro light rail public transit transportation commuter traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "tram",
+        search: "tram vehicles subway railroad public transit transportation commuter light rail shipping traveling places locations map objects",
+    },
+    SpaceIcon {
+        name: "boat",
+        search: "boat ferry ship cruise vehicles public transit transportation commuter traveling sailing places locations map objects",
+    },
+    SpaceIcon {
+        name: "bed",
+        search: "bed hotels accommodations sleeping places locations medical hospital health map objects",
+    },
+    SpaceIcon {
+        name: "ticket",
+        search: "ticket ticketstub movie ticket entry admissions events commerce map objects",
+    },
+    SpaceIcon {
+        name: "lighthouse",
+        search: "lighthouse buildings nautical navigation boats ships safety map",
+    },
+    SpaceIcon {
+        name: "tree-evergreen",
+        search: "tree-evergreen tree evergreen plants branches leaves pine conifer green environmental nature",
+    },
+    SpaceIcon {
+        name: "flower",
+        search: "flower plants green environmental nature",
+    },
+    SpaceIcon {
+        name: "plant",
+        search: "plant sprout vegan farm farming garden gardening commerce nature garden gardening plants home nature",
+    },
+    SpaceIcon {
+        name: "campfire",
+        search: "campfire camping flame bonfire outdoors nature",
+    },
+    SpaceIcon {
+        name: "island",
+        search: "island *new* geography beach ocean tropical palm vacation trip locations places map nature beach tropical vacation getaway travel",
+    },
+    SpaceIcon {
+        name: "cloud-sun",
+        search: "cloud-sun cloud sun meteorology cloudy partly cloudy partly sunny weather",
+    },
+    SpaceIcon {
+        name: "cloud-rain",
+        search: "cloud-rain cloud rain meteorology cloudy rainy raining stormy rainstorm weather",
+    },
+    SpaceIcon {
+        name: "snowflake",
+        search: "snowflake meteorology snowy snowing snowstorm weather",
+    },
+    SpaceIcon {
+        name: "cactus",
+        search: "cactus *updated* plants cacti desert western nature",
+    },
+    SpaceIcon {
+        name: "tea-bag",
+        search: "tea-bag tea bag *new* drinks beverages sachet caffeine places locations bars restaurants food dining commerce map objects",
+    },
+    SpaceIcon {
+        name: "chef-hat",
+        search: "chef-hat chef hat *new* cooking cuisine kitchen clothes clothing commerce objects",
+    },
+    SpaceIcon {
+        name: "pizza",
+        search: "pizza fast food party places locations restaurants food dining commerce map",
+    },
+    SpaceIcon {
+        name: "hamburger",
+        search: "hamburger fast food party places locations restaurants food dining commerce map",
+    },
+    SpaceIcon {
+        name: "bowl-food",
+        search: "bowl-food bowl food ramen food meal eating restaurants dining locations commerce map objects",
+    },
+    SpaceIcon {
+        name: "carrot",
+        search: "carrot food vegetable veggie groceries market commerce nature",
+    },
+    SpaceIcon {
+        name: "avocado",
+        search: "avocado *new* food vegetable veggie fruit groceries market commerce nature",
+    },
+    SpaceIcon {
+        name: "bread",
+        search: "bread *new* food meal bakery sandwich gluten loaf toast slice commerce map",
+    },
+    SpaceIcon {
+        name: "cake",
+        search: "cake dessert birthday celebration event objects",
+    },
+    SpaceIcon {
+        name: "cookie",
+        search: "cookie privacy dessert food dining map objects development",
+    },
+    SpaceIcon {
+        name: "ice-cream",
+        search: "ice-cream ice cream food dessert cone commerce map objects",
+    },
+    SpaceIcon {
+        name: "popcorn",
+        search: "popcorn food movies theater map commerce",
+    },
+    SpaceIcon {
+        name: "martini",
+        search: "martini glass drinks beverages cocktails places locations bars restaurants food dining commerce map objects",
+    },
+    SpaceIcon {
+        name: "wine",
+        search: "wine drinks beverages vineyard places locations bars restaurants food dining commerce map objects",
+    },
+    SpaceIcon {
+        name: "baby",
+        search: "baby infant child children toddler people health kids children parenting family",
+    },
+    SpaceIcon {
+        name: "hand-heart",
+        search: "hand-heart hand heart donation care emoji people",
+    },
+    SpaceIcon {
+        name: "cat",
+        search: "cat pets animals kitty kitten nature",
+    },
+    SpaceIcon {
+        name: "dog",
+        search: "dog pets animals puppy nature",
+    },
+    SpaceIcon {
+        name: "bird",
+        search: "bird *updated* animals pets nature",
+    },
+    SpaceIcon {
+        name: "rabbit",
+        search: "rabbit *new* hare fast animal nature",
+    },
+    SpaceIcon {
+        name: "horse",
+        search: "horse animals equestrian chess knight sports games health nature",
+    },
+    SpaceIcon {
+        name: "fish",
+        search: "fish animals pets food seafood restaurants dining nature commerce",
+    },
+    SpaceIcon {
+        name: "butterfly",
+        search: "butterfly animals insects moth nature",
+    },
+    SpaceIcon {
+        name: "chat-circle",
+        search: "chat-circle chat circle send sent messages messaging sms texting comment round bubble communication",
+    },
+    SpaceIcon {
+        name: "chats-circle",
+        search: "chats-circle chats circle send sent messages messaging sms texting comment round bubble communication social messages chat communication friends",
+    },
+    SpaceIcon {
+        name: "address-book",
+        search: "address-book address book contacts directory roledex communication",
+    },
+    SpaceIcon {
+        name: "megaphone",
+        search: "megaphone bullhorn announcements loudspeaker broadcast communication objects",
+    },
+    SpaceIcon {
+        name: "bell-ringing",
+        search: "bell-ringing bell ringing alarm notifications times timer clock schedule events ringer calls system",
+    },
+    SpaceIcon {
+        name: "clock",
+        search: "clock times timer alarm schedule events watch system objects",
+    },
+    SpaceIcon {
+        name: "timer",
+        search: "timer clock alarm schedule events stopwatch sports system objects",
+    },
+    SpaceIcon {
+        name: "clipboard-text",
+        search: "clipboard-text clipboard text copy copied checklist office editor system",
+    },
+    SpaceIcon {
+        name: "archive",
+        search: "archive saved saving archived archiving archival downloaded downloading office system archive storage old later saved",
+    },
+    SpaceIcon {
+        name: "file-text",
+        search: "file-text file text documents files save write office editor",
+    },
+    SpaceIcon {
+        name: "tag-simple",
+        search: "tag-simple tag simple tags hashtag labels sale sell price discount commerce development objects",
+    },
+    SpaceIcon {
+        name: "push-pin-simple",
+        search: "push-pin-simple push pin simple favorites favorited pushpin office map objects",
+    },
+    SpaceIcon {
+        name: "check-circle",
+        search: "check-circle check circle todo to-do task list checkbox round ok done system",
+    },
+    SpaceIcon {
+        name: "magnifying-glass",
+        search: "magnifying-glass magnifying glass search find locate query inspect editor system",
+    },
+    SpaceIcon {
+        name: "crown",
+        search: "crown *updated* king queen royalty monarch ruler leader chess games objects",
+    },
+    SpaceIcon {
+        name: "diamond",
+        search: "diamond rectangle shapes polygons diamonds suits cards gambling casino gaming design games",
+    },
+    SpaceIcon {
+        name: "lightning",
+        search: "lightning meteorology stormy thunderstorm thunderbolt charged charger charging power electricity flash weather system",
+    },
+    SpaceIcon {
+        name: "balloon",
+        search: "balloon helium birthday party commerce objects",
+    },
+    SpaceIcon {
+        name: "smiley",
+        search: "smiley face emoji happy grinning smiling communication people",
+    },
+    SpaceIcon {
+        name: "ghost",
+        search: "ghost pac-man spirit scary halloween games objects",
+    },
+    SpaceIcon {
+        name: "skull",
+        search: "skull death dead kill games",
+    },
+    SpaceIcon {
+        name: "alien",
+        search: "alien ufo space flying saucer extra terrestrial sci-fi games",
+    },
+    SpaceIcon {
+        name: "peace",
+        search: "peace love hippies peace sign symbols communication",
+    },
+    SpaceIcon {
+        name: "church",
+        search: "church christ christianity cathedral religion worship map religion faith christian worship spiritual",
+    },
+    SpaceIcon {
+        name: "mosque",
+        search: "mosque islam muslim religion worship map religion faith islam worship spiritual",
+    },
+    SpaceIcon {
+        name: "synagogue",
+        search: "synagogue jewish judaism temple religion worship map religion faith judaism worship spiritual",
+    },
+    SpaceIcon {
+        name: "cross",
+        search: "cross dagger crucifix christ christianity religion worship symbol design communication",
+    },
+    SpaceIcon {
+        name: "star-and-crescent",
+        search: "star-and-crescent star and crescent islam muslim moon religion worship symbol communication people",
+    },
+    SpaceIcon {
+        name: "star-of-david",
+        search: "star-of-david star of david judaism jewish hexagram religion worship symbol communication people",
+    },
+    SpaceIcon {
+        name: "hands-praying",
+        search: "hands-praying hands praying emoji religion worship prayer thanks thank you people religion faith prayer gratitude spiritual",
+    },
 ];
 
 pub fn svg(name: &str) -> Option<&'static str> {

@@ -208,11 +208,11 @@ impl TopBar {
         } else if self.pill_clock.started().is_some() && self.pill_fade_out.is_none() {
             self.pill_fade_out = Some(std::time::Instant::now());
         }
-        if let Some(out) = self.pill_fade_out {
-            if out.elapsed().as_millis() > 260 {
-                self.pill_clock.clear_stamp();
-                self.pill_fade_out = None;
-            }
+        if let Some(out) = self.pill_fade_out
+            && out.elapsed().as_millis() > 260
+        {
+            self.pill_clock.clear_stamp();
+            self.pill_fade_out = None;
         }
         let pill: Option<(f32, f32)> = self.pill_clock.started().map(|started| {
             let t = started.elapsed().as_secs_f32();
@@ -243,10 +243,10 @@ impl TopBar {
         // Toast: 150ms in, hold to 1.65s, 250ms out => 1.9s total (the glyph
         // morph — 150ms in, hold to 1.2s, 150ms back — ends earlier).
         const TOTAL_S: f32 = 1.9;
-        if let Some(at) = self.copied_at {
-            if at.elapsed().as_secs_f32() >= TOTAL_S {
-                self.copied_at = None;
-            }
+        if let Some(at) = self.copied_at
+            && at.elapsed().as_secs_f32() >= TOTAL_S
+        {
+            self.copied_at = None;
         }
         let Some(at) = self.copied_at else {
             self.copy_clock.stop();
@@ -885,7 +885,7 @@ impl Render for TopBar {
 #[cfg(test)]
 mod tests {
     use super::project_top_bar;
-    use crate::frame::{page_card_surface, PageCardSurface};
+    use crate::frame::{PageCardSurface, page_card_surface};
     use crate::state::{ExtensionAction, Tab, WindowState};
     use crate::theme::Theme;
 
