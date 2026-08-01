@@ -112,9 +112,19 @@ pub struct SavedTab {
     /// Decoded favicon PNG bytes pushed over FFI (None when the host has none).
     pub favicon_png: Option<Arc<Vec<u8>>>,
     pub space_id: Uuid,
-    pub is_loaded: bool,
-    /// The materialization is the window's current active tab.
-    pub is_active: bool,
+    /// The durable tab identity this row binds, when it has one. Rows created
+    /// for a URL that was never live carry `None`.
+    ///
+    /// This is the ONLY live-state fact the host pushes for a saved row.
+    /// "Loaded" and "active" are derived from it against `tabs` /
+    /// `active_tab_id` ([`WindowState::saved_is_loaded`],
+    /// [`WindowState::saved_is_active`]) rather than shipped: they used to be
+    /// computed host-side by joining TabStripModel with BookmarkModel, which
+    /// made them a CACHE of two authorities, obliging every mutation of either
+    /// to re-push both projections. Nothing expressed that obligation, so
+    /// removing a saved row dropped its live tab out of every section until a
+    /// space switch forced a full re-sync.
+    pub tab_id: Option<Uuid>,
     /// Persistent presentation stratum. Favorites remain here while unloaded;
     /// non-favorites render in the Saved section.
     pub is_favorite: bool,
@@ -850,10 +860,47 @@ impl WindowState {
     }
 
     /// The tabs belonging to space `id`, in host (registry) order. `tabs` is
-    /// the union of the displayed profile's spaces' tabs; every render site
-    /// that LISTS tabs filters through here (pure id-lookups stay on `tabs`).
+    /// the union of the displayed profile's spaces' tabs PLUS the profile's
+    /// favourites-host instances, which carry the nil space id and so belong
+    /// to no space; every render site that LISTS tabs filters through here
+    /// (pure id-lookups stay on `tabs`).
     pub fn tabs_for_space(&self, id: Uuid) -> impl Iterator<Item = &Tab> {
         self.tabs.iter().filter(move |tab| tab.space_id == id)
+    }
+
+    /// **The Today rule.** A live tab appears under Today when it is in this
+    /// space AND no durable row binds it. A saved tab may be materially live
+    /// (that is what makes its row read "loaded"), but it renders in exactly
+    /// one section, and that section is Saved.
+    ///
+    /// Derived here from the two projections, so removing a saved row brings
+    /// the tab it freed back to Today without another push, and the drop table
+    /// (`frame/drag.rs`) can hold its event sequences to the rule:
+    /// "un-favourite, then activate" leaves the row, so the tab would land in
+    /// Saved when the user aimed at Today.
+    pub fn today_tabs(&self, id: Uuid) -> impl Iterator<Item = &Tab> {
+        let bound: std::collections::HashSet<Uuid> = self
+            .saved_tabs
+            .iter()
+            .filter_map(|row| row.tab_id)
+            .collect();
+        self.tabs_for_space(id)
+            .filter(move |tab| !bound.contains(&tab.id))
+    }
+
+    /// A live WebContents currently materializes this saved row; the `−`
+    /// affordance unloads it.
+    ///
+    /// Favourite rows resolve here too: their live instance lives in the
+    /// profile's favourites host, and those tabs are pushed with the nil space
+    /// id, so they are in `tabs` without being in any space's list.
+    pub fn saved_is_loaded(&self, row: &SavedTab) -> bool {
+        row.tab_id
+            .is_some_and(|bound| self.tabs.iter().any(|tab| tab.id == bound))
+    }
+
+    pub fn saved_is_active(&self, row: &SavedTab) -> bool {
+        saved_row_is_active(row, self.active_tab_id)
     }
 
     /// The Saved section's on-screen rows for space `id`: the space's
@@ -892,7 +939,7 @@ impl WindowState {
     /// list.
     pub fn favorite_tiles(&self, id: Uuid) -> Vec<FavoriteTile> {
         let mut tiles: Vec<FavoriteTile> = self
-            .tabs_for_space(id)
+            .today_tabs(id)
             .filter(|tab| tab.is_pinned)
             .map(|tab| FavoriteTile::Live(tab.id))
             .collect();
@@ -1093,6 +1140,18 @@ fn space_saved_rows(saved: &[SavedTab], id: Uuid) -> impl Iterator<Item = (usize
         .filter(move |(_, row)| row.space_id == id && !row.is_favorite)
 }
 
+/// A saved row / favourite tile is ACTIVE when this window's displayed tab IS
+/// the instance the row binds. Per-window by construction: `active_tab_id` is
+/// the viewport's displayed tab, and two windows on one space can display
+/// different tabs, so this is never a property of the row alone.
+///
+/// Free-standing because the Saved rows and the Favourites grid reach it from
+/// different borrow positions; one function means they cannot drift into two
+/// rules.
+pub fn saved_row_is_active(row: &SavedTab, active_tab_id: Option<Uuid>) -> bool {
+    row.tab_id.is_some() && row.tab_id == active_tab_id
+}
+
 /// Pure core of [`WindowState::visible_saved_rows`] (unit-tested directly).
 fn visible_saved_rows(
     saved: &[SavedTab],
@@ -1209,8 +1268,7 @@ mod saved_tree_tests {
             url: String::new(),
             favicon_png: None,
             space_id: space,
-            is_loaded: false,
-            is_active: false,
+            tab_id: None,
             is_favorite: false,
             favorite_index: 0,
             icon: String::new(),
@@ -1459,5 +1517,146 @@ mod content_hole_rect_tests {
         let (_, _, w, h) = content_hole_rect(10.0, 10.0, 240.0);
         assert!(w >= 0);
         assert!(h >= 0);
+    }
+}
+
+/// The Today/Saved sectioning rule.
+#[cfg(test)]
+mod today_section_tests {
+    use super::*;
+
+    fn space() -> Uuid {
+        Uuid::from_u128(0xA)
+    }
+
+    fn tab(id: u128, space_id: Uuid) -> Tab {
+        Tab {
+            id: Uuid::from_u128(id),
+            title: String::new(),
+            url: String::new(),
+            favicon_url: None,
+            favicon_png: None,
+            is_pinned: false,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            split_group: 0,
+            is_reader: false,
+            space_id,
+        }
+    }
+
+    fn row(id: u128, space_id: Uuid, tab_id: Option<u128>, is_favorite: bool) -> SavedTab {
+        SavedTab {
+            id: Uuid::from_u128(id),
+            title: String::new(),
+            url: String::new(),
+            favicon_png: None,
+            space_id,
+            tab_id: tab_id.map(Uuid::from_u128),
+            is_favorite,
+            favorite_index: 0,
+            icon: String::new(),
+            is_folder: false,
+            depth: 0,
+        }
+    }
+
+    fn window(tabs: Vec<Tab>, saved: Vec<SavedTab>) -> WindowState {
+        let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
+        state.tabs = tabs;
+        state.saved_tabs = saved;
+        state.active_space_id = Some(space());
+        state
+    }
+
+    fn today_ids(state: &WindowState) -> Vec<Uuid> {
+        state.today_tabs(space()).map(|tab| tab.id).collect()
+    }
+
+    #[test]
+    fn a_live_tab_with_no_durable_row_is_in_today() {
+        let state = window(vec![tab(1, space())], Vec::new());
+        assert_eq!(today_ids(&state), vec![Uuid::from_u128(1)]);
+    }
+
+    #[test]
+    fn a_live_tab_bound_to_a_saved_row_renders_only_under_saved() {
+        // The rule itself. A saved tab may be materially live -- that is what
+        // makes its row read "loaded" -- but it occupies exactly one section.
+        let state = window(vec![tab(1, space())], vec![row(9, space(), Some(1), false)]);
+        assert!(today_ids(&state).is_empty());
+        assert!(state.saved_is_loaded(&state.saved_tabs[0]));
+    }
+
+    #[test]
+    fn removing_the_row_returns_the_tab_to_today_with_no_second_push() {
+        // Removing a saved row brings the tab it bound back to Today: Today is
+        // derived from the same two lists, so there is no push to forget.
+        let mut state = window(vec![tab(1, space())], vec![row(9, space(), Some(1), false)]);
+        assert!(today_ids(&state).is_empty());
+        state.saved_tabs.clear();
+        assert_eq!(today_ids(&state), vec![Uuid::from_u128(1)]);
+    }
+
+    #[test]
+    fn un_favouriting_alone_never_reaches_today() {
+        // Un-favouriting only moves the row out of the Favorites folder into
+        // the space's, so the row survives, and a surviving row means Saved. A
+        // drop in Today must REMOVE the row.
+        let mut state = window(vec![tab(1, space())], vec![row(9, space(), Some(1), true)]);
+        state.saved_tabs[0].is_favorite = false;
+        assert!(
+            today_ids(&state).is_empty(),
+            "clearing is_favorite must not be mistaken for reaching Today"
+        );
+    }
+
+    #[test]
+    fn a_favourites_host_instance_is_live_without_joining_any_space() {
+        // Favourite instances live in the profile favourites host and are
+        // pushed with the NIL space id, so they count as live for a row's
+        // loaded state while belonging to no space's Today list.
+        let state = window(
+            vec![tab(1, Uuid::nil())],
+            vec![row(9, space(), Some(1), true)],
+        );
+        assert!(today_ids(&state).is_empty());
+        assert!(state.saved_is_loaded(&state.saved_tabs[0]));
+    }
+
+    #[test]
+    fn an_unbound_row_is_never_loaded_or_active() {
+        let mut state = window(vec![tab(1, space())], vec![row(9, space(), None, false)]);
+        state.active_tab_id = Some(Uuid::from_u128(1));
+        assert!(!state.saved_is_loaded(&state.saved_tabs[0]));
+        assert!(!state.saved_is_active(&state.saved_tabs[0]));
+    }
+
+    #[test]
+    fn active_follows_this_windows_displayed_tab_not_the_hosts() {
+        // Per-window by construction: two windows on one space display
+        // different tabs, and each derives its own highlight from its own
+        // `active_tab_id`. The host pushes no per-row active bit at all.
+        let mut state = window(
+            vec![tab(1, space()), tab(2, space())],
+            vec![
+                row(9, space(), Some(1), false),
+                row(8, space(), Some(2), false),
+            ],
+        );
+        state.active_tab_id = Some(Uuid::from_u128(2));
+        assert!(!state.saved_is_active(&state.saved_tabs[0]));
+        assert!(state.saved_is_active(&state.saved_tabs[1]));
+    }
+
+    #[test]
+    fn a_row_in_another_space_still_holds_its_tab_out_of_this_today() {
+        // Binding is by TAB identity, not by space. A row that moved to
+        // another space's folder while its instance stayed put must not let
+        // the tab reappear in two sections at once.
+        let other = Uuid::from_u128(0xB);
+        let state = window(vec![tab(1, space())], vec![row(9, other, Some(1), false)]);
+        assert!(today_ids(&state).is_empty());
     }
 }

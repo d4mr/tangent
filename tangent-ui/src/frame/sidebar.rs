@@ -1096,8 +1096,14 @@ impl SidebarView {
         };
 
         let saved_for_drag = saved.clone();
-        let is_loaded = saved.is_loaded;
-        let is_active = saved.is_active;
+        // Derived, not pushed: "loaded" is this row's durable binding resolved
+        // against the live tab list, and "active" resolves it against what
+        // THIS window displays. Both read the same state every other section
+        // reads, so a bookmark change and a tab change are equally visible.
+        let (is_loaded, is_active) = {
+            let state = self.state.borrow();
+            (state.saved_is_loaded(saved), state.saved_is_active(saved))
+        };
         let control_id = saved.id;
         let mut row = components::sidebar_row(
             ElementId::Name(format!("saved-{}", saved.id).into()),
@@ -1807,7 +1813,7 @@ impl SidebarView {
         let (active_tab_id, tabs, saved_tabs, visible_saved, sidebar_width) = {
             let state = self.state.borrow();
             let tabs: Vec<crate::state::Tab> = space_id
-                .map(|id| state.tabs_for_space(id).cloned().collect())
+                .map(|id| state.today_tabs(id).cloned().collect())
                 .unwrap_or_default();
             // The Saved section's on-screen rows: the folder-collapse-aware
             // walk shared with the drag machine (state.rs), paired with row
@@ -1985,6 +1991,10 @@ impl SidebarView {
         saved_favorites.sort_by_key(|saved| saved.favorite_index);
         for saved in saved_favorites {
             let index = (saved.favorite_index as usize).min(favorites.len());
+            // A tile is lit when THIS window displays the instance its row
+            // binds. Derived from the same two facts the Saved rows use; the
+            // host no longer computes a per-tile `is_active`.
+            let is_active = crate::state::saved_row_is_active(&saved, active_tab_id);
             favorites.insert(
                 index,
                 FavoriteItem {
@@ -1993,7 +2003,7 @@ impl SidebarView {
                     url: saved.url,
                     favicon_png: saved.favicon_png,
                     is_loading: false,
-                    is_active: saved.is_active,
+                    is_active,
                 },
             );
         }
@@ -2660,7 +2670,7 @@ impl Render for SidebarView {
             let tabs: Vec<crate::state::Tab> = {
                 let state = self.state.borrow();
                 active_space_id
-                    .map(|id| state.tabs_for_space(id).cloned().collect())
+                    .map(|id| state.today_tabs(id).cloned().collect())
                     .unwrap_or_default()
             };
             let now = std::time::Instant::now();

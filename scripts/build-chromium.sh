@@ -116,14 +116,21 @@ for target in "${BUILD_TARGETS[@]}"; do
 done
 if [ "$building_chrome" -eq 1 ]; then
     TANGENT_APP_PATTERN="$CHROMIUM_SRC/$BUILD_DIR/Tangent.app"
-    wait_reported=0
+    # Announce the wait repeatedly, with the PIDs and how long it has been
+    # waiting. A silent wait looks the same as a hung build.
+    waited=0
     while pgrep -f "$TANGENT_APP_PATTERN" >/dev/null 2>&1; do
-        if [ "$wait_reported" -eq 0 ]; then
-            echo "Tangent is running; waiting before rebuilding its mmapped GPUI dylib..."
-            wait_reported=1
+        if [ $((waited % 15)) -eq 0 ]; then
+            running_pids="$(pgrep -f "$TANGENT_APP_PATTERN" | tr '\n' ' ')"
+            echo "Waiting ${waited}s for Tangent to quit before rebuilding its" \
+                 "mmapped GPUI dylib (PID(s): ${running_pids%% }). Quit it to continue." >&2
         fi
         sleep 5
+        waited=$((waited + 5))
     done
+    if [ "$waited" -gt 0 ]; then
+        echo "Tangent exited after ${waited}s; continuing." >&2
+    fi
 
     "$SCRIPT_DIR/build-ui.sh" --release
 

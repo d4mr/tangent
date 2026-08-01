@@ -141,7 +141,6 @@
 #include "tangent/browser/ui/views/tangent_palette_autocomplete_controller.h"
 #include "tangent/browser/ui/views/tangent_profile_scoped_key.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
-#include "tangent/browser/workspace/workspace_projection.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
@@ -4662,6 +4661,99 @@ void TangentBrowserView::SyncTabsToGpui() {
   // these once the walk finishes, so it never mutates observation mid-loop.
   std::vector<TabStripModel*> host_models;
 
+  // One serializer for every live tab this window can render, whichever host
+  // owns it. `space_id_bytes` is all-zero for the profile's FAVORITES host:
+  // those instances belong to no space, and Rust's per-space filter drops them
+  // from every Today list by construction while still counting them as LIVE
+  // when it derives whether a favourite row is loaded.
+  auto append_tab = [&](TabStripModel* model, int model_index,
+                        const std::array<uint8_t, 16>& space_id_bytes,
+                        const std::string& profile_key) {
+    content::WebContents* contents = model->GetWebContentsAt(model_index);
+    if (!contents || contents->IsBeingDestroyed()) {
+      return;
+    }
+    BoostTabHelper::CreateForWebContents(contents);
+
+    const base::Uuid tab_uuid = TangentTabId::GetOrCreate(contents);
+    GpuiTabInfo tab;
+    tab.id = TangentTabId::ToBytes(tab_uuid);
+    // The owning space: GPUI filters its renders to the active space and
+    // feeds the swipe's neighbor columns from the other tags.
+    tab.space_id = space_id_bytes;
+    const std::map<std::string, std::u16string>& custom_titles =
+        TabCustomTitles();
+    auto custom_it = custom_titles.find(
+        ProfileScopedProjectionKey(profile_key, tab_uuid.AsLowercaseString()));
+    if (custom_it != custom_titles.end() && !custom_it->second.empty()) {
+      tab.title = base::UTF16ToUTF8(custom_it->second);
+    } else {
+      tab.title = base::UTF16ToUTF8(contents->GetTitle());
+      if (tab.title.empty() || tab.title == "about:blank") {
+        std::string host(contents->GetVisibleURL().host());
+        tab.title = host.empty() ? "Untitled" : host;
+      }
+    }
+    tab.url = TangentDisplayUrl(contents->GetVisibleURL());
+    if (tab.url == "about:blank") {
+      tab.url.clear();
+    }
+    tab.is_pinned = model->IsTabPinned(model_index);
+    // Split grouping is projected directly from Chromium's TabInterface.
+    // FFI needs only a per-snapshot non-zero grouping key, not a durable id.
+    if (std::optional<split_tabs::SplitTabId> split =
+            model->GetTabAtIndex(model_index)->GetSplit()) {
+      auto [group, inserted] =
+          split_group_ids.try_emplace(*split, next_split_group_id);
+      tab.split_group = group->second;
+      if (inserted) {
+        ++next_split_group_id;
+      }
+    }
+    // Reader mode: reflect whether this tab's visible URL is a distiller
+    // view, so the GPUI reader toggle can light up for the active tab.
+    tab.is_reader =
+        dom_distiller::url_utils::IsDistilledPage(contents->GetVisibleURL());
+    tab.is_loading = contents->IsLoading();
+    // Audio: speaker icon (audible) / slashed speaker (muted). Audibility
+    // changes fire content::INVALIDATE_TYPE_AUDIO, which Browser maps to
+    // NotifyTabUIChanged(kAll) -> OnTabChangedAt -> SyncTabsToAllWindows,
+    // so no extra observer is needed here.
+    tab.is_audible = contents->IsCurrentlyAudible();
+    tab.is_muted = contents->IsAudioMuted();
+    // Favicon bitmap (Design B: bytes over FFI, since the embedded GPUI app
+    // has no HttpClient to fetch favicon URLs). Prefer the favicon
+    // controller's hi-res icon (largest local-DB bitmap, else the page's
+    // own declared touch/manifest-sized icon); the lookup is async and
+    // cached per host, so the NavigationEntry's 16-DIP pick stays the
+    // fallback and a tab never renders iconless while the first lookup
+    // runs.
+    if (favicon_controller_) {
+      tab.favicon_png = favicon_controller_->HiResFaviconPngFor(
+          Profile::FromBrowserContext(contents->GetBrowserContext()),
+          contents->GetLastCommittedURL(), contents, dark_favicon_background);
+    }
+    if (tab.favicon_png.empty()) {
+      if (content::NavigationEntry* entry =
+              contents->GetController().GetVisibleEntry()) {
+        const content::FaviconStatus& favicon = entry->GetFavicon();
+        if (favicon.valid && !favicon.image.IsEmpty()) {
+          tab.favicon_png =
+              FaviconPngForAppearance(favicon.image, dark_favicon_background);
+        }
+      }
+    }
+    // ACTIVE is per-window: the row backing what this window DISPLAYS —
+    // its viewport's displayed tab, which for an unfocused window sharing
+    // a space is intentionally NOT the host model's active tab. A tab
+    // lives in exactly one model, so pointer equality is exact.
+    if (contents == effective_active) {
+      active_tab_uuid = tab.id;
+      have_active = true;
+    }
+    tabs.push_back(std::move(tab));
+  };
+
   for (const workspace::SpaceRecord& space :
        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
     Profile* space_profile =
@@ -4689,125 +4781,47 @@ void TangentBrowserView::SyncTabsToGpui() {
       live_tab_ids.push_back(
           TangentTabId::GetOrCreate(contents).AsLowercaseString());
     }
-    std::set<std::string> saved_materialization_ids;
-    TangentSavedTabBridge* saved_bridge =
-        TangentSavedTabBridge::GetForProfile(space_profile);
-    if (saved_bridge) {
-      // Only this space's rows can materialize in this space host. Favorite
-      // instances live exclusively in the profile favorites host.
-      std::vector<TangentSavedTabBridge::Row> saved_rows =
-          saved_bridge->RowsForSpace(base::Uuid::ParseLowercase(space_id));
-      for (const TangentSavedTabBridge::Row& row : saved_rows) {
-        if (row.tab_id.is_valid()) {
-          saved_materialization_ids.insert(row.tab_id.AsLowercaseString());
-        }
-      }
-    }
-    std::optional<std::string> host_active_id;
-    if (content::WebContents* active = space_model->GetActiveWebContents()) {
-      host_active_id = TangentTabId::GetOrCreate(active).AsLowercaseString();
-    }
-    std::optional<workspace::TodayProjection> today_projection =
-        workspace::ProjectTodayTabs(live_tab_ids, saved_materialization_ids,
-                                    host_active_id);
-    CHECK(today_projection) << "invalid space-host tab identity projection";
-    const std::set<std::string> today_ids(
-        today_projection->ordered_tab_ids.begin(),
-        today_projection->ordered_tab_ids.end());
+    // Identity validity is C++'s own business and stays here: a host model
+    // that lists the same TangentTabId twice is a corrupt authority, not a
+    // rendering question. What used to follow -- filtering this list down to
+    // the Today SECTION by joining it against the space's saved rows -- has
+    // moved to Rust. That rule ("a live tab with a durable row renders only
+    // under Saved") is product logic with no Chromium content, and computing
+    // it here meant shipping a conclusion instead of a fact. See
+    // GpuiSavedTabInfo::tab_id.
+    CHECK_EQ(std::set<std::string>(live_tab_ids.begin(), live_tab_ids.end())
+                 .size(),
+             live_tab_ids.size())
+        << "duplicate TangentTabId in space host " << space_id;
     for (int model_index = 0; model_index < space_model->count();
          ++model_index) {
-      content::WebContents* contents =
-          space_model->GetWebContentsAt(model_index);
-      if (!contents || contents->IsBeingDestroyed()) {
-        continue;
-      }
-      BoostTabHelper::CreateForWebContents(contents);
+      append_tab(space_model, model_index,
+                 UuidBytesFromString(space.id.value()),
+                 space.profile_key.value());
+    }
+  }
 
-      // A saved tab may be materially live in the authoritative host while
-      // rendering exclusively in the Saved section. Saved GUID membership is
-      // durable lifecycle metadata, not a second live tab order. Filter only
-      // this GPUI Today projection; extensions and the host still see the live
-      // tab normally.
-      const base::Uuid tab_uuid = TangentTabId::GetOrCreate(contents);
-      if (!today_ids.contains(tab_uuid.AsLowercaseString())) {
-        continue;
-      }
-      GpuiTabInfo tab;
-      tab.id = TangentTabId::ToBytes(tab_uuid);
-      // The owning space: GPUI filters its renders to the active space and
-      // feeds the swipe's neighbor columns from the other tags.
-      tab.space_id = UuidBytesFromString(space.id.value());
-      const std::map<std::string, std::u16string>& custom_titles =
-          TabCustomTitles();
-      auto custom_it = custom_titles.find(ProfileScopedProjectionKey(
-          space.profile_key.value(), tab_uuid.AsLowercaseString()));
-      if (custom_it != custom_titles.end() && !custom_it->second.empty()) {
-        tab.title = base::UTF16ToUTF8(custom_it->second);
-      } else {
-        tab.title = base::UTF16ToUTF8(contents->GetTitle());
-        if (tab.title.empty() || tab.title == "about:blank") {
-          std::string host(contents->GetVisibleURL().host());
-          tab.title = host.empty() ? "Untitled" : host;
-        }
-      }
-      tab.url = TangentDisplayUrl(contents->GetVisibleURL());
-      if (tab.url == "about:blank") {
-        tab.url.clear();
-      }
-      tab.is_pinned = space_model->IsTabPinned(model_index);
-      // Split grouping is projected directly from Chromium's TabInterface.
-      // FFI needs only a per-snapshot non-zero grouping key, not a durable id.
-      if (std::optional<split_tabs::SplitTabId> split =
-              space_model->GetTabAtIndex(model_index)->GetSplit()) {
-        auto [group, inserted] =
-            split_group_ids.try_emplace(*split, next_split_group_id);
-        tab.split_group = group->second;
-        if (inserted) {
-          ++next_split_group_id;
-        }
-      }
-      // Reader mode: reflect whether this tab's visible URL is a distiller
-      // view, so the GPUI reader toggle can light up for the active tab.
-      tab.is_reader =
-          dom_distiller::url_utils::IsDistilledPage(contents->GetVisibleURL());
-      tab.is_loading = contents->IsLoading();
-      // Audio: speaker icon (audible) / slashed speaker (muted). Audibility
-      // changes fire content::INVALIDATE_TYPE_AUDIO, which Browser maps to
-      // NotifyTabUIChanged(kAll) -> OnTabChangedAt -> SyncTabsToAllWindows,
-      // so no extra observer is needed here.
-      tab.is_audible = contents->IsCurrentlyAudible();
-      tab.is_muted = contents->IsAudioMuted();
-      // Favicon bitmap (Design B: bytes over FFI, since the embedded GPUI app
-      // has no HttpClient to fetch favicon URLs). Prefer the favicon
-      // controller's hi-res icon (largest local-DB bitmap, else the page's
-      // own declared touch/manifest-sized icon); the lookup is async and
-      // cached per host, so the NavigationEntry's 16-DIP pick stays the
-      // fallback and a tab never renders iconless while the first lookup
-      // runs.
-      if (favicon_controller_) {
-        tab.favicon_png = favicon_controller_->HiResFaviconPngFor(
-            Profile::FromBrowserContext(contents->GetBrowserContext()),
-            contents->GetLastCommittedURL(), contents, dark_favicon_background);
-      }
-      if (tab.favicon_png.empty()) {
-        if (content::NavigationEntry* entry =
-                contents->GetController().GetVisibleEntry()) {
-          const content::FaviconStatus& favicon = entry->GetFavicon();
-          if (favicon.valid && !favicon.image.IsEmpty()) {
-            tab.favicon_png =
-                FaviconPngForAppearance(favicon.image, dark_favicon_background);
-          }
-        }
-      }
-      // ACTIVE is per-window: the row backing what this window DISPLAYS —
-      // its viewport's displayed tab, which for an unfocused window sharing
-      // a space is intentionally NOT the host model's active tab. A tab
-      // lives in exactly one model, so pointer equality is exact.
-      if (contents == effective_active) {
-        active_tab_uuid = tab.id;
-        have_active = true;
-      }
-      tabs.push_back(std::move(tab));
+  // The profile FAVORITES hosts. A favourite's live instance never sits in a
+  // space host, so without this pass Rust
+  // would have no way to tell a loaded favourite from an unloaded one -- which
+  // is exactly the `is_loaded` bit C++ used to compute and ship. Tagged with
+  // the nil space id: no space's Today list can contain them.
+  for (const auto& [profile_key, space_profile] : space_profiles) {
+    if (!space_profile) {
+      continue;
+    }
+    // Lookup only -- projecting must never create a host.
+    Browser* favorites_host =
+        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+            space_profile);
+    if (!favorites_host) {
+      continue;
+    }
+    TabStripModel* favorites_model = favorites_host->tab_strip_model();
+    host_models.push_back(favorites_model);
+    for (int index = 0; index < favorites_model->count(); ++index) {
+      append_tab(favorites_model, index, std::array<uint8_t, 16>{},
+                 profile_key);
     }
   }
 
@@ -5193,8 +5207,9 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
   //     so each space's slice re-emits them tagged with that space id (the
   //     wire stays space-keyed; membership/order authority stays the single
   //     folder walk). Their LIVE instance exists only in the profile's
-  //     FAVORITES host: is_active = this viewport's DISPLAYED tab IS that
-  //     instance — identical across the profile's space slices by construction.
+  //     FAVORITES host, which SyncTabsToGpui pushes under the nil space id;
+  //     whether such a row is loaded or active is derived in Rust from that
+  //     list rather than resolved here.
   //  2. the committed space's folder depth-first and FLAT, folder rows
   //     included (`is_folder` + `depth` carry the tree given the push
   //     order). These rows are never favorites — the
@@ -5223,51 +5238,13 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
     if (rows.empty()) {
       continue;
     }
-    Browser* space_host =
-        TangentWorkspaceService::GetInstance()->SpaceHostBrowser(
-            space.id.value());
-    TabStripModel* space_model =
-        space_host ? space_host->tab_strip_model() : nullptr;
-    // Favorite instances live in the profile's favorites host. Lookup only — never creates.
-    Browser* favorites_host =
-        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
-            space_profile);
-    TabStripModel* favorites_model =
-        favorites_host ? favorites_host->tab_strip_model() : nullptr;
-    // The favorite-tile active rule: the tile is lit iff THIS viewport's
-    // displayed tab IS the favorite's live instance.
-    const std::string displayed_tab_id =
-        viewport_id_.empty()
-            ? std::string()
-            : TangentWorkspaceService::GetInstance()->DisplayedTabId(
-                  viewport_id_);
-    std::vector<std::string> live_order;
-    std::optional<std::string> active_live_tab_id;
-    // Saved-row active state is per-WINDOW: it resolves against what this
-    // viewport displays (its displayed tab), not the host model's active tab
-    // — another window sharing the space may display a different tab
-    //. Pointer equality only
-    // matches inside the displayed space's model; other spaces publish no
-    // active row, which ProjectSavedMaterializations treats as valid.
-    content::WebContents* displayed_active = EffectiveActiveWebContents();
-    for (int index = 0; space_model && index < space_model->count(); ++index) {
-      content::WebContents* contents = space_model->GetWebContentsAt(index);
-      if (!contents || contents->IsBeingDestroyed()) {
-        continue;
-      }
-      const std::string tab_id =
-          TangentTabId::GetOrCreate(contents).AsLowercaseString();
-      live_order.push_back(tab_id);
-      if (contents == displayed_active) {
-        active_live_tab_id = tab_id;
-      }
-    }
-    std::vector<workspace::SavedMaterializationInput> bindings;
-    // saved[] index per binding: folder rows carry no materialization
-    // binding, so the projection results map back through this.
-    std::vector<size_t> binding_rows;
-    bindings.reserve(rows.size());
-    binding_rows.reserve(rows.size());
+    // No host model is read here anymore. Whether a row's bound tab is LIVE,
+    // and whether it is the tab this window DISPLAYS, are both derived in Rust
+    // from the pushed tab list and the pushed active id -- the same two facts
+    // that already cross the wire for every other purpose. Deriving them here
+    // meant this function had to re-run whenever a TabStripModel changed AND
+    // SyncTabsToGpui had to re-run whenever a BookmarkModel changed. Neither
+    // obligation was expressible at a call site, so both were violated.
     uint32_t favorite_count = 0;
     for (const TangentSavedTabBridge::Row& row : rows) {
       GpuiSavedTabInfo info;
@@ -5302,44 +5279,14 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
       info.is_favorite = row.is_favorite;
       if (info.is_favorite) {
         info.favorite_index = favorite_count++;
-        // Favorites resolve OUTSIDE the space-host projection: the live
-        // instance is the profile's favorites-host tab, and the tile is active
-        // iff this viewport DISPLAYS that instance. Pure read of durable identity against the exact host
-        // models.
-        const bool live = row.tab_id.is_valid() &&
-                          FindTabByUuidInModel(favorites_model, row.tab_id);
-        info.is_loaded = live;
-        info.is_active = live && !displayed_tab_id.empty() &&
-                         displayed_tab_id == row.tab_id.AsLowercaseString();
-        saved.push_back(std::move(info));
-        continue;
       }
-      // Projection is a pure read of the durable identity binding plus the
-      // exact host model. URL matching is ambiguous and must never repair
-      // state from a Sync function.
-      std::optional<std::string> materialized_tab_id;
+      // THE fact this row contributes about live state: which durable tab
+      // identity it binds, if any. Resolving that identity against a host
+      // model -- the old is_loaded/is_active -- is Rust's job now.
       if (row.tab_id.is_valid()) {
-        content::WebContents* materialization =
-            FindTabByUuidInModel(space_model, row.tab_id);
-        if (materialization) {
-          materialized_tab_id =
-              TangentTabId::GetOrCreate(materialization).AsLowercaseString();
-        }
+        info.tab_id = UuidBytesFromString(row.tab_id.AsLowercaseString());
       }
-      binding_rows.push_back(saved.size());
-      bindings.push_back(
-          {row.saved_id.AsLowercaseString(), materialized_tab_id});
       saved.push_back(std::move(info));
-    }
-    std::optional<std::vector<workspace::SavedMaterializationProjection>>
-        projection = workspace::ProjectSavedMaterializations(
-            live_order, bindings, active_live_tab_id);
-    CHECK(projection) << "invalid saved materialization projection for space "
-                      << space.id.value();
-    CHECK_EQ(projection->size(), bindings.size());
-    for (size_t index = 0; index < projection->size(); ++index) {
-      saved[binding_rows[index]].is_loaded = (*projection)[index].is_loaded;
-      saved[binding_rows[index]].is_active = (*projection)[index].is_active;
     }
   }
   SetSavedTabsGpuiMac(gpui_handle_, saved);

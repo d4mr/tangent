@@ -1322,6 +1322,44 @@ pub(crate) fn island_shadow_surface(
     )
 }
 
+/// Paints the square-minus-quarter-circle a rounded rect leaves uncovered in
+/// each of its corners — and nothing else.
+///
+/// A rect inflated by `radius` on every side, given outer corner radius
+/// `2 * radius` and a `radius`-thick border, has its inner edge exactly on the
+/// original rounded rect: both arcs are concentric, so the border annulus is
+/// precisely the four uncovered corner regions.
+///
+/// It must be a BORDER and not a fill. A `radius` square dropped in the corner
+/// covers the notch too, but it also covers the quarter-circle the rounded
+/// rect already paints. Against an opaque surface that is invisible; the
+/// moment the surface is translucent that region composites its alpha twice
+/// and reads as a dark chip — which is exactly how it was reported. Covering a
+/// hole and double-covering a filled area are the same code, and the only
+/// difference is whether anything is behind.
+///
+/// Clip the result to the rect's top- or bottom-`radius` slice to take one
+/// pair of corners; the middle of that slice falls inside the inner rect,
+/// where a border paints nothing.
+fn corner_notch_ring(radius: gpui::Pixels, color: gpui::Hsla) -> gpui::Div {
+    let r: f32 = radius.into();
+    let mut ring = div()
+        .absolute()
+        .left(-radius)
+        .right(-radius)
+        .top(-radius)
+        .bottom(-radius)
+        .rounded(px(r * 2.0))
+        .border_color(color);
+    let border_width: gpui::AbsoluteLength = radius.into();
+    let style = ring.style();
+    style.border_widths.top = Some(border_width);
+    style.border_widths.bottom = Some(border_width);
+    style.border_widths.left = Some(border_width);
+    style.border_widths.right = Some(border_width);
+    ring
+}
+
 /// Discrete space-switch slide: one duration paces BOTH consumers of
 /// `WindowState::space_slide` — the root's color travel below and the sidebar
 /// sheet's positional two-column slide (frame/sidebar.rs), so motion and color
@@ -1865,10 +1903,11 @@ impl Render for BrowserFrame {
                 )
             })
             // Bottom-corner mask around the content hole, painted FIRST. The
-            // card's top corners belong to the page-coloured URL strip; the
-            // content seam is square, so only the two bottom notches exist.
-            // A border ring inflated by the radius has its inner edge exactly
-            // on the native circular clip and paints those notches frame-color.
+            // card's top corners belong to the page-coloured URL strip (they
+            // get the same treatment on the strip's own rect, below); the
+            // content seam is square, so only the two bottom notches exist
+            // here. [`corner_notch_ring`] has its inner edge exactly on the
+            // native circular clip and paints those notches frame-color.
             //
             // The ring geometry uses the SAME integer rect sent to native
             // layout (floor origin / ceil far edges), while an outer clip uses
@@ -1876,24 +1915,6 @@ impl Render for BrowserFrame {
             // translucent frame gutters. This removes the stale-rect wedge at
             // the bottom-right on fractional window/sidebar geometry.
             .child({
-                let r: f32 = radius.into();
-                let make_ring = |color: gpui::Hsla| {
-                    let mut ring = div()
-                        .absolute()
-                        .left(-radius)
-                        .right(-radius)
-                        .top(-radius)
-                        .bottom(-radius)
-                        .rounded(px(r * 2.0))
-                        .border_color(color);
-                    let border_width: gpui::AbsoluteLength = radius.into();
-                    let style = ring.style();
-                    style.border_widths.top = Some(border_width);
-                    style.border_widths.bottom = Some(border_width);
-                    style.border_widths.left = Some(border_width);
-                    style.border_widths.right = Some(border_width);
-                    ring
-                };
                 let content_top = edge + bar_height;
                 let (native_x, native_y, native_w, native_h) = crate::state::content_hole_rect(
                     f32::from(viewport_size.width),
@@ -1932,7 +1953,7 @@ impl Render for BrowserFrame {
                                     .top(-native_bottom_slice_top)
                                     .w(native_w)
                                     .h(native_h)
-                                    .child(make_ring(bottom_color)),
+                                    .child(corner_notch_ring(radius, bottom_color)),
                             ),
                     )
                     .into_any_element()
@@ -2043,44 +2064,47 @@ impl Render for BrowserFrame {
                     .top_0()
                     .right(edge)
                     .h(edge + bar_height)
-                    // The card's TOP corner notches, painted BEHIND the strip.
+                    // Top-corner mask, the mirror of the content hole's bottom
+                    // one. The URL strip rounds its own top corners, and this
+                    // wrapper has no fill, so each corner leaves a
+                    // square-minus-quarter-circle with NOTHING behind it: on a
+                    // translucent frame it reads as a see-through hole.
                     //
-                    // The URL strip is the card's cap and rounds its own outer
-                    // top corners (frame/top_bar.rs). Rounding leaves the
-                    // little square-minus-quarter-circle OUTSIDE each arc
-                    // unpainted, and nothing else covers it — so the window
-                    // stayed transparent there and the desktop showed through
-                    // the top two corners. It only
-                    // became visible when the strip stopped being frame-
-                    // coloured and became PAGE-coloured: before that the gap
-                    // was frame-on-frame and invisible.
-                    //
-                    // Only the notches are filled, deliberately — a full-width
-                    // backing behind the strip would sit between the strip and
-                    // the blur backdrop, and on the empty state and the new-
-                    // space draft (where the card is Glass) that would cancel
-                    // exactly the transparency those surfaces are supposed to
-                    // pick up. Outside the card is frame in every state; inside
-                    // it is whatever the card is.
-                    //
-                    // Each square is `radius` on a side at the strip's top
-                    // edge; the strip's own arc paints over the quarter-circle,
-                    // leaving precisely the notch. The fill is sliced from the
-                    // window-space frame gradient at those exact window-ys, so
-                    // it matches the gutter above and the sidebar beside it
-                    // rather than approximating them.
-                    .children([true, false].map(|left| {
-                        let notch = div()
+                    // The earlier patch here was a `radius` square of frame
+                    // colour, which fills the notch but also lays a second
+                    // translucent layer over the quarter-circle the strip
+                    // already paints — the doubled alpha is the dark corner
+                    // chip. [`corner_notch_ring`] paints the notch and only
+                    // the notch; clipped to the strip's top-`radius` slice it
+                    // covers exactly this pair of corners.
+                    .child(
+                        div()
                             .absolute()
+                            .left_0()
+                            .right_0()
                             .top(edge)
-                            .size(radius)
-                            .bg(theme.frame_fill_band(edge, edge + radius, viewport_height));
-                        if left {
-                            notch.left_0()
-                        } else {
-                            notch.right_0()
-                        }
-                    }))
+                            .h(radius)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top_0()
+                                    .h(bar_height)
+                                    .child(corner_notch_ring(radius, {
+                                        // A border takes one solid colour, so
+                                        // sample the window gradient at the
+                                        // notch band's midpoint — the same
+                                        // single-sample approach the bottom
+                                        // ring takes, and over `radius` the
+                                        // gradient moves imperceptibly.
+                                        let h = f32::from(viewport_height).max(1.0);
+                                        let mid = f32::from(edge) + f32::from(radius) * 0.5;
+                                        theme.frame_color_at(mid / h)
+                                    })),
+                            ),
+                    )
                     .child(self.top_bar.clone())
                     .children(draft_open.then(|| {
                         div()
@@ -2282,7 +2306,7 @@ impl Render for BrowserFrame {
                 // `state.tabs` is the whole profile's union, space-tagged.
                 let tabs: Vec<crate::state::Tab> = state
                     .active_space_id
-                    .map(|id| state.tabs_for_space(id).cloned().collect())
+                    .map(|id| state.today_tabs(id).cloned().collect())
                     .unwrap_or_default();
                 (tabs, state.saved_tabs.clone())
             };
@@ -2596,6 +2620,11 @@ mod draft_presentation_tests {
                     crate::oklch::Oklch::from_hsla(island).l
                         > crate::oklch::Oklch::from_hsla(resolved.frame_base).l,
                     "{appearance:?} at glass {glass}: plate must be lighter than the frame"
+                );
+                // The card still lets the desktop through.
+                assert!(
+                    (island.a - (1.0 - 0.82 * glass)).abs() < 1e-6,
+                    "{appearance:?} at glass {glass}: plate must keep the Glass alpha"
                 );
             }
         }

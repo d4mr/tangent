@@ -233,10 +233,18 @@ struct GpuiSavedTabInfo {
   std::string url;
   std::vector<uint8_t> favicon_png;  // empty when none
   std::array<uint8_t, 16> space_id{};
-  // Load/unload lifecycle: loaded = a live WebContents materializes this saved
-  // tab; active = that materialization is the window's current active tab.
-  bool is_loaded = false;
-  bool is_active = false;
+  // The DURABLE tab identity this row binds (all-zero when the row binds
+  // nothing). A FACT, not a conclusion: whether that identity is currently
+  // live, and whether it is the tab this window displays, are both derived in
+  // Rust from the pushed tab list and the pushed active id.
+  //
+  // This field replaced `is_loaded`/`is_active`, which were computed here by
+  // joining TabStripModel against BookmarkModel. A join shipped over the wire
+  // is a cache, and every C++ site that mutated EITHER input then had to
+  // remember to re-push BOTH projections. One of them (the saved-tab observer)
+  // did not, so removing a saved row left its live tab in no section at all
+  // until a space switch forced a full re-sync.
+  std::array<uint8_t, 16> tab_id{};
   bool is_favorite = false;
   uint32_t favorite_index = 0;
   // Folder projection (appended LAST — append-only ABI): the row is a user

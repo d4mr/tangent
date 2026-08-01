@@ -8,7 +8,6 @@ source_set("workspace_core") {
     "profile_restore_gate.h",
     "workspace_coordinator.cc",
     "workspace_coordinator.h",
-    "workspace_projection.h",
     "workspace_state.cc",
     "workspace_state.h",
   ]
@@ -22,7 +21,6 @@ source_set("unit_tests") {
     "profile_restore_gate_unittest.cc",
     "workspace_coordinator_interleaving_unittest.cc",
     "workspace_coordinator_unittest.cc",
-    "workspace_projection_unittest.cc",
     "workspace_state_unittest.cc",
   ]
 

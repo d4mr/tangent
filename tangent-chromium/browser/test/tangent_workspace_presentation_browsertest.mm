@@ -2860,4 +2860,97 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 }  // namespace
+
+// The section rule itself (Today = live AND unbound) lives in Rust now and is
+// unit-tested there (`today_section_tests`). What this covers is the half Rust
+// cannot see: that the emitted events actually reach that state.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DroppingADurableRowInTodayLeavesALiveTabAndNoRow) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* space_host = AddBoundSpace(space_id);
+  ASSERT_NE(space_host, nullptr);
+  SelectSpace(space_id);
+
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->profile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(bridge->ready());
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+
+  // Two rows in the same space: one plain saved row, one promoted to a
+  // favourite. Both are dropped into Today by the same pair of events.
+  const std::string saved_tab = AddTab(space_host, /*foreground=*/false,
+                                       GURL("https://saved-to-today.example/"));
+  const std::string favorite_tab = AddTab(
+      space_host, /*foreground=*/false, GURL("https://fav-to-today.example/"));
+  const base::Uuid saved_tab_uuid = base::Uuid::ParseLowercase(saved_tab);
+  const base::Uuid favorite_tab_uuid = base::Uuid::ParseLowercase(favorite_tab);
+
+  const base::Uuid saved_row =
+      bridge
+          ->AddRow(space_uuid, "Test space",
+                   GURL("https://saved-to-today.example/"), u"Saved row",
+                   std::nullopt, saved_tab_uuid)
+          .value();
+  const base::Uuid favorite_row =
+      bridge
+          ->AddRow(space_uuid, "Test space",
+                   GURL("https://fav-to-today.example/"), u"Favourite row",
+                   std::nullopt, favorite_tab_uuid)
+          .value();
+  base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
+  service_->SetFavorite(space_id, favorite_row.AsLowercaseString(),
+                        favorite_tab, /*favorite=*/true,
+                        favorited.GetCallback());
+  ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
+
+  Browser* favorites_host =
+      TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
+          browser()->profile());
+  ASSERT_NE(favorites_host, nullptr);
+  // Precondition, so a later assertion cannot pass because the favourite was
+  // never in the favourites host to begin with.
+  ASSERT_NE(TangentTabId::FindInModel(favorites_host->tab_strip_model(),
+                                      favorite_tab_uuid),
+            nullptr);
+
+  // The exact pair `frame/drag.rs` emits for DurableDropAction::
+  // MaterializeThenUnsave, in order, for each source in turn.
+  const auto drop_in_today = [&](const base::Uuid& row) {
+    base::DictValue activated;
+    activated.Set("type", "saved_tab_activated");
+    activated.Set("saved_id", row.AsLowercaseString());
+    view_->OnGpuiEvent(EventJson(std::move(activated)));
+    base::DictValue removed;
+    removed.Set("type", "saved_tab_removed");
+    removed.Set("saved_id", row.AsLowercaseString());
+    view_->OnGpuiEvent(EventJson(std::move(removed)));
+    base::RunLoop().RunUntilIdle();
+  };
+  drop_in_today(saved_row);
+  drop_in_today(favorite_row);
+
+  // The durable rows are gone. A surviving row is what put the tab back under
+  // Saved: Today membership is "live AND unbound", so un-favouriting alone --
+  // the sequence this used to emit for the tile -- moves the row between
+  // folders and leaves the tab exactly where the user did not want it.
+  EXPECT_FALSE(bridge->RowForSavedId(space_uuid, saved_row).has_value());
+  EXPECT_FALSE(bridge->RowForSavedId(space_uuid, favorite_row).has_value());
+
+  // Both instances are live in the SPACE host. The favourite's demotion out of
+  // the favourites host is part of the removal transaction; nothing else
+  // performs it, which is why removal alone is the whole gesture.
+  EXPECT_NE(
+      TangentTabId::FindInModel(space_host->tab_strip_model(), saved_tab_uuid),
+      nullptr);
+  EXPECT_NE(TangentTabId::FindInModel(space_host->tab_strip_model(),
+                                      favorite_tab_uuid),
+            nullptr);
+  EXPECT_EQ(TangentTabId::FindInModel(favorites_host->tab_strip_model(),
+                                      favorite_tab_uuid),
+            nullptr);
+  ExpectSystemInvariants();
+}
+
 }  // namespace tangent

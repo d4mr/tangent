@@ -361,10 +361,11 @@ pub struct SavedTabInfo {
     pub favicon_png_len: usize,
     /// The owning space's UUID (16 bytes); the sidebar shows the active one's.
     pub space_id: [u8; 16],
-    /// A live WebContents currently materializes this saved tab.
-    pub is_loaded: bool,
-    /// The materialization is the window's current active tab.
-    pub is_active: bool,
+    /// The DURABLE tab identity this row binds (all-zero when it binds none).
+    /// A fact. Whether that tab is live, and whether it is the one this window
+    /// displays, are derived here from `tabs` and `active_tab_id` -- never
+    /// pushed. See [`crate::state::WindowState::saved_is_loaded`].
+    pub tab_id: [u8; 16],
     /// The persistent tab belongs in Favorites rather than the Saved section.
     pub is_favorite: bool,
     /// Position in the space registry's pinned prefix.
@@ -649,8 +650,7 @@ ffi_window_list_setter! {
             url: c_str_to_string(tab.url),
             favicon_png: copy_png(tab.favicon_png, tab.favicon_png_len),
             space_id: bytes_to_uuid(tab.space_id),
-            is_loaded: tab.is_loaded,
-            is_active: tab.is_active,
+            tab_id: Some(bytes_to_uuid(tab.tab_id)).filter(|id| !id.is_nil()),
             is_favorite: tab.is_favorite,
             favorite_index: tab.favorite_index,
             icon: c_str_to_string(tab.icon),
@@ -2042,9 +2042,9 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // C++ mirror source. Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
-    0xd653_fa06_9902_7ee9,
-    0x88cd_9931_849d_e01d,
-    0xde1e_6cf8_f11d_351b,
+    0x4c71_8ad6_8830_da6e,
+    0xc190_c2df_3142_03fd,
+    0xd5fe_f95a_6a11_69fa,
     0xfa11_4d75_d5fb_1dc3,
     0x0a26_01cc_7fe8_6377,
 ];
@@ -2140,8 +2140,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 favicon_png,
                 favicon_png_len,
                 space_id,
-                is_loaded,
-                is_active,
+                tab_id,
                 is_favorite,
                 favorite_index,
                 is_folder,

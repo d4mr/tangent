@@ -377,8 +377,9 @@ struct FFISavedTabInfo {
   const uint8_t* favicon_png;
   size_t favicon_png_len;
   uint8_t space_id[16];
-  bool is_loaded;
-  bool is_active;
+  // Durable tab binding (all-zero = none). See GpuiSavedTabInfo::tab_id: the
+  // wire carries this FACT, and Rust derives loaded/active from it.
+  uint8_t tab_id[16];
   bool is_favorite;
   uint32_t favorite_index;
   // Folder projection; appended LAST (append-only ABI, natural alignment).
@@ -987,7 +988,7 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0xd653fa0699027ee9ull, 0x88cd9931849de01dull, 0xde1e6cf8f11d351bull,
+        0x4c718ad68830da6eull, 0xc190c2df314203fdull, 0xd5fef95a6a1169faull,
         0xfa114d75d5fb1dc3ull, 0x0a2601cc7fe86377ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
@@ -1036,8 +1037,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(FFISavedTabInfo, favicon_png);
     TANGENT_ABI_FIELD(FFISavedTabInfo, favicon_png_len);
     TANGENT_ABI_FIELD(FFISavedTabInfo, space_id);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, is_loaded);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, is_active);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, tab_id);
     TANGENT_ABI_FIELD(FFISavedTabInfo, is_favorite);
     TANGENT_ABI_FIELD(FFISavedTabInfo, favorite_index);
     TANGENT_ABI_FIELD(FFISavedTabInfo, is_folder);
@@ -1999,8 +1999,7 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
     ffi_tab.favicon_png_len = tabs[i].favicon_png.size();
     std::copy(tabs[i].space_id.begin(), tabs[i].space_id.end(),
               ffi_tab.space_id);
-    ffi_tab.is_loaded = tabs[i].is_loaded;
-    ffi_tab.is_active = tabs[i].is_active;
+    std::copy(tabs[i].tab_id.begin(), tabs[i].tab_id.end(), ffi_tab.tab_id);
     ffi_tab.is_favorite = tabs[i].is_favorite;
     ffi_tab.favorite_index = tabs[i].favorite_index;
     ffi_tab.is_folder = tabs[i].is_folder;

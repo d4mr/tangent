@@ -324,7 +324,7 @@ impl PaletteView {
             return Vec::new();
         };
         let mut scored: Vec<(u8, crate::state::Tab)> = state
-            .tabs_for_space(active_space_id)
+            .today_tabs(active_space_id)
             .filter_map(|tab| {
                 let title = tab.title.to_lowercase();
                 let url = tab.url.to_lowercase();

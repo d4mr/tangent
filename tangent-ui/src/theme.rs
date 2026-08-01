@@ -1283,7 +1283,10 @@ impl Theme {
     pub fn page_plate(&self) -> Hsla {
         let (r, g, b) = hsl_to_rgb(self.frame_base.h, self.frame_base.s, self.frame_base.l);
         let (h, s, l) = rgb_to_hsl(r * 0.90 + 0.10, g * 0.90 + 0.10, b * 0.90 + 0.10);
-        hsla(h, s, l, 1.0)
+        // Carry the frame's ALPHA through: `frame_base` encodes the Glass knob
+        // as `1.0 - 0.82 * translucency`, and the plate lightening is a change
+        // of COLOUR, never of transparency.
+        hsla(h, s, l, self.frame_base.a)
     }
 
     /// Elevation for floating panels (command palette, menus).

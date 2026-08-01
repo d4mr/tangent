@@ -130,12 +130,7 @@ impl BrowserFrame {
             (
                 state
                     .active_space_id
-                    .map(|id| {
-                        state
-                            .tabs_for_space(id)
-                            .filter(|tab| !tab.is_pinned)
-                            .count()
-                    })
+                    .map(|id| state.today_tabs(id).filter(|tab| !tab.is_pinned).count())
                     .unwrap_or(0),
                 visible,
                 state
@@ -412,26 +407,39 @@ impl BrowserFrame {
                     over_today,
                 )
             };
-            // Union-index map for reorders, read from the host-pushed
-            // WindowState under its own scoped borrow. Indices are within
-            // the ACTIVE space's list (pinned + regular) — the list the host
-            // enumerates for `TabReordered` targets; `state.tabs` is the
-            // profile-wide union, space-tagged, so filter to the space first.
+            // Row-position -> HOST MODEL INDEX map for reorders.
+            // `HostEvent::TabReordered::to_index` is consumed as a raw
+            // TabStripModel index (`HandleTabReordered` -> MoveWebContentsAt),
+            // so `regs` must be indexed against the space host's FULL live
+            // order — which is precisely what `tabs_for_space` now is, because
+            // the host pushes every live tab rather than a pre-sectioned list.
+            //
+            // It did not used to be. The pushed list arrived already filtered
+            // to Today, so `space_ix` was a position in the FILTERED list and
+            // silently disagreed with the model index by one for every loaded
+            // saved tab sitting in the same host: dragging a Today row in a
+            // space with a loaded saved tab moved a different tab. Deriving
+            // the section here instead of receiving it repairs that too.
             let (regs, cur) = {
                 let state = self.state.borrow();
                 let space_tabs: Vec<&crate::state::Tab> = state
                     .active_space_id
                     .map(|id| state.tabs_for_space(id).collect())
                     .unwrap_or_default();
+                let today: std::collections::HashSet<uuid::Uuid> = state
+                    .active_space_id
+                    .map(|id| state.today_tabs(id).map(|tab| tab.id).collect())
+                    .unwrap_or_default();
+                let is_row = |tab: &crate::state::Tab| !tab.is_pinned && today.contains(&tab.id);
                 let regs: Vec<usize> = space_tabs
                     .iter()
                     .enumerate()
-                    .filter(|(_, tab)| !tab.is_pinned)
-                    .map(|(space_ix, _)| space_ix)
+                    .filter(|(_, tab)| is_row(tab))
+                    .map(|(model_ix, _)| model_ix)
                     .collect();
                 let cur = space_tabs
                     .iter()
-                    .filter(|tab| !tab.is_pinned)
+                    .filter(|tab| is_row(tab))
                     .position(|tab| tab.id == drag.tab_id);
                 (regs, cur)
             };
@@ -488,8 +496,7 @@ impl BrowserFrame {
                 // Every durable arm below is guarded by these, so the
                 // tested table IS the production table rather than a
                 // description living alongside one.
-                let saved_action = durable_drop_action(false, durable_zone);
-                let tile_action = durable_drop_action(true, durable_zone);
+                let durable_action = durable_drop_action(durable_zone);
                 let drop_event = match drag.source {
                     DragSource::List if over_favorites => Some(HostEvent::TabPinToggled {
                         tab_id: drag.tab_id.to_string(),
@@ -550,7 +557,7 @@ impl BrowserFrame {
                         });
                         None
                     }
-                    DragSource::Saved if saved_action == DurableDropAction::Favorite => {
+                    DragSource::Saved if durable_action == DurableDropAction::Favorite => {
                         // Dragging a saved row into the favorites zone
                         // promotes it (SetFavorite(true) — one observed
                         // BookmarkModel::Move into the Favorites folder).
@@ -561,21 +568,15 @@ impl BrowserFrame {
                             favorite: true,
                         })
                     }
-                    DragSource::Saved if saved_action == DurableDropAction::MoveWithinSaved => {
+                    DragSource::Saved if durable_action == DurableDropAction::MoveWithinSaved => {
                         saved_move_target(drag.tab_id)
                     }
                     DragSource::Saved
-                        if saved_action == DurableDropAction::MaterializeThenUnsave =>
+                        if durable_action == DurableDropAction::MaterializeThenUnsave =>
                     {
-                        // Saved row -> tab list means BECOME AN ORDINARY TAB:
-                        // materialize the live instance into the space host,
-                        // then drop the durable row.
-                        events.push(HostEvent::SavedTabActivated {
-                            saved_id: drag.tab_id.to_string(),
-                        });
-                        Some(HostEvent::SavedTabRemoved {
-                            saved_id: drag.tab_id.to_string(),
-                        })
+                        let [first, last] = materialize_then_unsave_events(drag.tab_id);
+                        events.push(first);
+                        Some(last)
                     }
                     // A drop that matched NO zone cancels. Removing durable
                     // rows was the catch-all here, so any unrecognised
@@ -583,7 +584,7 @@ impl BrowserFrame {
                     // wrong shape for an ambiguous gesture, and removal
                     // belongs on an explicit affordance.
                     DragSource::Saved => None,
-                    DragSource::SavedFavorite if tile_action == DurableDropAction::Favorite => {
+                    DragSource::SavedFavorite if durable_action == DurableDropAction::Favorite => {
                         // Reorder within the favorites grid: map the preview
                         // slot (place-at index into the merged tile list) to
                         // the row's final ordinal within the Favorites
@@ -620,7 +621,7 @@ impl BrowserFrame {
                             })
                     }
                     DragSource::SavedFavorite
-                        if tile_action == DurableDropAction::MoveWithinSaved =>
+                        if durable_action == DurableDropAction::MoveWithinSaved =>
                     {
                         // Tile → saved row is ONE host intent. The coordinator
                         // owns live demotion + exact requested durable
@@ -628,18 +629,14 @@ impl BrowserFrame {
                         saved_move_target(drag.tab_id)
                     }
                     DragSource::SavedFavorite
-                        if tile_action == DurableDropAction::UnfavoriteThenActivate =>
+                        if durable_action == DurableDropAction::MaterializeThenUnsave =>
                     {
-                        // Dropped into the Today list: unfavorite +
-                        // materialize/activate (the existing saved-row
-                        // activation semantics own placement).
-                        events.push(HostEvent::SavedTabFavoriteChanged {
-                            saved_id: drag.tab_id.to_string(),
-                            favorite: false,
-                        });
-                        Some(HostEvent::SavedTabActivated {
-                            saved_id: drag.tab_id.to_string(),
-                        })
+                        // Identical to the Saved arm, and that is the point:
+                        // "become an ordinary tab" is ONE transition, so both
+                        // sources go through the same emitter.
+                        let [first, last] = materialize_then_unsave_events(drag.tab_id);
+                        events.push(first);
+                        Some(last)
                     }
                     // Outside every zone: cancel. Un-favouriting here made a
                     // tile dropped anywhere ambiguous reappear under Saved,
@@ -748,28 +745,73 @@ pub(super) enum DurableDropAction {
     /// Both halves are required -- materialize alone leaves it in Saved,
     /// remove alone orphans a live instance.
     MaterializeThenUnsave,
-    /// Demote the tile out of favourites and open it in the tab list.
-    UnfavoriteThenActivate,
     /// Matched no zone. Cancel; never destructive.
     Cancel,
 }
 
-pub(super) fn durable_drop_action(
-    from_favorites_tile: bool,
-    zone: DurableDropZone,
-) -> DurableDropAction {
-    match (from_favorites_tile, zone) {
-        (_, DurableDropZone::Favorites) => DurableDropAction::Favorite,
-        (_, DurableDropZone::Saved) => DurableDropAction::MoveWithinSaved,
-        (false, DurableDropZone::Today) => DurableDropAction::MaterializeThenUnsave,
-        (true, DurableDropZone::Today) => DurableDropAction::UnfavoriteThenActivate,
-        (_, DurableDropZone::None) => DurableDropAction::Cancel,
+/// The source of the drag is deliberately NOT a parameter.
+///
+/// It used to be: a favourite tile dropped in Today mapped to its own
+/// "unfavourite, then activate" action. That is wrong, and it is wrong for a
+/// reason worth stating, because it is the same reason twice. Today membership
+/// is not "is live" -- it is "is live AND HAS NO DURABLE ROW"; a tab with a
+/// saved row renders exclusively in Saved (`ProjectTodayTabs`, C++ side).
+/// Un-favouriting only moves the row from the Favorites folder into the
+/// space's, so the tile left Favourites and reappeared under Saved: the user
+/// aimed at Today and hit Saved.
+///
+/// So there is exactly ONE way to become an ordinary tab from anywhere
+/// durable: materialize the live instance, then drop the row. A favourite's
+/// live demotion out of the favourites host is already part of the removal
+/// transaction, so it needs no separate step.
+/// The host events a [`DurableDropAction::MaterializeThenUnsave`] release
+/// emits, in order.
+///
+/// Both durable sources call this, so "how a row becomes an ordinary tab" is
+/// one sequence rather than a shape each arm re-derives. The favourite arm
+/// used to have its own (un-favourite, then activate) and that is precisely
+/// the bug: un-favouriting keeps the row alive, and a live row means the tab
+/// renders under Saved.
+///
+/// ORDER IS LOAD-BEARING, both ways round:
+///
+/// - activate first, because that materializes the instance and marks it this
+///   viewport's displayed tab, which is what makes the removal transaction
+///   demote a favourite's instance into the SPACE host rather than leave it
+///   parked in the favourites host;
+/// - remove second, because the row is what holds the tab out of Today
+///   (`WindowState::today_tabs`). Activating alone opens it and changes no
+///   section, which reads as "the drag did nothing".
+///
+/// Removing FIRST would orphan a live instance with no row, the state
+/// `tangent_invariants.cc` rejects outright.
+pub(super) fn materialize_then_unsave_events(saved_id: uuid::Uuid) -> [HostEvent; 2] {
+    [
+        HostEvent::SavedTabActivated {
+            saved_id: saved_id.to_string(),
+        },
+        HostEvent::SavedTabRemoved {
+            saved_id: saved_id.to_string(),
+        },
+    ]
+}
+
+pub(super) fn durable_drop_action(zone: DurableDropZone) -> DurableDropAction {
+    match zone {
+        DurableDropZone::Favorites => DurableDropAction::Favorite,
+        DurableDropZone::Saved => DurableDropAction::MoveWithinSaved,
+        DurableDropZone::Today => DurableDropAction::MaterializeThenUnsave,
+        DurableDropZone::None => DurableDropAction::Cancel,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{DurableDropAction, DurableDropZone, durable_drop_action, durable_drop_zone};
+    use super::{
+        DurableDropAction, DurableDropZone, durable_drop_action, durable_drop_zone,
+        materialize_then_unsave_events,
+    };
+    use crate::host_event::HostEvent;
 
     #[test]
     fn today_is_a_real_destination_and_no_zone_cancels() {
@@ -822,55 +864,72 @@ mod tests {
     fn dropping_in_the_tab_list_always_leaves_the_durable_list_it_came_from() {
         // The whole complaint: it opens but "refuses to be moved back into
         // Today". Landing in the tab list has to CHANGE the row, not just
-        // surface it.
+        // surface it -- and Today membership is "live AND unbound"
+        // (`WindowState::today_tabs`), so leaving the row alive anywhere means
+        // the tab renders under Saved no matter how it was activated.
         assert_eq!(
-            durable_drop_action(false, DurableDropZone::Today),
+            durable_drop_action(DurableDropZone::Today),
             DurableDropAction::MaterializeThenUnsave
-        );
-        assert_eq!(
-            durable_drop_action(true, DurableDropZone::Today),
-            DurableDropAction::UnfavoriteThenActivate
         );
     }
 
     #[test]
     fn no_zone_is_the_only_outcome_that_changes_nothing() {
-        for tile in [false, true] {
-            for zone in [
-                DurableDropZone::Favorites,
-                DurableDropZone::Saved,
-                DurableDropZone::Today,
-            ] {
-                assert_ne!(
-                    durable_drop_action(tile, zone),
-                    DurableDropAction::Cancel,
-                    "a release inside {zone:?} must do something"
-                );
-            }
-            assert_eq!(
-                durable_drop_action(tile, DurableDropZone::None),
-                DurableDropAction::Cancel
+        for zone in [
+            DurableDropZone::Favorites,
+            DurableDropZone::Saved,
+            DurableDropZone::Today,
+        ] {
+            assert_ne!(
+                durable_drop_action(zone),
+                DurableDropAction::Cancel,
+                "a release inside {zone:?} must do something"
             );
+        }
+        assert_eq!(
+            durable_drop_action(DurableDropZone::None),
+            DurableDropAction::Cancel
+        );
+    }
+
+    #[test]
+    fn becoming_an_ordinary_tab_activates_then_removes() {
+        // The sequence, pinned as data. `tangent_workspace_presentation_
+        // browsertest.mm :: DroppingADurableRowInTodayLeavesALiveTabAndNoRow`
+        // drives these two events against real authorities and asserts the
+        // tab lands live in the space host with no durable row; this end pins
+        // that they are the events the gesture actually emits, and in which
+        // order. Neither half is sufficient alone -- the bug that shipped was
+        // a correct-looking sequence that reached the wrong state.
+        let saved_id = uuid::Uuid::from_u128(0x5A7ED);
+        let events = materialize_then_unsave_events(saved_id);
+        match &events {
+            [
+                HostEvent::SavedTabActivated { saved_id: first },
+                HostEvent::SavedTabRemoved { saved_id: second },
+            ] => {
+                assert_eq!(*first, saved_id.to_string());
+                assert_eq!(*second, saved_id.to_string());
+            }
+            other => panic!("activate must precede remove, got {other:?}"),
         }
     }
 
     #[test]
-    fn every_source_and_zone_pair_is_mapped() {
+    fn every_zone_is_mapped() {
         // Exhaustive: the original table was inline guard order, so an
-        // unmatched pair silently fell through to the destructive arm. A
-        // missing pair must be a compile or assertion failure, not a delete.
+        // unmatched zone silently fell through to the destructive arm. A
+        // missing zone must be a compile or assertion failure, not a delete.
         let mut seen = 0;
-        for tile in [false, true] {
-            for zone in [
-                DurableDropZone::Favorites,
-                DurableDropZone::Saved,
-                DurableDropZone::Today,
-                DurableDropZone::None,
-            ] {
-                let _ = durable_drop_action(tile, zone);
-                seen += 1;
-            }
+        for zone in [
+            DurableDropZone::Favorites,
+            DurableDropZone::Saved,
+            DurableDropZone::Today,
+            DurableDropZone::None,
+        ] {
+            let _ = durable_drop_action(zone);
+            seen += 1;
         }
-        assert_eq!(seen, 8);
+        assert_eq!(seen, 4);
     }
 }

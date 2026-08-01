@@ -114,7 +114,7 @@ typedef struct {
 } TangentProfileInfo;
 
 /* A saved tab belonging to a space's SavedTabGroup
- * (Rust: SavedTabInfo). Layout (64-bit): size 88, align 8. */
+ * (Rust: SavedTabInfo). Layout (64-bit): size 104, align 8. */
 typedef struct {
     uint8_t id[16];             /* SavedTabGroupTab saved_tab_guid bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -123,10 +123,11 @@ typedef struct {
     size_t favicon_png_len;     /* 0 when NULL */
     uint8_t space_id[16];       /* owning space UUID bytes; the sidebar shows
                                  * the active space's saved tabs */
-    bool is_loaded;             /* a live WebContents currently materializes
-                                 * this saved tab */
-    bool is_active;             /* the materialization is the window's current
-                                 * active tab */
+    uint8_t tab_id[16];         /* durable tab identity this row binds, or all
+                                 * zero. A FACT: whether that tab is live, and
+                                 * whether it is the one this window displays,
+                                 * are DERIVED in Rust from the pushed tab list
+                                 * and the pushed active id, never pushed. */
     bool is_favorite;           /* persistent Favorite stratum; remains true
                                  * while the WebContents is unloaded */
     uint32_t favorite_index;    /* position in the registry's pinned prefix */
