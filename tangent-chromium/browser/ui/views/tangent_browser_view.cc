@@ -366,12 +366,32 @@ std::map<std::string, Profile*> LoadedSpaceProfiles(
   if (!pm || !base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
     return profiles;
   }
+  // A SEALED (off-the-record) viewport sees only the profile domain it owns.
+  //
+  // This function answers "which profiles may this viewport project", and it
+  // used to answer it identically for every viewport: every loaded durable
+  // profile, whoever was asking. So an Incognito window's SyncTabsToGpui
+  // walked the regular profiles' space hosts and pushed their titles, URLs and
+  // favicon BYTES into the sealed window's Rust state. Nothing rendered them
+  // -- the sidebar filters by space -- but they were in the sealed window's
+  // memory, which is the violation regardless of who reads it. The incognito
+  // boundary already discards durable surfaces; it never discarded `tabs`,
+  // because those were not supposed to arrive.
+  //
+  // Ephemeral keys were already gated this way. Durable ones now are too,
+  // which is the whole difference.
+  const bool sealed = viewport_profile && viewport_profile->IsOffTheRecord();
   for (const workspace::SpaceRecord& space :
        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
     auto [it, inserted] =
         profiles.try_emplace(space.profile_key.value(), nullptr);
     if (inserted) {
-      if (space.lifetime == workspace::SpaceLifetime::kEphemeral) {
+      if (sealed) {
+        it->second =
+            ProfileOwnsRuntimeKey(viewport_profile, space.profile_key.value())
+                ? viewport_profile
+                : nullptr;
+      } else if (space.lifetime == workspace::SpaceLifetime::kEphemeral) {
         // An ephemeral profile is never path-addressable and must never be
         // discovered process-wide. Only its owning viewport may resolve it.
       it->second =

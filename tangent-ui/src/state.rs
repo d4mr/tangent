@@ -824,6 +824,12 @@ impl WindowState {
 
     pub(crate) fn prepare_incognito_boundary(&mut self) {
         self.durable_surfaces_refused = true;
+        // Live tabs from OTHER profiles are discarded here as well, not just
+        // durable rows. The host resolves no foreign profile for a sealed
+        // viewport (`LoadedSpaceProfiles`), so nothing should arrive, but a
+        // push can already be in flight when the seal lands. A sealed window
+        // keeps only what its OWN ephemeral space owns.
+        self.tabs.clear();
         self.saved_tabs.clear();
         self.boosts_list.clear();
         self.boost_editor = None;
@@ -856,6 +862,23 @@ impl WindowState {
             Vec::new()
         } else {
             rows
+        }
+    }
+
+    /// Ingress policy for host-pushed LIVE tabs in a sealed window: keep only
+    /// the ones belonging to the space this window actually presents.
+    ///
+    /// Distinct from [`Self::durable_only_rows`], which refuses a whole class
+    /// outright. A sealed window does have live tabs -- its own -- so this
+    /// filters by ownership rather than rejecting the surface.
+    pub(crate) fn sealed_tabs_only<F>(&self, tabs: Vec<Tab>, sealed_space: F) -> Vec<Tab>
+    where
+        F: Fn(&Tab) -> bool,
+    {
+        if self.durable_surfaces_refused {
+            tabs.into_iter().filter(|tab| sealed_space(tab)).collect()
+        } else {
+            tabs
         }
     }
 
@@ -1706,5 +1729,75 @@ mod today_section_tests {
         let other = Uuid::from_u128(0xB);
         let state = window(vec![tab(1, space())], vec![row(9, other, Some(1), false)]);
         assert!(today_ids(&state).is_empty());
+    }
+}
+
+/// The incognito seal, tested at its ingress rather than at its renders.
+///
+/// A sealed window's privacy boundary is not "nothing renders another profile's
+/// tabs" (the sidebar filters by space, so that holds anyway). It is "another
+/// profile's titles, URLs and favicon BYTES never enter this window's memory at
+/// all". That is a property of what the setter accepts, so that is where it is
+/// pinned.
+#[cfg(test)]
+mod incognito_seal_tests {
+    use super::*;
+
+    fn tab(id: u128, space_id: Uuid) -> Tab {
+        Tab {
+            id: Uuid::from_u128(id),
+            title: "secret".into(),
+            url: "https://private.example/".into(),
+            favicon_url: None,
+            favicon_png: Some(Arc::new(vec![1, 2, 3])),
+            is_pinned: false,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            split_group: 0,
+            is_reader: false,
+            space_id,
+        }
+    }
+
+    fn sealed_window() -> WindowState {
+        let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
+        state.install_incognito_seal(Uuid::from_u128(0xACE));
+        state
+    }
+
+    #[test]
+    fn sealing_discards_live_tabs_already_pushed() {
+        let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
+        state.tabs = vec![tab(1, Uuid::from_u128(0xA))];
+        state.install_incognito_seal(Uuid::from_u128(0xACE));
+        assert!(
+            state.tabs.is_empty(),
+            "a push that landed before the seal must not survive it"
+        );
+    }
+
+    #[test]
+    fn a_sealed_window_accepts_only_its_own_spaces_tabs() {
+        let state = sealed_window();
+        let kept = state.sealed_tabs_only(
+            vec![tab(1, Uuid::from_u128(0xACE)), tab(2, Uuid::from_u128(0xA))],
+            |tab| tab.space_id == Uuid::from_u128(0xACE),
+        );
+        assert_eq!(kept.len(), 1, "a foreign profile's tab must be refused");
+        assert_eq!(kept[0].id, Uuid::from_u128(1));
+    }
+
+    #[test]
+    fn an_unsealed_window_keeps_every_space_it_is_given() {
+        // The filter is the SEAL's, not a general one: ordinary windows render
+        // the swipe's cross-space neighbour columns from these very rows.
+        let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
+        state.active_space_id = Some(Uuid::from_u128(0xA));
+        let kept = state.sealed_tabs_only(
+            vec![tab(1, Uuid::from_u128(0xA)), tab(2, Uuid::from_u128(0xB))],
+            |_| false,
+        );
+        assert_eq!(kept.len(), 2);
     }
 }

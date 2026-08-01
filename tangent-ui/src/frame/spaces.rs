@@ -156,33 +156,50 @@ fn rail_entry_tint(
     crate::theme::IdentityRamp::resolve(seed, s).mark_at(frame_theme.surface_l(), prominence)
 }
 
-/// The colour a rail mark actually paints: its space's identity tint ONLY
-/// while that entry is hovered, and the same mark in neutral ink at rest.
+/// The colour a rail mark actually paints.
 ///
-/// The rail is a persistent strip of a dozen marks the eye passes over all
-/// day. Every one of them carrying its own space's hue at rest makes a
-/// permanent smear of unrelated colour nobody is reading; the hue answers
-/// "which space is this?", and that question only gets asked when the pointer
-/// is on it.
+/// Two independent things are being said, and they are carried by two
+/// independent channels so that neither can eat the other:
 ///
-/// Neutralising happens in OKLCH with LIGHTNESS UNTOUCHED, so hover reveals
-/// hue and nothing else: the active mark still reads bright and inactive ones
-/// still recede, exactly as [`rail_entry_tint`] placed them. Zeroing HSL
-/// saturation instead would have moved perceived lightness with the hue, and
-/// the emphasis ramp would visibly shift under the pointer.
+/// - **Emphasis** (which space is active) is LIGHTNESS, taken from the ink
+///   ramp: muted at rest, primary when active. The ramp is contrast-managed
+///   per theme, so the active mark separates by the same amount on a light
+///   frame as on a dark one.
+/// - **Identity** (which space this is) is HUE, and it appears only while the
+///   entry is hovered. The rail is a persistent strip
+///   of a dozen marks; every one carrying its own space's hue at rest is a
+///   permanent smear of unrelated colour nobody is reading, and the question
+///   it answers only gets asked when the pointer is on it.
+///
+/// The first version of this took the identity tint and zeroed its chroma.
+/// That looked right in isolation and was wrong: [`rail_entry_tint`] spends
+/// much of its emphasis budget ON chroma, so removing chroma removed most of
+/// the active/inactive difference too -- badly enough on a light frame that
+/// the active space stopped being identifiable. Emphasis has to come from a
+/// channel hover does not touch.
 fn rail_entry_mark(
     space_theme: &crate::theme::SpaceTheme,
     frame_theme: &Theme,
     prominence: f32,
     hovered: bool,
 ) -> gpui::Hsla {
-    let tint = rail_entry_tint(space_theme, frame_theme, prominence);
-    if hovered {
-        return tint;
-    }
-    let mut neutral = crate::oklch::Oklch::from_hsla(tint);
-    neutral.c = 0.0;
-    neutral.to_hsla()
+    let prominence = prominence.clamp(0.0, 1.0);
+    let rest = crate::oklch::Oklch::from_hsla(frame_theme.text_muted);
+    let active = crate::oklch::Oklch::from_hsla(frame_theme.text_primary);
+    let l = rest.l + (active.l - rest.l) * prominence;
+    let (c, h_deg) = if hovered {
+        let tint =
+            crate::oklch::Oklch::from_hsla(rail_entry_tint(space_theme, frame_theme, prominence));
+        // Cap the hue's chroma at what this LIGHTNESS can actually hold. The
+        // ramp chose its chroma for its own lightness; re-hanging it at the
+        // ink ramp's lightness can leave sRGB, and the clip back into gamut
+        // comes out of lightness -- which would make hover shift emphasis by
+        // the back door, the one thing this must not do.
+        (tint.c.min(crate::oklch::c_max(l, tint.h_deg)), tint.h_deg)
+    } else {
+        (0.0, 0.0)
+    };
+    crate::oklch::Oklch { l, c, h_deg }.to_hsla()
 }
 
 fn rail_icon(
@@ -1557,20 +1574,43 @@ mod picker_tests {
     /// asserted a chroma cap invented at the call site; the ceiling now comes
     /// from the aesthetic budget at the ramp's own lightness, which is the
     /// same ceiling every other identity mark answers to.
-    /// Identity colour on the rail is a HOVER REVEAL.
-    /// At rest every mark is neutral; the space's hue appears only under the
-    /// pointer, and appears WITHOUT moving the emphasis ramp -- the active
-    /// mark must not visibly brighten or dim as it gains its colour.
+    /// Identity colour on the rail is a HOVER REVEAL,
+    /// and emphasis must survive it. The first version desaturated the
+    /// identity tint, which also stripped the active/inactive difference --
+    /// on a light frame the active space became unidentifiable.
     #[test]
-    fn rail_marks_are_neutral_until_hovered() {
+    fn rail_marks_are_neutral_until_hovered_and_still_show_which_is_active() {
         let space = crate::theme::SpaceTheme {
             seed_colors: vec![crate::oklch::constrain(0.3, 0.85, 25.0).to_hsla()],
             ..crate::theme::SpaceTheme::default_dark()
         };
-        for frame in [
-            Theme::default_dark(),
-            Theme::resolve(&crate::theme::SpaceTheme::preset_sand()),
-        ] {
+        // EVERY preset, not two. The first version of this test used only
+        // default_dark and Linen, which both happen to have a wide identity
+        // ramp -- so it passed while the rail went unreadable on the owner's
+        // own theme, where mark_at spends ALL its emphasis on chroma (0.88 vs
+        // 0.88 in lightness). A contrast floor asserted on a sample is not a
+        // floor.
+        for frame in crate::theme::SpaceTheme::preset_ring()
+            .iter()
+            .map(Theme::resolve)
+        {
+            for hovered in [false, true] {
+                let rest =
+                    crate::oklch::Oklch::from_hsla(rail_entry_mark(&space, &frame, 0.0, hovered));
+                let active =
+                    crate::oklch::Oklch::from_hsla(rail_entry_mark(&space, &frame, 1.0, hovered));
+                // The whole point of the report: the active mark has to be
+                // findable at a glance, in BOTH appearances, hovered or not.
+                assert!(
+                    (active.l - rest.l).abs() > 0.12,
+                    "active and inactive marks must separate in lightness \
+                     (appearance {}, hovered {hovered}): {} vs {}",
+                    frame.appearance as u8,
+                    rest.l,
+                    active.l
+                );
+            }
+
             for prominence in [0.0, 0.5, 1.0] {
                 let rest = crate::oklch::Oklch::from_hsla(rail_entry_mark(
                     &space, &frame, prominence, false,
@@ -1578,8 +1618,8 @@ mod picker_tests {
                 let hovered = crate::oklch::Oklch::from_hsla(rail_entry_mark(
                     &space, &frame, prominence, true,
                 ));
-                // Not exactly 0: the neutral is built in OKLCH and handed
-                // back as HSL, and that round trip leaves ~1e-8 of chroma.
+                // Not exactly 0: the neutral is built in OKLCH and handed back
+                // as HSL, and that round trip leaves ~1e-8 of chroma.
                 assert!(
                     rest.c < 1e-6,
                     "an un-hovered rail mark must carry no identity colour, got c={}",

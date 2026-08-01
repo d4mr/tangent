@@ -771,6 +771,17 @@ impl PaletteView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        // The blinking caret is painted by gpui-component from ITS global
+        // theme, which Tangent pins to Dark once at app start. That global has
+        // no idea what surface the palette is actually sitting on, so on a
+        // light space theme it painted a near-white caret onto a near-white
+        // input -- invisible while typing a URL.
+        //
+        // Ink on a surface has one authority here, and it is this Theme. Hand
+        // the component the same primary ink the input's own text uses, every
+        // render, so the caret cannot drift from the text it sits in.
+        gpui_component::Theme::global_mut(cx).caret = theme.text_primary;
+
         let suggestions = self.palette_tab_suggestions(input);
         // §3.4 focus bloom: over 120ms the panel fades 0→1 and rises 6px, and
         // the scrim fades in on the same eased t.

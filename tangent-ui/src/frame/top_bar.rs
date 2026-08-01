@@ -67,12 +67,18 @@ pub(super) struct TopBar {
     copy_clock: AnimClock,
     /// Last host load-start epoch consumed by the breathing pill.
     seen_loading_generation: u64,
+    /// When the current load started. The reload glyph becomes a STOP X only
+    /// once a load has outlived the twirl, which makes that swap one-way per
+    /// load instead of a race between two independently-timed facts.
+    load_started_at: Option<std::time::Instant>,
     /// Last host reload-start epoch consumed by the reload twirl.
     seen_reload_generation: u64,
-    /// Number of complete 360° turns latched onto the current spin. New reload
-    /// starts append turns, so rapid reloads cannot truncate an earlier one.
-    reload_cycles: u64,
-    /// Notify loop and timestamp behind the reload spin.
+    /// Button held: when the press started. The glyph winds while held.
+    reload_pressed: Option<std::time::Instant>,
+    /// Released (or a reload this button did not initiate): when the tail
+    /// started, and the angle it started from.
+    reload_release: Option<(std::time::Instant, f32)>,
+    /// Notify loop and timestamp behind the reload twirl.
     reload_clock: AnimClock,
     /// The window-drag dead-zone probe cell (frame/drag_regions.rs), shared
     /// with the root. This bar's paint probes record the gutter, strip, and
@@ -97,6 +103,43 @@ struct TopBarProjection {
     page_actions_visible: bool,
     url_interactive: bool,
     reload_enabled: bool,
+}
+
+/// The URL pill's size caps. Between them it is sized by its content.
+const URL_PILL_MIN: gpui::Pixels = px(104.0);
+const URL_PILL_MAX: gpui::Pixels = px(520.0);
+/// The copy-link glyph, smaller than the nav cluster's 16px: a secondary
+/// action attached to the pill, not a peer of back/forward/reload.
+const COPY_GLYPH: gpui::Pixels = px(13.0);
+
+/// How long the release tail runs.
+const RELOAD_TAIL_S: f32 = 0.56;
+
+/// Whether the reload button is currently the STOP button.
+///
+/// One fact, and it only moves one way per load: has this load outlived the
+/// twirl? A load with no recorded start (already in flight when this bar first
+/// rendered) is past it by definition.
+fn reload_shows_stop(loading: bool, load_elapsed_s: Option<f32>) -> bool {
+    loading && load_elapsed_s.is_none_or(|elapsed| elapsed >= RELOAD_TAIL_S)
+}
+
+/// The wind a reload with no press behind it starts from: what ~50ms of hold
+/// would have reached, so the keyboard and the button twirl alike.
+const UNHELD_WIND_DEG: f32 = 24.0;
+
+/// The release tail: carry ~18° past wherever the wind-up reached (140ms),
+/// then settle back to exactly 0 (420ms).
+///
+/// Ending at 0 is the property that matters. A tail that stops short leaves
+/// the glyph standing crooked, which is how a twirl becomes a bug report.
+fn reload_tail_angle(from: f32, elapsed_s: f32) -> f32 {
+    const OVERSHOOT: f32 = 18.0;
+    if elapsed_s < 0.14 {
+        from + OVERSHOOT * eased_out_cubic(elapsed_s / 0.14)
+    } else {
+        (from + OVERSHOOT) * (1.0 - eased_out_cubic((elapsed_s - 0.14) / 0.42))
+    }
 }
 
 /// Produce only the chrome facts that the currently presented viewport may
@@ -172,8 +215,10 @@ impl TopBar {
             copied_at: None,
             copy_clock: AnimClock::new(),
             seen_loading_generation: 0,
+            load_started_at: None,
             seen_reload_generation: 0,
-            reload_cycles: 0,
+            reload_pressed: None,
+            reload_release: None,
             reload_clock: AnimClock::new(),
         }
     }
@@ -272,37 +317,63 @@ impl TopBar {
         (glyph, Some((opacity, rise)))
     }
 
-    /// Reload-spin state machine driven solely by host reload-start epochs.
-    /// Every epoch adds one 560ms / 360° cycle; completion is time-latched,
-    /// so an immediate load-stop cannot truncate the turn.
-    fn reload_frame(&mut self, new_cycles: u64, cx: &mut Context<Self>) -> Option<f32> {
-        const CYCLE_S: f32 = 0.56;
-        if new_cycles > 0 {
-            let expired = self
-                .reload_clock
-                .started()
-                .map(|at| at.elapsed().as_secs_f32() >= self.reload_cycles as f32 * CYCLE_S)
-                .unwrap_or(true);
-            if expired {
-                self.reload_clock.stamp();
-                self.reload_cycles = new_cycles;
-            } else {
-                self.reload_cycles = self.reload_cycles.saturating_add(new_cycles);
+    fn held_angle(pressed: std::time::Instant) -> f32 {
+        90.0 * eased_out_cubic(pressed.elapsed().as_secs_f32() / 0.5)
+    }
+
+    /// Reload twirl, driven by the PRESS.
+    ///
+    /// This is the original behaviour, restored. It was replaced (7d12552,
+    /// "always-complete twirl") by a host-epoch-driven full 360° turn, and two
+    /// things went wrong at once: a turn is not a twirl, and the host epoch it
+    /// now depended on never arrived, because the reload classification was
+    /// being read before it was written (see DisplayedLoadingObserver). The
+    /// visible result was no animation at all, then -- once that was fixed --
+    /// a full spin. Neither was ever the design.
+    ///
+    /// A press needs nothing from Chromium, which is the real reason to drive
+    /// it this way: the acknowledgement of a click cannot be broken by a
+    /// navigation-classification bug. The host epoch still gets a twirl, for
+    /// reloads this button did not initiate (Cmd+R, the menu, the page), but
+    /// it is no longer the only path to one.
+    ///
+    /// Completion is time-latched throughout, so releasing early or the load
+    /// stopping immediately cannot truncate the tail.
+    fn reload_frame(&mut self, new_epochs: u64, cx: &mut Context<Self>) -> Option<f32> {
+        fn keep_running(view: &mut TopBar) -> bool {
+            view.reload_pressed.is_some() || view.reload_release.is_some()
+        }
+        if new_epochs > 0 && !keep_running(self) {
+            // A reload this button did not initiate (Cmd+R, the menu, the
+            // page). There is no press to wind it, so it starts from the angle
+            // a FLICK of the button would have reached -- otherwise the
+            // keyboard gets only the bare overshoot and reads as a twitch
+            // beside the same command from the mouse.
+            self.reload_release = Some((std::time::Instant::now(), UNHELD_WIND_DEG));
+        }
+        if let Some((released, from)) = self.reload_release {
+            let r = released.elapsed().as_secs_f32();
+            if r < RELOAD_TAIL_S {
+                self.reload_clock.ensure_running(cx, keep_running);
+                return Some(reload_tail_angle(from, r));
             }
+            self.reload_release = None;
         }
-        let Some(started) = self.reload_clock.started() else {
-            self.reload_clock.stop();
-            return None;
-        };
-        let elapsed = started.elapsed().as_secs_f32();
-        if elapsed >= self.reload_cycles as f32 * CYCLE_S {
-            self.reload_cycles = 0;
-            self.reload_clock.stop();
-            return None;
+        if let Some(pressed) = self.reload_pressed {
+            self.reload_clock.ensure_running(cx, keep_running);
+            return Some(Self::held_angle(pressed));
         }
-        self.reload_clock
-            .ensure_running(cx, |view| view.reload_cycles > 0);
-        Some((elapsed % CYCLE_S) / CYCLE_S * 360.0)
+        self.reload_clock.stop();
+        None
+    }
+
+    /// Shared release path (`on_mouse_up` in the button, `on_mouse_up_out` for
+    /// a drag that leaves it): hand the wound angle to the tail.
+    fn end_reload_press(&mut self, cx: &mut Context<Self>) {
+        if let Some(pressed) = self.reload_pressed.take() {
+            self.reload_release = Some((std::time::Instant::now(), Self::held_angle(pressed)));
+            cx.notify();
+        }
     }
 }
 
@@ -353,7 +424,8 @@ impl Render for TopBar {
             self.pill_fade_out = None;
             self.copied_at = None;
             self.copy_clock.stop();
-            self.reload_cycles = 0;
+            self.reload_pressed = None;
+            self.reload_release = None;
             self.reload_clock.stop();
             self.seen_loading_generation = host_loading_generation;
             self.seen_reload_generation = host_reload_generation;
@@ -363,11 +435,16 @@ impl Render for TopBar {
             // the top frame gutter — fades in, oscillates, then fades out.
             let new_load_cycles = loading_generation.wrapping_sub(self.seen_loading_generation);
             self.seen_loading_generation = loading_generation;
-            let new_reload_cycles = reload_generation.wrapping_sub(self.seen_reload_generation);
+            if new_load_cycles > 0 {
+                self.load_started_at = Some(std::time::Instant::now());
+            } else if !active_is_loading {
+                self.load_started_at = None;
+            }
+            let new_reload_epochs = reload_generation.wrapping_sub(self.seen_reload_generation);
             self.seen_reload_generation = reload_generation;
             let pill = self.pill_frame(active_is_loading, new_load_cycles > 0, cx);
             let (copy_glyph, copy_toast) = self.copy_frame(cx);
-            let reload_angle = self.reload_frame(new_reload_cycles, cx);
+            let reload_angle = self.reload_frame(new_reload_epochs, cx);
             (pill, copy_glyph, copy_toast, reload_angle)
         };
 
@@ -497,7 +574,21 @@ impl Render for TopBar {
                 // host-driven full-turn latch owns the reload glyph. The
                 // epoch comes from a primary-main-frame DidStartNavigation
                 // reload classification carried through DidStartLoading.
-                let spin_active = reload_angle.is_some();
+                // Stop-X, decided from ONE fact that only moves one way per
+                // load: has this load outlived the twirl?
+                //
+                // It used to be `loading && !twirl_running`, and those two
+                // change several frames apart -- so a Cmd+R (where the host
+                // epoch lands after loading goes true) rendered X, then the
+                // twirl started and it snapped back to the arrow, then the
+                // twirl ended and it snapped to X again. Three glyph changes
+                // for one keypress. Gating on elapsed time instead makes the
+                // swap monotone: arrow through the whole twirl, then X if the
+                // page is still going, and never back until the load ends.
+                let show_stop = reload_shows_stop(
+                    active_is_loading,
+                    self.load_started_at.map(|at| at.elapsed().as_secs_f32()),
+                );
                 let group = "icon-btn";
                 let reload_ink = if reload_enabled {
                     ink.text.alpha(0.78)
@@ -505,7 +596,7 @@ impl Render for TopBar {
                     theme.text_disabled
                 };
                 let mut glyph = crate::icons::icon(
-                    if active_is_loading && !spin_active {
+                    if show_stop {
                         crate::icons::X
                     } else {
                         crate::icons::ROTATE_CW
@@ -536,9 +627,26 @@ impl Render for TopBar {
                         .hover(move |style| style.bg(ink.hover_fill))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this, _, _, _| {
+                            cx.listener(move |this, _, _, cx| {
                                 this.bridge.emit(HostEvent::NavReload);
+                                // The twirl is the GESTURE's, not the
+                                // navigation's: it winds while held and
+                                // releases on the way up, so the
+                                // acknowledgement of a click cannot be lost to
+                                // anything happening downstream in Chromium.
+                                this.reload_pressed = Some(std::time::Instant::now());
+                                cx.notify();
                             }),
+                        )
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.end_reload_press(cx)),
+                        )
+                        // A press that drags off the button still releases:
+                        // otherwise the glyph stays wound at its held angle.
+                        .on_mouse_up_out(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.end_reload_press(cx)),
                         );
                 }
                 div()
@@ -558,10 +666,8 @@ impl Render for TopBar {
                     .child(forward)
                     .child(reload)
             })
-            // Stealth URL: quiet centered text, brightens on hover, click
-            // opens the palette (via the parent) in Navigate mode. A copy-link
-            // button sits beside it whenever there IS a URL (never in the
-            // empty state).
+            // Stealth URL: quiet text sized to its own content, brightening
+            // on hover; clicking opens the palette in Navigate mode.
             .child(
                 div()
                     .flex_1()
@@ -569,17 +675,18 @@ impl Render for TopBar {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(theme.space.xs)
                     .child({
                         let mut url_bar = div()
                             .id("url-bar")
-                            .min_w(px(220.0))
-                            .max_w(px(520.0))
+                            .min_w(URL_PILL_MIN)
+                            .max_w(URL_PILL_MAX)
                             .h(px(26.0))
-                            .px(px(12.0))
+                            .pl(px(6.0))
+                            .pr(px(12.0))
                             .flex()
                             .items_center()
                             .justify_center()
+                            .gap(px(6.0))
                             .rounded(theme.radius.full)
                             .overflow_hidden()
                             // Drag-zone probe: the pill itself is a click
@@ -590,13 +697,108 @@ impl Render for TopBar {
                                 self.drag_regions.clone(),
                                 drag_regions::DragProbe::UrlPill,
                             ))
-                            .text_size(theme.text.url_text)
-                            .text_color(ink.muted)
-                            .child(if url_text.is_empty() {
-                                "Search or enter address".to_string()
-                            } else {
-                                url_text.clone()
-                            });
+                            // Copy link lives INSIDE the pill, at its left.
+                            // As a sibling it sat a fixed gap from the pill's
+                            // EDGE while the text stayed centred in the pill's
+                            // minimum width, so the space between icon and
+                            // text grew as the URL got shorter. Inside, one
+                            // content run is measured and centred together and
+                            // the spacing is constant at every length.
+                            //
+                            // It writes the FULL url (WindowState.url_text —
+                            // the same source the palette's "Copy Current URL"
+                            // uses; the pill shows the format_url-trimmed
+                            // host), then morphs link→check and raises the
+                            // toast.
+                            .children((!url_text.is_empty()).then(|| {
+                                let group = "copy-link";
+                                let button = div()
+                                    .id("copy-link")
+                                    .group(group)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_none()
+                                    .size(px(18.0))
+                                    .rounded(theme.radius.xs)
+                                    // Drag-zone probe; the render-side clear
+                                    // above handles the empty-URL frames where
+                                    // this button is not built.
+                                    .relative()
+                                    .child(drag_regions::drag_region_probe(
+                                        self.drag_regions.clone(),
+                                        drag_regions::DragProbe::CopyButton,
+                                    ))
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(ink.hover_fill))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(|this, _, _, cx| {
+                                            // Nested inside the pill now, so
+                                            // stop the click reaching the
+                                            // palette-open handler underneath.
+                                            cx.stop_propagation();
+                                            let url = this.state.borrow().url_text.clone();
+                                            if url.is_empty() {
+                                                return;
+                                            }
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                url,
+                                            ));
+                                            this.copied_at = Some(std::time::Instant::now());
+                                            cx.notify();
+                                        }),
+                                    );
+                                match copy_glyph {
+                                    // At rest: a plain link glyph with the
+                                    // standard group-hover brighten.
+                                    None => button.child(
+                                        crate::icons::icon(
+                                            crate::icons::LINK,
+                                            COPY_GLYPH,
+                                            ink.text.alpha(0.78),
+                                        )
+                                        .group_hover(group, move |style| {
+                                            style.text_color(ink.text)
+                                        }),
+                                    ),
+                                    // Mid-feedback: link and check stacked,
+                                    // opacity crossfaded (colors pinned for the
+                                    // morph; hover recolor resumes when it
+                                    // settles).
+                                    Some(f) => button.child(
+                                        div()
+                                            .relative()
+                                            .size(COPY_GLYPH)
+                                            .child(div().absolute().inset_0().child(
+                                                crate::icons::icon(
+                                                    crate::icons::LINK,
+                                                    COPY_GLYPH,
+                                                    ink.text.alpha(0.78 * (1.0 - f)),
+                                                ),
+                                            ))
+                                            .child(div().absolute().inset_0().child(
+                                                crate::icons::icon(
+                                                    crate::icons::CHECK,
+                                                    COPY_GLYPH,
+                                                    ink.text.alpha(0.90 * f),
+                                                ),
+                                            )),
+                                    ),
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .text_size(theme.text.url_text)
+                                    .text_color(ink.muted)
+                                    .child(if url_text.is_empty() {
+                                        "Search or enter address".to_string()
+                                    } else {
+                                        url_text.clone()
+                                    }),
+                            );
                         if url_interactive {
                             url_bar = url_bar
                                 .cursor_pointer()
@@ -609,74 +811,7 @@ impl Render for TopBar {
                                 );
                         }
                         url_bar
-                    })
-                    // Copy link: writes the FULL url (WindowState.url_text —
-                    // same source the palette's "Copy Current URL" uses; the
-                    // pill shows the format_url-trimmed host) to the
-                    // clipboard, then morphs link→check and raises the toast.
-                    .children((!url_text.is_empty()).then(|| {
-                        let group = "icon-btn";
-                        let button = div()
-                            .id("copy-link")
-                            .group(group)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.0))
-                            .rounded(theme.radius.sm)
-                            // Drag-zone probe; the render-side clear above
-                            // handles the empty-URL frames where this button
-                            // is not built.
-                            .relative()
-                            .child(drag_regions::drag_region_probe(
-                                self.drag_regions.clone(),
-                                drag_regions::DragProbe::CopyButton,
-                            ))
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(ink.hover_fill))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    let url = this.state.borrow().url_text.clone();
-                                    if url.is_empty() {
-                                        return;
-                                    }
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
-                                    this.copied_at = Some(std::time::Instant::now());
-                                    cx.notify();
-                                }),
-                            );
-                        match copy_glyph {
-                            // At rest: a plain link glyph with the standard
-                            // group-hover brighten.
-                            None => button.child(
-                                crate::icons::icon(
-                                    crate::icons::LINK,
-                                    px(16.0),
-                                    ink.text.alpha(0.78),
-                                )
-                                .group_hover(group, move |style| style.text_color(ink.text)),
-                            ),
-                            // Mid-feedback: link and check stacked, opacity
-                            // crossfaded (colors pinned for the morph; hover
-                            // recolor resumes when it settles).
-                            Some(f) => button.child(
-                                div()
-                                    .relative()
-                                    .size(px(16.0))
-                                    .child(div().absolute().inset_0().child(crate::icons::icon(
-                                        crate::icons::LINK,
-                                        px(16.0),
-                                        ink.text.alpha(0.78 * (1.0 - f)),
-                                    )))
-                                    .child(div().absolute().inset_0().child(crate::icons::icon(
-                                        crate::icons::CHECK,
-                                        px(16.0),
-                                        ink.text.alpha(0.90 * f),
-                                    ))),
-                            ),
-                        }
-                    })),
+                    }),
             )
             // Page controls are absent while the viewport presents a draft:
             // no zoom, reader, extension, or site-menu affordance may imply
@@ -958,5 +1093,107 @@ mod tests {
         assert_eq!(actual_page.s, page.s);
         assert_eq!(actual_page.l, page.l);
         assert_eq!(actual_page.a, 1.0, "real-page strip is always opaque");
+    }
+
+    /// The reload glyph TWIRLS; it does not spin. A full turn shipped briefly
+    /// (7d12552) and reads as a second progress indicator competing with the
+    /// loading pill.
+    #[test]
+    fn the_reload_tail_returns_to_exactly_square() {
+        // A tail that stops short leaves the glyph permanently crooked.
+        assert!(
+            super::reload_tail_angle(0.0, super::RELOAD_TAIL_S).abs() < 1e-4,
+            "tail from rest must end at 0"
+        );
+        assert!(
+            super::reload_tail_angle(90.0, super::RELOAD_TAIL_S).abs() < 1e-4,
+            "tail from a full wind-up must end at 0 too"
+        );
+    }
+
+    #[test]
+    fn a_reload_this_button_did_not_start_twirls_only_a_little() {
+        // Cmd+R / menu / page-driven reloads start the tail from rest, so the
+        // whole excursion is the overshoot: a nudge, not a rotation.
+        let mut peak: f32 = 0.0;
+        for step in 0..=100 {
+            let angle = super::reload_tail_angle(0.0, super::RELOAD_TAIL_S * step as f32 / 100.0);
+            assert!(angle >= -1e-4, "the twirl never runs backwards: {angle}");
+            peak = peak.max(angle);
+        }
+        assert!(
+            (18.0..=19.0).contains(&peak),
+            "an un-wound twirl should peak at the overshoot alone, got {peak}"
+        );
+    }
+
+    #[test]
+    fn holding_the_button_winds_further_than_a_flick() {
+        // The gesture is what animates: a flick barely turns, a deliberate
+        // hold winds toward 90.
+        let flick = super::TopBar::held_angle(
+            std::time::Instant::now() - std::time::Duration::from_millis(40),
+        );
+        let held = super::TopBar::held_angle(
+            std::time::Instant::now() - std::time::Duration::from_millis(400),
+        );
+        assert!(flick < 25.0, "a flick must stay tiny, got {flick}");
+        assert!(held > flick * 2.0, "holding must wind further, got {held}");
+        assert!(held <= 90.0, "the wind-up caps at 90, got {held}");
+    }
+
+    #[test]
+    fn the_stop_glyph_swaps_once_per_load_and_never_back() {
+        // The report: one Cmd+R produced three glyph changes -- X, then the
+        // arrow when the twirl finally started, then X again when it ended.
+        // The old rule was `loading && !twirl_running`, and those two facts
+        // change several frames apart, so every interleaving was reachable.
+        assert!(
+            !super::reload_shows_stop(false, None),
+            "an idle page is never the stop button"
+        );
+        assert!(
+            !super::reload_shows_stop(true, Some(0.0)),
+            "the arrow holds through the twirl, whatever the twirl is doing"
+        );
+        assert!(
+            !super::reload_shows_stop(true, Some(super::RELOAD_TAIL_S - 0.01)),
+            "still the arrow one frame before the twirl is due to end"
+        );
+        assert!(
+            super::reload_shows_stop(true, Some(super::RELOAD_TAIL_S)),
+            "a load that outlives the twirl becomes the stop button"
+        );
+        assert!(
+            super::reload_shows_stop(true, None),
+            "a load already in flight when the bar first rendered is past it"
+        );
+
+        // Monotone across a whole load: once it flips it stays flipped.
+        let mut flips = 0;
+        let mut previous = super::reload_shows_stop(true, Some(0.0));
+        for step in 0..=200 {
+            let current = super::reload_shows_stop(true, Some(step as f32 * 0.02));
+            if current != previous {
+                flips += 1;
+                previous = current;
+            }
+        }
+        assert_eq!(flips, 1, "the glyph must change exactly once during a load");
+    }
+
+    #[test]
+    fn a_keyboard_reload_twirls_as_far_as_a_click() {
+        // Cmd+R has no press to wind it. Starting its tail from rest gave it
+        // the bare overshoot, which reads as a twitch beside the same command
+        // issued with the mouse.
+        let flick = super::TopBar::held_angle(
+            std::time::Instant::now() - std::time::Duration::from_millis(50),
+        );
+        assert!(
+            (super::UNHELD_WIND_DEG - flick).abs() < 6.0,
+            "the un-pressed wind should match a flick of the button: {} vs {flick}",
+            super::UNHELD_WIND_DEG
+        );
     }
 }

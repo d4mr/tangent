@@ -30,6 +30,28 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_ROOT="${TANGENT_RESET_BACKUP_ROOT:-$PROJECT_ROOT/.dev-profile-backups}"
 BACKUP_DIR=""
 
+# Refuse only when the profile THIS RUN would rewrite is the one a live
+# browser has open. `run-tangent.sh` passes it as --user-data-dir, so the
+# running instance names its own profile and the match is exact.
+#
+# A Tangent with another profile open does not matter, and
+# reset_tangent_state_test may run beside a live session.
+#
+# Kept as a pure text predicate over command lines so the self-test below can
+# prove BOTH directions without needing a real browser process.
+profile_dir_is_open_in() {  # $1 = profile dir; command lines on stdin
+    grep -qF -- "--user-data-dir=$1"
+}
+
+running_command_lines() {
+    local pid
+    pgrep -f "out/Tangent/Tangent.app/Contents/MacOS/Tangent" 2>/dev/null |
+        while read -r pid; do
+            [ -n "$pid" ] || continue
+            ps -o command= -p "$pid" 2>/dev/null || true
+        done
+}
+
 reserve_backup_dir() {
     local root="$1"
     local stamp="$2"
@@ -50,6 +72,20 @@ run_backup_reservation_self_test() {
     fi
     rmdir "$first" "$second" "$test_root/backups" "$test_root"
     echo "PASS: same-second resets reserve distinct non-overwriting backup directories"
+
+    # The live-profile guard, both directions. A guard that only ever answers
+    # "no" is indistinguishable from no guard at all, so prove it fires.
+    if printf '%s\n' "/x/Tangent --user-data-dir=/tmp/other --foo" |
+        profile_dir_is_open_in "/tmp/mine"; then
+        echo "FAIL: live-profile guard fired for an unrelated profile" >&2
+        return 1
+    fi
+    if ! printf '%s\n' "/x/Tangent --user-data-dir=/tmp/mine --foo" |
+        profile_dir_is_open_in "/tmp/mine"; then
+        echo "FAIL: live-profile guard missed the profile it was given" >&2
+        return 1
+    fi
+    echo "PASS: live-profile guard fires for its own profile and no other"
 }
 
 if [ "${1:-}" = "--self-test" ]; then
@@ -61,8 +97,9 @@ if [ "${1:-}" = "--self-test" ]; then
     exit $?
 fi
 
-if pgrep -f "out/Tangent/Tangent.app/Contents/MacOS/Tangent" >/dev/null; then
-    echo "ERROR: Tangent is running — quit it first (state files are live)." >&2
+if running_command_lines | profile_dir_is_open_in "$PROFILE_DIR"; then
+    echo "ERROR: Tangent has $PROFILE_DIR open — quit it first" \
+         "(those state files are live)." >&2
     exit 1
 fi
 

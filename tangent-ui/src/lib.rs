@@ -553,7 +553,13 @@ ffi_window_list_setter! {
             space_id: bytes_to_uuid(tab.space_id),
         },
         assign |state, list| {
-            state.tabs = list;
+            // A sealed window keeps only its OWN space's tabs. The host does
+            // not resolve foreign profiles for a sealed viewport; this is the
+            // second half of that boundary: a push already in flight when the
+            // seal lands must not deposit another profile's titles, URLs and
+            // favicon bytes in this window's memory.
+            let sealed_id = state.sealed_space.as_ref().map(|space| space.id);
+            state.tabs = state.sealed_tabs_only(list, |tab| Some(tab.space_id) == sealed_id);
             true
         }
 }
