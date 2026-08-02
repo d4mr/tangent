@@ -134,9 +134,6 @@ Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
   if (catalog_initialized_ || !spaces_.empty()) {
     return Status::kAlreadyExists;
   }
-  if (seeds.empty()) {
-    return Status::kInvalidArgument;
-  }
   std::set<SpaceId> ids;
   for (const SpaceSeed& seed : seeds) {
     if (IsEmpty(seed.id) || IsEmpty(seed.profile_key) ||

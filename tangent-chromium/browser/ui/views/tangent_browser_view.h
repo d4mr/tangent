@@ -423,6 +423,10 @@ class TangentBrowserView : public BrowserView,
   // creation, host resolution, or BrowserWindowFeatures rebinding: those
   // operations can re-enter a half-built BrowserActions/page-action tree.
   void FinishStartupInitialization();
+  // A durable catalog load failure leaves the workspace uninitialized. Every
+  // surviving regular viewport shows the same actionable, non-repair warning
+  // once; there is deliberately no continue-with-empty path.
+  void SurfaceCatalogAuthorityFailureIfNeeded();
   void InstallCustomLayoutManager();
 
   // Single recompute point for AppKit-level mouse interception by the GPUI
@@ -845,6 +849,7 @@ class TangentBrowserView : public BrowserView,
   // FinishStartupInitialization flips this once the surviving viewport shell
   // is known and the startup selection has been dispatched.
   bool startup_initialization_finished_ = false;
+  bool catalog_authority_failure_surfaced_ = false;
 
   // True from a press forwarded to GPUI until its release: while set, EVERY
   // mouse event is forwarded regardless of location, so GPUI sees the full

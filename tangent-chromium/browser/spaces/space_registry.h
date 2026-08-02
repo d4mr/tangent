@@ -115,7 +115,22 @@ struct Space {
 // the user permanently deletes the profile, or at ProfileManager teardown.
 class SpaceRegistry : public ProfileManagerObserver {
  public:
+  enum class LoadOutcome {
+    // The storage object was checked and does not exist. This is the only
+    // state in which workspace initialization may seed a first-run catalog.
+    kAbsent,
+    // The complete storage object parsed and passed every structural bound.
+    // A loaded catalog may legitimately contain zero spaces.
+    kLoaded,
+    // An existing object could not be read or validated completely (or its
+    // location could not be established). No projection may reinterpret this
+    // as absence, and no mutation may replace the durable bytes.
+    kAuthorityUnestablished,
+  };
+
   struct LoadedCatalog {
+    // Fail closed for every default-constructed/early-return parse result.
+    LoadOutcome outcome = LoadOutcome::kAuthorityUnestablished;
     std::vector<Space> spaces;
     std::string startup_active_space_id;
   };
@@ -174,7 +189,7 @@ class SpaceRegistry : public ProfileManagerObserver {
   // Callers must distinguish this from an IO failure when telling a user what
   // happened: nothing they do to the disk will help.
   bool durable_authority_unestablished() const {
-    return durable_authority_unestablished_;
+    return load_outcome_ == LoadOutcome::kAuthorityUnestablished;
   }
 
   const PersistenceReceipt& persistence_receipt() const {
@@ -217,6 +232,10 @@ class SpaceRegistry : public ProfileManagerObserver {
   // run before/without a ProfileManager, e.g. unit tests).
   void UpdateProfileKeepAlives();
 
+  // The startup storage fact. It remains available after the DTO payload is
+  // moved into the one-shot hydration hand-off, so the shared save gate cannot
+  // drift from the outcome observed by the workspace service.
+  LoadOutcome load_outcome_ = LoadOutcome::kAuthorityUnestablished;
   std::vector<Space> loaded_spaces_;
   std::string startup_active_space_id_;
   std::set<std::string> projected_profile_keys_;
@@ -225,11 +244,6 @@ class SpaceRegistry : public ProfileManagerObserver {
   size_t persistence_attempts_ = 0;
   PersistenceReceipt persistence_receipt_;
   uint64_t synchronously_persisted_revision_ = 0;
-  // True whenever startup observed a durable object but could not establish a
-  // complete catalog from it: I/O failure, size rejection, JSON failure, or
-  // structural/schema rejection. Missing storage is the only first-run case.
-  // No mutation may replace unestablished authority during this process.
-  bool durable_authority_unestablished_ = false;
   base::OneShotTimer persistence_retry_timer_;
   std::unique_ptr<ProfileDeletionRebindQueue> profile_deletion_rebind_queue_;
   base::FilePath storage_path_for_testing_;

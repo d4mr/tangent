@@ -212,6 +212,7 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
       !ids.contains(catalog.startup_active_space_id)) {
     return {};
   }
+  catalog.outcome = SpaceRegistry::LoadOutcome::kLoaded;
   *structurally_valid = true;
   return catalog;
 }
@@ -342,7 +343,8 @@ SpaceRegistry::SpaceRegistry(base::FilePath storage_path,
 SpaceRegistry::~SpaceRegistry() = default;
 
 SpaceRegistry::LoadedCatalog SpaceRegistry::TakeLoadedCatalogForHydration() {
-  return LoadedCatalog{std::move(loaded_spaces_), startup_active_space_id_};
+  return LoadedCatalog{load_outcome_, std::move(loaded_spaces_),
+                       startup_active_space_id_};
 }
 
 // static
@@ -667,23 +669,26 @@ void SpaceRegistry::Load() {
   // Read on the UI thread, before anything asks for a space.
   base::FilePath path = StoragePath();
   if (path.empty()) {
+    LOG(ERROR) << "tangent-diag: TangentSpaces.json storage location could "
+                  "not be established; blocking catalog initialization and "
+                  "replacement until restart";
     return;
   }
   std::string contents;
   if (!base::ReadFileToStringWithMaxSize(path, &contents, kMaxCatalogBytes)) {
     if (base::PathExists(path)) {
-      durable_authority_unestablished_ = true;
       LOG(ERROR) << "tangent-diag: TangentSpaces.json exceeds "
                  << kMaxCatalogBytes
                  << " bytes or could not be read; preserving the existing "
                     "storage object and blocking replacement until restart";
+    } else {
+      load_outcome_ = LoadOutcome::kAbsent;
     }
     return;  // First run only when the storage object is genuinely absent.
   }
   bool structurally_valid = false;
   LoadedCatalog catalog = ParseCatalog(contents, &structurally_valid);
   if (!structurally_valid) {
-    durable_authority_unestablished_ = true;
     LOG(ERROR) << "tangent-diag: TangentSpaces.json structurally invalid; "
                   "using an empty in-memory startup projection and blocking "
                   "replacement of the durable object until restart";
@@ -691,6 +696,7 @@ void SpaceRegistry::Load() {
     startup_active_space_id_.clear();
     return;
   }
+  load_outcome_ = LoadOutcome::kLoaded;
   loaded_spaces_ = std::move(catalog.spaces);
   startup_active_space_id_ = std::move(catalog.startup_active_space_id);
 }
@@ -702,7 +708,7 @@ bool SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot,
     *error = "storage path is unavailable";
     return false;
   }
-  if (durable_authority_unestablished_) {
+  if (load_outcome_ == LoadOutcome::kAuthorityUnestablished) {
     *error =
         "the existing catalog authority could not be established at startup; "
         "replacement is blocked until restart";

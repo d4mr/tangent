@@ -1375,6 +1375,7 @@ void TangentBrowserView::FinishStartupInitialization() {
   SyncTabsToGpui();
   SyncSavedTabsToGpui();
   UpdateSpaceEmptyState();
+  SurfaceCatalogAuthorityFailureIfNeeded();
 
   // Startup rides the same selection pipeline as a user click, but through
   // the YIELDING entry: the persisted catalog default is read ONCE here and
@@ -1383,6 +1384,22 @@ void TangentBrowserView::FinishStartupInitialization() {
   // presentation map is the only runtime authority.
   HandleSpaceSelected(StartupDefaultSpaceId(), /*startup_default=*/true);
   InvalidateLayout();
+}
+
+void TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded() {
+  if (catalog_authority_failure_surfaced_ || !GetWidget() ||
+      !TangentWorkspaceService::GetInstance()
+           ->catalog_authority_unestablished()) {
+    return;
+  }
+  catalog_authority_failure_surfaced_ = true;
+  chrome::ShowWarningMessageBoxAsync(
+      GetWidget()->GetNativeWindow(), u"Saved Spaces are unavailable",
+      u"Tangent couldn’t establish the saved Spaces catalog. It has not "
+      u"changed TangentSpaces.json and will not create or save Spaces in "
+      u"this session.\n\nQuit Tangent. To preserve the catalog for diagnosis, "
+      u"report TANGENT-CATALOG-UNREADABLE. To start over, delete "
+      u"TangentSpaces.json before relaunching.");
 }
 
 std::string TangentBrowserView::StartupDefaultSpaceId() {

@@ -992,6 +992,30 @@ TEST_F(WorkspaceCoordinatorTest,
   ExpectValid();
 }
 
+TEST_F(WorkspaceCoordinatorTest,
+       InitializeCatalogAcceptsAndPublishesLegitimatelyEmptyCatalog) {
+  std::optional<Status> status;
+  coordinator.InitializeCatalog(
+      {}, base::BindOnce(
+              [](std::optional<Status>* out, Status value) { *out = value; },
+              &status));
+
+  EXPECT_EQ(status, Status::kOk);
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+  EXPECT_EQ(projections.snapshots.front().revision, 1u);
+  EXPECT_TRUE(projections.snapshots.front().spaces.empty());
+
+  status.reset();
+  coordinator.InitializeCatalog(
+      {SpaceSeed{Space(9), Profile(1), "Fictional", "home"}},
+      base::BindOnce(
+          [](std::optional<Status>* out, Status value) { *out = value; },
+          &status));
+  EXPECT_EQ(status, Status::kAlreadyExists);
+  EXPECT_TRUE(coordinator.state().Snapshot().spaces.empty());
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, HydratedCatalogSelectsWithoutPerSpaceAdd) {
   coordinator.InitializeCatalog(
       {SpaceSeed{Space(7), Profile(2), "Hydrated", "seed"}});

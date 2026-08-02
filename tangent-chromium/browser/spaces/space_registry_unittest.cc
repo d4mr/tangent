@@ -2,18 +2,96 @@
 
 #include "tangent/browser/spaces/space_registry.h"
 
+#include <algorithm>
 #include <string>
+#include <utility>
 
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace tangent {
 namespace {
+
+TEST(SpaceRegistryTest, AbsentStorageSeedsExactlyOneFirstRunSpace) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath storage_path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  ASSERT_FALSE(base::PathExists(storage_path));
+  std::unique_ptr<SpaceRegistry> registry =
+      SpaceRegistry::CreateForTesting(storage_path, {});
+
+  CatalogInitializationPlan plan = PlanCatalogInitialization(
+      registry->TakeLoadedCatalogForHydration(), "Default");
+
+  ASSERT_EQ(plan.load_outcome, SpaceRegistry::LoadOutcome::kAbsent);
+  ASSERT_EQ(plan.seeds.size(), 1u);
+  EXPECT_EQ(plan.seeds.front().name, "Personal");
+  EXPECT_EQ(plan.seeds.front().profile_key.value(), "Default");
+  EXPECT_EQ(plan.startup_active_space_id, plan.seeds.front().id.value());
+  workspace::WorkspaceState state;
+  EXPECT_EQ(state.InitializeCatalog(std::move(plan.seeds)),
+            workspace::Status::kOk);
+  ASSERT_EQ(state.Snapshot().spaces.size(), 1u);
+  EXPECT_EQ(state.Snapshot().spaces.front().name, "Personal");
+}
+
+TEST(SpaceRegistryTest,
+     StructurallyInvalidStorageCannotFabricatePersonalSpace) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath storage_path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  ASSERT_TRUE(base::WriteFile(
+      storage_path,
+      R"json({"spaces":[{"id":"not-a-uuid","profile":"Default"}]})json"));
+  std::unique_ptr<SpaceRegistry> registry =
+      SpaceRegistry::CreateForTesting(storage_path, {});
+
+  SpaceRegistry::LoadedCatalog loaded =
+      registry->TakeLoadedCatalogForHydration();
+  ASSERT_EQ(loaded.outcome,
+            SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
+  CatalogInitializationPlan plan =
+      PlanCatalogInitialization(std::move(loaded), "Default");
+
+  EXPECT_EQ(plan.load_outcome,
+            SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
+  EXPECT_TRUE(plan.seeds.empty())
+      << "corrupt storage fabricated a replacement catalog";
+  EXPECT_TRUE(std::ranges::none_of(plan.seeds, [](const auto& seed) {
+    return seed.name == "Personal";
+  })) << "corrupt storage fabricated the fictional Personal space";
+  EXPECT_TRUE(plan.startup_active_space_id.empty());
+}
+
+TEST(SpaceRegistryTest, ValidEmptyStorageRemainsAnEmptyLoadedCatalog) {
+  base::ScopedTempDir temp_dir;
+  ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
+  const base::FilePath storage_path =
+      temp_dir.GetPath().AppendASCII("TangentSpaces.json");
+  ASSERT_TRUE(base::WriteFile(storage_path, R"json({"spaces":[]})json"));
+  std::unique_ptr<SpaceRegistry> registry =
+      SpaceRegistry::CreateForTesting(storage_path, {});
+
+  CatalogInitializationPlan plan = PlanCatalogInitialization(
+      registry->TakeLoadedCatalogForHydration(), "Default");
+
+  EXPECT_EQ(plan.load_outcome, SpaceRegistry::LoadOutcome::kLoaded);
+  EXPECT_TRUE(plan.seeds.empty())
+      << "a valid empty catalog was reinterpreted as first run";
+  EXPECT_TRUE(plan.startup_active_space_id.empty());
+  workspace::WorkspaceState state;
+  EXPECT_EQ(state.InitializeCatalog(std::move(plan.seeds)),
+            workspace::Status::kOk);
+  EXPECT_TRUE(state.Snapshot().spaces.empty());
+}
 
 TEST(SpaceRegistryTest, MissingRequiredSpaceShapeDiscardsCatalogWholesale) {
   const std::string catalog = R"json({
@@ -382,6 +460,10 @@ TEST(SpaceRegistryTest,
             return true;
           },
           &write_calls));
+  SpaceRegistry::LoadedCatalog loaded =
+      registry->TakeLoadedCatalogForHydration();
+  EXPECT_EQ(loaded.outcome,
+            SpaceRegistry::LoadOutcome::kAuthorityUnestablished);
   workspace::WorkspaceSnapshot invented;
   invented.revision = 1;
   invented.spaces.push_back(

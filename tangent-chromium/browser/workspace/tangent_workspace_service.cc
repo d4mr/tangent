@@ -62,6 +62,70 @@
 
 namespace tangent {
 
+CatalogInitializationPlan PlanCatalogInitialization(
+    SpaceRegistry::LoadedCatalog loaded,
+    const std::string& default_profile_key) {
+  CatalogInitializationPlan plan;
+  plan.load_outcome = loaded.outcome;
+  switch (loaded.outcome) {
+    case SpaceRegistry::LoadOutcome::kAbsent: {
+      const std::string effective_default_profile =
+          default_profile_key.empty() ? chrome::kInitialProfile
+                                      : default_profile_key;
+      const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
+      plan.seeds.push_back(
+          workspace::SpaceSeed{workspace::SpaceId(id),
+                               workspace::ProfileKey(effective_default_profile),
+                               "Personal", "\xF0\x9F\x8F\xA0"});  // 🏠
+      plan.startup_active_space_id = id;
+      return plan;
+    }
+    case SpaceRegistry::LoadOutcome::kLoaded:
+      plan.seeds.reserve(loaded.spaces.size());
+      for (const Space& space : loaded.spaces) {
+        plan.seeds.push_back(workspace::SpaceSeed{
+            workspace::SpaceId(SpaceRegistry::IdToString(space.id)),
+            workspace::ProfileKey(space.profile_key), space.name, space.icon,
+            space.theme_colors, space.theme_grain, space.theme_appearance,
+            space.theme_translucency});
+      }
+      plan.startup_active_space_id = std::move(loaded.startup_active_space_id);
+      break;
+    case SpaceRegistry::LoadOutcome::kAuthorityUnestablished:
+      return plan;
+  }
+  // A future outcome must choose an explicit policy above. It may never fall
+  // through into the valid-empty path and establish a new authority by
+  // accident, even in builds where switch warnings are non-fatal.
+  CHECK(plan.load_outcome == SpaceRegistry::LoadOutcome::kLoaded);
+
+  if (plan.seeds.empty()) {
+    // A valid empty catalog has no startup selection. It remains initialized
+    // and empty until an explicit, durably committed create transaction.
+    plan.startup_active_space_id.clear();
+    return plan;
+  }
+  const auto has_id = [&](const std::string& id) {
+    return std::ranges::any_of(plan.seeds,
+                               [&](const workspace::SpaceSeed& seed) {
+                                 return seed.id.value() == id;
+                               });
+  };
+  if (!has_id(plan.startup_active_space_id)) {
+    const std::string effective_default_profile = default_profile_key.empty()
+                                                      ? chrome::kInitialProfile
+                                                      : default_profile_key;
+    auto same_profile =
+        std::ranges::find_if(plan.seeds, [&](const workspace::SpaceSeed& seed) {
+          return seed.profile_key.value() == effective_default_profile;
+        });
+    plan.startup_active_space_id =
+        (same_profile != plan.seeds.end() ? same_profile : plan.seeds.begin())
+            ->id.value();
+  }
+  return plan;
+}
+
 namespace {
 
 using workspace::DisplayedPresentation;
@@ -1988,96 +2052,43 @@ void TangentWorkspaceService::FailNextReplaceAndDetachForTesting() {
 void TangentWorkspaceService::EnsureCatalogInitialized(
     const std::string& default_profile_key) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (catalog_initialized_ || catalog_initialization_pending_) {
+  if (catalog_initialization_state_ !=
+      CatalogInitializationState::kNotStarted) {
     return;
   }
-  catalog_initialization_pending_ = true;
+  catalog_initialization_state_ = CatalogInitializationState::kPending;
 
-  const std::string effective_default_profile = default_profile_key.empty()
-                                                    ? chrome::kInitialProfile
-                                                    : default_profile_key;
   SpaceRegistry* persistence = SpaceRegistry::GetInstance();
-  SpaceRegistry::LoadedCatalog loaded =
-      persistence->TakeLoadedCatalogForHydration();
-  std::vector<SpaceSeed> seeds;
-  for (const Space& space : loaded.spaces) {
-    seeds.push_back(SpaceSeed{SpaceId(SpaceRegistry::IdToString(space.id)),
-                              ProfileKey(space.profile_key), space.name,
-                              space.icon, space.theme_colors, space.theme_grain,
-                              space.theme_appearance,
-                              space.theme_translucency});
+  CatalogInitializationPlan plan = PlanCatalogInitialization(
+      persistence->TakeLoadedCatalogForHydration(), default_profile_key);
+  if (plan.load_outcome ==
+      SpaceRegistry::LoadOutcome::kAuthorityUnestablished) {
+    startup_default_space_id_.clear();
+    catalog_initialization_state_ =
+        CatalogInitializationState::kAuthorityUnestablished;
+    LOG(ERROR) << "tangent-diag: workspace catalog authority could not be "
+                  "established; leaving the workspace uninitialized and "
+                  "surfacing TANGENT-CATALOG-UNREADABLE in every viewport";
+    return;
   }
-  if (seeds.empty()) {
-    const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
-    seeds.push_back(SpaceSeed{SpaceId(id),
-                              ProfileKey(effective_default_profile), "Personal",
-                              "\xF0\x9F\x8F\xA0"});  // 🏠
-  }
-
-  startup_default_space_id_ = std::move(loaded.startup_active_space_id);
-  const auto has_id = [&](const std::string& id) {
-    return std::ranges::any_of(
-        seeds, [&](const SpaceSeed& seed) { return seed.id.value() == id; });
-  };
-  if (!has_id(startup_default_space_id_)) {
-    auto same_profile = std::ranges::find_if(seeds, [&](const SpaceSeed& seed) {
-      return seed.profile_key.value() == effective_default_profile;
-    });
-    startup_default_space_id_ =
-        (same_profile != seeds.end() ? same_profile : seeds.begin())
-            ->id.value();
-  }
+  startup_default_space_id_ = std::move(plan.startup_active_space_id);
   const std::string preferred_startup_id = startup_default_space_id_;
   coordinator_->InitializeCatalog(
-      std::move(seeds),
+      std::move(plan.seeds),
       base::BindOnce(
-          [](TangentWorkspaceService* service,
-             std::string effective_default_profile,
-             std::string preferred_startup_id, Status status) {
-            if (status == Status::kOk) {
-              service->startup_default_space_id_ =
-                  std::move(preferred_startup_id);
-              service->catalog_initialized_ = true;
-              service->catalog_initialization_pending_ = false;
-              return;
-            }
-
-            LOG(ERROR) << "tangent-diag: persisted catalog rejected by the "
-                          "coordinator; hydrating a clean default catalog";
-            const std::string clean_id =
-                base::Uuid::GenerateRandomV4().AsLowercaseString();
-            service->coordinator_->InitializeCatalog(
-                {SpaceSeed{SpaceId(clean_id),
-                           ProfileKey(effective_default_profile), "Personal",
-                           "\xF0\x9F\x8F\xA0"}},
-                base::BindOnce(
-                    [](TangentWorkspaceService* service,
-                       std::string effective_default_profile,
-                       std::string clean_id, Status fallback_status) {
-                      if (fallback_status == Status::kOk) {
-                        service->startup_default_space_id_ =
-                            std::move(clean_id);
-                        service->catalog_initialized_ = true;
-                        service->catalog_initialization_pending_ = false;
-                        return;
-                      }
-
-                      LOG(ERROR)
-                          << "tangent-diag: clean catalog seed rejected; "
-                             "retrying initialization status="
-                          << static_cast<int>(fallback_status);
-                      service->catalog_initialization_pending_ = false;
-                      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-                          FROM_HERE,
-                          base::BindOnce(&TangentWorkspaceService::
-                                             EnsureCatalogInitialized,
-                                         base::Unretained(service),
-                                         std::move(effective_default_profile)));
-                    },
-                    service, std::move(effective_default_profile), clean_id));
+          [](TangentWorkspaceService* service, std::string preferred_startup_id,
+             Status status) {
+            // SpaceRegistry's complete validation and WorkspaceState's seed
+            // validation are one contract. A disagreement is a programmer bug,
+            // not an external-data recovery opportunity, and must never mint a
+            // replacement catalog.
+            CHECK_EQ(status, Status::kOk);
+            service->startup_default_space_id_ =
+                std::move(preferred_startup_id);
+            service->catalog_initialization_state_ =
+                CatalogInitializationState::kInitialized;
           },
-          base::Unretained(this), effective_default_profile,
-          preferred_startup_id));
+          base::Unretained(this), preferred_startup_id));
 }
 
 void TangentWorkspaceService::AddSpace(const std::string& space_id,

@@ -16,6 +16,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/sequence_checker.h"
+#include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/workspace/workspace_coordinator.h"
 #include "tangent/browser/workspace/workspace_state.h"
 
@@ -27,6 +28,20 @@ class WebContents;
 }
 
 namespace tangent {
+
+// Pure startup policy at the persistence/coordinator boundary. The load fact
+// remains explicit so an empty valid catalog can never collapse into first run
+// and an unestablished authority can never acquire fabricated seed rows.
+struct CatalogInitializationPlan {
+  SpaceRegistry::LoadOutcome load_outcome =
+      SpaceRegistry::LoadOutcome::kAuthorityUnestablished;
+  std::vector<workspace::SpaceSeed> seeds;
+  std::string startup_active_space_id;
+};
+
+CatalogInitializationPlan PlanCatalogInitialization(
+    SpaceRegistry::LoadedCatalog loaded,
+    const std::string& default_profile_key);
 
 // Restore-time adoption of a Chromium-restored hidden kSpace host
 // (docs/tab-model.md, "Persistence and restore"). Validates the host's
@@ -67,6 +82,13 @@ void CompleteTangentSessionRestore(Profile* profile, bool success);
 // All methods are UI-sequence only.
 class TangentWorkspaceService {
  public:
+  enum class CatalogInitializationState {
+    kNotStarted,
+    kPending,
+    kInitialized,
+    kAuthorityUnestablished,
+  };
+
   // One synchronous, read-only routing decision for a tab-context command.
   // The target is resolved only in the requesting viewport's committed space
   // host and that space profile's favorites host. Callers must not retain
@@ -100,6 +122,10 @@ class TangentWorkspaceService {
   // Catalog transactions. Rebinding is one checked multi-viewport transition;
   // committed degradation is explicit when any native receipt is unverified.
   void EnsureCatalogInitialized(const std::string& default_profile_key);
+  bool catalog_authority_unestablished() const {
+    return catalog_initialization_state_ ==
+           CatalogInitializationState::kAuthorityUnestablished;
+  }
   void OnProfileRestoreComplete(const std::string& profile_key, bool success);
   bool IsProfileRestoreCompleteForTesting(const std::string& profile_key) const;
   void FailNextReplaceForTesting();
@@ -309,8 +335,8 @@ class TangentWorkspaceService {
   std::unique_ptr<workspace::PresentationBackend> presentation_backend_;
   std::unique_ptr<workspace::WorkspaceProjectionSink> projection_sink_;
   std::unique_ptr<workspace::WorkspaceCoordinator> coordinator_;
-  bool catalog_initialized_ = false;
-  bool catalog_initialization_pending_ = false;
+  CatalogInitializationState catalog_initialization_state_ =
+      CatalogInitializationState::kNotStarted;
   std::string startup_default_space_id_;
 
   SEQUENCE_CHECKER(sequence_checker_);
