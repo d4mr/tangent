@@ -50,7 +50,7 @@ pub(super) struct DragUi {
     /// While a Saved/SavedFavorite drag hovers the MIDDLE band of a folder
     /// row: that folder's id. The row highlights and the drop moves the row
     /// INTO the folder. Mutually exclusive with `saved_insert_slot`.
-    pub(super) saved_folder_target: Option<crate::state::SavedKey>,
+    pub(super) saved_folder_target: Option<crate::state::SavedTarget>,
     /// While a favorite-tile drag (Favorites/SavedFavorite source) hovers the
     /// favorites zone: the tile's preview position — a place-at index into
     /// the merged tile list (`WindowState::favorite_tiles`). The grid renders
@@ -117,13 +117,13 @@ impl BrowserFrame {
         // identities the grid renders.
         let (regular_count, visible_saved, favorite_count, sidebar_width) = {
             let state = self.state.borrow();
-            let visible: Vec<(bool, crate::state::SavedKey)> = state
+            let visible: Vec<(bool, crate::state::SavedTarget)> = state
                 .active_space_id
                 .map(|id| {
                     state
                         .visible_saved_rows(id)
                         .into_iter()
-                        .map(|row| (row.is_folder, state.saved_tabs[row.index].key.clone()))
+                        .map(|row| (row.is_folder, state.saved_tabs[row.index].target()))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -456,7 +456,7 @@ impl BrowserFrame {
                         return;
                     };
                     events.push(HostEvent::SavedTabActivated {
-                        saved_id: saved_key.uuid().to_string(),
+                        target: saved_key.clone(),
                     });
                 }
             } else {
@@ -465,38 +465,45 @@ impl BrowserFrame {
                 // visible insertion slot mapped to its BookmarkModel
                 // (parent, insert-before index) target. All reads are
                 // scoped state borrows; nothing spans the emits at the end.
-                let saved_move_target = |for_saved: &crate::state::SavedKey| -> Option<HostEvent> {
-                    let state = self.state.borrow();
-                    let space_id = state.active_space_id?;
-                    if let Some(folder_id) = folder_target {
-                        return Some(HostEvent::SavedTabMovedToFolder {
-                            saved_id: for_saved.uuid().to_string(),
-                            folder_id: folder_id.uuid().to_string(),
-                            // Append sentinel (u32::MAX): host FindInt fails
-                            // on it → append, same convention as
-                            // TabSaveRequested.
-                            index: u32::MAX as usize,
-                        });
-                    }
-                    let slot = saved_slot?;
-                    let target = state.saved_slot_target(space_id, slot);
-                    // Dropping back onto its own position is a no-op.
-                    if let Some((cur_parent, cur_ix)) =
-                        state.saved_row_position(space_id, for_saved)
-                        && cur_parent == target.parent_folder
-                        && (target.index == cur_ix || target.index == cur_ix + 1)
-                    {
-                        return None;
-                    }
-                    Some(HostEvent::SavedTabMovedToFolder {
-                        saved_id: for_saved.uuid().to_string(),
-                        folder_id: target
-                            .parent_folder
-                            .map(|id| id.uuid().to_string())
-                            .unwrap_or_default(),
-                        index: target.index.min(u32::MAX as usize),
-                    })
-                };
+                let saved_move_target =
+                    |for_saved: &crate::state::SavedTarget| -> Option<HostEvent> {
+                        let state = self.state.borrow();
+                        let space_id = state.active_space_id?;
+                        if for_saved.space_uuid() != space_id {
+                            return None;
+                        }
+                        if let Some(folder_id) = folder_target.as_ref() {
+                            if folder_id.space_uuid() != space_id {
+                                return None;
+                            }
+                            return Some(HostEvent::SavedTabMovedToFolder {
+                                target: for_saved.clone(),
+                                folder_id: folder_id.uuid().to_string(),
+                                // Append sentinel (u32::MAX): host FindInt fails
+                                // on it → append, same convention as
+                                // TabSaveRequested.
+                                index: u32::MAX as usize,
+                            });
+                        }
+                        let slot = saved_slot?;
+                        let target = state.saved_slot_target(space_id, slot);
+                        // Dropping back onto its own position is a no-op.
+                        if let Some((cur_parent, cur_ix)) =
+                            state.saved_row_position(space_id, &for_saved.key())
+                            && cur_parent == target.parent_folder
+                            && (target.index == cur_ix || target.index == cur_ix + 1)
+                        {
+                            return None;
+                        }
+                        Some(HostEvent::SavedTabMovedToFolder {
+                            target: for_saved.clone(),
+                            folder_id: target
+                                .parent_folder
+                                .map(|id| id.uuid().to_string())
+                                .unwrap_or_default(),
+                            index: target.index.min(u32::MAX as usize),
+                        })
+                    };
                 let durable_zone = durable_drop_zone(over_favorites, over_saved, over_today);
                 // Every durable arm below is guarded by these, so the
                 // tested table IS the production table rather than a
@@ -508,7 +515,7 @@ impl BrowserFrame {
                             return;
                         };
                         Some(HostEvent::TabPinToggled {
-                            tab_id: key.uuid().to_string(),
+                            target: key.clone(),
                         })
                     }
                     DragSource::List if over_saved => {
@@ -516,7 +523,7 @@ impl BrowserFrame {
                             return;
                         };
                         Some(HostEvent::TabSaveRequested {
-                            tab_id: key.uuid().to_string(),
+                            target: key.clone(),
                             // AddRow positions target the space folder ROOT: a
                             // root-level slot passes its child index; a slot
                             // inside an open folder degrades to append (the row
@@ -550,8 +557,8 @@ impl BrowserFrame {
                         let final_pos = if slot > cur { slot - 1 } else { slot };
                         let to_index = *regs.get(final_pos)?;
                         Some(HostEvent::TabReordered {
-                            tab_id: match &drag.identity {
-                                crate::state::DragIdentity::Live(key) => key.uuid().to_string(),
+                            target: match &drag.identity {
+                                crate::state::DragIdentity::Live(key) => key.clone(),
                                 crate::state::DragIdentity::Saved(_) => return None,
                             },
                             to_index,
@@ -565,11 +572,11 @@ impl BrowserFrame {
                         // end), follow with a positioned reorder so the tab
                         // lands exactly where the insertion line showed.
                         events.push(HostEvent::TabPinToggled {
-                            tab_id: key.uuid().to_string(),
+                            target: key.clone(),
                         });
                         if let Some(&target_union) = slot.and_then(|s| regs.get(s)) {
                             events.push(HostEvent::TabReordered {
-                                tab_id: key.uuid().to_string(),
+                                target: key.clone(),
                                 to_index: target_union,
                             });
                         }
@@ -588,7 +595,7 @@ impl BrowserFrame {
                         // Previously this fell into the "outside saved →
                         // removed" arm, deleting the row.
                         Some(HostEvent::SavedTabFavoriteChanged {
-                            saved_id: key.uuid().to_string(),
+                            target: key.clone(),
                             favorite: true,
                         })
                     }
@@ -604,7 +611,7 @@ impl BrowserFrame {
                         let crate::state::DragIdentity::Saved(key) = &drag.identity else {
                             return;
                         };
-                        let [first, last] = materialize_then_unsave_events(key.uuid());
+                        let [first, last] = materialize_then_unsave_events(key.clone());
                         events.push(first);
                         Some(last)
                     }
@@ -629,7 +636,7 @@ impl BrowserFrame {
                                 let crate::state::DragIdentity::Saved(key) = &drag.identity else {
                                     return None;
                                 };
-                                let dragged = crate::state::FavoriteTile::Saved(key.clone());
+                                let dragged = crate::state::FavoriteTile::Saved(key.key());
                                 let cur = tiles.iter().position(|tile| *tile == dragged)?;
                                 if slot == cur {
                                     return None; // dropped where it was
@@ -648,7 +655,7 @@ impl BrowserFrame {
                                     })
                                     .count();
                                 Some(HostEvent::FavoriteReordered {
-                                    saved_id: key.uuid().to_string(),
+                                    target: key.clone(),
                                     to_index,
                                 })
                             })
@@ -673,7 +680,7 @@ impl BrowserFrame {
                         let crate::state::DragIdentity::Saved(key) = &drag.identity else {
                             return;
                         };
-                        let [first, last] = materialize_then_unsave_events(key.uuid());
+                        let [first, last] = materialize_then_unsave_events(key.clone());
                         events.push(first);
                         Some(last)
                     }
@@ -824,14 +831,12 @@ pub(super) enum DurableDropAction {
 ///
 /// Removing FIRST would orphan a live instance with no row, the state
 /// `tangent_invariants.cc` rejects outright.
-pub(super) fn materialize_then_unsave_events(saved_id: uuid::Uuid) -> [HostEvent; 2] {
+pub(super) fn materialize_then_unsave_events(target: crate::state::SavedTarget) -> [HostEvent; 2] {
     [
         HostEvent::SavedTabActivated {
-            saved_id: saved_id.to_string(),
+            target: target.clone(),
         },
-        HostEvent::SavedTabRemoved {
-            saved_id: saved_id.to_string(),
-        },
+        HostEvent::SavedTabRemoved { target },
     ]
 }
 
@@ -941,14 +946,19 @@ mod tests {
         // order. Neither half is sufficient alone -- the bug that shipped was
         // a correct-looking sequence that reached the wrong state.
         let saved_id = uuid::Uuid::from_u128(0x5A7ED);
-        let events = materialize_then_unsave_events(saved_id);
+        let target = crate::state::SavedTarget::new(
+            crate::state::ProfileKey::new("Profile 1"),
+            uuid::Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
+            saved_id,
+        );
+        let events = materialize_then_unsave_events(target.clone());
         match &events {
             [
-                HostEvent::SavedTabActivated { saved_id: first },
-                HostEvent::SavedTabRemoved { saved_id: second },
+                HostEvent::SavedTabActivated { target: first },
+                HostEvent::SavedTabRemoved { target: second },
             ] => {
-                assert_eq!(*first, saved_id.to_string());
-                assert_eq!(*second, saved_id.to_string());
+                assert_eq!(first, &target);
+                assert_eq!(second, &target);
             }
             other => panic!("activate must precede remove, got {other:?}"),
         }

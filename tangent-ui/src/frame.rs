@@ -736,11 +736,10 @@ pub fn create_window(
                                 // Root-owned menus close BEFORE the host event
                                 // is queued — same relative order as when the
                                 // row lived on the root.
-                                SidebarEvent::TabContextRequested { tab_id } => {
+                                SidebarEvent::TabContextRequested { target } => {
                                     this.close_transient_ui(cx);
                                     this.emit(HostEvent::TabContextRequested {
-                                        tab_id: tab_id.clone(),
-                                        favorite: false,
+                                        target: target.clone(),
                                     });
                                 }
                                 // The tab-drag state machine is root-owned
@@ -2280,7 +2279,7 @@ impl Render for BrowserFrame {
             );
         } else if let Some(ghost) = ghost {
             root = root.child(self.render_ghost(
-                ghost.tab_id,
+                ghost.target,
                 &ghost.title,
                 ghost.favicon_png.as_ref(),
                 sidebar_width,

@@ -72,10 +72,17 @@ CatalogInitializationPlan PlanCatalogInitialization(
       const std::string effective_default_profile =
           default_profile_key.empty() ? chrome::kInitialProfile
                                       : default_profile_key;
+      const std::optional<workspace::DurableProfileKey> durable_profile =
+          workspace::DurableProfileKey::CreateExact(effective_default_profile);
+      if (!durable_profile) {
+        plan.load_outcome =
+            SpaceRegistry::LoadOutcome::kAuthorityUnestablished;
+        return plan;
+      }
       const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
       plan.seeds.push_back(
           workspace::SpaceSeed{workspace::SpaceId(id),
-                               workspace::ProfileKey(effective_default_profile),
+                               durable_profile->runtime_key(),
                                "Personal", "\xF0\x9F\x8F\xA0"});  // 🏠
       plan.startup_active_space_id = id;
       return plan;
@@ -85,7 +92,7 @@ CatalogInitializationPlan PlanCatalogInitialization(
       for (const Space& space : loaded.spaces) {
         plan.seeds.push_back(workspace::SpaceSeed{
             workspace::SpaceId(SpaceRegistry::IdToString(space.id)),
-            workspace::ProfileKey(space.profile_key), space.name, space.icon,
+            space.profile_key.runtime_key(), space.name, space.icon,
             space.theme_colors, space.theme_grain, space.theme_appearance,
             space.theme_translucency});
       }
@@ -143,6 +150,7 @@ using workspace::PreparedHost;
 using workspace::PresentationReplaceResult;
 using workspace::ProfileKey;
 using workspace::SavedRowSpaceMoveReceipt;
+using workspace::SavedTarget;
 using workspace::SavedSpaceLiveMoveReceipt;
 using workspace::SavedSpaceLiveResolution;
 using workspace::SpaceId;
@@ -150,6 +158,7 @@ using workspace::SpaceRecord;
 using workspace::SpaceSeed;
 using workspace::Status;
 using workspace::TabId;
+using workspace::TabTarget;
 using workspace::ViewportId;
 using workspace::ViewportRecord;
 using workspace::WorkspaceSnapshot;
@@ -161,11 +170,14 @@ Profile* LoadedProfileForKey(const std::string& profile_key) {
   ProfileManager* manager =
       g_browser_process ? g_browser_process->profile_manager() : nullptr;
   base::FilePath user_data_dir;
-  if (!manager || profile_key.empty() ||
+  const std::optional<workspace::DurableProfileKey> durable_profile =
+      workspace::DurableProfileKey::CreateExact(profile_key);
+  if (!manager || !durable_profile ||
       !base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
     return nullptr;
   }
-  return manager->GetProfileByPath(user_data_dir.Append(profile_key));
+  return manager->GetProfileByPath(
+      user_data_dir.Append(durable_profile->basename().path()));
 }
 
 TangentBrowserView* ResolveViewportView(const std::string& viewport_id) {
@@ -484,13 +496,15 @@ class ProductionProfileLoader : public workspace::ProfileLoader {
     ProfileManager* manager =
         g_browser_process ? g_browser_process->profile_manager() : nullptr;
     base::FilePath user_data_dir;
-    if (!manager || profile_key.value().empty() ||
+    const std::optional<workspace::DurableProfileKey> durable_profile =
+        workspace::DurableProfileKey::CreateExact(profile_key.value());
+    if (!manager || !durable_profile ||
         !base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
       return false;
     }
     ProfileAttributesEntry* entry =
         manager->GetProfileAttributesStorage().GetProfileAttributesWithPath(
-            user_data_dir.Append(profile_key.value()));
+            user_data_dir.Append(durable_profile->basename().path()));
     return entry && !entry->IsOmitted() && !entry->IsSigninRequired();
   }
 
@@ -498,12 +512,15 @@ class ProductionProfileLoader : public workspace::ProfileLoader {
     ProfileManager* manager =
         g_browser_process ? g_browser_process->profile_manager() : nullptr;
     base::FilePath user_data_dir;
-    if (!manager || profile_key.value().empty() ||
+    const std::optional<workspace::DurableProfileKey> durable_profile =
+        workspace::DurableProfileKey::CreateExact(profile_key.value());
+    if (!manager || !durable_profile ||
         !base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
       std::move(callback).Run(false);
       return;
     }
-    const base::FilePath path = user_data_dir.Append(profile_key.value());
+    const base::FilePath path =
+        user_data_dir.Append(durable_profile->basename().path());
     if (manager->GetProfileByPath(path)) {
       std::move(callback).Run(true);
       return;
@@ -2113,8 +2130,16 @@ void TangentWorkspaceService::AddSpace(const std::string& space_id,
                                        double theme_translucency,
                                        StatusCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const std::optional<workspace::DurableProfileKey> durable_profile =
+      workspace::DurableProfileKey::CreateExact(profile_key);
+  if (!durable_profile) {
+    if (callback) {
+      std::move(callback).Run(Status::kInvalidArgument);
+    }
+    return;
+  }
   coordinator_->AddSpace(
-      SpaceSeed{SpaceId(space_id), ProfileKey(profile_key), name, icon,
+      SpaceSeed{SpaceId(space_id), durable_profile->runtime_key(), name, icon,
                 std::move(theme_colors), theme_grain, theme_appearance,
                 theme_translucency},
       std::move(callback));
@@ -2133,9 +2158,17 @@ void TangentWorkspaceService::CreateSpaceForViewport(
     double theme_translucency,
     CreateSpaceCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const std::optional<workspace::DurableProfileKey> durable_profile =
+      workspace::DurableProfileKey::CreateExact(profile_key);
+  if (!durable_profile) {
+    if (callback) {
+      std::move(callback).Run(workspace::CreateSpaceOutcome::kInvalidRequest);
+    }
+    return;
+  }
   coordinator_->CreateSpaceForViewport(
       ViewportId(viewport_id), generation,
-      SpaceSeed{SpaceId(space_id), ProfileKey(profile_key), name, icon,
+      SpaceSeed{SpaceId(space_id), durable_profile->runtime_key(), name, icon,
                 std::move(theme_colors), theme_grain, theme_appearance,
                 theme_translucency},
       std::move(callback));
@@ -2214,7 +2247,17 @@ void TangentWorkspaceService::RebindSpaceProfile(const std::string& space_id,
                                                  const std::string& profile_key,
                                                  RebindCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->RebindSpaceProfile(SpaceId(space_id), ProfileKey(profile_key),
+  const std::optional<workspace::DurableProfileKey> durable_profile =
+      workspace::DurableProfileKey::CreateExact(profile_key);
+  if (!durable_profile) {
+    if (callback) {
+      std::move(callback).Run(workspace::RebindSpaceProfileResult{
+          .status = Status::kInvalidArgument});
+    }
+    return;
+  }
+  coordinator_->RebindSpaceProfile(SpaceId(space_id),
+                                   durable_profile->runtime_key(),
                                    std::move(callback));
 }
 
@@ -2375,34 +2418,36 @@ std::string TangentWorkspaceService::InitialSpaceId(
 }
 
 void TangentWorkspaceService::SelectTab(const std::string& viewport_id,
-                                        const std::string& tab_id,
+                                        TabTarget target,
                                         TabSelectionCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->SelectTab(ViewportId(viewport_id), TabId(tab_id),
+  coordinator_->SelectTab(ViewportId(viewport_id), std::move(target),
                           std::move(callback));
 }
 
 std::optional<workspace::TabSelectionOutcome>
 TangentWorkspaceService::TrySelectTabSynchronously(
     const std::string& viewport_id,
-    const std::string& tab_id) {
+    TabTarget target) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return coordinator_->TrySelectTabSynchronously(ViewportId(viewport_id),
-                                                 TabId(tab_id));
+                                                 std::move(target));
 }
 
 void TangentWorkspaceService::CreateSplit(const std::string& viewport_id,
-                                          const std::string& other_tab_id,
+                                          TabTarget target,
                                           TabSelectionCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->CreateSplit(ViewportId(viewport_id), TabId(other_tab_id),
+  coordinator_->CreateSplit(ViewportId(viewport_id), std::move(target),
                             std::move(callback));
 }
 
 void TangentWorkspaceService::CloseSplit(const std::string& viewport_id,
+                                         TabTarget target,
                                          TabSelectionCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->CloseSplit(ViewportId(viewport_id), std::move(callback));
+  coordinator_->CloseSplit(ViewportId(viewport_id), std::move(target),
+                           std::move(callback));
 }
 
 void TangentWorkspaceService::RefreshPresentation(
@@ -2413,35 +2458,32 @@ void TangentWorkspaceService::RefreshPresentation(
                                     std::move(callback));
 }
 
-void TangentWorkspaceService::SetFavorite(const std::string& space_id,
-                                          const std::string& saved_id,
+void TangentWorkspaceService::SetFavorite(SavedTarget target,
                                           const std::string& tab_id,
                                           bool favorite,
                                           FavoriteMutationCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->SetFavorite(SpaceId(space_id), saved_id, TabId(tab_id),
-                            favorite, std::move(callback));
+  coordinator_->SetFavorite(std::move(target), TabId(tab_id), favorite,
+                            std::move(callback));
 }
 
 void TangentWorkspaceService::MoveFavoriteToFolder(
-    const std::string& space_id,
-    const std::string& saved_id,
+    SavedTarget target,
     const std::string& tab_id,
     const std::string& folder_id,
     std::optional<size_t> index,
     FavoriteMutationCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->MoveFavoriteToFolder(SpaceId(space_id), saved_id, TabId(tab_id),
+  coordinator_->MoveFavoriteToFolder(std::move(target), TabId(tab_id),
                                      folder_id, index, std::move(callback));
 }
 
 void TangentWorkspaceService::RemoveSavedRow(
-    const std::string& space_id,
-    const std::string& saved_id,
+    SavedTarget target,
     const std::string& tab_id,
     FavoriteMutationCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->RemoveSavedRow(SpaceId(space_id), saved_id, TabId(tab_id),
+  coordinator_->RemoveSavedRow(std::move(target), TabId(tab_id),
                                std::move(callback));
 }
 
@@ -2540,37 +2582,84 @@ Browser* TangentWorkspaceService::SpaceHostBrowser(
       *space->host);
 }
 
-TangentWorkspaceService::TabContextTarget
-TangentWorkspaceService::ResolveTabContextTarget(
-    const std::string& viewport_id,
-    const std::string& tab_id) const {
+TangentWorkspaceService::ResolvedTabTarget TangentWorkspaceService::Resolve(
+    const TabTarget& target) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  const TabId typed_tab_id(tab_id);
-  Browser* space_host = CommittedSpaceBrowser(viewport_id);
-  Browser* favorites_host = FavoritesHostBrowser(viewport_id);
-  content::WebContents* space_contents =
-      ResolveTabInHost(space_host, typed_tab_id);
-  content::WebContents* favorite_contents =
-      ResolveTabInHost(favorites_host, typed_tab_id);
-  if (space_contents && favorite_contents) {
-    // A profile-scoped TangentTabId may have one live instance. An external
-    // or restore-time identity violation fails this command closed instead of
-    // choosing one of two authorities by lookup order.
-    LOG(ERROR) << "Tangent: duplicate live tab identity while resolving "
-                  "context target "
-               << tab_id;
+  const base::Uuid parsed = base::Uuid::ParseLowercase(target.tab_id.value());
+  if (target.profile_key.value().empty() || !parsed.is_valid() ||
+      parsed.AsLowercaseString() != target.tab_id.value()) {
     return {};
   }
-  if (favorite_contents) {
-    return {.host = favorites_host,
-            .contents = favorite_contents,
-            .is_favorite = true};
+
+  ResolvedTabTarget resolved;
+  const auto consider = [&](Browser* host,
+                            std::optional<SpaceId> space_id,
+                            bool is_favorite) -> bool {
+    if (!host || host->IsDeleteScheduled() ||
+        host->IsAttemptingToCloseBrowser() ||
+        ProfileRuntimeKey(host->profile()) != target.profile_key.value()) {
+      return true;
+    }
+    content::WebContents* contents = ResolveTabInHost(host, target.tab_id);
+    if (!contents) {
+      return true;
+    }
+    if (resolved) {
+      LOG(ERROR) << "Tangent: duplicate live tab identity while resolving "
+                 << target.profile_key.value() << ":"
+                 << target.tab_id.value();
+      resolved = {};
+      return false;
+    }
+    resolved = {.host = host,
+                .contents = contents,
+                .space_id = std::move(space_id),
+                .is_favorite = is_favorite};
+    return true;
+  };
+
+  for (const auto& [space_id, host] : LiveSpaceHosts()) {
+    if (!consider(host, SpaceId(space_id), /*is_favorite=*/false)) {
+      return {};
+    }
   }
-  if (space_contents) {
-    return {
-        .host = space_host, .contents = space_contents, .is_favorite = false};
+  Browser* favorites_host = TangentPresenterManager::GetInstance()
+                                ->GetFavoritesBrowserForProfileKey(
+                                    target.profile_key.value());
+  return consider(favorites_host, std::nullopt, /*is_favorite=*/true)
+             ? resolved
+             : ResolvedTabTarget{};
+}
+
+TangentWorkspaceService::ResolvedSavedTarget TangentWorkspaceService::Resolve(
+    const SavedTarget& target) const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(target.space_id.value());
+  const base::Uuid saved_id =
+      base::Uuid::ParseLowercase(target.saved_id.value());
+  const SpaceRecord* space = coordinator_->state().FindSpace(target.space_id);
+  if (target.profile_key.value().empty() || !space_id.is_valid() ||
+      space_id.AsLowercaseString() != target.space_id.value() ||
+      !saved_id.is_valid() ||
+      saved_id.AsLowercaseString() != target.saved_id.value() || !space ||
+      space->profile_key != target.profile_key) {
+    return {};
   }
-  return {};
+  Profile* profile = LoadedProfileForKey(target.profile_key.value());
+  if (!profile || ProfileRuntimeKey(profile) != target.profile_key.value()) {
+    return {};
+  }
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  const bookmarks::BookmarkNode* node =
+      bridge && bridge->ready()
+          ? bridge->ResolveNodeForCommand(space_id, saved_id)
+          : nullptr;
+  return node ? ResolvedSavedTarget{.profile = profile,
+                                    .bridge = bridge,
+                                    .node = node}
+              : ResolvedSavedTarget{};
 }
 
 bool TangentWorkspaceService::IsCommittedPresentation(

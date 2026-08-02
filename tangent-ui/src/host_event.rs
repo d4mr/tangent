@@ -11,6 +11,8 @@
 
 use serde::Serialize;
 
+use crate::state::{SavedTarget, TabTarget};
+
 /// Exact GPUI→host JSON envelope bound enforced by
 /// `tangent_gpui_event_router.h::kMaxGpuiEventBytes`.
 pub const MAX_WIRE_BYTES: usize = 1024 * 1024;
@@ -101,13 +103,11 @@ pub enum HostEvent {
         pattern: HapticPattern,
     },
     MediaControl {
-        profile_key: String,
-        tab_id: String,
+        target: TabTarget,
         control: &'static str,
     },
     MediaTabSelected {
-        profile_key: String,
-        tab_id: String,
+        target: TabTarget,
     },
     PipToggle,
     ReaderToggle,
@@ -165,40 +165,42 @@ pub enum HostEvent {
     /// position among the folder's children after the move — the host's
     /// ReorderFavorite adjusts for the same-parent Move semantics.
     FavoriteReordered {
-        saved_id: String,
+        target: SavedTarget,
         to_index: usize,
     },
     /// Create a BookmarkModel folder in the space's saved folder. The host
     /// defaults the name ("New Folder") and immediately seeds the inline
     /// rename editor via begin_saved_folder_rename.
     SavedFolderCreate {
+        profile_key: String,
         space_id: String,
     },
-    /// Open the host-owned native context menu for a BookmarkModel folder.
-    /// ID-only by design: the host resolves the authoritative node and anchors
-    /// the menu at the live native cursor after the deferred dispatch.
+    /// Open the host-owned native context menu for an exact BookmarkModel
+    /// folder authority target. The native menu is posted and can outlive the
+    /// viewport's current space, so UUID-only routing is forbidden here.
     SavedFolderContextRequested {
-        folder_id: String,
+        target: SavedTarget,
     },
     /// Commit a folder icon chosen from the shared emoji/Phosphor picker.
     SavedFolderIconChanged {
-        folder_id: String,
+        target: SavedTarget,
         value: String,
     },
-    /// Commit of the inline saved-folder rename (`folder_id` is the folder
-    /// node's uuid — the same id its projection row carries).
+    /// Commit of the inline saved-folder rename. The retained target carries
+    /// the folder node UUID and its immutable profile/space authority scope.
     SavedFolderRenamed {
-        folder_id: String,
+        target: SavedTarget,
         name: String,
     },
     /// Focus the current materialization or create one from the persistent
-    /// saved-tab identity. The durable id is the whole payload: the host
-    /// resolves the saved row itself and uses the row's own URL.
+    /// saved-tab identity. The fully qualified target is the whole authority
+    /// reference: the host resolves the saved row itself and uses the row's own
+    /// URL (copied URLs are never command authority).
     SavedTabActivated {
-        saved_id: String,
+        target: SavedTarget,
     },
     SavedTabFavoriteChanged {
-        saved_id: String,
+        target: SavedTarget,
         favorite: bool,
     },
     /// Move a saved row within the space's tree: into folder `folder_id`
@@ -207,15 +209,15 @@ pub enum HostEvent {
     /// the host's FindInt fails on it, same convention as
     /// [`Self::TabSaveRequested`]). Also the folder-aware sibling reorder.
     SavedTabMovedToFolder {
-        saved_id: String,
+        target: SavedTarget,
         folder_id: String,
         index: usize,
     },
     SavedTabRemoved {
-        saved_id: String,
+        target: SavedTarget,
     },
     SavedTabUnloaded {
-        saved_id: String,
+        target: SavedTarget,
     },
 
     // --- Sidebar / transient chrome ---
@@ -309,44 +311,45 @@ pub enum HostEvent {
     },
 
     // --- Splits ---
-    SplitClose,
+    SplitClose {
+        target: TabTarget,
+    },
     SplitCreate {
-        other: String,
+        target: TabTarget,
     },
 
     // --- Tabs ---
     TabClosed {
-        tab_id: String,
+        target: TabTarget,
     },
     TabContextRequested {
-        tab_id: String,
-        favorite: bool,
+        target: TabTarget,
     },
     TabMuteToggled {
-        tab_id: String,
+        target: TabTarget,
     },
     TabPinToggled {
-        tab_id: String,
+        target: TabTarget,
     },
     TabRenameRequested {
-        tab_id: String,
+        target: TabTarget,
     },
     TabRenamed {
-        tab_id: String,
+        target: TabTarget,
         name: String,
     },
     /// `to_index` is a UNION-list index; the host maps it to the owning
     /// window's model index (patches/design.md).
     TabReordered {
-        tab_id: String,
+        target: TabTarget,
         to_index: usize,
     },
     TabSaveRequested {
-        tab_id: String,
+        target: TabTarget,
         index: usize,
     },
     TabSelected {
-        tab_id: String,
+        target: TabTarget,
     },
 }
 
@@ -369,15 +372,30 @@ impl HostEvent {
 mod tests {
     use super::*;
 
+    fn tab_target() -> TabTarget {
+        TabTarget::new(
+            crate::state::ProfileKey::new("Profile 1"),
+            uuid::Uuid::parse_str("11111111-1111-4111-8111-111111111111").unwrap(),
+        )
+    }
+
+    fn saved_target() -> SavedTarget {
+        SavedTarget::new(
+            crate::state::ProfileKey::new("Profile 1"),
+            uuid::Uuid::parse_str("22222222-2222-4222-8222-222222222222").unwrap(),
+            uuid::Uuid::parse_str("33333333-3333-4333-8333-333333333333").unwrap(),
+        )
+    }
+
     #[test]
     fn wire_format_matches_host_contract() {
         assert_eq!(
             HostEvent::TabSelected {
-                tab_id: "abc".into()
+                target: tab_target(),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"tab_selected","tab_id":"abc"}"#
+            r#"{"type":"tab_selected","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
         );
         assert_eq!(
             HostEvent::Haptic {
@@ -393,64 +411,65 @@ mod tests {
         );
         assert_eq!(
             HostEvent::SavedTabActivated {
-                saved_id: "s1".into(),
+                target: saved_target(),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"saved_tab_activated","saved_id":"s1"}"#
+            r#"{"type":"saved_tab_activated","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"}}"#
         );
         assert_eq!(
             HostEvent::FavoriteReordered {
-                saved_id: "s1".into(),
+                target: saved_target(),
                 to_index: 2,
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"favorite_reordered","saved_id":"s1","to_index":2}"#
+            r#"{"type":"favorite_reordered","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"to_index":2}"#
         );
         assert_eq!(
             HostEvent::SavedFolderCreate {
+                profile_key: "Profile 1".into(),
                 space_id: "sp".into(),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"saved_folder_create","space_id":"sp"}"#
+            r#"{"type":"saved_folder_create","profile_key":"Profile 1","space_id":"sp"}"#
         );
         assert_eq!(
             HostEvent::SavedFolderContextRequested {
-                folder_id: "f1".into(),
+                target: saved_target(),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"saved_folder_context_requested","folder_id":"f1"}"#
+            r#"{"type":"saved_folder_context_requested","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"}}"#
         );
         assert_eq!(
             HostEvent::SavedFolderIconChanged {
-                folder_id: "f1".into(),
+                target: saved_target(),
                 value: "phosphor:folder".into(),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"saved_folder_icon_changed","folder_id":"f1","value":"phosphor:folder"}"#
+            r#"{"type":"saved_folder_icon_changed","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"value":"phosphor:folder"}"#
         );
         assert_eq!(
             HostEvent::SavedFolderRenamed {
-                folder_id: "f1".into(),
+                target: saved_target(),
                 name: "Research".into(),
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"saved_folder_renamed","folder_id":"f1","name":"Research"}"#
+            r#"{"type":"saved_folder_renamed","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"name":"Research"}"#
         );
         assert_eq!(
             HostEvent::SavedTabMovedToFolder {
-                saved_id: "s1".into(),
+                target: saved_target(),
                 folder_id: "f1".into(),
                 index: 0,
             }
             .to_json()
             .unwrap(),
-            r#"{"type":"saved_tab_moved_to_folder","saved_id":"s1","folder_id":"f1","index":0}"#
+            r#"{"type":"saved_tab_moved_to_folder","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"folder_id":"f1","index":0}"#
         );
         assert_eq!(
             HostEvent::WindowDragZones {
@@ -495,15 +514,14 @@ mod tests {
     #[test]
     fn media_commands_carry_the_profile_namespace_of_the_projected_tab() {
         let json = HostEvent::MediaControl {
-            profile_key: "Profile 1".into(),
-            tab_id: "11111111-1111-4111-8111-111111111111".into(),
+            target: tab_target(),
             control: "pause",
         }
         .to_json()
         .unwrap();
         assert_eq!(
             json,
-            r#"{"type":"media_control","profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111","control":"pause"}"#
+            r#"{"type":"media_control","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"},"control":"pause"}"#
         );
     }
 }

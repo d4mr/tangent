@@ -231,7 +231,7 @@ impl BrowserFrame {
 
     pub(super) fn render_ghost(
         &self,
-        tab_id: uuid::Uuid,
+        target: crate::state::TabTarget,
         title: &str,
         favicon_png: Option<&std::sync::Arc<Vec<u8>>>,
         sidebar_width: gpui::Pixels,
@@ -239,7 +239,7 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = &self.theme;
-        let tab_id_string = tab_id.to_string();
+        let tab_id = target.uuid();
         let display_title = if title.is_empty() {
             "This tab".to_string()
         } else {
@@ -325,7 +325,7 @@ impl BrowserFrame {
                                     // Ordinary tab selection is the transfer op. The
                                     // committed projection clears this overlay.
                                     this.emit(HostEvent::TabSelected {
-                                        tab_id: tab_id_string.clone(),
+                                        target: target.clone(),
                                     });
                                 }),
                             )
@@ -380,9 +380,7 @@ impl BrowserFrame {
             loading: bool,
         }
         let fav_tile = |s: &crate::state::SavedTab| Fav {
-            event: HostEvent::SavedTabActivated {
-                saved_id: s.key.uuid().to_string(),
-            },
+            event: HostEvent::SavedTabActivated { target: s.target() },
             url: s.url.clone(),
             favicon: s.favicon_png.clone(),
             loading: false,

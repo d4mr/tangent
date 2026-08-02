@@ -263,6 +263,32 @@ TangentSavedTabBridge::RowForSavedIdForMutation(
   return node ? std::optional<Row>(MakeRow(node, is_favorite)) : std::nullopt;
 }
 
+const bookmarks::BookmarkNode*
+TangentSavedTabBridge::ResolveNodeForCommand(const base::Uuid& space_id,
+                                             const base::Uuid& saved_id) const {
+  if (!ready() || !model_ || !space_id.is_valid() || !saved_id.is_valid()) {
+    return nullptr;
+  }
+  const bookmarks::BookmarkNode* node = model_->GetNodeByUuid(
+      saved_id, bookmarks::BookmarkModel::NodeTypeForUuidLookup::kAccountNodes);
+  if (!node) {
+    node = model_->GetNodeByUuid(
+        saved_id,
+        bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  }
+  if (!node) {
+    return nullptr;
+  }
+  if (node->is_folder()) {
+    return NodeInSpaceTree(space_id, saved_id) == node ? node : nullptr;
+  }
+  bool is_favorite = false;
+  return node->is_url() &&
+                 NodeForSavedId(space_id, saved_id, &is_favorite) == node
+             ? node
+             : nullptr;
+}
+
 std::optional<TangentSavedTabBridge::Row> TangentSavedTabBridge::RowForTabId(
     const base::Uuid& space_id,
     const base::Uuid& tab_id) const {
@@ -963,7 +989,10 @@ void TangentSavedTabBridge::BookmarkNodeMoved(
       const bool favorite =
           new_location.kind == BoundaryLocation::Kind::kFavorites;
       TangentWorkspaceService::GetInstance()->SetFavorite(
-          space_id.AsLowercaseString(), saved_id.AsLowercaseString(),
+          workspace::SavedTarget{
+              workspace::ProfileKey(profile_key_),
+              workspace::SpaceId(space_id.AsLowercaseString()),
+              workspace::SavedId(saved_id.AsLowercaseString())},
           tab_id->AsLowercaseString(), favorite,
           base::BindOnce(
               [](base::WeakPtr<TangentSavedTabBridge> bridge,

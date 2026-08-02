@@ -23,11 +23,17 @@
 class Browser;
 class Profile;
 
+namespace bookmarks {
+class BookmarkNode;
+}
+
 namespace content {
 class WebContents;
 }
 
 namespace tangent {
+
+class TangentSavedTabBridge;
 
 // Pure startup policy at the persistence/coordinator boundary. The load fact
 // remains explicit so an empty valid catalog can never collapse into first run
@@ -93,12 +99,21 @@ class TangentWorkspaceService {
   // The target is resolved only in the requesting viewport's committed space
   // host and that space profile's favorites host. Callers must not retain
   // these pointers across tasks.
-  struct TabContextTarget {
+  struct ResolvedTabTarget {
     raw_ptr<Browser> host = nullptr;
     raw_ptr<content::WebContents> contents = nullptr;
+    std::optional<workspace::SpaceId> space_id;
     bool is_favorite = false;
 
     explicit operator bool() const { return host && contents; }
+  };
+
+  struct ResolvedSavedTarget {
+    raw_ptr<Profile> profile = nullptr;
+    raw_ptr<TangentSavedTabBridge> bridge = nullptr;
+    raw_ptr<const bookmarks::BookmarkNode> node = nullptr;
+
+    explicit operator bool() const { return profile && bridge && node; }
   };
 
   using SelectionCallback = workspace::WorkspaceCoordinator::SelectionCallback;
@@ -221,15 +236,16 @@ class TangentWorkspaceService {
   // transfers to this one and leaves RemoteActive at the loser. When the
   // viewport is focused, the host model activates the tab.
   void SelectTab(const std::string& viewport_id,
-                 const std::string& tab_id,
+                 workspace::TabTarget target,
                  TabSelectionCallback callback = {});
   std::optional<workspace::TabSelectionOutcome> TrySelectTabSynchronously(
       const std::string& viewport_id,
-      const std::string& tab_id);
+      workspace::TabTarget target);
   void CreateSplit(const std::string& viewport_id,
-                   const std::string& other_tab_id,
+                   workspace::TabTarget target,
                    TabSelectionCallback callback = {});
   void CloseSplit(const std::string& viewport_id,
+                  workspace::TabTarget target,
                   TabSelectionCallback callback = {});
 
   // Re-performs the committed presentation effect (e.g. after the committed
@@ -238,19 +254,16 @@ class TangentWorkspaceService {
   void RefreshPresentation(const std::string& viewport_id,
                            RefreshCallback callback = {});
 
-  void SetFavorite(const std::string& space_id,
-                   const std::string& saved_id,
+  void SetFavorite(workspace::SavedTarget target,
                    const std::string& tab_id,
                    bool favorite,
                    FavoriteMutationCallback callback = {});
-  void MoveFavoriteToFolder(const std::string& space_id,
-                            const std::string& saved_id,
+  void MoveFavoriteToFolder(workspace::SavedTarget target,
                             const std::string& tab_id,
                             const std::string& folder_id,
                             std::optional<size_t> index,
                             FavoriteMutationCallback callback = {});
-  void RemoveSavedRow(const std::string& space_id,
-                      const std::string& saved_id,
+  void RemoveSavedRow(workspace::SavedTarget target,
                       const std::string& tab_id,
                       FavoriteMutationCallback callback = {});
   void ReconcileExternalSavedRowMove(
@@ -284,8 +297,8 @@ class TangentWorkspaceService {
   bool HasPendingSelection(const std::string& viewport_id) const;
   Browser* CommittedSpaceBrowser(const std::string& viewport_id) const;
   Browser* SpaceHostBrowser(const std::string& space_id) const;
-  TabContextTarget ResolveTabContextTarget(const std::string& viewport_id,
-                                           const std::string& tab_id) const;
+  ResolvedTabTarget Resolve(const workspace::TabTarget& target) const;
+  ResolvedSavedTarget Resolve(const workspace::SavedTarget& target) const;
   bool IsCommittedPresentation(const std::string& viewport_id,
                                const std::string& space_id,
                                Browser* space_browser) const;

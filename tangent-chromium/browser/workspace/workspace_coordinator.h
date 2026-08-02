@@ -605,18 +605,20 @@ class WorkspaceCoordinator {
   // active tab. Fails closed: on any failure the previous logical and native
   // presentation is restored and logical state is unchanged.
   void SelectTab(ViewportId viewport_id,
-                 TabId tab_id,
+                 TabTarget target,
                  TabSelectionCallback callback = {});
   // Synchronous facade for APIs whose response is the transaction receipt.
   // Returns nullopt without enqueueing when another reducer/rebind owns the
   // viewport; callers must fail closed rather than acknowledge deferred work.
   std::optional<TabSelectionOutcome> TrySelectTabSynchronously(
       ViewportId viewport_id,
-      TabId tab_id);
+      TabTarget target);
   void CreateSplit(ViewportId viewport_id,
-                   TabId other_tab_id,
+                   TabTarget target,
                    TabSelectionCallback callback = {});
-  void CloseSplit(ViewportId viewport_id, TabSelectionCallback callback = {});
+  void CloseSplit(ViewportId viewport_id,
+                  TabTarget target,
+                  TabSelectionCallback callback = {});
   // Re-performs the committed presentation effect for `viewport_id` without
   // changing its space/tab commitment — used when the committed host's
   // derived presentation (e.g. its active contents) changed underneath the
@@ -630,24 +632,21 @@ class WorkspaceCoordinator {
   // suppress projections -> checked live move -> durable row move ->
   // displayed-host-kind re-record -> one final publish. Failure leaves both
   // authorities unchanged and re-syncs the saved-row projection.
-  void SetFavorite(SpaceId space_id,
-                   std::string saved_id,
+  void SetFavorite(SavedTarget target,
                    TabId tab_id,
                    bool favorite,
                    FavoriteMutationCallback callback = {});
   // Favorite → saved folder is one serialized intent. It shares SetFavorite's
   // live-host receipt but commits the durable row directly at the requested
   // parent/index rather than emitting a second command.
-  void MoveFavoriteToFolder(SpaceId space_id,
-                            std::string saved_id,
+  void MoveFavoriteToFolder(SavedTarget target,
                             TabId tab_id,
                             std::string folder_id,
                             std::optional<size_t> index,
                             FavoriteMutationCallback callback = {});
   // Saved-row deletion uses the same discipline. A favorite live instance is
   // demoted to `space_id` first, then the row is removed.
-  void RemoveSavedRow(SpaceId space_id,
-                      std::string saved_id,
+  void RemoveSavedRow(SavedTarget target,
                       TabId tab_id,
                       FavoriteMutationCallback callback = {});
   // Reconciles a BookmarkModel writer that already moved a saved row between
@@ -763,23 +762,23 @@ class WorkspaceCoordinator {
                          SpaceId target_space_id,
                          SelectionCallback callback);
   void ReduceSelectTab(ViewportId viewport_id,
-                       TabId tab_id,
+                       TabTarget target,
                        TabSelectionCallback callback);
   void ReduceCreateSplit(ViewportId viewport_id,
-                         TabId other_tab_id,
+                         TabTarget target,
                          TabSelectionCallback callback);
-  void ReduceCloseSplit(ViewportId viewport_id, TabSelectionCallback callback);
+  void ReduceCloseSplit(ViewportId viewport_id,
+                        TabTarget target,
+                        TabSelectionCallback callback);
   void ReduceRefreshPresentation(ViewportId viewport_id,
                                  RefreshCallback callback);
-  void ReduceSetFavorite(SpaceId space_id,
-                         std::string saved_id,
+  void ReduceSetFavorite(SavedTarget target,
                          TabId tab_id,
                          bool favorite,
                          std::optional<std::string> target_folder_id,
                          std::optional<size_t> target_index,
                          FavoriteMutationCallback callback);
-  void ReduceRemoveSavedRow(SpaceId space_id,
-                            std::string saved_id,
+  void ReduceRemoveSavedRow(SavedTarget target,
                             TabId tab_id,
                             FavoriteMutationCallback callback);
   void ReduceReconcileExternalSavedRowMove(

@@ -10,6 +10,7 @@
 
 #include "base/files/file_util.h"
 #include "base/files/important_file_writer.h"
+#include "base/files/safe_base_name.h"
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
@@ -168,17 +169,21 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
         !workspace::WorkspaceState::IsCanonicalSpaceIcon(*icon)) {
       return {};
     }
+    std::optional<workspace::DurableProfileKey> durable_profile_key =
+        workspace::DurableProfileKey::CreateExact(*profile_key);
+    if (!durable_profile_key) {
+      return {};
+    }
     auto id = UuidFromString(*id_string);
     const std::string canonical_id = id ? UuidToString(*id) : std::string();
     if (!id || canonical_id.empty() || !ids.insert(canonical_id).second) {
       return {};
     }
 
-    Space space;
+    Space space(std::move(*durable_profile_key));
     space.id = *id;
     space.name = *name;
     space.icon = *icon;
-    space.profile_key = *profile_key;
     if (theme->size() != 4u) {
       return {};
     }
@@ -229,7 +234,7 @@ bool ParsedCatalogMatchesSnapshot(
     const Space& loaded = parsed.spaces[index];
     const workspace::SpaceSeed& expected = snapshot.contents.spaces[index];
     if (UuidToString(loaded.id) != expected.id.value() ||
-        loaded.profile_key != expected.profile_key.value() ||
+        loaded.profile_key.value() != expected.profile_key.value() ||
         loaded.name != expected.name || loaded.icon != expected.icon ||
         loaded.theme_colors != expected.theme_colors ||
         loaded.theme_grain != expected.theme_grain ||
@@ -307,7 +312,8 @@ void ProfileDeletionRebindQueue::SchedulePump(base::TimeDelta delay) {
                                     weak_factory_.GetWeakPtr()));
 }
 
-Space::Space() = default;
+Space::Space(workspace::DurableProfileKey profile_key)
+    : profile_key(std::move(profile_key)) {}
 Space::~Space() = default;
 Space::Space(const Space&) = default;
 Space& Space::operator=(const Space&) = default;
@@ -388,8 +394,13 @@ void SpaceRegistry::UpdateProfileKeepAlives() {
     if (profile_keep_alives_.count(profile_key)) {
       continue;
     }
+    const std::optional<workspace::DurableProfileKey> durable_profile =
+        workspace::DurableProfileKey::CreateExact(profile_key);
     Profile* profile =
-        manager->GetProfileByPath(user_data_dir.Append(profile_key));
+        durable_profile
+            ? manager->GetProfileByPath(
+                  user_data_dir.Append(durable_profile->basename().path()))
+            : nullptr;
     if (!profile) {
       continue;  // Not loaded yet; acquired in OnProfileAdded when it loads.
     }
@@ -695,6 +706,10 @@ bool SpaceRegistry::Save(const workspace::DurableCatalogSnapshot& snapshot,
 
   base::ListValue spaces;
   for (const workspace::SpaceSeed& space : snapshot.contents.spaces) {
+    if (!workspace::DurableProfileKey::CreateExact(space.profile_key.value())) {
+      *error = "catalog contains a non-durable profile key";
+      return false;
+    }
     base::DictValue entry;
     entry.Set("id", space.id.value());
     entry.Set("name", space.name);

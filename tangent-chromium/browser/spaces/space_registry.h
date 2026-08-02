@@ -22,6 +22,7 @@
 #include "base/scoped_observation.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
+#include "tangent/browser/workspace/profile_key.h"
 
 class Profile;
 class ProfileManager;
@@ -81,7 +82,7 @@ class ProfileDeletionRebindQueue {
 // per-profile Chrome sync — which is how multi-profile cross-device sync
 // works without any custom backend.
 struct Space {
-  Space();
+  explicit Space(workspace::DurableProfileKey profile_key);
   ~Space();
   Space(const Space&);
   Space& operator=(const Space&);
@@ -90,7 +91,7 @@ struct Space {
   std::string name;
   std::string icon;
   // Profile directory basename (e.g. "Default", "Profile 1").
-  std::string profile_key;
+  workspace::DurableProfileKey profile_key;
   // Per-space theme (persisted). `theme_colors` holds up to 3 "#rrggbb" seed
   // strings (empty = default dark), `theme_grain` and `theme_translucency`
   // are 0..1, `theme_appearance` is 0 (dark) or 1 (light).

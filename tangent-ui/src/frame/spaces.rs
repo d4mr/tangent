@@ -335,7 +335,7 @@ impl BrowserFrame {
                 .borrow()
                 .saved_tabs
                 .iter()
-                .find(|row| row.is_folder && &row.key == folder_id)
+                .find(|row| row.is_folder && folder_id.matches_key(&row.key))
                 .map(|row| row.icon.clone())
                 .unwrap_or_default(),
             crate::state::IconPickerTarget::Draft => self
@@ -385,7 +385,7 @@ impl BrowserFrame {
             }
             Some(crate::state::IconPickerTarget::SavedFolder(folder_id)) => {
                 self.emit(HostEvent::SavedFolderIconChanged {
-                    folder_id: folder_id.uuid().to_string(),
+                    target: folder_id,
                     value: value.to_string(),
                 });
             }
@@ -540,17 +540,15 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = self.theme.borrow().clone();
-        let (profile_key, media_uuid) = media.key.host_parts();
-        let profile_key = profile_key.to_string();
-        let tab_id = media_uuid.to_string();
+        let media_target = media.key.clone();
+        let media_uuid = media.key.uuid();
         let image = media.artwork_png.as_ref().map(|png| self.cached_image(png));
         let control_button = |id: String,
                               glyph: &'static str,
                               control: &'static str,
                               enabled: bool,
                               cx: &mut Context<Self>| {
-            let tab_id = tab_id.clone();
-            let profile_key = profile_key.clone();
+            let target = media_target.clone();
             let mut button = div()
                 .id(ElementId::Name(id.into()))
                 .flex()
@@ -576,8 +574,7 @@ impl SidebarView {
                         cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.bridge.emit(HostEvent::MediaControl {
-                                profile_key: profile_key.clone(),
-                                tab_id: tab_id.clone(),
+                                target: target.clone(),
                                 control,
                             });
                         }),
@@ -616,13 +613,11 @@ impl SidebarView {
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener({
-                                    let profile_key = profile_key.clone();
-                                    let tab_id = tab_id.clone();
+                                    let target = media_target.clone();
                                     move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.bridge.emit(HostEvent::MediaTabSelected {
-                                            profile_key: profile_key.clone(),
-                                            tab_id: tab_id.clone(),
+                                            target: target.clone(),
                                         });
                                     }
                                 }),
@@ -1113,7 +1108,7 @@ impl BrowserFrame {
                     .borrow()
                     .saved_tabs
                     .iter()
-                    .find(|row| row.is_folder && row.key == folder_id)
+                    .find(|row| row.is_folder && folder_id.matches_key(&row.key))
                     .map(|row| row.icon.clone())
                     .unwrap_or_default();
                 (selected, 0, 1)

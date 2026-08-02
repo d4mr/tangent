@@ -339,24 +339,24 @@ void WorkspaceCoordinator::SelectSpace(ViewportId viewport_id,
 }
 
 void WorkspaceCoordinator::SelectTab(ViewportId viewport_id,
-                                     TabId tab_id,
+                                     TabTarget target,
                                      TabSelectionCallback callback) {
   const ViewportId scope = viewport_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSelectTab,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
-                         std::move(tab_id), std::move(callback)),
+                         std::move(target), std::move(callback)),
           std::nullopt, scope);
 }
 
 std::optional<TabSelectionOutcome>
 WorkspaceCoordinator::TrySelectTabSynchronously(ViewportId viewport_id,
-                                                TabId tab_id) {
+                                                TabTarget target) {
   if (dispatching_ || (pending_rebind_ &&
                        IsBlockedByPendingRebind(std::nullopt, viewport_id))) {
     return std::nullopt;
   }
   std::optional<TabSelectionOutcome> outcome;
-  SelectTab(std::move(viewport_id), std::move(tab_id),
+  SelectTab(std::move(viewport_id), std::move(target),
             base::BindOnce([](std::optional<TabSelectionOutcome>* result,
                               TabSelectionOutcome value) { *result = value; },
                            &outcome));
@@ -364,21 +364,22 @@ WorkspaceCoordinator::TrySelectTabSynchronously(ViewportId viewport_id,
 }
 
 void WorkspaceCoordinator::CreateSplit(ViewportId viewport_id,
-                                       TabId other_tab_id,
+                                       TabTarget target,
                                        TabSelectionCallback callback) {
   const ViewportId scope = viewport_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCreateSplit,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
-                         std::move(other_tab_id), std::move(callback)),
+                         std::move(target), std::move(callback)),
           std::nullopt, scope);
 }
 
 void WorkspaceCoordinator::CloseSplit(ViewportId viewport_id,
+                                      TabTarget target,
                                       TabSelectionCallback callback) {
   const ViewportId scope = viewport_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceCloseSplit,
                          weak_factory_.GetWeakPtr(), std::move(viewport_id),
-                         std::move(callback)),
+                         std::move(target), std::move(callback)),
           std::nullopt, scope);
 }
 
@@ -391,44 +392,41 @@ void WorkspaceCoordinator::RefreshPresentation(ViewportId viewport_id,
           std::nullopt, scope);
 }
 
-void WorkspaceCoordinator::SetFavorite(SpaceId space_id,
-                                       std::string saved_id,
+void WorkspaceCoordinator::SetFavorite(SavedTarget target,
                                        TabId tab_id,
                                        bool favorite,
                                        FavoriteMutationCallback callback) {
-  const SpaceId scope = space_id;
+  const SpaceId scope = target.space_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetFavorite,
-                         weak_factory_.GetWeakPtr(), std::move(space_id),
-                         std::move(saved_id), std::move(tab_id), favorite,
+                         weak_factory_.GetWeakPtr(), std::move(target),
+                         std::move(tab_id), favorite,
                          std::nullopt, std::nullopt, std::move(callback)),
           scope);
 }
 
 void WorkspaceCoordinator::MoveFavoriteToFolder(
-    SpaceId space_id,
-    std::string saved_id,
+    SavedTarget target,
     TabId tab_id,
     std::string folder_id,
     std::optional<size_t> index,
     FavoriteMutationCallback callback) {
-  const SpaceId scope = space_id;
+  const SpaceId scope = target.space_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetFavorite,
-                         weak_factory_.GetWeakPtr(), std::move(space_id),
-                         std::move(saved_id), std::move(tab_id),
+                         weak_factory_.GetWeakPtr(), std::move(target),
+                         std::move(tab_id),
                          /*favorite=*/false,
                          std::make_optional(std::move(folder_id)), index,
                          std::move(callback)),
           scope);
 }
 
-void WorkspaceCoordinator::RemoveSavedRow(SpaceId space_id,
-                                          std::string saved_id,
+void WorkspaceCoordinator::RemoveSavedRow(SavedTarget target,
                                           TabId tab_id,
                                           FavoriteMutationCallback callback) {
-  const SpaceId scope = space_id;
+  const SpaceId scope = target.space_id;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRemoveSavedRow,
-                         weak_factory_.GetWeakPtr(), std::move(space_id),
-                         std::move(saved_id), std::move(tab_id),
+                         weak_factory_.GetWeakPtr(), std::move(target),
+                         std::move(tab_id),
                          std::move(callback)),
           scope);
 }
@@ -1744,7 +1742,7 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
 }
 
 void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
-                                           TabId tab_id,
+                                           TabTarget target,
                                            TabSelectionCallback callback) {
   const auto finish = [&callback](TabSelectionOutcome outcome) {
     if (callback) {
@@ -1752,7 +1750,8 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
     }
   };
   const ViewportRecord* viewport = state_.FindViewport(viewport_id);
-  if (!viewport || tab_id.value().empty()) {
+  if (!viewport || target.profile_key.value().empty() ||
+      target.tab_id.value().empty()) {
     finish(TabSelectionOutcome::kInvalidRequest);
     return;
   }
@@ -1768,12 +1767,13 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
     return;
   }
   const SpaceRecord* committed = state_.CommittedSpace(viewport_id);
-  if (!committed) {
+  if (!committed || committed->profile_key != target.profile_key) {
     finish(TabSelectionOutcome::kInvalidRequest);
     return;
   }
+  const TabId& tab_id = target.tab_id;
   const ViewportRecord* claimant =
-      state_.DisplayingViewport(committed->profile_key, tab_id);
+      state_.DisplayingViewport(target.profile_key, tab_id);
   if (claimant && claimant->id != viewport_id) {
     // Claim transfer: resolve/copy every loser fact before effects, detach the
     // loser, attach the winner while ignoring the loser's claims, then write
@@ -1891,7 +1891,7 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
 }
 
 void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
-                                             TabId other_tab_id,
+                                             TabTarget target,
                                              TabSelectionCallback callback) {
   const auto finish = [&callback](TabSelectionOutcome outcome) {
     if (callback) {
@@ -1902,8 +1902,10 @@ void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
   const SpaceRecord* space = state_.CommittedSpace(viewport_id);
   const DisplayedTab* displayed =
       viewport ? viewport->active_displayed_tab() : nullptr;
+  const TabId& other_tab_id = target.tab_id;
   if (!viewport || viewport->pending || !space || !space->host || !displayed ||
-      displayed->is_favorite || other_tab_id.value().empty() ||
+      space->profile_key != target.profile_key || displayed->is_favorite ||
+      other_tab_id.value().empty() ||
       other_tab_id == displayed->tab_id ||
       (viewport->displayed &&
        !std::holds_alternative<DisplayedTab>(*viewport->displayed))) {
@@ -1941,6 +1943,7 @@ void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
 }
 
 void WorkspaceCoordinator::ReduceCloseSplit(ViewportId viewport_id,
+                                            TabTarget target,
                                             TabSelectionCallback callback) {
   const auto finish = [&callback](TabSelectionOutcome outcome) {
     if (callback) {
@@ -1953,7 +1956,12 @@ void WorkspaceCoordinator::ReduceCloseSplit(ViewportId viewport_id,
       viewport && viewport->displayed
           ? std::get_if<DisplayedSplit>(&*viewport->displayed)
           : nullptr;
-  if (!viewport || viewport->pending || !space || !space->host || !split) {
+  const bool target_is_pane =
+      split && std::ranges::any_of(split->panes, [&](const DisplayedTab& pane) {
+        return pane.tab_id == target.tab_id;
+      });
+  if (!viewport || viewport->pending || !space || !space->host || !split ||
+      space->profile_key != target.profile_key || !target_is_pane) {
     finish(TabSelectionOutcome::kInvalidRequest);
     return;
   }
@@ -2139,8 +2147,7 @@ bool WorkspaceCoordinator::RestorePresentationReceipt(
 }
 
 void WorkspaceCoordinator::ReduceSetFavorite(
-    SpaceId space_id,
-    std::string saved_id,
+    SavedTarget target,
     TabId tab_id,
     bool favorite,
     std::optional<std::string> target_folder_id,
@@ -2151,8 +2158,11 @@ void WorkspaceCoordinator::ReduceSetFavorite(
       std::move(callback).Run(outcome);
     }
   };
+  const SpaceId& space_id = target.space_id;
+  const std::string& saved_id = target.saved_id.value();
   const SpaceRecord* space = state_.FindSpace(space_id);
-  if (!space || saved_id.empty() || tab_id.value().empty()) {
+  if (!space || space->profile_key != target.profile_key || saved_id.empty() ||
+      tab_id.value().empty()) {
     favorite_backend_->SyncSavedTabs(space ? space->profile_key : ProfileKey());
     finish(FavoriteMutationOutcome::kInvalidRequest);
     return;
@@ -2633,8 +2643,7 @@ void WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemovals(
 }
 
 void WorkspaceCoordinator::ReduceRemoveSavedRow(
-    SpaceId space_id,
-    std::string saved_id,
+    SavedTarget target,
     TabId tab_id,
     FavoriteMutationCallback callback) {
   const auto finish = [&callback](FavoriteMutationOutcome outcome) {
@@ -2642,8 +2651,11 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
       std::move(callback).Run(outcome);
     }
   };
+  const SpaceId& space_id = target.space_id;
+  const std::string& saved_id = target.saved_id.value();
   const SpaceRecord* space = state_.FindSpace(space_id);
-  if (!space || saved_id.empty() || tab_id.value().empty()) {
+  if (!space || space->profile_key != target.profile_key || saved_id.empty() ||
+      tab_id.value().empty()) {
     favorite_backend_->SyncSavedTabs(space ? space->profile_key : ProfileKey());
     finish(FavoriteMutationOutcome::kInvalidRequest);
     return;

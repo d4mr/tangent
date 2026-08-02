@@ -37,6 +37,16 @@ TabId Tab(int value) {
   return TabId("tab-" + std::to_string(value));
 }
 
+TabTarget Target(int tab, int profile = 1) {
+  return TabTarget{Profile(profile), Tab(tab)};
+}
+
+SavedTarget Saved(int space,
+                  std::string saved_id = "saved-1",
+                  int profile = 1) {
+  return SavedTarget{Profile(profile), Space(space), SavedId(std::move(saved_id))};
+}
+
 // Opaque host-model split identity (DisplayedSplit::split_id is TabId-typed).
 TabId SplitIdOf(int value) {
   return TabId("split-" + std::to_string(value));
@@ -1105,7 +1115,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.SetFavorite(
-      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      Saved(1), Tab(1), /*favorite=*/true,
       base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &outcome));
@@ -1139,7 +1149,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.SetFavorite(
-      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      Saved(1), Tab(1), /*favorite=*/true,
       base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &outcome));
@@ -1166,7 +1176,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.SetFavorite(
-      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      Saved(1), Tab(1), /*favorite=*/true,
       base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &outcome));
@@ -1191,7 +1201,7 @@ TEST_F(WorkspaceCoordinatorTest,
   coordinator.SelectSpace(Viewport(1), Space(1));
   profile_loader.CompleteNext(true);
   hosts.CompleteNext(std::nullopt);
-  coordinator.SelectTab(Viewport(1), Tab(1));
+  coordinator.SelectTab(Viewport(1), Target(1));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(1));
   favorites.row_favorite = true;
@@ -1201,7 +1211,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.SetFavorite(
-      Space(1), "saved-1", Tab(1), /*favorite=*/false,
+      Saved(1), Tab(1), /*favorite=*/false,
       base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &outcome));
@@ -1227,7 +1237,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.SetFavorite(
-      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      Saved(1), Tab(1), /*favorite=*/true,
       base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &outcome));
@@ -1256,7 +1266,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.SetFavorite(
-      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      Saved(1), Tab(1), /*favorite=*/true,
       base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &outcome));
@@ -1283,7 +1293,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.SetFavorite(
-      Space(1), "saved-1", Tab(1), /*favorite=*/true,
+      Saved(1), Tab(1), /*favorite=*/true,
       base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &outcome));
@@ -1308,7 +1318,7 @@ TEST_F(WorkspaceCoordinatorTest, RemoveFavoriteDemotesThenRemoves) {
   coordinator.SelectSpace(Viewport(1), Space(1));
   profile_loader.CompleteNext(true);
   hosts.CompleteNext(std::nullopt);
-  coordinator.SelectTab(Viewport(1), Tab(1));
+  coordinator.SelectTab(Viewport(1), Target(1));
   favorites.row_favorite = true;
   favorites.live_favorite = true;
   favorites.ResetCalls();
@@ -1316,7 +1326,7 @@ TEST_F(WorkspaceCoordinatorTest, RemoveFavoriteDemotesThenRemoves) {
 
   std::optional<FavoriteMutationOutcome> outcome;
   coordinator.RemoveSavedRow(
-      Space(1), "saved-1", Tab(1),
+      Saved(1), Tab(1),
       base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &outcome));
@@ -1347,7 +1357,7 @@ TEST_F(WorkspaceCoordinatorTest, DeterministicStressIncludesSetFavorite) {
     favorites.ResetCalls();
     std::optional<FavoriteMutationOutcome> outcome;
     coordinator.SetFavorite(
-        Space(1), "saved-1", Tab(1), favorite,
+        Saved(1), Tab(1), favorite,
         base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                           FavoriteMutationOutcome value) { *out = value; },
                        &outcome));
@@ -1557,7 +1567,7 @@ TEST_F(WorkspaceCoordinatorTest,
   const uint64_t revision_before = coordinator.state().revision();
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
-      Viewport(2), Tab(1),
+      Viewport(2), Target(1),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
@@ -1601,7 +1611,7 @@ TEST_F(WorkspaceCoordinatorTest,
   presentation.fail_next = true;
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
-      Viewport(2), Tab(2),
+      Viewport(2), Target(2),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
@@ -1641,7 +1651,7 @@ TEST_F(WorkspaceCoordinatorTest,
   presentation.fail_next_calls = 2;
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
-      Viewport(2), Tab(2),
+      Viewport(2), Target(2),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome value) { *out = value; },
                      &outcome));
@@ -1677,13 +1687,13 @@ TEST_F(WorkspaceCoordinatorTest,
   coordinator.SelectSpace(Viewport(3), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
 
-  coordinator.SelectTab(Viewport(2), Tab(1));  // A -> B
+  coordinator.SelectTab(Viewport(2), Target(1));  // A -> B
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             RemoteDisplay(1));
   EXPECT_EQ(coordinator.state().DisplayingViewport(Profile(1), Tab(1))->id,
             Viewport(2));
 
-  coordinator.SelectTab(Viewport(3), Tab(1));  // B -> C
+  coordinator.SelectTab(Viewport(3), Target(1));  // B -> C
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
             RemoteDisplay(1));
   EXPECT_EQ(coordinator.state().DisplayingViewport(Profile(1), Tab(1))->id,
@@ -1694,7 +1704,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   // The overlay's existing tab-select event is an ordinary SelectTab, so
   // clicking "Bring it here" in A transfers C -> A.
-  coordinator.SelectTab(Viewport(1), Tab(1));
+  coordinator.SelectTab(Viewport(1), Target(1));
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(3))->displayed,
@@ -1717,7 +1727,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabAttachesRecordsAndFollowsFocus) {
 
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
-      Viewport(1), Tab(3),
+      Viewport(1), Target(3),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
@@ -1741,7 +1751,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabAttachesRecordsAndFollowsFocus) {
   const size_t activations_before = hosts.activated.size();
   std::optional<TabSelectionOutcome> unfocused;
   coordinator.SelectTab(
-      Viewport(2), Tab(2),
+      Viewport(2), Target(2),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &unfocused));
@@ -1770,17 +1780,17 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabFailsClosed) {
 
   // Unknown viewport / uncommitted viewport / missing tab.
   std::optional<TabSelectionOutcome> outcome;
-  coordinator.SelectTab(Viewport(9), Tab(1), record(&outcome));
+  coordinator.SelectTab(Viewport(9), Target(1), record(&outcome));
   EXPECT_EQ(outcome, TabSelectionOutcome::kInvalidRequest);
   AddViewport(Viewport(2));
-  coordinator.SelectTab(Viewport(2), Tab(1), record(&outcome));
+  coordinator.SelectTab(Viewport(2), Target(1), record(&outcome));
   EXPECT_EQ(outcome, TabSelectionOutcome::kInvalidRequest);
-  coordinator.SelectTab(Viewport(1), Tab(9), record(&outcome));
+  coordinator.SelectTab(Viewport(1), Target(9), record(&outcome));
   EXPECT_EQ(outcome, TabSelectionOutcome::kPresentationFailed);
 
   // A native replace failure leaves logical state unchanged.
   presentation.fail_next = true;
-  coordinator.SelectTab(Viewport(1), Tab(2), record(&outcome));
+  coordinator.SelectTab(Viewport(1), Target(2), record(&outcome));
   EXPECT_EQ(outcome, TabSelectionOutcome::kPresentationFailed);
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(1));
@@ -1869,7 +1879,7 @@ TEST_F(WorkspaceCoordinatorTest,
   // displayed product fact and its host follower on the previous tab.
   presentation.fail_next = true;
   const std::optional<TabSelectionOutcome> outcome =
-      coordinator.TrySelectTabSynchronously(Viewport(1), Tab(2));
+      coordinator.TrySelectTabSynchronously(Viewport(1), Target(2));
 
   EXPECT_EQ(outcome, TabSelectionOutcome::kPresentationFailed);
   EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
@@ -2280,7 +2290,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<FavoriteMutationOutcome> dropped;
   coordinator.MoveFavoriteToFolder(
-      Space(1), "saved-1", Tab(1), "folder-7", 3u,
+      Saved(1), Tab(1), "folder-7", 3u,
       base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &dropped));
@@ -2324,7 +2334,7 @@ TEST_F(WorkspaceCoordinatorTest,
           &rebound));
   std::optional<FavoriteMutationOutcome> dropped;
   coordinator.MoveFavoriteToFolder(
-      Space(1), "saved-1", Tab(1), "folder-7", 3u,
+      Saved(1), Tab(1), "folder-7", 3u,
       base::BindOnce([](std::optional<FavoriteMutationOutcome>* out,
                         FavoriteMutationOutcome value) { *out = value; },
                      &dropped));
@@ -2345,8 +2355,9 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_TRUE(favorites.live_favorite);
   EXPECT_FALSE(favorites.last_target_folder);
   EXPECT_FALSE(favorites.last_target_index);
-  EXPECT_EQ(favorites.calls,
-            (std::vector<std::string>{"resolve", "sync_saved"}));
+  EXPECT_EQ(favorites.calls, (std::vector<std::string>{"sync_saved"}))
+      << "the captured SavedTarget must fail before consulting the rebound "
+         "profile's saved authority";
   ExpectValid();
 }
 
@@ -2662,7 +2673,7 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteActivatesFavoritesHostNotSpaceHost) {
 
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
-      Viewport(1), Tab(7),
+      Viewport(1), Target(7),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
@@ -2703,7 +2714,7 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteSelectableOnHostlessSpace) {
 
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
-      Viewport(1), Tab(7),
+      Viewport(1), Target(7),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
@@ -2730,7 +2741,7 @@ TEST_F(WorkspaceCoordinatorTest, PerSpaceMemoryWinsOverHostActiveOnReturn) {
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
   // The user selects the non-active tab, then leaves and returns.
-  coordinator.SelectTab(Viewport(1), Tab(2));
+  coordinator.SelectTab(Viewport(1), Target(2));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(2));
   coordinator.SelectSpace(Viewport(1), Space(2));
@@ -2772,7 +2783,7 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteDisplayIsRememberedPerSpace) {
 
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
-  coordinator.SelectTab(Viewport(1), Tab(7));
+  coordinator.SelectTab(Viewport(1), Target(7));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
 
@@ -2781,7 +2792,7 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteDisplayIsRememberedPerSpace) {
   CompleteSelectionWithHost(HostHandle(2));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             SpaceDisplay(5));
-  coordinator.SelectTab(Viewport(1), Tab(7));
+  coordinator.SelectTab(Viewport(1), Target(7));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
 
@@ -2810,7 +2821,7 @@ TEST_F(WorkspaceCoordinatorTest, FocusedRefreshKeepsDisplayedFavorite) {
   coordinator.SelectSpace(Viewport(1), Space(1));
   CompleteSelectionWithHost(HostHandle(1));
   coordinator.SetFocusedViewport(Viewport(1));
-  coordinator.SelectTab(Viewport(1), Tab(7));
+  coordinator.SelectTab(Viewport(1), Target(7));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
 
@@ -2851,13 +2862,13 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteClaimTransfersAcrossViewports) {
   CompleteSelectionWithHost(HostHandle(1));
   coordinator.SelectSpace(Viewport(2), Space(2));
   CompleteSelectionWithHost(HostHandle(2));
-  coordinator.SelectTab(Viewport(1), Tab(7));
+  coordinator.SelectTab(Viewport(1), Target(7));
   ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
             FavoriteDisplay(7));
 
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
-      Viewport(2), Tab(7),
+      Viewport(2), Target(7),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
@@ -2887,7 +2898,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabInsideSplitDisplaysWholeSplit) {
 
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
-      Viewport(1), Tab(3),
+      Viewport(1), Target(3),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
@@ -2948,7 +2959,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<TabSelectionOutcome> created;
   coordinator.CreateSplit(
-      Viewport(1), Tab(2),
+      Viewport(1), Target(2),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome value) { *out = value; },
                      &created));
@@ -2960,7 +2971,7 @@ TEST_F(WorkspaceCoordinatorTest,
   projections.snapshots.clear();
   std::optional<TabSelectionOutcome> closed;
   coordinator.CloseSplit(
-      Viewport(1),
+      Viewport(1), Target(1),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome value) { *out = value; },
                      &closed));
@@ -2985,7 +2996,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   std::optional<TabSelectionOutcome> outcome;
   coordinator.CreateSplit(
-      Viewport(1), Tab(2),
+      Viewport(1), Target(2),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome value) { *out = value; },
                      &outcome));
@@ -3047,7 +3058,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectTabOnOtherPaneFlipsActivePane) {
 
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
-      Viewport(1), Tab(2),
+      Viewport(1), Target(2),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));
@@ -3079,7 +3090,7 @@ TEST_F(WorkspaceCoordinatorTest, SplitCreateRejectsPaneClaimedElsewhere) {
 
   std::optional<TabSelectionOutcome> outcome;
   coordinator.CreateSplit(
-      Viewport(1), Tab(2),
+      Viewport(1), Target(2),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome value) { *out = value; },
                      &outcome));
@@ -3112,7 +3123,7 @@ TEST_F(WorkspaceCoordinatorTest, SelectingClaimedSplitPaneTransfersWholeSplit) {
 
   std::optional<TabSelectionOutcome> outcome;
   coordinator.SelectTab(
-      Viewport(2), Tab(2),
+      Viewport(2), Target(2),
       base::BindOnce([](std::optional<TabSelectionOutcome>* out,
                         TabSelectionOutcome result) { *out = result; },
                      &outcome));

@@ -416,7 +416,6 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = &self.theme;
-        let tab_id_s = tab_key.uuid().to_string();
         // Split-slot variant data: the item shifts
         // between "Split with active tab" / "Unsplit" / absent based on the
         // TARGET's and the ACTIVE tab's split membership.
@@ -434,6 +433,10 @@ impl BrowserFrame {
                 s.active_tab_id.as_ref() == Some(&tab_key),
             )
         };
+        let split_close_target = tab_key.clone();
+        let split_create_target = tab_key.clone();
+        let rename_target = tab_key.clone();
+        let close_target = tab_key;
 
         // (label, glyph) — same height/text as [`components::menu_row`], kept
         // local because the ids are formatted from the label and because a
@@ -486,7 +489,9 @@ impl BrowserFrame {
                             // split_close = Phase-1 host verb for dissolve-
                             // keep-both; renames to tab_unsplit when the
                             // Phase-2 host contract lands.
-                            this.emit(HostEvent::SplitClose);
+                            this.emit(HostEvent::SplitClose {
+                                target: split_close_target.clone(),
+                            });
                             this.close_tab_menu(cx);
                         }),
                     ))
@@ -498,11 +503,11 @@ impl BrowserFrame {
                             row("Split with active tab", crate::icons::SPLIT, theme).on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener({
-                                    let other = tab_id_s.clone();
+                                    let target = split_create_target.clone();
                                     move |this, _, _, cx| {
                                         cx.stop_propagation();
                                         this.emit(HostEvent::SplitCreate {
-                                            other: other.clone(),
+                                            target: target.clone(),
                                         });
                                         this.close_tab_menu(cx);
                                     }
@@ -515,13 +520,13 @@ impl BrowserFrame {
                     row("Rename Tab", crate::icons::EXTERNAL, theme).on_mouse_down(
                         MouseButton::Left,
                         cx.listener({
-                            let tid = tab_id_s.clone();
+                            let target = rename_target.clone();
                             move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 // Round-trips to the host, which seeds the editor
                                 // (begin_tab_rename) + steals key focus.
                                 this.emit(HostEvent::TabRenameRequested {
-                                    tab_id: tid.clone(),
+                                    target: target.clone(),
                                 });
                                 this.close_tab_menu(cx);
                             }
@@ -544,11 +549,11 @@ impl BrowserFrame {
                 .child(row("Close Tab", crate::icons::X, theme).on_mouse_down(
                     MouseButton::Left,
                     cx.listener({
-                        let tid = tab_id_s.clone();
+                        let target = close_target.clone();
                         move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.emit(HostEvent::TabClosed {
-                                tab_id: tid.clone(),
+                                target: target.clone(),
                             });
                             this.close_tab_menu(cx);
                         }

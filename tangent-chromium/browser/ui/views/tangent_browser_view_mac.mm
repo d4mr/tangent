@@ -591,14 +591,16 @@ using WindowBeginSpaceIconPickerFn = void (*)(void* window,
                                               const char* space_id);
 using WindowBeginSavedFolderIconPickerFn = void (*)(void* window,
                                                     const char* folder_id,
-                                                    const char* profile_key);
+                                                    const char* profile_key,
+                                                    const char* space_id);
 using WindowOpenThemePickerFn = void (*)(void* window, const char* space_id);
 using WindowBeginTabRenameFn = void (*)(void* window,
                                         const char* tab_id,
                                         const char* profile_key);
 using WindowBeginSavedFolderRenameFn = void (*)(void* window,
                                                 const char* folder_id,
-                                                const char* profile_key);
+                                                const char* profile_key,
+                                                const char* space_id);
 using WindowOpenBoostEditorFn = void (*)(void* window,
                                          const char* origin,
                                          const char* css,
@@ -611,9 +613,11 @@ using WindowOpenPaletteFn = void (*)(void* window, uint8_t mode);
 using WindowClosePaletteFn = void (*)(void* window);
 using WindowCloseTransientUiFn = void (*)(void* window);
 using WindowSetGhostFn = void (*)(void* window,
+                                  const char* profile_key,
                                   const char* tab_uuid,
                                   const char* title);
 using WindowSetRemoteActiveFn = void (*)(void* window,
+                                         const char* profile_key,
                                          const char* tab_uuid,
                                          const char* title,
                                          const uint8_t* favicon_png,
@@ -1006,8 +1010,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x2dd3e1490d9ad34eull, 0xed57361e562262f7ull, 0xe32acea442f74032ull,
-        0x5db04cfdfe1b7053ull, 0x25f97540ff13afcdull,
+        0x2dd3e1490d9ad34eull, 0xed57361e562262f7ull, 0xc4db8eba8034035eull,
+        0x630f462d02b82797ull, 0x094b394199291c25ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1579,25 +1583,28 @@ void DestroyGpuiBridgeMac(uintptr_t handle) {
 }
 
 void WindowSetGhostGpuiMac(uintptr_t handle,
+                           const std::string& profile_key,
                            const std::string& tab_uuid,
                            const std::string& title) {
   if (handle && g_api.window_set_ghost) {
-    g_api.window_set_ghost(reinterpret_cast<void*>(handle), tab_uuid.c_str(),
-                           title.c_str());
+    g_api.window_set_ghost(reinterpret_cast<void*>(handle), profile_key.c_str(),
+                           tab_uuid.c_str(), title.c_str());
   }
 }
 
 void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
+                                  const std::string& profile_key,
                                   const std::string& tab_uuid,
                                   const std::string& title,
                                   const std::vector<uint8_t>& favicon_png) {
   if (handle && g_api.window_set_remote_active) {
     g_api.window_set_remote_active(
-        reinterpret_cast<void*>(handle), tab_uuid.c_str(), title.c_str(),
+        reinterpret_cast<void*>(handle), profile_key.c_str(), tab_uuid.c_str(),
+        title.c_str(),
         favicon_png.empty() ? nullptr : favicon_png.data(), favicon_png.size());
   } else {
     // Older optional dylibs still get the overlay identity/title.
-    WindowSetGhostGpuiMac(handle, tab_uuid, title);
+    WindowSetGhostGpuiMac(handle, profile_key, tab_uuid, title);
   }
 }
 
@@ -2305,10 +2312,12 @@ void BeginTabRenameGpuiMac(uintptr_t handle,
 
 void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
                                    const std::string& folder_id,
-                                   const std::string& profile_key) {
+                                   const std::string& profile_key,
+                                   const std::string& space_id) {
   if (handle && g_api.window_begin_saved_folder_rename) {
-    g_api.window_begin_saved_folder_rename(reinterpret_cast<void*>(handle),
-                                           folder_id.c_str(), profile_key.c_str());
+    g_api.window_begin_saved_folder_rename(
+        reinterpret_cast<void*>(handle), folder_id.c_str(),
+        profile_key.c_str(), space_id.c_str());
   }
 }
 
@@ -2361,11 +2370,13 @@ void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
 
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& folder_id,
-                                       const std::string& profile_key) {
+                                       const std::string& profile_key,
+                                       const std::string& space_id) {
   if (handle && g_api.window_begin_saved_folder_icon_picker) {
     g_api.window_begin_saved_folder_icon_picker(reinterpret_cast<void*>(handle),
                                                 folder_id.c_str(),
-                                                profile_key.c_str());
+                                                profile_key.c_str(),
+                                                space_id.c_str());
   }
 }
 

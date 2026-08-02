@@ -181,9 +181,10 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
       // context commands. It spans the committed space and favorites hosts,
       // detects duplicate live identity, and remains valid when the space
       // itself has no host.
-      const TangentWorkspaceService::TabContextTarget target =
-          service->ResolveTabContextTarget(result.viewport_id,
-                                           displayed_tab_id);
+      const TangentWorkspaceService::ResolvedTabTarget target =
+          service->Resolve(workspace::TabTarget{
+              workspace::ProfileKey(result.profile_key),
+              workspace::TabId(displayed_tab_id)});
       if (!target.host || target.contents != result.contents ||
           target.is_favorite !=
               service->DisplayedTabIsFavorite(result.viewport_id)) {

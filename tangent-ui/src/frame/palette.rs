@@ -369,7 +369,7 @@ impl PaletteView {
             if ix < tabs {
                 if let Some(tab) = self.palette_tab_suggestions(&input).get(ix) {
                     self.bridge.emit(HostEvent::TabSelected {
-                        tab_id: tab.key.uuid().to_string(),
+                        target: tab.key.clone(),
                     });
                     self.close(cx);
                     return;
@@ -839,7 +839,7 @@ impl PaletteView {
                             .border_color(theme.border)
                             .children(suggestions.iter().enumerate().map(|(ix, tab)| {
                                 let is_armed = selection == ix + 1;
-                                let tab_id = tab.key.uuid();
+                                let target = tab.key.clone();
                                 let mut row = div()
                                     .id(ElementId::Name(format!("palette-suggestion-{ix}").into()))
                                     .flex()
@@ -856,7 +856,7 @@ impl PaletteView {
                                         MouseButton::Left,
                                         cx.listener(move |this, _, _, cx| {
                                             this.bridge.emit(HostEvent::TabSelected {
-                                                tab_id: tab_id.to_string(),
+                                                target: target.clone(),
                                             });
                                             this.close(cx);
                                         }),

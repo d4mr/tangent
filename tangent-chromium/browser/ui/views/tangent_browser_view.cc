@@ -196,12 +196,65 @@ base::Uuid ParseTabUuid(std::string value) {
   return base::Uuid::ParseCaseInsensitive(value);
 }
 
+std::optional<workspace::TabTarget> ParseTabTarget(
+    const base::DictValue& event) {
+  const base::DictValue* target = event.FindDict("target");
+  const std::string* profile_key =
+      target ? target->FindString("profile_key") : nullptr;
+  const std::string* tab_id = target ? target->FindString("tab_id") : nullptr;
+  if (!profile_key || !tab_id) {
+    return std::nullopt;
+  }
+  return workspace::TabTarget{workspace::ProfileKey(*profile_key),
+                              workspace::TabId(*tab_id)};
+}
+
+std::optional<workspace::SavedTarget> ParseSavedTarget(
+    const base::DictValue& event) {
+  const base::DictValue* target = event.FindDict("target");
+  const std::string* profile_key =
+      target ? target->FindString("profile_key") : nullptr;
+  const std::string* space_id =
+      target ? target->FindString("space_id") : nullptr;
+  const std::string* saved_id =
+      target ? target->FindString("saved_id") : nullptr;
+  if (!profile_key || !space_id || !saved_id) {
+    return std::nullopt;
+  }
+  return workspace::SavedTarget{
+      workspace::ProfileKey(*profile_key), workspace::SpaceId(*space_id),
+      workspace::SavedId(*saved_id)};
+}
+
 // Thin local alias over the shared resolver (tangent_tab_id.h): identity
 // resolves only inside an already-chosen authoritative model. The workspace
 // presentation backend uses the shared helper directly.
 content::WebContents* FindTabByUuidInModel(TabStripModel* model,
                                            const base::Uuid& uuid) {
   return TangentTabId::FindInModel(model, uuid);
+}
+
+workspace::TabTarget TabTargetForContents(content::WebContents* contents) {
+  Profile* profile = contents ? Profile::FromBrowserContext(
+                                    contents->GetBrowserContext())
+                              : nullptr;
+  return workspace::TabTarget{
+      workspace::ProfileKey(profile ? ProfileRuntimeKey(profile)
+                                    : std::string()),
+      workspace::TabId(contents ? TangentTabId::GetOrCreate(contents)
+                                      .AsLowercaseString()
+                                : std::string())};
+}
+
+workspace::SavedTarget SavedTargetForRow(
+    Profile* profile,
+    const base::Uuid& space_id,
+    const TangentSavedTabBridge::Row& row) {
+  return workspace::SavedTarget{
+      workspace::ProfileKey(profile ? ProfileRuntimeKey(profile)
+                                    : std::string()),
+      workspace::SpaceId(space_id.AsLowercaseString()),
+      workspace::SavedId(row.saved_id.AsLowercaseString())};
 }
 
 struct ProfileLiveTabMatch {
@@ -403,8 +456,13 @@ std::map<std::string, Profile*> LoadedSpaceProfiles(
               ? viewport_profile
               : nullptr;
       } else {
-        it->second = pm->GetProfileByPath(
-            user_data_dir.Append(space.profile_key.value()));
+        const std::optional<workspace::DurableProfileKey> durable_profile =
+            workspace::DurableProfileKey::CreateExact(
+                space.profile_key.value());
+        it->second = durable_profile
+                         ? pm->GetProfileByPath(user_data_dir.Append(
+                               durable_profile->basename().path()))
+                         : nullptr;
       }
     }
   }
@@ -498,8 +556,14 @@ class SavedProjectionSources final : public TangentSavedTabBridge::Observer {
             sources.contains(space.profile_key.value())) {
           continue;
         }
-        Profile* profile = manager->GetProfileByPath(
-            user_data_dir.Append(space.profile_key.value()));
+        const std::optional<workspace::DurableProfileKey> durable_profile =
+            workspace::DurableProfileKey::CreateExact(
+                space.profile_key.value());
+        Profile* profile =
+            durable_profile
+                ? manager->GetProfileByPath(user_data_dir.Append(
+                      durable_profile->basename().path()))
+                : nullptr;
         TangentSavedTabBridge* bridge =
             TangentSavedTabBridge::GetForProfile(profile);
         if (!profile || !bridge) {
@@ -695,8 +759,6 @@ std::string ValidatedDefaultProfileKey(ProfileManager* manager) {
 class ProfileProjectionObserver : public ProfileAttributesStorageObserver,
                                   public ProfileManagerObserver {
  public:
-  using ProfileManagerObserver::OnProfileAdded;
-
   void EnsureObserving() {
     if (storage_observation_.IsObserving() || !g_browser_process ||
         !g_browser_process->profile_manager()) {
@@ -709,6 +771,7 @@ class ProfileProjectionObserver : public ProfileAttributesStorageObserver,
 
   uint64_t revision() const { return revision_; }
 
+  void OnProfileAdded(Profile*) override { Refresh(); }
   void OnProfileAdded(const base::FilePath&) override { Refresh(); }
   void OnProfileWasRemoved(const base::FilePath&,
                            const std::u16string&) override {
@@ -1268,30 +1331,34 @@ void TangentBrowserView::InitializeWorkspaceViewportForTesting() {
 }
 
 void TangentBrowserView::CopyTabContextLinkForTesting(
-    const std::string& tab_id) {
-  menu_target_tab_ = workspace::ProfileScopedTabId{
-      workspace::ProfileKey(ProfileRuntimeKey(DisplayedProfile())),
-      workspace::TabId(tab_id)};
+    workspace::TabTarget target) {
+  menu_target_tab_ = std::move(target);
   ExecuteCommand(kTabMenuCopyLink, /*event_flags=*/0);
 }
 
 void TangentBrowserView::CloseTabContextTargetForTesting(
-    const std::string& tab_id) {
-  menu_target_tab_ = workspace::ProfileScopedTabId{
-      workspace::ProfileKey(ProfileRuntimeKey(DisplayedProfile())),
-      workspace::TabId(tab_id)};
+    workspace::TabTarget target) {
+  menu_target_tab_ = std::move(target);
   ExecuteCommand(kTabMenuClose, /*event_flags=*/0);
 }
 
 std::u16string TangentBrowserView::CustomTabTitleForTesting(
-    const std::string& tab_id) {
-  Profile* profile = DisplayedProfile();
-  if (!profile) {
-    return std::u16string();
-  }
+    workspace::TabTarget target) {
   const auto it = TabCustomTitles().find(ProfileScopedProjectionKey(
-      ProfileRuntimeKey(profile), tab_id));
+      target.profile_key.value(), target.tab_id.value()));
   return it == TabCustomTitles().end() ? std::u16string() : it->second;
+}
+
+void TangentBrowserView::BeginSavedFolderRenameForTesting(
+    workspace::SavedTarget target) {
+  menu_target_saved_folder_ = std::move(target);
+  ExecuteCommand(kSavedFolderMenuRename, /*event_flags=*/0);
+}
+
+void TangentBrowserView::BeginSavedFolderIconPickerForTesting(
+    workspace::SavedTarget target) {
+  menu_target_saved_folder_ = std::move(target);
+  ExecuteCommand(kSavedFolderMenuSetIcon, /*event_flags=*/0);
 }
 
 void TangentBrowserView::InitializeWorkspaceViewport(
@@ -2118,14 +2185,13 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
         return true;
       }
       if (content::WebContents* active = EffectiveActiveWebContents()) {
-        HandleTabClosed(TangentTabId::GetOrCreate(active).AsLowercaseString());
+        HandleTabClosed(TabTargetForContents(active));
       }
       return true;
     case IDC_BOOKMARK_THIS_TAB:
       if (content::WebContents* active = EffectiveActiveWebContents()) {
-        HandleTabSaveRequested(
-            TangentTabId::GetOrCreate(active).AsLowercaseString(),
-            /*index=*/std::nullopt);
+        HandleTabSaveRequested(TabTargetForContents(active),
+                               /*index=*/std::nullopt);
       }
       return true;
     default:
@@ -2552,8 +2618,8 @@ void TangentBrowserView::OnEventPaletteSuggestionChosen(
 }
 
 void TangentBrowserView::OnEventTabSelected(const base::DictValue& event) {
-  if (const std::string* tab_id = event.FindString("tab_id")) {
-    HandleTabSelected(*tab_id);
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
+    HandleTabSelected(std::move(*target));
   }
 }
 
@@ -2564,8 +2630,8 @@ void TangentBrowserView::OnEventSpaceSelected(const base::DictValue& event) {
 }
 
 void TangentBrowserView::OnEventTabClosed(const base::DictValue& event) {
-  if (const std::string* tab_id = event.FindString("tab_id")) {
-    HandleTabClosed(*tab_id);
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
+    HandleTabClosed(std::move(*target));
   }
 }
 
@@ -2808,102 +2874,105 @@ void TangentBrowserView::OnEventSpaceMenuRequested(
 }
 
 void TangentBrowserView::OnEventTabSaveRequested(const base::DictValue& event) {
-  if (const std::string* tab_id = event.FindString("tab_id")) {
-    HandleTabSaveRequested(*tab_id, event.FindInt("index"));
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
+    HandleTabSaveRequested(std::move(*target), event.FindInt("index"));
   }
 }
 
 void TangentBrowserView::OnEventSavedTabActivated(
     const base::DictValue& event) {
-  // The wire payload is the durable saved id only; the saved row is the sole
-  // URL authority.
-  if (const std::string* saved_id = event.FindString("saved_id")) {
-    HandleSavedTabActivated(*saved_id);
+  if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
+    HandleSavedTabActivated(std::move(*target));
   }
 }
 
 void TangentBrowserView::OnEventSavedTabUnloaded(const base::DictValue& event) {
-  if (const std::string* saved_id = event.FindString("saved_id")) {
-    HandleSavedTabUnloaded(*saved_id);
+  if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
+    HandleSavedTabUnloaded(std::move(*target));
   }
 }
 
 void TangentBrowserView::OnEventSavedTabRemoved(const base::DictValue& event) {
-  if (const std::string* saved_id = event.FindString("saved_id")) {
-    HandleSavedTabRemoved(*saved_id);
+  if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
+    HandleSavedTabRemoved(std::move(*target));
   }
 }
 
 void TangentBrowserView::OnEventSavedTabFavoriteChanged(
     const base::DictValue& event) {
-  const std::string* saved_id = event.FindString("saved_id");
+  std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::optional<bool> favorite = event.FindBool("favorite");
-  if (saved_id && favorite.has_value()) {
-    HandleSavedTabFavoriteChanged(*saved_id, *favorite);
+  if (target && favorite.has_value()) {
+    HandleSavedTabFavoriteChanged(std::move(*target), *favorite);
   }
 }
 
 void TangentBrowserView::OnEventFavoriteReordered(
     const base::DictValue& event) {
-  const std::string* saved_id = event.FindString("saved_id");
+  std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::optional<int> to_index = event.FindInt("to_index");
-  if (saved_id && to_index.has_value() && *to_index >= 0) {
-    HandleFavoriteReordered(*saved_id, static_cast<size_t>(*to_index));
+  if (target && to_index.has_value() && *to_index >= 0) {
+    HandleFavoriteReordered(std::move(*target),
+                            static_cast<size_t>(*to_index));
   }
 }
 
 void TangentBrowserView::OnEventSavedFolderCreate(
     const base::DictValue& event) {
-  if (const std::string* space_id = event.FindString("space_id")) {
-    HandleSavedFolderCreate(*space_id);
+  const std::string* profile_key = event.FindString("profile_key");
+  const std::string* space_id = event.FindString("space_id");
+  if (profile_key && space_id) {
+    HandleSavedFolderCreate(workspace::ProfileKey(*profile_key), *space_id);
   }
 }
 
 void TangentBrowserView::OnEventSavedFolderContextRequested(
     const base::DictValue& event) {
-  if (const std::string* folder_id = event.FindString("folder_id")) {
+  if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
     // Native menus pump a nested run loop. Keep the same explicit PostTask
     // barrier as every other GPUI-originated native menu.
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(&TangentBrowserView::ShowSavedFolderContextMenu,
-                       weak_factory_.GetWeakPtr(), *folder_id));
+                       weak_factory_.GetWeakPtr(), std::move(*target)));
   }
 }
 
 void TangentBrowserView::OnEventSavedFolderIconChanged(
     const base::DictValue& event) {
-  const std::string* folder_id = event.FindString("folder_id");
+  std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::string* value = event.FindString("value");
-  Profile* profile = menu_target_saved_folder_profile_.get();
-  const base::Uuid space_id =
-      base::Uuid::ParseLowercase(menu_target_saved_folder_space_id_);
-  const base::Uuid folder_uuid =
-      folder_id ? base::Uuid::ParseLowercase(*folder_id) : base::Uuid();
-  TangentSavedTabBridge* bridge =
-      profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
-  if (value && bridge && space_id.is_valid() && folder_uuid.is_valid()) {
-    bridge->SetFolderIcon(space_id, folder_uuid, *value);
+  if (value && target) {
+    const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(*target);
+    const base::Uuid space_id =
+        base::Uuid::ParseLowercase(target->space_id.value());
+    const base::Uuid folder_id =
+        base::Uuid::ParseLowercase(target->saved_id.value());
+    if (resolved.bridge && resolved.node && space_id.is_valid() &&
+        folder_id.is_valid()) {
+      resolved.bridge->SetFolderIcon(space_id, folder_id, *value);
+    }
   }
 }
 
 void TangentBrowserView::OnEventSavedFolderRenamed(
     const base::DictValue& event) {
-  const std::string* folder_id = event.FindString("folder_id");
+  std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::string* name = event.FindString("name");
-  if (folder_id && name) {
-    HandleSavedFolderRenamed(*folder_id, *name);
+  if (target && name) {
+    HandleSavedFolderRenamed(std::move(*target), *name);
   }
 }
 
 void TangentBrowserView::OnEventSavedTabMovedToFolder(
     const base::DictValue& event) {
-  const std::string* saved_id = event.FindString("saved_id");
+  std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::string* folder_id = event.FindString("folder_id");
-  if (saved_id && folder_id) {
+  if (target && folder_id) {
     // The u32::MAX append sentinel fails FindInt (out of int range) →
     // nullopt → append, same convention as tab_save_requested's index.
-    HandleSavedTabMovedToFolder(*saved_id, *folder_id, event.FindInt("index"));
+    HandleSavedTabMovedToFolder(std::move(*target), *folder_id,
+                                event.FindInt("index"));
   }
 }
 
@@ -2973,15 +3042,11 @@ void TangentBrowserView::OnEventTabRenameRequested(
   // handoff. GPUI replies with {"type":"tab_renamed", tab_id, name} on commit
   // and {"type":"rename_ended"} on commit/cancel/blur (rename_ended is shared
   // with space rename).
-  if (const std::string* tab_id = event.FindString("tab_id")) {
-    const auto target =
-        TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
-            viewport_id_, *tab_id);
+  if (std::optional<workspace::TabTarget> command = ParseTabTarget(event)) {
+    const auto target = TangentWorkspaceService::GetInstance()->Resolve(*command);
     if (target) {
       BeginTabRenameGpuiMac(
-          gpui_handle_, *tab_id,
-          ProfileRuntimeKey(Profile::FromBrowserContext(
-              target.contents->GetBrowserContext())));
+          gpui_handle_, command->tab_id.value(), command->profile_key.value());
       GrabKeyboardForGpui();
     }
   }
@@ -2990,17 +3055,14 @@ void TangentBrowserView::OnEventTabRenameRequested(
 void TangentBrowserView::OnEventTabRenamed(const base::DictValue& event) {
   // Commit against the exact committed host and stable tab UUID (or erase it
   // when empty so the live page title is shown again).
-  const std::string* tab_id = event.FindString("tab_id");
+  std::optional<workspace::TabTarget> command = ParseTabTarget(event);
   const std::string* name = event.FindString("name");
-  if (tab_id && name) {
-    const base::Uuid uuid = ParseTabUuid(*tab_id);
-    const auto target =
-        TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
-            viewport_id_, *tab_id);
+  if (command && name) {
+    const base::Uuid uuid = ParseTabUuid(command->tab_id.value());
+    const auto target = TangentWorkspaceService::GetInstance()->Resolve(*command);
     if (target) {
       const std::string key = ProfileScopedProjectionKey(
-          ProfileRuntimeKey(target.host->profile()),
-          uuid.AsLowercaseString());
+          command->profile_key.value(), uuid.AsLowercaseString());
       if (name->empty()) {
         TabCustomTitles().erase(key);
       } else {
@@ -3176,45 +3238,47 @@ void TangentBrowserView::OnEventHaptic(const base::DictValue& event) {
 }
 
 void TangentBrowserView::OnEventTabReordered(const base::DictValue& event) {
-  const std::string* tab_id = event.FindString("tab_id");
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
   std::optional<int> to_index = event.FindInt("to_index");
-  if (tab_id && to_index) {
-    HandleTabReordered(*tab_id, *to_index);
+  if (target && to_index) {
+    HandleTabReordered(std::move(*target), *to_index);
   }
 }
 
 void TangentBrowserView::OnEventTabPinToggled(const base::DictValue& event) {
-  if (const std::string* tab_id = event.FindString("tab_id")) {
-    HandleTabPinToggled(*tab_id);
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
+    HandleTabPinToggled(std::move(*target));
   }
 }
 
 void TangentBrowserView::OnEventTabContextRequested(
     const base::DictValue& event) {
-  if (const std::string* tab_id = event.FindString("tab_id")) {
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
     // Deferred: native menus pump a nested run loop (see
     // OnEventSpaceMenuRequested).
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&TangentBrowserView::ShowTabContextMenu,
-                                  weak_factory_.GetWeakPtr(), *tab_id));
+                                  weak_factory_.GetWeakPtr(),
+                                  std::move(*target)));
   }
 }
 
 void TangentBrowserView::OnEventTabMuteToggled(const base::DictValue& event) {
-  if (const std::string* tab_id = event.FindString("tab_id")) {
-    HandleTabMuteToggled(*tab_id);
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
+    HandleTabMuteToggled(std::move(*target));
   }
 }
 
 void TangentBrowserView::OnEventSplitCreate(const base::DictValue& event) {
-  // Split the ACTIVE tab with `other` (a tab uuid the sidebar already uses).
-  if (const std::string* other = event.FindString("other")) {
-    HandleSplitCreate(*other);
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
+    HandleSplitCreate(std::move(*target));
   }
 }
 
-void TangentBrowserView::OnEventSplitClose(const base::DictValue&) {
-  HandleSplitClose();
+void TangentBrowserView::OnEventSplitClose(const base::DictValue& event) {
+  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
+    HandleSplitClose(std::move(*target));
+  }
 }
 
 void TangentBrowserView::OnEventGeneralCommand(const base::DictValue& event) {
@@ -3590,31 +3654,29 @@ void TangentBrowserView::OnEventPipToggle(const base::DictValue&) {
 }
 
 void TangentBrowserView::OnEventMediaControl(const base::DictValue& event) {
-  const std::string* profile_key = event.FindString("profile_key");
-  const std::string* tab_id = event.FindString("tab_id");
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
   const std::string* control = event.FindString("control");
-  if (profile_key && tab_id && control && media_controller_) {
-    media_controller_->Control(*profile_key, *tab_id, *control);
+  if (target && control && media_controller_ &&
+      TangentWorkspaceService::GetInstance()->Resolve(*target)) {
+    media_controller_->Control(target->profile_key.value(),
+                               target->tab_id.value(), *control);
   }
 }
 
 void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
-  const std::string* profile_key = event.FindString("profile_key");
-  const std::string* tab_id = event.FindString("tab_id");
-  const base::Uuid uuid = tab_id ? ParseTabUuid(*tab_id) : base::Uuid();
-  if (!profile_key || profile_key->empty() || !tab_id || !uuid.is_valid() ||
-      viewport_id_.empty()) {
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  if (!target || viewport_id_.empty()) {
     return;
   }
 
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const auto resolved = service->Resolve(*target);
+  if (!resolved) {
+    return;
+  }
   std::string target_space;
-  for (const auto& [space_id, host] : service->LiveSpaceHosts()) {
-    if (host && ProfileRuntimeKey(host->profile()) == *profile_key &&
-        TangentTabId::FindInModel(host->tab_strip_model(), uuid)) {
-      target_space = space_id;
-      break;
-    }
+  if (resolved.space_id) {
+    target_space = resolved.space_id->value();
   }
 
   // Favorite instances live in a per-profile favorites host rather than a
@@ -3623,16 +3685,14 @@ void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
   // through HandleTabSelected/workspace authority.
   if (target_space.empty()) {
     const workspace::WorkspaceSnapshot snapshot = service->CatalogSnapshot();
-    Browser* host = TangentPresenterManager::GetInstance()
-                        ->GetFavoritesBrowserForProfileKey(*profile_key);
-    if (host && TangentTabId::FindInModel(host->tab_strip_model(), uuid)) {
+    if (resolved.is_favorite) {
       const std::optional<workspace::SpaceRecord> current =
           service->FindSpace(ActiveSpaceIdString());
-      if (current && current->profile_key.value() == *profile_key) {
+      if (current && current->profile_key == target->profile_key) {
         target_space = current->id.value();
       } else {
         for (const workspace::SpaceRecord& space : snapshot.spaces) {
-          if (space.profile_key.value() == *profile_key) {
+          if (space.profile_key == target->profile_key) {
             target_space = space.id.value();
             break;
           }
@@ -3642,19 +3702,20 @@ void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
   }
 
   if (target_space.empty() || target_space == ActiveSpaceIdString()) {
-    HandleTabSelected(*tab_id);
+    HandleTabSelected(std::move(*target));
     return;
   }
   service->SelectSpace(
       viewport_id_, target_space,
       base::BindOnce(
-          [](base::WeakPtr<TangentBrowserView> view, std::string tab_id,
+          [](base::WeakPtr<TangentBrowserView> view,
+             workspace::TabTarget target,
              workspace::SelectionOutcome outcome) {
             if (view && outcome == workspace::SelectionOutcome::kCommitted) {
-              view->HandleTabSelected(tab_id);
+              view->HandleTabSelected(std::move(target));
             }
           },
-          weak_factory_.GetWeakPtr(), *tab_id));
+          weak_factory_.GetWeakPtr(), std::move(*target)));
 }
 
 void TangentBrowserView::SelectVisibleTabAtIndex(int visible_index) {
@@ -3673,12 +3734,12 @@ void TangentBrowserView::SelectVisibleTabAtIndex(int visible_index) {
   }
   content::WebContents* contents = model->GetWebContentsAt(index);
   if (contents) {
-    HandleTabSelected(TangentTabId::GetOrCreate(contents).AsLowercaseString());
+    HandleTabSelected(TabTargetForContents(contents));
   }
 }
 
-void TangentBrowserView::HandleTabSelected(const std::string& tab_id) {
-  const base::Uuid tab_uuid = ParseTabUuid(tab_id);
+void TangentBrowserView::HandleTabSelected(workspace::TabTarget target) {
+  const base::Uuid tab_uuid = ParseTabUuid(target.tab_id.value());
   if (!tab_uuid.is_valid() || viewport_id_.empty() ||
       browser()->IsDeleteScheduled() ||
       browser()->IsAttemptingToCloseBrowser()) {
@@ -3691,7 +3752,7 @@ void TangentBrowserView::HandleTabSelected(const std::string& tab_id) {
   // activation follows focus). Never a direct host ActivateTabAt or native
   // re-parent here.
   TangentWorkspaceService::GetInstance()->SelectTab(
-      viewport_id_, tab_uuid.AsLowercaseString(),
+      viewport_id_, std::move(target),
       base::BindOnce(&TangentBrowserView::OnTabSelectionFinished,
                      weak_factory_.GetWeakPtr(), tab_uuid.AsLowercaseString()));
 }
@@ -3855,24 +3916,24 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
     }
     if (live.contents) {
       if (!live.favorite && live.host == owner) {
-        HandleTabSelected(tab_uuid.AsLowercaseString());
+        HandleTabSelected(TabTargetForContents(live.contents));
         return;
       }
       if (live.favorite) {
         TangentWorkspaceService::GetInstance()->SetFavorite(
-            space_id, saved_guid.AsLowercaseString(),
+            SavedTargetForRow(owner->profile(), space_uuid, *row),
             tab_uuid.AsLowercaseString(), /*favorite=*/false,
             base::BindOnce(
                 [](base::WeakPtr<TangentBrowserView> view,
-                   std::string resolved_tab,
+                   workspace::TabTarget resolved_tab,
                    workspace::FavoriteMutationOutcome outcome) {
                   if (view &&
                       outcome ==
                           workspace::FavoriteMutationOutcome::kCommitted) {
-                    view->HandleTabSelected(resolved_tab);
+                    view->HandleTabSelected(std::move(resolved_tab));
                   }
                 },
-                weak_factory_.GetWeakPtr(), tab_uuid.AsLowercaseString()));
+                weak_factory_.GetWeakPtr(), TabTargetForContents(live.contents)));
         return;
       }
       LOG(ERROR) << "tangent-diag: saved row " << saved_guid
@@ -3936,8 +3997,8 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
   //. A user-initiated creation IS the doctrine's
   // "explicit selection" that legitimately leaves the favorite
 
-  if (const base::Uuid* created_id = TangentTabId::Get(contents)) {
-    HandleTabSelected(created_id->AsLowercaseString());
+  if (TangentTabId::Get(contents)) {
+    HandleTabSelected(TabTargetForContents(contents));
   } else {
     ReconcileCommittedPresentationFromHost();
   }
@@ -3946,6 +4007,7 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
 }
 
 void TangentBrowserView::EnterGhostMode(
+    const std::string& profile_key,
     const std::string& tab_uuid,
     const std::string& title,
     const std::vector<uint8_t>& favicon_png) {
@@ -3957,7 +4019,8 @@ void TangentBrowserView::EnterGhostMode(
     return;
   }
   ghost_active_ = true;
-  WindowSetRemoteActiveGpuiMac(gpui_handle_, tab_uuid, title, favicon_png);
+  WindowSetRemoteActiveGpuiMac(gpui_handle_, profile_key, tab_uuid, title,
+                               favicon_png);
   // The ghost's bring-back button lives in the (otherwise empty) content
   // region. Its input rides the views tree, NOT AppKit interception: with
   // the tab detached there is no web-content NSView to swallow events, and
@@ -3977,20 +4040,27 @@ void TangentBrowserView::SyncRemoteActiveOverlay() {
   if (!gpui_handle_ || viewport_id_.empty()) {
     return;
   }
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  const workspace::ViewportRecord* viewport =
+  TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
+  const workspace::ViewportRecord *viewport =
       service->state().FindViewport(workspace::ViewportId(viewport_id_));
-  const workspace::DisplayedTab* remote =
+  const workspace::DisplayedTab *remote =
       viewport ? viewport->remote_active_tab() : nullptr;
   if (!remote) {
     ClearGhostMode();
     return;
   }
 
-  Browser* owner = remote->is_favorite
+  const std::optional<workspace::SpaceRecord> committed_space =
+      service->FindSpace(viewport->committed_space_id->value());
+  if (!committed_space) {
+    ClearGhostMode();
+    return;
+  }
+
+  Browser *owner = remote->is_favorite
                        ? service->FavoritesHostBrowser(viewport_id_)
                        : service->CommittedSpaceBrowser(viewport_id_);
-  content::WebContents* contents =
+  content::WebContents *contents =
       owner ? TangentTabId::FindInModel(
                   owner->tab_strip_model(),
                   base::Uuid::ParseLowercase(remote->tab_id.value()))
@@ -4009,16 +4079,17 @@ void TangentBrowserView::SyncRemoteActiveOverlay() {
         Profile::FromBrowserContext(contents->GetBrowserContext()),
         contents->GetLastCommittedURL(), contents, dark_background);
     if (favicon_png.empty()) {
-      if (content::NavigationEntry* entry =
+      if (content::NavigationEntry *entry =
               contents->GetController().GetVisibleEntry()) {
-        const content::FaviconStatus& favicon = entry->GetFavicon();
+        const content::FaviconStatus &favicon = entry->GetFavicon();
         if (favicon.valid && !favicon.image.IsEmpty()) {
           favicon_png = FaviconPngForAppearance(favicon.image, dark_background);
         }
       }
     }
   }
-  EnterGhostMode(remote->tab_id.value(), title, favicon_png);
+  EnterGhostMode(committed_space->profile_key.value(), remote->tab_id.value(),
+                 title, favicon_png);
 #endif
 }
 
@@ -4081,9 +4152,9 @@ void TangentBrowserView::OnTabPinnedStateChanged(tabs::TabInterface* tab,
   SyncTabsToAllWindows();
 }
 
-void TangentBrowserView::HandleTabClosed(const std::string& tab_id) {
+void TangentBrowserView::HandleTabClosed(workspace::TabTarget command) {
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
-  const auto target = service->ResolveTabContextTarget(viewport_id_, tab_id);
+  const auto target = service->Resolve(command);
   if (!target) {
     return;
   }
@@ -4100,10 +4171,8 @@ void TangentBrowserView::HandleTabClosed(const std::string& tab_id) {
                                 TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
 }
 
-void TangentBrowserView::HandleTabPinToggled(const std::string& tab_id) {
-  const auto target =
-      TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
-          viewport_id_, tab_id);
+void TangentBrowserView::HandleTabPinToggled(workspace::TabTarget command) {
+  const auto target = TangentWorkspaceService::GetInstance()->Resolve(command);
   if (!target || target.host->tab_strip_model()->GetIndexOfWebContents(
                      target.contents) == TabStripModel::kNoTab) {
     return;
@@ -4114,12 +4183,15 @@ void TangentBrowserView::HandleTabPinToggled(const std::string& tab_id) {
   // space's folder. Host-model SetTabPinned is no longer called — the native
   // pinned prefix is decoupled from favorites entirely, and the favorites
   // projection renders from the single Favorites folder walk alone.
-  Profile* profile = DisplayedProfile();
+  Profile* profile = target.host->profile();
   TangentSavedTabBridge* bridge =
       profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
-  const std::string active_space = ActiveSpaceIdString();
-  const base::Uuid space_id = base::Uuid::ParseLowercase(active_space);
-  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
+  const base::Uuid space_id =
+      target.space_id
+          ? base::Uuid::ParseLowercase(target.space_id->value())
+          : base::Uuid();
+  if (!bridge || !bridge->ready() || !space_id.is_valid() ||
+      target.is_favorite) {
     return;
   }
   const base::Uuid tab_uuid = TangentTabId::GetOrCreate(target.contents);
@@ -4129,8 +4201,7 @@ void TangentBrowserView::HandleTabPinToggled(const std::string& tab_id) {
     // No durable row yet: record one in the space's folder first
     // (HandleTabSaveRequested stamps the tab's UUID onto the new row), then
     // promote it below.
-    HandleTabSaveRequested(tab_uuid.AsLowercaseString(),
-                           /*index=*/std::nullopt);
+    HandleTabSaveRequested(command, /*index=*/std::nullopt);
     row = bridge->RowForTabId(space_id, tab_uuid);
     if (!row) {
       return;
@@ -4138,30 +4209,24 @@ void TangentBrowserView::HandleTabPinToggled(const std::string& tab_id) {
   }
   const bool now_favorite = !row->is_favorite;
   TangentWorkspaceService::GetInstance()->SetFavorite(
-      active_space, row->saved_id.AsLowercaseString(),
+      SavedTargetForRow(profile, space_id, *row),
       tab_uuid.AsLowercaseString(), now_favorite);
 }
 
-void TangentBrowserView::HandleTabMuteToggled(const std::string& tab_id) {
-  Browser* host = TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
-      viewport_id_);
-  content::WebContents* contents =
-      host ? FindTabByUuidInModel(host->tab_strip_model(), ParseTabUuid(tab_id))
-           : nullptr;
-  if (!contents) {
+void TangentBrowserView::HandleTabMuteToggled(workspace::TabTarget command) {
+  const auto target = TangentWorkspaceService::GetInstance()->Resolve(command);
+  if (!target) {
     return;
   }
-  contents->SetAudioMuted(!contents->IsAudioMuted());
+  target.contents->SetAudioMuted(!target.contents->IsAudioMuted());
   SyncTabsToAllWindows();
 }
 
-void TangentBrowserView::HandleTabReordered(const std::string& tab_id,
+void TangentBrowserView::HandleTabReordered(workspace::TabTarget command,
                                             int to_index) {
-  Browser* host = TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
-      viewport_id_);
-  TabStripModel* model = host ? host->tab_strip_model() : nullptr;
-  content::WebContents* contents =
-      FindTabByUuidInModel(model, ParseTabUuid(tab_id));
+  const auto target = TangentWorkspaceService::GetInstance()->Resolve(command);
+  TabStripModel* model = target ? target.host->tab_strip_model() : nullptr;
+  content::WebContents* contents = target ? target.contents.get() : nullptr;
   const int from_index =
       model ? model->GetIndexOfWebContents(contents) : TabStripModel::kNoTab;
   if (to_index < 0 || !model || from_index == TabStripModel::kNoTab ||
@@ -4173,13 +4238,14 @@ void TangentBrowserView::HandleTabReordered(const std::string& tab_id,
   SyncTabsToAllWindows();
 }
 
-void TangentBrowserView::HandleSplitCreate(const std::string& other_tab_id) {
+void TangentBrowserView::HandleSplitCreate(workspace::TabTarget target) {
   TangentWorkspaceService::GetInstance()->CreateSplit(viewport_id_,
-                                                      other_tab_id);
+                                                      std::move(target));
 }
 
-void TangentBrowserView::HandleSplitClose() {
-  TangentWorkspaceService::GetInstance()->CloseSplit(viewport_id_);
+void TangentBrowserView::HandleSplitClose(workspace::TabTarget target) {
+  TangentWorkspaceService::GetInstance()->CloseSplit(viewport_id_,
+                                                     std::move(target));
 }
 
 void TangentBrowserView::SuppressNativeSplitChrome() {
@@ -4368,8 +4434,12 @@ Profile* TangentBrowserView::ActiveSpaceProfile() {
   base::FilePath user_data_dir;
   if (manager &&
       base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
-    if (Profile* loaded = manager->GetProfileByPath(
-            user_data_dir.Append(space->profile_key.value()))) {
+    const std::optional<workspace::DurableProfileKey> durable_profile =
+        workspace::DurableProfileKey::CreateExact(space->profile_key.value());
+    if (Profile* loaded = durable_profile
+                              ? manager->GetProfileByPath(user_data_dir.Append(
+                                    durable_profile->basename().path()))
+                              : nullptr) {
       return loaded;
     }
   }
@@ -5445,26 +5515,22 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
 #endif
 }
 
-void TangentBrowserView::HandleSavedTabActivated(const std::string& saved_id) {
-  MaterializeOrActivateSavedTab(saved_id);
+void TangentBrowserView::HandleSavedTabActivated(
+    workspace::SavedTarget target) {
+  MaterializeOrActivateSavedTab(std::move(target));
 }
 
 void TangentBrowserView::MaterializeOrActivateSavedTab(
-    const std::string& saved_guid) {
-  base::Uuid guid = base::Uuid::ParseLowercase(saved_guid);
-  if (!guid.is_valid()) {
+    workspace::SavedTarget target) {
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const auto resolved = service->Resolve(target);
+  if (!resolved || ActiveSpaceIdString() != target.space_id.value()) {
     return;
   }
-  Profile* profile = DisplayedProfile();
-  if (!profile) {
-    return;
-  }
-  // The row lookup also searches the profile's Favorites folder (a favorite
-  // resolves from any of the profile's spaces).
-  TangentSavedTabBridge* bridge = TangentSavedTabBridge::GetForProfile(profile);
-  const base::Uuid space_id = base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
+  const base::Uuid space_id = base::Uuid::ParseLowercase(target.space_id.value());
   std::optional<TangentSavedTabBridge::Row> row =
-      bridge ? bridge->RowForSavedId(space_id, guid) : std::nullopt;
+      resolved.bridge->RowForSavedId(space_id, guid);
   if (!row || !row->tab_id.is_valid()) {
     return;
   }
@@ -5473,14 +5539,15 @@ void TangentBrowserView::MaterializeOrActivateSavedTab(
     // profile's FAVORITES host — never by
     // the committed space's host, so cross-space activation cannot leak any
     // space host's active tab.
-    MaterializeOrActivateFavorite(*row, profile);
+    MaterializeOrActivateFavorite(*row, resolved.profile);
     return;
   }
   const base::Uuid tab_id = row->tab_id;
-  Browser* host = TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
-      viewport_id_);
+  Browser* host = service->CommittedSpaceBrowser(viewport_id_);
   if (host && FindTabByUuidInModel(host->tab_strip_model(), tab_id)) {
-    HandleTabSelected(tab_id.AsLowercaseString());
+    HandleTabSelected(workspace::TabTarget{target.profile_key,
+                                           workspace::TabId(
+                                               tab_id.AsLowercaseString())});
     return;
   }
   // The saved row (already resolved above for the durable tab id) is the sole
@@ -5508,23 +5575,28 @@ void TangentBrowserView::MaterializeOrActivateFavorite(
   }
   if (live.contents) {
     if (live.favorite) {
-      HandleTabSelected(tab_id.AsLowercaseString());
+      HandleTabSelected(TabTargetForContents(live.contents));
+      return;
+    }
+    const base::Uuid source_space = base::Uuid::ParseLowercase(live.space_id);
+    if (!source_space.is_valid()) {
       return;
     }
     TangentWorkspaceService::GetInstance()->SetFavorite(
-        live.space_id, row.saved_id.AsLowercaseString(),
+        SavedTargetForRow(profile, source_space, row),
         tab_id.AsLowercaseString(), /*favorite=*/true,
         base::BindOnce(
-            [](base::WeakPtr<TangentBrowserView> view, std::string resolved_tab,
+            [](base::WeakPtr<TangentBrowserView> view,
+               workspace::TabTarget resolved_tab,
                workspace::FavoriteMutationOutcome outcome) {
               if (view &&
                   outcome == workspace::FavoriteMutationOutcome::kCommitted) {
-                view->HandleTabSelected(resolved_tab);
+                view->HandleTabSelected(std::move(resolved_tab));
                 view->SyncTabsToAllWindows();
                 view->SyncSavedTabsToAllWindows();
               }
             },
-            weak_factory_.GetWeakPtr(), tab_id.AsLowercaseString()));
+            weak_factory_.GetWeakPtr(), TabTargetForContents(live.contents)));
     return;
   }
   TangentPresenterManager* hosts = TangentPresenterManager::GetInstance();
@@ -5587,22 +5659,22 @@ void TangentBrowserView::MaterializeOrActivateFavorite(
   // native attach from the favorites host, displayed-tab commit, NO
   // ActivateTabAt on any space host — a focused viewport's favorite display
   // activates in the FAVORITES host instead.
-  HandleTabSelected(tab_id.AsLowercaseString());
+  HandleTabSelected(TabTargetForContents(instance));
   SyncTabsToAllWindows();
   SyncSavedTabsToAllWindows();
 }
 
-void TangentBrowserView::HandleSavedTabUnloaded(const std::string& saved_id) {
-  base::Uuid guid = base::Uuid::ParseLowercase(saved_id);
-  if (!guid.is_valid()) {
+void TangentBrowserView::HandleSavedTabUnloaded(
+    workspace::SavedTarget target) {
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const auto resolved = service->Resolve(target);
+  if (!resolved) {
     return;
   }
-  Profile* profile = DisplayedProfile();
-  if (!profile) {
-    return;
-  }
-  TangentSavedTabBridge* bridge = TangentSavedTabBridge::GetForProfile(profile);
-  const base::Uuid space_id = base::Uuid::ParseLowercase(ActiveSpaceIdString());
+  Profile* profile = resolved.profile;
+  TangentSavedTabBridge* bridge = resolved.bridge;
+  const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
+  const base::Uuid space_id = base::Uuid::ParseLowercase(target.space_id.value());
   std::optional<TangentSavedTabBridge::Row> row =
       bridge ? bridge->RowForSavedId(space_id, guid) : std::nullopt;
   if (!row || !row->tab_id.is_valid()) {
@@ -5637,8 +5709,14 @@ void TangentBrowserView::HandleSavedTabUnloaded(const std::string& saved_id) {
     }
     return;
   }
-  Browser* host = TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
-      viewport_id_);
+  Browser* host = nullptr;
+  const auto hosts = service->LiveSpaceHosts();
+  for (const auto& [host_space_id, candidate] : hosts) {
+    if (host_space_id == target.space_id.value()) {
+      host = candidate;
+      break;
+    }
+  }
   content::WebContents* contents =
       host ? FindTabByUuidInModel(host->tab_strip_model(), tab_id) : nullptr;
   if (!host || !contents ||
@@ -5653,60 +5731,53 @@ void TangentBrowserView::HandleSavedTabUnloaded(const std::string& saved_id) {
   // beforeunload leaves the row and host projection untouched. The row itself
   // persists in its folder either way — folder membership already encodes
   // favorite state, so there is no bit to write at commit time.
-  HandleTabClosed(tab_id.AsLowercaseString());
+  HandleTabClosed(workspace::TabTarget{
+      target.profile_key, workspace::TabId(tab_id.AsLowercaseString())});
 }
 
 void TangentBrowserView::HandleSavedTabFavoriteChanged(
-    const std::string& saved_id,
+    workspace::SavedTarget target,
     bool favorite) {
-  const base::Uuid guid = base::Uuid::ParseLowercase(saved_id);
-  Profile* profile = DisplayedProfile();
-  if (!guid.is_valid() || !profile) {
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved) {
     return;
   }
-  TangentSavedTabBridge* bridge = TangentSavedTabBridge::GetForProfile(profile);
-  const std::string active_space = ActiveSpaceIdString();
-  const base::Uuid space_id = base::Uuid::ParseLowercase(active_space);
-  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
-    return;
-  }
+  const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
+  const base::Uuid space_id = base::Uuid::ParseLowercase(target.space_id.value());
   // Thin UI adapter: resolve the durable tab binding, then enqueue the one
   // coordinator transaction. All host movement, durable commit, display
   // re-record, publication, and failure snap-back live behind that op.
   const std::optional<TangentSavedTabBridge::Row> row =
-      bridge->RowForSavedId(space_id, guid);
+      resolved.bridge->RowForSavedId(space_id, guid);
   if (!row || row->is_folder || !row->tab_id.is_valid()) {
     return;
   }
   TangentWorkspaceService::GetInstance()->SetFavorite(
-      active_space, guid.AsLowercaseString(), row->tab_id.AsLowercaseString(),
-      favorite);
+      std::move(target), row->tab_id.AsLowercaseString(), favorite);
 }
 
-void TangentBrowserView::HandleFavoriteReordered(const std::string& saved_id,
+void TangentBrowserView::HandleFavoriteReordered(workspace::SavedTarget target,
                                                  size_t to_index) {
-  const base::Uuid guid = base::Uuid::ParseLowercase(saved_id);
-  Profile* profile = DisplayedProfile();
-  if (!guid.is_valid() || !profile) {
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved) {
     return;
   }
-  TangentSavedTabBridge* bridge = TangentSavedTabBridge::GetForProfile(profile);
-  if (!bridge || !bridge->ready()) {
-    return;
-  }
+  const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
   // One observed, synced move within the Favorites folder; child order is
   // the sole favorites order, so the re-push closes the loop.
-  if (bridge->ReorderFavorite(guid, to_index)) {
+  if (resolved.bridge->ReorderFavorite(guid, to_index)) {
     SyncSavedTabsToAllWindows();
   }
 }
 
-void TangentBrowserView::HandleSavedFolderCreate(const std::string& space_id) {
+void TangentBrowserView::HandleSavedFolderCreate(
+    workspace::ProfileKey profile_key,
+    const std::string& space_id) {
   // The space menu can target any space in the rail, not just the displayed
   // one — resolve the space's own (loaded) profile, as the saved sync does.
   const std::optional<workspace::SpaceRecord> space =
       TangentWorkspaceService::GetInstance()->FindSpace(space_id);
-  if (!space) {
+  if (!space || space->profile_key != profile_key) {
     return;
   }
   Profile* profile =
@@ -5729,42 +5800,35 @@ void TangentBrowserView::HandleSavedFolderCreate(const std::string& space_id) {
   SyncSavedTabsToAllWindows();
   if (gpui_handle_ && space_id == ActiveSpaceIdString()) {
     BeginSavedFolderRenameGpuiMac(gpui_handle_, folder_id->AsLowercaseString(),
-                                  ProfileRuntimeKey(profile));
+                                  ProfileRuntimeKey(profile), space_id);
     GrabKeyboardForGpui();
   }
 }
 
-void TangentBrowserView::HandleSavedFolderRenamed(const std::string& folder_id,
-                                                  const std::string& name) {
-  const base::Uuid guid = base::Uuid::ParseLowercase(folder_id);
-  Profile* profile = DisplayedProfile();
-  if (!guid.is_valid() || !profile || name.empty()) {
+void TangentBrowserView::HandleSavedFolderRenamed(workspace::SavedTarget target,
+                                                  const std::string &name) {
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved || name.empty()) {
     return;
   }
-  TangentSavedTabBridge* bridge = TangentSavedTabBridge::GetForProfile(profile);
-  const base::Uuid space_id = base::Uuid::ParseLowercase(ActiveSpaceIdString());
-  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
-    return;
-  }
-  if (bridge->RenameFolder(space_id, guid, base::UTF8ToUTF16(name))) {
+  const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(target.space_id.value());
+  if (resolved.bridge->RenameFolder(space_id, guid, base::UTF8ToUTF16(name))) {
     SyncSavedTabsToAllWindows();
   }
 }
 
 void TangentBrowserView::HandleSavedTabMovedToFolder(
-    const std::string& saved_id,
-    const std::string& folder_id,
+    workspace::SavedTarget target, const std::string &folder_id,
     std::optional<int> index) {
-  const base::Uuid guid = base::Uuid::ParseLowercase(saved_id);
-  Profile* profile = DisplayedProfile();
-  if (!guid.is_valid() || !profile) {
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved) {
     return;
   }
-  TangentSavedTabBridge* bridge = TangentSavedTabBridge::GetForProfile(profile);
-  const base::Uuid space_id = base::Uuid::ParseLowercase(ActiveSpaceIdString());
-  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
-    return;
-  }
+  TangentSavedTabBridge* bridge = resolved.bridge;
+  const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
+  const base::Uuid space_id = base::Uuid::ParseLowercase(target.space_id.value());
   // Empty folder_id targets the space folder root; the bridge fails closed
   // on anything outside the space tree (favorites move via SetFavorite).
   std::optional<base::Uuid> folder;
@@ -5786,8 +5850,8 @@ void TangentBrowserView::HandleSavedTabMovedToFolder(
     // behind any profile rebind, moves the live instance with an exact receipt,
     // then moves the BookmarkModel row directly into this parent/index.
     TangentWorkspaceService::GetInstance()->MoveFavoriteToFolder(
-        ActiveSpaceIdString(), guid.AsLowercaseString(),
-        row->tab_id.AsLowercaseString(), folder_id, position);
+        std::move(target), row->tab_id.AsLowercaseString(), folder_id,
+        position);
     return;
   }
   if (bridge->MoveRow(space_id, guid, folder, position)) {
@@ -5837,7 +5901,7 @@ bool TangentBrowserView::MaybeUnloadPersistentTabOnClose() {
     return false;
   }
   // Saved materialization: close the contents, keep the row (unloaded).
-  HandleSavedTabUnloaded(saved->saved_id.AsLowercaseString());
+  HandleSavedTabUnloaded(SavedTargetForRow(profile, space_id, *saved));
   return true;
 }
 
@@ -5986,7 +6050,13 @@ void TangentBrowserView::PushBoostsToGpui() {
 }
 
 void TangentBrowserView::ShowSpaceContextMenu(const std::string& space_id) {
+  const std::optional<workspace::SpaceRecord> space =
+      TangentWorkspaceService::GetInstance()->FindSpace(space_id);
+  if (!space) {
+    return;
+  }
   menu_target_space_id_ = space_id;
+  menu_target_space_profile_key_ = space->profile_key;
   menu_profile_targets_.clear();
 
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
@@ -6068,24 +6138,21 @@ void TangentBrowserView::ShowExtensionContextMenu(
 }
 
 void TangentBrowserView::ShowSavedFolderContextMenu(
-    const std::string& folder_id) {
-  Profile* profile = DisplayedProfile();
-  const std::string space_id_string = ActiveSpaceIdString();
-  const base::Uuid space_id = base::Uuid::ParseLowercase(space_id_string);
-  const base::Uuid folder_uuid = base::Uuid::ParseLowercase(folder_id);
-  TangentSavedTabBridge* bridge =
-      profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
+    workspace::SavedTarget target) {
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(target.space_id.value());
+  const base::Uuid folder_uuid =
+      base::Uuid::ParseLowercase(target.saved_id.value());
   const std::optional<TangentSavedTabBridge::FolderInfo> info =
-      bridge && space_id.is_valid() && folder_uuid.is_valid()
-          ? bridge->GetFolderInfo(space_id, folder_uuid)
+      resolved && space_id.is_valid() && folder_uuid.is_valid()
+          ? resolved.bridge->GetFolderInfo(space_id, folder_uuid)
           : std::nullopt;
   if (!info) {
     return;
   }
 
-  menu_target_saved_folder_id_ = folder_id;
-  menu_target_saved_folder_space_id_ = space_id_string;
-  menu_target_saved_folder_profile_ = profile->GetWeakPtr();
+  menu_target_saved_folder_ = std::move(target);
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
   model->AddItem(kSavedFolderMenuRename, u"Rename");
   model->AddItem(kSavedFolderMenuSetIcon, u"Set icon");
@@ -6105,17 +6172,12 @@ void TangentBrowserView::ShowSavedFolderContextMenu(
                                 ui::mojom::MenuSourceType::kMouse);
 }
 
-void TangentBrowserView::ShowTabContextMenu(const std::string& tab_id) {
-  const auto target =
-      TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
-          viewport_id_, tab_id);
+void TangentBrowserView::ShowTabContextMenu(workspace::TabTarget command) {
+  const auto target = TangentWorkspaceService::GetInstance()->Resolve(command);
   if (!target) {
     return;
   }
-  menu_target_tab_ = workspace::ProfileScopedTabId{
-      workspace::ProfileKey(ProfileRuntimeKey(Profile::FromBrowserContext(
-          target.contents->GetBrowserContext()))),
-      workspace::TabId(tab_id)};
+  menu_target_tab_ = std::move(command);
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
   model->AddItem(kTabMenuRename, u"Rename…");
   model->AddItem(kTabMenuCopyLink, u"Copy Link");
@@ -6155,18 +6217,9 @@ bool TangentBrowserView::IsCommandIdEnabled(int command_id) const {
 void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
   const auto resolve_menu_tab = [this]() {
     if (!menu_target_tab_) {
-      return TangentWorkspaceService::TabContextTarget();
+      return TangentWorkspaceService::ResolvedTabTarget();
     }
-    auto target =
-        TangentWorkspaceService::GetInstance()->ResolveTabContextTarget(
-            viewport_id_, menu_target_tab_->tab_id.value());
-    if (!target || menu_target_tab_->profile_key.value().empty() ||
-        ProfileRuntimeKey(Profile::FromBrowserContext(
-            target.contents->GetBrowserContext())) !=
-            menu_target_tab_->profile_key.value()) {
-      return decltype(target)();
-    }
-    return target;
+    return TangentWorkspaceService::GetInstance()->Resolve(*menu_target_tab_);
   };
   switch (command_id) {
     case kExtensionMenuTogglePin: {
@@ -6228,49 +6281,59 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
       return;
     }
     case kSavedFolderMenuRename:
-      if (!menu_target_saved_folder_profile_) {
+      if (!menu_target_saved_folder_ ||
+          !TangentWorkspaceService::GetInstance()->Resolve(
+              *menu_target_saved_folder_)) {
         return;
       }
       BeginSavedFolderRenameGpuiMac(
-          gpui_handle_, menu_target_saved_folder_id_,
-          ProfileRuntimeKey(menu_target_saved_folder_profile_.get()));
+          gpui_handle_, menu_target_saved_folder_->saved_id.value(),
+          menu_target_saved_folder_->profile_key.value(),
+          menu_target_saved_folder_->space_id.value());
       GrabKeyboardForGpui();
       return;
     case kSavedFolderMenuSetIcon:
-      if (!menu_target_saved_folder_profile_) {
+      if (!menu_target_saved_folder_ ||
+          !TangentWorkspaceService::GetInstance()->Resolve(
+              *menu_target_saved_folder_)) {
         return;
       }
       BeginSavedFolderIconPickerGpuiMac(
-          gpui_handle_, menu_target_saved_folder_id_,
-          ProfileRuntimeKey(menu_target_saved_folder_profile_.get()));
+          gpui_handle_, menu_target_saved_folder_->saved_id.value(),
+          menu_target_saved_folder_->profile_key.value(),
+          menu_target_saved_folder_->space_id.value());
       GrabKeyboardForGpui();
       return;
     case kSavedFolderMenuDelete: {
-      Profile* profile = menu_target_saved_folder_profile_.get();
-      TangentSavedTabBridge* bridge =
-          profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
+      if (!menu_target_saved_folder_) {
+        return;
+      }
+      const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(
+          *menu_target_saved_folder_);
       const base::Uuid space_id =
-          base::Uuid::ParseLowercase(menu_target_saved_folder_space_id_);
+          base::Uuid::ParseLowercase(menu_target_saved_folder_->space_id.value());
       const base::Uuid folder_id =
-          base::Uuid::ParseLowercase(menu_target_saved_folder_id_);
-      if (bridge && space_id.is_valid() && folder_id.is_valid()) {
-        bridge->DeleteFolderPromotingChildren(space_id, folder_id);
+          base::Uuid::ParseLowercase(menu_target_saved_folder_->saved_id.value());
+      if (resolved && space_id.is_valid() && folder_id.is_valid()) {
+        resolved.bridge->DeleteFolderPromotingChildren(space_id, folder_id);
       }
       return;
     }
     case kSavedFolderMenuDeleteWithContents: {
-      Profile* profile = menu_target_saved_folder_profile_.get();
-      TangentSavedTabBridge* bridge =
-          profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
+      if (!menu_target_saved_folder_) {
+        return;
+      }
+      const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(
+          *menu_target_saved_folder_);
       const base::Uuid space_id =
-          base::Uuid::ParseLowercase(menu_target_saved_folder_space_id_);
+          base::Uuid::ParseLowercase(menu_target_saved_folder_->space_id.value());
       const base::Uuid folder_id =
-          base::Uuid::ParseLowercase(menu_target_saved_folder_id_);
+          base::Uuid::ParseLowercase(menu_target_saved_folder_->saved_id.value());
       const std::optional<TangentSavedTabBridge::FolderInfo> info =
-          bridge && space_id.is_valid() && folder_id.is_valid()
-              ? bridge->GetFolderInfo(space_id, folder_id)
+          resolved && space_id.is_valid() && folder_id.is_valid()
+              ? resolved.bridge->GetFolderInfo(space_id, folder_id)
               : std::nullopt;
-      if (!profile || !info || !GetWidget()) {
+      if (!info || !GetWidget()) {
         return;
       }
       std::u16string message = u"Delete “";
@@ -6282,17 +6345,23 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
           GetWidget()->GetNativeWindow(), u"Delete folder and contents?",
           message,
           base::BindOnce(
-              [](base::WeakPtr<Profile> profile, base::Uuid space_id,
-                 base::Uuid folder_id, chrome::MessageBoxResult result) {
-                if (!profile || result != chrome::MESSAGE_BOX_RESULT_YES) {
+              [](workspace::SavedTarget target,
+                 chrome::MessageBoxResult result) {
+                if (result != chrome::MESSAGE_BOX_RESULT_YES) {
                   return;
                 }
-                if (TangentSavedTabBridge* bridge =
-                        TangentSavedTabBridge::GetForProfile(profile.get())) {
-                  bridge->DeleteFolderWithContents(space_id, folder_id);
+                const auto resolved =
+                    TangentWorkspaceService::GetInstance()->Resolve(target);
+                const base::Uuid space_id =
+                    base::Uuid::ParseLowercase(target.space_id.value());
+                const base::Uuid folder_id =
+                    base::Uuid::ParseLowercase(target.saved_id.value());
+                if (resolved && space_id.is_valid() && folder_id.is_valid()) {
+                  resolved.bridge->DeleteFolderWithContents(space_id,
+                                                            folder_id);
                 }
               },
-              profile->GetWeakPtr(), space_id, folder_id));
+              *menu_target_saved_folder_));
       return;
     }
     case kTabMenuRename: {
@@ -6300,8 +6369,7 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
       if (target) {
         BeginTabRenameGpuiMac(
             gpui_handle_, menu_target_tab_->tab_id.value(),
-            ProfileRuntimeKey(Profile::FromBrowserContext(
-                target.contents->GetBrowserContext())));
+            menu_target_tab_->profile_key.value());
         GrabKeyboardForGpui();
       }
       return;
@@ -6317,13 +6385,13 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
     }
     case kTabMenuClose:
       if (resolve_menu_tab()) {
-        HandleTabClosed(menu_target_tab_->tab_id.value());
+        HandleTabClosed(*menu_target_tab_);
       }
       return;
     case kTabMenuRemoveFavorite: {
       const auto target = resolve_menu_tab();
       if (target && target.is_favorite) {
-        HandleTabPinToggled(menu_target_tab_->tab_id.value());
+        HandleTabPinToggled(*menu_target_tab_);
       }
       return;
     }
@@ -6346,7 +6414,8 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
       OpenProfileCreationGpui(gpui_handle_, menu_target_space_id_);
       return;
     case kSpaceMenuNewFolder:
-      HandleSavedFolderCreate(menu_target_space_id_);
+      HandleSavedFolderCreate(menu_target_space_profile_key_,
+                              menu_target_space_id_);
       return;
     case kSpaceMenuDelete: {
       // One serialized runtime transaction retires the host, clears affected
@@ -6386,22 +6455,24 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
   }
 }
 
-void TangentBrowserView::HandleTabSaveRequested(const std::string& tab_id,
+void TangentBrowserView::HandleTabSaveRequested(workspace::TabTarget target,
                                                 std::optional<int> index) {
-  const std::string active_space = ActiveSpaceIdString();
-  Profile* profile = DisplayedProfile();
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  const auto resolved = service->Resolve(target);
+  if (!resolved || !resolved.space_id || resolved.is_favorite) {
+    return;
+  }
+  const std::string space_id = resolved.space_id->value();
+  Profile* profile = resolved.host->profile();
   std::optional<workspace::SpaceRecord> space =
-      TangentWorkspaceService::GetInstance()->FindSpace(active_space);
-  Browser* host = TangentWorkspaceService::GetInstance()->CommittedSpaceBrowser(
-      viewport_id_);
-  content::WebContents* contents =
-      host ? FindTabByUuidInModel(host->tab_strip_model(), ParseTabUuid(tab_id))
-           : nullptr;
-  if (!space || !profile || !host || host->profile() != profile || !contents) {
+      service->FindSpace(space_id);
+  content::WebContents* contents = resolved.contents;
+  if (!space || space->profile_key != target.profile_key || !profile ||
+      !contents) {
     return;
   }
   TangentSavedTabBridge* bridge = TangentSavedTabBridge::GetForProfile(profile);
-  const base::Uuid space_uuid = base::Uuid::ParseLowercase(active_space);
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
   if (!bridge || !bridge->ready() || !space_uuid.is_valid()) {
     return;
   }
@@ -6650,20 +6721,18 @@ void TangentBrowserView::ResyncAfterSpaceSwitch(int sidebar_width) {
 #endif
 }
 
-void TangentBrowserView::HandleSavedTabRemoved(const std::string& saved_id) {
-  const base::Uuid saved_guid = base::Uuid::ParseLowercase(saved_id);
-  if (!saved_guid.is_valid()) {
+void TangentBrowserView::HandleSavedTabRemoved(
+    workspace::SavedTarget target) {
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved) {
     return;
   }
-  Profile* space_profile = ActiveSpaceProfile();
-  TangentSavedTabBridge* bridge =
-      TangentSavedTabBridge::GetForProfile(space_profile);
-  const base::Uuid space_id = base::Uuid::ParseLowercase(ActiveSpaceIdString());
-  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
-    return;
-  }
+  const base::Uuid saved_guid =
+      base::Uuid::ParseLowercase(target.saved_id.value());
+  const base::Uuid space_id =
+      base::Uuid::ParseLowercase(target.space_id.value());
   const std::optional<TangentSavedTabBridge::Row> row =
-      bridge->RowForSavedId(space_id, saved_guid);
+      resolved.bridge->RowForSavedId(space_id, saved_guid);
   if (!row || row->is_folder || !row->tab_id.is_valid()) {
     return;
   }
@@ -6671,8 +6740,7 @@ void TangentBrowserView::HandleSavedTabRemoved(const std::string& saved_id) {
   // transaction. Ordinary rows use the same durable-removal path without a
   // live move, so deletion cannot race a favorite toggle.
   TangentWorkspaceService::GetInstance()->RemoveSavedRow(
-      ActiveSpaceIdString(), saved_guid.AsLowercaseString(),
-      row->tab_id.AsLowercaseString());
+      std::move(target), row->tab_id.AsLowercaseString());
 }
 
 void TangentBrowserView::OnFrameTick() {
@@ -6757,20 +6825,25 @@ void TangentBrowserView::PollTestInput() {
     // Aimed Phase-7 semantic probes. These deliberately call the same thin
     // handlers as GPUI's HostEvents, but accept durable ids obtained from the
     // dump below so seeded scripts can replay the exact transition.
-    if (parts[0] == "favorite-toggle" && parts.size() == 3) {
-      if (parts[2] == "1" || parts[2] == "true") {
-        HandleSavedTabFavoriteChanged(parts[1], true);
-      } else if (parts[2] == "0" || parts[2] == "false") {
-        HandleSavedTabFavoriteChanged(parts[1], false);
+    if (parts[0] == "favorite-toggle" && parts.size() == 5) {
+      workspace::SavedTarget target{
+          workspace::ProfileKey(parts[1]), workspace::SpaceId(parts[2]),
+          workspace::SavedId(parts[3])};
+      if (parts[4] == "1" || parts[4] == "true") {
+        HandleSavedTabFavoriteChanged(std::move(target), true);
+      } else if (parts[4] == "0" || parts[4] == "false") {
+        HandleSavedTabFavoriteChanged(std::move(target), false);
       }
       continue;
     }
-    if (parts[0] == "split-create" && parts.size() == 2) {
-      HandleSplitCreate(parts[1]);
+    if (parts[0] == "split-create" && parts.size() == 3) {
+      HandleSplitCreate(workspace::TabTarget{workspace::ProfileKey(parts[1]),
+                                             workspace::TabId(parts[2])});
       continue;
     }
-    if (parts[0] == "split-dissolve") {
-      HandleSplitClose();
+    if (parts[0] == "split-dissolve" && parts.size() == 3) {
+      HandleSplitClose(workspace::TabTarget{workspace::ProfileKey(parts[1]),
+                                            workspace::TabId(parts[2])});
       continue;
     }
     if (parts[0] == "invariants") {
@@ -6802,10 +6875,13 @@ void TangentBrowserView::PollTestInput() {
         const std::string space_id = space.id.value();
         space_dict.Set("id", space_id);
         space_dict.Set("profile_key", space.profile_key.value());
+        const std::optional<workspace::DurableProfileKey> durable_profile =
+            workspace::DurableProfileKey::CreateExact(
+                space.profile_key.value());
         Profile* space_profile =
-            profile_manager
-                ? profile_manager->GetProfileByPath(
-                      user_data_dir.Append(space.profile_key.value()))
+            profile_manager && durable_profile
+                ? profile_manager->GetProfileByPath(user_data_dir.Append(
+                      durable_profile->basename().path()))
                 : nullptr;
         Browser* space_host =
             space_profile

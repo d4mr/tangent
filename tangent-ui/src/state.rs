@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use core_video::pixel_buffer::CVPixelBuffer;
 use gpui::{Pixels, Point, px};
+use serde::ser::{Serialize, SerializeStruct, Serializer};
 use uuid::Uuid;
 
 use crate::theme::{INCOGNITO_PRESET, SpaceTheme};
@@ -41,31 +42,44 @@ impl ProfileKey {
 /// Consequently the host pushes the primitive profile fact on `TabInfo`, and
 /// this field is Rust's sole path to a live tab's profile.
 ///
-/// `uuid()` is intentionally the narrow escape hatch. It is for profile-scoped
-/// host events and rendering/debug labels only. Comparing its result is a bug:
-/// compare `TabKey` values instead.
+/// `uuid()` is only for labels and for the FFI, once this complete target is
+/// held. Comparing its result is a bug: compare `TabKey` values instead.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct TabKey {
+pub struct TabTarget {
     profile: ProfileKey,
-    id: Uuid,
+    tab_id: Uuid,
 }
 
-impl TabKey {
+impl TabTarget {
     pub(crate) fn new(profile: ProfileKey, id: Uuid) -> Self {
         assert!(!id.is_nil(), "live tab UUID must not be nil");
-        Self { profile, id }
+        Self {
+            profile,
+            tab_id: id,
+        }
     }
 
     pub(crate) fn uuid(&self) -> Uuid {
-        self.id
-    }
-
-    /// The complete identity parts, exposed only for a profile-scoped host
-    /// event. Do not split this pair for storage, indexing, or comparison.
-    pub(crate) fn host_parts(&self) -> (&str, Uuid) {
-        (self.profile.as_str(), self.id)
+        self.tab_id
     }
 }
+
+impl Serialize for TabTarget {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut target = serializer.serialize_struct("TabTarget", 2)?;
+        target.serialize_field("profile_key", self.profile.as_str())?;
+        target.serialize_field("tab_id", &self.tab_id.to_string())?;
+        target.end()
+    }
+}
+
+/// Compatibility name for projection indexes. It is the exact same complete
+/// command target, so a live-tab key cannot be converted into a UUID-only
+/// command by changing types.
+pub type TabKey = TabTarget;
 
 /// The only key by which a BookmarkModel saved row may be indexed or compared.
 /// Bookmark node ids are profile-scoped too: sync/import can reproduce the
@@ -82,10 +96,68 @@ impl SavedKey {
         Self { profile, id }
     }
 
-    /// Saved-row host events are resolved inside the current profile scope.
-    /// Comparing this UUID, or storing it as a collection key, is a bug.
+    /// UUID access is only for rendering/FFI projection. A host command must
+    /// first construct [`SavedTarget`] with the row's captured owning space.
     pub(crate) fn uuid(&self) -> Uuid {
         self.id
+    }
+
+    pub(crate) fn target(&self, space_id: Uuid) -> SavedTarget {
+        SavedTarget::new(self.profile.clone(), space_id, self.id)
+    }
+}
+
+/// Immutable authority target for a BookmarkModel row or folder. The space
+/// binding is captured with the row's owning profile so a deferred command
+/// cannot follow the viewport across a switch or profile rebind.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SavedTarget {
+    profile: ProfileKey,
+    space_id: Uuid,
+    saved_id: Uuid,
+}
+
+impl SavedTarget {
+    pub(crate) fn new(profile: ProfileKey, space_id: Uuid, saved_id: Uuid) -> Self {
+        assert!(
+            !space_id.is_nil(),
+            "saved target space UUID must not be nil"
+        );
+        assert!(!saved_id.is_nil(), "saved target row UUID must not be nil");
+        Self {
+            profile,
+            space_id,
+            saved_id,
+        }
+    }
+
+    pub(crate) fn key(&self) -> SavedKey {
+        SavedKey::new(self.profile.clone(), self.saved_id)
+    }
+
+    pub(crate) fn uuid(&self) -> Uuid {
+        self.saved_id
+    }
+
+    pub(crate) fn space_uuid(&self) -> Uuid {
+        self.space_id
+    }
+
+    pub(crate) fn matches_key(&self, key: &SavedKey) -> bool {
+        self.profile == key.profile && self.saved_id == key.id
+    }
+}
+
+impl Serialize for SavedTarget {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut target = serializer.serialize_struct("SavedTarget", 3)?;
+        target.serialize_field("profile_key", self.profile.as_str())?;
+        target.serialize_field("space_id", &self.space_id.to_string())?;
+        target.serialize_field("saved_id", &self.saved_id.to_string())?;
+        target.end()
     }
 }
 
@@ -222,6 +294,12 @@ pub struct SavedTab {
     /// space folder. Combined with the flat depth-first push order this
     /// fully encodes the tree (parent = nearest preceding row one level up).
     pub depth: u8,
+}
+
+impl SavedTab {
+    pub(crate) fn target(&self) -> SavedTarget {
+        self.key.target(self.space_id)
+    }
 }
 
 /// One visible row of a space's Saved section after applying the per-window
@@ -445,7 +523,7 @@ pub enum IconPickerTab {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum IconPickerTarget {
     Space(Uuid),
-    SavedFolder(SavedKey),
+    SavedFolder(SavedTarget),
     /// Ephemeral create-space command state. It has no durable id and icon
     /// choices must never cross the host boundary.
     Draft,
@@ -565,7 +643,7 @@ pub struct MediaStatus {
 /// attached to another viewport; the chrome owns this window's empty island.
 #[derive(Clone, Debug)]
 pub struct RemoteActiveOverlay {
-    pub tab_id: Uuid,
+    pub target: TabTarget,
     pub title: String,
     pub favicon_png: Option<Arc<Vec<u8>>>,
 }
@@ -648,7 +726,7 @@ pub struct TabDrag {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DragIdentity {
     Live(TabKey),
-    Saved(SavedKey),
+    Saved(SavedTarget),
 }
 
 /// Per-window viewport state.
@@ -752,7 +830,7 @@ pub struct WindowState {
     /// begin_saved_folder_rename right after a "New Folder" create. Enter
     /// commits (saved_folder_renamed), Escape cancels; both emit
     /// rename_ended.
-    pub rename_saved_folder: Option<(SavedKey, String)>,
+    pub rename_saved_folder: Option<(SavedTarget, String)>,
     /// Folder ids (saved ids of folder rows) collapsed in THIS window's
     /// Saved section. GPUI-local per-window UI state (not persisted v1); the
     /// host never writes it. SidebarView is the only WRITER; the root's drag

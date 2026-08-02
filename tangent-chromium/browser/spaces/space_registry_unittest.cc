@@ -334,6 +334,28 @@ TEST(SpaceRegistryTest, EmptyProfileDiscardsCatalogWholesale) {
   EXPECT_TRUE(parsed.spaces.empty());
 }
 
+TEST(SpaceRegistryTest, UnsafeProfileBasenamesLeaveAuthorityUnestablished) {
+  const std::vector<std::string> unsafe_profile_json = {
+      R"json("..")json",          R"json("../Default")json",
+      R"json("Default/Other")json", R"json("/tmp/Default")json",
+      R"json("Default\u0000Other")json", R"json(".")json",
+      R"json("Default/")json"};
+  for (const std::string& profile : unsafe_profile_json) {
+    const std::string catalog =
+        R"json({"spaces":[{"id":"22222222-2222-4222-8222-222222222222","name":"Invalid","icon":"","profile":)json" +
+        profile +
+        R"json(,"theme":{"colors":[],"grain":0.0,"appearance":0,"translucency":0.0}}]})json";
+    bool valid = true;
+    const SpaceRegistry::LoadedCatalog parsed =
+        SpaceRegistry::ParseCatalogForTesting(catalog, &valid);
+    EXPECT_FALSE(valid) << profile;
+    EXPECT_EQ(parsed.outcome,
+              SpaceRegistry::LoadOutcome::kAuthorityUnestablished)
+        << profile;
+    EXPECT_TRUE(parsed.spaces.empty()) << profile;
+  }
+}
+
 TEST(SpaceRegistryTest, OutOfRangeAppearanceDiscardsCatalogBeforeIntegerCast) {
   const std::string out_of_range_catalog = R"json({
     "spaces": [{

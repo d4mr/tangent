@@ -1064,7 +1064,10 @@ std::optional<bool> TangentExtensionApi::ActivateLogicalTab(
     const std::optional<workspace::TabSelectionOutcome> outcome =
         TangentWorkspaceService::GetInstance()->TrySelectTabSynchronously(
             committed.front().viewport_id,
-            tab->tangent_tab_id.value().AsLowercaseString());
+            workspace::TabTarget{
+                workspace::ProfileKey(ProfileRuntimeKey(tab->profile.get())),
+                workspace::TabId(
+                    tab->tangent_tab_id.value().AsLowercaseString())});
     if (outcome == workspace::TabSelectionOutcome::kSelected) {
       return true;
     }

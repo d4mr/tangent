@@ -124,8 +124,15 @@ class TangentDevToolsDockTest : public TangentBrowserTestBase {
     const base::Uuid* id = TangentTabId::Get(contents);
     ASSERT_NE(id, nullptr);
     base::test::TestFuture<TabSelectionOutcome> selected;
-    service_->SelectTab(view->viewport_id(), id->AsLowercaseString(),
-                        selected.GetCallback());
+    service_->SelectTab(
+        view->viewport_id(),
+        workspace::TabTarget{
+            workspace::ProfileKey(
+                Profile::FromBrowserContext(contents->GetBrowserContext())
+                    ->GetBaseName()
+                    .AsUTF8Unsafe()),
+            workspace::TabId(id->AsLowercaseString())},
+        selected.GetCallback());
     ASSERT_EQ(selected.Get(), TabSelectionOutcome::kSelected);
   }
 
@@ -369,7 +376,11 @@ IN_PROC_BROWSER_TEST_F(TangentDevToolsDockTest,
   SelectSpace(view_, space);
   SelectTab(view_, first);
   view_->HandleSplitCreateForTesting(
-      TangentTabId::Get(second)->AsLowercaseString());
+      workspace::TabTarget{
+          workspace::ProfileKey(
+              second->GetBrowserContext()->GetPath().BaseName().AsUTF8Unsafe()),
+          workspace::TabId(
+              TangentTabId::Get(second)->AsLowercaseString())});
   base::RunLoop().RunUntilIdle();
   ASSERT_TRUE(view_->transplant_controller()->is_split());
 

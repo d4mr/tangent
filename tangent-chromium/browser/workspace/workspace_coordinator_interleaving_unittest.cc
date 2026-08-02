@@ -35,6 +35,16 @@ TabId Tab(int value) {
   return TabId("tab-" + std::to_string(value));
 }
 
+TabTarget Target(int tab, int profile = 1) {
+  return TabTarget{Profile(profile), Tab(tab)};
+}
+
+SavedTarget Saved(int space,
+                  std::string saved_id = "saved-1",
+                  int profile = 1) {
+  return SavedTarget{Profile(profile), Space(space), SavedId(std::move(saved_id))};
+}
+
 class TerminalTracker {
  public:
   int Issue() {
@@ -546,7 +556,7 @@ class InterleavingHarness {
   void IssueSelectTab() {
     const int callback_id = terminals_.Issue();
     coordinator_.SelectTab(
-        Viewport(1), Tab(1),
+        Viewport(1), Target(1),
         base::BindOnce(
             [](TerminalTracker* terminals, int callback_id,
                TabSelectionOutcome outcome) {
@@ -570,7 +580,7 @@ class InterleavingHarness {
   void IssueSetFavorite() {
     const int callback_id = terminals_.Issue();
     coordinator_.SetFavorite(
-        Space(1), "saved-1", Tab(1), true,
+        Saved(1), Tab(1), true,
         base::BindOnce(
             [](TerminalTracker* terminals, int callback_id,
                FavoriteMutationOutcome outcome) {

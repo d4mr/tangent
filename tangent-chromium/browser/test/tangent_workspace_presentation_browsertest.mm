@@ -231,8 +231,14 @@ class TangentWorkspacePresentationTest : public TangentBrowserTestBase {
   }
 
   Browser* AddBoundSpace(const std::string& space_id) {
+    return AddBoundSpaceForProfile(space_id, browser()->profile());
+  }
+
+  Browser* AddBoundSpaceForProfile(const std::string& space_id,
+                                   Profile* profile) {
+    const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
     base::test::TestFuture<Status> added;
-    service_->AddSpace(space_id, profile_key_, "Test space", "",
+    service_->AddSpace(space_id, profile_key, "Test space", "",
                        /*theme_colors=*/{}, /*theme_grain=*/0.0,
                        /*theme_appearance=*/0,
                        /*theme_translucency=*/0.0, added.GetCallback());
@@ -240,16 +246,60 @@ class TangentWorkspacePresentationTest : public TangentBrowserTestBase {
 
     std::optional<TangentPresenterManager::RegisteredSpaceHost> registered =
         TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
-            space_id, browser()->profile());
+            space_id, profile);
     EXPECT_TRUE(registered);
     if (!registered) {
       return nullptr;
     }
     base::test::TestFuture<Status> bound;
-    service_->BindHost(space_id, profile_key_, registered->handle,
+    service_->BindHost(space_id, profile_key, registered->handle,
                        bound.GetCallback());
     EXPECT_EQ(bound.Get(), Status::kOk);
     return registered->browser.get();
+  }
+
+  Profile* CreateProfile(const std::u16string& name) {
+    base::test::TestFuture<Profile*> created;
+    ProfileManager::CreateMultiProfileAsync(name, /*icon_index=*/0,
+                                            /*is_hidden=*/false,
+                                            created.GetCallback());
+    return created.Get();
+  }
+
+  static void AddTabWithId(Browser* host, const base::Uuid& tab_id) {
+    std::unique_ptr<content::WebContents> contents =
+        content::WebContents::Create(
+            content::WebContents::CreateParams(host->profile()));
+    ASSERT_TRUE(TangentTabId::Restore(contents.get(), tab_id));
+    host->tab_strip_model()->AppendWebContents(std::move(contents), true);
+  }
+
+  static const bookmarks::BookmarkNode* AddFolderWithId(
+      TangentSavedTabBridge* bridge,
+      Profile* profile,
+      const base::Uuid& space_id,
+      const base::Uuid& folder_id,
+      const std::u16string& title) {
+    const std::optional<base::Uuid> seed =
+        bridge->CreateFolder(space_id, "Test space", u"Seed");
+    EXPECT_TRUE(seed);
+    if (!seed) {
+      return nullptr;
+    }
+    bookmarks::BookmarkModel* model =
+        BookmarkModelFactory::GetForBrowserContext(profile);
+    const bookmarks::BookmarkNode* seed_node = model->GetNodeByUuid(
+        *seed,
+        bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+    EXPECT_NE(seed_node, nullptr);
+    if (!seed_node) {
+      return nullptr;
+    }
+    const bookmarks::BookmarkNode* folder = model->AddFolder(
+        seed_node->parent(), seed_node->parent()->children().size(), title,
+        /*meta_info=*/nullptr, /*creation_time=*/std::nullopt, folder_id);
+    EXPECT_TRUE(bridge->DeleteFolderWithContents(space_id, *seed));
+    return folder;
   }
 
   static std::string AddTab(Browser* host,
@@ -259,6 +309,34 @@ class TangentWorkspacePresentationTest : public TangentBrowserTestBase {
     content::WebContents* contents = host->tab_strip_model()->GetWebContentsAt(
         host->tab_strip_model()->count() - 1);
     return TangentTabId::GetOrCreate(contents).AsLowercaseString();
+  }
+
+  workspace::TabTarget TabTarget(const std::string& tab_id) const {
+    return workspace::TabTarget{workspace::ProfileKey(profile_key_),
+                                workspace::TabId(tab_id)};
+  }
+
+  workspace::SavedTarget SavedTarget(const std::string& space_id,
+                                     const std::string& saved_id) const {
+    return workspace::SavedTarget{workspace::ProfileKey(profile_key_),
+                                  workspace::SpaceId(space_id),
+                                  workspace::SavedId(saved_id)};
+  }
+
+  base::DictValue TabTargetJson(const std::string& tab_id) const {
+    base::DictValue target;
+    target.Set("profile_key", profile_key_);
+    target.Set("tab_id", tab_id);
+    return target;
+  }
+
+  base::DictValue SavedTargetJson(const std::string& space_id,
+                                  const std::string& saved_id) const {
+    base::DictValue target;
+    target.Set("profile_key", profile_key_);
+    target.Set("space_id", space_id);
+    target.Set("saved_id", saved_id);
+    return target;
   }
 
   TangentBrowserView* AddViewport() {
@@ -282,7 +360,8 @@ class TangentWorkspacePresentationTest : public TangentBrowserTestBase {
 
   void SelectTab(const std::string& tab_id) {
     base::test::TestFuture<TabSelectionOutcome> selected;
-    service_->SelectTab(view_->viewport_id(), tab_id, selected.GetCallback());
+    service_->SelectTab(view_->viewport_id(), TabTarget(tab_id),
+                        selected.GetCallback());
     ASSERT_EQ(selected.Get(), TabSelectionOutcome::kSelected);
   }
 
@@ -409,7 +488,7 @@ IN_PROC_BROWSER_TEST_F(
   // Create the host-model split through the production UI command. The
   // hidden-host observer schedules the real coordinator refresh, which must
   // claim and attach both panes.
-  view_->HandleSplitCreateForTesting(second_tab);
+  view_->HandleSplitCreateForTesting(TabTarget(second_tab));
   base::RunLoop().RunUntilIdle();
   ASSERT_NE(
       ExpectSplit(first_space, first_tab, second_tab, first_tab, first_host),
@@ -456,7 +535,7 @@ IN_PROC_BROWSER_TEST_F(
 
   // Dissolve through the production command/observer path: Single and only
   // the selected pane remains claimed.
-  view_->HandleSplitCloseForTesting();
+  view_->HandleSplitCloseForTesting(TabTarget(second_tab));
   base::RunLoop().RunUntilIdle();
   ExpectSingle(first_space, second_tab, first_host);
   EXPECT_EQ(service_->state().DisplayingViewport(ProfileKey(profile_key_),
@@ -504,7 +583,8 @@ IN_PROC_BROWSER_TEST_F(
                    u"Favorite context target", std::nullopt, favorite_uuid)
           .value();
   base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
-  service_->SetFavorite(space_id, saved_id.AsLowercaseString(), favorite_tab,
+  service_->SetFavorite(SavedTarget(space_id, saved_id.AsLowercaseString()),
+                        favorite_tab,
                         /*favorite=*/true, favorited.GetCallback());
   (void)favorited.Get();
 
@@ -521,7 +601,7 @@ IN_PROC_BROWSER_TEST_F(
                         second_space_selected.GetCallback());
   (void)second_space_selected.Get();
   base::test::TestFuture<TabSelectionOutcome> favorite_selected;
-  service_->SelectTab(displaying_view->viewport_id(), favorite_tab,
+  service_->SelectTab(displaying_view->viewport_id(), TabTarget(favorite_tab),
                       favorite_selected.GetCallback());
   (void)favorite_selected.Get();
   SelectTab(other_tab);
@@ -530,21 +610,22 @@ IN_PROC_BROWSER_TEST_F(
 
   base::DictValue renamed;
   renamed.Set("type", "tab_renamed");
-  renamed.Set("tab_id", favorite_tab);
+  renamed.Set("target", TabTargetJson(favorite_tab));
   renamed.Set("name", "Renamed favorite");
   view_->OnGpuiEvent(EventJson(std::move(renamed)));
-  EXPECT_EQ(view_->CustomTabTitleForTesting(favorite_tab), u"Renamed favorite");
+  EXPECT_EQ(view_->CustomTabTitleForTesting(TabTarget(favorite_tab)),
+            u"Renamed favorite");
 
   {
     ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
     writer.WriteText(u"context-copy-sentinel");
   }
-  view_->CopyTabContextLinkForTesting(favorite_tab);
+  view_->CopyTabContextLinkForTesting(TabTarget(favorite_tab));
   const std::u16string copied = ui::clipboard_test_util::ReadText(
       ui::Clipboard::GetForCurrentThread(), ui::ClipboardBuffer::kCopyPaste,
       /*data_dst=*/nullptr);
 
-  view_->CloseTabContextTargetForTesting(favorite_tab);
+  view_->CloseTabContextTargetForTesting(TabTarget(favorite_tab));
   base::RunLoop().RunUntilIdle();
 
   EXPECT_EQ(copied, u"https://favorite-context.example/");
@@ -556,11 +637,212 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(row_after_close && row_after_close->is_favorite);
 }
 
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    DeferredTabRenameNeverFollowsTheViewportAcrossProfiles) {
+  const std::string primary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* primary_host = AddBoundSpace(primary_space_id);
+  ASSERT_NE(primary_host, nullptr);
+  Profile* secondary_profile = CreateProfile(u"Deferred Tab Collision");
+  ASSERT_NE(secondary_profile, nullptr);
+  const std::string secondary_profile_key =
+      secondary_profile->GetBaseName().AsUTF8Unsafe();
+  const std::string secondary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* secondary_host =
+      AddBoundSpaceForProfile(secondary_space_id, secondary_profile);
+  ASSERT_NE(secondary_host, nullptr);
+
+  // Equal UUIDs are valid across profiles. Put one in each live authority so
+  // an ambient-profile lookup would mutate the wrong object after the switch.
+  const base::Uuid shared_tab_id = base::Uuid::GenerateRandomV4();
+  AddTabWithId(primary_host, shared_tab_id);
+  AddTabWithId(secondary_host, shared_tab_id);
+  const std::string tab_id = shared_tab_id.AsLowercaseString();
+  const workspace::TabTarget primary_tab{workspace::ProfileKey(profile_key_),
+                                         workspace::TabId(tab_id)};
+  const workspace::TabTarget secondary_tab{
+      workspace::ProfileKey(secondary_profile_key), workspace::TabId(tab_id)};
+
+  SelectSpace(primary_space_id);
+  base::DictValue rename_started;
+  rename_started.Set("type", "tab_rename_requested");
+  rename_started.Set("target", TabTargetJson(tab_id));
+  view_->OnGpuiEvent(EventJson(std::move(rename_started)));
+
+  // The commit target was retained by the editor opened in A. Moving the
+  // viewport to B must not reconstruct it from B's equal UUID.
+  SelectSpace(secondary_space_id);
+  base::DictValue tab_renamed;
+  tab_renamed.Set("type", "tab_renamed");
+  tab_renamed.Set("target", TabTargetJson(tab_id));
+  tab_renamed.Set("name", "Primary retained title");
+  view_->OnGpuiEvent(EventJson(std::move(tab_renamed)));
+  EXPECT_EQ(view_->CustomTabTitleForTesting(primary_tab),
+            u"Primary retained title");
+  EXPECT_TRUE(view_->CustomTabTitleForTesting(secondary_tab).empty());
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    DeferredFolderRenameRejectsReboundSpaceWithoutMutatingEitherProfile) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(space_id), nullptr);
+  Profile* secondary_profile = CreateProfile(u"Deferred Folder Rebind");
+  ASSERT_NE(secondary_profile, nullptr);
+  const std::string secondary_profile_key =
+      secondary_profile->GetBaseName().AsUTF8Unsafe();
+
+  TangentSavedTabBridge* primary_bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->profile());
+  TangentSavedTabBridge* secondary_bridge =
+      TangentSavedTabBridge::GetForProfile(secondary_profile);
+  ASSERT_NE(primary_bridge, nullptr);
+  ASSERT_NE(secondary_bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return primary_bridge->ready() && secondary_bridge->ready(); }));
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+  const std::optional<base::Uuid> folder_id = primary_bridge->CreateFolder(
+      space_uuid, "Primary", u"Primary original folder");
+  ASSERT_TRUE(folder_id);
+  ASSERT_NE(AddFolderWithId(secondary_bridge, secondary_profile, space_uuid,
+                            *folder_id, u"Secondary original folder"),
+            nullptr);
+  const workspace::SavedTarget captured{
+      workspace::ProfileKey(profile_key_), workspace::SpaceId(space_id),
+      workspace::SavedId(folder_id->AsLowercaseString())};
+
+  SelectSpace(space_id);
+  view_->BeginSavedFolderRenameForTesting(captured);
+  base::test::TestFuture<RebindSpaceProfileResult> rebound;
+  service_->RebindSpaceProfile(space_id, secondary_profile_key,
+                               rebound.GetCallback());
+  ASSERT_EQ(rebound.Get().outcome, RebindOutcome::kCommitted);
+
+  base::DictValue renamed;
+  renamed.Set("type", "saved_folder_renamed");
+  renamed.Set("target",
+              SavedTargetJson(space_id, folder_id->AsLowercaseString()));
+  renamed.Set("name", "Must mutate neither folder");
+  view_->OnGpuiEvent(EventJson(std::move(renamed)));
+
+  const auto primary = primary_bridge->GetFolderInfo(space_uuid, *folder_id);
+  const auto secondary =
+      secondary_bridge->GetFolderInfo(space_uuid, *folder_id);
+  ASSERT_TRUE(primary);
+  ASSERT_TRUE(secondary);
+  EXPECT_EQ(primary->title, u"Primary original folder");
+  EXPECT_EQ(secondary->title, u"Secondary original folder")
+      << "a rejected stale command must not mutate the accidental target";
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    DeferredFolderIconRejectsDeletedOrMovedTargetWithoutMutatingEither) {
+  const std::string primary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(primary_space_id), nullptr);
+  Profile* secondary_profile = CreateProfile(u"Deferred Icon Collision");
+  ASSERT_NE(secondary_profile, nullptr);
+  const std::string secondary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpaceForProfile(secondary_space_id, secondary_profile),
+            nullptr);
+
+  TangentSavedTabBridge* primary_bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->profile());
+  TangentSavedTabBridge* secondary_bridge =
+      TangentSavedTabBridge::GetForProfile(secondary_profile);
+  ASSERT_NE(primary_bridge, nullptr);
+  ASSERT_NE(secondary_bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return primary_bridge->ready() && secondary_bridge->ready(); }));
+  const base::Uuid primary_space = base::Uuid::ParseLowercase(primary_space_id);
+  const base::Uuid secondary_space =
+      base::Uuid::ParseLowercase(secondary_space_id);
+  const std::optional<base::Uuid> folder_id = primary_bridge->CreateFolder(
+      primary_space, "Primary", u"Picker target");
+  ASSERT_TRUE(folder_id);
+  ASSERT_NE(AddFolderWithId(secondary_bridge, secondary_profile,
+                            secondary_space, *folder_id,
+                            u"Accidental equal UUID"),
+            nullptr);
+  const workspace::SavedTarget captured{
+      workspace::ProfileKey(profile_key_),
+      workspace::SpaceId(primary_space_id),
+      workspace::SavedId(folder_id->AsLowercaseString())};
+
+  SelectSpace(primary_space_id);
+  view_->BeginSavedFolderIconPickerForTesting(captured);
+  ASSERT_TRUE(primary_bridge->DeleteFolderPromotingChildren(primary_space,
+                                                            *folder_id));
+  SelectSpace(secondary_space_id);
+  base::DictValue icon_changed;
+  icon_changed.Set("type", "saved_folder_icon_changed");
+  icon_changed.Set(
+      "target", SavedTargetJson(primary_space_id,
+                                folder_id->AsLowercaseString()));
+  icon_changed.Set("value", "phosphor:folder-open");
+  view_->OnGpuiEvent(EventJson(std::move(icon_changed)));
+
+  EXPECT_FALSE(primary_bridge->GetFolderInfo(primary_space, *folder_id));
+  const auto accidental =
+      secondary_bridge->GetFolderInfo(secondary_space, *folder_id);
+  ASSERT_TRUE(accidental);
+  EXPECT_TRUE(accidental->icon.empty())
+      << "a rejected stale picker target must not mutate the equal UUID";
+
+  // Strongest partial resolver left after the deleted/equal-UUID case:
+  // profile + UUID is correct, but the captured space parent is ignored.
+  // Move a second picker target to another space in the SAME BookmarkModel;
+  // the old command must not follow it there.
+  const std::optional<base::Uuid> moved_folder_id =
+      primary_bridge->CreateFolder(primary_space, "Primary", u"Moved target");
+  ASSERT_TRUE(moved_folder_id);
+  bookmarks::BookmarkModel* primary_model =
+      BookmarkModelFactory::GetForBrowserContext(browser()->profile());
+  ASSERT_NE(primary_model, nullptr);
+  const bookmarks::BookmarkNode* moved_folder = primary_model->GetNodeByUuid(
+      *moved_folder_id,
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(moved_folder, nullptr);
+  const workspace::SavedTarget moved_capture{
+      workspace::ProfileKey(profile_key_),
+      workspace::SpaceId(primary_space_id),
+      workspace::SavedId(moved_folder_id->AsLowercaseString())};
+  view_->BeginSavedFolderIconPickerForTesting(moved_capture);
+  primary_model->Move(moved_folder, primary_model->bookmark_bar_node(),
+                      primary_model->bookmark_bar_node()->children().size());
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(moved_folder->parent(), primary_model->bookmark_bar_node());
+
+  base::DictValue moved_icon_changed;
+  moved_icon_changed.Set("type", "saved_folder_icon_changed");
+  moved_icon_changed.Set(
+      "target",
+      SavedTargetJson(primary_space_id,
+                      moved_folder_id->AsLowercaseString()));
+  moved_icon_changed.Set("value", "phosphor:folder-notch");
+  view_->OnGpuiEvent(EventJson(std::move(moved_icon_changed)));
+
+  EXPECT_FALSE(
+      primary_bridge->GetFolderInfo(primary_space, *moved_folder_id));
+  std::string moved_icon;
+  EXPECT_FALSE(moved_folder->GetMetaInfo("tangent.icon", &moved_icon))
+      << "a rejected stale picker target must not follow a same-profile UUID "
+         "outside its captured space";
+  ExpectSystemInvariants();
+}
+
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SplitCreateRejectsPaneClaimedBySecondViewport) {
   const std::string space_id =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
-  Browser* host = AddBoundSpace(space_id);
+  Browser *host = AddBoundSpace(space_id);
   ASSERT_NE(host, nullptr);
   const std::string first_tab = AddTab(host, /*foreground=*/true);
   const std::string second_tab = AddTab(host, /*foreground=*/false);
@@ -569,11 +851,11 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   SelectTab(first_tab);
   ExpectSingle(space_id, first_tab, host);
 
-  Browser* second_browser = CreateBrowser(browser()->profile());
+  Browser *second_browser = CreateBrowser(browser()->profile());
   ASSERT_NE(second_browser, nullptr);
-  BrowserView* second_browser_view =
+  BrowserView *second_browser_view =
       BrowserView::GetBrowserViewForBrowser(second_browser);
-  auto* second_view =
+  auto *second_view =
       second_browser_view
           ? views::AsViewClass<TangentBrowserView>(second_browser_view)
           : nullptr;
@@ -597,7 +879,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_EQ(second_single->tab_id, TabId(second_tab));
 
   base::test::TestFuture<TabSelectionOutcome> split_result;
-  service_->CreateSplit(view_->viewport_id(), second_tab,
+  service_->CreateSplit(view_->viewport_id(), TabTarget(second_tab),
                         split_result.GetCallback());
   EXPECT_EQ(split_result.Get(), TabSelectionOutcome::kClaimedByOtherViewport);
   const int first_index = host->tab_strip_model()->GetIndexOfWebContents(
@@ -651,7 +933,7 @@ IN_PROC_BROWSER_TEST_F(
   // split mutation or inverse command to reconstruct this receipt.
   service_->FailNextReplaceForTesting();
   base::test::TestFuture<TabSelectionOutcome> created;
-  service_->CreateSplit(view_->viewport_id(), proposed_split_tab,
+  service_->CreateSplit(view_->viewport_id(), TabTarget(proposed_split_tab),
                         created.GetCallback());
   EXPECT_EQ(created.Get(), TabSelectionOutcome::kPresentationFailed);
   base::RunLoop().RunUntilIdle();
@@ -696,7 +978,7 @@ IN_PROC_BROWSER_TEST_F(
 
   service_->FailNextReplaceForTesting();
   base::test::TestFuture<TabSelectionOutcome> created;
-  service_->CreateSplit(view_->viewport_id(), proposed_split_tab,
+  service_->CreateSplit(view_->viewport_id(), TabTarget(proposed_split_tab),
                         created.GetCallback());
   EXPECT_EQ(created.Get(), TabSelectionOutcome::kPresentationFailed);
 
@@ -762,7 +1044,7 @@ IN_PROC_BROWSER_TEST_F(
   command_storage->ClearPendingCommands();
 
   base::test::TestFuture<TabSelectionOutcome> created;
-  service_->CreateSplit(view_->viewport_id(), proposed_split_tab,
+  service_->CreateSplit(view_->viewport_id(), TabTarget(proposed_split_tab),
                         created.GetCallback());
   EXPECT_EQ(created.Get(), TabSelectionOutcome::kSelected);
 
@@ -805,7 +1087,7 @@ IN_PROC_BROWSER_TEST_F(
   SelectSpace(space_id);
   SelectTab(displayed_tab);
   base::test::TestFuture<TabSelectionOutcome> created;
-  service_->CreateSplit(view_->viewport_id(), proposed_split_tab,
+  service_->CreateSplit(view_->viewport_id(), TabTarget(proposed_split_tab),
                         created.GetCallback());
   ASSERT_EQ(created.Get(), TabSelectionOutcome::kSelected);
   ASSERT_NE(ExpectSplit(space_id, displayed_tab, proposed_split_tab,
@@ -834,7 +1116,8 @@ IN_PROC_BROWSER_TEST_F(
 
   service_->FailNextReplaceForTesting();
   base::test::TestFuture<TabSelectionOutcome> closed;
-  service_->CloseSplit(view_->viewport_id(), closed.GetCallback());
+  service_->CloseSplit(view_->viewport_id(), TabTarget(displayed_tab),
+                       closed.GetCallback());
   EXPECT_EQ(closed.Get(), TabSelectionOutcome::kPresentationFailed);
 
   const ui::ListSelectionModel& after =
@@ -1093,7 +1376,8 @@ IN_PROC_BROWSER_TEST_F(
       u"Hostless favorite", std::nullopt, favorite_uuid);
   ASSERT_TRUE(saved_id);
   base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
-  service_->SetFavorite(seeded_space, saved_id->AsLowercaseString(),
+  service_->SetFavorite(SavedTarget(seeded_space,
+                                    saved_id->AsLowercaseString()),
                         favorite_tab, /*favorite=*/true,
                         favorited.GetCallback());
   ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
@@ -1167,7 +1451,7 @@ IN_PROC_BROWSER_TEST_F(
                         second_selected.GetCallback());
   ASSERT_EQ(second_selected.Get(), SelectionOutcome::kCommitted);
   base::test::TestFuture<TabSelectionOutcome> second_tab_selected;
-  service_->SelectTab(second_view->viewport_id(), second_tab,
+  service_->SelectTab(second_view->viewport_id(), TabTarget(second_tab),
                       second_tab_selected.GetCallback());
   ASSERT_EQ(second_tab_selected.Get(), TabSelectionOutcome::kSelected);
 
@@ -1424,7 +1708,8 @@ IN_PROC_BROWSER_TEST_F(
       u"Favorite to bar", std::nullopt, tab_uuid);
   ASSERT_TRUE(saved_id);
   base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
-  service_->SetFavorite(space_id, saved_id->AsLowercaseString(), tab_id,
+  service_->SetFavorite(SavedTarget(space_id, saved_id->AsLowercaseString()),
+                        tab_id,
                         /*favorite=*/true, favorited.GetCallback());
   ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
 
@@ -1485,7 +1770,7 @@ IN_PROC_BROWSER_TEST_F(
        {std::pair{*changed_saved, changed_tab},
         std::pair{*removed_saved, removed_tab}}) {
     base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
-    service_->SetFavorite(space_id, saved.AsLowercaseString(), tab,
+    service_->SetFavorite(SavedTarget(space_id, saved.AsLowercaseString()), tab,
                           /*favorite=*/true, favorited.GetCallback());
     ASSERT_EQ(favorited.Get(),
               workspace::FavoriteMutationOutcome::kCommitted);
@@ -1564,7 +1849,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ASSERT_TRUE(saved_id);
 
   base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
-  service_->SetFavorite(space_id, saved_id->AsLowercaseString(), tab_id,
+  service_->SetFavorite(SavedTarget(space_id, saved_id->AsLowercaseString()),
+                        tab_id,
                         /*favorite=*/true, favorited.GetCallback());
   ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
   Browser* favorites_host =
@@ -1629,7 +1915,7 @@ IN_PROC_BROWSER_TEST_F(
        {std::pair{*first_saved, first_tab},
         std::pair{*second_saved, second_tab}}) {
     base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
-    service_->SetFavorite(space_id, saved.AsLowercaseString(), tab,
+    service_->SetFavorite(SavedTarget(space_id, saved.AsLowercaseString()), tab,
                           /*favorite=*/true, favorited.GetCallback());
     ASSERT_EQ(favorited.Get(),
               workspace::FavoriteMutationOutcome::kCommitted);
@@ -1705,7 +1991,8 @@ IN_PROC_BROWSER_TEST_F(
       u"Root delete", std::nullopt, tab_uuid);
   ASSERT_TRUE(saved_id);
   base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
-  service_->SetFavorite(space_id, saved_id->AsLowercaseString(), tab_id,
+  service_->SetFavorite(SavedTarget(space_id, saved_id->AsLowercaseString()),
+                        tab_id,
                         /*favorite=*/true, favorited.GetCallback());
   ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
 
@@ -1761,7 +2048,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       u"Rowless invariant", std::nullopt, tab_uuid);
   ASSERT_TRUE(saved_id);
   base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
-  service_->SetFavorite(space_id, saved_id->AsLowercaseString(), tab_id,
+  service_->SetFavorite(SavedTarget(space_id, saved_id->AsLowercaseString()),
+                        tab_id,
                         /*favorite=*/true, favorited.GetCallback());
   ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
 
@@ -1864,7 +2152,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_FALSE(committed->is_favorite);
 
   SelectSpace(target_space_id);
-  view_->HandleSavedTabActivatedForTesting(saved_id->AsLowercaseString());
+  view_->HandleSavedTabActivatedForTesting(
+      SavedTarget(target_space_id, saved_id->AsLowercaseString()));
   base::RunLoop().RunUntilIdle();
   ASSERT_TRUE(Record()->displayed);
   const DisplayedTab* displayed =
@@ -2918,7 +3207,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                    std::nullopt, favorite_tab_uuid)
           .value();
   base::test::TestFuture<workspace::FavoriteMutationOutcome> favorited;
-  service_->SetFavorite(space_id, favorite_row.AsLowercaseString(),
+  service_->SetFavorite(SavedTarget(space_id,
+                                    favorite_row.AsLowercaseString()),
                         favorite_tab, /*favorite=*/true,
                         favorited.GetCallback());
   ASSERT_EQ(favorited.Get(), workspace::FavoriteMutationOutcome::kCommitted);
@@ -2938,11 +3228,12 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const auto drop_in_today = [&](const base::Uuid& row) {
     base::DictValue activated;
     activated.Set("type", "saved_tab_activated");
-    activated.Set("saved_id", row.AsLowercaseString());
+    activated.Set("target",
+                  SavedTargetJson(space_id, row.AsLowercaseString()));
     view_->OnGpuiEvent(EventJson(std::move(activated)));
     base::DictValue removed;
     removed.Set("type", "saved_tab_removed");
-    removed.Set("saved_id", row.AsLowercaseString());
+    removed.Set("target", SavedTargetJson(space_id, row.AsLowercaseString()));
     view_->OnGpuiEvent(EventJson(std::move(removed)));
     base::RunLoop().RunUntilIdle();
   };
@@ -3459,10 +3750,71 @@ IN_PROC_BROWSER_TEST_F(
 
 IN_PROC_BROWSER_TEST_F(
     TangentWorkspacePresentationTest,
+    LoadingExistingProfileInvalidatesSavedProjectionSources) {
+  ProfileManager *manager = g_browser_process->profile_manager();
+  ASSERT_NE(manager, nullptr);
+  const base::FilePath profile_path =
+      manager->user_data_dir().AppendASCII("Existing Projection Profile");
+  ASSERT_TRUE(base::CreateDirectory(profile_path));
+  ProfileAttributesInitParams params;
+  params.profile_path = profile_path;
+  params.profile_name = u"Existing projection profile";
+  params.user_name = u"existing-projection@example.test";
+  manager->GetProfileAttributesStorage().AddProfile(std::move(params));
+
+  const std::string profile_key = profile_path.BaseName().AsUTF8Unsafe();
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<Status> added;
+  service_->AddSpace(space_id, profile_key, "Existing profile space", "",
+                     /*theme_colors=*/{}, /*theme_grain=*/0.0,
+                     /*theme_appearance=*/0, /*theme_translucency=*/0.0,
+                     added.GetCallback());
+  ASSERT_EQ(added.Get(), Status::kOk);
+
+  // Drain every catalog/attributes invalidation while the profile is still
+  // unloaded. Only ProfileManagerObserver::OnProfileAdded(Profile*) can make
+  // the subsequent regular-profile load enter the saved source set.
+  base::RunLoop().RunUntilIdle();
+  ASSERT_EQ(manager->GetProfileByPath(profile_path), nullptr);
+  base::test::TestFuture<Profile *> loaded;
+  ASSERT_TRUE(manager->LoadProfileByPath(profile_path, /*incognito=*/false,
+                                         loaded.GetCallback()));
+  Profile *profile = loaded.Get();
+  ASSERT_NE(profile, nullptr);
+  TangentSavedTabBridge *bridge = TangentSavedTabBridge::GetForProfile(profile);
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
+  base::RunLoop().RunUntilIdle();
+
+  bool saw_row = false;
+  const std::string expected_url =
+      "https://existing-profile-load-projection.example/";
+  SetSavedTabsPushCallbackForTesting(base::BindRepeating(
+      [](const std::string &expected_profile, const std::string &expected_url,
+         bool *saw, const std::vector<GpuiSavedTabInfo> &rows) {
+        *saw |= std::ranges::any_of(rows, [&](const auto &row) {
+          return row.profile_key == expected_profile && row.url == expected_url;
+        });
+      },
+      profile_key, expected_url, &saw_row));
+  EXPECT_TRUE(bridge->AddRow(base::Uuid::ParseLowercase(space_id),
+                             "Existing profile space", GURL(expected_url),
+                             u"Loaded existing profile", std::nullopt,
+                             base::Uuid::GenerateRandomV4()));
+  base::RunLoop().RunUntilIdle();
+  SetSavedTabsPushCallbackForTesting({});
+  EXPECT_TRUE(saw_row)
+      << "loading an existing profile must subscribe to its BookmarkModel";
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
     CatalogPersistenceIgnoresPresentationButProjectsOneDurableRevision) {
   const std::string space_id =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
-  Browser* space_host = AddBoundSpace(space_id);
+  Browser *space_host = AddBoundSpace(space_id);
   ASSERT_NE(space_host, nullptr);
   const std::string first_tab = AddTab(space_host, /*foreground=*/true);
   const std::string second_tab = AddTab(space_host, /*foreground=*/false);

@@ -1216,7 +1216,7 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
   // Spaces are deliberately NOT exclusively claimed: several viewports may
   // commit or target the same space. Exclusivity holds per displayed TAB
   // instead.
-  std::map<ProfileScopedTabId, ViewportId> displayed_claims;
+  std::map<TabTarget, ViewportId> displayed_claims;
   size_t focused = 0;
   for (const auto& [viewport_id, viewport] : viewports_) {
     if (IsEmpty(viewport.id) || viewport.id != viewport_id) {
@@ -1293,7 +1293,7 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
         }
         auto [it, inserted] =
             displayed_claims.emplace(
-                ProfileScopedTabId{committed->profile_key, tab->tab_id},
+                TabTarget{committed->profile_key, tab->tab_id},
                 viewport_id);
         if (!inserted) {
           return fail("profile-scoped tab displayed by multiple viewports");

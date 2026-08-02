@@ -14,29 +14,43 @@
 #include <vector>
 
 #include "base/types/strong_alias.h"
+#include "tangent/browser/workspace/profile_key.h"
 
 namespace tangent::workspace {
 
 using SpaceId = base::StrongAlias<class SpaceIdTag, std::string>;
 using ViewportId = base::StrongAlias<class ViewportIdTag, std::string>;
-using ProfileKey = base::StrongAlias<class ProfileKeyTag, std::string>;
+// Compatibility spelling for runtime state. Durable catalog DTOs use the
+// distinct DurableProfileKey and must convert explicitly at hydration.
+using ProfileKey = RuntimeProfileKey;
 using HostHandle = base::StrongAlias<class HostHandleTag, uint64_t>;
 // Durable Tangent tab identity (lowercase TangentTabId uuid string). The
 // state never resolves it against a live model; only presentation backends
 // do.
 using TabId = base::StrongAlias<class TabIdTag, std::string>;
+using SavedId = base::StrongAlias<class SavedIdTag, std::string>;
 
-// Runtime tab identity is profile-scoped. The durable UUID remains unchanged
-// on disk and on the wire; every claim/index that spans profiles must use this
-// composite so equal UUIDs in different profiles remain independent.
-struct ProfileScopedTabId {
+// Immutable command target for a Chromium-owned live tab. The UUID is scoped
+// by the exact runtime profile identity from the projection; command routing
+// never reconstructs that profile from a viewport's current space.
+struct TabTarget {
   ProfileKey profile_key;
   TabId tab_id;
 
-  friend bool operator==(const ProfileScopedTabId&,
-                         const ProfileScopedTabId&) = default;
-  friend auto operator<=>(const ProfileScopedTabId&,
-                          const ProfileScopedTabId&) = default;
+  friend bool operator==(const TabTarget&, const TabTarget&) = default;
+  friend auto operator<=>(const TabTarget&, const TabTarget&) = default;
+};
+
+// Immutable command target for a BookmarkModel row or folder. `space_id`
+// pins the catalog binding that supplied the projection; a rebind or switch
+// makes resolution fail instead of following ambient window state.
+struct SavedTarget {
+  ProfileKey profile_key;
+  SpaceId space_id;
+  SavedId saved_id;
+
+  friend bool operator==(const SavedTarget&, const SavedTarget&) = default;
+  friend auto operator<=>(const SavedTarget&, const SavedTarget&) = default;
 };
 
 // Receipt state for the viewport's native presentation effect. kUnverified is

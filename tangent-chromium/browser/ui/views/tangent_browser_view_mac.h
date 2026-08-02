@@ -155,9 +155,11 @@ void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
 // Legacy title-only overlay push plus the RemoteActive projection with its
 // favicon bitmap. GPUI renders the card in the empty content island.
 void WindowSetGhostGpuiMac(uintptr_t handle,
+                           const std::string& profile_key,
                            const std::string& tab_uuid,
                            const std::string& title);
 void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
+                                  const std::string& profile_key,
                                   const std::string& tab_uuid,
                                   const std::string& title,
                                   const std::vector<uint8_t>& favicon_png);
@@ -443,7 +445,8 @@ void BeginTabRenameGpuiMac(uintptr_t handle,
 // rename_ended events).
 void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
                                    const std::string& folder_id,
-                                   const std::string& profile_key);
+                                   const std::string& profile_key,
+                                   const std::string& space_id);
 // Open the GPUI Boost editor for `origin`, seeded with the origin's current
 // boost CSS + enabled flag (empty css / enabled=true when none exists). GPUI
 // replies with boost_saved / boost_toggled events.
@@ -468,7 +471,8 @@ void WindowCloseTransientUiGpuiMac(uintptr_t handle);
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
                                        const std::string& folder_id,
-                                       const std::string& profile_key);
+                                       const std::string& profile_key,
+                                       const std::string& space_id);
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id);
 // Push the omnibox autocomplete rows for the open palette (empty clears them).
 void SetPaletteSuggestionsGpuiMac(

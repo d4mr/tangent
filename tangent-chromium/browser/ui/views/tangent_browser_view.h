@@ -133,10 +133,12 @@ class TangentBrowserView : public BrowserView,
   // private handlers the GPUI `split_create`/`split_close` events dispatch
   // to, exposed like InitializeWorkspaceViewportForTesting above (the test
   // classes live in anonymous namespaces, so friendship cannot name them).
-  void HandleSplitCreateForTesting(const std::string& other_tab_id) {
-    HandleSplitCreate(other_tab_id);
+  void HandleSplitCreateForTesting(workspace::TabTarget target) {
+    HandleSplitCreate(std::move(target));
   }
-  void HandleSplitCloseForTesting() { HandleSplitClose(); }
+  void HandleSplitCloseForTesting(workspace::TabTarget target) {
+    HandleSplitClose(std::move(target));
+  }
   // The unhandled-key funnel (F12 / Cmd+Alt+I -> IDC_DEV_TOOLS*): synthetic
   // OS key events are interactive_ui_tests-only, so the dock harness drives
   // the production routing directly.
@@ -157,16 +159,18 @@ class TangentBrowserView : public BrowserView,
     return displayed_reload_starts_;
   }
 
-  void HandleSavedTabActivatedForTesting(const std::string& saved_id) {
-    HandleSavedTabActivated(saved_id);
+  void HandleSavedTabActivatedForTesting(workspace::SavedTarget target) {
+    HandleSavedTabActivated(std::move(target));
   }
   // Production tab-context command entries for the favorite-context browser
   // test. These set the same durable menu target and dispatch the same private
   // paths as SimpleMenuModel; opening a real native context menu would block
   // the non-interactive test launcher.
-  void CopyTabContextLinkForTesting(const std::string& tab_id);
-  void CloseTabContextTargetForTesting(const std::string& tab_id);
-  std::u16string CustomTabTitleForTesting(const std::string& tab_id);
+  void CopyTabContextLinkForTesting(workspace::TabTarget target);
+  void CloseTabContextTargetForTesting(workspace::TabTarget target);
+  std::u16string CustomTabTitleForTesting(workspace::TabTarget target);
+  void BeginSavedFolderRenameForTesting(workspace::SavedTarget target);
+  void BeginSavedFolderIconPickerForTesting(workspace::SavedTarget target);
 
   // Called from the FFI callback when GPUI reports where web content goes.
   void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
@@ -275,7 +279,8 @@ class TangentBrowserView : public BrowserView,
   // bridge is live. Exposed for the per-feature controllers this view owns
   // (downloads / history / palette / account), which push their own state.
   uintptr_t gpui_handle() const { return gpui_handle_; }
-  void EnterGhostMode(const std::string& tab_uuid,
+  void EnterGhostMode(const std::string& profile_key,
+                      const std::string& tab_uuid,
                       const std::string& title,
                       const std::vector<uint8_t>& favicon_png);
   void ClearGhostMode();
@@ -479,21 +484,21 @@ class TangentBrowserView : public BrowserView,
   void OnPresentationRefreshed(workspace::RefreshOutcome outcome);
 
   // GPUI event handlers.
-  void HandleTabSelected(const std::string& tab_id);
+  void HandleTabSelected(workspace::TabTarget target);
   // Selects the tab at `visible_index` in GPUI's display order (pinned
   // favorites grid first, then the regular list, from the committed space
   // host); -1 selects the last. Backs Cmd+1..9.
   void SelectVisibleTabAtIndex(int visible_index);
-  void HandleTabClosed(const std::string& tab_id);
-  void HandleTabPinToggled(const std::string& tab_id);
-  void HandleTabMuteToggled(const std::string& tab_id);
-  void HandleTabReordered(const std::string& tab_id, int to_index);
+  void HandleTabClosed(workspace::TabTarget target);
+  void HandleTabPinToggled(workspace::TabTarget target);
+  void HandleTabMuteToggled(workspace::TabTarget target);
+  void HandleTabReordered(workspace::TabTarget target, int to_index);
   // Split View (Approach A: native MultiContentsView). GPUI emits
   // `split_create`
   // (`other` = the tab uuid to split the ACTIVE tab with) and `split_close`.
   // Same profile + same window only.
-  void HandleSplitCreate(const std::string& other_tab_id);
-  void HandleSplitClose();
+  void HandleSplitCreate(workspace::TabTarget target);
+  void HandleSplitClose(workspace::TabTarget target);
   void ScheduleTabStripProjectionSync();
   void RunTabStripProjectionSync();
   // Hide Chrome's per-pane mini-toolbars while a split is active so GPUI owns
@@ -549,27 +554,28 @@ class TangentBrowserView : public BrowserView,
                                  const base::Uuid& saved_guid = base::Uuid());
   // `index` (optional) positions the new saved row within the space's
   // BookmarkModel folder.
-  void HandleTabSaveRequested(const std::string& tab_id,
+  void HandleTabSaveRequested(workspace::TabTarget target,
                               std::optional<int> index);
-  void HandleSavedTabRemoved(const std::string& saved_id);
-  void HandleSavedTabActivated(const std::string& saved_id);
-  void HandleSavedTabUnloaded(const std::string& saved_id);
-  void HandleSavedTabFavoriteChanged(const std::string& saved_id,
+  void HandleSavedTabRemoved(workspace::SavedTarget target);
+  void HandleSavedTabActivated(workspace::SavedTarget target);
+  void HandleSavedTabUnloaded(workspace::SavedTarget target);
+  void HandleSavedTabFavoriteChanged(workspace::SavedTarget target,
                                      bool favorite);
   // Favorites drag-reorder: one BookmarkModel::Move within the profile's
   // Favorites folder (child order is THE favorites order); `to_index` is the
   // row's final position among the favorites.
-  void HandleFavoriteReordered(const std::string& saved_id, size_t to_index);
+  void HandleFavoriteReordered(workspace::SavedTarget target, size_t to_index);
   // Saved-tab folders. Create mints a "New Folder" at the end of the space's
   // folder and immediately opens the GPUI inline rename for it (when the
   // space is this window's active space). Renamed commits the inline rename.
   // MovedToFolder moves a row into `folder_id` ("" = the space folder root)
   // at the optional insert-before index — folder drops and folder-aware
   // sibling reorders both land here.
-  void HandleSavedFolderCreate(const std::string& space_id);
-  void HandleSavedFolderRenamed(const std::string& folder_id,
+  void HandleSavedFolderCreate(workspace::ProfileKey profile_key,
+                               const std::string& space_id);
+  void HandleSavedFolderRenamed(workspace::SavedTarget target,
                                 const std::string& name);
-  void HandleSavedTabMovedToFolder(const std::string& saved_id,
+  void HandleSavedTabMovedToFolder(workspace::SavedTarget target,
                                    const std::string& folder_id,
                                    std::optional<int> index);
   void HandleReadingListAdd();
@@ -586,7 +592,7 @@ class TangentBrowserView : public BrowserView,
   // authority; the wire event carries only the durable id) and claim the new
   // contents as the materialization so it leaves Today. FAVORITE rows branch
   // into MaterializeOrActivateFavorite.
-  void MaterializeOrActivateSavedTab(const std::string& saved_guid);
+  void MaterializeOrActivateSavedTab(workspace::SavedTarget target);
   // Favorite activation resolves/materializes only in the profile's
   // FAVORITES host, then presents via the workspace SelectTab op.
   void MaterializeOrActivateFavorite(const TangentSavedTabBridge::Row& row,
@@ -714,9 +720,9 @@ class TangentBrowserView : public BrowserView,
 
   // Space context menu (Task 3).
   void ShowSpaceContextMenu(const std::string& space_id);
-  void ShowSavedFolderContextMenu(const std::string& folder_id);
+  void ShowSavedFolderContextMenu(workspace::SavedTarget target);
   void ShowExtensionContextMenu(const std::string& extension_id);
-  void ShowTabContextMenu(const std::string& tab_id);
+  void ShowTabContextMenu(workspace::TabTarget target);
 
   // ui::SimpleMenuModel::Delegate:
   bool IsCommandIdChecked(int command_id) const override;
@@ -943,15 +949,14 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<ui::SimpleMenuModel> space_profile_menu_model_;
   std::unique_ptr<views::MenuRunner> space_menu_runner_;
   std::string menu_target_space_id_;
-  std::string menu_target_saved_folder_id_;
-  std::string menu_target_saved_folder_space_id_;
-  base::WeakPtr<Profile> menu_target_saved_folder_profile_;
+  workspace::ProfileKey menu_target_space_profile_key_;
+  std::optional<workspace::SavedTarget> menu_target_saved_folder_;
   std::string menu_target_extension_id_;
   base::WeakPtr<Profile> menu_target_extension_profile_;
   // Captured before the native menu's nested run loop. Commands re-resolve the
   // live pointer and reject it unless this complete runtime identity still
   // matches; storing the halves separately would permit an impossible pair.
-  std::optional<workspace::ProfileScopedTabId> menu_target_tab_;
+  std::optional<workspace::TabTarget> menu_target_tab_;
   // Maps a profile-submenu command id -> profile_key (directory basename).
   std::map<int, std::string> menu_profile_targets_;
   // BrowserFrame owns the draft itself. The host stores only its opaque

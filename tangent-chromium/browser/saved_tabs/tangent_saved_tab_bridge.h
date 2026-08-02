@@ -136,6 +136,14 @@ class TangentSavedTabBridge final
   std::optional<Row> RowForSavedIdForMutation(const base::Uuid& space_id,
                                               const base::Uuid& saved_id) const;
 
+  // Single command-resolution seam. Returns the authoritative BookmarkModel
+  // node only when `saved_id` resolves uniquely inside this exact space tree
+  // (or this profile's Favorites folder). Callers must not retain the pointer
+  // across tasks or model mutations.
+  const bookmarks::BookmarkNode* ResolveNodeForCommand(
+      const base::Uuid& space_id,
+      const base::Uuid& saved_id) const;
+
   // Resolves the row bound to a durable tab id: the space folder subtree
   // plus the Favorites folder. Duplicate bindings fail closed.
   std::optional<Row> RowForTabId(const base::Uuid& space_id,

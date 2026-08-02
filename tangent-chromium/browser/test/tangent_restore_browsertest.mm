@@ -240,7 +240,13 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
 
   void SelectTab(const std::string& tab_id) {
     base::test::TestFuture<TabSelectionOutcome> result;
-    service_->SelectTab(view_->viewport_id(), tab_id, result.GetCallback());
+    service_->SelectTab(
+        view_->viewport_id(),
+        workspace::TabTarget{
+            workspace::ProfileKey(
+                browser()->profile()->GetBaseName().AsUTF8Unsafe()),
+            workspace::TabId(tab_id)},
+        result.GetCallback());
     ASSERT_EQ(result.Get(), TabSelectionOutcome::kSelected);
   }
 
@@ -287,8 +293,12 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
                    const base::Uuid& saved_id,
                    const std::string& tab_id) {
     base::test::TestFuture<FavoriteMutationOutcome> favorited;
-    service_->SetFavorite(space_id, saved_id.AsLowercaseString(), tab_id, true,
-                          favorited.GetCallback());
+    service_->SetFavorite(
+        workspace::SavedTarget{workspace::ProfileKey(profile_key_),
+                               workspace::SpaceId(space_id),
+                               workspace::SavedId(
+                                   saved_id.AsLowercaseString())},
+        tab_id, true, favorited.GetCallback());
     ASSERT_EQ(favorited.Get(), FavoriteMutationOutcome::kCommitted);
   }
 

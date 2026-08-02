@@ -532,12 +532,14 @@ void tangent_gpui_window_set_content_frame(void* window, void* io_surface);
 /* Show the ghost viewport: another window took this window's last tab.
  * tab_uuid is the tab's UUID string; title its last known title. */
 void tangent_gpui_window_set_ghost(void* window,
+                                   const char* profile_key,
                                    const char* tab_uuid,
                                    const char* title);
 
 /* Project DisplayedPresentation::RemoteActive on the empty island. The
  * favicon bytes are copied during the call. */
 void tangent_gpui_window_set_remote_active(void* window,
+                                           const char* profile_key,
                                            const char* tab_uuid,
                                            const char* title,
                                            const uint8_t* favicon_png,
@@ -572,7 +574,8 @@ void tangent_gpui_window_begin_space_icon_picker(void* window,
 void tangent_gpui_window_begin_saved_folder_icon_picker(
     void* window,
     const char* folder_id,
-    const char* profile_key);
+    const char* profile_key,
+    const char* space_id);
 
 /* Open the space theme picker for a native Space-menu target (UUID string). */
 void tangent_gpui_window_open_theme_picker(void* window,
@@ -591,7 +594,8 @@ void tangent_gpui_window_begin_tab_rename(void* window,
  * saved_folder_renamed / rename_ended. */
 void tangent_gpui_window_begin_saved_folder_rename(void* window,
                                                    const char* folder_id,
-                                                   const char* profile_key);
+                                                   const char* profile_key,
+                                                   const char* space_id);
 
 /* Open the boost editor, seeded with the active origin's current CSS +
  * enabled state (host-driven from the "Boost this site" trigger). */

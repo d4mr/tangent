@@ -1861,6 +1861,7 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
     handle: *mut c_void,
     folder_id: *const c_char,
     profile_key: *const c_char,
+    space_id: *const c_char,
 ) {
     unsafe {
         ffi_guard(
@@ -1873,8 +1874,12 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
                 let Ok(folder_id) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
                     return;
                 };
-                let folder_key = crate::state::SavedKey::new(
+                let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
+                    return;
+                };
+                let folder_target = crate::state::SavedTarget::new(
                     crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+                    space_id,
                     folder_id,
                 );
                 let gpui_window = handle.gpui_window;
@@ -1883,7 +1888,7 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
                         gpui_window
                             .update(cx, |frame, window, cx| {
                                 frame.open_icon_picker(
-                                    crate::state::IconPickerTarget::SavedFolder(folder_key),
+                                    crate::state::IconPickerTarget::SavedFolder(folder_target),
                                     window,
                                     cx,
                                 )
@@ -1969,21 +1974,26 @@ ffi_window_setter! {
     fn tangent_gpui_window_begin_saved_folder_rename(
         folder_id: *const c_char,
         profile_key: *const c_char,
+        space_id: *const c_char,
     ) => |state| {
         let Ok(uuid) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
             return;
         };
-        let key = crate::state::SavedKey::new(
+        let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
+            return;
+        };
+        let target = crate::state::SavedTarget::new(
             crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+            space_id,
             uuid,
         );
         // Seed with this exact profile-scoped folder's current title.
         let name = state
             .saved_tabs
             .iter()
-            .find(|row| row.is_folder && row.key == key)
+            .find(|row| row.is_folder && target.matches_key(&row.key))
             .map(|row| row.title.clone());
-        state.rename_saved_folder = Some((key, name.unwrap_or_default()));
+        state.rename_saved_folder = Some((target, name.unwrap_or_default()));
         true
     }
 }
@@ -1991,8 +2001,12 @@ ffi_window_setter! {
 ffi_window_setter! {
     /// Show the ghost viewport: another window took this window's last tab.
     /// `tab_uuid` is the tab's UUID string; `title` its last known title.
-    fn tangent_gpui_window_set_ghost(tab_uuid: *const c_char, title: *const c_char) => |state| {
-        if tab_uuid.is_null() {
+    fn tangent_gpui_window_set_ghost(
+        profile_key: *const c_char,
+        tab_uuid: *const c_char,
+        title: *const c_char
+    ) => |state| {
+        if profile_key.is_null() || tab_uuid.is_null() {
             return;
         }
         let Ok(tab_id) = c_str_to_string(tab_uuid).parse::<uuid::Uuid>() else {
@@ -2004,7 +2018,10 @@ ffi_window_setter! {
             c_str_to_string(title)
         };
         state.ghost = Some(crate::state::RemoteActiveOverlay {
-            tab_id,
+            target: crate::state::TabTarget::new(
+                crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+                tab_id,
+            ),
             title,
             favicon_png: None,
         });
@@ -2016,12 +2033,13 @@ ffi_window_setter! {
     /// Project DisplayedPresentation::RemoteActive, including the bitmap used
     /// by the chrome-drawn overlay card.
     fn tangent_gpui_window_set_remote_active(
+        profile_key: *const c_char,
         tab_uuid: *const c_char,
         title: *const c_char,
         favicon_png: *const u8,
         favicon_png_len: usize
     ) => |state| {
-        if tab_uuid.is_null() {
+        if profile_key.is_null() || tab_uuid.is_null() {
             return;
         }
         let Ok(tab_id) = c_str_to_string(tab_uuid).parse::<uuid::Uuid>() else {
@@ -2033,7 +2051,10 @@ ffi_window_setter! {
             c_str_to_string(title)
         };
         state.ghost = Some(crate::state::RemoteActiveOverlay {
-            tab_id,
+            target: crate::state::TabTarget::new(
+                crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+                tab_id,
+            ),
             title,
             favicon_png: copy_png(favicon_png, favicon_png_len),
         });
@@ -2117,9 +2138,9 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
     0x2dd3_e149_0d9a_d34e,
     0xed57_361e_5622_62f7,
-    0xe32a_cea4_42f7_4032,
-    0x5db0_4cfd_fe1b_7053,
-    0x25f9_7540_ff13_afcd,
+    0xc4db_8eba_8034_035e,
+    0x630f_462d_02b8_2797,
+    0x094b_3941_9929_1c25,
 ];
 
 #[cfg(test)]
