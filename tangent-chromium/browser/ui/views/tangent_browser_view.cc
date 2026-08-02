@@ -48,7 +48,9 @@
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_attributes_storage_observer.h"
 #include "chrome/browser/profiles/profile_window.h"
+#include "chrome/browser/profiles/profile_manager_observer.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/reading_list/reading_list_model_factory.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
@@ -551,6 +553,64 @@ std::string ValidatedDefaultProfileKey(ProfileManager* manager) {
   return selected->GetPath().BaseName().AsUTF8Unsafe();
 }
 
+// ProfileAttributesStorage is a process authority and BROWSER.profiles is a
+// process projection. Observing it from every TangentBrowserView made one
+// storage mutation enter the same global setter once per visible and headless
+// window. This process observer is the sole freshness gateway.
+class ProfileProjectionObserver : public ProfileAttributesStorageObserver,
+                                  public ProfileManagerObserver {
+ public:
+  using ProfileManagerObserver::OnProfileAdded;
+
+  void EnsureObserving() {
+    if (storage_observation_.IsObserving() || !g_browser_process ||
+        !g_browser_process->profile_manager()) {
+      return;
+    }
+    ProfileManager* manager = g_browser_process->profile_manager();
+    manager_observation_.Observe(manager);
+    storage_observation_.Observe(&manager->GetProfileAttributesStorage());
+  }
+
+  uint64_t revision() const { return revision_; }
+
+  void OnProfileAdded(const base::FilePath&) override { Refresh(); }
+  void OnProfileWasRemoved(const base::FilePath&,
+                           const std::u16string&) override {
+    Refresh();
+  }
+  void OnProfileNameChanged(const base::FilePath&,
+                            const std::u16string&) override {
+    Refresh();
+  }
+  void OnProfileSigninRequiredChanged(const base::FilePath&) override {
+    Refresh();
+  }
+  void OnProfileIsOmittedChanged(const base::FilePath&) override { Refresh(); }
+  void OnProfileManagerDestroying() override {
+    storage_observation_.Reset();
+    manager_observation_.Reset();
+  }
+
+ private:
+  void Refresh() {
+    TangentBrowserView::SyncProfilesToGpui();
+    ++revision_;
+  }
+
+  base::ScopedObservation<ProfileAttributesStorage,
+                          ProfileAttributesStorageObserver>
+      storage_observation_{this};
+  base::ScopedObservation<ProfileManager, ProfileManagerObserver>
+      manager_observation_{this};
+  uint64_t revision_ = 0;
+};
+
+ProfileProjectionObserver& GlobalProfileProjectionObserver() {
+  static base::NoDestructor<ProfileProjectionObserver> observer;
+  return *observer;
+}
+
 bool IsValidThemeColor(std::string_view color) {
   return color.size() == 7 && color.front() == '#' &&
          std::ranges::all_of(color.substr(1), [](char value) {
@@ -907,94 +967,6 @@ class TangentBrowserView::ModalDialogHost
   base::ObserverList<web_modal::ModalDialogHostObserver> observers_;
 };
 
-// Per-viewport loading watch. Unlike a space-host TabStripModel observer, it
-// follows the workspace presentation fact, so a favorite in the profile's
-// favorites host drives the same top-bar projection as an ordinary tab.
-// Watches every permanent space-host TabStripModel.
-//
-// Tangent's tabs do not live in this view's Browser -- they live in space-host
-// Browsers, which have no TangentBrowserView and were therefore observed by
-// nothing. The sidebar recomputes is_loading, materialization and order only
-// during a sync, so with no observer it refreshed only when some unrelated
-// event happened to trigger one. That is why a saved tab dragged into Today
-// stayed invisible until you switched tabs, and why the reload twirl never
-// appeared.
-//
-// ONE observer, process-wide. Each view used to own its own, and every one of
-// them watched every host, while the response -- SyncTabsToAllWindows -- is
-// itself a pass over every window. So a single tab change cost W observer
-// callbacks x W full projections, each serializing every tab plus favicon
-// bytes plus the extension presentation. Quadratic in windows, on tab-load and
-// favicon churn, which is exactly when it is least affordable.
-//
-// The subscription is to a PROCESS-GLOBAL authority (space-host
-// TabStripModels), so exactly one subscriber is the correct number; the
-// callbacks never needed a view, since the fan-out they call is static. One
-// event now costs one pass.
-class TangentBrowserView::HostStripObserver : public TabStripModelObserver {
- public:
-  static bool Contains(const std::vector<TabStripModel*>& models,
-                       TabStripModel* model) {
-    return std::find(models.begin(), models.end(), model) != models.end();
-  }
-
-  HostStripObserver() = default;
-
-  // Re-point at the current set of hosts. Called from SyncTabsToGpui, which
-  // already enumerates them; observing is idempotent per model. Any view may
-  // re-point it: the host set is a property of the process, not of a window.
-  void Watch(const std::vector<TabStripModel*>& models) {
-    for (TabStripModel* model : watched_) {
-      if (!Contains(models, model)) {
-        model->RemoveObserver(this);
-      }
-    }
-    for (TabStripModel* model : models) {
-      if (!Contains(watched_, model)) {
-        model->AddObserver(this);
-      }
-    }
-    watched_ = models;
-  }
-
-  ~HostStripObserver() override {
-    for (TabStripModel* model : watched_) {
-      model->RemoveObserver(this);
-    }
-  }
-
-  void OnTabStripModelChanged(
-      TabStripModel* tab_strip_model,
-      const TabStripModelChange& change,
-      const TabStripSelectionChange& selection) override {
-    SyncTabsToAllWindows();
-  }
-
-  void OnTabChangedAt(tabs::TabInterface* tab,
-                      int index,
-                      TabChangeType change_type) override {
-    SyncTabsToAllWindows();
-  }
-
-  void OnTabStripModelDestroyed(TabStripModel* tab_strip_model) override {
-    tab_strip_model->RemoveObserver(this);
-    std::erase(watched_, tab_strip_model);
-  }
-
- private:
-  std::vector<TabStripModel*> watched_;
-};
-
-// The one instance. Deliberately never destroyed: every model unsubscribes it
-// from OnTabStripModelDestroyed as it dies, so nothing dangles, and a static
-// destructor here would only introduce an ordering hazard at shutdown.
-// static
-TangentBrowserView::HostStripObserver&
-TangentBrowserView::GlobalHostStripObserver() {
-  static base::NoDestructor<HostStripObserver> observer;
-  return *observer;
-}
-
 class TangentBrowserView::DisplayedLoadingObserver
     : public content::WebContentsObserver {
  public:
@@ -1052,11 +1024,15 @@ TangentBrowserView::TangentBrowserView(Browser* browser)
     : BrowserView(browser),
       headless_home_browser_(
           IsInternalBrowserWindowId(browser->session_id().id())) {
+  // BrowserView's constructor has already registered this object as the sole
+  // Tangent projection observer of `browser`'s own TabStripModel. That is true
+  // for kSpace and kFavoritesHost too: the macOS window factory gives every
+  // non-Guest normal Browser a TangentBrowserView, and AddedToWidget calls the
+  // base implementation before returning early for an internal host. Keep
+  // cross-host observation out of visible viewports; one host event enters the
+  // coalesced process fan-out through its owning view exactly once.
   VLOG(1) << "TangentBrowserView: creating (extends BrowserView)";
-  if (g_browser_process && g_browser_process->profile_manager()) {
-    profile_attributes_observation_.Observe(
-        &g_browser_process->profile_manager()->GetProfileAttributesStorage());
-  }
+  GlobalProfileProjectionObserver().EnsureObserving();
 }
 
 TangentBrowserView::~TangentBrowserView() {
@@ -1305,7 +1281,7 @@ void TangentBrowserView::FinishStartupInitialization() {
                 return;
               }
               view->RebindExtensionActionsToDisplayedProfile();
-              view->SyncSpacesToGpui();
+              view->SyncSpaceWindowStateToGpui();
               view->SyncTabsToGpui();
               view->UpdateSpaceEmptyState();
               view->InvalidateLayout();
@@ -1390,7 +1366,8 @@ void TangentBrowserView::FinishStartupInitialization() {
   // idempotent rebind after the first selection commits.
   RebindExtensionActionsToDisplayedProfile();
 
-  SyncSpacesToGpui();
+  SyncGlobalSpacesToGpui();
+  SyncSpaceWindowStateToGpui();
   SyncProfilesToGpui();
   SyncTabsToGpui();
   SyncSavedTabsToGpui();
@@ -2234,7 +2211,7 @@ void TangentBrowserView::OnTransplantLost() {
                          return;
                        }
                        self->ReconcileCommittedPresentationFromHost();
-                       self->SyncSpacesToGpui();
+                       self->SyncSpaceWindowStateToGpui();
                      },
                      weak_factory_.GetWeakPtr()));
 }
@@ -3924,6 +3901,10 @@ void TangentBrowserView::OnTabChangedAt(tabs::TabInterface* tab,
                                         int index,
                                         TabChangeType change_type) {
   BrowserView::OnTabChangedAt(tab, index, change_type);
+  // Intentionally includes headless space/favorites-host views. Their
+  // BrowserView-owned strip subscription is the sole freshness gateway for
+  // title, favicon, loading, and other per-tab changes. The process-wide
+  // coalescer below bounds bursts without adding a second strip observer.
   SyncTabsToAllWindows();
 }
 
@@ -4262,7 +4243,7 @@ void TangentBrowserView::HandleSpaceSelected(const std::string& space_id,
   // workspace service's serialized selection. The previous committed space
   // remains presented (logically and natively) until the new attachment
   // succeeds; the pending-identity paint is the projection sink's
-  // SyncSpacesToGpui on the pending revision.
+  // SyncSpaceWindowStateToGpui on the pending revision.
   //
   // The startup default rides the same pipeline through the YIELDING entry:
   // it fills an untouched viewport but must never stomp a selection the
@@ -4328,7 +4309,7 @@ void TangentBrowserView::OnSpaceSelectionFinished(
       LOG(ERROR) << "Tangent: space selection failed for " << space_id
                  << " outcome=" << static_cast<int>(outcome);
       UpdateSpaceEmptyState();
-      SyncSpacesToGpui();
+      SyncSpaceWindowStateToGpui();
       SyncTabsToGpui();
       RebindExtensionActionsToDisplayedProfile();
       return;
@@ -4482,14 +4463,10 @@ TangentBrowserView::ProjectCommittedSurface() const {
              : CommittedSurface::kAttachmentUnverified;
 }
 
-void TangentBrowserView::SyncSpacesToGpui() {
+void TangentBrowserView::SyncGlobalSpacesToGpui() {
 #if BUILDFLAG(IS_MAC)
-  if (!gpui_handle_) {
-    return;
-  }
   TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   const workspace::WorkspaceSnapshot snapshot = service->CatalogSnapshot();
-  ProfileManager* profile_manager = g_browser_process->profile_manager();
   std::vector<GpuiSpaceInfo> spaces;
   spaces.reserve(snapshot.spaces.size());
   for (const workspace::SpaceRecord& space : snapshot.spaces) {
@@ -4501,7 +4478,6 @@ void TangentBrowserView::SyncSpacesToGpui() {
     info.name = space.name;
     info.icon = space.icon;
     info.profile_id = space.profile_key.value();
-    info.profile_name = space.profile_key.value();
     for (size_t i = 0; i < info.seed_colors.size(); i++) {
       info.seed_colors[i] = i < space.theme_colors.size()
                                 ? PackRgbaHex(space.theme_colors[i])
@@ -4510,22 +4486,19 @@ void TangentBrowserView::SyncSpacesToGpui() {
     info.grain = static_cast<float>(space.theme_grain);
     info.appearance = static_cast<uint8_t>(space.theme_appearance);
     info.translucency = static_cast<float>(space.theme_translucency);
-    if (ProfileManager* pm = profile_manager) {
-      base::FilePath user_data_dir;
-      if (base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
-        ProfileAttributesEntry* entry =
-            pm->GetProfileAttributesStorage().GetProfileAttributesWithPath(
-                user_data_dir.Append(space.profile_key.value()));
-        if (entry) {
-          info.profile_name = base::UTF16ToUTF8(entry->GetName());
-        }
-      }
-    }
     spaces.push_back(std::move(info));
   }
   SetSpacesGpuiMac(spaces);
-  VLOG(1) << "Tangent GPUI spaces push: " << spaces.size()
-          << " displayed=" << DisplayedSpaceIdString();
+  VLOG(1) << "Tangent GPUI global spaces push: " << spaces.size();
+#endif
+}
+
+void TangentBrowserView::SyncSpaceWindowStateToGpui() {
+#if BUILDFLAG(IS_MAC)
+  if (!gpui_handle_) {
+    return;
+  }
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
   // Active space is per-window: this viewport's PENDING selection target
   // while one is in flight (identity-only "loading" rendering — while a
   // profile loads, the viewport renders the target space's identity only;
@@ -4551,9 +4524,6 @@ void TangentBrowserView::SyncSpacesToGpui() {
 
 void TangentBrowserView::SyncProfilesToGpui() {
 #if BUILDFLAG(IS_MAC)
-  if (!gpui_handle_) {
-    return;
-  }
   ProfileManager* profile_manager =
       g_browser_process ? g_browser_process->profile_manager() : nullptr;
   std::vector<GpuiProfileInfo> gpui_profiles;
@@ -4563,41 +4533,11 @@ void TangentBrowserView::SyncProfilesToGpui() {
   }
   SetProfilesGpuiMac(gpui_profiles,
                      ValidatedDefaultProfileKey(profile_manager));
-  ++profile_projection_revision_;
 #endif
 }
 
-void TangentBrowserView::OnProfileProjectionAuthorityChanged() {
-  SyncProfilesToGpui();
-  // Space rows include the profile's display name. Re-derive that disposable
-  // projection from the same authority notification too.
-  SyncSpacesToGpui();
-}
-
-void TangentBrowserView::OnProfileAdded(const base::FilePath&) {
-  OnProfileProjectionAuthorityChanged();
-}
-
-void TangentBrowserView::OnProfileWillBeRemoved(const base::FilePath&) {
-  OnProfileProjectionAuthorityChanged();
-}
-
-void TangentBrowserView::OnProfileWasRemoved(const base::FilePath&,
-                                             const std::u16string&) {
-  OnProfileProjectionAuthorityChanged();
-}
-
-void TangentBrowserView::OnProfileNameChanged(const base::FilePath&,
-                                              const std::u16string&) {
-  OnProfileProjectionAuthorityChanged();
-}
-
-void TangentBrowserView::OnProfileSigninRequiredChanged(const base::FilePath&) {
-  OnProfileProjectionAuthorityChanged();
-}
-
-void TangentBrowserView::OnProfileIsOmittedChanged(const base::FilePath&) {
-  OnProfileProjectionAuthorityChanged();
+uint64_t TangentBrowserView::profile_projection_revision_for_testing() {
+  return GlobalProfileProjectionObserver().revision();
 }
 
 std::vector<std::string> TangentBrowserView::VisibleProfileKeysForTesting()
@@ -4722,10 +4662,6 @@ void TangentBrowserView::SyncTabsToGpui() {
   // active rows), resolved through the committed display context; the shell
   // model's active tab only for an unregistered/headless view.
   content::WebContents* effective_active = EffectiveActiveWebContents();
-  // Every host this sync reads from; the observer is re-pointed at exactly
-  // these once the walk finishes, so it never mutates observation mid-loop.
-  std::vector<TabStripModel*> host_models;
-
   // One serializer for every live tab this window can render, whichever host
   // owns it. `space_id_bytes` is all-zero for the profile's FAVORITES host:
   // those instances belong to no space, and Rust's per-space filter drops them
@@ -4829,9 +4765,6 @@ void TangentBrowserView::SyncTabsToGpui() {
     const std::string space_id = space.id.value();
     Browser* space_host =
         TangentWorkspaceService::GetInstance()->SpaceHostBrowser(space_id);
-    if (space_host) {
-      host_models.push_back(space_host->tab_strip_model());
-    }
     if (!space_host) {
       continue;
     }
@@ -4883,7 +4816,6 @@ void TangentBrowserView::SyncTabsToGpui() {
       continue;
     }
     TabStripModel* favorites_model = favorites_host->tab_strip_model();
-    host_models.push_back(favorites_model);
     for (int index = 0; index < favorites_model->count(); ++index) {
       append_tab(favorites_model, index, std::array<uint8_t, 16>{},
                  profile_key);
@@ -4904,10 +4836,6 @@ void TangentBrowserView::SyncTabsToGpui() {
         TangentTabId::ToBytes(TangentTabId::GetOrCreate(effective_active));
     have_active = true;
   }
-  // Re-point the host observation now the walk is done: mutating observation
-  // mid-iteration would be a second write path over the same set.
-  GlobalHostStripObserver().Watch(host_models);
-
   if (have_active) {
     WindowSetActiveTabGpuiMac(gpui_handle_, active_tab_uuid.data());
   } else {
@@ -6529,7 +6457,7 @@ void TangentBrowserView::ResyncAfterSpaceSwitch(int sidebar_width) {
                                 view->width(), view->height());
             view->SyncTabsToGpui();
             view->SyncSavedTabsToGpui();
-            view->SyncSpacesToGpui();
+            view->SyncSpaceWindowStateToGpui();
             view->InvalidateLayout();
           },
           weak_factory_.GetWeakPtr(), sidebar_width));
@@ -7059,7 +6987,8 @@ bool TangentBrowserView::InitGpuiBridge() {
     // already schedule their per-host lookups; landed icons re-push).
     favicon_controller_ = std::make_unique<TangentFaviconController>(this);
     media_controller_ = std::make_unique<TangentMediaController>(this);
-    SyncSpacesToGpui();
+    SyncGlobalSpacesToGpui();
+    SyncSpaceWindowStateToGpui();
     // Tab/saved serialization and the presenter-only empty-state reduction
     // begin in FinishStartupInitialization. Running them here would reconcile
     // Chromium's transient restore ownership and persist the wrong workspace.

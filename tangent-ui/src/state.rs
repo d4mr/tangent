@@ -96,7 +96,6 @@ pub struct Space {
     /// isolated (storage, cookies, extensions, sync) at the Chrome layer;
     /// a space is pinned to exactly one profile at a time.
     pub profile_id: String,
-    pub profile_name: String,
     /// The space's look: 1-3 seed colors + grain + appearance. The window
     /// chrome re-derives its whole [`crate::theme::Theme`] from the ACTIVE
     /// space's `theme` at render time, so switching spaces retints the frame.
@@ -848,7 +847,6 @@ impl WindowState {
             name: "Incognito".to_string(),
             icon: "phosphor:detective".to_string(),
             profile_id: String::new(),
-            profile_name: "Incognito".to_string(),
             theme: INCOGNITO_PRESET.space_theme(),
         });
         self.active_space_id = Some(id);

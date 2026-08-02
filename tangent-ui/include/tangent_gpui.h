@@ -96,7 +96,7 @@ typedef struct {
     const char* icon;          /* null-terminated UTF-8: emoji or namespaced
                                 * vector id, e.g. "phosphor:house" */
     const char* profile_id;    /* profile dir key, e.g. "Profile 1" */
-    const char* profile_name;  /* human-readable profile name */
+    const char* profile_name;  /* ABI-reserved; names use set_profiles */
     uint32_t seed_colors[3];   /* per-space theme: up to 3 seed colors packed
                                 * 0xRRGGBBAA; 0 = unset (all-unset falls back
                                 * to the default dark theme) */

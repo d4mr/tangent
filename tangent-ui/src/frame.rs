@@ -2538,7 +2538,6 @@ mod draft_presentation_tests {
             name: "Committed".into(),
             icon: "phosphor:house".into(),
             profile_id: "Default".into(),
-            profile_name: "Default".into(),
             theme,
         }
     }

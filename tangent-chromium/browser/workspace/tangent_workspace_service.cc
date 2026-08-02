@@ -1771,13 +1771,14 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
         // identity, nothing else changes — no extension churn.
         if (TangentBrowserView* view =
                 ResolveViewportView(viewport.id.value())) {
-          view->SyncSpacesToGpui();
+          view->SyncSpaceWindowStateToGpui();
         }
       }
     }
     if (catalog_changed) {
       // Catalog identity/order/profile/theme changes affect every rail and
       // every cross-space tab/saved slice, not only a committed viewport.
+      TangentBrowserView::SyncGlobalSpacesToGpui();
       for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
         if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
             window->IsDeleteScheduled()) {
@@ -1786,7 +1787,7 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
         BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(
             window->GetBrowserForMigrationOnly());
         if (auto* view = views::AsViewClass<TangentBrowserView>(browser_view)) {
-          view->SyncSpacesToGpui();
+          view->SyncSpaceWindowStateToGpui();
           view->SyncTabsToGpui();
           view->SyncSavedTabsToGpui();
         }
@@ -1826,7 +1827,7 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
     // below observe the committed presentation by construction.
     view->SyncRemoteActiveOverlay();
     view->UpdateSpaceEmptyState();
-    view->SyncSpacesToGpui();
+    view->SyncSpaceWindowStateToGpui();
     view->SyncTabsToGpui();
     view->SyncSavedTabsToGpui();
     view->RebindExtensionActionsToDisplayedProfile();

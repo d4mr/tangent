@@ -2028,7 +2028,6 @@ mod tests {
             name: String::new(),
             icon: icon.into(),
             profile_id: String::new(),
-            profile_name: String::new(),
             theme: crate::theme::SpaceTheme::default(),
         };
         assert_eq!(next_unused_preset_icon(&[]), "phosphor:house");

@@ -720,6 +720,10 @@ base::NoDestructor<base::RepeatingCallback<void(double)>>
     g_backing_scale_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(size_t)>>
     g_tabs_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(size_t)>>
+    g_spaces_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(size_t)>>
+    g_profiles_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -1877,6 +1881,18 @@ void SetTabsPushCallbackForTesting(
   *g_tabs_push_callback_for_testing = std::move(callback);
 }
 
+void SetSpacesPushCallbackForTesting(
+    base::RepeatingCallback<void(size_t)> callback) {
+  CHECK_IS_TEST();
+  *g_spaces_push_callback_for_testing = std::move(callback);
+}
+
+void SetProfilesPushCallbackForTesting(
+    base::RepeatingCallback<void(size_t)> callback) {
+  CHECK_IS_TEST();
+  *g_profiles_push_callback_for_testing = std::move(callback);
+}
+
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle || !g_api.window_set_tabs) {
     return;
@@ -1940,7 +1956,9 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
     ffi_space.name = space.name.c_str();
     ffi_space.icon = space.icon.c_str();
     ffi_space.profile_id = space.profile_id.c_str();
-    ffi_space.profile_name = space.profile_name.c_str();
+    // ABI-reserved. A profile's display name belongs to the profiles
+    // projection and must never be copied into a space boundary.
+    ffi_space.profile_name = nullptr;
     std::copy(space.seed_colors.begin(), space.seed_colors.end(),
               ffi_space.seed_colors);
     ffi_space.grain = space.grain;
@@ -1951,6 +1969,9 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
 
   g_api.set_spaces(ffi_spaces.empty() ? nullptr : ffi_spaces.data(),
                    ffi_spaces.size());
+  if (*g_spaces_push_callback_for_testing) {
+    g_spaces_push_callback_for_testing->Run(spaces.size());
+  }
 }
 
 void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
@@ -1965,6 +1986,9 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
   }
   g_api.set_profiles(ffi_profiles.empty() ? nullptr : ffi_profiles.data(),
                      ffi_profiles.size(), default_profile_key.c_str());
+  if (*g_profiles_push_callback_for_testing) {
+    g_profiles_push_callback_for_testing->Run(profiles.size());
+  }
 }
 
 void SetSavedTabsGpuiMac(uintptr_t handle,

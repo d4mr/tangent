@@ -326,7 +326,7 @@ pub struct SpaceInfo {
     pub icon: *const c_char,
     /// Chrome profile directory key (null-terminated UTF-8, e.g. "Profile 1")
     pub profile_id: *const c_char,
-    /// Human-readable profile name (null-terminated UTF-8)
+    /// ABI-reserved. Profile names arrive through `set_profiles`.
     pub profile_name: *const c_char,
     /// Up to 3 seed colors packed as `0xRRGGBBAA`. `0` = unset. All-unset (or
     /// a leading unset) falls back to `SpaceTheme::default_dark`.
@@ -591,7 +591,6 @@ pub unsafe extern "C" fn tangent_gpui_set_spaces(spaces: *const SpaceInfo, count
                         name: c_str_to_string(space.name),
                         icon: c_str_to_string(space.icon),
                         profile_id: c_str_to_string(space.profile_id),
-                        profile_name: c_str_to_string(space.profile_name),
                         theme: space_theme_from_ffi(
                             &space.seed_colors,
                             space.grain,

@@ -36,6 +36,9 @@ Browser* TangentPresenterManager::CreateInternalBrowser(
     const std::string& space_id) {
   CHECK(profile);
   CHECK_NE(role, InternalBrowserRole::kNone);
+  if (!profile->IsRegularProfile()) {
+    return nullptr;
+  }
   if (Browser::GetCreationStatusForProfile(profile) !=
       BrowserWindowInterface::CreationStatus::kOk) {
     return nullptr;
@@ -78,6 +81,8 @@ std::optional<TangentPresenterManager::RegisteredSpaceHost>
 TangentPresenterManager::RegisterSpaceHost(const std::string& space_id,
                                            Browser* browser) {
   if (space_id.empty() || !browser || !browser->window() ||
+      !browser->is_type_normal() || !browser->profile() ||
+      !browser->profile()->IsRegularProfile() ||
       browser->IsAttemptingToCloseBrowser() || browser->IsDeleteScheduled()) {
     return std::nullopt;
   }
@@ -125,7 +130,7 @@ std::optional<TangentPresenterManager::RegisteredSpaceHost>
 TangentPresenterManager::CreateSpaceBrowser(const std::string& space_id,
                                             Profile* profile) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (space_id.empty() || !profile) {
+  if (space_id.empty() || !profile || !profile->IsRegularProfile()) {
     return std::nullopt;
   }
 
@@ -142,6 +147,8 @@ TangentPresenterManager::AdoptRestoredHost(const std::string& space_id,
                                            Browser* browser) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (space_id.empty() || !browser || !browser->window() ||
+      !browser->is_type_normal() || !browser->profile() ||
+      !browser->profile()->IsRegularProfile() ||
       browser->IsAttemptingToCloseBrowser() || browser->IsDeleteScheduled()) {
     return std::nullopt;
   }
@@ -173,7 +180,7 @@ Browser* TangentPresenterManager::GetOrCreateFavoritesBrowser(
     Profile* profile) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   PruneStaleFavoritesEntries();
-  if (!profile || profile->IsOffTheRecord()) {
+  if (!profile || !profile->IsRegularProfile()) {
     return nullptr;
   }
   const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
@@ -236,8 +243,8 @@ Browser* TangentPresenterManager::GetFavoritesBrowserForProfileKey(
 bool TangentPresenterManager::AdoptRestoredFavoritesHost(Browser* browser) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   PruneStaleFavoritesEntries();
-  if (!browser || !browser->window() || !browser->profile() ||
-      browser->profile()->IsOffTheRecord() ||
+  if (!browser || !browser->window() || !browser->is_type_normal() ||
+      !browser->profile() || !browser->profile()->IsRegularProfile() ||
       browser->IsAttemptingToCloseBrowser() || browser->IsDeleteScheduled()) {
     return false;
   }

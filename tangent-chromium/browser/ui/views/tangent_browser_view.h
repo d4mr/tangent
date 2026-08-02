@@ -21,8 +21,6 @@
 #include "base/uuid.h"
 #include "base/values.h"
 #include "build/build_config.h"
-#include "chrome/browser/profiles/profile_attributes_storage.h"
-#include "chrome/browser/profiles/profile_attributes_storage_observer.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
@@ -77,9 +75,21 @@ class TangentContentFrameCapturer;
 #endif
 
 // Extends BrowserView with GPUI browser chrome.
+//
+// - Inherits all BrowserView functionality (plumbing, observers, features),
+//   which keeps the full BrowserWindow interface implemented: extensions,
+//   DevTools, downloads and permissions keep working.
+// - GPUI renders the frame (sidebar, URL bar, edges) into an NSView placed at
+//   the BACK of the window's view hierarchy; Chrome's compositor content
+//   shows above it through transparency flipped in AddedToWidget.
+// - Chromium drives GPUI over FFI: frame ticks, forwarded mouse events for
+//   the non-content regions, key events while the palette is open, resizes
+//   and scale changes.
+// - Each viewport receives the tabs permitted by its profile scope and tells
+//   GPUI which one it is viewing. Durable viewports span loaded durable
+//   profiles; sealed viewports receive only their ephemeral host.
 class TangentBrowserView : public BrowserView,
                            public ui::SimpleMenuModel::Delegate,
-                           public ProfileAttributesStorageObserver,
                            public TangentSavedTabBridge::Observer,
                            public GpuiEventSink,
                            public zoom::ZoomObserver,
@@ -165,18 +175,16 @@ class TangentBrowserView : public BrowserView,
   // Called when GPUI sends an event (tab click, navigate, palette state).
   void OnGpuiEvent(const std::string& event_json);
 
-  // Push the tab strip state to GPUI (global tabs + this window's active).
+  // Push this viewport's profile-scoped tab projection and active tab to GPUI.
   void SyncTabsToGpui();
 
-  // Push the space registry to GPUI (spaces rail + active space).
-  void SyncSpacesToGpui();
-  // Pure projection of ProfileAttributesStorage. It is refreshed by storage
-  // observation, never opportunistically by a space command.
-  void SyncProfilesToGpui();
+  // BROWSER.spaces and BROWSER.profiles are process-global projections. Each
+  // has one process gateway; window methods project only per-window state.
+  static void SyncGlobalSpacesToGpui();
+  static void SyncProfilesToGpui();
+  void SyncSpaceWindowStateToGpui();
   std::vector<std::string> VisibleProfileKeysForTesting() const;
-  uint64_t profile_projection_revision_for_testing() const {
-    return profile_projection_revision_;
-  }
+  static uint64_t profile_projection_revision_for_testing();
   void InvokeDraftProfileCreationCallbackForTesting(uint64_t sheet_generation,
                                                     uint64_t draft_generation,
                                                     Profile* profile,
@@ -527,18 +535,6 @@ class TangentBrowserView : public BrowserView,
                             ProfileCreationContext context);
   static void OnProfileCreated(ProfileCreationContext context,
                                Profile* profile);
-  // ProfileAttributesStorageObserver. Every visibility/name mutation
-  // re-derives the complete disposable profile projection from storage.
-  void OnProfileAdded(const base::FilePath& profile_path) override;
-  void OnProfileWillBeRemoved(const base::FilePath& profile_path) override;
-  void OnProfileWasRemoved(const base::FilePath& profile_path,
-                           const std::u16string& profile_name) override;
-  void OnProfileNameChanged(const base::FilePath& profile_path,
-                            const std::u16string& old_profile_name) override;
-  void OnProfileSigninRequiredChanged(
-      const base::FilePath& profile_path) override;
-  void OnProfileIsOmittedChanged(const base::FilePath& profile_path) override;
-  void OnProfileProjectionAuthorityChanged();
   void HandleNavigate(const std::string& target, const std::string& input);
   // Creates a new WebContents in an explicit logical space and records that
   // attribution before remounting. New-tab ownership must never be inferred
@@ -809,6 +805,12 @@ class TangentBrowserView : public BrowserView,
 #endif
 
   bool ghost_active_ = false;
+  // BrowserView registers every TangentBrowserView with its own Browser's
+  // TabStripModel in the base constructor. Internal kSpace/kFavoritesHost
+  // Browsers have headless TangentBrowserViews (AddedToWidget calls the base
+  // implementation before its headless early return), so their inherited
+  // observation is the one owner that drives the coalesced all-window tab
+  // projection. Visible viewports never subscribe to other hosts' models.
   bool tab_strip_projection_sync_pending_ = false;
 
   // Structural keep-alive for the synchronous model detach/insert performed
@@ -870,32 +872,11 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<DisplayedLoadingObserver> displayed_loading_observer_;
   // Counts reload-classified load starts; see the testing accessor above.
   uint64_t displayed_reload_starts_ = 0;
-
-  // Space-host TabStripModels. Tangent's tabs live in permanent space-host
-  // Browsers, which have no TangentBrowserView, so NOTHING observed them: the
-  // sidebar refreshed only when some unrelated event happened to trigger a
-  // sync. That is why a materialized saved tab stayed invisible until you
-  // switched tabs, and why the reload twirl never appeared -- both read state
-  // that only a sync recomputes. Re-pointed from SyncTabsToGpui, which already
-  // enumerates every host.
-  class HostStripObserver;
-  // The single process-wide space-host subscription; see its definition.
-  static HostStripObserver& GlobalHostStripObserver();
-
-
   // A viewport observes the displayed profile's single saved-state bridge.
   // The bridge, not each window, owns the service lifecycle and normalization.
   base::ScopedObservation<TangentSavedTabBridge,
                           TangentSavedTabBridge::Observer>
       saved_tab_bridge_observation_{this};
-
-  // BROWSER.profiles is a process-global disposable projection whose sole
-  // authority is ProfileAttributesStorage. One observation per visible view
-  // is bounded by window count; pushes deduplicate in the Rust global setter.
-  base::ScopedObservation<ProfileAttributesStorage,
-                          ProfileAttributesStorageObserver>
-      profile_attributes_observation_{this};
-  uint64_t profile_projection_revision_ = 0;
 
   // The per-profile extension toolbar model this window observes for action
   // add/remove/badge/pin changes; OnToolbarActionsModelShutdown covers the

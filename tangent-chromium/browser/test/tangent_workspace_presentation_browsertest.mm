@@ -2260,15 +2260,31 @@ IN_PROC_BROWSER_TEST_F(
   // Projection freshness belongs to ProfileAttributesStorage observation, not
   // to the command callback that happened to create the first profile. Add a
   // late storage entry after every FTUX generation is closed and require an
-  // independent projection receipt.
+  // independent projection receipt. Extra visible windows and internal hosts
+  // must not multiply this process-global push.
+  ASSERT_NE(AddViewport(), nullptr);
+  ASSERT_NE(AddViewport(), nullptr);
+  base::RunLoop().RunUntilIdle();
   const uint64_t late_projection_before =
       view_->profile_projection_revision_for_testing();
+  size_t profile_pushes = 0;
+  size_t space_pushes = 0;
+  SetProfilesPushCallbackForTesting(base::BindRepeating(
+      [](size_t* count, size_t) { ++*count; }, &profile_pushes));
+  SetSpacesPushCallbackForTesting(base::BindRepeating(
+      [](size_t* count, size_t) { ++*count; }, &space_pushes));
   const base::FilePath late_path =
       created->GetPath().DirName().AppendASCII("Profile Projection Late");
   ProfileAttributesInitParams late;
   late.profile_path = late_path;
   late.profile_name = u"Late Projection";
   storage.AddProfile(std::move(late));
+  SetProfilesPushCallbackForTesting({});
+  SetSpacesPushCallbackForTesting({});
+  EXPECT_EQ(profile_pushes, 1u)
+      << "one ProfileAttributesStorage mutation has one process projection";
+  EXPECT_EQ(space_pushes, 0u)
+      << "spaces carry profile keys, never copied profile-name conclusions";
   ASSERT_TRUE(base::test::RunUntil([&] {
     return view_->profile_projection_revision_for_testing() >
            late_projection_before;
@@ -3001,14 +3017,13 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 
-// Projection cost must scale LINEARLY in windows, not quadratically.
-//
-// Every TangentBrowserView used to own its own HostStripObserver, each
-// watching every space host, while the response -- SyncTabsToAllWindows -- is
-// itself a pass over every window. So one tab change cost W observer callbacks
-// x W full projections, each serializing every tab plus favicon bytes plus the
-// extension presentation. Measured at three windows: 46 projections for one
-// added tab.
+// Projection cost must scale LINEARLY in windows, not quadratically. Every
+// internal host already owns one headless TangentBrowserView whose BrowserView
+// base observes that host's strip. Before 96f98a8, each visible viewport also
+// installed a cross-host observer, adding W event sources before the W-window
+// fan-out. Collapsing those observers hid the duplication; deleting them is
+// the structural fix. The process coalescer remains the bound on event bursts,
+// and one owning-host notification now fans out across windows exactly once.
 //
 // This measures the RATIO between one window and three rather than an absolute
 // count, because a single tab add legitimately spans a variable number of tasks
@@ -3037,8 +3052,9 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const size_t one_window = pushes_for_one_added_tab();
   ASSERT_GT(one_window, 0u) << "the baseline must actually project";
 
-  // Three viewports on the same space. Each installed its own subscription
-  // under the old design, which is where the second factor of W came from.
+  // Three viewports on the same space. None subscribes to the host model; the
+  // host's own headless view supplies the one notification and the coalesced
+  // fan-out performs one projection per viewport.
   std::vector<TangentBrowserView*> views{view_};
   for (int i = 0; i < 2; ++i) {
     TangentBrowserView* extra = AddViewport();
@@ -3064,9 +3080,286 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // Quadratic is what this has to catch: pre-fix, one window cost ~one pass per
   // observer event and three cost nine times that. The ceiling separates 9x
   // from anything the coalesced path produces.
+  LOG(INFO) << "projection scaling measurement: one_window=" << one_window
+            << " three_windows=" << three_windows;
   EXPECT_LE(three_windows, one_window * 5)
       << three_windows << " projections at three windows vs " << one_window
       << " at one: the fan-out is scaling worse than linearly";
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       GlobalSpaceCatalogPushHasOneProcessGateway) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(space_id), nullptr);
+  ASSERT_NE(AddViewport(), nullptr);
+  ASSERT_NE(AddViewport(), nullptr);
+  base::RunLoop().RunUntilIdle();
+
+  size_t pushes = 0;
+  SetSpacesPushCallbackForTesting(base::BindRepeating(
+      [](size_t* count, size_t) { ++*count; }, &pushes));
+  base::test::TestFuture<Status> renamed;
+  service_->RenameSpace(space_id, "One global projection",
+                        renamed.GetCallback());
+  ASSERT_EQ(renamed.Get(), Status::kOk);
+  base::RunLoop().RunUntilIdle();
+  SetSpacesPushCallbackForTesting({});
+  EXPECT_EQ(pushes, 1u)
+      << "one catalog revision must enter BROWSER.spaces exactly once";
+  ExpectSystemInvariants();
+}
+
+// BrowserView registers itself with its Browser's TabStripModel in its
+// constructor. The Tangent macOS factory gives every non-Guest normal Browser
+// a TangentBrowserView, including kSpace and kFavoritesHost Browsers; the
+// internal host only returns after BrowserView::AddedToWidget has run. Thus
+// each host's own view is the single projection-freshness observer. Visible
+// viewports never subscribe across host/profile boundaries.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       HostViewObservationCoversEveryHostProfileScope) {
+  const std::string visible_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* visible_host = AddBoundSpace(visible_space_id);
+  ASSERT_NE(visible_host, nullptr);
+  const std::string visible_tab_id =
+      AddTab(visible_host, /*foreground=*/true);
+  SelectSpace(visible_space_id);
+  SelectTab(visible_tab_id);
+
+  const std::string hidden_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* hidden_regular_host = AddBoundSpace(hidden_space_id);
+  ASSERT_NE(hidden_regular_host, nullptr);
+  ASSERT_NE(service_->CommittedSpaceId(view_->viewport_id()), hidden_space_id);
+  for (int i = 0; i < 3; ++i) {
+    AddTab(hidden_regular_host, /*foreground=*/false);
+  }
+  base::RunLoop().RunUntilIdle();
+
+  Browser* incognito = CreateIncognitoBrowser(browser()->profile());
+  ASSERT_NE(incognito, nullptr);
+  ASSERT_TRUE(incognito->profile()->IsOffTheRecord());
+  BrowserView* incognito_browser_view =
+      BrowserView::GetBrowserViewForBrowser(incognito);
+  ASSERT_NE(incognito_browser_view, nullptr);
+  auto* incognito_view =
+      views::AsViewClass<TangentBrowserView>(incognito_browser_view);
+  ASSERT_NE(incognito_view, nullptr);
+  incognito_view->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+
+  const std::string ephemeral_space_id =
+      service_->CommittedSpaceId(incognito_view->viewport_id());
+  ASSERT_FALSE(ephemeral_space_id.empty());
+  Browser* ephemeral_host = service_->SpaceHostBrowser(ephemeral_space_id);
+  ASSERT_EQ(ephemeral_host, incognito);
+
+  Browser* favorites_host =
+      TangentPresenterManager::GetInstance()->GetOrCreateFavoritesBrowser(
+          browser()->profile());
+  ASSERT_NE(favorites_host, nullptr);
+  AddTab(favorites_host, /*foreground=*/false);
+
+  // A default-profile-only implementation is the strongest partial fix that
+  // the original two-window test would miss. Bind both host kinds for a
+  // second loaded durable profile and require the same owning-view route.
+  base::test::TestFuture<Profile*> profile_created;
+  ProfileManager::CreateMultiProfileAsync(u"Host Observation Scope",
+                                          /*icon_index=*/0,
+                                          /*is_hidden=*/false,
+                                          profile_created.GetCallback());
+  Profile* secondary_profile = profile_created.Get();
+  ASSERT_NE(secondary_profile, nullptr);
+  const std::string secondary_profile_key =
+      secondary_profile->GetBaseName().AsUTF8Unsafe();
+  const std::string secondary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  base::test::TestFuture<Status> secondary_added;
+  service_->AddSpace(secondary_space_id, secondary_profile_key,
+                     "Second profile space", "", /*theme_colors=*/{},
+                     /*theme_grain=*/0.0, /*theme_appearance=*/0,
+                     /*theme_translucency=*/0.0,
+                     secondary_added.GetCallback());
+  ASSERT_EQ(secondary_added.Get(), Status::kOk);
+  std::optional<TangentPresenterManager::RegisteredSpaceHost>
+      secondary_registered =
+          TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
+              secondary_space_id, secondary_profile);
+  ASSERT_TRUE(secondary_registered);
+  Browser* secondary_space_host = secondary_registered->browser.get();
+  ASSERT_NE(secondary_space_host, nullptr);
+  base::test::TestFuture<Status> secondary_bound;
+  service_->BindHost(secondary_space_id, secondary_profile_key,
+                     secondary_registered->handle,
+                     secondary_bound.GetCallback());
+  ASSERT_EQ(secondary_bound.Get(), Status::kOk);
+  AddTab(secondary_space_host, /*foreground=*/false);
+  AddTab(secondary_space_host, /*foreground=*/false);
+  Browser* secondary_favorites_host =
+      TangentPresenterManager::GetInstance()->GetOrCreateFavoritesBrowser(
+          secondary_profile);
+  ASSERT_NE(secondary_favorites_host, nullptr);
+  AddTab(secondary_favorites_host, /*foreground=*/false);
+  base::RunLoop().RunUntilIdle();
+
+  // Every authority-visible space host has a TangentBrowserView. Permanent
+  // hosts are headless; the ephemeral host is its visible Incognito viewport.
+  for (const auto& [space_id, host] : service_->LiveSpaceHosts()) {
+    ASSERT_NE(host, nullptr) << space_id;
+    BrowserView* host_browser_view =
+        BrowserView::GetBrowserViewForBrowser(host);
+    ASSERT_NE(host_browser_view, nullptr) << space_id;
+    auto* host_view =
+        views::AsViewClass<TangentBrowserView>(host_browser_view);
+    ASSERT_NE(host_view, nullptr) << space_id;
+    EXPECT_EQ(host_view->is_headless_home_browser(), IsInternalBrowser(host))
+        << space_id;
+  }
+  for (Browser* host : {favorites_host, secondary_favorites_host}) {
+    BrowserView* favorites_browser_view =
+        BrowserView::GetBrowserViewForBrowser(host);
+    ASSERT_NE(favorites_browser_view, nullptr);
+    auto* favorites_view =
+        views::AsViewClass<TangentBrowserView>(favorites_browser_view);
+    ASSERT_NE(favorites_view, nullptr);
+    EXPECT_TRUE(favorites_view->is_headless_home_browser());
+  }
+
+  const auto projected_tab_count = [](TangentBrowserView* target) {
+    size_t count = std::numeric_limits<size_t>::max();
+    SetTabsPushCallbackForTesting(base::BindRepeating(
+        [](size_t* out, size_t pushed) { *out = pushed; }, &count));
+    target->SyncTabsToGpui();
+    SetTabsPushCallbackForTesting({});
+    return count;
+  };
+  const size_t regular_tabs_before = projected_tab_count(view_);
+  const size_t ephemeral_tabs_before = projected_tab_count(incognito_view);
+  ASSERT_NE(regular_tabs_before, std::numeric_limits<size_t>::max());
+  ASSERT_NE(ephemeral_tabs_before, std::numeric_limits<size_t>::max());
+  ASSERT_GT(regular_tabs_before, ephemeral_tabs_before + 1);
+  base::RunLoop().RunUntilIdle();
+
+  const auto notify_and_expect_projection =
+      [](TabStripModel* model, size_t expected_tabs, const char* failure) {
+        ASSERT_NE(model, nullptr);
+        ASSERT_GT(model->count(), 0);
+        bool saw_projection = false;
+        SetTabsPushCallbackForTesting(base::BindRepeating(
+            [](size_t expected, bool* saw, size_t pushed) {
+              *saw = *saw || pushed == expected;
+            },
+            expected_tabs, &saw_projection));
+        model->NotifyTabChanged(model->GetTabAtIndex(model->count() - 1),
+                                TabChangeType::kAll);
+        base::RunLoop().RunUntilIdle();
+        SetTabsPushCallbackForTesting({});
+        EXPECT_TRUE(saw_projection) << failure;
+      };
+
+  // Incognito syncs last, then durable and favorites-host OnTabChangedAt
+  // notifications must still enter the fan-out through their own headless
+  // views. No process-global watched set exists for a viewport to replace.
+  view_->SyncTabsToGpui();
+  incognito_view->SyncTabsToGpui();
+  base::RunLoop().RunUntilIdle();
+  notify_and_expect_projection(
+      hidden_regular_host->tab_strip_model(), regular_tabs_before,
+      "a hidden durable host's own view must project tab changes after an "
+      "Incognito viewport synced last");
+  notify_and_expect_projection(
+      favorites_host->tab_strip_model(), regular_tabs_before,
+      "a favorites host's own headless view must project tab changes");
+  notify_and_expect_projection(
+      secondary_space_host->tab_strip_model(), regular_tabs_before,
+      "a second durable profile's space-host view must project tab changes");
+  notify_and_expect_projection(
+      secondary_favorites_host->tab_strip_model(), regular_tabs_before,
+      "a second durable profile's favorites-host view must project tab "
+      "changes");
+
+  // Structural strip changes use the same owning view's deferred projection
+  // gate. Keep the original end-to-end hidden-host mutation receipt.
+  bool saw_regular_push = false;
+  SetTabsPushCallbackForTesting(base::BindRepeating(
+      [](size_t expected, bool* saw, size_t pushed) {
+        *saw = *saw || pushed == expected;
+      },
+      regular_tabs_before + 1, &saw_regular_push));
+  AddTab(hidden_regular_host, /*foreground=*/false);
+  base::RunLoop().RunUntilIdle();
+  SetTabsPushCallbackForTesting({});
+  EXPECT_TRUE(saw_regular_push)
+      << "mutating a hidden regular host after Incognito synced last must "
+         "push the regular GPUI tab projection";
+
+  bool saw_second_profile_push = false;
+  SetTabsPushCallbackForTesting(base::BindRepeating(
+      [](size_t expected, bool* saw, size_t pushed) {
+        *saw = *saw || pushed == expected;
+      },
+      regular_tabs_before + 2, &saw_second_profile_push));
+  AddTab(secondary_space_host, /*foreground=*/false);
+  base::RunLoop().RunUntilIdle();
+  SetTabsPushCallbackForTesting({});
+  EXPECT_TRUE(saw_second_profile_push)
+      << "structural adds in a second durable profile must project";
+
+  bool saw_favorites_removal_push = false;
+  SetTabsPushCallbackForTesting(base::BindRepeating(
+      [](size_t expected, bool* saw, size_t pushed) {
+        *saw = *saw || pushed == expected;
+      },
+      regular_tabs_before + 1, &saw_favorites_removal_push));
+  secondary_favorites_host->tab_strip_model()->CloseWebContentsAt(
+      0, CLOSE_NONE);
+  base::RunLoop().RunUntilIdle();
+  SetTabsPushCallbackForTesting({});
+  EXPECT_TRUE(saw_favorites_removal_push)
+      << "structural removals in a second-profile favorites host must project";
+
+  bool saw_replacement_push = false;
+  SetTabsPushCallbackForTesting(base::BindRepeating(
+      [](size_t expected, bool* saw, size_t pushed) {
+        *saw = *saw || pushed == expected;
+      },
+      regular_tabs_before + 1, &saw_replacement_push));
+  std::unique_ptr<content::WebContents> replacement =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(secondary_profile));
+  std::unique_ptr<content::WebContents> discarded =
+      secondary_space_host->tab_strip_model()->DiscardWebContentsAt(
+          0, std::move(replacement));
+  ASSERT_NE(discarded, nullptr);
+  base::RunLoop().RunUntilIdle();
+  SetTabsPushCallbackForTesting({});
+  EXPECT_TRUE(saw_replacement_push)
+      << "kReplaced in a second durable profile must project";
+
+  // Reverse the order. The ephemeral Browser's visible Incognito view owns
+  // its strip observation just as each internal host's headless view owns its
+  // own; a regular viewport's last projection cannot affect either route.
+  incognito_view->SyncTabsToGpui();
+  view_->SyncTabsToGpui();
+  base::RunLoop().RunUntilIdle();
+  notify_and_expect_projection(
+      ephemeral_host->tab_strip_model(), ephemeral_tabs_before,
+      "the Incognito host view must project tab changes after a regular "
+      "viewport synced last");
+  bool saw_ephemeral_push = false;
+  SetTabsPushCallbackForTesting(base::BindRepeating(
+      [](size_t expected, bool* saw, size_t pushed) {
+        *saw = *saw || pushed == expected;
+      },
+      ephemeral_tabs_before + 1, &saw_ephemeral_push));
+  AddTab(ephemeral_host, /*foreground=*/false);
+  base::RunLoop().RunUntilIdle();
+  SetTabsPushCallbackForTesting({});
+  EXPECT_TRUE(saw_ephemeral_push)
+      << "mutating the ephemeral host after a regular viewport synced last "
+         "must push the Incognito GPUI tab projection";
   ExpectSystemInvariants();
 }
 

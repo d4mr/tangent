@@ -126,6 +126,10 @@ void SetBackingScaleCallbackForTesting(
     base::RepeatingCallback<void(double)> callback);
 void SetTabsPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
+void SetSpacesPushCallbackForTesting(
+    base::RepeatingCallback<void(size_t)> callback);
+void SetProfilesPushCallbackForTesting(
+    base::RepeatingCallback<void(size_t)> callback);
 
 // While the palette overlay is open, the GPUI host NSView captures mouse
 // events itself (the web-content NSView underneath would swallow clicks on
@@ -201,7 +205,6 @@ struct GpuiSpaceInfo {
   std::string name;
   std::string icon;
   std::string profile_id;
-  std::string profile_name;
   // Per-space theme: up to 3 seed colors packed 0xRRGGBBAA (0 = unset;
   // all-unset falls back to the default dark theme), grain/translucency 0..1,
   // and appearance (0 = dark, 1 = light).
