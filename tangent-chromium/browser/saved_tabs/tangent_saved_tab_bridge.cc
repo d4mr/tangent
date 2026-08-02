@@ -186,9 +186,9 @@ TangentSavedTabBridge::~TangentSavedTabBridge() = default;
 void TangentSavedTabBridge::AddObserver(Observer* observer) {
   observers_.AddObserver(observer);
   if (ready()) {
-    observer->OnTangentSavedTabsChanged();
+    observer->OnTangentSavedTabsChanged(this);
   } else if (state_ == State::kDestroyed) {
-    observer->OnTangentSavedTabsDestroyed();
+    observer->OnTangentSavedTabsDestroyed(this);
   }
 }
 
@@ -751,7 +751,7 @@ void TangentSavedTabBridge::BookmarkModelBeingDeleted() {
   model_ = nullptr;
   state_ = State::kDestroyed;
   for (Observer& observer : observers_) {
-    observer.OnTangentSavedTabsDestroyed();
+    observer.OnTangentSavedTabsDestroyed(this);
   }
 }
 
@@ -1862,7 +1862,7 @@ void TangentSavedTabBridge::NotifyChanged() {
     return;
   }
   for (Observer& observer : observers_) {
-    observer.OnTangentSavedTabsChanged();
+    observer.OnTangentSavedTabsChanged(this);
   }
 }
 

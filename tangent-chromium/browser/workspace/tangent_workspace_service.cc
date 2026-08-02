@@ -1768,10 +1768,21 @@ class ProductionPresentationBackend : public workspace::PresentationBackend {
 // RebindExtensionActionsToDisplayedProfile.
 class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
  public:
+  ProductionProjectionSink() {
+    const std::string& persisted_active =
+        SpaceRegistry::GetInstance()->persisted_startup_active_space_id();
+    if (!persisted_active.empty()) {
+      last_durable_snapshot_.contents.startup_active_space_id =
+          SpaceId(persisted_active);
+    }
+  }
+
   workspace::CatalogPersistOutcome PersistCatalogMutation(
       const WorkspaceSnapshot& snapshot) override {
-    const WorkspaceSnapshot durable =
-        workspace::DurableCatalogSnapshot(snapshot);
+    const workspace::DurableCatalogSnapshot durable =
+        workspace::ProjectDurableCatalogSnapshot(
+            snapshot,
+            last_durable_snapshot_.contents.startup_active_space_id);
     std::string error;
     SpaceRegistry* registry = SpaceRegistry::GetInstance();
     if (registry->PersistSnapshotNow(durable, &error)) {
@@ -1787,10 +1798,11 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
   void Publish(const WorkspaceSnapshot& snapshot) override {
     // Persistence and profile keep-alives are write-behind projections of the
     // coordinator publication. SpaceRegistry is never read back at runtime.
-    const WorkspaceSnapshot durable =
-        workspace::DurableCatalogSnapshot(snapshot);
-    if (durable.spaces != last_durable_snapshot_.spaces ||
-        durable.viewports != last_durable_snapshot_.viewports) {
+    const workspace::DurableCatalogSnapshot durable =
+        workspace::ProjectDurableCatalogSnapshot(
+            snapshot,
+            last_durable_snapshot_.contents.startup_active_space_id);
+    if (durable.contents != last_durable_snapshot_.contents) {
       SpaceRegistry::GetInstance()->ProjectSnapshot(durable);
       last_durable_snapshot_ = durable;
     }
@@ -1898,7 +1910,7 @@ class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
   }
 
   WorkspaceSnapshot last_snapshot_;
-  WorkspaceSnapshot last_durable_snapshot_;
+  workspace::DurableCatalogSnapshot last_durable_snapshot_;
 };
 
 // Deterministic discard for an invalid/duplicate restored internal host, off

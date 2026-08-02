@@ -427,7 +427,7 @@ void tangent_gpui_window_set_active_tab(void* window,
                                         const uint8_t* tab_id,
                                         const char* profile_key);
 
-/* Set the space ONE window is showing (16 UUID bytes). */
+/* Set the space ONE window is showing (16 UUID bytes); NULL clears it. */
 void tangent_gpui_window_set_active_space(void* window,
                                           const uint8_t* space_id);
 /* Commit/clear the sole ephemeral space projection for this window.

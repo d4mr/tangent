@@ -731,6 +731,9 @@ base::NoDestructor<base::RepeatingCallback<void(double)>>
     g_backing_scale_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(size_t)>>
     g_tabs_push_callback_for_testing;
+base::NoDestructor<
+    base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>>
+    g_saved_tabs_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(size_t)>>
     g_spaces_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(size_t)>>
@@ -1894,6 +1897,13 @@ void SetTabsPushCallbackForTesting(
   *g_tabs_push_callback_for_testing = std::move(callback);
 }
 
+void SetSavedTabsPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>
+        callback) {
+  CHECK_IS_TEST();
+  *g_saved_tabs_push_callback_for_testing = std::move(callback);
+}
+
 void SetSpacesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback) {
   CHECK_IS_TEST();
@@ -2016,6 +2026,9 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
   if (!handle || !g_api.window_set_saved_tabs) {
     return;
   }
+  if (*g_saved_tabs_push_callback_for_testing) {
+    g_saved_tabs_push_callback_for_testing->Run(tabs);
+  }
 
   // Keep the string backing alive for the duration of the FFI call (Rust
   // copies during the call); point the FFI structs at it.
@@ -2124,7 +2137,7 @@ void SetReadingListGpuiMac(
 }
 
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
-  if (handle && g_api.window_set_active_space && space_id) {
+  if (handle && g_api.window_set_active_space) {
     g_api.window_set_active_space(reinterpret_cast<void*>(handle), space_id);
   }
 }

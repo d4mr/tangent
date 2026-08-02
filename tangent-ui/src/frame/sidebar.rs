@@ -1957,7 +1957,7 @@ impl SidebarView {
                         // its zone — the grid renders the dragged tile AT
                         // the slot, dimmed, so the tiles reflow live to the
                         // committed arrangement.
-                        ui.favorite_insert_slot.and_then(|slot| {
+                        ui.favorite_insert_slot.map(|slot| {
                             let identity = match &drag.identity {
                                 crate::state::DragIdentity::Live(key) => {
                                     crate::state::FavoriteTile::Live(key.clone())
@@ -1966,7 +1966,7 @@ impl SidebarView {
                                     crate::state::FavoriteTile::Saved(key.clone())
                                 }
                             };
-                            Some((identity, slot))
+                            (identity, slot)
                         }),
                     ),
                 ),
@@ -2737,8 +2737,8 @@ impl Render for SidebarView {
             if self.tabs_seeded {
                 let arrivals: Vec<crate::state::TabKey> = current
                     .iter()
-                    .cloned()
                     .filter(|id| !self.known_tab_ids.contains(id))
+                    .cloned()
                     .collect();
                 if arrivals.len() <= 8 {
                     for id in arrivals {
@@ -2751,8 +2751,8 @@ impl Render for SidebarView {
                 let departures: Vec<crate::state::TabKey> = self
                     .known_tab_ids
                     .iter()
-                    .cloned()
                     .filter(|id| !current.contains(id))
+                    .cloned()
                     .collect();
                 if departures.len() <= 8 {
                     for id in departures {

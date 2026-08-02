@@ -2458,15 +2458,23 @@ TEST_F(WorkspaceCoordinatorTest,
   CompleteSelectionWithHost(HostHandle(2));
   coordinator.SetFocusedViewport(Viewport(1));
   std::string error;
-  ASSERT_TRUE(
-      registry->PersistSnapshotNow(coordinator.state().Snapshot(), &error))
+  DurableCatalogSnapshot last_durable = ProjectDurableCatalogSnapshot(
+      coordinator.state().Snapshot());
+  ASSERT_TRUE(registry->PersistSnapshotNow(last_durable, &error))
       << error;
   projections.persist_hook = base::BindRepeating(
-      [](SpaceRegistry* registry, const WorkspaceSnapshot& snapshot) {
+      [](SpaceRegistry* registry, DurableCatalogSnapshot* last_durable,
+         const WorkspaceSnapshot& snapshot) {
         std::string error;
-        return registry->PersistSnapshotNow(snapshot, &error);
+        DurableCatalogSnapshot candidate = ProjectDurableCatalogSnapshot(
+            snapshot, last_durable->contents.startup_active_space_id);
+        if (!registry->PersistSnapshotNow(candidate, &error)) {
+          return false;
+        }
+        *last_durable = std::move(candidate);
+        return true;
       },
-      registry.get());
+      registry.get(), &last_durable);
 
   std::optional<CreateSpaceOutcome> created;
   coordinator.CreateSpaceForViewport(

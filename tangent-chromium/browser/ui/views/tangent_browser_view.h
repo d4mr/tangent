@@ -91,7 +91,6 @@ class TangentContentFrameCapturer;
 //   profiles; sealed viewports receive only their ephemeral host.
 class TangentBrowserView : public BrowserView,
                            public ui::SimpleMenuModel::Delegate,
-                           public TangentSavedTabBridge::Observer,
                            public GpuiEventSink,
                            public zoom::ZoomObserver,
                            public ToolbarActionsModel::Observer {
@@ -724,12 +723,6 @@ class TangentBrowserView : public BrowserView,
   bool IsCommandIdEnabled(int command_id) const override;
   void ExecuteCommand(int command_id, int event_flags) override;
 
-  // TangentSavedTabBridge::Observer. The profile bridge is the sole observer
-  // of Chromium's BookmarkModel Tangent subtree; views receive invalidations
-  // only.
-  void OnTangentSavedTabsChanged() override;
-  void OnTangentSavedTabsDestroyed() override;
-
   // ToolbarActionsModel::Observer: extension toolbar actions changed (added,
   // removed, badge/icon updated, or the pinned set changed) — re-push the GPUI
   // action strip. OnToolbarActionsModelShutdown drops the observed pointer.
@@ -878,12 +871,6 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<DisplayedLoadingObserver> displayed_loading_observer_;
   // Counts reload-classified load starts; see the testing accessor above.
   uint64_t displayed_reload_starts_ = 0;
-  // A viewport observes the displayed profile's single saved-state bridge.
-  // The bridge, not each window, owns the service lifecycle and normalization.
-  base::ScopedObservation<TangentSavedTabBridge,
-                          TangentSavedTabBridge::Observer>
-      saved_tab_bridge_observation_{this};
-
   // The per-profile extension toolbar model this window observes for action
   // add/remove/badge/pin changes; OnToolbarActionsModelShutdown covers the
   // reverse (model-first) order.

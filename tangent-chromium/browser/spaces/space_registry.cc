@@ -219,15 +219,15 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
 
 bool ParsedCatalogMatchesSnapshot(
     const SpaceRegistry::LoadedCatalog& parsed,
-    const workspace::WorkspaceSnapshot& snapshot,
+    const workspace::DurableCatalogSnapshot& snapshot,
     std::string_view startup_active_space_id) {
   if (parsed.startup_active_space_id != startup_active_space_id ||
-      parsed.spaces.size() != snapshot.spaces.size()) {
+      parsed.spaces.size() != snapshot.contents.spaces.size()) {
     return false;
   }
-  for (size_t index = 0; index < snapshot.spaces.size(); ++index) {
+  for (size_t index = 0; index < snapshot.contents.spaces.size(); ++index) {
     const Space& loaded = parsed.spaces[index];
-    const workspace::SpaceRecord& expected = snapshot.spaces[index];
+    const workspace::SpaceSeed& expected = snapshot.contents.spaces[index];
     if (UuidToString(loaded.id) != expected.id.value() ||
         loaded.profile_key != expected.profile_key.value() ||
         loaded.name != expected.name || loaded.icon != expected.icon ||
@@ -517,36 +517,29 @@ void SpaceRegistry::OnProfileManagerDestroying() {
 }
 
 void SpaceRegistry::ProjectSnapshot(
-    const workspace::WorkspaceSnapshot& snapshot) {
+    const workspace::DurableCatalogSnapshot& snapshot) {
+  ++project_snapshot_call_count_for_testing_;
   projected_profile_keys_.clear();
-  std::set<std::string> catalog_ids;
-  for (const workspace::SpaceRecord& space : snapshot.spaces) {
+  for (const workspace::SpaceSeed& space : snapshot.contents.spaces) {
     projected_profile_keys_.insert(space.profile_key.value());
-    catalog_ids.insert(space.id.value());
   }
-  for (const workspace::ViewportRecord& viewport : snapshot.viewports) {
-    if (viewport.focused && viewport.committed_space_id) {
-      startup_active_space_id_ = viewport.committed_space_id->value();
-      break;
-    }
-  }
-  if (!catalog_ids.contains(startup_active_space_id_)) {
-    startup_active_space_id_ = snapshot.spaces.empty()
-                                   ? std::string()
-                                   : snapshot.spaces.front().id.value();
-  }
+  startup_active_space_id_ = snapshot.contents.startup_active_space_id
+                                 ? snapshot.contents.startup_active_space_id
+                                       ->value()
+                                 : std::string();
   UpdateProfileKeepAlives();
-  if (snapshot.revision == synchronously_persisted_revision_) {
+  if (snapshot.source_revision == synchronously_persisted_revision_) {
     pending_snapshot_.reset();
     persistence_attempts_ = 1;
-    persistence_receipt_ = {PersistenceStatus::kClean, snapshot.revision, 1,
-                            std::string()};
+    persistence_receipt_ = {PersistenceStatus::kClean,
+                            snapshot.source_revision, 1, std::string()};
     return;
   }
-  pending_snapshot_ = std::make_unique<workspace::WorkspaceSnapshot>(snapshot);
+  pending_snapshot_ =
+      std::make_unique<workspace::DurableCatalogSnapshot>(snapshot);
   persistence_attempts_ = 0;
-  persistence_receipt_ = {PersistenceStatus::kDirty, snapshot.revision, 0,
-                          std::string()};
+  persistence_receipt_ = {PersistenceStatus::kDirty,
+                          snapshot.source_revision, 0, std::string()};
   if (persistence_retry_timer_.IsRunning()) {
     persistence_retry_timer_.Stop();
     persistence_write_pending_ = false;
@@ -558,32 +551,17 @@ void SpaceRegistry::ProjectSnapshot(
 }
 
 bool SpaceRegistry::PersistSnapshotNow(
-    const workspace::WorkspaceSnapshot& snapshot,
+    const workspace::DurableCatalogSnapshot& snapshot,
     std::string* error) {
   const std::string previous_active_space_id = startup_active_space_id_;
   std::set<std::string> candidate_profile_keys;
-  std::set<std::string> catalog_ids;
-  for (const workspace::SpaceRecord& space : snapshot.spaces) {
+  for (const workspace::SpaceSeed& space : snapshot.contents.spaces) {
     candidate_profile_keys.insert(space.profile_key.value());
-    catalog_ids.insert(space.id.value());
   }
-  // The startup hint is historical focus, not catalog order. A synchronous
-  // catalog commit while the app is deactivated must preserve the previous
-  // valid choice exactly like ProjectSnapshot's write-behind path.
   std::string candidate_active_space_id =
-      catalog_ids.contains(previous_active_space_id) ? previous_active_space_id
-                                                     : std::string();
-  for (const workspace::ViewportRecord& viewport : snapshot.viewports) {
-    if (viewport.focused && viewport.committed_space_id) {
-      candidate_active_space_id = viewport.committed_space_id->value();
-      break;
-    }
-  }
-  if (!catalog_ids.contains(candidate_active_space_id)) {
-    candidate_active_space_id = snapshot.spaces.empty()
-                                    ? std::string()
-                                    : snapshot.spaces.front().id.value();
-  }
+      snapshot.contents.startup_active_space_id
+          ? snapshot.contents.startup_active_space_id->value()
+          : std::string();
 
   // Save serializes startup_active_space_id_; expose the candidate only for
   // the duration of this checked write and restore the previous durable
@@ -591,8 +569,8 @@ bool SpaceRegistry::PersistSnapshotNow(
   startup_active_space_id_ = std::move(candidate_active_space_id);
   if (!Save(snapshot, error)) {
     startup_active_space_id_ = previous_active_space_id;
-    persistence_receipt_ = {PersistenceStatus::kFailed, snapshot.revision, 1,
-                            *error};
+    persistence_receipt_ = {PersistenceStatus::kFailed,
+                            snapshot.source_revision, 1, *error};
     return false;
   }
 
@@ -602,10 +580,10 @@ bool SpaceRegistry::PersistSnapshotNow(
   persistence_write_pending_ = false;
   pending_snapshot_.reset();
   projected_profile_keys_ = std::move(candidate_profile_keys);
-  synchronously_persisted_revision_ = snapshot.revision;
+  synchronously_persisted_revision_ = snapshot.source_revision;
   persistence_attempts_ = 1;
-  persistence_receipt_ = {PersistenceStatus::kClean, snapshot.revision, 1,
-                          std::string()};
+  persistence_receipt_ = {PersistenceStatus::kClean,
+                          snapshot.source_revision, 1, std::string()};
   UpdateProfileKeepAlives();
   return true;
 }
@@ -633,8 +611,8 @@ void SpaceRegistry::FlushPendingSnapshot() {
   std::string error;
   if (Save(*pending_snapshot_, &error)) {
     persistence_receipt_ = {PersistenceStatus::kClean,
-                            pending_snapshot_->revision, persistence_attempts_,
-                            std::string()};
+                            pending_snapshot_->source_revision,
+                            persistence_attempts_, std::string()};
     pending_snapshot_.reset();
     return;
   }
@@ -642,8 +620,8 @@ void SpaceRegistry::FlushPendingSnapshot() {
   persistence_receipt_ = {persistence_attempts_ < kMaxPersistenceAttempts
                               ? PersistenceStatus::kRetrying
                               : PersistenceStatus::kFailed,
-                          pending_snapshot_->revision, persistence_attempts_,
-                          error};
+                          pending_snapshot_->source_revision,
+                          persistence_attempts_, error};
   if (persistence_attempts_ < kMaxPersistenceAttempts) {
     ScheduleFlush(kPersistenceRetryDelays[persistence_attempts_ - 1]);
     return;
@@ -701,7 +679,7 @@ void SpaceRegistry::Load() {
   startup_active_space_id_ = std::move(catalog.startup_active_space_id);
 }
 
-bool SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot,
+bool SpaceRegistry::Save(const workspace::DurableCatalogSnapshot& snapshot,
                          std::string* error) {
   base::FilePath path = StoragePath();
   if (path.empty()) {
@@ -716,7 +694,7 @@ bool SpaceRegistry::Save(const workspace::WorkspaceSnapshot& snapshot,
   }
 
   base::ListValue spaces;
-  for (const workspace::SpaceRecord& space : snapshot.spaces) {
+  for (const workspace::SpaceSeed& space : snapshot.contents.spaces) {
     base::DictValue entry;
     entry.Set("id", space.id.value());
     entry.Set("name", space.name);

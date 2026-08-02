@@ -898,9 +898,55 @@ ffi_window_list_setter! {
     }
 }
 
-/// Set the space ONE window is showing. Hand-written because a host-only
-/// selection must also notify the BrowserFrame-owned draft controller after
-/// the WindowState borrow is released.
+fn apply_active_space_projection(
+    state: &mut WindowState,
+    new_id: Option<uuid::Uuid>,
+) -> Option<uuid::Uuid> {
+    let old_id = state.active_space_id;
+    let Some(new_id) = new_id else {
+        state.active_space_id = None;
+        // A transition to no committed space has no destination surface.
+        // Retaining either animation mirror would keep the deleted identity
+        // reachable after the authoritative projection cleared it.
+        state.space_slide = None;
+        state.suppress_space_slide_for = None;
+        return old_id;
+    };
+    if old_id != Some(new_id) {
+        // Swipe-commit suppression: a matching push means the continuous
+        // gesture already moved the sheet.
+        let swipe_committed = state.suppress_space_slide_for == Some(new_id);
+        if swipe_committed {
+            state.suppress_space_slide_for = None;
+        }
+        if let Some(old_id) = old_id
+            && !swipe_committed
+        {
+            let dir = BROWSER.with(|browser| {
+                let browser = browser.borrow();
+                let pos = |id: uuid::Uuid| browser.spaces.iter().position(|space| space.id == id);
+                match (pos(old_id), pos(new_id)) {
+                    (Some(from), Some(to)) if to > from => 1.0,
+                    (Some(from), Some(to)) if to < from => -1.0,
+                    _ => 0.0,
+                }
+            });
+            if dir != 0.0 {
+                state.space_slide = Some(SpaceSlide::new(
+                    dir,
+                    SpaceSlideSurface::Space,
+                    SpaceSlideSurface::Space,
+                ));
+            }
+        }
+        state.active_space_id = Some(new_id);
+    }
+    old_id
+}
+
+/// Set or clear the space ONE window is showing. Hand-written because a
+/// host-only selection must also notify the BrowserFrame-owned draft
+/// controller after the WindowState borrow is released.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
     handle: *mut c_void,
@@ -913,62 +959,33 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
             let Some(handle) = window_from(handle) else {
                 return;
             };
-            if space_id.is_null() {
-                return;
-            }
-            let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
-            let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-            let new_id = bytes_to_uuid(id);
+            let new_id = if space_id.is_null() {
+                None
+            } else {
+                let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
+                let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+                Some(bytes_to_uuid(id))
+            };
             let old_id = {
                 let mut state = handle.state.borrow_mut();
-                let old_id = state.active_space_id;
-                if old_id != Some(new_id) {
-                    // Swipe-commit suppression: a matching push means the
-                    // continuous gesture already moved the sheet.
-                    let swipe_committed = state.suppress_space_slide_for == Some(new_id);
-                    if swipe_committed {
-                        state.suppress_space_slide_for = None;
-                    }
-                    if let Some(old_id) = old_id
-                        && !swipe_committed
-                    {
-                        let dir = BROWSER.with(|browser| {
-                            let browser = browser.borrow();
-                            let pos = |id: uuid::Uuid| {
-                                browser.spaces.iter().position(|space| space.id == id)
-                            };
-                            match (pos(old_id), pos(new_id)) {
-                                (Some(from), Some(to)) if to > from => 1.0,
-                                (Some(from), Some(to)) if to < from => -1.0,
-                                _ => 0.0,
-                            }
-                        });
-                        if dir != 0.0 {
-                            state.space_slide = Some(SpaceSlide::new(
-                                dir,
-                                SpaceSlideSurface::Space,
-                                SpaceSlideSurface::Space,
-                            ));
-                        }
-                    }
-                    state.active_space_id = Some(new_id);
-                }
-                old_id
+                apply_active_space_projection(&mut state, new_id)
             };
             // The callback also receives same-space confirmations. A failed
             // requested switch republishes the unchanged committed space; that
             // receipt resolves an inert draft-exit snapshot back to the current
             // space instead of leaving it presented indefinitely.
-            let gpui_window = handle.gpui_window;
-            frame::run_or_defer(move || {
-                frame::with_app(|cx| {
-                    gpui_window
-                        .update(cx, |frame, _, cx| {
-                            frame.on_active_space_pushed(old_id, new_id, cx)
-                        })
-                        .ok();
+            if let Some(new_id) = new_id {
+                let gpui_window = handle.gpui_window;
+                frame::run_or_defer(move || {
+                    frame::with_app(|cx| {
+                        gpui_window
+                            .update(cx, |frame, _, cx| {
+                                frame.on_active_space_pushed(old_id, new_id, cx)
+                            })
+                            .ok();
+                    });
                 });
-            });
+            }
             // Repaint even on a same-space push.
             frame::notify_window(&handle);
         },
@@ -2135,6 +2152,33 @@ mod scoped_identity_ingress_tests {
             ))
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod active_space_ingress_tests {
+    use super::*;
+
+    #[test]
+    fn absent_projection_clears_deleted_space_and_animation_mirrors() {
+        let deleted = uuid::Uuid::from_u128(0xA);
+        let pending = uuid::Uuid::from_u128(0xB);
+        let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
+        state.active_space_id = Some(deleted);
+        state.space_slide = Some(SpaceSlide::new(
+            1.0,
+            SpaceSlideSurface::Space,
+            SpaceSlideSurface::Space,
+        ));
+        state.suppress_space_slide_for = Some(pending);
+
+        assert_eq!(
+            apply_active_space_projection(&mut state, None),
+            Some(deleted)
+        );
+        assert_eq!(state.active_space_id, None);
+        assert!(state.space_slide.is_none());
+        assert_eq!(state.suppress_space_slide_for, None);
     }
 }
 

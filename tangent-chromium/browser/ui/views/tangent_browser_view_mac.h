@@ -32,6 +32,7 @@ namespace tangent {
 
 class TangentBrowserView;
 enum class SpaceSelectionRequestOutcome : uint8_t;
+struct GpuiSavedTabInfo;
 
 // Per-window tab projection row. A window receives the loaded profile domains
 // it may render; which tab is active is independently per-window.
@@ -131,6 +132,9 @@ void SetBackingScaleCallbackForTesting(
     base::RepeatingCallback<void(double)> callback);
 void SetTabsPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
+void SetSavedTabsPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::vector<GpuiSavedTabInfo>&)>
+        callback);
 void SetSpacesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
 void SetProfilesPushCallbackForTesting(

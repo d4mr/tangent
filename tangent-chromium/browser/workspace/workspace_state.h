@@ -228,10 +228,31 @@ struct WorkspaceSnapshot {
                          const WorkspaceSnapshot&) = default;
 };
 
-// The only snapshot shape permitted to cross a durable projection boundary.
-// Ephemeral spaces and their owning viewports are absent rather than encoded
-// as a second on-disk lifetime mode.
-WorkspaceSnapshot DurableCatalogSnapshot(const WorkspaceSnapshot& snapshot);
+// Exact JSON content accepted by the catalog persistence boundary. Runtime
+// SpaceRecord/ViewportRecord fields cannot enter this type: a durable row is
+// the existing bootstrap DTO, and viewport presentation reduces to the one
+// active-space hint that actually reaches disk.
+struct DurableCatalogContents {
+  std::vector<SpaceSeed> spaces;
+  std::optional<SpaceId> startup_active_space_id;
+
+  friend bool operator==(const DurableCatalogContents&,
+                         const DurableCatalogContents&) = default;
+};
+
+struct DurableCatalogSnapshot {
+  // Publication metadata used only for persistence receipts/retry ordering.
+  // It is deliberately outside DurableCatalogContents equality.
+  uint64_t source_revision = 0;
+  DurableCatalogContents contents;
+};
+
+// Projects exact persisted content. When no viewport is focused, the previous
+// valid startup hint is retained; if it no longer names a durable row, the
+// first durable space is the deterministic fallback used by the loader.
+DurableCatalogSnapshot ProjectDurableCatalogSnapshot(
+    const WorkspaceSnapshot& snapshot,
+    std::optional<SpaceId> previous_startup_active_space_id = std::nullopt);
 
 struct BeginSelectionResult {
   Status status = Status::kInvalidArgument;

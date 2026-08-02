@@ -99,14 +99,34 @@ TEST(WorkspaceStateTest, InitializeCatalogIsAtomicOrderedAndOneShot) {
   EXPECT_EQ(state.Snapshot(), snapshot);
   ExpectValid(state);
 
-  WorkspaceState rejected;
-  EXPECT_EQ(rejected.InitializeCatalog({}), Status::kInvalidArgument);
-  EXPECT_TRUE(rejected.Snapshot().spaces.empty());
+  WorkspaceState duplicate_ids;
   EXPECT_EQ(
-      rejected.InitializeCatalog({Seed(1, 1, "A"), Seed(1, 2, "duplicate")}),
+      duplicate_ids.InitializeCatalog(
+          {Seed(1, 1, "A"), Seed(1, 2, "duplicate")}),
       Status::kAlreadyExists);
-  EXPECT_TRUE(rejected.Snapshot().spaces.empty());
-  EXPECT_EQ(rejected.revision(), 0u);
+  EXPECT_TRUE(duplicate_ids.Snapshot().spaces.empty());
+  EXPECT_EQ(duplicate_ids.revision(), 0u);
+  ExpectValid(duplicate_ids);
+  EXPECT_EQ(duplicate_ids.InitializeCatalog({Seed(1, 1, "valid retry")}),
+            Status::kOk)
+      << "duplicate ids must not consume the one-shot initialization";
+  EXPECT_EQ(duplicate_ids.revision(), 1u);
+  ASSERT_EQ(duplicate_ids.Snapshot().spaces.size(), 1u);
+  ExpectValid(duplicate_ids);
+}
+
+TEST(WorkspaceStateTest, InitializeCatalogAcceptsEmptyCatalog) {
+  WorkspaceState state;
+
+  EXPECT_EQ(state.InitializeCatalog({}), Status::kOk);
+  EXPECT_EQ(state.revision(), 1u);
+  EXPECT_TRUE(state.Snapshot().spaces.empty());
+  ExpectValid(state);
+
+  EXPECT_EQ(state.InitializeCatalog({}), Status::kAlreadyExists);
+  EXPECT_EQ(state.revision(), 1u);
+  EXPECT_TRUE(state.Snapshot().spaces.empty());
+  ExpectValid(state);
 }
 
 TEST(WorkspaceStateTest, CatalogMutationsPreserveExplicitRailOrder) {
@@ -862,27 +882,32 @@ TEST(WorkspaceStateTest,
      DurableCatalogSnapshotOmitsEphemeralSpaceAndOwner) {
   WorkspaceState state;
   ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2), /*sealed_ephemeral=*/true),
             Status::kOk);
 
-  const WorkspaceSnapshot before_open =
-      DurableCatalogSnapshot(state.Snapshot());
-  ASSERT_EQ(before_open.viewports.size(), 1u);
-  EXPECT_EQ(before_open.viewports[0].id, Viewport(1));
+  const DurableCatalogSnapshot before_open =
+      ProjectDurableCatalogSnapshot(state.Snapshot(), Space(2));
+  ASSERT_EQ(before_open.contents.spaces.size(), 2u);
+  EXPECT_EQ(before_open.contents.spaces[0].id, Space(1));
+  EXPECT_EQ(before_open.contents.startup_active_space_id, Space(2));
 
   ASSERT_EQ(state.CreateEphemeralSpaceForViewport(
-                Space(2), Profile(2), Viewport(2), HostHandle(8)),
+                Space(3), Profile(2), Viewport(2), HostHandle(8)),
             Status::kOk);
 
   const WorkspaceSnapshot runtime = state.Snapshot();
-  ASSERT_EQ(runtime.spaces.size(), 2u);
+  ASSERT_EQ(runtime.spaces.size(), 3u);
   ASSERT_EQ(runtime.viewports.size(), 2u);
-  const WorkspaceSnapshot durable = DurableCatalogSnapshot(runtime);
-  ASSERT_EQ(durable.spaces.size(), 1u);
-  EXPECT_EQ(durable.spaces[0].id, Space(1));
-  ASSERT_EQ(durable.viewports.size(), 1u);
-  EXPECT_EQ(durable.viewports[0].id, Viewport(1));
+  const DurableCatalogSnapshot durable =
+      ProjectDurableCatalogSnapshot(runtime, Space(2));
+  ASSERT_EQ(durable.contents.spaces.size(), 2u);
+  EXPECT_EQ(durable.contents.spaces[0].id, Space(1));
+  // There is no viewport or owner field in the durable type. The only
+  // viewport-derived byte is a startup hint, and an ephemeral owner's
+  // committed space cannot become it.
+  EXPECT_EQ(durable.contents.startup_active_space_id, Space(2));
 }
 
 TEST(WorkspaceStateTest, HostDestructionDoesNotInventPresentationState) {

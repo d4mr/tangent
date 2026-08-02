@@ -29,6 +29,7 @@
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "base/uuid.h"
@@ -92,6 +93,7 @@
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
+#include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -3360,6 +3362,134 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_TRUE(saw_ephemeral_push)
       << "mutating the ephemeral host after a regular viewport synced last "
          "must push the Incognito GPUI tab projection";
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    SavedProjectionObservesEveryLoadedProfileInBothDirections) {
+  const std::string primary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(primary_space_id), nullptr);
+  SelectSpace(primary_space_id);
+
+  base::test::TestFuture<Profile*> profile_created;
+  ProfileManager::CreateMultiProfileAsync(u"Saved Projection Scope",
+                                          /*icon_index=*/0,
+                                          /*is_hidden=*/false,
+                                          profile_created.GetCallback());
+  Profile* secondary_profile = profile_created.Get();
+  ASSERT_NE(secondary_profile, nullptr);
+  const std::string secondary_profile_key =
+      secondary_profile->GetBaseName().AsUTF8Unsafe();
+  const std::string secondary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+
+  base::test::TestFuture<Status> secondary_added;
+  service_->AddSpace(secondary_space_id, secondary_profile_key,
+                     "Saved projection neighbour", "",
+                     /*theme_colors=*/{}, /*theme_grain=*/0.0,
+                     /*theme_appearance=*/0, /*theme_translucency=*/0.0,
+                     secondary_added.GetCallback());
+  ASSERT_EQ(secondary_added.Get(), Status::kOk);
+  std::optional<TangentPresenterManager::RegisteredSpaceHost>
+      secondary_registered =
+          TangentPresenterManager::GetInstance()->CreateSpaceBrowser(
+              secondary_space_id, secondary_profile);
+  ASSERT_TRUE(secondary_registered);
+  base::test::TestFuture<Status> secondary_bound;
+  service_->BindHost(secondary_space_id, secondary_profile_key,
+                     secondary_registered->handle,
+                     secondary_bound.GetCallback());
+  ASSERT_EQ(secondary_bound.Get(), Status::kOk);
+
+  TangentSavedTabBridge* primary_bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->profile());
+  TangentSavedTabBridge* secondary_bridge =
+      TangentSavedTabBridge::GetForProfile(secondary_profile);
+  ASSERT_NE(primary_bridge, nullptr);
+  ASSERT_NE(secondary_bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return primary_bridge->ready() && secondary_bridge->ready(); }));
+
+  // Catalog/profile publication must establish the process source set; the
+  // test does not manually invoke the serializer to make observation happen.
+  base::RunLoop().RunUntilIdle();
+
+  const auto mutate_externally_and_expect_payload =
+      [&](TangentSavedTabBridge* bridge, const std::string& space_id,
+          const std::string& profile_key, const std::string& url,
+          const std::u16string& title) {
+        bool saw_exact_row = false;
+        SetSavedTabsPushCallbackForTesting(base::BindRepeating(
+            [](const std::string& expected_profile,
+               const std::string& expected_url,
+               const std::string& expected_title, bool* saw,
+               const std::vector<GpuiSavedTabInfo>& rows) {
+              *saw |= std::ranges::any_of(rows, [&](const auto& row) {
+                return row.profile_key == expected_profile &&
+                       row.url == expected_url && row.title == expected_title;
+              });
+            },
+            profile_key, url, base::UTF16ToUTF8(title), &saw_exact_row));
+        std::optional<base::Uuid> added = bridge->AddRow(
+            base::Uuid::ParseLowercase(space_id), "External saved mutation",
+            GURL(url), title, std::nullopt, base::Uuid::GenerateRandomV4());
+        base::RunLoop().RunUntilIdle();
+        SetSavedTabsPushCallbackForTesting({});
+        EXPECT_TRUE(added.has_value());
+        EXPECT_TRUE(saw_exact_row)
+            << "the GPUI saved payload must carry the externally added row";
+      };
+
+  // The window displays profile A. Mutating B is the original missing edge.
+  mutate_externally_and_expect_payload(
+      secondary_bridge, secondary_space_id, secondary_profile_key,
+      "https://saved-projection-secondary.example/", u"Secondary external");
+
+  // Reverse the direction so a partial implementation that subscribes only
+  // to the initially foreign profile cannot satisfy the test.
+  SelectSpace(secondary_space_id);
+  base::RunLoop().RunUntilIdle();
+  mutate_externally_and_expect_payload(
+      primary_bridge, primary_space_id, profile_key_,
+      "https://saved-projection-primary.example/", u"Primary external");
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    CatalogPersistenceIgnoresPresentationButProjectsOneDurableRevision) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser* space_host = AddBoundSpace(space_id);
+  ASSERT_NE(space_host, nullptr);
+  const std::string first_tab = AddTab(space_host, /*foreground=*/true);
+  const std::string second_tab = AddTab(space_host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(first_tab);
+  base::RunLoop().RunUntilIdle();
+
+  SpaceRegistry* registry = SpaceRegistry::GetInstance();
+  const size_t before_presentation =
+      registry->project_snapshot_call_count_for_testing();
+
+  // This commits a new DisplayedPresentation and WorkspaceState revision but
+  // leaves the committed space and every byte in TangentSpaces.json alone.
+  SelectTab(second_tab);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(registry->project_snapshot_call_count_for_testing(),
+            before_presentation)
+      << "a displayed-tab-only revision must not reach ProjectSnapshot";
+
+  base::test::TestFuture<Status> renamed;
+  service_->RenameSpace(space_id, "Durable rename", renamed.GetCallback());
+  ASSERT_EQ(renamed.Get(), Status::kOk);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(registry->project_snapshot_call_count_for_testing(),
+            before_presentation + 1)
+      << "one durable catalog revision must reach ProjectSnapshot exactly "
+         "once";
   ExpectSystemInvariants();
 }
 

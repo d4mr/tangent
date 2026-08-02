@@ -34,8 +34,12 @@ base::Uuid NewUuid() {
 
 class CountingObserver final : public TangentSavedTabBridge::Observer {
  public:
-  void OnTangentSavedTabsChanged() override { ++changed; }
-  void OnTangentSavedTabsDestroyed() override { ++destroyed; }
+  void OnTangentSavedTabsChanged(TangentSavedTabBridge*) override {
+    ++changed;
+  }
+  void OnTangentSavedTabsDestroyed(TangentSavedTabBridge*) override {
+    ++destroyed;
+  }
 
   int changed = 0;
   int destroyed = 0;
@@ -1237,10 +1241,10 @@ TEST_F(TangentSavedTabBridgeTest,
    public:
     SnapshotObserver(TangentSavedTabBridge* bridge, base::Uuid space_id)
         : bridge_(bridge), space_id_(space_id) {}
-    void OnTangentSavedTabsChanged() override {
+    void OnTangentSavedTabsChanged(TangentSavedTabBridge*) override {
       source_row_counts.push_back(bridge_->RowsForSpace(space_id_).size());
     }
-    void OnTangentSavedTabsDestroyed() override {}
+    void OnTangentSavedTabsDestroyed(TangentSavedTabBridge*) override {}
 
     raw_ptr<TangentSavedTabBridge> bridge_;
     base::Uuid space_id_;

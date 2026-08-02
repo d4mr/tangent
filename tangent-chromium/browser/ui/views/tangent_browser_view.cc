@@ -7,6 +7,7 @@
 #include <cmath>
 #include <set>
 #include <string_view>
+#include <utility>
 
 #include "base/auto_reset.h"
 #include "base/check.h"
@@ -26,6 +27,7 @@
 #include "base/numerics/safe_conversions.h"
 #include "base/observer_list.h"
 #include "base/path_service.h"
+#include "base/scoped_multi_source_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
@@ -417,6 +419,139 @@ Profile* FindLoadedSpaceProfile(
   return it != space_profiles.end() ? it->second : nullptr;
 }
 
+struct WindowProjectionFanoutState {
+  bool scheduled = false;
+  bool tabs_dirty = false;
+  bool saved_dirty = false;
+};
+
+WindowProjectionFanoutState& GlobalWindowProjectionFanoutState() {
+  static WindowProjectionFanoutState state;
+  return state;
+}
+
+void RunAllWindowProjectionFanout(bool sync_tabs, bool sync_saved) {
+  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
+    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
+        window->IsDeleteScheduled()) {
+      continue;
+    }
+    BrowserView* view = BrowserView::GetBrowserViewForBrowser(
+        window->GetBrowserForMigrationOnly());
+    auto* tangent_view = views::AsViewClass<TangentBrowserView>(view);
+    if (!tangent_view) {
+      continue;
+    }
+    if (sync_tabs) {
+      tangent_view->SyncTabsToGpui();
+    }
+    if (sync_saved) {
+      tangent_view->SyncSavedTabsToGpui();
+    }
+  }
+}
+
+// One end-of-task process gate for the two per-window Chromium projections.
+// A tab transaction can dirty both inputs and a BookmarkModel burst can fire
+// many observer callbacks; either way each live window is visited once.
+void ScheduleAllWindowProjectionFanout(bool tabs_dirty, bool saved_dirty) {
+  WindowProjectionFanoutState& state = GlobalWindowProjectionFanoutState();
+  state.tabs_dirty |= tabs_dirty;
+  state.saved_dirty |= saved_dirty;
+  if (state.scheduled) {
+    return;
+  }
+  state.scheduled = true;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce([] {
+        WindowProjectionFanoutState& pending =
+            GlobalWindowProjectionFanoutState();
+        const bool sync_tabs = std::exchange(pending.tabs_dirty, false);
+        const bool sync_saved = std::exchange(pending.saved_dirty, false);
+        pending.scheduled = false;
+        RunAllWindowProjectionFanout(sync_tabs, sync_saved);
+      }));
+}
+
+// Structural projection source: the returned bridge map and the observed set
+// are reconciled from the same loaded durable profile walk. Callers cannot add
+// a serialized profile without also subscribing to its BookmarkModel bridge.
+class SavedProjectionSources final : public TangentSavedTabBridge::Observer {
+ public:
+  struct Source {
+    raw_ptr<Profile> profile;
+    raw_ptr<TangentSavedTabBridge> bridge;
+  };
+  using SourceMap = std::map<std::string, Source>;
+
+  SourceMap Resolve() {
+    SourceMap sources;
+    std::set<TangentSavedTabBridge*> desired;
+    ProfileManager* manager =
+        g_browser_process ? g_browser_process->profile_manager() : nullptr;
+    base::FilePath user_data_dir;
+    if (manager &&
+        base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
+      for (const workspace::SpaceRecord& space :
+           TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
+        if (space.lifetime != workspace::SpaceLifetime::kDurable ||
+            sources.contains(space.profile_key.value())) {
+          continue;
+        }
+        Profile* profile = manager->GetProfileByPath(
+            user_data_dir.Append(space.profile_key.value()));
+        TangentSavedTabBridge* bridge =
+            TangentSavedTabBridge::GetForProfile(profile);
+        if (!profile || !bridge) {
+          continue;
+        }
+        sources.emplace(space.profile_key.value(), Source{profile, bridge});
+        desired.insert(bridge);
+      }
+    }
+
+    std::set<TangentSavedTabBridge*> observed;
+    for (const auto& bridge : observations_.sources()) {
+      observed.insert(bridge.get());
+    }
+    for (TangentSavedTabBridge* bridge : observed) {
+      if (desired.contains(bridge)) {
+        continue;
+      }
+      observations_.RemoveObservation(bridge);
+    }
+    for (TangentSavedTabBridge* bridge : desired) {
+      if (!observations_.IsObservingSource(bridge)) {
+        observations_.AddObservation(bridge);
+      }
+    }
+    return sources;
+  }
+
+  void OnTangentSavedTabsChanged(TangentSavedTabBridge* bridge) override {
+    CHECK(observations_.IsObservingSource(bridge));
+    ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/false,
+                                      /*saved_dirty=*/true);
+  }
+
+  void OnTangentSavedTabsDestroyed(TangentSavedTabBridge* bridge) override {
+    CHECK(observations_.IsObservingSource(bridge));
+    observations_.RemoveObservation(bridge);
+    ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/false,
+                                      /*saved_dirty=*/true);
+  }
+
+ private:
+  base::ScopedMultiSourceObservation<TangentSavedTabBridge,
+                                     TangentSavedTabBridge::Observer>
+      observations_{this};
+};
+
+SavedProjectionSources& GlobalSavedProjectionSources() {
+  static base::NoDestructor<SavedProjectionSources> sources;
+  return *sources;
+}
+
 // Product-facing alias for Chromium's internal pages. Registering a second URL
 // scheme throughout content/omnibox would be invasive and would break existing
 // WebUI security checks; translate only at Tangent's chrome boundary instead.
@@ -595,6 +730,8 @@ class ProfileProjectionObserver : public ProfileAttributesStorageObserver,
  private:
   void Refresh() {
     TangentBrowserView::SyncProfilesToGpui();
+    ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/false,
+                                      /*saved_dirty=*/true);
     ++revision_;
   }
 
@@ -1060,9 +1197,10 @@ TangentBrowserView::~TangentBrowserView() {
     DisplayContextRegistry::GetInstance()->UnregisterViewport(browser());
     TangentWorkspaceService::GetInstance()->UnregisterViewport(viewport_id_);
   }
-  // The ScopedObservation members (saved-tab service, toolbar actions model,
-  // zoom controller) and the per-feature controllers' observations remove
-  // themselves when the members are destroyed after this body runs.
+  // The remaining per-window ScopedObservation members (toolbar actions and
+  // zoom) and the per-feature controllers' observations remove themselves
+  // when the members are destroyed after this body runs. Saved projection
+  // sources are process-owned and follow bridge lifetime independently.
 #if BUILDFLAG(IS_MAC)
   if (gpui_handle_) {
     DestroyGpuiBridgeMac(gpui_handle_);
@@ -1382,7 +1520,10 @@ void TangentBrowserView::FinishStartupInitialization() {
   // fills an untouched viewport only — it never stomps a selection the user
   // already made. From the first commit on, the workspace service's
   // presentation map is the only runtime authority.
-  HandleSpaceSelected(StartupDefaultSpaceId(), /*startup_default=*/true);
+  const std::string startup_default_space_id = StartupDefaultSpaceId();
+  if (!startup_default_space_id.empty()) {
+    HandleSpaceSelected(startup_default_space_id, /*startup_default=*/true);
+  }
   InvalidateLayout();
 }
 
@@ -4540,6 +4681,7 @@ void TangentBrowserView::SyncSpaceWindowStateToGpui() {
                                       displayed_space->theme_translucency);
   } else {
     WindowSetSealedSpaceGpuiMac(gpui_handle_, nullptr, false);
+    SetActiveSpaceGpuiMac(gpui_handle_, nullptr);
     WindowSetThemeTranslucencyGpuiMac(gpui_handle_, 0.0);
   }
 #endif
@@ -4602,50 +4744,19 @@ void TangentBrowserView::SyncTabsToAllWindows() {
   // once at the end of the current task. Callers keep calling this whenever
   // they touch anything -- that is what makes the projection correct -- and
   // stop paying per call.
-  static bool scheduled = false;
-  if (scheduled) {
-    return;
-  }
-  scheduled = true;
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce([] {
-        scheduled = false;
-        SyncTabsToAllWindowsNow();
-      }));
+  ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/true,
+                                    /*saved_dirty=*/false);
 }
 
 // static
 void TangentBrowserView::SyncTabsToAllWindowsNow() {
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    // Skip windows scheduled for deletion: their views/models are mid-teardown
-    // and a GPUI push for a dying window is meaningless anyway (this fan-out
-    // often runs from a task DEFERRED one hop past a strip mutation, where a
-    // closing window may still be enumerable).
-    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->IsDeleteScheduled()) {
-      continue;
-    }
-    BrowserView* view = BrowserView::GetBrowserViewForBrowser(
-        window->GetBrowserForMigrationOnly());
-    if (auto* tangent_view = views::AsViewClass<TangentBrowserView>(view)) {
-      tangent_view->SyncTabsToGpui();
-    }
-  }
+  RunAllWindowProjectionFanout(/*sync_tabs=*/true, /*sync_saved=*/false);
 }
 
 // static
 void TangentBrowserView::SyncSavedTabsToAllWindows() {
-  for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
-    if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
-        window->IsDeleteScheduled()) {
-      continue;
-    }
-    BrowserView* view = BrowserView::GetBrowserViewForBrowser(
-        window->GetBrowserForMigrationOnly());
-    if (auto* tangent_view = views::AsViewClass<TangentBrowserView>(view)) {
-      tangent_view->SyncSavedTabsToGpui();
-    }
-  }
+  ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/false,
+                                    /*saved_dirty=*/true);
 }
 
 void TangentBrowserView::SyncTabsToGpui() {
@@ -5151,16 +5262,6 @@ void TangentBrowserView::RebindExtensionActionsToDisplayedProfile() {
   browser()->GetFeatures().RebindExtensionKeybindingRegistry(
       profile, TabListInterface::From(browser()));
 
-  TangentSavedTabBridge* saved_tab_bridge =
-      TangentSavedTabBridge::GetForProfile(profile);
-  if (!saved_tab_bridge ||
-      !saved_tab_bridge_observation_.IsObservingSource(saved_tab_bridge)) {
-    saved_tab_bridge_observation_.Reset();
-    if (saved_tab_bridge) {
-      saved_tab_bridge_observation_.Observe(saved_tab_bridge);
-    }
-  }
-
   const std::string profile_key =
       profile ? ProfileRuntimeKey(profile) : std::string();
   if (reading_list_profile_key_ != profile_key ||
@@ -5249,18 +5350,19 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
   //     included (`is_folder` + `depth` carry the tree given the push
   //     order). These rows are never favorites — the
   //     folders are disjoint by construction.
-  const std::map<std::string, Profile*> space_profiles =
-      LoadedSpaceProfiles(browser()->profile());
+  SavedProjectionSources::SourceMap saved_sources;
+  if (!browser()->profile()->IsOffTheRecord()) {
+    saved_sources = GlobalSavedProjectionSources().Resolve();
+  }
   std::vector<GpuiSavedTabInfo> saved;
   for (const workspace::SpaceRecord& space :
        TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
-    Profile* space_profile =
-        FindLoadedSpaceProfile(space_profiles, space.profile_key.value());
-    if (!space_profile) {
+    auto source = saved_sources.find(space.profile_key.value());
+    if (source == saved_sources.end()) {
       continue;
     }
-    TangentSavedTabBridge* bridge =
-        TangentSavedTabBridge::GetForProfile(space_profile);
+    Profile* space_profile = source->second.profile;
+    TangentSavedTabBridge* bridge = source->second.bridge;
     const base::Uuid space_uuid = base::Uuid::ParseLowercase(space.id.value());
     if (!bridge || !bridge->ready() || !space_uuid.is_valid()) {
       continue;
@@ -7016,15 +7118,6 @@ void TangentBrowserView::PollTestInput() {
   }
 }
 #endif
-
-void TangentBrowserView::OnTangentSavedTabsChanged() {
-  SyncSavedTabsToGpui();
-}
-
-void TangentBrowserView::OnTangentSavedTabsDestroyed() {
-  saved_tab_bridge_observation_.Reset();
-  SyncSavedTabsToGpui();
-}
 
 void TangentBrowserView::HandlePipToggle() {
   PictureInPictureWindowManager* pip_manager =

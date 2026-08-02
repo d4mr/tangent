@@ -382,13 +382,16 @@ TEST(SpaceRegistryTest,
       {workspace::SpaceId("22222222-2222-4222-8222-222222222222"),
        workspace::ProfileKey("Default"), "Work", "phosphor:briefcase"});
   std::string error;
-  ASSERT_TRUE(registry->PersistSnapshotNow(snapshot, &error)) << error;
+  ASSERT_TRUE(registry->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(snapshot), &error))
+      << error;
 
   workspace::WorkspaceSnapshot unreadable_candidate = snapshot;
   unreadable_candidate.revision = 2;
   unreadable_candidate.spaces[1].name.assign(1025, 'x');
-  EXPECT_FALSE(
-      registry->PersistSnapshotNow(unreadable_candidate, &error));
+  EXPECT_FALSE(registry->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(unreadable_candidate),
+      &error));
   registry.reset();
 
   // A rejected candidate must leave the prior atomic file intact, and a fresh
@@ -432,7 +435,8 @@ TEST(SpaceRegistryTest,
        workspace::ProfileKey("Default"), "Invented", "phosphor:house"});
   std::string error;
 
-  EXPECT_FALSE(registry->PersistSnapshotNow(invented, &error));
+  EXPECT_FALSE(registry->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(invented), &error));
   EXPECT_FALSE(error.empty());
   EXPECT_EQ(write_calls, 0u);
 
@@ -471,7 +475,8 @@ TEST(SpaceRegistryTest,
        workspace::ProfileKey("Default"), "Invented", "phosphor:house"});
   std::string error;
 
-  EXPECT_FALSE(registry->PersistSnapshotNow(invented, &error));
+  EXPECT_FALSE(registry->PersistSnapshotNow(
+      workspace::ProjectDurableCatalogSnapshot(invented), &error));
   EXPECT_FALSE(error.empty());
   EXPECT_EQ(write_calls, 0u);
   std::string after;
@@ -575,7 +580,8 @@ TEST(SpaceRegistryTest,
        0,
        0.0,
        std::nullopt});
-  registry->ProjectSnapshot(snapshot);
+  registry->ProjectSnapshot(
+      workspace::ProjectDurableCatalogSnapshot(snapshot));
   task_environment.RunUntilIdle();
 
   EXPECT_EQ(write_calls, 1u);
@@ -588,7 +594,8 @@ TEST(SpaceRegistryTest,
   // A newer authoritative snapshot cancels the scheduled retry and is tried
   // immediately; a stopped timer must never strand retained dirty state.
   snapshot.revision = 8;
-  registry->ProjectSnapshot(snapshot);
+  registry->ProjectSnapshot(
+      workspace::ProjectDurableCatalogSnapshot(snapshot));
   task_environment.RunUntilIdle();
   EXPECT_EQ(write_calls, 2u);
   EXPECT_EQ(registry->persistence_receipt().revision, 8u);
@@ -609,7 +616,8 @@ TEST(SpaceRegistryTest,
   // immediately and clears dirty state only after the checked atomic write.
   fail_writes = false;
   snapshot.revision = 9;
-  registry->ProjectSnapshot(snapshot);
+  registry->ProjectSnapshot(
+      workspace::ProjectDurableCatalogSnapshot(snapshot));
   task_environment.RunUntilIdle();
   EXPECT_EQ(write_calls, 6u);
   EXPECT_FALSE(registry->has_dirty_snapshot_for_testing());

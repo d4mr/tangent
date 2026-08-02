@@ -30,6 +30,7 @@ class ScopedProfileKeepAlive;
 namespace tangent {
 
 namespace workspace {
+struct DurableCatalogSnapshot;
 struct WorkspaceSnapshot;
 }
 
@@ -101,7 +102,7 @@ struct Space {
 
 // Persistence adapter for the process-global space catalog stored outside any
 // profile in User Data/TangentSpaces.json. It loads DTOs once for coordinator
-// hydration and thereafter only saves published WorkspaceSnapshots; it is
+// hydration and thereafter only saves exact DurableCatalogSnapshots; it is
 // never a mutable runtime catalog.
 //
 // Profile lifetime: with DestroyProfileOnBrowserClose (default-on for macOS)
@@ -174,15 +175,14 @@ class SpaceRegistry : public ProfileManagerObserver {
       const workspace::WorkspaceSnapshot& snapshot,
       const std::vector<std::string>& available_profile_keys);
 
-  // Write-behind subscriber invoked by the production projection sink for
-  // every coordinator publication. Saves catalog rows in snapshot order,
-  // derives keep-alives, and updates the startup default from the focused
-  // viewport's committed space when one exists.
-  void ProjectSnapshot(const workspace::WorkspaceSnapshot& snapshot);
+  // Write-behind subscriber invoked when exact persisted content changes.
+  // Saves catalog rows in snapshot order, derives keep-alives, and carries
+  // the already-projected startup default.
+  void ProjectSnapshot(const workspace::DurableCatalogSnapshot& snapshot);
   // Synchronous checked gateway for a catalog-changing coordinator
   // transaction. A false receipt leaves the previously durable catalog
   // untouched and must prevent the candidate WorkspaceState from committing.
-  bool PersistSnapshotNow(const workspace::WorkspaceSnapshot& snapshot,
+  bool PersistSnapshotNow(const workspace::DurableCatalogSnapshot& snapshot,
                           std::string* error);
   // True when startup could not parse the existing catalog, so every
   // replacement is refused to keep a bad read from destroying real spaces.
@@ -195,8 +195,17 @@ class SpaceRegistry : public ProfileManagerObserver {
   const PersistenceReceipt& persistence_receipt() const {
     return persistence_receipt_;
   }
+  // The validated persisted startup hint survives the one-shot hydration
+  // handoff. The production projection sink uses it as the prior durable byte
+  // when its first publication arrives with no focused viewport.
+  const std::string& persisted_startup_active_space_id() const {
+    return startup_active_space_id_;
+  }
   bool has_dirty_snapshot_for_testing() const {
     return pending_snapshot_ != nullptr;
+  }
+  size_t project_snapshot_call_count_for_testing() const {
+    return project_snapshot_call_count_for_testing_;
   }
 
   // Canonical lowercase-UUID string for a space id (for callers that hold a
@@ -219,7 +228,7 @@ class SpaceRegistry : public ProfileManagerObserver {
   friend class base::NoDestructor<SpaceRegistry>;
 
   void Load();
-  bool Save(const workspace::WorkspaceSnapshot& snapshot,
+  bool Save(const workspace::DurableCatalogSnapshot& snapshot,
             std::string* error);
   void FlushPendingSnapshot();
   void ScheduleFlush(base::TimeDelta delay);
@@ -239,7 +248,8 @@ class SpaceRegistry : public ProfileManagerObserver {
   std::vector<Space> loaded_spaces_;
   std::string startup_active_space_id_;
   std::set<std::string> projected_profile_keys_;
-  std::unique_ptr<workspace::WorkspaceSnapshot> pending_snapshot_;
+  std::unique_ptr<workspace::DurableCatalogSnapshot> pending_snapshot_;
+  size_t project_snapshot_call_count_for_testing_ = 0;
   bool persistence_write_pending_ = false;
   size_t persistence_attempts_ = 0;
   PersistenceReceipt persistence_receipt_;

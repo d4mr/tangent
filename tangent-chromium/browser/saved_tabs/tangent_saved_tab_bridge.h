@@ -55,8 +55,8 @@ class TangentSavedTabBridge final
 
   class Observer : public base::CheckedObserver {
    public:
-    virtual void OnTangentSavedTabsChanged() = 0;
-    virtual void OnTangentSavedTabsDestroyed() = 0;
+    virtual void OnTangentSavedTabsChanged(TangentSavedTabBridge* bridge) = 0;
+    virtual void OnTangentSavedTabsDestroyed(TangentSavedTabBridge* bridge) = 0;
   };
 
   // A pure-value projection of one saved row. Views and serializers re-read

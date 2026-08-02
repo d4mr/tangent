@@ -106,19 +106,39 @@ std::vector<const DisplayedTab*> ViewportRecord::all_displayed_tabs() const {
   return tabs;
 }
 
-WorkspaceSnapshot DurableCatalogSnapshot(
-    const WorkspaceSnapshot& snapshot) {
-  WorkspaceSnapshot durable;
-  durable.revision = snapshot.revision;
+DurableCatalogSnapshot ProjectDurableCatalogSnapshot(
+    const WorkspaceSnapshot& snapshot,
+    std::optional<SpaceId> previous_startup_active_space_id) {
+  DurableCatalogSnapshot durable;
+  durable.source_revision = snapshot.revision;
+  std::set<SpaceId> durable_space_ids;
   for (const SpaceRecord& space : snapshot.spaces) {
     if (space.lifetime == SpaceLifetime::kDurable) {
-      durable.spaces.push_back(space);
+      durable.contents.spaces.push_back(
+          {space.id, space.profile_key, space.name, space.icon,
+           space.theme_colors, space.theme_grain, space.theme_appearance,
+           space.theme_translucency});
+      durable_space_ids.insert(space.id);
     }
   }
+
+  if (previous_startup_active_space_id &&
+      durable_space_ids.contains(*previous_startup_active_space_id)) {
+    durable.contents.startup_active_space_id =
+        std::move(previous_startup_active_space_id);
+  }
   for (const ViewportRecord& viewport : snapshot.viewports) {
-    if (!viewport.sealed_ephemeral) {
-      durable.viewports.push_back(viewport);
+    if (!viewport.sealed_ephemeral && viewport.focused &&
+        viewport.committed_space_id &&
+        durable_space_ids.contains(*viewport.committed_space_id)) {
+      durable.contents.startup_active_space_id = viewport.committed_space_id;
+      break;
     }
+  }
+  if (!durable.contents.startup_active_space_id &&
+      !durable.contents.spaces.empty()) {
+    durable.contents.startup_active_space_id =
+        durable.contents.spaces.front().id;
   }
   return durable;
 }
