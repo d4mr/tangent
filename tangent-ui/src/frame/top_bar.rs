@@ -166,7 +166,8 @@ fn project_top_bar(state: &WindowState, draft_open: bool) -> TopBarProjection {
 
     let active_tab = state
         .active_tab_id
-        .and_then(|id| state.tabs.iter().find(|tab| tab.id == id));
+        .as_ref()
+        .and_then(|key| state.tabs.iter().find(|tab| &tab.key == key));
     TopBarProjection {
         url_text: if state.empty_state {
             String::new()
@@ -1028,9 +1029,10 @@ mod tests {
     fn draft_projection_exposes_no_committed_page_state() {
         let mut state = WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
         let tab_id = uuid::Uuid::new_v4();
-        state.active_tab_id = Some(tab_id);
+        let key = crate::state::TabKey::new(crate::state::ProfileKey::new("test-profile"), tab_id);
+        state.active_tab_id = Some(key.clone());
         state.tabs.push(Tab {
-            id: tab_id,
+            key,
             title: "Previous page".into(),
             url: "https://tangent.place/private/path".into(),
             favicon_url: None,

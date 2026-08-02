@@ -1,7 +1,7 @@
-//! Tabs and spaces are PROCESS-GLOBAL — every window renders the same set. A
-//! window is just a viewport: it has its own active tab, palette, and
-//! geometry. All state lives in thread-locals because the entire FFI surface
-//! and GPUI itself run on the host's main thread.
+//! Spaces are process-global projections; tabs are per-window profile unions. A
+//! window is a viewport with its own active tab, palette, and geometry. All
+//! state lives in thread-locals because the FFI surface and the chrome run on
+//! the host's main thread.
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
@@ -13,6 +13,81 @@ use gpui::{Pixels, Point, px};
 use uuid::Uuid;
 
 use crate::theme::{INCOGNITO_PRESET, SpaceTheme};
+
+/// Chromium runtime profile identity. Regular profiles use their directory
+/// key; OTR profiles use the process-local runtime token supplied by Chromium.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ProfileKey(Arc<str>);
+
+impl ProfileKey {
+    pub(crate) fn new(value: impl Into<Arc<str>>) -> Self {
+        let value = value.into();
+        assert!(!value.is_empty(), "runtime profile key must not be empty");
+        Self(value)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The only key by which a live tab may be indexed or compared.
+///
+/// The profile is a primitive fact of the live Chromium tab instance.
+/// Chromium's identity authority is `(Profile, TangentTabId)`, and a tab in the
+/// per-profile FAVORITES host has no space at all. `Space.profile_id` is a
+/// separate WorkspaceState binding; using it to reconstruct a live tab's
+/// profile would both infer across authorities and fail for those favorites.
+/// Consequently the host pushes the primitive profile fact on `TabInfo`, and
+/// this field is Rust's sole path to a live tab's profile.
+///
+/// `uuid()` is intentionally the narrow escape hatch. It is for profile-scoped
+/// host events and rendering/debug labels only. Comparing its result is a bug:
+/// compare `TabKey` values instead.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TabKey {
+    profile: ProfileKey,
+    id: Uuid,
+}
+
+impl TabKey {
+    pub(crate) fn new(profile: ProfileKey, id: Uuid) -> Self {
+        assert!(!id.is_nil(), "live tab UUID must not be nil");
+        Self { profile, id }
+    }
+
+    pub(crate) fn uuid(&self) -> Uuid {
+        self.id
+    }
+
+    /// The complete identity parts, exposed only for a profile-scoped host
+    /// event. Do not split this pair for storage, indexing, or comparison.
+    pub(crate) fn host_parts(&self) -> (&str, Uuid) {
+        (self.profile.as_str(), self.id)
+    }
+}
+
+/// The only key by which a BookmarkModel saved row may be indexed or compared.
+/// Bookmark node ids are profile-scoped too: sync/import can reproduce the
+/// same UUID in two profile domains, and a window's saved-row push is a union.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct SavedKey {
+    profile: ProfileKey,
+    id: Uuid,
+}
+
+impl SavedKey {
+    pub(crate) fn new(profile: ProfileKey, id: Uuid) -> Self {
+        assert!(!id.is_nil(), "saved row UUID must not be nil");
+        Self { profile, id }
+    }
+
+    /// Saved-row host events are resolved inside the current profile scope.
+    /// Comparing this UUID, or storing it as a collection key, is a bug.
+    pub(crate) fn uuid(&self) -> Uuid {
+        self.id
+    }
+}
 
 /// One endpoint of the discrete space-sheet slide. The create-Space draft is
 /// presented as a virtual space column, so it travels on the same clock and
@@ -61,7 +136,7 @@ pub type ContentBoundsCallback = extern "C" fn(
 
 #[derive(Clone, Debug)]
 pub struct Tab {
-    pub id: Uuid,
+    pub key: TabKey,
     pub title: String,
     pub url: String,
     pub favicon_url: Option<String>,
@@ -103,9 +178,12 @@ pub struct Space {
     pub theme: SpaceTheme,
 }
 
+/// A tab saved in a profile's BookmarkModel: listed, not loaded. Each window
+/// receives a multi-profile union for swipe neighbors; the sidebar filters it
+/// by `space_id`.
 #[derive(Clone, Debug)]
 pub struct SavedTab {
-    pub id: Uuid,
+    pub key: SavedKey,
     pub title: String,
     pub url: String,
     /// Decoded favicon PNG bytes pushed over FFI (None when the host has none).
@@ -114,16 +192,17 @@ pub struct SavedTab {
     /// The durable tab identity this row binds, when it has one. Rows created
     /// for a URL that was never live carry `None`.
     ///
-    /// This is the ONLY live-state fact the host pushes for a saved row.
+    /// This is the ONLY live-state binding the host pushes for a saved row.
     /// "Loaded" and "active" are derived from it against `tabs` /
     /// `active_tab_id` ([`WindowState::saved_is_loaded`],
-    /// [`WindowState::saved_is_active`]) rather than shipped: they used to be
-    /// computed host-side by joining TabStripModel with BookmarkModel, which
-    /// made them a CACHE of two authorities, obliging every mutation of either
-    /// to re-push both projections. Nothing expressed that obligation, so
-    /// removing a saved row dropped its live tab out of every section until a
-    /// space switch forced a full re-sync.
-    pub tab_id: Option<Uuid>,
+    /// [`WindowState::saved_is_active`]) rather than shipped: shipping them
+    /// would make them a CACHE of two authorities, and every mutation of either
+    /// would have to re-push both projections. The profile half comes from this
+    /// row's BookmarkModel owner in the SAME push, not from the separately
+    /// published space catalog. A rebind may put those two projections at
+    /// different revisions; joining through space would temporarily reinterpret
+    /// an old row in the new profile domain.
+    pub tab_key: Option<TabKey>,
     /// Persistent presentation stratum. Favorites remain here while unloaded;
     /// non-favorites render in the Saved section.
     pub is_favorite: bool,
@@ -167,9 +246,9 @@ pub struct VisibleSavedRow {
 /// space folder itself) and the insert-before index among that parent's
 /// current children (`usize::MAX` = append). Produced by
 /// [`WindowState::saved_slot_target`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedDropTarget {
-    pub parent_folder: Option<Uuid>,
+    pub parent_folder: Option<SavedKey>,
     pub index: usize,
 }
 
@@ -177,13 +256,13 @@ pub struct SavedDropTarget {
 /// live pinned tabs and persistent favorite rows the sidebar's grid shows.
 /// Shared by the grid render and the drag machine's reorder slot math
 /// ([`WindowState::favorite_tiles`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FavoriteTile {
     /// A live pinned tab (no durable saved row) — not reorderable.
-    Live(Uuid),
+    Live(TabKey),
     /// A persistent favorite row (BookmarkModel Favorites folder child);
     /// the payload is the saved id.
-    Saved(Uuid),
+    Saved(SavedKey),
 }
 
 #[derive(Clone, Debug)]
@@ -363,10 +442,10 @@ pub enum IconPickerTab {
 }
 
 /// Durable target selected by the shared emoji/Phosphor picker.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum IconPickerTarget {
     Space(Uuid),
-    SavedFolder(Uuid),
+    SavedFolder(SavedKey),
     /// Ephemeral create-space command state. It has no durable id and icon
     /// choices must never cross the host boundary.
     Draft,
@@ -474,8 +553,7 @@ pub struct DownloadStatus {
 /// Chromium remains authoritative; this is a per-window read-only projection.
 #[derive(Clone, Debug)]
 pub struct MediaStatus {
-    pub profile_key: String,
-    pub tab_id: Uuid,
+    pub key: TabKey,
     pub title: String,
     pub playing: bool,
     pub can_previous: bool,
@@ -553,9 +631,9 @@ pub enum DragSource {
 
 #[derive(Clone, Debug)]
 pub struct TabDrag {
-    /// Tab uuid for List/Favorites; the SavedTabGroupTab guid for Saved or
-    /// SavedFavorite.
-    pub tab_id: Uuid,
+    /// Exactly one identity representation. Keeping `TabKey` plus a second bare
+    /// UUID let a drag compare under the scoped key but emit a different tab.
+    pub identity: DragIdentity,
     pub title: String,
     pub url: String,
     pub favicon_png: Option<Arc<Vec<u8>>>,
@@ -565,6 +643,12 @@ pub struct TabDrag {
     /// Set once the pointer passes the threshold: the ghost renders and the
     /// drop zones arm.
     pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DragIdentity {
+    Live(TabKey),
+    Saved(SavedKey),
 }
 
 /// Per-window viewport state.
@@ -625,7 +709,7 @@ pub struct WindowState {
     /// Every swipe teardown path clears it, so it can never outlive the
     /// gesture that wrote it.
     pub suppress_space_slide_for: Option<Uuid>,
-    pub active_tab_id: Option<Uuid>,
+    pub active_tab_id: Option<TabKey>,
     /// Loading state of the WebContents this viewport actually displays.
     /// This is intentionally independent of `tabs`: a displayed favorite
     /// lives in the profile favorites host and has no Today-row projection.
@@ -662,20 +746,20 @@ pub struct WindowState {
     pub rename_space: Option<(Uuid, String)>,
     /// Inline tab-rename editor: (tab id, live edit buffer). Mirrors
     /// `rename_space` but for a sidebar tab row; seeded by begin_tab_rename.
-    pub rename_tab: Option<(Uuid, String)>,
+    pub rename_tab: Option<(TabKey, String)>,
     /// Inline saved-folder rename editor: (folder saved id, live edit
     /// buffer). Mirrors `rename_tab`; seeded host-side by
     /// begin_saved_folder_rename right after a "New Folder" create. Enter
     /// commits (saved_folder_renamed), Escape cancels; both emit
     /// rename_ended.
-    pub rename_saved_folder: Option<(Uuid, String)>,
+    pub rename_saved_folder: Option<(SavedKey, String)>,
     /// Folder ids (saved ids of folder rows) collapsed in THIS window's
     /// Saved section. GPUI-local per-window UI state (not persisted v1); the
     /// host never writes it. SidebarView is the only WRITER; the root's drag
     /// machine (drag.rs) is the foreign READER — both consume the same
     /// [`Self::visible_saved_rows`] walk, which is what keeps their row math
     /// aligned.
-    pub collapsed_saved_folders: std::collections::HashSet<Uuid>,
+    pub collapsed_saved_folders: std::collections::HashSet<SavedKey>,
     /// Searchable curated icon picker opened by a native space/folder menu.
     pub icon_picker_target: Option<IconPickerTarget>,
     pub icon_picker_query: String,
@@ -684,7 +768,7 @@ pub struct WindowState {
     pub icon_picker_emoji_group: u8,
     /// Open tab context menu: (tab id, anchor position in window coords). Some
     /// while a right-click menu (Split / Rename / Copy / Close) is shown.
-    pub tab_menu: Option<(Uuid, Point<Pixels>)>,
+    pub tab_menu: Option<(TabKey, Point<Pixels>)>,
     pub sidebar_width: Pixels,
     /// Temporary effective width while the sidebar eases between expanded and
     /// collapsed. `sidebar_width` remains the user's persisted expanded width.
@@ -900,13 +984,13 @@ impl WindowState {
     /// "un-favourite, then activate" leaves the row, so the tab would land in
     /// Saved when the user aimed at Today.
     pub fn today_tabs(&self, id: Uuid) -> impl Iterator<Item = &Tab> {
-        let bound: std::collections::HashSet<Uuid> = self
+        let bound: std::collections::HashSet<TabKey> = self
             .saved_tabs
             .iter()
-            .filter_map(|row| row.tab_id)
+            .filter_map(|row| row.tab_key.clone())
             .collect();
         self.tabs_for_space(id)
-            .filter(move |tab| !bound.contains(&tab.id))
+            .filter(move |tab| !bound.contains(&tab.key))
     }
 
     /// A live WebContents currently materializes this saved row; the `−`
@@ -916,12 +1000,13 @@ impl WindowState {
     /// profile's favourites host, and those tabs are pushed with the nil space
     /// id, so they are in `tabs` without being in any space's list.
     pub fn saved_is_loaded(&self, row: &SavedTab) -> bool {
-        row.tab_id
-            .is_some_and(|bound| self.tabs.iter().any(|tab| tab.id == bound))
+        row.tab_key
+            .as_ref()
+            .is_some_and(|bound| self.tabs.iter().any(|tab| &tab.key == bound))
     }
 
     pub fn saved_is_active(&self, row: &SavedTab) -> bool {
-        saved_row_is_active(row, self.active_tab_id)
+        saved_row_is_active(row, self.active_tab_id.as_ref())
     }
 
     /// The favicon a durable row should render: its LIVE instance's icon when
@@ -936,8 +1021,9 @@ impl WindowState {
     /// is showing right now. The row's cached bytes are a fallback for rows
     /// with no instance, not a second source of truth.
     pub fn saved_favicon(&self, row: &SavedTab) -> Option<Arc<Vec<u8>>> {
-        row.tab_id
-            .and_then(|bound| self.tabs.iter().find(|tab| tab.id == bound))
+        row.tab_key
+            .as_ref()
+            .and_then(|bound| self.tabs.iter().find(|tab| &tab.key == bound))
             .and_then(|tab| tab.favicon_png.clone())
             .or_else(|| row.favicon_png.clone())
     }
@@ -964,10 +1050,14 @@ impl WindowState {
     /// parent's children — folders and rows both count, matching
     /// BookmarkModel child order). None when the row isn't in the space's
     /// non-favorite tree.
-    pub fn saved_row_position(&self, id: Uuid, saved_id: Uuid) -> Option<(Option<Uuid>, usize)> {
+    pub fn saved_row_position(
+        &self,
+        id: Uuid,
+        saved_id: &SavedKey,
+    ) -> Option<(Option<SavedKey>, usize)> {
         saved_row_positions(&self.saved_tabs, id)
             .into_iter()
-            .find(|(row_id, _, _)| *row_id == saved_id)
+            .find(|(row_id, _, _)| row_id == saved_id)
             .map(|(_, parent, sibling_ix)| (parent, sibling_ix))
     }
 
@@ -980,7 +1070,7 @@ impl WindowState {
         let mut tiles: Vec<FavoriteTile> = self
             .today_tabs(id)
             .filter(|tab| tab.is_pinned)
-            .map(|tab| FavoriteTile::Live(tab.id))
+            .map(|tab| FavoriteTile::Live(tab.key.clone()))
             .collect();
         let mut favorites: Vec<&SavedTab> = self
             .saved_tabs
@@ -990,7 +1080,7 @@ impl WindowState {
         favorites.sort_by_key(|saved| saved.favorite_index);
         for saved in favorites {
             let index = (saved.favorite_index as usize).min(tiles.len());
-            tiles.insert(index, FavoriteTile::Saved(saved.id));
+            tiles.insert(index, FavoriteTile::Saved(saved.key.clone()));
         }
         tiles
     }
@@ -1187,15 +1277,15 @@ fn space_saved_rows(saved: &[SavedTab], id: Uuid) -> impl Iterator<Item = (usize
 /// Free-standing because the Saved rows and the Favourites grid reach it from
 /// different borrow positions; one function means they cannot drift into two
 /// rules.
-pub fn saved_row_is_active(row: &SavedTab, active_tab_id: Option<Uuid>) -> bool {
-    row.tab_id.is_some() && row.tab_id == active_tab_id
+pub fn saved_row_is_active(row: &SavedTab, active_tab_id: Option<&TabKey>) -> bool {
+    row.tab_key.as_ref() == active_tab_id
 }
 
 /// Pure core of [`WindowState::visible_saved_rows`] (unit-tested directly).
 fn visible_saved_rows(
     saved: &[SavedTab],
     id: Uuid,
-    collapsed: &std::collections::HashSet<Uuid>,
+    collapsed: &std::collections::HashSet<SavedKey>,
 ) -> Vec<VisibleSavedRow> {
     let flat: Vec<(usize, &SavedTab)> = space_saved_rows(saved, id).collect();
     let mut rows = Vec::with_capacity(flat.len());
@@ -1209,7 +1299,7 @@ fn visible_saved_rows(
             }
             skip_below = None;
         }
-        let is_collapsed = row.is_folder && collapsed.contains(&row.id);
+        let is_collapsed = row.is_folder && collapsed.contains(&row.key);
         if is_collapsed {
             skip_below = Some(row.depth);
         }
@@ -1237,10 +1327,10 @@ fn visible_saved_rows(
 /// (row saved id, parent folder id or None = space root, sibling index among
 /// the parent's children — folders and URL rows both count, matching the
 /// model's child order).
-fn saved_row_positions(saved: &[SavedTab], id: Uuid) -> Vec<(Uuid, Option<Uuid>, usize)> {
+fn saved_row_positions(saved: &[SavedTab], id: Uuid) -> Vec<(SavedKey, Option<SavedKey>, usize)> {
     let mut out = Vec::new();
     // Ancestor folder ids; len == current depth.
-    let mut stack: Vec<Uuid> = Vec::new();
+    let mut stack: Vec<SavedKey> = Vec::new();
     // Children counted so far per open parent (index-aligned with `stack`,
     // slot 0 = the space root).
     let mut counts: Vec<usize> = vec![0];
@@ -1251,12 +1341,12 @@ fn saved_row_positions(saved: &[SavedTab], id: Uuid) -> Vec<(Uuid, Option<Uuid>,
             stack.pop();
             counts.pop();
         }
-        let parent = stack.last().copied();
+        let parent = stack.last().cloned();
         let sibling_ix = counts.last_mut().expect("root counter always present");
-        out.push((row.id, parent, *sibling_ix));
+        out.push((row.key.clone(), parent, *sibling_ix));
         *sibling_ix += 1;
         if row.is_folder {
-            stack.push(row.id);
+            stack.push(row.key.clone());
             counts.push(0);
         }
     }
@@ -1271,7 +1361,7 @@ fn saved_row_positions(saved: &[SavedTab], id: Uuid) -> Vec<(Uuid, Option<Uuid>,
 fn saved_slot_target(
     saved: &[SavedTab],
     id: Uuid,
-    collapsed: &std::collections::HashSet<Uuid>,
+    collapsed: &std::collections::HashSet<SavedKey>,
     slot: usize,
 ) -> SavedDropTarget {
     let visible = visible_saved_rows(saved, id, collapsed);
@@ -1281,7 +1371,7 @@ fn saved_slot_target(
             index: usize::MAX,
         };
     };
-    let next_id = saved[next.index].id;
+    let next_id = saved[next.index].key.clone();
     let positions = saved_row_positions(saved, id);
     let Some((_, parent, sibling_ix)) = positions.into_iter().find(|(row, _, _)| *row == next_id)
     else {
@@ -1302,12 +1392,12 @@ mod saved_tree_tests {
 
     fn row(id: u128, space: Uuid, is_folder: bool, depth: u8) -> SavedTab {
         SavedTab {
-            id: Uuid::from_u128(id),
+            key: SavedKey::new(ProfileKey::new("tree-profile"), Uuid::from_u128(id)),
             title: String::new(),
             url: String::new(),
             favicon_png: None,
             space_id: space,
-            tab_id: None,
+            tab_key: None,
             is_favorite: false,
             favorite_index: 0,
             icon: String::new(),
@@ -1345,9 +1435,15 @@ mod saved_tree_tests {
         assert_eq!(all[3].child_count, 1);
 
         let mut collapsed = std::collections::HashSet::new();
-        collapsed.insert(Uuid::from_u128(2));
+        collapsed.insert(SavedKey::new(
+            ProfileKey::new("tree-profile"),
+            Uuid::from_u128(2),
+        ));
         let vis = visible_saved_rows(&saved, space, &collapsed);
-        let ids: Vec<u128> = vis.iter().map(|r| saved[r.index].id.as_u128()).collect();
+        let ids: Vec<u128> = vis
+            .iter()
+            .map(|r| saved[r.index].key.uuid().as_u128())
+            .collect();
         assert_eq!(ids, vec![1, 2, 6]);
         assert!(vis[1].collapsed);
     }
@@ -1360,8 +1456,8 @@ mod saved_tree_tests {
         let by_id = |id: u128| {
             positions
                 .iter()
-                .find(|(row, _, _)| row.as_u128() == id)
-                .map(|(_, parent, ix)| (*parent, *ix))
+                .find(|(row, _, _)| row.uuid().as_u128() == id)
+                .map(|(_, parent, ix)| (parent.as_ref().map(SavedKey::uuid), *ix))
                 .unwrap()
         };
         assert_eq!(by_id(1), (None, 0));
@@ -1389,7 +1485,10 @@ mod saved_tree_tests {
         assert_eq!(
             saved_slot_target(&saved, space, &none, 2),
             SavedDropTarget {
-                parent_folder: Some(Uuid::from_u128(2)),
+                parent_folder: Some(SavedKey::new(
+                    ProfileKey::new("tree-profile"),
+                    Uuid::from_u128(2),
+                )),
                 index: 0
             }
         );
@@ -1411,7 +1510,10 @@ mod saved_tree_tests {
         );
         // With folder 2 collapsed, slot 2 anchors on url 6 (root ix 2).
         let mut collapsed = std::collections::HashSet::new();
-        collapsed.insert(Uuid::from_u128(2));
+        collapsed.insert(SavedKey::new(
+            ProfileKey::new("tree-profile"),
+            Uuid::from_u128(2),
+        ));
         assert_eq!(
             saved_slot_target(&saved, space, &collapsed, 2),
             SavedDropTarget {
@@ -1568,9 +1670,37 @@ mod today_section_tests {
         Uuid::from_u128(0xA)
     }
 
+    fn other_space() -> Uuid {
+        Uuid::from_u128(0xB)
+    }
+
+    fn same_profile_space() -> Uuid {
+        Uuid::from_u128(0xC)
+    }
+
+    fn third_space() -> Uuid {
+        Uuid::from_u128(0xD)
+    }
+
+    fn profile_a() -> ProfileKey {
+        ProfileKey::new("Profile A")
+    }
+
+    fn profile_b() -> ProfileKey {
+        ProfileKey::new("Profile B")
+    }
+
+    fn profile_c() -> ProfileKey {
+        ProfileKey::new("Profile C")
+    }
+
     fn tab(id: u128, space_id: Uuid) -> Tab {
+        tab_in_profile(id, space_id, profile_a())
+    }
+
+    fn tab_in_profile(id: u128, space_id: Uuid, profile: ProfileKey) -> Tab {
         Tab {
-            id: Uuid::from_u128(id),
+            key: TabKey::new(profile, Uuid::from_u128(id)),
             title: String::new(),
             url: String::new(),
             favicon_url: None,
@@ -1585,14 +1715,20 @@ mod today_section_tests {
         }
     }
 
-    fn row(id: u128, space_id: Uuid, tab_id: Option<u128>, is_favorite: bool) -> SavedTab {
+    fn row_in_profile(
+        id: u128,
+        space_id: Uuid,
+        tab_id: Option<u128>,
+        is_favorite: bool,
+        profile: ProfileKey,
+    ) -> SavedTab {
         SavedTab {
-            id: Uuid::from_u128(id),
+            key: SavedKey::new(profile.clone(), Uuid::from_u128(id)),
             title: String::new(),
             url: String::new(),
             favicon_png: None,
             space_id,
-            tab_id: tab_id.map(Uuid::from_u128),
+            tab_key: tab_id.map(|id| TabKey::new(profile, Uuid::from_u128(id))),
             is_favorite,
             favorite_index: 0,
             icon: String::new(),
@@ -1601,7 +1737,43 @@ mod today_section_tests {
         }
     }
 
+    fn row(id: u128, space_id: Uuid, tab_id: Option<u128>, is_favorite: bool) -> SavedTab {
+        row_in_profile(id, space_id, tab_id, is_favorite, profile_a())
+    }
+
     fn window(tabs: Vec<Tab>, saved: Vec<SavedTab>) -> WindowState {
+        BROWSER.with(|browser| {
+            browser.borrow_mut().spaces = vec![
+                Space {
+                    id: space(),
+                    name: "A".into(),
+                    icon: String::new(),
+                    profile_id: "Profile A".into(),
+                    theme: SpaceTheme::default_dark(),
+                },
+                Space {
+                    id: third_space(),
+                    name: "C".into(),
+                    icon: String::new(),
+                    profile_id: "Profile C".into(),
+                    theme: SpaceTheme::default_dark(),
+                },
+                Space {
+                    id: other_space(),
+                    name: "B".into(),
+                    icon: String::new(),
+                    profile_id: "Profile B".into(),
+                    theme: SpaceTheme::default_dark(),
+                },
+                Space {
+                    id: same_profile_space(),
+                    name: "A2".into(),
+                    icon: String::new(),
+                    profile_id: "Profile A".into(),
+                    theme: SpaceTheme::default_dark(),
+                },
+            ];
+        });
         let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
         state.tabs = tabs;
         state.saved_tabs = saved;
@@ -1610,7 +1782,14 @@ mod today_section_tests {
     }
 
     fn today_ids(state: &WindowState) -> Vec<Uuid> {
-        state.today_tabs(space()).map(|tab| tab.id).collect()
+        today_ids_for(state, space())
+    }
+
+    fn today_ids_for(state: &WindowState, space_id: Uuid) -> Vec<Uuid> {
+        state
+            .today_tabs(space_id)
+            .map(|tab| tab.key.uuid())
+            .collect()
     }
 
     #[test]
@@ -1667,7 +1846,7 @@ mod today_section_tests {
     #[test]
     fn an_unbound_row_is_never_loaded_or_active() {
         let mut state = window(vec![tab(1, space())], vec![row(9, space(), None, false)]);
-        state.active_tab_id = Some(Uuid::from_u128(1));
+        state.active_tab_id = Some(TabKey::new(profile_a(), Uuid::from_u128(1)));
         assert!(!state.saved_is_loaded(&state.saved_tabs[0]));
         assert!(!state.saved_is_active(&state.saved_tabs[0]));
     }
@@ -1684,7 +1863,7 @@ mod today_section_tests {
                 row(8, space(), Some(2), false),
             ],
         );
-        state.active_tab_id = Some(Uuid::from_u128(2));
+        state.active_tab_id = Some(TabKey::new(profile_a(), Uuid::from_u128(2)));
         assert!(!state.saved_is_active(&state.saved_tabs[0]));
         assert!(state.saved_is_active(&state.saved_tabs[1]));
     }
@@ -1724,9 +1903,191 @@ mod today_section_tests {
         // Binding is by TAB identity, not by space. A row that moved to
         // another space's folder while its instance stayed put must not let
         // the tab reappear in two sections at once.
-        let other = Uuid::from_u128(0xB);
+        let other = same_profile_space();
         let state = window(vec![tab(1, space())], vec![row(9, other, Some(1), false)]);
         assert!(today_ids(&state).is_empty());
+    }
+
+    #[test]
+    fn equal_uuid_in_another_profile_does_not_change_today_membership() {
+        let id = Uuid::from_u128(1);
+        let domains = [
+            (space(), profile_a()),
+            (other_space(), profile_b()),
+            (third_space(), profile_c()),
+        ];
+        for (live_space, live_profile) in &domains {
+            for (row_space, row_profile) in &domains {
+                let state = window(
+                    vec![tab_in_profile(1, *live_space, live_profile.clone())],
+                    vec![row_in_profile(
+                        9,
+                        *row_space,
+                        Some(1),
+                        false,
+                        row_profile.clone(),
+                    )],
+                );
+                let expected = if live_profile == row_profile {
+                    Vec::new()
+                } else {
+                    vec![id]
+                };
+                assert_eq!(
+                    today_ids_for(&state, *live_space),
+                    expected,
+                    "live={live_profile:?} row={row_profile:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equal_uuid_in_another_profile_does_not_make_saved_row_loaded() {
+        let profiles = [profile_a(), profile_b(), profile_c()];
+        for row_profile in &profiles {
+            for live_profile in &profiles {
+                let state = window(
+                    vec![tab_in_profile(1, Uuid::nil(), live_profile.clone())],
+                    vec![row_in_profile(
+                        9,
+                        space(),
+                        Some(1),
+                        false,
+                        row_profile.clone(),
+                    )],
+                );
+                assert_eq!(
+                    state.saved_is_loaded(&state.saved_tabs[0]),
+                    row_profile == live_profile,
+                    "row={row_profile:?} live={live_profile:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equal_uuid_in_another_profile_cannot_supply_saved_favicon() {
+        let profiles = [profile_a(), profile_b(), profile_c()];
+        for (row_ix, row_profile) in profiles.iter().enumerate() {
+            for (live_ix, live_profile) in profiles.iter().enumerate() {
+                let cached = Arc::new(vec![0xA0 + row_ix as u8]);
+                let live = Arc::new(vec![0xB0 + live_ix as u8]);
+                let mut live_tab = tab_in_profile(1, Uuid::nil(), live_profile.clone());
+                live_tab.favicon_png = Some(live.clone());
+                let mut state = window(
+                    vec![live_tab],
+                    vec![row_in_profile(
+                        9,
+                        space(),
+                        Some(1),
+                        false,
+                        row_profile.clone(),
+                    )],
+                );
+                state.saved_tabs[0].favicon_png = Some(cached.clone());
+                assert_eq!(
+                    state.saved_favicon(&state.saved_tabs[0]),
+                    Some(if row_profile == live_profile {
+                        live
+                    } else {
+                        cached
+                    }),
+                    "row={row_profile:?} live={live_profile:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equal_uuid_active_in_another_profile_does_not_activate_saved_row() {
+        let profiles = [profile_a(), profile_b(), profile_c()];
+        for row_profile in &profiles {
+            for active_profile in &profiles {
+                let mut state = window(
+                    Vec::new(),
+                    vec![row_in_profile(
+                        9,
+                        space(),
+                        Some(1),
+                        false,
+                        row_profile.clone(),
+                    )],
+                );
+                state.active_tab_id = Some(TabKey::new(active_profile.clone(), Uuid::from_u128(1)));
+                assert_eq!(
+                    state.saved_is_active(&state.saved_tabs[0]),
+                    row_profile == active_profile,
+                    "row={row_profile:?} active={active_profile:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn equal_uuid_favorites_host_instances_remain_profile_scoped() {
+        let domains = [
+            (space(), profile_a(), Arc::new(vec![0xA])),
+            (other_space(), profile_b(), Arc::new(vec![0xB])),
+            (third_space(), profile_c(), Arc::new(vec![0xC])),
+        ];
+        let tabs = domains
+            .iter()
+            .rev()
+            .map(|(_, profile, icon)| {
+                let mut tab = tab_in_profile(1, Uuid::nil(), profile.clone());
+                tab.favicon_png = Some(icon.clone());
+                tab
+            })
+            .collect();
+        let rows = domains
+            .iter()
+            .enumerate()
+            .map(|(ix, (space_id, profile, _))| {
+                row_in_profile(9 + ix as u128, *space_id, Some(1), true, profile.clone())
+            })
+            .collect();
+        let state = window(tabs, rows);
+        for (row, (_, _, icon)) in state.saved_tabs.iter().zip(domains.iter()) {
+            assert_eq!(state.saved_favicon(row), Some(icon.clone()));
+        }
+    }
+
+    #[test]
+    fn saved_binding_does_not_join_a_different_space_projection_revision() {
+        let mut state = window(
+            vec![
+                tab_in_profile(1, space(), profile_a()),
+                tab_in_profile(1, other_space(), profile_b()),
+            ],
+            vec![row_in_profile(9, space(), Some(1), false, profile_a())],
+        );
+        BROWSER.with(|browser| {
+            browser
+                .borrow_mut()
+                .spaces
+                .iter_mut()
+                .find(|candidate| candidate.id == space())
+                .unwrap()
+                .profile_id = "Profile B".into();
+        });
+        assert!(state.saved_is_loaded(&state.saved_tabs[0]));
+        state.tabs.remove(0);
+        assert!(!state.saved_is_loaded(&state.saved_tabs[0]));
+    }
+
+    #[test]
+    fn equal_saved_folder_uuids_do_not_share_collapse_state_across_profiles() {
+        let mut folder_a = row_in_profile(9, space(), None, false, profile_a());
+        folder_a.is_folder = true;
+        let mut folder_b = row_in_profile(9, other_space(), None, false, profile_b());
+        folder_b.is_folder = true;
+        let mut state = window(Vec::new(), vec![folder_a, folder_b]);
+        state
+            .collapsed_saved_folders
+            .insert(state.saved_tabs[0].key.clone());
+        assert!(state.visible_saved_rows(space())[0].collapsed);
+        assert!(!state.visible_saved_rows(other_space())[0].collapsed);
     }
 }
 
@@ -1743,7 +2104,7 @@ mod incognito_seal_tests {
 
     fn tab(id: u128, space_id: Uuid) -> Tab {
         Tab {
-            id: Uuid::from_u128(id),
+            key: TabKey::new(ProfileKey::new("sealed-profile"), Uuid::from_u128(id)),
             title: "secret".into(),
             url: "https://private.example/".into(),
             favicon_url: None,
@@ -1783,7 +2144,7 @@ mod incognito_seal_tests {
             |tab| tab.space_id == Uuid::from_u128(0xACE),
         );
         assert_eq!(kept.len(), 1, "a foreign profile's tab must be refused");
-        assert_eq!(kept[0].id, Uuid::from_u128(1));
+        assert_eq!(kept[0].key.uuid(), Uuid::from_u128(1));
     }
 
     #[test]

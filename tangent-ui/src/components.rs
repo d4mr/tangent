@@ -20,7 +20,6 @@ use gpui::{
     Point, Render, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
     StyledImage, Transformation, Window, div, img, percentage, px,
 };
-use uuid::Uuid;
 
 use crate::theme::{InkRole, Theme};
 
@@ -997,17 +996,6 @@ pub fn sidebar_header(
 // Tab drag-reorder
 // =============================================================================
 
-/// Drag payload for sidebar tab rows (`on_drag(DraggedTab { .. }, ..)`);
-/// `on_drag_move::<DraggedTab>` / `on_drop::<DraggedTab>` key off this type.
-/// `from_index` is the tab's index in the UNION sidebar list at drag start
-/// (see patches/design.md for the union -> per-window model index mapping).
-#[derive(Clone, Debug)]
-pub struct DraggedTab {
-    pub tab_id: Uuid,
-    pub from_index: usize,
-    pub title: SharedString,
-}
-
 /// The floating preview GPUI renders under the cursor during a tab drag
 /// (`on_drag`'s constructor: `cx.new(|_| TabDragPreview { .. })`).
 pub struct TabDragPreview {
@@ -1034,8 +1022,8 @@ impl Render for TabDragPreview {
     }
 }
 
-/// 2px accent insertion line shown between rows while a [`DraggedTab`] hovers
-/// a boundary.
+/// 2px accent insertion line shown between rows while a tab drag hovers a
+/// boundary.
 pub fn drop_indicator(theme: &Theme) -> Div {
     div().w_full().h(px(2.0)).rounded(px(1.0)).bg(theme.accent)
 }

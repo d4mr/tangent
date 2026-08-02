@@ -369,7 +369,7 @@ impl PaletteView {
             if ix < tabs {
                 if let Some(tab) = self.palette_tab_suggestions(&input).get(ix) {
                     self.bridge.emit(HostEvent::TabSelected {
-                        tab_id: tab.id.to_string(),
+                        tab_id: tab.key.uuid().to_string(),
                     });
                     self.close(cx);
                     return;
@@ -756,7 +756,7 @@ impl PaletteView {
         };
         components::FaviconSlot::new(
             theme,
-            ElementId::Name(format!("favicon-loader-{}", tab.id).into()),
+            ElementId::Name(format!("favicon-loader-{}", tab.key.uuid()).into()),
         )
         .image(image)
         .loading(tab.is_loading)
@@ -839,7 +839,7 @@ impl PaletteView {
                             .border_color(theme.border)
                             .children(suggestions.iter().enumerate().map(|(ix, tab)| {
                                 let is_armed = selection == ix + 1;
-                                let tab_id = tab.id;
+                                let tab_id = tab.key.uuid();
                                 let mut row = div()
                                     .id(ElementId::Name(format!("palette-suggestion-{ix}").into()))
                                     .flex()

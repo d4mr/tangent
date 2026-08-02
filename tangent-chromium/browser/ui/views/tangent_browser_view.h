@@ -28,6 +28,7 @@
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/ui/views/space_selection_request_receipt.h"
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
+#include "tangent/browser/workspace/workspace_state.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/menus/simple_menu_model.h"
@@ -955,7 +956,10 @@ class TangentBrowserView : public BrowserView,
   base::WeakPtr<Profile> menu_target_saved_folder_profile_;
   std::string menu_target_extension_id_;
   base::WeakPtr<Profile> menu_target_extension_profile_;
-  std::string menu_target_tab_id_;
+  // Captured before the native menu's nested run loop. Commands re-resolve the
+  // live pointer and reject it unless this complete runtime identity still
+  // matches; storing the halves separately would permit an impossible pair.
+  std::optional<workspace::ProfileScopedTabId> menu_target_tab_;
   // Maps a profile-submenu command id -> profile_key (directory basename).
   std::map<int, std::string> menu_profile_targets_;
   // BrowserFrame owns the draft itself. The host stores only its opaque

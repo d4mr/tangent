@@ -48,7 +48,7 @@ pub(super) enum SidebarEvent {
     /// `begin_tab_drag`. This view shares the machine's [`DragUi`] cell for
     /// the drop-zone probes and insert-line rendering.
     BeginTabDrag {
-        tab_id: uuid::Uuid,
+        identity: crate::state::DragIdentity,
         title: String,
         url: String,
         favicon_png: Option<std::sync::Arc<Vec<u8>>>,
@@ -85,10 +85,10 @@ pub(super) enum ColumnRole {
     Neighbor,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum FavoriteIdentity {
-    Live(uuid::Uuid),
-    Saved(uuid::Uuid),
+    Live(crate::state::TabKey),
+    Saved(crate::state::SavedKey),
 }
 
 /// One title-state gateway shared by every sidebar row stratum. Saved and
@@ -161,13 +161,15 @@ pub(super) struct SidebarView {
     /// Tab arrival: when a tab id first appears in this window's list,
     /// its birth Instant is recorded so the row grows 0→28 + fades in. Entries
     /// expire after the 140ms arrival; the whole map drives `list_clock`.
-    row_born: std::collections::HashMap<uuid::Uuid, std::time::Instant>,
+    row_born: std::collections::HashMap<crate::state::TabKey, std::time::Instant>,
     /// The tab ids seen last frame — the diff basis for `row_born`.
-    known_tab_ids: std::collections::HashSet<uuid::Uuid>,
+    known_tab_ids: std::collections::HashSet<crate::state::TabKey>,
     /// §3.1 tab departure: rows that just left, keyed by id — (death Instant,
     /// former index in the regular list, snapshot to draw). Expire after 100ms.
-    row_dying:
-        std::collections::HashMap<uuid::Uuid, (std::time::Instant, usize, crate::state::Tab)>,
+    row_dying: std::collections::HashMap<
+        crate::state::TabKey,
+        (std::time::Instant, usize, crate::state::Tab),
+    >,
     /// Last frame's regular (non-pinned) rows — the departure snapshot basis.
     last_regular: Vec<crate::state::Tab>,
     /// True until the first render has seeded `known_tab_ids`, so the initial
@@ -592,7 +594,7 @@ impl SidebarView {
                 // A tab rename commits even when empty: clearing the custom
                 // title restores the page's real title (host erases the entry).
                 self.bridge.emit(HostEvent::TabRenamed {
-                    tab_id: id.to_string(),
+                    tab_id: id.uuid().to_string(),
                     name: name.trim().to_string(),
                 });
             } else if let Some((id, name)) = &folder {
@@ -601,7 +603,7 @@ impl SidebarView {
                 let trimmed = name.trim();
                 if !trimmed.is_empty() {
                     self.bridge.emit(HostEvent::SavedFolderRenamed {
-                        folder_id: id.to_string(),
+                        folder_id: id.uuid().to_string(),
                         name: trimmed.to_string(),
                     });
                 }
@@ -747,7 +749,7 @@ impl SidebarView {
         let theme = self.theme_tokens();
         components::FaviconSlot::new(
             &theme,
-            ElementId::Name(format!("favicon-loader-{}", tab.id).into()),
+            ElementId::Name(format!("favicon-loader-{}", tab.key.uuid()).into()),
         )
         .image(image)
         .loading(tab.is_loading)
@@ -1109,9 +1111,9 @@ impl SidebarView {
             let state = self.state.borrow();
             (state.saved_is_loaded(saved), state.saved_is_active(saved))
         };
-        let control_id = saved.id;
+        let control_id = saved.key.clone();
         let mut row = components::sidebar_row(
-            ElementId::Name(format!("saved-{}", saved.id).into()),
+            ElementId::Name(format!("saved-{}", saved.key.uuid()).into()),
             &theme,
             is_active,
         )
@@ -1126,7 +1128,7 @@ impl SidebarView {
                 // open it). Dragging out of the saved area unsaves. The drag
                 // machine is root-owned — hand the payload up.
                 cx.emit(SidebarEvent::BeginTabDrag {
-                    tab_id: saved_for_drag.id,
+                    identity: crate::state::DragIdentity::Saved(saved_for_drag.key.clone()),
                     title: saved_for_drag.title.clone(),
                     url: url.clone(),
                     favicon_png: row_favicon.clone(),
@@ -1148,7 +1150,9 @@ impl SidebarView {
         // the row stays); "✕" removes an UNLOADED one from saved.
         row = row.child(
             div()
-                .id(ElementId::Name(format!("saved-ctl-{control_id}").into()))
+                .id(ElementId::Name(
+                    format!("saved-ctl-{}", control_id.uuid()).into(),
+                ))
                 .group("saved-ctl")
                 .flex()
                 .items_center()
@@ -1165,11 +1169,11 @@ impl SidebarView {
                         cx.stop_propagation();
                         let event = if is_loaded {
                             HostEvent::SavedTabUnloaded {
-                                saved_id: control_id.to_string(),
+                                saved_id: control_id.uuid().to_string(),
                             }
                         } else {
                             HostEvent::SavedTabRemoved {
-                                saved_id: control_id.to_string(),
+                                saved_id: control_id.uuid().to_string(),
                             }
                         };
                         this.bridge.emit(event);
@@ -1208,14 +1212,17 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
-        let folder_id = folder.id;
+        let folder_id = folder.key.clone();
+        let folder_label = folder_id.uuid();
+        let collapse_folder_id = folder_id.clone();
+        let context_folder_id = folder_id.clone();
         let title = if folder.title.is_empty() {
             "New Folder".to_string()
         } else {
             folder.title.clone()
         };
         let mut row = components::sidebar_row(
-            ElementId::Name(format!("saved-folder-{folder_id}").into()),
+            ElementId::Name(format!("saved-folder-{folder_label}").into()),
             &theme,
             // The drop-target highlight reuses the selected plate — the same
             // "this is where it lands" light the saved zone uses.
@@ -1226,8 +1233,10 @@ impl SidebarView {
             cx.listener(move |this, _, _, cx| {
                 {
                     let mut state = this.state.borrow_mut();
-                    if !state.collapsed_saved_folders.remove(&folder_id) {
-                        state.collapsed_saved_folders.insert(folder_id);
+                    if !state.collapsed_saved_folders.remove(&collapse_folder_id) {
+                        state
+                            .collapsed_saved_folders
+                            .insert(collapse_folder_id.clone());
                     }
                 }
                 cx.notify();
@@ -1238,7 +1247,7 @@ impl SidebarView {
             cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
                 this.bridge.emit(HostEvent::SavedFolderContextRequested {
-                    folder_id: folder_id.to_string(),
+                    folder_id: context_folder_id.uuid().to_string(),
                 });
             }),
         )
@@ -1284,7 +1293,7 @@ impl SidebarView {
             .borrow()
             .rename_saved_folder
             .as_ref()
-            .filter(|(id, _)| *id == folder_id)
+            .filter(|(id, _)| id == &folder_id)
             .map(|(_, buf)| buf.clone());
         if let Some(buf) = renaming {
             row = row.child(
@@ -1414,20 +1423,20 @@ impl SidebarView {
     pub(super) fn render_tab(
         &self,
         tab: &crate::state::Tab,
-        active_tab_id: Option<uuid::Uuid>,
+        active_tab_id: Option<&crate::state::TabKey>,
         viewed_elsewhere: bool,
         ix: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = self.theme_tokens();
-        let is_active = Some(tab.id) == active_tab_id;
-        let tab_id_string = tab.id.to_string();
-        let close_id = tab.id.to_string();
+        let is_active = Some(&tab.key) == active_tab_id;
+        let tab_id_string = tab.key.uuid().to_string();
+        let close_id = tab.key.uuid().to_string();
         let title = tab.title.clone();
         let tab_for_drag = tab.clone();
 
         let mut tab_element = components::sidebar_row(
-            ElementId::Name(format!("tab-{}", tab.id).into()),
+            ElementId::Name(format!("tab-{}", tab.key.uuid()).into()),
             &theme,
             is_active,
         )
@@ -1444,7 +1453,7 @@ impl SidebarView {
                     tab_id: tab_id_string.clone(),
                 });
                 cx.emit(SidebarEvent::BeginTabDrag {
-                    tab_id: tab_for_drag.id,
+                    identity: crate::state::DragIdentity::Live(tab_for_drag.key.clone()),
                     title: tab_for_drag.title.clone(),
                     url: tab_for_drag.url.clone(),
                     favicon_png: tab_for_drag.favicon_png.clone(),
@@ -1459,7 +1468,7 @@ impl SidebarView {
         // right-click no longer directly splits. Routed through the root so
         // close_transient_ui runs first (menus are root-owned).
         {
-            let menu_tab_id = tab.id.to_string();
+            let menu_tab_id = tab.key.uuid().to_string();
             tab_element = tab_element.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |_, _, _, cx| {
@@ -1484,7 +1493,7 @@ impl SidebarView {
             .borrow()
             .rename_tab
             .as_ref()
-            .filter(|(id, _)| *id == tab.id)
+            .filter(|(key, _)| key == &tab.key)
             .map(|(_, buf)| buf.clone());
         if let Some(buf) = renaming_tab {
             tab_element = tab_element.child(
@@ -1538,7 +1547,7 @@ impl SidebarView {
         // stop_propagation on mouse_down so the row's select+drag-arm handler
         // (also on mouse_down) does not fire — same guard the close button uses.
         if tab.is_audible || tab.is_muted {
-            let mute_id = tab.id.to_string();
+            let mute_id = tab.key.uuid().to_string();
             let audio_icon = if tab.is_muted {
                 crate::icons::VOLUME_X
             } else {
@@ -1546,7 +1555,9 @@ impl SidebarView {
             };
             tab_element = tab_element.child(
                 div()
-                    .id(ElementId::Name(format!("tab-audio-{}", tab.id).into()))
+                    .id(ElementId::Name(
+                        format!("tab-audio-{}", tab.key.uuid()).into(),
+                    ))
                     .group("tab-audio-ctl")
                     .flex()
                     .items_center()
@@ -1572,7 +1583,9 @@ impl SidebarView {
         }
         tab_element.child(
             div()
-                .id(ElementId::Name(format!("tab-close-{}", tab.id).into()))
+                .id(ElementId::Name(
+                    format!("tab-close-{}", tab.key.uuid()).into(),
+                ))
                 .group("tab-close-ctl")
                 .flex()
                 .items_center()
@@ -1622,17 +1635,21 @@ impl SidebarView {
             .copied()
             .unwrap_or(theme.frame_base);
         let style = components::favorite_tile_style(&theme, backdrop, palette);
-        let identity = favorite.identity;
-        let live_tab_id = match identity {
-            FavoriteIdentity::Live(id) => Some(id.to_string()),
+        let identity = favorite.identity.clone();
+        let click_identity = identity.clone();
+        let favicon_identity = identity.clone();
+        let live_tab_id = match &identity {
+            FavoriteIdentity::Live(key) => Some(key.uuid().to_string()),
             FavoriteIdentity::Saved(_) => None,
         };
         let favorite_for_drag = favorite.clone();
         let tile = div()
             .id(ElementId::Name(
-                match identity {
-                    FavoriteIdentity::Live(id) => format!("pinned-{id}"),
-                    FavoriteIdentity::Saved(id) => format!("saved-favorite-{id}"),
+                match &identity {
+                    FavoriteIdentity::Live(key) => format!("pinned-{}", key.uuid()),
+                    FavoriteIdentity::Saved(key) => {
+                        format!("saved-favorite-{}", key.uuid())
+                    }
                 }
                 .into(),
             ))
@@ -1699,19 +1716,25 @@ impl SidebarView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    if let FavoriteIdentity::Live(tab_id) = identity {
+                    if let FavoriteIdentity::Live(tab_key) = &click_identity {
                         this.bridge.emit(HostEvent::TabSelected {
-                            tab_id: tab_id.to_string(),
+                            tab_id: tab_key.uuid().to_string(),
                         });
                     }
+                    let identity = match &favorite_for_drag.identity {
+                        FavoriteIdentity::Live(key) => {
+                            crate::state::DragIdentity::Live(key.clone())
+                        }
+                        FavoriteIdentity::Saved(key) => {
+                            crate::state::DragIdentity::Saved(key.clone())
+                        }
+                    };
                     cx.emit(SidebarEvent::BeginTabDrag {
-                        tab_id: match favorite_for_drag.identity {
-                            FavoriteIdentity::Live(id) | FavoriteIdentity::Saved(id) => id,
-                        },
+                        identity,
                         title: favorite_for_drag.title.clone(),
                         url: favorite_for_drag.url.clone(),
                         favicon_png: favorite_for_drag.favicon_png.clone(),
-                        source: match favorite_for_drag.identity {
+                        source: match &favorite_for_drag.identity {
                             FavoriteIdentity::Live(_) => crate::state::DragSource::Favorites,
                             FavoriteIdentity::Saved(_) => crate::state::DragSource::SavedFavorite,
                         },
@@ -1745,10 +1768,12 @@ impl SidebarView {
                 components::FaviconSlot::new(
                     &theme,
                     ElementId::Name(
-                        match identity {
-                            FavoriteIdentity::Live(id) => format!("favicon-loader-{id}"),
-                            FavoriteIdentity::Saved(id) => {
-                                format!("saved-favorite-loader-{id}")
+                        match &favicon_identity {
+                            FavoriteIdentity::Live(key) => {
+                                format!("favicon-loader-{}", key.uuid())
+                            }
+                            FavoriteIdentity::Saved(key) => {
+                                format!("saved-favorite-loader-{}", key.uuid())
                             }
                         }
                         .into(),
@@ -1838,7 +1863,7 @@ impl SidebarView {
                         .unwrap_or_default()
                 };
             (
-                state.active_tab_id,
+                state.active_tab_id.clone(),
                 tabs,
                 if sealed {
                     Vec::new()
@@ -1926,13 +1951,23 @@ impl SidebarView {
                                 .is_none_or(|viewport| viewport.contains(&drag.position))),
                     (ui.drag_insert_slot, ui.saved_insert_slot),
                     (
-                        ui.saved_folder_target,
+                        ui.saved_folder_target.clone(),
                         // Favorites reorder preview: (dragged tile id,
                         // place-at slot) while a favorite tile drags inside
                         // its zone — the grid renders the dragged tile AT
                         // the slot, dimmed, so the tiles reflow live to the
                         // committed arrangement.
-                        ui.favorite_insert_slot.map(|slot| (drag.tab_id, slot)),
+                        ui.favorite_insert_slot.and_then(|slot| {
+                            let identity = match &drag.identity {
+                                crate::state::DragIdentity::Live(key) => {
+                                    crate::state::FavoriteTile::Live(key.clone())
+                                }
+                                crate::state::DragIdentity::Saved(key) => {
+                                    crate::state::FavoriteTile::Saved(key.clone())
+                                }
+                            };
+                            Some((identity, slot))
+                        }),
                     ),
                 ),
                 None => (false, false, false, (None, None), (None, None)),
@@ -1941,12 +1976,18 @@ impl SidebarView {
             (false, false, false, (None, None), (None, None))
         };
         let own_state = Rc::as_ptr(&self.state);
-        let other_active_tabs: Vec<uuid::Uuid> = WINDOWS.with(|windows| {
+        let other_active_tabs: Vec<crate::state::TabKey> = WINDOWS.with(|windows| {
             windows
                 .borrow()
                 .entries()
                 .filter(|entry| !std::ptr::eq(Rc::as_ptr(&entry.state), own_state))
-                .filter_map(|entry| entry.state.try_borrow().ok().and_then(|s| s.active_tab_id))
+                .filter_map(|entry| {
+                    entry
+                        .state
+                        .try_borrow()
+                        .ok()
+                        .and_then(|s| s.active_tab_id.clone())
+                })
                 .collect()
         });
 
@@ -1981,12 +2022,12 @@ impl SidebarView {
         let mut favorites: Vec<FavoriteItem> = pinned
             .into_iter()
             .map(|tab| FavoriteItem {
-                identity: FavoriteIdentity::Live(tab.id),
+                identity: FavoriteIdentity::Live(tab.key.clone()),
                 title: tab.title.clone(),
                 url: tab.url.clone(),
                 favicon_png: tab.favicon_png.clone(),
                 is_loading: tab.is_loading,
-                is_active: Some(tab.id) == active_tab_id,
+                is_active: Some(&tab.key) == active_tab_id.as_ref(),
             })
             .collect();
         // The live-tab push omits persistent entries, so merge unloaded (and
@@ -1999,7 +2040,7 @@ impl SidebarView {
             // A tile is lit when THIS window displays the instance its row
             // binds. Derived from the same two facts the Saved rows use; the
             // host no longer computes a per-tile `is_active`.
-            let is_active = crate::state::saved_row_is_active(&saved, active_tab_id);
+            let is_active = crate::state::saved_row_is_active(&saved, active_tab_id.as_ref());
             // Same derivation as the Saved rows: a favourite promoted while
             // its page was still loading has no cached bytes for its URL, and
             // the icon that arrives afterwards arrives on the LIVE instance.
@@ -2007,7 +2048,7 @@ impl SidebarView {
             favorites.insert(
                 index,
                 FavoriteItem {
-                    identity: FavoriteIdentity::Saved(saved.id),
+                    identity: FavoriteIdentity::Saved(saved.key.clone()),
                     title: saved.title,
                     url: saved.url,
                     favicon_png,
@@ -2022,12 +2063,20 @@ impl SidebarView {
         // the drop commits (the Today list's reorder feel, in grid form).
         let mut favorite_preview_ix: Option<usize> = None;
         if let Some((drag_id, slot)) = favorite_preview
-            && let Some(cur) = favorites.iter().position(|favorite| {
-                matches!(
-                    favorite.identity,
-                    FavoriteIdentity::Live(id) | FavoriteIdentity::Saved(id) if id == drag_id
-                )
-            })
+            && let Some(cur) =
+                favorites
+                    .iter()
+                    .position(|favorite| match (&favorite.identity, &drag_id) {
+                        (
+                            FavoriteIdentity::Live(key),
+                            crate::state::FavoriteTile::Live(drag_key),
+                        ) => key == drag_key,
+                        (
+                            FavoriteIdentity::Saved(id),
+                            crate::state::FavoriteTile::Saved(drag_id),
+                        ) => id == drag_id,
+                        _ => false,
+                    })
         {
             let item = favorites.remove(cur);
             let at = slot.min(favorites.len());
@@ -2197,7 +2246,7 @@ impl SidebarView {
                                         saved_tab,
                                         fact.collapsed,
                                         fact.child_count,
-                                        saved_folder_target == Some(saved_tab.id),
+                                        saved_folder_target.as_ref() == Some(&saved_tab.key),
                                         cx,
                                     )
                                     .into_any_element()
@@ -2265,7 +2314,7 @@ impl SidebarView {
                     .child(self.render_new_tab_button(palette_mode, cx))
                     .child(self.render_today_list(
                         &regular,
-                        active_tab_id,
+                        active_tab_id.as_ref(),
                         &other_active_tabs,
                         drag_insert_slot,
                         interactive,
@@ -2317,8 +2366,8 @@ impl SidebarView {
     fn render_today_list(
         &self,
         regular: &[&crate::state::Tab],
-        active_tab_id: Option<uuid::Uuid>,
-        other_active_tabs: &[uuid::Uuid],
+        active_tab_id: Option<&crate::state::TabKey>,
+        other_active_tabs: &[crate::state::TabKey],
         drag_insert_slot: Option<usize>,
         interactive: bool,
         cx: &mut Context<Self>,
@@ -2333,22 +2382,22 @@ impl SidebarView {
             // pulled up under the first.
             let regular: Vec<&crate::state::Tab> = {
                 let mut ordered = Vec::with_capacity(regular.len());
-                let mut used: std::collections::HashSet<uuid::Uuid> =
+                let mut used: std::collections::HashSet<crate::state::TabKey> =
                     std::collections::HashSet::new();
                 for tab in regular.iter().copied() {
-                    if used.contains(&tab.id) {
+                    if used.contains(&tab.key) {
                         continue;
                     }
-                    used.insert(tab.id);
+                    used.insert(tab.key.clone());
                     ordered.push(tab);
                     if tab.split_group != 0
                         && let Some(partner) = regular.iter().copied().find(|t| {
                             t.split_group == tab.split_group
-                                && t.id != tab.id
-                                && !used.contains(&t.id)
+                                && t.key != tab.key
+                                && !used.contains(&t.key)
                         })
                     {
-                        used.insert(partner.id);
+                        used.insert(partner.key.clone());
                         ordered.push(partner);
                     }
                 }
@@ -2414,7 +2463,7 @@ impl SidebarView {
                 if drag_insert_slot == Some(ix) {
                     rows.push(self.render_insert_line().into_any_element());
                 }
-                let viewed_elsewhere = other_active_tabs.contains(&tab.id);
+                let viewed_elsewhere = other_active_tabs.contains(&tab.key);
                 // Split pair: two contiguous same-group
                 // rows fuse into one plate+rail object; the
                 // top row is the LEFT pane.
@@ -2427,7 +2476,7 @@ impl SidebarView {
                     let top = self
                         .render_tab(tab, active_tab_id, viewed_elsewhere, ix, cx)
                         .into_any_element();
-                    let bottom_viewed = other_active_tabs.contains(&next.id);
+                    let bottom_viewed = other_active_tabs.contains(&next.key);
                     let bottom = self
                         .render_tab(next, active_tab_id, bottom_viewed, ix + 1, cx)
                         .into_any_element();
@@ -2443,7 +2492,7 @@ impl SidebarView {
                 // back 60% so structure leads, title follows.
                 let born = self
                     .row_born
-                    .get(&tab.id)
+                    .get(&tab.key)
                     .map(|born| (born.elapsed().as_secs_f32() * 1000.0 / 140.0).min(1.0));
                 match born {
                     Some(t) if t < 1.0 => {
@@ -2683,12 +2732,12 @@ impl Render for SidebarView {
                     .unwrap_or_default()
             };
             let now = std::time::Instant::now();
-            let current: std::collections::HashSet<uuid::Uuid> =
-                tabs.iter().map(|t| t.id).collect();
+            let current: std::collections::HashSet<crate::state::TabKey> =
+                tabs.iter().map(|t| t.key.clone()).collect();
             if self.tabs_seeded {
-                let arrivals: Vec<uuid::Uuid> = current
+                let arrivals: Vec<crate::state::TabKey> = current
                     .iter()
-                    .copied()
+                    .cloned()
                     .filter(|id| !self.known_tab_ids.contains(id))
                     .collect();
                 if arrivals.len() <= 8 {
@@ -2699,10 +2748,10 @@ impl Render for SidebarView {
                 // Departure twins: ids gone from the push collapse shut in
                 // place from a last-frame snapshot (same burst guard — a
                 // space switch must not play a cascade of funerals).
-                let departures: Vec<uuid::Uuid> = self
+                let departures: Vec<crate::state::TabKey> = self
                     .known_tab_ids
                     .iter()
-                    .copied()
+                    .cloned()
                     .filter(|id| !current.contains(id))
                     .collect();
                 if departures.len() <= 8 {
@@ -2711,7 +2760,7 @@ impl Render for SidebarView {
                             .last_regular
                             .iter()
                             .enumerate()
-                            .find(|(_, t)| t.id == id)
+                            .find(|(_, t)| t.key == id)
                             .map(|(ix, t)| (ix, t.clone()))
                         {
                             self.row_dying.insert(id, (now, ix, tab));

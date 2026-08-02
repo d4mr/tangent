@@ -272,8 +272,9 @@ macro_rules! ffi_window_list_setter {
     };
 }
 
-/// Tab information passed from the host. Tabs are global; whether a tab is
-/// active is per-window (`tangent_gpui_window_set_active_tab`).
+/// Tab information passed from the host. Each window receives a union of the
+/// loaded profile domains it may render; active identity is per-window
+/// (`tangent_gpui_window_set_active_tab`).
 #[repr(C)]
 pub struct TabInfo {
     /// Tab ID (UUID as 16 bytes)
@@ -311,6 +312,10 @@ pub struct TabInfo {
     /// neighbor columns; renders filter to the active space. Appended last,
     /// after is_reader (natural alignment).
     pub space_id: [u8; 16],
+    /// Runtime identity of the tab's owning Chromium Profile. This is the
+    /// primitive profile half of live tab identity, not a conclusion derived
+    /// from `space_id`. Appended LAST (append-only ABI).
+    pub profile_key: *const c_char,
 }
 
 /// Space (workspace) information passed from the host. Every space is pinned
@@ -381,6 +386,11 @@ pub struct SavedTabInfo {
     /// BookmarkNode `tangent.icon` value for folder rows (emoji or
     /// `phosphor:*`). Appended LAST; copied during the call.
     pub icon: *const c_char,
+    /// Runtime identity of the BookmarkModel/Profile that owns this row.
+    /// This cannot be reconstructed from `space_id` safely because spaces and
+    /// saved rows are separate pushes and may momentarily carry different
+    /// revisions during a profile rebind. Appended LAST (append-only ABI).
+    pub profile_key: *const c_char,
 }
 
 #[repr(C)]
@@ -539,7 +549,10 @@ ffi_window_list_setter! {
     /// different profiles.
     fn tangent_gpui_window_set_tabs(tabs: *const TabInfo, count: usize)
         => convert |tab| Tab {
-            id: bytes_to_uuid(tab.id),
+            key: crate::state::TabKey::new(
+                crate::state::ProfileKey::new(c_str_to_string(tab.profile_key)),
+                bytes_to_uuid(tab.id),
+            ),
             title: c_str_to_string(tab.title),
             url: c_str_to_string(tab.url),
             favicon_url: (!tab.favicon_url.is_null()).then(|| c_str_to_string(tab.favicon_url)),
@@ -649,28 +662,32 @@ ffi_window_list_setter! {
     /// Replace ONE window's saved-tab set (all its profile's spaces; the sidebar
     /// filters to the window's active space).
     fn tangent_gpui_window_set_saved_tabs(tabs: *const SavedTabInfo, count: usize)
-        => convert |tab| SavedTab {
-            id: bytes_to_uuid(tab.id),
+        => convert |tab| {
+            let profile = crate::state::ProfileKey::new(c_str_to_string(tab.profile_key));
+            SavedTab {
+            key: crate::state::SavedKey::new(profile.clone(), bytes_to_uuid(tab.id)),
             title: c_str_to_string(tab.title),
             url: c_str_to_string(tab.url),
             favicon_png: copy_png(tab.favicon_png, tab.favicon_png_len),
             space_id: bytes_to_uuid(tab.space_id),
-            tab_id: Some(bytes_to_uuid(tab.tab_id)).filter(|id| !id.is_nil()),
+            tab_key: Some(bytes_to_uuid(tab.tab_id))
+                .filter(|id| !id.is_nil())
+                .map(|id| crate::state::TabKey::new(profile, id)),
             is_favorite: tab.is_favorite,
             favorite_index: tab.favorite_index,
             icon: c_str_to_string(tab.icon),
             is_folder: tab.is_folder,
             depth: tab.depth,
-        },
+        }},
         assign |state, list| {
             state.saved_tabs = state.durable_only_rows(list);
             // Prune collapse state for folders that no longer exist so the
             // per-window set can't grow without bound across syncs.
-            let folder_ids: std::collections::HashSet<uuid::Uuid> = state
+            let folder_ids: std::collections::HashSet<crate::state::SavedKey> = state
                 .saved_tabs
                 .iter()
                 .filter(|row| row.is_folder)
-                .map(|row| row.id)
+                .map(|row| row.key.clone())
                 .collect();
             state
                 .collapsed_saved_folders
@@ -1580,18 +1597,28 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_key(
 ffi_window_setter! {
     /// Set which global tab this window is viewing; null clears selection when
     /// the committed space host is empty.
-    fn tangent_gpui_window_set_active_tab(tab_id: *const u8) => |state| {
+    fn tangent_gpui_window_set_active_tab(
+        tab_id: *const u8,
+        profile_key: *const c_char,
+    ) => |state| {
         if tab_id.is_null() {
             state.active_tab_id = None;
         } else {
             let id_bytes = std::slice::from_raw_parts(tab_id, 16);
             let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-            let tab_id = bytes_to_uuid(id);
-            state.active_tab_id = Some(tab_id);
+            if profile_key.is_null() {
+                state.active_tab_id = None;
+                return;
+            }
+            let tab_key = crate::state::TabKey::new(
+                crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+                bytes_to_uuid(id),
+            );
+            state.active_tab_id = Some(tab_key.clone());
             if let Some(url) = state
                 .tabs
                 .iter()
-                .find(|tab| tab.id == tab_id)
+                .find(|tab| tab.key == tab_key)
                 .map(|tab| tab.url.clone())
             {
                 state.url_text = url;
@@ -1621,8 +1648,10 @@ ffi_window_setter! {
         let id_bytes = std::slice::from_raw_parts(tab_id, 16);
         let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
         state.media = Some(crate::state::MediaStatus {
-            profile_key: c_str_to_string(profile_key),
-            tab_id: bytes_to_uuid(id),
+            key: crate::state::TabKey::new(
+                crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+                bytes_to_uuid(id),
+            ),
             title: c_str_to_string(title),
             playing,
             can_previous,
@@ -1814,6 +1843,7 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_space_icon_picker(
 pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
     handle: *mut c_void,
     folder_id: *const c_char,
+    profile_key: *const c_char,
 ) {
     unsafe {
         ffi_guard(
@@ -1826,13 +1856,17 @@ pub unsafe extern "C" fn tangent_gpui_window_begin_saved_folder_icon_picker(
                 let Ok(folder_id) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
                     return;
                 };
+                let folder_key = crate::state::SavedKey::new(
+                    crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+                    folder_id,
+                );
                 let gpui_window = handle.gpui_window;
                 frame::run_or_defer(move || {
                     frame::with_app(|cx| {
                         gpui_window
                             .update(cx, |frame, window, cx| {
                                 frame.open_icon_picker(
-                                    crate::state::IconPickerTarget::SavedFolder(folder_id),
+                                    crate::state::IconPickerTarget::SavedFolder(folder_key),
                                     window,
                                     cx,
                                 )
@@ -1884,17 +1918,27 @@ ffi_window_setter! {
     /// the GPUI tab menu's Rename). Seeds the buffer with the tab's current title;
     /// GPUI shows an editable field in the tab row and routes keys until it emits
     /// tab_renamed / rename_ended.
-    fn tangent_gpui_window_begin_tab_rename(tab_id: *const c_char) => |state| {
+    fn tangent_gpui_window_begin_tab_rename(
+        tab_id: *const c_char,
+        profile_key: *const c_char,
+    ) => |state| {
         let Ok(uuid) = uuid::Uuid::parse_str(&c_str_to_string(tab_id)) else {
             return;
         };
-        // Seed with this tab's current title from the window's tab list.
+        if profile_key.is_null() {
+            return;
+        }
+        let key = crate::state::TabKey::new(
+            crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+            uuid,
+        );
+        // Seed with this exact profile-scoped tab's current title.
         let name = state
             .tabs
             .iter()
-            .find(|t| t.id == uuid)
+            .find(|t| t.key == key)
             .map(|t| t.title.clone());
-        state.rename_tab = Some((uuid, name.unwrap_or_default()));
+        state.rename_tab = Some((key, name.unwrap_or_default()));
         true
     }
 }
@@ -1905,17 +1949,24 @@ ffi_window_setter! {
     /// one). Seeds the buffer with the folder row's current title; the folder
     /// row shows an editable field that takes the keys until it emits
     /// saved_folder_renamed / rename_ended.
-    fn tangent_gpui_window_begin_saved_folder_rename(folder_id: *const c_char) => |state| {
+    fn tangent_gpui_window_begin_saved_folder_rename(
+        folder_id: *const c_char,
+        profile_key: *const c_char,
+    ) => |state| {
         let Ok(uuid) = uuid::Uuid::parse_str(&c_str_to_string(folder_id)) else {
             return;
         };
-        // Seed with the folder's current title from the saved-rows projection.
+        let key = crate::state::SavedKey::new(
+            crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+            uuid,
+        );
+        // Seed with this exact profile-scoped folder's current title.
         let name = state
             .saved_tabs
             .iter()
-            .find(|row| row.is_folder && row.id == uuid)
+            .find(|row| row.is_folder && row.key == key)
             .map(|row| row.title.clone());
-        state.rename_saved_folder = Some((uuid, name.unwrap_or_default()));
+        state.rename_saved_folder = Some((key, name.unwrap_or_default()));
         true
     }
 }
@@ -2047,12 +2098,45 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // C++ mirror source. Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
-    0x4c71_8ad6_8830_da6e,
-    0xc190_c2df_3142_03fd,
-    0xd5fe_f95a_6a11_69fa,
-    0xfa11_4d75_d5fb_1dc3,
-    0x0a26_01cc_7fe8_6377,
+    0x2dd3_e149_0d9a_d34e,
+    0xed57_361e_5622_62f7,
+    0xe32a_cea4_42f7_4032,
+    0x5db0_4cfd_fe1b_7053,
+    0x25f9_7540_ff13_afcd,
 ];
+
+#[cfg(test)]
+mod scoped_identity_ingress_tests {
+    use super::*;
+
+    #[test]
+    fn null_or_empty_profile_key_cannot_form_a_scoped_identity() {
+        let null_value = unsafe { c_str_to_string(std::ptr::null()) };
+        assert!(std::panic::catch_unwind(|| crate::state::ProfileKey::new(null_value)).is_err());
+
+        let empty = std::ffi::CString::new("").unwrap();
+        let empty_value = unsafe { c_str_to_string(empty.as_ptr()) };
+        assert!(std::panic::catch_unwind(|| crate::state::ProfileKey::new(empty_value)).is_err());
+    }
+
+    #[test]
+    fn nil_uuid_cannot_form_a_live_or_saved_key() {
+        assert!(
+            std::panic::catch_unwind(|| crate::state::TabKey::new(
+                crate::state::ProfileKey::new("profile"),
+                uuid::Uuid::nil(),
+            ))
+            .is_err()
+        );
+        assert!(
+            std::panic::catch_unwind(|| crate::state::SavedKey::new(
+                crate::state::ProfileKey::new("profile"),
+                uuid::Uuid::nil(),
+            ))
+            .is_err()
+        );
+    }
+}
 
 trait AbiFingerprintType {
     const TAG: u64;
@@ -2126,6 +2210,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 split_group,
                 is_reader,
                 space_id,
+                profile_key,
             });
             abi_struct!(SpaceInfo {
                 id,
@@ -2151,6 +2236,7 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 is_folder,
                 depth,
                 icon,
+                profile_key,
             });
             abi_struct!(ArchivedTabInfo {
                 title,

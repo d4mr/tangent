@@ -54,7 +54,7 @@ extern "C" {
 
 /* One tab row (Rust: TabInfo). Whether a tab is active is per-window
  * (tangent_gpui_window_set_active_tab), not part of the tab.
- * Layout (64-bit): size 72, align 8. */
+ * Layout (64-bit): size 96, align 8. */
 typedef struct {
     uint8_t id[16];             /* tab UUID bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -83,13 +83,17 @@ typedef struct {
                                  * columns); the chrome filters renders to
                                  * the active space. Appended LAST (append-only
                                  * ABI). */
+    const char* profile_key;    /* runtime identity of the tab's owning
+                                 * Chromium Profile. Together with id this is
+                                 * the only live-tab key. Appended LAST
+                                 * (append-only ABI); copied during the call. */
 } TangentTabInfo;
 
 /* Global space (workspace) info (Rust: SpaceInfo). Every space is pinned to
  * one Chrome profile; profiles give full isolation and independent
  * per-profile sync. Switching a space's profile is a host-side operation
  * that re-pushes the space list.
- * Layout (64-bit): size 88, align 8. */
+ * Layout (64-bit): size 72, align 8. */
 typedef struct {
     uint8_t id[16];            /* space UUID bytes */
     const char* name;          /* null-terminated UTF-8 */
@@ -114,7 +118,7 @@ typedef struct {
 } TangentProfileInfo;
 
 /* A saved tab belonging to a space's SavedTabGroup
- * (Rust: SavedTabInfo). Layout (64-bit): size 104, align 8. */
+ * (Rust: SavedTabInfo). Layout (64-bit): size 112, align 8. */
 typedef struct {
     uint8_t id[16];             /* SavedTabGroupTab saved_tab_guid bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -140,6 +144,11 @@ typedef struct {
                                  * after is_folder. */
     const char* icon;           /* folder tangent.icon value (emoji or
                                  * phosphor:*); appended LAST and copied */
+    const char* profile_key;    /* runtime identity of the owning BookmarkModel
+                                 * profile; appended LAST and copied. It is a
+                                 * primitive row-domain fact: saved rows and
+                                 * spaces cross separate push boundaries, so a
+                                 * rebind cannot safely join their revisions. */
 } TangentSavedTabInfo;
 
 
@@ -411,9 +420,12 @@ void tangent_gpui_set_profiles(const TangentProfileInfo* profiles,
 
 /* ===== Window state from the host: scalars ===== */
 
-/* Which global tab this window is viewing (16 UUID bytes; also updates the
- * URL bar). */
-void tangent_gpui_window_set_active_tab(void* window, const uint8_t* tab_id);
+/* Which profile-scoped tab this window is viewing (16 UUID bytes plus the
+ * owning runtime profile key; also updates the URL bar). Both pointers are
+ * NULL to clear selection. */
+void tangent_gpui_window_set_active_tab(void* window,
+                                        const uint8_t* tab_id,
+                                        const char* profile_key);
 
 /* Set the space ONE window is showing (16 UUID bytes). */
 void tangent_gpui_window_set_active_space(void* window,
@@ -559,7 +571,8 @@ void tangent_gpui_window_begin_space_icon_picker(void* window,
 /* Opens the same searchable emoji/Phosphor picker for a saved folder. */
 void tangent_gpui_window_begin_saved_folder_icon_picker(
     void* window,
-    const char* folder_id);
+    const char* folder_id,
+    const char* profile_key);
 
 /* Open the space theme picker for a native Space-menu target (UUID string). */
 void tangent_gpui_window_open_theme_picker(void* window,
@@ -568,14 +581,17 @@ void tangent_gpui_window_open_theme_picker(void* window,
 /* Start the inline tab-rename editor for tab_id (a UUID string; in response
  * to the tab menu's Rename). The chrome seeds the buffer with the tab's
  * current title and routes keys until it emits tab_renamed / rename_ended. */
-void tangent_gpui_window_begin_tab_rename(void* window, const char* tab_id);
+void tangent_gpui_window_begin_tab_rename(void* window,
+                                          const char* tab_id,
+                                          const char* profile_key);
 
 /* Start the inline saved-folder rename editor for folder_id (a UUID string;
  * host-driven right after a "New Folder" create). The chrome seeds the buffer with
  * the folder row's current title and routes keys until it emits
  * saved_folder_renamed / rename_ended. */
 void tangent_gpui_window_begin_saved_folder_rename(void* window,
-                                                   const char* folder_id);
+                                                   const char* folder_id,
+                                                   const char* profile_key);
 
 /* Open the boost editor, seeded with the active origin's current CSS +
  * enabled state (host-driven from the "Boost this site" trigger). */

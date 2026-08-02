@@ -50,7 +50,7 @@ pub(super) struct DragUi {
     /// While a Saved/SavedFavorite drag hovers the MIDDLE band of a folder
     /// row: that folder's id. The row highlights and the drop moves the row
     /// INTO the folder. Mutually exclusive with `saved_insert_slot`.
-    pub(super) saved_folder_target: Option<uuid::Uuid>,
+    pub(super) saved_folder_target: Option<crate::state::SavedKey>,
     /// While a favorite-tile drag (Favorites/SavedFavorite source) hovers the
     /// favorites zone: the tile's preview position — a place-at index into
     /// the merged tile list (`WindowState::favorite_tiles`). The grid renders
@@ -64,7 +64,7 @@ pub(super) struct DragUi {
 impl BrowserFrame {
     pub(super) fn begin_tab_drag(
         &mut self,
-        tab_id: uuid::Uuid,
+        identity: crate::state::DragIdentity,
         title: &str,
         url: &str,
         favicon_png: Option<std::sync::Arc<Vec<u8>>>,
@@ -73,7 +73,7 @@ impl BrowserFrame {
     ) {
         let mut ui = self.drag_ui.borrow_mut();
         ui.tab_drag = Some(crate::state::TabDrag {
-            tab_id,
+            identity,
             title: title.to_string(),
             url: url.to_string(),
             favicon_png,
@@ -117,13 +117,13 @@ impl BrowserFrame {
         // identities the grid renders.
         let (regular_count, visible_saved, favorite_count, sidebar_width) = {
             let state = self.state.borrow();
-            let visible: Vec<(bool, uuid::Uuid)> = state
+            let visible: Vec<(bool, crate::state::SavedKey)> = state
                 .active_space_id
                 .map(|id| {
                     state
                         .visible_saved_rows(id)
                         .into_iter()
-                        .map(|row| (row.is_folder, state.saved_tabs[row.index].id))
+                        .map(|row| (row.is_folder, state.saved_tabs[row.index].key.clone()))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -259,7 +259,7 @@ impl BrowserFrame {
                                     Some((true, folder_id))
                                         if into_folders && (0.3..0.7).contains(&frac) =>
                                     {
-                                        (None, Some(*folder_id))
+                                        (None, Some(folder_id.clone()))
                                     }
                                     _ => (
                                         Some(
@@ -426,11 +426,11 @@ impl BrowserFrame {
                     .active_space_id
                     .map(|id| state.tabs_for_space(id).collect())
                     .unwrap_or_default();
-                let today: std::collections::HashSet<uuid::Uuid> = state
+                let today: std::collections::HashSet<crate::state::TabKey> = state
                     .active_space_id
-                    .map(|id| state.today_tabs(id).map(|tab| tab.id).collect())
+                    .map(|id| state.today_tabs(id).map(|tab| tab.key.clone()).collect())
                     .unwrap_or_default();
-                let is_row = |tab: &crate::state::Tab| !tab.is_pinned && today.contains(&tab.id);
+                let is_row = |tab: &crate::state::Tab| !tab.is_pinned && today.contains(&tab.key);
                 let regs: Vec<usize> = space_tabs
                     .iter()
                     .enumerate()
@@ -440,7 +440,9 @@ impl BrowserFrame {
                 let cur = space_tabs
                     .iter()
                     .filter(|tab| is_row(tab))
-                    .position(|tab| tab.id == drag.tab_id);
+                    .position(|tab| {
+                        matches!(&drag.identity, crate::state::DragIdentity::Live(key) if key == &tab.key)
+                    });
                 (regs, cur)
             };
 
@@ -450,8 +452,11 @@ impl BrowserFrame {
                 // drag-out doesn't also open it) — the host focuses its live
                 // materialization or loads one.
                 if matches!(drag.source, DragSource::Saved | DragSource::SavedFavorite) {
+                    let crate::state::DragIdentity::Saved(saved_key) = &drag.identity else {
+                        return;
+                    };
                     events.push(HostEvent::SavedTabActivated {
-                        saved_id: drag.tab_id.to_string(),
+                        saved_id: saved_key.uuid().to_string(),
                     });
                 }
             } else {
@@ -460,13 +465,13 @@ impl BrowserFrame {
                 // visible insertion slot mapped to its BookmarkModel
                 // (parent, insert-before index) target. All reads are
                 // scoped state borrows; nothing spans the emits at the end.
-                let saved_move_target = |for_saved_id: uuid::Uuid| -> Option<HostEvent> {
+                let saved_move_target = |for_saved: &crate::state::SavedKey| -> Option<HostEvent> {
                     let state = self.state.borrow();
                     let space_id = state.active_space_id?;
                     if let Some(folder_id) = folder_target {
                         return Some(HostEvent::SavedTabMovedToFolder {
-                            saved_id: for_saved_id.to_string(),
-                            folder_id: folder_id.to_string(),
+                            saved_id: for_saved.uuid().to_string(),
+                            folder_id: folder_id.uuid().to_string(),
                             // Append sentinel (u32::MAX): host FindInt fails
                             // on it → append, same convention as
                             // TabSaveRequested.
@@ -477,17 +482,17 @@ impl BrowserFrame {
                     let target = state.saved_slot_target(space_id, slot);
                     // Dropping back onto its own position is a no-op.
                     if let Some((cur_parent, cur_ix)) =
-                        state.saved_row_position(space_id, for_saved_id)
+                        state.saved_row_position(space_id, for_saved)
                         && cur_parent == target.parent_folder
                         && (target.index == cur_ix || target.index == cur_ix + 1)
                     {
                         return None;
                     }
                     Some(HostEvent::SavedTabMovedToFolder {
-                        saved_id: for_saved_id.to_string(),
+                        saved_id: for_saved.uuid().to_string(),
                         folder_id: target
                             .parent_folder
-                            .map(|id| id.to_string())
+                            .map(|id| id.uuid().to_string())
                             .unwrap_or_default(),
                         index: target.index.min(u32::MAX as usize),
                     })
@@ -498,32 +503,42 @@ impl BrowserFrame {
                 // description living alongside one.
                 let durable_action = durable_drop_action(durable_zone);
                 let drop_event = match drag.source {
-                    DragSource::List if over_favorites => Some(HostEvent::TabPinToggled {
-                        tab_id: drag.tab_id.to_string(),
-                    }),
-                    DragSource::List if over_saved => Some(HostEvent::TabSaveRequested {
-                        tab_id: drag.tab_id.to_string(),
-                        // AddRow positions target the space folder ROOT: a
-                        // root-level slot passes its child index; a slot
-                        // inside an open folder degrades to append (the row
-                        // can then be dragged into the folder).
-                        index: {
-                            let state = self.state.borrow();
-                            state
-                                .active_space_id
-                                .zip(saved_slot)
-                                .map(|(space_id, slot)| {
-                                    let target = state.saved_slot_target(space_id, slot);
-                                    if target.parent_folder.is_none() {
-                                        target.index
-                                    } else {
-                                        usize::MAX
-                                    }
-                                })
-                                .unwrap_or(usize::MAX)
-                                .min(u32::MAX as usize)
-                        },
-                    }),
+                    DragSource::List if over_favorites => {
+                        let crate::state::DragIdentity::Live(key) = &drag.identity else {
+                            return;
+                        };
+                        Some(HostEvent::TabPinToggled {
+                            tab_id: key.uuid().to_string(),
+                        })
+                    }
+                    DragSource::List if over_saved => {
+                        let crate::state::DragIdentity::Live(key) = &drag.identity else {
+                            return;
+                        };
+                        Some(HostEvent::TabSaveRequested {
+                            tab_id: key.uuid().to_string(),
+                            // AddRow positions target the space folder ROOT: a
+                            // root-level slot passes its child index; a slot
+                            // inside an open folder degrades to append (the row
+                            // can then be dragged into the folder).
+                            index: {
+                                let state = self.state.borrow();
+                                state
+                                    .active_space_id
+                                    .zip(saved_slot)
+                                    .map(|(space_id, slot)| {
+                                        let target = state.saved_slot_target(space_id, slot);
+                                        if target.parent_folder.is_none() {
+                                            target.index
+                                        } else {
+                                            usize::MAX
+                                        }
+                                    })
+                                    .unwrap_or(usize::MAX)
+                                    .min(u32::MAX as usize)
+                            },
+                        })
+                    }
                     DragSource::List => slot.and_then(|slot| {
                         // Reorder within the Today list: map the insertion
                         // slot to the tab's FINAL index in the union list the
@@ -535,20 +550,26 @@ impl BrowserFrame {
                         let final_pos = if slot > cur { slot - 1 } else { slot };
                         let to_index = *regs.get(final_pos)?;
                         Some(HostEvent::TabReordered {
-                            tab_id: drag.tab_id.to_string(),
+                            tab_id: match &drag.identity {
+                                crate::state::DragIdentity::Live(key) => key.uuid().to_string(),
+                                crate::state::DragIdentity::Saved(_) => return None,
+                            },
                             to_index,
                         })
                     }),
                     DragSource::Favorites if !over_favorites => {
+                        let crate::state::DragIdentity::Live(key) = &drag.identity else {
+                            return;
+                        };
                         // Unpin; when dropped at a specific list slot (not the
                         // end), follow with a positioned reorder so the tab
                         // lands exactly where the insertion line showed.
                         events.push(HostEvent::TabPinToggled {
-                            tab_id: drag.tab_id.to_string(),
+                            tab_id: key.uuid().to_string(),
                         });
                         if let Some(&target_union) = slot.and_then(|s| regs.get(s)) {
                             events.push(HostEvent::TabReordered {
-                                tab_id: drag.tab_id.to_string(),
+                                tab_id: key.uuid().to_string(),
                                 to_index: target_union,
                             });
                         }
@@ -558,23 +579,32 @@ impl BrowserFrame {
                         None
                     }
                     DragSource::Saved if durable_action == DurableDropAction::Favorite => {
+                        let crate::state::DragIdentity::Saved(key) = &drag.identity else {
+                            return;
+                        };
                         // Dragging a saved row into the favorites zone
                         // promotes it (SetFavorite(true) — one observed
                         // BookmarkModel::Move into the Favorites folder).
                         // Previously this fell into the "outside saved →
                         // removed" arm, deleting the row.
                         Some(HostEvent::SavedTabFavoriteChanged {
-                            saved_id: drag.tab_id.to_string(),
+                            saved_id: key.uuid().to_string(),
                             favorite: true,
                         })
                     }
                     DragSource::Saved if durable_action == DurableDropAction::MoveWithinSaved => {
-                        saved_move_target(drag.tab_id)
+                        match &drag.identity {
+                            crate::state::DragIdentity::Saved(key) => saved_move_target(key),
+                            crate::state::DragIdentity::Live(_) => None,
+                        }
                     }
                     DragSource::Saved
                         if durable_action == DurableDropAction::MaterializeThenUnsave =>
                     {
-                        let [first, last] = materialize_then_unsave_events(drag.tab_id);
+                        let crate::state::DragIdentity::Saved(key) = &drag.identity else {
+                            return;
+                        };
+                        let [first, last] = materialize_then_unsave_events(key.uuid());
                         events.push(first);
                         Some(last)
                     }
@@ -596,7 +626,10 @@ impl BrowserFrame {
                             .zip(fav_slot)
                             .and_then(|(space_id, slot)| {
                                 let tiles = state.favorite_tiles(space_id);
-                                let dragged = crate::state::FavoriteTile::Saved(drag.tab_id);
+                                let crate::state::DragIdentity::Saved(key) = &drag.identity else {
+                                    return None;
+                                };
+                                let dragged = crate::state::FavoriteTile::Saved(key.clone());
                                 let cur = tiles.iter().position(|tile| *tile == dragged)?;
                                 if slot == cur {
                                     return None; // dropped where it was
@@ -615,7 +648,7 @@ impl BrowserFrame {
                                     })
                                     .count();
                                 Some(HostEvent::FavoriteReordered {
-                                    saved_id: drag.tab_id.to_string(),
+                                    saved_id: key.uuid().to_string(),
                                     to_index,
                                 })
                             })
@@ -626,7 +659,10 @@ impl BrowserFrame {
                         // Tile → saved row is ONE host intent. The coordinator
                         // owns live demotion + exact requested durable
                         // parent/index atomically, including across rebind.
-                        saved_move_target(drag.tab_id)
+                        match &drag.identity {
+                            crate::state::DragIdentity::Saved(key) => saved_move_target(key),
+                            crate::state::DragIdentity::Live(_) => None,
+                        }
                     }
                     DragSource::SavedFavorite
                         if durable_action == DurableDropAction::MaterializeThenUnsave =>
@@ -634,7 +670,10 @@ impl BrowserFrame {
                         // Identical to the Saved arm, and that is the point:
                         // "become an ordinary tab" is ONE transition, so both
                         // sources go through the same emitter.
-                        let [first, last] = materialize_then_unsave_events(drag.tab_id);
+                        let crate::state::DragIdentity::Saved(key) = &drag.identity else {
+                            return;
+                        };
+                        let [first, last] = materialize_then_unsave_events(key.uuid());
                         events.push(first);
                         Some(last)
                     }

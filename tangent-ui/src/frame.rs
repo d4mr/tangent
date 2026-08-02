@@ -747,7 +747,7 @@ pub fn create_window(
                                 // (drag.rs, over the shared DragUi cell);
                                 // rows hand the payload up.
                                 SidebarEvent::BeginTabDrag {
-                                    tab_id,
+                                    identity,
                                     title,
                                     url,
                                     favicon_png,
@@ -755,7 +755,7 @@ pub fn create_window(
                                     position,
                                 } => {
                                     this.begin_tab_drag(
-                                        *tab_id,
+                                        identity.clone(),
                                         title,
                                         url,
                                         favicon_png.clone(),
@@ -2376,7 +2376,7 @@ impl Render for BrowserFrame {
         // Tab context menu: a small popover (Split / Rename / Copy / Close)
         // anchored at the right-click, over a transparent full-window backdrop
         // that dismisses it on an outside click.
-        let tab_menu = self.state.borrow().tab_menu;
+        let tab_menu = self.state.borrow().tab_menu.clone();
         if let Some((menu_tab_id, pos)) = tab_menu {
             root = root.child(self.render_tab_context_menu(menu_tab_id, pos, cx));
         }

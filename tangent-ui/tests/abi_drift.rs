@@ -24,11 +24,11 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const CPP_BRIDGE: &str =
     include_str!("../../tangent-chromium/browser/ui/views/tangent_browser_view_mac.mm");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x4c71_8ad6_8830_da6e;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xc190_c2df_3142_03fd;
-const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0xd5fe_f95a_6a11_69fa;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xfa11_4d75_d5fb_1dc3;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x0a26_01cc_7fe8_6377;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x2dd3_e149_0d9a_d34e;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xed57_361e_5622_62f7;
+const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0xe32a_cea4_42f7_4032;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x5db0_4cfd_fe1b_7053;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x25f9_7540_ff13_afcd;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -496,11 +496,12 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentTabInfo
     assert_layout!(TabInfo {
-        size: 88, align: 8,
+        size: 96, align: 8,
         offsets: {
             id: 0, title: 16, url: 24, favicon_url: 32, favicon_png: 40,
             favicon_png_len: 48, is_pinned: 56, is_loading: 57, is_audible: 58,
             is_muted: 59, split_group: 60, is_reader: 64, space_id: 65,
+            profile_key: 88,
         }
     });
 
@@ -521,11 +522,12 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentSavedTabInfo
     assert_layout!(SavedTabInfo {
-        size: 104, align: 8,
+        size: 112, align: 8,
         offsets: {
             id: 0, title: 16, url: 24, favicon_png: 32, favicon_png_len: 40,
             space_id: 48, tab_id: 64, is_favorite: 80,
             favorite_index: 84, is_folder: 88, depth: 89, icon: 96,
+            profile_key: 104,
         }
     });
 

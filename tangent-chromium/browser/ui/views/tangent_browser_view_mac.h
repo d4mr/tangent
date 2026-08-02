@@ -33,8 +33,8 @@ namespace tangent {
 class TangentBrowserView;
 enum class SpaceSelectionRequestOutcome : uint8_t;
 
-// Global tab info for the GPUI sidebar (tabs are process-global; which tab is
-// active is per-window).
+// Per-window tab projection row. A window receives the loaded profile domains
+// it may render; which tab is active is independently per-window.
 struct GpuiTabInfo {
   GpuiTabInfo();
   ~GpuiTabInfo();
@@ -65,6 +65,11 @@ struct GpuiTabInfo {
   // profile's spaces' tabs (the space swipe renders neighbor columns); GPUI
   // filters renders to the active space. Appended LAST (append-only ABI).
   std::array<uint8_t, 16> space_id{};
+  // Runtime profile identity from the tab's owning Chromium Profile. This is
+  // part of the live tab's primitive (profile, UUID) identity; it must not be
+  // reconstructed through WorkspaceState's separate space/profile binding.
+  // Appended LAST (append-only ABI).
+  std::string profile_key;
 };
 
 // Loads libtangent_ui.dylib (once per process) and creates the GPUI chrome
@@ -258,6 +263,10 @@ struct GpuiSavedTabInfo {
   uint8_t depth = 0;
   // BookmarkNode tangent.icon value for folder rows; emoji or phosphor:*.
   std::string icon;
+  // Primitive owner identity of the profile-scoped BookmarkModel row. Saved
+  // rows and spaces are published separately, so deriving this from space_id
+  // would join revisions during profile rebind. Appended LAST in the wire POD.
+  std::string profile_key;
 };
 
 struct GpuiArchivedTabInfo {
@@ -402,7 +411,9 @@ void WindowSetMediaGpuiMac(uintptr_t handle,
                            bool can_previous,
                            bool can_next,
                            const std::vector<uint8_t>& artwork_png);
-void WindowSetActiveTabGpuiMac(uintptr_t handle, const uint8_t* tab_id);
+void WindowSetActiveTabGpuiMac(uintptr_t handle,
+                               const uint8_t* tab_id,
+                               const std::string& profile_key);
 void WindowSetUrlTextGpuiMac(uintptr_t handle, const std::string& url);
 // Start the GPUI inline rename editor for the given space (host-driven; GPUI
 // replies with space_renamed / rename_ended events).
@@ -420,12 +431,15 @@ void WindowSetProfileCreationResultGpuiMac(
     const std::string* error);
 // Start the GPUI inline rename editor for the given tab (host-driven; GPUI
 // replies with tab_renamed / rename_ended events).
-void BeginTabRenameGpuiMac(uintptr_t handle, const std::string& tab_id);
+void BeginTabRenameGpuiMac(uintptr_t handle,
+                           const std::string& tab_id,
+                           const std::string& profile_key);
 // Start the GPUI inline rename editor for the given saved FOLDER (host-driven,
 // right after a "New Folder" create; GPUI replies with saved_folder_renamed /
 // rename_ended events).
 void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
-                                   const std::string& folder_id);
+                                   const std::string& folder_id,
+                                   const std::string& profile_key);
 // Open the GPUI Boost editor for `origin`, seeded with the origin's current
 // boost CSS + enabled flag (empty css / enabled=true when none exists). GPUI
 // replies with boost_saved / boost_toggled events.
@@ -449,7 +463,8 @@ void WindowClosePaletteGpuiMac(uintptr_t handle);
 void WindowCloseTransientUiGpuiMac(uintptr_t handle);
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
-                                       const std::string& folder_id);
+                                       const std::string& folder_id,
+                                       const std::string& profile_key);
 void OpenThemePickerGpuiMac(uintptr_t handle, const std::string& space_id);
 // Push the omnibox autocomplete rows for the open palette (empty clears them).
 void SetPaletteSuggestionsGpuiMac(

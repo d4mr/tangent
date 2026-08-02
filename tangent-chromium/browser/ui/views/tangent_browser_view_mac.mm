@@ -354,6 +354,9 @@ struct FFITabInfo {
   // alignment). Rust's #[repr(C)] mirror adds the matching trailing
   // [u8; 16]; never pack(1).
   uint8_t space_id[16];
+  // Runtime profile identity; appended LAST (append-only ABI). Rust copies
+  // during the call.
+  const char* profile_key;
 };
 struct FFISpaceInfo {
   uint8_t id[16];
@@ -388,6 +391,8 @@ struct FFISavedTabInfo {
   bool is_folder;
   uint8_t depth;
   const char* icon;
+  // Primitive BookmarkModel owner identity; appended LAST (append-only ABI).
+  const char* profile_key;
 };
 // Matches tangent-ui's ArchivedTabInfo (two pointers, a byte pointer, a
 // length); natural alignment, NOT packed.
@@ -577,17 +582,23 @@ using WindowHandleKeyFn = bool (*)(void* window,
                                    const char* key_char,
                                    uint32_t modifiers,
                                    bool is_held);
-using WindowSetActiveTabFn = void (*)(void* window, const uint8_t* tab_id);
+using WindowSetActiveTabFn = void (*)(void* window,
+                                      const uint8_t* tab_id,
+                                      const char* profile_key);
 using WindowSetUrlTextFn = void (*)(void* window, const char* url);
 using WindowBeginSpaceRenameFn = void (*)(void* window, const char* space_id);
 using WindowBeginSpaceIconPickerFn = void (*)(void* window,
                                               const char* space_id);
 using WindowBeginSavedFolderIconPickerFn = void (*)(void* window,
-                                                    const char* folder_id);
+                                                    const char* folder_id,
+                                                    const char* profile_key);
 using WindowOpenThemePickerFn = void (*)(void* window, const char* space_id);
-using WindowBeginTabRenameFn = void (*)(void* window, const char* tab_id);
+using WindowBeginTabRenameFn = void (*)(void* window,
+                                        const char* tab_id,
+                                        const char* profile_key);
 using WindowBeginSavedFolderRenameFn = void (*)(void* window,
-                                                const char* folder_id);
+                                                const char* folder_id,
+                                                const char* profile_key);
 using WindowOpenBoostEditorFn = void (*)(void* window,
                                          const char* origin,
                                          const char* css,
@@ -992,8 +1003,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x4c718ad68830da6eull, 0xc190c2df314203fdull, 0xd5fef95a6a1169faull,
-        0xfa114d75d5fb1dc3ull, 0x0a2601cc7fe86377ull,
+        0x2dd3e1490d9ad34eull, 0xed57361e562262f7ull, 0xe32acea442f74032ull,
+        0x5db04cfdfe1b7053ull, 0x25f97540ff13afcdull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1024,6 +1035,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(FFITabInfo, split_group);
     TANGENT_ABI_FIELD(FFITabInfo, is_reader);
     TANGENT_ABI_FIELD(FFITabInfo, space_id);
+    TANGENT_ABI_FIELD(FFITabInfo, profile_key);
     TANGENT_ABI_STRUCT(FFISpaceInfo);
     TANGENT_ABI_FIELD(FFISpaceInfo, id);
     TANGENT_ABI_FIELD(FFISpaceInfo, name);
@@ -1047,6 +1059,7 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(FFISavedTabInfo, is_folder);
     TANGENT_ABI_FIELD(FFISavedTabInfo, depth);
     TANGENT_ABI_FIELD(FFISavedTabInfo, icon);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, profile_key);
     TANGENT_ABI_STRUCT(FFIArchivedTabInfo);
     TANGENT_ABI_FIELD(FFIArchivedTabInfo, title);
     TANGENT_ABI_FIELD(FFIArchivedTabInfo, url);
@@ -1904,13 +1917,17 @@ void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   std::vector<std::string> titles;
   std::vector<std::string> urls;
   std::vector<std::string> favicon_urls;
+  std::vector<std::string> profile_keys;
   titles.reserve(tabs.size());
   urls.reserve(tabs.size());
   favicon_urls.reserve(tabs.size());
+  profile_keys.reserve(tabs.size());
   for (const auto& tab : tabs) {
+    CHECK(!tab.profile_key.empty());
     titles.push_back(tab.title);
     urls.push_back(tab.url);
     favicon_urls.push_back(tab.favicon_url);
+    profile_keys.push_back(tab.profile_key);
   }
 
   std::vector<FFITabInfo> ffi_tabs;
@@ -1935,6 +1952,9 @@ void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
     ffi_tab.is_reader = tabs[i].is_reader;
     std::copy(tabs[i].space_id.begin(), tabs[i].space_id.end(),
               ffi_tab.space_id);
+    // `profile_keys` owns this storage until the synchronous FFI call returns.
+    // Never point at a temporary `c_str()` here.
+    ffi_tab.profile_key = profile_keys[i].c_str();
     ffi_tabs.push_back(ffi_tab);
   }
 
@@ -2002,13 +2022,17 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
   std::vector<std::string> titles;
   std::vector<std::string> urls;
   std::vector<std::string> icons;
+  std::vector<std::string> profile_keys;
   titles.reserve(tabs.size());
   urls.reserve(tabs.size());
   icons.reserve(tabs.size());
+  profile_keys.reserve(tabs.size());
   for (const auto& tab : tabs) {
+    CHECK(!tab.profile_key.empty());
     titles.push_back(tab.title);
     urls.push_back(tab.url);
     icons.push_back(tab.icon);
+    profile_keys.push_back(tab.profile_key);
   }
 
   std::vector<FFISavedTabInfo> ffi_tabs;
@@ -2029,6 +2053,8 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
     ffi_tab.is_folder = tabs[i].is_folder;
     ffi_tab.depth = tabs[i].depth;
     ffi_tab.icon = icons[i].c_str();
+    // `profile_keys` owns this storage through the synchronous Rust call.
+    ffi_tab.profile_key = profile_keys[i].c_str();
     ffi_tabs.push_back(ffi_tab);
   }
 
@@ -2193,15 +2219,20 @@ void WindowSetMediaGpuiMac(uintptr_t handle,
   if (!handle || !g_api.window_set_media) {
     return;
   }
+  CHECK(!tab_id || !profile_key.empty());
   g_api.window_set_media(
       reinterpret_cast<void*>(handle), tab_id ? tab_id->data() : nullptr,
       profile_key.c_str(), title.c_str(), playing, can_previous, can_next,
       artwork_png.empty() ? nullptr : artwork_png.data(), artwork_png.size());
 }
 
-void WindowSetActiveTabGpuiMac(uintptr_t handle, const uint8_t* tab_id) {
+void WindowSetActiveTabGpuiMac(uintptr_t handle,
+                               const uint8_t* tab_id,
+                               const std::string& profile_key) {
   if (handle && g_api.window_set_active_tab) {
-    g_api.window_set_active_tab(reinterpret_cast<void*>(handle), tab_id);
+    CHECK(!tab_id || !profile_key.empty());
+    g_api.window_set_active_tab(reinterpret_cast<void*>(handle), tab_id,
+                                tab_id ? profile_key.c_str() : nullptr);
   }
 }
 
@@ -2250,18 +2281,21 @@ void WindowSetProfileCreationResultGpuiMac(uintptr_t handle,
   }
 }
 
-void BeginTabRenameGpuiMac(uintptr_t handle, const std::string& tab_id) {
+void BeginTabRenameGpuiMac(uintptr_t handle,
+                           const std::string& tab_id,
+                           const std::string& profile_key) {
   if (handle && g_api.window_begin_tab_rename) {
     g_api.window_begin_tab_rename(reinterpret_cast<void*>(handle),
-                                  tab_id.c_str());
+                                  tab_id.c_str(), profile_key.c_str());
   }
 }
 
 void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
-                                   const std::string& folder_id) {
+                                   const std::string& folder_id,
+                                   const std::string& profile_key) {
   if (handle && g_api.window_begin_saved_folder_rename) {
     g_api.window_begin_saved_folder_rename(reinterpret_cast<void*>(handle),
-                                           folder_id.c_str());
+                                           folder_id.c_str(), profile_key.c_str());
   }
 }
 
@@ -2313,10 +2347,12 @@ void BeginSpaceIconPickerGpuiMac(uintptr_t handle,
 }
 
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,
-                                       const std::string& folder_id) {
+                                       const std::string& folder_id,
+                                       const std::string& profile_key) {
   if (handle && g_api.window_begin_saved_folder_icon_picker) {
     g_api.window_begin_saved_folder_icon_picker(reinterpret_cast<void*>(handle),
-                                                folder_id.c_str());
+                                                folder_id.c_str(),
+                                                profile_key.c_str());
   }
 }
 

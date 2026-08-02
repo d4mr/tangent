@@ -381,7 +381,7 @@ impl BrowserFrame {
         }
         let fav_tile = |s: &crate::state::SavedTab| Fav {
             event: HostEvent::SavedTabActivated {
-                saved_id: s.id.to_string(),
+                saved_id: s.key.uuid().to_string(),
             },
             url: s.url.clone(),
             favicon: s.favicon_png.clone(),

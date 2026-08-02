@@ -411,26 +411,27 @@ impl BrowserFrame {
     /// transparent dismiss backdrop, anchored at the click position.
     pub(super) fn render_tab_context_menu(
         &self,
-        tab_id: uuid::Uuid,
+        tab_key: crate::state::TabKey,
         pos: gpui::Point<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = &self.theme;
-        let tab_id_s = tab_id.to_string();
+        let tab_id_s = tab_key.uuid().to_string();
         // Split-slot variant data: the item shifts
         // between "Split with active tab" / "Unsplit" / absent based on the
         // TARGET's and the ACTIVE tab's split membership.
         let (url, target_group, active_splittable, is_active_target) = {
             let s = self.state.borrow();
-            let target = s.tabs.iter().find(|t| t.id == tab_id);
+            let target = s.tabs.iter().find(|t| t.key == tab_key);
             let active = s
                 .active_tab_id
-                .and_then(|aid| s.tabs.iter().find(|t| t.id == aid));
+                .as_ref()
+                .and_then(|active_key| s.tabs.iter().find(|t| &t.key == active_key));
             (
                 target.map(|t| t.url.clone()).unwrap_or_default(),
                 target.map(|t| t.split_group).unwrap_or(0),
                 active.is_some_and(|t| t.split_group == 0),
-                s.active_tab_id == Some(tab_id),
+                s.active_tab_id.as_ref() == Some(&tab_key),
             )
         };
 

@@ -320,13 +320,13 @@ impl BrowserFrame {
         cx: &mut Context<Self>,
     ) {
         self.close_transient_ui(cx);
-        let current_icon = match target {
+        let current_icon = match &target {
             crate::state::IconPickerTarget::Space(space_id) => BROWSER.with(|browser| {
                 browser
                     .borrow()
                     .spaces
                     .iter()
-                    .find(|space| space.id == space_id)
+                    .find(|space| space.id == *space_id)
                     .map(|space| space.icon.clone())
                     .unwrap_or_default()
             }),
@@ -335,7 +335,7 @@ impl BrowserFrame {
                 .borrow()
                 .saved_tabs
                 .iter()
-                .find(|row| row.is_folder && row.id == folder_id)
+                .find(|row| row.is_folder && &row.key == folder_id)
                 .map(|row| row.icon.clone())
                 .unwrap_or_default(),
             crate::state::IconPickerTarget::Draft => self
@@ -375,7 +375,7 @@ impl BrowserFrame {
     }
 
     pub(super) fn choose_icon(&mut self, value: &str, cx: &mut Context<Self>) {
-        let target = self.state.borrow().icon_picker_target;
+        let target = self.state.borrow().icon_picker_target.clone();
         match target {
             Some(crate::state::IconPickerTarget::Space(space_id)) => {
                 self.emit(HostEvent::SpaceIconChanged {
@@ -385,7 +385,7 @@ impl BrowserFrame {
             }
             Some(crate::state::IconPickerTarget::SavedFolder(folder_id)) => {
                 self.emit(HostEvent::SavedFolderIconChanged {
-                    folder_id: folder_id.to_string(),
+                    folder_id: folder_id.uuid().to_string(),
                     value: value.to_string(),
                 });
             }
@@ -540,8 +540,9 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = self.theme.borrow().clone();
-        let profile_key = media.profile_key.clone();
-        let tab_id = media.tab_id.to_string();
+        let (profile_key, media_uuid) = media.key.host_parts();
+        let profile_key = profile_key.to_string();
+        let tab_id = media_uuid.to_string();
         let image = media.artwork_png.as_ref().map(|png| self.cached_image(png));
         let control_button = |id: String,
                               glyph: &'static str,
@@ -653,7 +654,7 @@ impl SidebarView {
                     )
                     .children(media.can_previous.then(|| {
                         control_button(
-                            format!("media-prev-{}", media.tab_id),
+                            format!("media-prev-{media_uuid}"),
                             crate::icons::SKIP_BACK,
                             "previous",
                             true,
@@ -661,7 +662,7 @@ impl SidebarView {
                         )
                     }))
                     .child(control_button(
-                        format!("media-play-{}", media.tab_id),
+                        format!("media-play-{media_uuid}"),
                         if media.playing {
                             crate::icons::PAUSE
                         } else {
@@ -673,7 +674,7 @@ impl SidebarView {
                     ))
                     .children(media.can_next.then(|| {
                         control_button(
-                            format!("media-next-{}", media.tab_id),
+                            format!("media-next-{media_uuid}"),
                             crate::icons::SKIP_FORWARD,
                             "next",
                             true,
@@ -1086,7 +1087,7 @@ impl BrowserFrame {
                 state.icon_picker_query.clone(),
                 state.icon_picker_tab,
                 state.icon_picker_emoji_group,
-                state.icon_picker_target,
+                state.icon_picker_target.clone(),
                 f32::from(state.effective_sidebar_width()),
             )
         };
@@ -1112,7 +1113,7 @@ impl BrowserFrame {
                     .borrow()
                     .saved_tabs
                     .iter()
-                    .find(|row| row.is_folder && row.id == folder_id)
+                    .find(|row| row.is_folder && row.key == folder_id)
                     .map(|row| row.icon.clone())
                     .unwrap_or_default();
                 (selected, 0, 1)
