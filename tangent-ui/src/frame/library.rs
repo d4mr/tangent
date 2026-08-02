@@ -441,7 +441,6 @@ impl SidebarView {
     ) {
         {
             let mut s = self.state.borrow_mut();
-            s.boost_editor = None;
             // The width ease's starting point is whatever the panel column
             // measures RIGHT NOW — the plain sidebar width normally, 8 for a
             // collapsed/auto-hidden sidebar, or a mid-flight value on a
@@ -588,7 +587,7 @@ impl SidebarView {
 
     /// The Library: opened from the
     /// bottom-left chip, it replaces the sidebar — the tab strip slides right
-    /// to reveal it. Left icon nav (Media / Downloads / Spaces / Boosts,
+    /// to reveal it. Left icon nav (Media / Downloads / Spaces,
     /// labels under icons), content per section, and a ← back button
     /// bottom-left that slides the strip home.
     pub(super) fn render_library(
@@ -683,21 +682,12 @@ impl SidebarView {
                 section,
                 theme,
                 cx,
-            ))
-            .child(nav_item(
-                "Boosts",
-                crate::icons::SLIDERS,
-                S::Boosts,
-                section,
-                theme,
-                cx,
             ));
 
         // ---- section content ---------------------------------------------
         let content: gpui::AnyElement = match section {
             S::Downloads => self.render_library_downloads(panel.as_ref(), cx),
             S::Spaces => self.render_library_spaces(cx),
-            S::Boosts => self.render_library_boosts(cx),
             S::Media => self.render_library_media(cx),
         };
 
@@ -1176,134 +1166,6 @@ impl SidebarView {
                         theme.text_muted,
                     ))
                 }
-            }))
-            .into_any_element()
-    }
-
-    /// Library · Boosts: one row per boosted site — origin + css preview,
-    /// CHECK toggle (boost_toggled) and hover ✕ (boost_deleted).
-    pub(super) fn render_library_boosts(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let theme = self.theme.borrow().clone();
-        let theme = &theme;
-        let boosts = self.state.borrow().boosts_list.clone();
-        if boosts.is_empty() {
-            return library_empty_state(theme, "Sites you Boost will appear here");
-        }
-        div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .pt(theme.space.sm)
-            .overflow_hidden()
-            .children(boosts.iter().enumerate().map(|(ix, boost)| {
-                let origin_toggle = boost.origin.clone();
-                let origin_delete = boost.origin.clone();
-                let enabled = boost.enabled;
-                div()
-                    .id(ElementId::Name(format!("lib-boost-{ix}").into()))
-                    .group("boost-row")
-                    .flex()
-                    .items_center()
-                    .h(px(46.0))
-                    .px(px(6.0))
-                    .rounded(theme.radius.sm)
-                    .text_size(theme.text.sidebar_row)
-                    .hover(|s| s.bg(theme.surface_hover))
-                    // Toggle: the row's leading control, boost-editor grammar.
-                    .child(
-                        div()
-                            .id(ElementId::Name(format!("lib-boost-tgl-{ix}").into()))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(18.0))
-                            .mr(theme.space.md)
-                            .rounded(theme.radius.sm)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.surface_hover))
-                            .child(crate::icons::icon(
-                                crate::icons::CHECK,
-                                px(13.0),
-                                if enabled {
-                                    theme.accent
-                                } else {
-                                    theme.text_muted
-                                },
-                            ))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.bridge.emit(HostEvent::BoostToggled {
-                                        generation: None,
-                                        origin: origin_toggle.clone(),
-                                        enabled: !enabled,
-                                    });
-                                    cx.notify();
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_color(if enabled {
-                                        theme.text_primary
-                                    } else {
-                                        theme.text_muted
-                                    })
-                                    .child(boost.origin.clone()),
-                            )
-                            .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_size(theme.text.section_header)
-                                    .text_color(theme.text_muted)
-                                    .child(boost.css_preview.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .ml(theme.space.sm)
-                            .flex()
-                            .items_center()
-                            .invisible()
-                            .group_hover("boost-row", |s| s.visible())
-                            .child(
-                                div()
-                                    .id(ElementId::Name(format!("lib-boost-del-{ix}").into()))
-                                    .size(px(18.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(theme.radius.sm)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.surface_hover))
-                                    .child(crate::icons::icon(
-                                        crate::icons::X,
-                                        px(13.0),
-                                        theme.text_muted,
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.bridge.emit(HostEvent::BoostDeleted {
-                                                origin: origin_delete.clone(),
-                                            });
-                                            cx.notify();
-                                        }),
-                                    ),
-                            ),
-                    )
             }))
             .into_any_element()
     }

@@ -71,7 +71,7 @@ run_full_pyramid() {
     done
 
     run_test_binary "$TANGENT_OUT_DIR/unit_tests" \
-        --gtest_filter='BoostRegistry*:Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*:SpaceSelectionRequestReceipt*' \
+        --gtest_filter='Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*:SpaceSelectionRequestReceipt*' \
         || return $?
 
     # Six parallel jobs take about half the time of one. Each launcher job has

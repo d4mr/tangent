@@ -77,11 +77,6 @@ impl HistoryPanelView {
             selection: 0,
             opened_at: std::time::Instant::now(),
         };
-        {
-            // The panel displaces the other top-right editors.
-            let mut s = self.state.borrow_mut();
-            s.boost_editor = None;
-        }
         self.panel = Some(panel);
         // 16ms notify loop for the 120ms bloom (dies shortly after; the bloom
         // eases off this panel's own `opened_at`).

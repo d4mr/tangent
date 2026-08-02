@@ -343,95 +343,6 @@ pub enum FavoriteTile {
     Saved(SavedKey),
 }
 
-#[derive(Clone, Debug)]
-pub struct BoostEditor {
-    pub origin: String,
-    pub css: String,
-    pub enabled: bool,
-    /// The css as seeded by the host — Save is inert while `css == seeded_css`
-    /// (nothing to persist).
-    pub seeded_css: String,
-    /// When the panel opened; drives the 140ms open bloom.
-    pub opened_at: std::time::Instant,
-    /// Set only after the host returns a durable Save receipt; the button
-    /// reads "Saved" for 800ms, then reverts.
-    pub saved_flash: Option<std::time::Instant>,
-    pub next_mutation_generation: u64,
-    pub pending_mutation: Option<BoostPendingMutation>,
-}
-
-#[derive(Clone, Debug)]
-pub struct BoostPendingMutation {
-    pub generation: u64,
-    pub kind: BoostMutationKind,
-    pub css: String,
-    pub enabled: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BoostMutationKind {
-    Save,
-    Toggle,
-}
-
-impl BoostEditor {
-    fn next_generation(&mut self) -> u64 {
-        self.next_mutation_generation = self.next_mutation_generation.wrapping_add(1).max(1);
-        self.next_mutation_generation
-    }
-
-    pub fn begin_save(&mut self) -> Option<u64> {
-        if self.pending_mutation.is_some() || self.css == self.seeded_css {
-            return None;
-        }
-        let generation = self.next_generation();
-        self.pending_mutation = Some(BoostPendingMutation {
-            generation,
-            kind: BoostMutationKind::Save,
-            css: self.css.clone(),
-            enabled: self.enabled,
-        });
-        Some(generation)
-    }
-
-    pub fn begin_toggle(&mut self) -> Option<(u64, bool)> {
-        if self.pending_mutation.is_some() {
-            return None;
-        }
-        let generation = self.next_generation();
-        let enabled = !self.enabled;
-        self.pending_mutation = Some(BoostPendingMutation {
-            generation,
-            kind: BoostMutationKind::Toggle,
-            css: self.css.clone(),
-            enabled,
-        });
-        Some((generation, enabled))
-    }
-
-    pub fn finish_mutation(&mut self, generation: u64, succeeded: bool) -> bool {
-        let Some(pending) = self.pending_mutation.as_ref() else {
-            return false;
-        };
-        if pending.generation != generation {
-            return false;
-        }
-        let pending = self.pending_mutation.take().expect("checked above");
-        if succeeded {
-            match pending.kind {
-                BoostMutationKind::Save => {
-                    self.seeded_css = pending.css;
-                    self.saved_flash = Some(std::time::Instant::now());
-                }
-                BoostMutationKind::Toggle => {
-                    self.enabled = pending.enabled;
-                }
-            }
-        }
-        true
-    }
-}
-
 /// An extension toolbar action to surface in the URL strip.
 /// `icon_png` is the rasterized action icon (None -> puzzle-piece glyph);
 /// `badge`/`has_popup` reflect the active tab.
@@ -502,15 +413,6 @@ pub struct DownloadRow {
     pub icon_png: Option<Arc<Vec<u8>>>,
 }
 
-/// One site Boost in the Library's Boosts section (host-pushed from the
-/// BoostRegistry; `css_preview` is the first line, pre-truncated).
-#[derive(Clone, Debug)]
-pub struct BoostRow {
-    pub origin: String,
-    pub enabled: bool,
-    pub css_preview: String,
-}
-
 /// Which catalog the space identity picker is browsing. Icons are the default:
 /// they are cross-platform, monochrome, and visually consistent in the rail.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -543,7 +445,6 @@ pub enum LibrarySection {
     Media,
     Downloads,
     Spaces,
-    Boosts,
 }
 
 /// The Library panel's fixed minimum width. The panel opens at `max(sidebar_width, LIBRARY_MIN_WIDTH)` —
@@ -769,9 +670,6 @@ pub struct WindowState {
     pub downloads_list: Vec<DownloadRow>,
     /// The Library view (sidebar-replacing): `Some` while open/animating.
     pub library: Option<LibraryState>,
-    /// Site boosts for the Library's Boosts section (host-pushed).
-    pub boosts_list: Vec<BoostRow>,
-    pub boost_editor: Option<BoostEditor>,
     /// The space this window is showing.
     pub active_space_id: Option<Uuid>,
     /// Live sidebar slide on a space switch or draft presentation. Direction
@@ -825,12 +723,11 @@ pub struct WindowState {
     /// Inline tab-rename editor: (tab id, live edit buffer). Mirrors
     /// `rename_space` but for a sidebar tab row; seeded by begin_tab_rename.
     pub rename_tab: Option<(TabKey, String)>,
-    /// Inline saved-folder rename editor: (folder saved id, live edit
-    /// buffer). Mirrors `rename_tab`; seeded host-side by
-    /// begin_saved_folder_rename right after a "New Folder" create. Enter
-    /// commits (saved_folder_renamed), Escape cancels; both emit
-    /// rename_ended.
-    pub rename_saved_folder: Option<(SavedTarget, String)>,
+    /// Inline saved-row rename editor: exact durable target, live edit buffer,
+    /// and whether the target is a folder. Folder creation and saved-tab
+    /// context menus seed this same editor; Enter emits the matching typed
+    /// rename event, while Escape cancels. Both emit `rename_ended`.
+    pub rename_saved: Option<(SavedTarget, String, bool)>,
     /// Folder ids (saved ids of folder rows) collapsed in THIS window's
     /// Saved section. GPUI-local per-window UI state (not persisted v1); the
     /// host never writes it. SidebarView is the only WRITER; the root's drag
@@ -935,8 +832,6 @@ impl WindowState {
             history_today_ymd: 0,
             downloads_list: Vec::new(),
             library: None,
-            boosts_list: Vec::new(),
-            boost_editor: None,
             active_space_id: None,
             space_slide: None,
             suppress_space_slide_for: None,
@@ -952,7 +847,7 @@ impl WindowState {
             palette_suggestions: Vec::new(),
             rename_space: None,
             rename_tab: None,
-            rename_saved_folder: None,
+            rename_saved: None,
             collapsed_saved_folders: std::collections::HashSet::new(),
             icon_picker_target: None,
             icon_picker_query: String::new(),
@@ -992,8 +887,6 @@ impl WindowState {
         // keeps only what its OWN ephemeral space owns.
         self.tabs.clear();
         self.saved_tabs.clear();
-        self.boosts_list.clear();
-        self.boost_editor = None;
         self.reading_list.clear();
         self.library = None;
         self.space_slide = None;
@@ -1301,13 +1194,8 @@ mod sealed_window_tests {
             is_read: false,
             added_time_unix_sec: 1,
         });
-        state.boosts_list.push(BoostRow {
-            origin: "https://example.test".into(),
-            enabled: true,
-            css_preview: "x".into(),
-        });
         state.library = Some(LibraryState {
-            section: LibrarySection::Boosts,
+            section: LibrarySection::Spaces,
             opened_at: std::time::Instant::now(),
             closing: None,
             from_width: 200.0,
@@ -1328,8 +1216,6 @@ mod sealed_window_tests {
         assert_eq!(state.active_space_id, Some(space_id));
         assert!(state.saved_tabs.is_empty());
         assert!(state.reading_list.is_empty());
-        assert!(state.boosts_list.is_empty());
-        assert!(state.boost_editor.is_none());
         assert!(state.library.is_none());
         assert!(
             state.durable_only_rows(vec![1_u8]).is_empty(),

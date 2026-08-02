@@ -31,9 +31,9 @@ pub(crate) mod transient;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
 use state::{
-    ArchivedTab, BROWSER, BoostEditor, ContentBoundsCallback, DownloadStatus, EventCallback,
-    ExtensionAction, PaletteMode, PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space,
-    SpaceSlide, SpaceSlideSurface, Tab, WindowState,
+    ArchivedTab, BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, ExtensionAction,
+    PaletteMode, PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, SpaceSlide,
+    SpaceSlideSurface, Tab, WindowState,
 };
 use theme::{Appearance, SpaceTheme, hsla_from_rgba_u32};
 
@@ -438,15 +438,6 @@ pub struct DownloadRowInfo {
     pub icon_png_len: usize,
 }
 
-/// One Boosts-library row from the host. Matches the C++ `FFIBoostRow`
-/// (pointer, bool, pointer — natural alignment, NOT packed).
-#[repr(C)]
-pub struct BoostRowInfo {
-    pub origin: *const c_char,
-    pub enabled: bool,
-    pub css_preview: *const c_char,
-}
-
 /// An extension toolbar action from the host. Matches the C++
 /// `FFIExtensionActionInfo`: two char*, a byte pointer + length, a char*, then a
 /// trailing bool — natural alignment, NOT packed.
@@ -782,21 +773,6 @@ ffi_window_list_setter! {
 }
 
 ffi_window_list_setter! {
-    /// Replace ONE window's Boosts-library rows (host-pushed on library open and
-    /// after every boost save). Strings only valid for the call.
-    fn tangent_gpui_window_set_boosts(rows: *const BoostRowInfo, count: usize)
-        => convert |row| crate::state::BoostRow {
-            origin: c_str_to_string(row.origin),
-            enabled: row.enabled,
-            css_preview: c_str_to_string(row.css_preview),
-        },
-        assign |state, list| {
-            state.boosts_list = state.durable_only_rows(list);
-            true
-        }
-}
-
-ffi_window_list_setter! {
     /// Replace ONE window's extension toolbar actions (host-pushed for the active
     /// tab). Storage + copy only; the URL strip renders the action buttons.
     fn tangent_gpui_window_set_extension_actions(actions: *const ExtensionActionInfo, count: usize)
@@ -812,50 +788,6 @@ ffi_window_list_setter! {
             state.extension_actions = list;
             true
         }
-}
-
-ffi_window_setter! {
-    /// Open the boost editor for ONE window, seeded with the active origin's current
-    /// CSS + enabled state (host-driven from the "Boost this site" trigger).
-    fn tangent_gpui_window_open_boost_editor(
-        origin: *const c_char,
-        css: *const c_char,
-        enabled: bool,
-    ) => |state| {
-        if state.durable_surfaces_refused {
-            return;
-        }
-        let css = c_str_to_string(css);
-        state.boost_editor = Some(BoostEditor {
-            origin: c_str_to_string(origin),
-            seeded_css: css.clone(),
-            css,
-            enabled,
-            opened_at: std::time::Instant::now(),
-            saved_flash: None,
-            next_mutation_generation: 0,
-            pending_mutation: None,
-        });
-        true
-    }
-}
-
-ffi_window_setter! {
-    /// Complete one Boost editor mutation only after the host has a durable
-    /// registry receipt. Stale generations and closed/different editors no-op.
-    fn tangent_gpui_window_set_boost_mutation_result(
-        origin: *const c_char,
-        generation: u64,
-        succeeded: bool,
-    ) => |state| {
-        let origin = c_str_to_string(origin);
-        match state.boost_editor.as_mut() {
-            Some(editor) if editor.origin == origin => {
-                editor.finish_mutation(generation, succeeded)
-            }
-            _ => false,
-        }
-    }
 }
 
 ffi_window_setter! {
@@ -1993,7 +1925,36 @@ ffi_window_setter! {
             .iter()
             .find(|row| row.is_folder && target.matches_key(&row.key))
             .map(|row| row.title.clone());
-        state.rename_saved_folder = Some((target, name.unwrap_or_default()));
+        state.rename_saved = Some((target, name.unwrap_or_default(), true));
+        true
+    }
+}
+
+ffi_window_setter! {
+    /// Start the same inline saved-row editor for a saved URL row selected from
+    /// its context menu. The complete target remains attached to the editor.
+    fn tangent_gpui_window_begin_saved_tab_rename(
+        saved_id: *const c_char,
+        profile_key: *const c_char,
+        space_id: *const c_char,
+    ) => |state| {
+        let Ok(uuid) = uuid::Uuid::parse_str(&c_str_to_string(saved_id)) else {
+            return;
+        };
+        let Ok(space_id) = uuid::Uuid::parse_str(&c_str_to_string(space_id)) else {
+            return;
+        };
+        let target = crate::state::SavedTarget::new(
+            crate::state::ProfileKey::new(c_str_to_string(profile_key)),
+            space_id,
+            uuid,
+        );
+        let name = state
+            .saved_tabs
+            .iter()
+            .find(|row| !row.is_folder && target.matches_key(&row.key))
+            .map(|row| row.title.clone());
+        state.rename_saved = Some((target, name.unwrap_or_default(), false));
         true
     }
 }
@@ -2136,11 +2097,11 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // C++ mirror source. Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
-    0x2dd3_e149_0d9a_d34e,
-    0xed57_361e_5622_62f7,
-    0xc4db_8eba_8034_035e,
-    0x630f_462d_02b8_2797,
-    0x094b_3941_9929_1c25,
+    0x3d28_bcf9_3412_22c2,
+    0x28ab_1d4b_0bc1_ec2a,
+    0x844b_063f_1084_9583,
+    0x09fd_373c_5cb1_60e7,
+    0x842a_50ab_f3b3_0bb8,
 ];
 
 #[cfg(test)]
@@ -2340,11 +2301,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 id,
                 icon_png,
                 icon_png_len,
-            });
-            abi_struct!(BoostRowInfo {
-                origin,
-                enabled,
-                css_preview,
             });
             abi_struct!(ProfileInfo { key, name });
             hash

@@ -152,8 +152,7 @@ pub(super) struct SidebarView {
     pub(super) last_mouse: Rc<std::cell::Cell<Option<gpui::Point<gpui::Pixels>>>>,
     /// Current on/off phase of the rename/library-search carets this view
     /// renders. Starts (and rests) `true` so a caret is solid whenever the
-    /// blink timer isn't running. (The boost editor caret reads the
-    /// ROOT's `blink_on` — that split is deliberate, see editors.rs.)
+    /// blink timer isn't running.
     pub(super) blink_on: bool,
     /// Drives this view's caret blink (530ms half-period), alive while a
     /// rename editor or the Downloads panel is open.
@@ -494,8 +493,7 @@ impl SidebarView {
 
     /// (Re)spawn this view's caret-blink loop: toggles roughly twice a second
     /// while a rename editor or the Downloads panel is open, then rests
-    /// solid. View-scoped twin of `BrowserFrame::start_caret_blink` (which
-    /// stays root-owned for the boost editor caret).
+    /// solid.
     fn ensure_caret_blink(&mut self, cx: &mut Context<Self>) {
         if self.blink_clock.is_running() {
             return;
@@ -503,9 +501,7 @@ impl SidebarView {
         self.blink_clock.start_every(530, cx, |view| {
             let caret_visible = view.downloads_panel.is_some() || {
                 let s = view.state.borrow();
-                s.rename_space.is_some()
-                    || s.rename_tab.is_some()
-                    || s.rename_saved_folder.is_some()
+                s.rename_space.is_some() || s.rename_tab.is_some() || s.rename_saved.is_some()
             };
             if !caret_visible {
                 view.blink_on = true;
@@ -541,7 +537,7 @@ impl SidebarView {
                         buf.pop();
                     } else if let Some((_, buf)) = state.rename_tab.as_mut() {
                         buf.pop();
-                    } else if let Some((_, buf)) = state.rename_saved_folder.as_mut() {
+                    } else if let Some((_, buf, _)) = state.rename_saved.as_mut() {
                         buf.pop();
                     }
                 }
@@ -559,7 +555,7 @@ impl SidebarView {
                             buf.push_str(key_char);
                         } else if let Some((_, buf)) = state.rename_tab.as_mut() {
                             buf.push_str(key_char);
-                        } else if let Some((_, buf)) = state.rename_saved_folder.as_mut() {
+                        } else if let Some((_, buf, _)) = state.rename_saved.as_mut() {
                             buf.push_str(key_char);
                         }
                     }
@@ -573,12 +569,12 @@ impl SidebarView {
     /// name, emit `space_renamed` / `tab_renamed` (host applies it). Always emit
     /// `rename_ended` so the host hands key focus back to the web contents.
     pub(super) fn end_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
-        let (space, tab, folder) = {
+        let (space, tab, saved) = {
             let mut state = self.state.borrow_mut();
             (
                 state.rename_space.take(),
                 state.rename_tab.take(),
-                state.rename_saved_folder.take(),
+                state.rename_saved.take(),
             )
         };
         if commit {
@@ -597,14 +593,21 @@ impl SidebarView {
                     target: id.clone(),
                     name: name.trim().to_string(),
                 });
-            } else if let Some((id, name)) = &folder {
-                // Folder names never commit empty (a nameless folder row is
-                // unreadable); Escape/empty keeps the current name.
+            } else if let Some((id, name, is_folder)) = &saved {
+                // Saved-row names never commit empty; Escape/empty keeps the
+                // BookmarkModel title unchanged.
                 let trimmed = name.trim();
                 if !trimmed.is_empty() {
-                    self.bridge.emit(HostEvent::SavedFolderRenamed {
-                        target: id.clone(),
-                        name: trimmed.to_string(),
+                    self.bridge.emit(if *is_folder {
+                        HostEvent::SavedFolderRenamed {
+                            target: id.clone(),
+                            name: trimmed.to_string(),
+                        }
+                    } else {
+                        HostEvent::SavedTabRenamed {
+                            target: id.clone(),
+                            name: trimmed.to_string(),
+                        }
                     });
                 }
             }
@@ -1112,6 +1115,7 @@ impl SidebarView {
             (state.saved_is_loaded(saved), state.saved_is_active(saved))
         };
         let control_id = saved.target();
+        let context_id = control_id.clone();
         let mut row = components::sidebar_row(
             ElementId::Name(format!("saved-{}", saved.key.uuid()).into()),
             &theme,
@@ -1138,14 +1142,53 @@ impl SidebarView {
                 cx.notify();
             }),
         )
-        .child(favicon)
-        .child(
-            div()
-                .flex_1()
-                .truncate()
-                .text_color(theme.ink(row_title_role(is_active, !is_loaded, false)))
-                .child(title),
-        );
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.bridge.emit(HostEvent::SavedTabContextRequested {
+                    target: context_id.clone(),
+                });
+            }),
+        )
+        .child(favicon);
+        let renaming = self
+            .state
+            .borrow()
+            .rename_saved
+            .as_ref()
+            .filter(|(target, _, is_folder)| !*is_folder && target.matches_key(&saved.key))
+            .map(|(_, buf, _)| buf.clone());
+        if let Some(buf) = renaming {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .text_color(theme.text_primary)
+                    .child(buf)
+                    .child(
+                        div()
+                            .w(px(1.5))
+                            .h(px(13.0))
+                            .ml(px(1.0))
+                            .bg(if self.blink_on {
+                                theme.text_primary
+                            } else {
+                                theme.text_primary.alpha(0.0)
+                            }),
+                    ),
+            );
+        } else {
+            row = row.child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_color(theme.ink(row_title_role(is_active, !is_loaded, false)))
+                    .child(title),
+            );
+        }
         // Hover control: "−" unloads a LOADED saved tab (closes its contents,
         // the row stays); "✕" removes an UNLOADED one from saved.
         row = row.child(
@@ -1291,10 +1334,10 @@ impl SidebarView {
         let renaming = self
             .state
             .borrow()
-            .rename_saved_folder
+            .rename_saved
             .as_ref()
-            .filter(|(target, _)| target.matches_key(&folder_id))
-            .map(|(_, buf)| buf.clone());
+            .filter(|(target, _, is_folder)| *is_folder && target.matches_key(&folder_id))
+            .map(|(_, buf, _)| buf.clone());
         if let Some(buf) = renaming {
             row = row.child(
                 div()
@@ -2800,9 +2843,7 @@ impl Render for SidebarView {
         {
             let renaming = {
                 let s = self.state.borrow();
-                s.rename_space.is_some()
-                    || s.rename_tab.is_some()
-                    || s.rename_saved_folder.is_some()
+                s.rename_space.is_some() || s.rename_tab.is_some() || s.rename_saved.is_some()
             };
             if renaming || self.downloads_panel.is_some() {
                 self.ensure_caret_blink(cx);

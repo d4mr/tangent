@@ -427,8 +427,8 @@ pub fn menu_tile(
 }
 
 /// A VISIBLY labeled quick-action tile: glyph over a small caption, both
-/// brightening on hover. The site menu's top pair ("Boost" / "Page Info")
-/// uses this — an unlabeled icon of ambiguous purpose can't lean on a 450ms
+/// brightening on hover. The site menu uses this where an unlabeled icon of
+/// ambiguous purpose cannot lean on a 450ms
 /// tooltip dwell to explain itself. The caption sets at `section_header`
 /// size (10px) so the tile still reads as a button, not a row; the glyph
 /// drops to 15px so icon + caption keep the icon-only tile's visual weight
@@ -688,35 +688,6 @@ impl RenderOnce for FaviconSlot {
             theme.text_muted,
         ))
         .into_any_element()
-    }
-}
-
-/// A footer keycap hint chip (review #3 P2-14): the shortcut label on a quiet
-/// rounded surface. Text size and color inherit from the surrounding footer.
-/// Used by the boost editor footer.
-#[derive(IntoElement)]
-pub struct Keycap {
-    label: SharedString,
-    theme: Theme,
-}
-
-impl Keycap {
-    pub fn new(label: impl Into<SharedString>, theme: &Theme) -> Self {
-        Self {
-            label: label.into(),
-            theme: theme.clone(),
-        }
-    }
-}
-
-impl RenderOnce for Keycap {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
-        div()
-            .px(self.theme.space.sm)
-            .py(px(1.0))
-            .rounded(self.theme.radius.xs)
-            .bg(self.theme.surface_hover)
-            .child(self.label)
     }
 }
 

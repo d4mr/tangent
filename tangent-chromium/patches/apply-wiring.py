@@ -87,7 +87,6 @@ TRANSITIONS = [
     (
         "chrome/test/BUILD.gn",
         '    "//components/saved_tab_groups:unit_tests",\n'
-        '    "//tangent/browser/boosts:unit_tests",\n'
         '    "//tangent/browser/extensions:unit_tests",\n'
         '    "//tangent/browser/saved_tabs:unit_tests",\n'
         '    "//tangent/browser/spaces:unit_tests",\n'
@@ -100,7 +99,6 @@ TRANSITIONS = [
         '    "//tangent/browser/ui/views:unit_tests",\n'
         '    "//tangent/browser/workspace:unit_tests",\n',
         '    "//components/saved_tab_groups:unit_tests",\n'
-        '    "//tangent/browser/boosts:unit_tests",\n'
         '    "//tangent/browser/extensions:unit_tests",\n'
         '    "//tangent/browser/saved_tabs:unit_tests",\n'
         '    "//tangent/browser/spaces:unit_tests",\n'
@@ -1536,10 +1534,6 @@ EDITS = [
         '      "//tangent/browser/ui/views/tangent_content_transplant.h",\n'
         '      "//tangent/browser/ui/views/tangent_content_transplant.mm",\n'
         '      "//tangent/browser/ui/views/tangent_devtools_dock_presenter.mm",\n'
-        '      "//tangent/browser/boosts/boost_registry.cc",\n'
-        '      "//tangent/browser/boosts/boost_registry.h",\n'
-        '      "//tangent/browser/boosts/boost_tab_helper.cc",\n'
-        '      "//tangent/browser/boosts/boost_tab_helper.h",\n'
         '      "//tangent/browser/reading_list/reading_list_bridge.cc",\n'
         '      "//tangent/browser/reading_list/reading_list_bridge.h",\n'
         "",
@@ -3423,13 +3417,12 @@ EDITS = [
         '    "//chrome/browser/diagnostics:unit_tests",\n',
         '    "//chrome/browser/diagnostics:unit_tests",\n'
         '    "//components/saved_tab_groups:unit_tests",\n'
-        '    "//tangent/browser/boosts:unit_tests",\n'
         '    "//tangent/browser/extensions:unit_tests",\n'
         '    "//tangent/browser/saved_tabs:unit_tests",\n'
         '    "//tangent/browser/spaces:unit_tests",\n'
         '    "//tangent/browser/ui/views:unit_tests",\n'
         '    "//tangent/browser/workspace:unit_tests",\n',
-        "//tangent/browser/boosts:unit_tests",
+        "//tangent/browser/extensions:unit_tests",
     ),
     # Tangent's minimal real-BrowserView harness (authority-restoration-plan
     # Phase 1.0): an InProcessBrowserTest-class binary over the production

@@ -34,7 +34,6 @@
 #include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
-#include "tangent/browser/boosts/boost_registry.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
@@ -82,8 +81,6 @@ constexpr char kSavedTabE[] = "e0000000-0000-4000-8000-000000000005";
 constexpr char kCatalogIcon[] = "\"🧭\"\\path/\nicon";
 // Namespaced anything-but-phosphor is not a durable icon shape.
 constexpr char kRejectedIcon[] = "emoji:🧭";
-constexpr char kBoostOneOrigin[] = "https://restart-one.example";
-constexpr char kBoostTwoOrigin[] = "https://restart-two.example";
 
 struct AdversarialSpaceCase {
   const char* id;
@@ -103,16 +100,6 @@ std::vector<AdversarialSpaceCase> AdversarialSpaceCases() {
       {kLongSpaceId, std::string(1024, 'L')},
       {kEmptySpaceId, std::string()},
   };
-}
-
-std::string BoostOneCss() {
-  return "body::before { content: \"quote\\\\slash\\n東京\"; }\n"
-         "a[href^=\"/path/\"] { color: rebeccapurple; }";
-}
-
-std::string BoostOneJs() {
-  return "globalThis.__tangent = \"line one\\nline two\\\\東京\";\n" +
-         std::string(64 * 1024, 'x');
 }
 
 class TangentRestoreBrowserTest : public TangentBrowserTestBase {
@@ -428,36 +415,6 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
     return service_->CommittedSpaceId(view_->viewport_id()) == kPathSpaceId;
   }));
   EXPECT_EQ(service_->InitialSpaceId(profile_key_), kPathSpaceId);
-}
-
-IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
-                       PRE_BoostsRoundTripExactRows) {
-  WaitForInitialProfileRestore();
-  BoostRegistry* boosts = BoostRegistry::GetInstance();
-  ASSERT_TRUE(boosts->boosts().empty());
-  BoostMutationReceipt first = boosts->SetBoost(
-      profile_key_, kBoostOneOrigin, BoostOneCss(), BoostOneJs(),
-      /*enabled=*/false);
-  ASSERT_EQ(first.status, BoostMutationStatus::kCommitted) << first.error;
-  BoostMutationReceipt second =
-      boosts->SetBoost(profile_key_, kBoostTwoOrigin, std::string(),
-                       std::string(), /*enabled=*/true);
-  ASSERT_EQ(second.status, BoostMutationStatus::kCommitted) << second.error;
-}
-
-IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest, BoostsRoundTripExactRows) {
-  WaitForInitialProfileRestore();
-  const std::vector<Boost> boosts =
-      BoostRegistry::GetInstance()->BoostsForProfile(profile_key_);
-  ASSERT_EQ(boosts.size(), 2u);
-  EXPECT_EQ(boosts[0].origin, kBoostOneOrigin);
-  EXPECT_EQ(boosts[0].css, BoostOneCss());
-  EXPECT_EQ(boosts[0].js, BoostOneJs());
-  EXPECT_FALSE(boosts[0].enabled);
-  EXPECT_EQ(boosts[1].origin, kBoostTwoOrigin);
-  EXPECT_TRUE(boosts[1].css.empty());
-  EXPECT_TRUE(boosts[1].js.empty());
-  EXPECT_TRUE(boosts[1].enabled);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,

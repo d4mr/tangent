@@ -302,6 +302,39 @@ class TangentWorkspacePresentationTest : public TangentBrowserTestBase {
     return folder;
   }
 
+  static const bookmarks::BookmarkNode* AddSavedRowWithId(
+      TangentSavedTabBridge* bridge,
+      Profile* profile,
+      const base::Uuid& space_id,
+      const base::Uuid& saved_id,
+      const std::u16string& title,
+      const GURL& url) {
+    const std::optional<base::Uuid> seed = bridge->AddRow(
+        space_id, "Test space", GURL("https://seed.example/"), u"Seed",
+        std::nullopt, base::Uuid::GenerateRandomV4());
+    EXPECT_TRUE(seed);
+    if (!seed) {
+      return nullptr;
+    }
+    bookmarks::BookmarkModel* model =
+        BookmarkModelFactory::GetForBrowserContext(profile);
+    const bookmarks::BookmarkNode* seed_node = model->GetNodeByUuid(
+        *seed,
+        bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+    EXPECT_NE(seed_node, nullptr);
+    if (!seed_node) {
+      return nullptr;
+    }
+    bookmarks::BookmarkNode::MetaInfoMap meta_info;
+    meta_info["tangent.tab_uuid"] =
+        base::Uuid::GenerateRandomV4().AsLowercaseString();
+    const bookmarks::BookmarkNode* row = model->AddURL(
+        seed_node->parent(), seed_node->parent()->children().size(), title, url,
+        &meta_info, std::nullopt, saved_id, /*added_by_user=*/false);
+    EXPECT_TRUE(bridge->RemoveRow(space_id, *seed));
+    return row;
+  }
+
   static std::string AddTab(Browser* host,
                             bool foreground,
                             const GURL& url = GURL(url::kAboutBlankURL)) {
@@ -682,6 +715,160 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_EQ(view_->CustomTabTitleForTesting(primary_tab),
             u"Primary retained title");
   EXPECT_TRUE(view_->CustomTabTitleForTesting(secondary_tab).empty());
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SavedTabRenameCommitsExactBookmarkRow) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(space_id), nullptr);
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->profile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+  const std::optional<base::Uuid> untouched_id = bridge->AddRow(
+      space_uuid, "Test space", GURL("https://rename-untouched.example/"),
+      u"Untouched row", std::nullopt, base::Uuid::GenerateRandomV4());
+  const std::optional<base::Uuid> renamed_id = bridge->AddRow(
+      space_uuid, "Test space", GURL("https://rename-exact.example/"),
+      u"Original row", std::nullopt, base::Uuid::GenerateRandomV4());
+  ASSERT_TRUE(untouched_id);
+  ASSERT_TRUE(renamed_id);
+
+  SelectSpace(space_id);
+  const workspace::SavedTarget target =
+      SavedTarget(space_id, renamed_id->AsLowercaseString());
+  view_->BeginSavedTabRenameForTesting(target);
+  bool saw_renamed_projection = false;
+  SetSavedTabsPushCallbackForTesting(base::BindRepeating(
+      [](const std::string& expected_profile, bool* saw,
+         const std::vector<GpuiSavedTabInfo>& rows) {
+        *saw |= std::ranges::any_of(rows, [&](const auto& row) {
+          return row.profile_key == expected_profile &&
+                 row.url == "https://rename-exact.example/" &&
+                 row.title == "Exact renamed row";
+        });
+      },
+      profile_key_, &saw_renamed_projection));
+  base::DictValue renamed;
+  renamed.Set("type", "saved_tab_renamed");
+  renamed.Set("target",
+              SavedTargetJson(space_id, renamed_id->AsLowercaseString()));
+  renamed.Set("name", "Exact renamed row");
+  view_->OnGpuiEvent(EventJson(std::move(renamed)));
+  base::RunLoop().RunUntilIdle();
+  SetSavedTabsPushCallbackForTesting({});
+
+  const auto exact = bridge->RowForSavedId(space_uuid, *renamed_id);
+  const auto untouched = bridge->RowForSavedId(space_uuid, *untouched_id);
+  ASSERT_TRUE(exact);
+  ASSERT_TRUE(untouched);
+  EXPECT_EQ(exact->title, u"Exact renamed row");
+  EXPECT_EQ(untouched->title, u"Untouched row");
+  EXPECT_TRUE(saw_renamed_projection)
+      << "the BookmarkModel rename must refresh the coalesced saved payload";
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TangentWorkspacePresentationTest,
+    SavedTabRenameAfterCrossProfileSwitchMutatesNeitherEqualUuid) {
+  const std::string primary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(primary_space_id), nullptr);
+  Profile* secondary_profile = CreateProfile(u"Saved Rename Collision");
+  ASSERT_NE(secondary_profile, nullptr);
+  const std::string secondary_space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpaceForProfile(secondary_space_id, secondary_profile),
+            nullptr);
+
+  TangentSavedTabBridge* primary_bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->profile());
+  TangentSavedTabBridge* secondary_bridge =
+      TangentSavedTabBridge::GetForProfile(secondary_profile);
+  ASSERT_NE(primary_bridge, nullptr);
+  ASSERT_NE(secondary_bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return primary_bridge->ready() && secondary_bridge->ready(); }));
+  const base::Uuid primary_space =
+      base::Uuid::ParseLowercase(primary_space_id);
+  const base::Uuid secondary_space =
+      base::Uuid::ParseLowercase(secondary_space_id);
+  const base::Uuid shared_saved_id = base::Uuid::GenerateRandomV4();
+  ASSERT_NE(AddSavedRowWithId(primary_bridge, browser()->profile(),
+                              primary_space, shared_saved_id,
+                              u"Primary original row",
+                              GURL("https://primary-rename.example/")),
+            nullptr);
+  ASSERT_NE(AddSavedRowWithId(secondary_bridge, secondary_profile,
+                              secondary_space, shared_saved_id,
+                              u"Secondary original row",
+                              GURL("https://secondary-rename.example/")),
+            nullptr);
+
+  SelectSpace(primary_space_id);
+  const workspace::SavedTarget captured =
+      SavedTarget(primary_space_id, shared_saved_id.AsLowercaseString());
+  view_->BeginSavedTabRenameForTesting(captured);
+  SelectSpace(secondary_space_id);
+
+  base::DictValue renamed;
+  renamed.Set("type", "saved_tab_renamed");
+  renamed.Set("target", SavedTargetJson(primary_space_id,
+                                         shared_saved_id.AsLowercaseString()));
+  renamed.Set("name", "Must mutate neither row");
+  view_->OnGpuiEvent(EventJson(std::move(renamed)));
+
+  const auto primary =
+      primary_bridge->RowForSavedId(primary_space, shared_saved_id);
+  const auto secondary =
+      secondary_bridge->RowForSavedId(secondary_space, shared_saved_id);
+  ASSERT_TRUE(primary);
+  ASSERT_TRUE(secondary);
+  EXPECT_EQ(primary->title, u"Primary original row");
+  EXPECT_EQ(secondary->title, u"Secondary original row")
+      << "a rejected saved rename must not write the equal-UUID row in the "
+         "displayed profile";
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SavedTabRenameDeletedTargetFailsHarmlessly) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(space_id), nullptr);
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->profile());
+  ASSERT_NE(bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] { return bridge->ready(); }));
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+  const std::optional<base::Uuid> deleted_id = bridge->AddRow(
+      space_uuid, "Test space", GURL("https://deleted-rename.example/"),
+      u"Deleted row", std::nullopt, base::Uuid::GenerateRandomV4());
+  const std::optional<base::Uuid> survivor_id = bridge->AddRow(
+      space_uuid, "Test space", GURL("https://survivor-rename.example/"),
+      u"Survivor row", std::nullopt, base::Uuid::GenerateRandomV4());
+  ASSERT_TRUE(deleted_id);
+  ASSERT_TRUE(survivor_id);
+
+  SelectSpace(space_id);
+  view_->BeginSavedTabRenameForTesting(
+      SavedTarget(space_id, deleted_id->AsLowercaseString()));
+  ASSERT_TRUE(bridge->RemoveRow(space_uuid, *deleted_id));
+  base::DictValue renamed;
+  renamed.Set("type", "saved_tab_renamed");
+  renamed.Set("target",
+              SavedTargetJson(space_id, deleted_id->AsLowercaseString()));
+  renamed.Set("name", "Deleted target");
+  view_->OnGpuiEvent(EventJson(std::move(renamed)));
+
+  EXPECT_FALSE(bridge->RowForSavedId(space_uuid, *deleted_id));
+  const auto survivor = bridge->RowForSavedId(space_uuid, *survivor_id);
+  ASSERT_TRUE(survivor);
+  EXPECT_EQ(survivor->title, u"Survivor row");
   ExpectSystemInvariants();
 }
 
@@ -2628,12 +2815,8 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir));
   const base::FilePath spaces_path =
       user_data_dir.Append("TangentSpaces.json");
-  const base::FilePath boosts_path =
-      user_data_dir.Append("TangentBoosts.json");
   const std::optional<std::string> spaces_before =
       ReadOptionalFile(spaces_path);
-  const std::optional<std::string> boosts_before =
-      ReadOptionalFile(boosts_path);
   bookmarks::BookmarkModel* durable_bookmarks =
       BookmarkModelFactory::GetForBrowserContext(browser()->profile());
   ASSERT_NE(durable_bookmarks, nullptr);
@@ -2760,7 +2943,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_TRUE(contains_window(otr_split, incognito_logical->id.value()));
   EXPECT_FALSE(contains_window(otr_split, regular_logical->id.value()));
   EXPECT_EQ(ReadOptionalFile(spaces_path), spaces_before);
-  EXPECT_EQ(ReadOptionalFile(boosts_path), boosts_before);
   EXPECT_EQ(durable_bookmarks
                 ->GetTotalNumberOfUrlsAndFoldersIncludingManagedNodes(),
             bookmark_nodes_before);
@@ -2773,7 +2955,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       ExtensionTopology::GetInstance()->WindowById(incognito_logical->id));
   EXPECT_EQ(service_->CatalogSnapshot().spaces.size(), durable_space_count);
   EXPECT_EQ(ReadOptionalFile(spaces_path), spaces_before);
-  EXPECT_EQ(ReadOptionalFile(boosts_path), boosts_before);
   EXPECT_EQ(durable_bookmarks
                 ->GetTotalNumberOfUrlsAndFoldersIncludingManagedNodes(),
             bookmark_nodes_before);

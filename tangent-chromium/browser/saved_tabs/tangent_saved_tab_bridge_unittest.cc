@@ -804,15 +804,41 @@ TEST_F(TangentSavedTabBridgeTest, CreateAndRenameFolder) {
   EXPECT_EQ(*folder_id, rows[0].saved_id);
 
   // Rename commits through the model; empty names refuse.
-  EXPECT_TRUE(bridge()->RenameFolder(space_id_, *folder_id, u"Research"));
+  EXPECT_TRUE(bridge()->RenameNode(space_id_, *folder_id, u"Research",
+                                   /*expect_folder=*/true));
   EXPECT_EQ(u"Research", space_folder->children()[0]->GetTitle());
-  EXPECT_FALSE(bridge()->RenameFolder(space_id_, *folder_id, u""));
+  EXPECT_FALSE(bridge()->RenameNode(space_id_, *folder_id, u"",
+                                    /*expect_folder=*/true));
   // The space folder itself and unknown uuids refuse.
   EXPECT_FALSE(
-      bridge()->RenameFolder(space_id_, space_folder->uuid(), u"nope"));
-  EXPECT_FALSE(bridge()->RenameFolder(space_id_, NewUuid(), u"nope"));
+      bridge()->RenameNode(space_id_, space_folder->uuid(), u"nope",
+                           /*expect_folder=*/true));
+  EXPECT_FALSE(bridge()->RenameNode(space_id_, NewUuid(), u"nope",
+                                    /*expect_folder=*/true));
   // Empty create names refuse too.
   EXPECT_FALSE(bridge()->CreateFolder(space_id_, "Work", u"").has_value());
+}
+
+TEST_F(TangentSavedTabBridgeTest, RenameSavedRowUsesBookmarkTitleGateway) {
+  WaitForModelLoad();
+  const std::optional<base::Uuid> saved_id =
+      AddRow(NewUuid(), "https://rename-saved.example/");
+  ASSERT_TRUE(saved_id);
+
+  EXPECT_TRUE(bridge()->RenameNode(space_id_, *saved_id, u"Renamed row",
+                                   /*expect_folder=*/false));
+  const std::optional<TangentSavedTabBridge::Row> renamed =
+      bridge()->RowForSavedId(space_id_, *saved_id);
+  ASSERT_TRUE(renamed);
+  EXPECT_EQ(renamed->title, u"Renamed row");
+  EXPECT_FALSE(bridge()->RenameNode(space_id_, *saved_id, u"",
+                                    /*expect_folder=*/false));
+  EXPECT_FALSE(bridge()->RenameNode(space_id_, *saved_id, u"Wrong kind",
+                                    /*expect_folder=*/true));
+
+  ASSERT_TRUE(bridge()->RemoveRow(space_id_, *saved_id));
+  EXPECT_FALSE(bridge()->RenameNode(space_id_, *saved_id, u"Deleted target",
+                                    /*expect_folder=*/false));
 }
 
 TEST_F(TangentSavedTabBridgeTest, FolderIconUsesSyncedMetaInfoGrammar) {

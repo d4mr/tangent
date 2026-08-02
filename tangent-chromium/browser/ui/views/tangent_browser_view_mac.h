@@ -346,17 +346,6 @@ struct GpuiDownloadRowInfo {
   std::vector<uint8_t> icon_png;
 };
 
-// One row in the Boosts library panel: a per-origin site customization.
-// `origin` is the serialized origin ("https://figma.com"); `enabled` is its
-// live toggle state; `css_preview` is the first line of the boost's CSS (<=80
-// chars) shown as the row subtitle. C++-owned strings, marshalled to
-// FFIBoostRow in SetBoostsListGpuiMac.
-struct GpuiBoostRowInfo {
-  std::string origin;
-  bool enabled = true;
-  std::string css_preview;
-};
-
 // Global state push (fans out to every window): the space list only.
 void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces);
 
@@ -447,24 +436,11 @@ void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
                                    const std::string& folder_id,
                                    const std::string& profile_key,
                                    const std::string& space_id);
-// Open the GPUI Boost editor for `origin`, seeded with the origin's current
-// boost CSS + enabled flag (empty css / enabled=true when none exists). GPUI
-// replies with boost_saved / boost_toggled events.
-void OpenBoostEditorGpuiMac(uintptr_t handle,
-                            const std::string& origin,
-                            const std::string& css,
-                            bool enabled);
-void WindowSetBoostMutationResultGpuiMac(uintptr_t handle,
-                                         const std::string& origin,
-                                         uint64_t generation,
-                                         bool succeeded);
-// Open the GPUI Boost editor for `origin`, seeded with the origin's current
-// boost CSS + enabled flag (empty css / enabled=true when none exists). GPUI
-// replies with boost_saved / boost_toggled events.
-void OpenBoostEditorGpuiMac(uintptr_t handle,
-                            const std::string& origin,
-                            const std::string& css,
-                            bool enabled);
+// Start the same inline editor for an exact saved URL row.
+void BeginSavedTabRenameGpuiMac(uintptr_t handle,
+                                const std::string& saved_id,
+                                const std::string& profile_key,
+                                const std::string& space_id);
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
 void WindowClosePaletteGpuiMac(uintptr_t handle);
 void WindowCloseTransientUiGpuiMac(uintptr_t handle);
@@ -494,13 +470,6 @@ void SetHistoryGpuiMac(uintptr_t handle,
 // vs the singular `..._set_download` (WindowSetDownloadGpuiMac, the pill).
 void SetDownloadsListGpuiMac(uintptr_t handle,
                              const std::vector<GpuiDownloadRowInfo>& rows);
-// Push the Boosts library panel's full row set (every registered origin).
-// Mirrors SetDownloadsListGpuiMac; symbol `tangent_gpui_window_set_boosts`.
-// Pushed on library open (downloads_opened) and after each boost mutation so
-// the panel reconciles.
-void SetBoostsListGpuiMac(uintptr_t handle,
-                          const std::vector<GpuiBoostRowInfo>& rows);
-
 }  // namespace tangent
 
 #endif  // TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_MAC_H_

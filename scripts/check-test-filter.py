@@ -8,7 +8,7 @@ exactly like a suite that passes.
 
 That is not hypothetical. `SpaceSelectionRequestReceiptTest` -- the entire
 receipt suite for the FTUX space-selection completion path -- matched none of
-`BoostRegistry*`, `Workspace*`, `ExtensionTopology*`, `*TangentSavedTab*`,
+`Workspace*`, `ExtensionTopology*`, `*TangentSavedTab*`,
 `*Tangent*`, `ProfileRestoreGate*` or `SpaceRegistry*`, so it had never run
 once. It was the THIRD
 false-verification defect found that day, after a runner that tested stale

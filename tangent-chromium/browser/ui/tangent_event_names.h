@@ -16,10 +16,6 @@
 
 namespace tangent::events {
 
-inline constexpr std::string_view kBoostDeleted = "boost_deleted";
-inline constexpr std::string_view kBoostEditorRequested = "boost_editor_requested";
-inline constexpr std::string_view kBoostSaved = "boost_saved";
-inline constexpr std::string_view kBoostToggled = "boost_toggled";
 inline constexpr std::string_view kDownloadsClosed = "downloads_closed";
 inline constexpr std::string_view kDownloadsOpen = "downloads_open";
 inline constexpr std::string_view kDownloadsOpened = "downloads_opened";
@@ -62,9 +58,11 @@ inline constexpr std::string_view kSavedFolderCreate = "saved_folder_create";
 inline constexpr std::string_view kSavedFolderIconChanged = "saved_folder_icon_changed";
 inline constexpr std::string_view kSavedFolderRenamed = "saved_folder_renamed";
 inline constexpr std::string_view kSavedTabActivated = "saved_tab_activated";
+inline constexpr std::string_view kSavedTabContextRequested = "saved_tab_context_requested";
 inline constexpr std::string_view kSavedTabFavoriteChanged = "saved_tab_favorite_changed";
 inline constexpr std::string_view kSavedTabMovedToFolder = "saved_tab_moved_to_folder";
 inline constexpr std::string_view kSavedTabRemoved = "saved_tab_removed";
+inline constexpr std::string_view kSavedTabRenamed = "saved_tab_renamed";
 inline constexpr std::string_view kSavedTabUnloaded = "saved_tab_unloaded";
 inline constexpr std::string_view kSidebarResizeEnded = "sidebar_resize_ended";
 inline constexpr std::string_view kSidebarResizeStarted = "sidebar_resize_started";
@@ -96,11 +94,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 79> kAll = {
-    kBoostDeleted,
-    kBoostEditorRequested,
-    kBoostSaved,
-    kBoostToggled,
+inline constexpr std::array<std::string_view, 77> kAll = {
     kDownloadsClosed,
     kDownloadsOpen,
     kDownloadsOpened,
@@ -143,9 +137,11 @@ inline constexpr std::array<std::string_view, 79> kAll = {
     kSavedFolderIconChanged,
     kSavedFolderRenamed,
     kSavedTabActivated,
+    kSavedTabContextRequested,
     kSavedTabFavoriteChanged,
     kSavedTabMovedToFolder,
     kSavedTabRemoved,
+    kSavedTabRenamed,
     kSavedTabUnloaded,
     kSidebarResizeEnded,
     kSidebarResizeStarted,

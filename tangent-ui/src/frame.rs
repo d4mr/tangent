@@ -31,7 +31,6 @@ use gpui_component::input::{InputEvent, InputState};
 mod anim;
 mod drag;
 mod drag_regions;
-mod editors;
 mod history;
 mod landing;
 mod library;
@@ -825,12 +824,9 @@ pub fn create_window(
                                 top_bar_subscription,
                                 sidebar_subscription,
                             ],
-                            blink_on: true,
-                            blink_clock: AnimClock::new(),
                             slide_clock: AnimClock::new(),
                             sidebar_clock: AnimClock::new(),
                             theme_travel: None,
-                            boost_clock: AnimClock::new(),
                             last_mouse,
                             favicon_cache,
                             // The swipe cell, shared with the sidebar view
@@ -1051,16 +1047,6 @@ pub struct BrowserFrame {
     /// Child-entity event subscriptions (`cx.subscribe`), kept alive for the
     /// view's lifetime. Empty until the entity split populates it.
     _subscriptions: Vec<gpui::Subscription>,
-    /// Current on/off phase of the rename/library-search carets.
-    /// Toggled by `blink_clock`; starts (and rests) `true` so a caret is
-    /// solid whenever the blink timer isn't running or hasn't ticked yet.
-    /// (The palette's caret is the gpui-component input's own.)
-    blink_on: bool,
-    /// Drives the caret blink (530ms half-period) — see
-    /// [`BrowserFrame::start_caret_blink`]. If the embedded foreground
-    /// executor never pumps its timer, `blink_on` simply stays `true`
-    /// (solid caret).
-    blink_clock: AnimClock,
     /// Drives ~60Hz notifies while the space-switch slide animation runs; the
     /// slide's own clock lives in `WindowState::space_slide`.
     slide_clock: AnimClock,
@@ -1071,10 +1057,6 @@ pub struct BrowserFrame {
     /// current slide began, keyed by the slide's start Instant so the from-
     /// theme is captured exactly once when a new slide arms. Rides `slide_clock`.
     theme_travel: Option<(std::time::Instant, Theme)>,
-    /// Drives the boost editor's own 16ms notify loop (open bloom + Saved
-    /// flash); alive only while the panel is open. §0: the boost editor is the
-    /// one modal-ish surface that gets its own clock.
-    boost_clock: AnimClock,
     /// Last window-local pointer position, written (no notify) by the root's
     /// mouse-move tap — the root hitbox spans the window. Shared with the
     /// sidebar view, whose downloads hover pump uses it to EVICT the sheet
@@ -1183,7 +1165,7 @@ impl BrowserFrame {
         // host routes keys to GPUI for the duration (gpui_wants_keys_).
         let renaming = {
             let s = self.state.borrow();
-            s.rename_space.is_some() || s.rename_tab.is_some() || s.rename_saved_folder.is_some()
+            s.rename_space.is_some() || s.rename_tab.is_some() || s.rename_saved.is_some()
         };
         if renaming {
             // The rename editors render inside the sidebar view; the buffers
@@ -1195,11 +1177,6 @@ impl BrowserFrame {
         }
         if self.state.borrow().icon_picker_target.is_some() {
             self.handle_icon_picker_key(event, window, cx);
-            return;
-        }
-        // Boost editor owns keys while open (multi-line CSS editing).
-        if self.state.borrow().boost_editor.is_some() {
-            self.handle_boost_key(event, cx);
             return;
         }
         // History browse panel owns keys while open.
@@ -1664,10 +1641,9 @@ impl Render for BrowserFrame {
                 (
                     s.tab_menu.is_none()
                         && s.icon_picker_target.is_none()
-                        && s.boost_editor.is_none()
                         && s.rename_space.is_none()
                         && s.rename_tab.is_none()
-                        && s.rename_saved_folder.is_none(),
+                        && s.rename_saved.is_none(),
                     s.sidebar_resizing,
                 )
             };
@@ -2378,23 +2354,6 @@ impl Render for BrowserFrame {
         let tab_menu = self.state.borrow().tab_menu.clone();
         if let Some((menu_tab_id, pos)) = tab_menu {
             root = root.child(self.render_tab_context_menu(menu_tab_id, pos, cx));
-        }
-
-        // Boost editor (per-site CSS) floats top-right over the island.
-        let boost = self.state.borrow().boost_editor.clone();
-        if let Some(editor) = boost {
-            root = root.child(self.render_boost_editor(&editor, cx));
-            // Its own 16ms clock drives the open bloom + the Saved flash.
-            self.boost_clock
-                .ensure_running(cx, |frame| frame.state.borrow().boost_editor.is_some());
-            // Caret blink: the editor is host-opened straight into
-            // WindowState (open_boost_editor FFI), so render is the arming
-            // point; the loop's own guard rests it once the editor closes.
-            if !self.blink_clock.is_running() {
-                self.start_caret_blink(cx);
-            }
-        } else {
-            self.boost_clock.stop();
         }
 
         // History browse panel (palette's bigger sibling): a child entity

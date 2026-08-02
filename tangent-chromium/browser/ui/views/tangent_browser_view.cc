@@ -119,8 +119,6 @@
 #include "extensions/common/manifest_handlers/options_page_info.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "services/media_session/public/mojom/media_session.mojom.h"
-#include "tangent/browser/boosts/boost_registry.h"
-#include "tangent/browser/boosts/boost_tab_helper.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
 #include "tangent/browser/reading_list/reading_list_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
@@ -696,7 +694,7 @@ enum SpaceMenuCommand {
   kSpaceMenuChangeProfile,
   kSpaceMenuNewFolder,
   kSpaceMenuDelete,
-  kSavedFolderMenuRename = 500,
+  kSavedMenuRename = 500,
   kSavedFolderMenuSetIcon,
   kSavedFolderMenuDelete,
   kSavedFolderMenuDeleteWithContents,
@@ -1351,13 +1349,19 @@ std::u16string TangentBrowserView::CustomTabTitleForTesting(
 
 void TangentBrowserView::BeginSavedFolderRenameForTesting(
     workspace::SavedTarget target) {
-  menu_target_saved_folder_ = std::move(target);
-  ExecuteCommand(kSavedFolderMenuRename, /*event_flags=*/0);
+  menu_target_saved_ = std::move(target);
+  ExecuteCommand(kSavedMenuRename, /*event_flags=*/0);
+}
+
+void TangentBrowserView::BeginSavedTabRenameForTesting(
+    workspace::SavedTarget target) {
+  menu_target_saved_ = std::move(target);
+  ExecuteCommand(kSavedMenuRename, /*event_flags=*/0);
 }
 
 void TangentBrowserView::BeginSavedFolderIconPickerForTesting(
     workspace::SavedTarget target) {
-  menu_target_saved_folder_ = std::move(target);
+  menu_target_saved_ = std::move(target);
   ExecuteCommand(kSavedFolderMenuSetIcon, /*event_flags=*/0);
 }
 
@@ -2938,6 +2942,18 @@ void TangentBrowserView::OnEventSavedFolderContextRequested(
   }
 }
 
+void TangentBrowserView::OnEventSavedTabContextRequested(
+    const base::DictValue& event) {
+  if (std::optional<workspace::SavedTarget> target = ParseSavedTarget(event)) {
+    // Native menus pump a nested run loop. Keep the same explicit PostTask
+    // barrier as every other GPUI-originated native menu.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&TangentBrowserView::ShowSavedTabContextMenu,
+                       weak_factory_.GetWeakPtr(), std::move(*target)));
+  }
+}
+
 void TangentBrowserView::OnEventSavedFolderIconChanged(
     const base::DictValue& event) {
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
@@ -2960,7 +2976,16 @@ void TangentBrowserView::OnEventSavedFolderRenamed(
   std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
   const std::string* name = event.FindString("name");
   if (target && name) {
-    HandleSavedFolderRenamed(std::move(*target), *name);
+    HandleSavedRenamed(std::move(*target), *name, /*expect_folder=*/true);
+  }
+}
+
+void TangentBrowserView::OnEventSavedTabRenamed(
+    const base::DictValue& event) {
+  std::optional<workspace::SavedTarget> target = ParseSavedTarget(event);
+  const std::string* name = event.FindString("name");
+  if (target && name) {
+    HandleSavedRenamed(std::move(*target), *name, /*expect_folder=*/false);
   }
 }
 
@@ -3343,164 +3368,6 @@ void TangentBrowserView::OnEventExtensionPinToggled(
 #endif
 }
 
-void TangentBrowserView::HandleBoostEditorRequested(const base::DictValue&) {
-  // GPUI 'Boost this site': open the CSS editor seeded with the active
-  // origin's current boost (empty css / enabled=true when none exists).
-#if BUILDFLAG(IS_MAC)
-  if (!gpui_handle_) {
-    return;
-  }
-  content::WebContents* wc = EffectiveActiveWebContents();
-  if (!wc) {
-    return;
-  }
-  std::string origin =
-      url::Origin::Create(wc->GetLastCommittedURL()).Serialize();
-  if (origin.empty() || origin == "null") {
-    return;
-  }
-  Profile* profile = DisplayedProfile();
-  if (!profile || !profile->IsRegularProfile()) {
-    return;
-  }
-  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
-  std::string css;
-  bool enabled = true;
-  if (const Boost* boost =
-          BoostRegistry::GetInstance()->FindByOrigin(profile_key, origin)) {
-    css = boost->css;
-    enabled = boost->enabled;
-  }
-  OpenBoostEditorGpuiMac(gpui_handle_, origin, css, enabled);
-  // Route keys + intercept island mouse to GPUI so the CSS field is typable
-  // and the panel's buttons are clickable (mirrors palette_opened; GPUI emits
-  // rename_ended on close to release).
-  GrabKeyboardForGpui();
-#endif
-}
-
-void TangentBrowserView::HandleBoostSaved(const base::DictValue& event) {
-  // {"type":"boost_saved","generation":..,"origin":..,"css":..,"enabled":..}
-  // — persist, return the exact generation receipt, then re-inject the active
-  // tab so the edit shows without a reload. (Phase 1 is CSS-only; js is left
-  // empty.)
-  const std::string* origin = event.FindString("origin");
-  const std::string* css = event.FindString("css");
-  const std::optional<uint64_t> generation =
-      FindGeneration(event, "generation");
-  std::optional<bool> enabled = event.FindBool("enabled");
-  if (!origin || !generation) {
-    return;
-  }
-  Profile* profile = DisplayedProfile();
-  if (!profile || !profile->IsRegularProfile()) {
-    return;
-  }
-  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
-  const BoostMutationReceipt receipt = BoostRegistry::GetInstance()->SetBoost(
-      profile_key, *origin, css ? *css : std::string(), std::string(),
-      enabled.value_or(true));
-  if (!receipt.succeeded()) {
-    WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation,
-                                        false);
-    SurfaceBoostPersistenceFailure(receipt.error);
-    return;
-  }
-  WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation, true);
-  if (content::WebContents* wc = EffectiveActiveWebContents();
-      wc && BoostOriginMatchesUrl(*origin, wc->GetLastCommittedURL())) {
-    if (BoostTabHelper* helper = BoostTabHelper::FromWebContents(wc)) {
-      helper->ReinjectActive();
-    } else {
-      wc->GetController().Reload(content::ReloadType::NORMAL,
-                                 /*check_for_repost=*/false);
-    }
-  }
-  PushBoostsToGpui();
-}
-
-void TangentBrowserView::HandleBoostToggled(const base::DictValue& event) {
-  // {"type":"boost_toggled","origin":..,"enabled":..} — flip enabled. Enabling
-  // re-injects live; disabling reloads (the injected <style> persists in the
-  // DOM until the document is torn down).
-  const std::string* origin = event.FindString("origin");
-  const std::optional<uint64_t> generation =
-      FindGeneration(event, "generation");
-  std::optional<bool> enabled = event.FindBool("enabled");
-  if (!origin || !enabled) {
-    return;
-  }
-  Profile* profile = DisplayedProfile();
-  if (!profile || !profile->IsRegularProfile()) {
-    return;
-  }
-  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
-  const BoostMutationReceipt receipt =
-      BoostRegistry::GetInstance()->SetEnabled(profile_key, *origin, *enabled);
-  if (!receipt.succeeded()) {
-    if (generation) {
-      WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation,
-                                          false);
-    }
-    SurfaceBoostPersistenceFailure(receipt.error);
-    PushBoostsToGpui();
-    return;
-  }
-  if (generation) {
-    WindowSetBoostMutationResultGpuiMac(gpui_handle_, *origin, *generation,
-                                        true);
-  }
-  if (content::WebContents* wc = EffectiveActiveWebContents();
-      wc && BoostOriginMatchesUrl(*origin, wc->GetLastCommittedURL())) {
-    BoostTabHelper* helper =
-        *enabled ? BoostTabHelper::FromWebContents(wc) : nullptr;
-    if (helper) {
-      helper->ReinjectActive();
-    } else {
-      wc->GetController().Reload(content::ReloadType::NORMAL,
-                                 /*check_for_repost=*/false);
-    }
-  }
-}
-
-void TangentBrowserView::HandleBoostDeleted(const base::DictValue& event) {
-  // {"type":"boost_deleted","origin":..} — drop the boost entirely (Boosts
-  // library "remove"). Reload the active tab when its origin matches so the
-  // injected <style> is gone without a manual refresh, then re-push the list.
-  const std::string* origin = event.FindString("origin");
-  if (!origin) {
-    return;
-  }
-  Profile* profile = DisplayedProfile();
-  if (!profile || !profile->IsRegularProfile()) {
-    return;
-  }
-  const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
-  const BoostMutationReceipt receipt =
-      BoostRegistry::GetInstance()->RemoveBoost(profile_key, *origin);
-  if (!receipt.succeeded()) {
-    SurfaceBoostPersistenceFailure(receipt.error);
-    PushBoostsToGpui();
-    return;
-  }
-  if (content::WebContents* wc = EffectiveActiveWebContents()) {
-    if (url::Origin::Create(wc->GetLastCommittedURL()).Serialize() == *origin) {
-      wc->GetController().Reload(content::ReloadType::NORMAL,
-                                 /*check_for_repost=*/false);
-    }
-  }
-  PushBoostsToGpui();
-}
-
-void TangentBrowserView::SurfaceBoostPersistenceFailure(
-    const std::string& error) {
-  // Persistence is a checked effect: do not publish or touch the page after a
-  // failed receipt, and make the recoverable environmental failure visible.
-  chrome::ShowWarningMessageBoxAsync(GetWidget()->GetNativeWindow(),
-                                     u"Boost wasn’t saved",
-                                     base::UTF8ToUTF16(error));
-}
-
 void TangentBrowserView::OnEventHistoryOpened(const base::DictValue&) {
   // History browse panel opened: grab keys + island mouse, then run the
   // initial empty-query fetch.
@@ -3556,8 +3423,6 @@ void TangentBrowserView::OnEventDownloadsOpened(const base::DictValue&) {
   if (downloads_controller_) {
     downloads_controller_->HandleDownloadsQuery(std::string());
   }
-  // The library surface also hosts the Boosts panel; push its list on open.
-  PushBoostsToGpui();
 }
 
 void TangentBrowserView::OnEventDownloadsClosed(const base::DictValue&) {
@@ -4879,8 +4744,6 @@ void TangentBrowserView::SyncTabsToGpui() {
     if (!contents || contents->IsBeingDestroyed()) {
       return;
     }
-    BoostTabHelper::CreateForWebContents(contents);
-
     const base::Uuid tab_uuid = TangentTabId::GetOrCreate(contents);
     GpuiTabInfo tab;
     tab.id = TangentTabId::ToBytes(tab_uuid);
@@ -5805,16 +5668,27 @@ void TangentBrowserView::HandleSavedFolderCreate(
   }
 }
 
-void TangentBrowserView::HandleSavedFolderRenamed(workspace::SavedTarget target,
-                                                  const std::string &name) {
+void TangentBrowserView::HandleSavedRenamed(workspace::SavedTarget target,
+                                            const std::string& name,
+                                            bool expect_folder) {
+  // An editor belongs to the presented space that opened it. A switch cancels
+  // that authority to commit; this comparison is only an authorization check.
+  // Object lookup still uses the complete command target below, never ambient
+  // DisplayedProfile() state.
+  if (target.space_id.value() != ActiveSpaceIdString()) {
+    return;
+  }
   const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
-  if (!resolved || name.empty()) {
+  if (!resolved || name.empty() ||
+      resolved.node->is_folder() != expect_folder ||
+      (!expect_folder && !resolved.node->is_url())) {
     return;
   }
   const base::Uuid guid = base::Uuid::ParseLowercase(target.saved_id.value());
   const base::Uuid space_id =
       base::Uuid::ParseLowercase(target.space_id.value());
-  if (resolved.bridge->RenameFolder(space_id, guid, base::UTF8ToUTF16(name))) {
+  if (resolved.bridge->RenameNode(space_id, guid, base::UTF8ToUTF16(name),
+                                  expect_folder)) {
     SyncSavedTabsToAllWindows();
   }
 }
@@ -6015,40 +5889,6 @@ void TangentBrowserView::HandleReadingListMarkRead(
   model->SetReadStatusIfExists(url, read);
 }
 
-void TangentBrowserView::PushBoostsToGpui() {
-#if BUILDFLAG(IS_MAC)
-  if (!gpui_handle_) {
-    return;
-  }
-  Profile* profile = DisplayedProfile();
-  if (!profile || !profile->IsRegularProfile()) {
-    SetBoostsListGpuiMac(gpui_handle_, {});
-    return;
-  }
-  const std::vector<Boost> boosts =
-      BoostRegistry::GetInstance()->BoostsForProfile(
-          profile->GetBaseName().AsUTF8Unsafe());
-  std::vector<GpuiBoostRowInfo> rows;
-  rows.reserve(boosts.size());
-  for (const Boost& boost : boosts) {
-    GpuiBoostRowInfo row;
-    row.origin = boost.origin;
-    row.enabled = boost.enabled;
-    std::string preview = boost.css;
-    if (size_t nl = preview.find('\n'); nl != std::string::npos) {
-      preview.resize(nl);
-    }
-    constexpr size_t kMaxCssPreview = 80;
-    if (preview.size() > kMaxCssPreview) {
-      preview.resize(kMaxCssPreview);
-    }
-    row.css_preview = std::move(preview);
-    rows.push_back(std::move(row));
-  }
-  SetBoostsListGpuiMac(gpui_handle_, rows);
-#endif
-}
-
 void TangentBrowserView::ShowSpaceContextMenu(const std::string& space_id) {
   const std::optional<workspace::SpaceRecord> space =
       TangentWorkspaceService::GetInstance()->FindSpace(space_id);
@@ -6152,9 +5992,9 @@ void TangentBrowserView::ShowSavedFolderContextMenu(
     return;
   }
 
-  menu_target_saved_folder_ = std::move(target);
+  menu_target_saved_ = std::move(target);
   auto model = std::make_unique<ui::SimpleMenuModel>(this);
-  model->AddItem(kSavedFolderMenuRename, u"Rename");
+  model->AddItem(kSavedMenuRename, u"Rename");
   model->AddItem(kSavedFolderMenuSetIcon, u"Set icon");
   model->AddSeparator(ui::NORMAL_SEPARATOR);
   model->AddItem(kSavedFolderMenuDelete, u"Delete folder");
@@ -6162,6 +6002,26 @@ void TangentBrowserView::ShowSavedFolderContextMenu(
   destructive.append(base::NumberToString16(info->descendant_count));
   destructive.append(u" items…");
   model->AddItem(kSavedFolderMenuDeleteWithContents, destructive);
+  space_menu_model_ = std::move(model);
+  space_menu_runner_ = std::make_unique<views::MenuRunner>(
+      space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
+  const gfx::Point cursor = display::Screen::Get()->GetCursorScreenPoint();
+  space_menu_runner_->RunMenuAt(GetWidget(), /*button_controller=*/nullptr,
+                                gfx::Rect(cursor, gfx::Size()),
+                                views::MenuAnchorPosition::kTopLeft,
+                                ui::mojom::MenuSourceType::kMouse);
+}
+
+void TangentBrowserView::ShowSavedTabContextMenu(
+    workspace::SavedTarget target) {
+  const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(target);
+  if (!resolved || !resolved.node->is_url()) {
+    return;
+  }
+
+  menu_target_saved_ = std::move(target);
+  auto model = std::make_unique<ui::SimpleMenuModel>(this);
+  model->AddItem(kSavedMenuRename, u"Rename");
   space_menu_model_ = std::move(model);
   space_menu_runner_ = std::make_unique<views::MenuRunner>(
       space_menu_model_.get(), views::MenuRunner::CONTEXT_MENU);
@@ -6280,55 +6140,69 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
 #endif
       return;
     }
-    case kSavedFolderMenuRename:
-      if (!menu_target_saved_folder_ ||
-          !TangentWorkspaceService::GetInstance()->Resolve(
-              *menu_target_saved_folder_)) {
+    case kSavedMenuRename: {
+      if (!menu_target_saved_ ||
+          menu_target_saved_->space_id.value() != ActiveSpaceIdString()) {
         return;
       }
-      BeginSavedFolderRenameGpuiMac(
-          gpui_handle_, menu_target_saved_folder_->saved_id.value(),
-          menu_target_saved_folder_->profile_key.value(),
-          menu_target_saved_folder_->space_id.value());
+      const auto resolved =
+          TangentWorkspaceService::GetInstance()->Resolve(*menu_target_saved_);
+      if (!resolved) {
+        return;
+      }
+      if (resolved.node->is_folder()) {
+        BeginSavedFolderRenameGpuiMac(
+            gpui_handle_, menu_target_saved_->saved_id.value(),
+            menu_target_saved_->profile_key.value(),
+            menu_target_saved_->space_id.value());
+      } else if (resolved.node->is_url()) {
+        BeginSavedTabRenameGpuiMac(
+            gpui_handle_, menu_target_saved_->saved_id.value(),
+            menu_target_saved_->profile_key.value(),
+            menu_target_saved_->space_id.value());
+      } else {
+        return;
+      }
       GrabKeyboardForGpui();
       return;
+    }
     case kSavedFolderMenuSetIcon:
-      if (!menu_target_saved_folder_ ||
+      if (!menu_target_saved_ ||
           !TangentWorkspaceService::GetInstance()->Resolve(
-              *menu_target_saved_folder_)) {
+              *menu_target_saved_)) {
         return;
       }
       BeginSavedFolderIconPickerGpuiMac(
-          gpui_handle_, menu_target_saved_folder_->saved_id.value(),
-          menu_target_saved_folder_->profile_key.value(),
-          menu_target_saved_folder_->space_id.value());
+          gpui_handle_, menu_target_saved_->saved_id.value(),
+          menu_target_saved_->profile_key.value(),
+          menu_target_saved_->space_id.value());
       GrabKeyboardForGpui();
       return;
     case kSavedFolderMenuDelete: {
-      if (!menu_target_saved_folder_) {
+      if (!menu_target_saved_) {
         return;
       }
       const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(
-          *menu_target_saved_folder_);
+          *menu_target_saved_);
       const base::Uuid space_id =
-          base::Uuid::ParseLowercase(menu_target_saved_folder_->space_id.value());
+          base::Uuid::ParseLowercase(menu_target_saved_->space_id.value());
       const base::Uuid folder_id =
-          base::Uuid::ParseLowercase(menu_target_saved_folder_->saved_id.value());
+          base::Uuid::ParseLowercase(menu_target_saved_->saved_id.value());
       if (resolved && space_id.is_valid() && folder_id.is_valid()) {
         resolved.bridge->DeleteFolderPromotingChildren(space_id, folder_id);
       }
       return;
     }
     case kSavedFolderMenuDeleteWithContents: {
-      if (!menu_target_saved_folder_) {
+      if (!menu_target_saved_) {
         return;
       }
       const auto resolved = TangentWorkspaceService::GetInstance()->Resolve(
-          *menu_target_saved_folder_);
+          *menu_target_saved_);
       const base::Uuid space_id =
-          base::Uuid::ParseLowercase(menu_target_saved_folder_->space_id.value());
+          base::Uuid::ParseLowercase(menu_target_saved_->space_id.value());
       const base::Uuid folder_id =
-          base::Uuid::ParseLowercase(menu_target_saved_folder_->saved_id.value());
+          base::Uuid::ParseLowercase(menu_target_saved_->saved_id.value());
       const std::optional<TangentSavedTabBridge::FolderInfo> info =
           resolved && space_id.is_valid() && folder_id.is_valid()
               ? resolved.bridge->GetFolderInfo(space_id, folder_id)
@@ -6361,7 +6235,7 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
                                                             folder_id);
                 }
               },
-              *menu_target_saved_folder_));
+              *menu_target_saved_));
       return;
     }
     case kTabMenuRename: {

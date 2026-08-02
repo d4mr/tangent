@@ -454,14 +454,16 @@ std::optional<base::Uuid> TangentSavedTabBridge::CreateFolder(
   return node ? std::optional<base::Uuid>(node->uuid()) : std::nullopt;
 }
 
-bool TangentSavedTabBridge::RenameFolder(const base::Uuid& space_id,
-                                         const base::Uuid& folder_id,
-                                         const std::u16string& name) {
+bool TangentSavedTabBridge::RenameNode(const base::Uuid& space_id,
+                                       const base::Uuid& saved_id,
+                                       const std::u16string& name,
+                                       bool expect_folder) {
   if (name.empty()) {
     return false;
   }
-  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, folder_id);
-  if (!node || !node->is_folder() || !model_) {
+  const bookmarks::BookmarkNode* node = NodeInSpaceTree(space_id, saved_id);
+  if (!node || !model_ || node->is_folder() != expect_folder ||
+      (!expect_folder && !node->is_url())) {
     return false;
   }
   model_->SetTitle(node, name, bookmarks::metrics::BookmarkEditSource::kUser);

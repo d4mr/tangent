@@ -411,8 +411,6 @@ pub struct TypeScale {
     pub url_text: Pixels,
     /// Command-palette input line.
     pub palette_input: Pixels,
-    /// Monospace code (the boost editor CSS field).
-    pub code_text: Pixels,
     /// The empty-state greeting — the only chrome text above 14px.
     pub greeting: Pixels,
 }
@@ -425,7 +423,6 @@ impl Default for TypeScale {
             space_title: px(13.0),
             url_text: px(11.0),
             palette_input: px(14.0),
-            code_text: px(12.0),
             greeting: px(20.0),
         }
     }

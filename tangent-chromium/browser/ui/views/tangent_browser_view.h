@@ -170,6 +170,7 @@ class TangentBrowserView : public BrowserView,
   void CloseTabContextTargetForTesting(workspace::TabTarget target);
   std::u16string CustomTabTitleForTesting(workspace::TabTarget target);
   void BeginSavedFolderRenameForTesting(workspace::SavedTarget target);
+  void BeginSavedTabRenameForTesting(workspace::SavedTarget target);
   void BeginSavedFolderIconPickerForTesting(workspace::SavedTarget target);
 
   // Called from the FFI callback when GPUI reports where web content goes.
@@ -439,7 +440,7 @@ class TangentBrowserView : public BrowserView,
   void UpdateGpuiMouseIntercept();
 
   // Routes keyboard input to GPUI while one of its text/panel surfaces is
-  // open (palette, inline rename, boost editor, history / downloads
+  // open (palette, inline rename, history / downloads
   // library): key events only reach the views tree (and OnKeyEvent's GPUI
   // forwarding) while a views view is focused, and the island mouse intercept
   // keeps the surface's controls clickable. ReleaseKeyboardFromGpui is the
@@ -573,8 +574,9 @@ class TangentBrowserView : public BrowserView,
   // sibling reorders both land here.
   void HandleSavedFolderCreate(workspace::ProfileKey profile_key,
                                const std::string& space_id);
-  void HandleSavedFolderRenamed(workspace::SavedTarget target,
-                                const std::string& name);
+  void HandleSavedRenamed(workspace::SavedTarget target,
+                          const std::string& name,
+                          bool expect_folder);
   void HandleSavedTabMovedToFolder(workspace::SavedTarget target,
                                    const std::string& folder_id,
                                    std::optional<int> index);
@@ -582,11 +584,6 @@ class TangentBrowserView : public BrowserView,
   void HandleReadingListOpen(const std::string& url);
   void HandleReadingListRemove(const std::string& url);
   void HandleReadingListMarkRead(const std::string& url, bool read);
-  // Push the full BoostRegistry list (every origin + enabled + a one-line CSS
-  // preview) to GPUI's Boosts library panel. Called when the library surface
-  // opens (downloads_opened) and after any boost mutation (boost_saved /
-  // boost_deleted) so the panel reconciles. MAC-guarded internally.
-  void PushBoostsToGpui();
   // Backs saved_tab_activated: focus the live materialization of `saved_guid`
   // if present, else open the saved row's own URL (the row is the sole URL
   // authority; the wire event carries only the durable id) and claim the new
@@ -611,15 +608,6 @@ class TangentBrowserView : public BrowserView,
   // Reader mode: distill the EFFECTIVE active tab into the
   // chrome-distiller:// reading view, or exit back to the article.
   void HandleReaderToggle();
-  // Boosts (per-origin CSS injection). Editor-open seeds the panel with the
-  // active origin's boost; save/toggle/delete mutate BoostRegistry and
-  // re-inject or reload the affected tab. Each takes the raw GPUI event.
-  void HandleBoostEditorRequested(const base::DictValue& event);
-  void HandleBoostSaved(const base::DictValue& event);
-  void HandleBoostToggled(const base::DictValue& event);
-  void HandleBoostDeleted(const base::DictValue& event);
-  void SurfaceBoostPersistenceFailure(const std::string& error);
-
   // OnGpuiEvent dispatch-table targets, one per GPUI event type (uniform
   // `const base::DictValue&` signature). Thin: extract fields, then
   // delegate to the Handle* methods above (one-liners stay inline).
@@ -649,8 +637,10 @@ class TangentBrowserView : public BrowserView,
   void OnEventFavoriteReordered(const base::DictValue& event);
   void OnEventSavedFolderCreate(const base::DictValue& event);
   void OnEventSavedFolderContextRequested(const base::DictValue& event);
+  void OnEventSavedTabContextRequested(const base::DictValue& event);
   void OnEventSavedFolderIconChanged(const base::DictValue& event);
   void OnEventSavedFolderRenamed(const base::DictValue& event);
+  void OnEventSavedTabRenamed(const base::DictValue& event);
   void OnEventSavedTabMovedToFolder(const base::DictValue& event);
   void OnEventReadingListAdd(const base::DictValue& event);
   void OnEventReadingListOpen(const base::DictValue& event);
@@ -721,6 +711,7 @@ class TangentBrowserView : public BrowserView,
   // Space context menu (Task 3).
   void ShowSpaceContextMenu(const std::string& space_id);
   void ShowSavedFolderContextMenu(workspace::SavedTarget target);
+  void ShowSavedTabContextMenu(workspace::SavedTarget target);
   void ShowExtensionContextMenu(const std::string& extension_id);
   void ShowTabContextMenu(workspace::TabTarget target);
 
@@ -950,7 +941,7 @@ class TangentBrowserView : public BrowserView,
   std::unique_ptr<views::MenuRunner> space_menu_runner_;
   std::string menu_target_space_id_;
   workspace::ProfileKey menu_target_space_profile_key_;
-  std::optional<workspace::SavedTarget> menu_target_saved_folder_;
+  std::optional<workspace::SavedTarget> menu_target_saved_;
   std::string menu_target_extension_id_;
   base::WeakPtr<Profile> menu_target_extension_profile_;
   // Captured before the native menu's nested run loop. Commands re-resolve the

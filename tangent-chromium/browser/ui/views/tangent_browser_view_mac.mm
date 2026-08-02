@@ -459,15 +459,6 @@ struct FFIDownloadRow {
   size_t icon_png_len;
 };
 
-// Matches tangent-ui's BoostRowInfo FFI row (Boosts library panel). Natural
-// alignment: origin@0, enabled@8 (padded), css_preview@16; size 24, align 8.
-// Strings are C++-owned and valid only for the duration of the call.
-struct FFIBoostRow {
-  const char* origin;
-  bool enabled;
-  const char* css_preview;
-};
-
 template <typename T>
 struct AbiFingerprintType;
 
@@ -601,14 +592,10 @@ using WindowBeginSavedFolderRenameFn = void (*)(void* window,
                                                 const char* folder_id,
                                                 const char* profile_key,
                                                 const char* space_id);
-using WindowOpenBoostEditorFn = void (*)(void* window,
-                                         const char* origin,
-                                         const char* css,
-                                         bool enabled);
-using WindowSetBoostMutationResultFn = void (*)(void* window,
-                                                const char* origin,
-                                                uint64_t generation,
-                                                bool succeeded);
+using WindowBeginSavedTabRenameFn = void (*)(void* window,
+                                             const char* saved_id,
+                                             const char* profile_key,
+                                             const char* space_id);
 using WindowOpenPaletteFn = void (*)(void* window, uint8_t mode);
 using WindowClosePaletteFn = void (*)(void* window);
 using WindowCloseTransientUiFn = void (*)(void* window);
@@ -654,12 +641,6 @@ using WindowSetHistoryFn = void (*)(void* window,
 using WindowSetDownloadsListFn = void (*)(void* window,
                                           const FFIDownloadRow* rows,
                                           size_t count);
-// Boosts library panel: full per-origin row array (origin, enabled, css
-// preview).
-using WindowSetBoostsListFn = void (*)(void* window,
-                                       const FFIBoostRow* rows,
-                                       size_t count);
-
 // The dylib's resolved function-pointer surface: one member per exported
 // symbol, each named after its symbol minus the "tangent_gpui_" prefix
 // (kApiSymbols in LoadGpuiBridgeDylib relies on this). Optional symbols the
@@ -710,8 +691,7 @@ struct TangentGpuiApi {
   WindowOpenThemePickerFn window_open_theme_picker = nullptr;
   WindowBeginTabRenameFn window_begin_tab_rename = nullptr;
   WindowBeginSavedFolderRenameFn window_begin_saved_folder_rename = nullptr;
-  WindowOpenBoostEditorFn window_open_boost_editor = nullptr;
-  WindowSetBoostMutationResultFn window_set_boost_mutation_result = nullptr;
+  WindowBeginSavedTabRenameFn window_begin_saved_tab_rename = nullptr;
   WindowOpenPaletteFn window_open_palette = nullptr;
   WindowClosePaletteFn window_close_palette = nullptr;
   WindowCloseTransientUiFn window_close_transient_ui = nullptr;
@@ -726,7 +706,6 @@ struct TangentGpuiApi {
   WindowSetMediaFn window_set_media = nullptr;
   WindowSetHistoryFn window_set_history = nullptr;
   WindowSetDownloadsListFn window_set_downloads = nullptr;
-  WindowSetBoostsListFn window_set_boosts = nullptr;
 };
 
 void* g_dylib_handle = nullptr;
@@ -944,8 +923,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_tab_rename, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_begin_saved_folder_rename,
                           /*is_required=*/false),
-      TANGENT_GPUI_SYMBOL(window_open_boost_editor, /*is_required=*/false),
-      TANGENT_GPUI_SYMBOL(window_set_boost_mutation_result,
+      TANGENT_GPUI_SYMBOL(window_begin_saved_tab_rename,
                           /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_open_palette, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_close_palette, /*is_required=*/false),
@@ -962,7 +940,6 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_media, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_history, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_downloads, /*is_required=*/false),
-      TANGENT_GPUI_SYMBOL(window_set_boosts, /*is_required=*/false),
   };
 #undef TANGENT_GPUI_SYMBOL
 
@@ -1010,8 +987,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x2dd3e1490d9ad34eull, 0xed57361e562262f7ull, 0xc4db8eba8034035eull,
-        0x630f462d02b82797ull, 0x094b394199291c25ull,
+        0x3d28bcf9341222c2ull, 0x28ab1d4b0bc1ec2aull, 0x844b063f10849583ull,
+        0x09fd373c5cb160e7ull, 0x842a50abf3b30bb8ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1103,10 +1080,6 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(FFIDownloadRow, id);
     TANGENT_ABI_FIELD(FFIDownloadRow, icon_png);
     TANGENT_ABI_FIELD(FFIDownloadRow, icon_png_len);
-    TANGENT_ABI_STRUCT(FFIBoostRow);
-    TANGENT_ABI_FIELD(FFIBoostRow, origin);
-    TANGENT_ABI_FIELD(FFIBoostRow, enabled);
-    TANGENT_ABI_FIELD(FFIBoostRow, css_preview);
     TANGENT_ABI_STRUCT(FFIProfileInfo);
     TANGENT_ABI_FIELD(FFIProfileInfo, key);
     TANGENT_ABI_FIELD(FFIProfileInfo, name);
@@ -2321,23 +2294,14 @@ void BeginSavedFolderRenameGpuiMac(uintptr_t handle,
   }
 }
 
-void OpenBoostEditorGpuiMac(uintptr_t handle,
-                            const std::string& origin,
-                            const std::string& css,
-                            bool enabled) {
-  if (handle && g_api.window_open_boost_editor) {
-    g_api.window_open_boost_editor(reinterpret_cast<void*>(handle),
-                                   origin.c_str(), css.c_str(), enabled);
-  }
-}
-
-void WindowSetBoostMutationResultGpuiMac(uintptr_t handle,
-                                         const std::string& origin,
-                                         uint64_t generation,
-                                         bool succeeded) {
-  if (handle && g_api.window_set_boost_mutation_result) {
-    g_api.window_set_boost_mutation_result(
-        reinterpret_cast<void*>(handle), origin.c_str(), generation, succeeded);
+void BeginSavedTabRenameGpuiMac(uintptr_t handle,
+                                const std::string& saved_id,
+                                const std::string& profile_key,
+                                const std::string& space_id) {
+  if (handle && g_api.window_begin_saved_tab_rename) {
+    g_api.window_begin_saved_tab_rename(
+        reinterpret_cast<void*>(handle), saved_id.c_str(),
+        profile_key.c_str(), space_id.c_str());
   }
 }
 
@@ -2505,35 +2469,6 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
   g_api.window_set_downloads(reinterpret_cast<void*>(handle),
                              ffi_rows.empty() ? nullptr : ffi_rows.data(),
                              ffi_rows.size());
-}
-
-void SetBoostsListGpuiMac(uintptr_t handle,
-                          const std::vector<GpuiBoostRowInfo>& rows) {
-  if (!handle || !g_api.window_set_boosts) {
-    return;
-  }
-  // Keep the string backing alive across the FFI call (Rust copies during it);
-  // point the FFI structs at it. Mirrors SetDownloadsListGpuiMac.
-  std::vector<std::string> origins;
-  std::vector<std::string> previews;
-  origins.reserve(rows.size());
-  previews.reserve(rows.size());
-  for (const auto& row : rows) {
-    origins.push_back(row.origin);
-    previews.push_back(row.css_preview);
-  }
-  std::vector<FFIBoostRow> ffi_rows;
-  ffi_rows.reserve(rows.size());
-  for (size_t i = 0; i < rows.size(); i++) {
-    FFIBoostRow ffi_row;
-    ffi_row.origin = origins[i].c_str();
-    ffi_row.enabled = rows[i].enabled;
-    ffi_row.css_preview = previews[i].c_str();
-    ffi_rows.push_back(ffi_row);
-  }
-  g_api.window_set_boosts(reinterpret_cast<void*>(handle),
-                          ffi_rows.empty() ? nullptr : ffi_rows.data(),
-                          ffi_rows.size());
 }
 
 void SetExtensionActionsGpuiMac(

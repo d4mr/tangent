@@ -186,12 +186,13 @@ class TangentSavedTabBridge final
                                          const std::string& space_name,
                                          const std::u16string& name);
 
-  // Renames a user folder inside the space's folder subtree. False when the
-  // uuid doesn't resolve to such a folder (the space folder itself is not
-  // renameable through this — its name mirrors the space).
-  bool RenameFolder(const base::Uuid& space_id,
-                    const base::Uuid& folder_id,
-                    const std::u16string& name);
+  // The sole BookmarkModel title gateway for a user folder or saved URL row
+  // inside a space tree. `expect_folder` makes a stale/mismatched command
+  // fail closed; the space folder itself never resolves through this method.
+  bool RenameNode(const base::Uuid& space_id,
+                  const base::Uuid& saved_id,
+                  const std::u16string& name,
+                  bool expect_folder);
 
   // Resolves a user folder inside the space tree and returns menu/picker
   // projection data. The space folder itself never resolves.

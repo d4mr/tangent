@@ -72,16 +72,12 @@ pub const PALETTE: &str = "palette";
 pub const LINK: &str = "link";
 /// Share / export the current page.
 pub const SHARE: &str = "share";
-/// Magic-wand treatment for Tangent Boosts.
-pub const WAND: &str = "wand-sparkles";
 /// Security / page-information affordance.
 pub const LOCK: &str = "lock";
 /// Duplicate/copy page link.
 pub const COPY: &str = "copy";
 /// Page information.
 pub const INFO: &str = "info";
-/// Tangent Boosts.
-pub const SPARKLES: &str = "sparkles";
 /// Native menu disclosure.
 pub const MORE_HORIZONTAL: &str = "more-horizontal";
 /// Favicon fallback when a tab has no bitmap.
@@ -272,10 +268,6 @@ fn markup(name: &str) -> Option<&'static str> {
         SHARE => lucide!(
             r#"<path d="M12 2v13"/><path d="m16 6-4-4-4 4"/><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>"#
         ),
-        // lucide: wand-sparkles
-        WAND => lucide!(
-            r#"<path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/>"#
-        ),
         // lucide: lock
         LOCK => lucide!(
             r#"<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>"#
@@ -286,10 +278,6 @@ fn markup(name: &str) -> Option<&'static str> {
         INFO => {
             lucide!(r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#)
         }
-        // lucide: sparkles
-        SPARKLES => lucide!(
-            r#"<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/>"#
-        ),
         // lucide: corner-down-left
         CORNER_DOWN_LEFT => {
             lucide!(r#"<path d="M20 4v7a4 4 0 0 1-4 4H4"/><path d="m9 10-5 5 5 5"/>"#)

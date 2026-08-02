@@ -24,11 +24,11 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const CPP_BRIDGE: &str =
     include_str!("../../tangent-chromium/browser/ui/views/tangent_browser_view_mac.mm");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x2dd3_e149_0d9a_d34e;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xed57_361e_5622_62f7;
-const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0xc4db_8eba_8034_035e;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x630f_462d_02b8_2797;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x094b_3941_9929_1c25;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x3d28_bcf9_3412_22c2;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x28ab_1d4b_0bc1_ec2a;
+const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0x844b_063f_1084_9583;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x09fd_373c_5cb1_60e7;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x842a_50ab_f3b3_0bb8;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -93,7 +93,6 @@ fn rust_struct_schema(src: &str) -> String {
         "ReadingListEntryInfo",
         "HistoryEntryInfo",
         "DownloadRowInfo",
-        "BoostRowInfo",
         "ExtensionActionInfo",
         "PaletteSuggestionInfo",
     ];
@@ -490,7 +489,7 @@ macro_rules! assert_layout {
 #[test]
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
-        ArchivedTabInfo, BoostRowInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo,
+        ArchivedTabInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo,
         PaletteSuggestionInfo, ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, TabInfo,
     };
 
@@ -556,12 +555,6 @@ fn repr_c_struct_layouts_are_frozen() {
             filename: 0, kind: 8, host: 16, path: 24, time_unix_sec: 32,
             id: 40, icon_png: 48, icon_png_len: 56,
         }
-    });
-
-    // header: TangentBoostRowInfo
-    assert_layout!(BoostRowInfo {
-        size: 24, align: 8,
-        offsets: { origin: 0, enabled: 8, css_preview: 16 }
     });
 
     // header: TangentExtensionActionInfo

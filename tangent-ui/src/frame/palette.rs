@@ -103,31 +103,6 @@ impl BrowserFrame {
         cx.notify();
     }
 
-    /// Spawn a foreground timer that toggles the caret roughly twice a second
-    /// while the palette is open. Held in `blink_clock`; stopping it (on
-    /// close) cancels the loop. Degrades to a solid caret if the executor
-    /// never pumps the timer in this embedded host.
-    ///
-    /// Root-owned: the caller is the root render's boost-editor arming point
-    /// (the editor caret reads `BrowserFrame::blink_on`). The loop guard reads
-    /// the `WindowState::palette_mode` write-through mirror ([`PaletteView`]
-    /// keeps it in sync) plus `boost_editor` because the `live` closure has no
-    /// `cx` to reach the view.
-    pub(super) fn start_caret_blink(&mut self, cx: &mut Context<Self>) {
-        self.blink_clock.start_every(530, cx, |frame| {
-            let live = {
-                let s = frame.state.borrow();
-                s.palette_mode != PaletteMode::Closed || s.boost_editor.is_some()
-            };
-            if !live {
-                frame.blink_on = true;
-                return false;
-            }
-            frame.blink_on = !frame.blink_on;
-            true
-        });
-    }
-
     /// Execute a cross-region palette command by its label — the arms that
     /// touch root-owned regions (sidebar animation, history panel entity,
     /// library, clipboard). Reached via [`PaletteEvent::RunCommand`]; the
@@ -221,9 +196,8 @@ impl PaletteView {
         };
         {
             let mut state = self.state.borrow_mut();
-            // Write-through mirror: `WindowState::palette_mode` stays in sync
-            // for the one foreign reader left, the loop guard in
-            // `BrowserFrame::start_caret_blink` (rename/library carets).
+            // Keep the WindowState write-through mirror synchronized with the
+            // entity-owned palette state.
             state.palette_mode = mode;
             state.palette_suggestions.clear();
         }
@@ -549,11 +523,6 @@ impl PaletteView {
                 crate::icons::LINK,
             ),
             (
-                "Boost This Site",
-                "boost css customize site style",
-                crate::icons::SLIDERS,
-            ),
-            (
                 "Add to Reading List",
                 "reading list read later save article",
                 crate::icons::BOOKMARK_PLUS,
@@ -588,9 +557,7 @@ impl PaletteView {
         .map(|(l, k, g)| (l.to_string(), k.to_string(), g))
         .collect();
         if self.state.borrow().durable_surfaces_refused {
-            commands.retain(|(label, _, _)| {
-                label != "New Space" && label != "Boost This Site" && label != "Add to Reading List"
-            });
+            commands.retain(|(label, _, _)| label != "New Space" && label != "Add to Reading List");
         }
         commands
     }
@@ -710,16 +677,11 @@ impl PaletteView {
     /// regions: sidebar, history panel, library, clipboard) are forwarded to
     /// the root via [`PaletteEvent::RunCommand`].
     fn run_command(&mut self, label: &str, cx: &mut Context<Self>) {
-        // Close FIRST so palette_closed (gpui_wants_keys_ = false) fires BEFORE
-        // any command that re-grabs key focus (e.g. Boost opens an editor whose
-        // boost_editor_requested sets gpui_wants_keys_ = true — it must win).
-        // The bridge FIFO also orders the root-run commands' emits after it.
+        // Close FIRST so palette_closed is ordered before any command emitted
+        // through the shared bridge FIFO.
         self.close(cx);
         match label {
             "New Space" => cx.emit(PaletteEvent::RunCommand(label.to_string())),
-            // Host resolves the active origin + current boost, then pushes back
-            // via open_boost_editor to show the panel.
-            "Boost This Site" => self.bridge.emit(HostEvent::BoostEditorRequested),
             // Host adds the active tab's URL+title to the profile's ReadingList.
             "Add to Reading List" => self.bridge.emit(HostEvent::ReadingListAdd),
             "Picture in Picture" => self.bridge.emit(HostEvent::PipToggle),

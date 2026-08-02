@@ -48,24 +48,6 @@ fn appearance_code<S: serde::Serializer>(
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostEvent {
-    // --- Boosts (per-site CSS) ---
-    BoostDeleted {
-        origin: String,
-    },
-    BoostEditorRequested,
-    BoostSaved {
-        generation: u64,
-        origin: String,
-        css: String,
-        enabled: bool,
-    },
-    BoostToggled {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        generation: Option<u64>,
-        origin: String,
-        enabled: bool,
-    },
-
     // --- Downloads ---
     DownloadsClosed,
     DownloadsOpen {
@@ -181,6 +163,10 @@ pub enum HostEvent {
     SavedFolderContextRequested {
         target: SavedTarget,
     },
+    /// Open the host-owned native context menu for an exact saved URL row.
+    SavedTabContextRequested {
+        target: SavedTarget,
+    },
     /// Commit a folder icon chosen from the shared emoji/Phosphor picker.
     SavedFolderIconChanged {
         target: SavedTarget,
@@ -189,6 +175,12 @@ pub enum HostEvent {
     /// Commit of the inline saved-folder rename. The retained target carries
     /// the folder node UUID and its immutable profile/space authority scope.
     SavedFolderRenamed {
+        target: SavedTarget,
+        name: String,
+    },
+    /// Commit of the shared inline editor for a saved URL row. The complete
+    /// target is retained from editor open through this deferred mutation.
+    SavedTabRenamed {
         target: SavedTarget,
         name: String,
     },
@@ -444,6 +436,14 @@ mod tests {
             r#"{"type":"saved_folder_context_requested","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"}}"#
         );
         assert_eq!(
+            HostEvent::SavedTabContextRequested {
+                target: saved_target(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"saved_tab_context_requested","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"}}"#
+        );
+        assert_eq!(
             HostEvent::SavedFolderIconChanged {
                 target: saved_target(),
                 value: "phosphor:folder".into(),
@@ -460,6 +460,15 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"saved_folder_renamed","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"name":"Research"}"#
+        );
+        assert_eq!(
+            HostEvent::SavedTabRenamed {
+                target: saved_target(),
+                name: "Renamed row".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"saved_tab_renamed","target":{"profile_key":"Profile 1","space_id":"22222222-2222-4222-8222-222222222222","saved_id":"33333333-3333-4333-8333-333333333333"},"name":"Renamed row"}"#
         );
         assert_eq!(
             HostEvent::SavedTabMovedToFolder {

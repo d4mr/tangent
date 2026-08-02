@@ -30,7 +30,6 @@ impl BrowserFrame {
         let theme = &self.theme;
         let state = self.state.borrow();
         let actions = state.extension_actions.clone();
-        let sealed = state.durable_surfaces_refused;
         drop(state);
         let menu_row = components::menu_row;
         let tile_w = components::MENU_TILE_W;
@@ -180,43 +179,23 @@ impl BrowserFrame {
                     theme.radius.lg,
                 ))
                 .child(
-                    div()
-                        .flex()
-                        .gap(theme.space.sm)
-                        .when(!sealed, |row| {
-                            row.child(
-                                components::menu_action_tile(
-                                    "menu-boost",
-                                    "Boost",
-                                    crate::icons::SPARKLES,
-                                    theme,
-                                )
-                                .flex_1()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.close_transient_ui(cx);
-                                        this.emit(HostEvent::BoostEditorRequested);
-                                    }),
-                                ),
-                            )
-                        })
-                        .child(
-                            components::menu_action_tile(
-                                "menu-page-info",
-                                "Page Info",
-                                crate::icons::INFO,
-                                theme,
-                            )
-                            .flex_1()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.close_transient_ui(cx);
-                                    this.emit(HostEvent::SiteSettingsRequested);
-                                }),
-                            ),
+                    // The labeled quick action spans the available row width.
+                    div().flex().gap(theme.space.sm).child(
+                        components::menu_action_tile(
+                            "menu-page-info",
+                            "Page Info",
+                            crate::icons::INFO,
+                            theme,
+                        )
+                        .flex_1()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.close_transient_ui(cx);
+                                this.emit(HostEvent::SiteSettingsRequested);
+                            }),
                         ),
+                    ),
                 )
                 .child(components::menu_section_header(theme, "Extensions").mt(theme.space.sm))
                 .child(if extension_tiles.is_empty() {

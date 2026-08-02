@@ -32,9 +32,12 @@ TANGENT_GPUI_EVENT_HANDLER(kFavoriteReordered, OnEventFavoriteReordered)
 TANGENT_GPUI_EVENT_HANDLER(kSavedFolderCreate, OnEventSavedFolderCreate)
 TANGENT_GPUI_EVENT_HANDLER(kSavedFolderContextRequested,
                            OnEventSavedFolderContextRequested)
+TANGENT_GPUI_EVENT_HANDLER(kSavedTabContextRequested,
+                           OnEventSavedTabContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kSavedFolderIconChanged,
                            OnEventSavedFolderIconChanged)
 TANGENT_GPUI_EVENT_HANDLER(kSavedFolderRenamed, OnEventSavedFolderRenamed)
+TANGENT_GPUI_EVENT_HANDLER(kSavedTabRenamed, OnEventSavedTabRenamed)
 TANGENT_GPUI_EVENT_HANDLER(kSavedTabMovedToFolder,
                            OnEventSavedTabMovedToFolder)
 TANGENT_GPUI_EVENT_HANDLER(kSavedTabFavoriteChanged,
@@ -77,10 +80,6 @@ TANGENT_GPUI_EVENT_HANDLER(kExtensionActionClicked,
 TANGENT_GPUI_EVENT_HANDLER(kExtensionContextRequested,
                            OnEventExtensionContextRequested)
 TANGENT_GPUI_EVENT_HANDLER(kExtensionPinToggled, OnEventExtensionPinToggled)
-TANGENT_GPUI_EVENT_HANDLER(kBoostEditorRequested, HandleBoostEditorRequested)
-TANGENT_GPUI_EVENT_HANDLER(kBoostSaved, HandleBoostSaved)
-TANGENT_GPUI_EVENT_HANDLER(kBoostToggled, HandleBoostToggled)
-TANGENT_GPUI_EVENT_HANDLER(kBoostDeleted, HandleBoostDeleted)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryOpened, OnEventHistoryOpened)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryClosed, OnEventHistoryClosed)
 TANGENT_GPUI_EVENT_HANDLER(kHistoryQuery, OnEventHistoryQuery)

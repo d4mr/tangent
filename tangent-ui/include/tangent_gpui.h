@@ -193,15 +193,6 @@ typedef struct {
     size_t icon_png_len;        /* 0 when NULL */
 } TangentDownloadRowInfo;
 
-/* One Boosts-library row (Rust: BoostRowInfo). Strings only valid for the
- * call. Layout (64-bit): origin@0, enabled@8, css_preview@16; size 24,
- * align 8. */
-typedef struct {
-    const char* origin;         /* boosted site origin, null-terminated UTF-8 */
-    bool enabled;               /* boost is currently enabled */
-    const char* css_preview;    /* CSS preview snippet, null-terminated UTF-8 */
-} TangentBoostRowInfo;
-
 /* An extension toolbar action (Rust: ExtensionActionInfo). Layout (64-bit):
  * size 48, align 8. Fields are append-only. */
 typedef struct {
@@ -392,12 +383,6 @@ void tangent_gpui_window_set_history(void* window,
 void tangent_gpui_window_set_downloads(void* window,
                                        const TangentDownloadRowInfo* rows,
                                        size_t count);
-
-/* Replace ONE window's Boosts-library rows (host-pushed on library open and
- * after every boost save). */
-void tangent_gpui_window_set_boosts(void* window,
-                                    const TangentBoostRowInfo* rows,
-                                    size_t count);
 
 /* Replace ONE window's extension toolbar actions (host-pushed for the
  * active tab). */
@@ -597,16 +582,11 @@ void tangent_gpui_window_begin_saved_folder_rename(void* window,
                                                    const char* profile_key,
                                                    const char* space_id);
 
-/* Open the boost editor, seeded with the active origin's current CSS +
- * enabled state (host-driven from the "Boost this site" trigger). */
-void tangent_gpui_window_open_boost_editor(void* window,
-                                           const char* origin,
-                                           const char* css,
-                                           bool enabled);
-void tangent_gpui_window_set_boost_mutation_result(void* window,
-                                                   const char* origin,
-                                                   uint64_t generation,
-                                                   bool succeeded);
+/* Start the shared inline saved-row editor for an exact saved URL row. */
+void tangent_gpui_window_begin_saved_tab_rename(void* window,
+                                                const char* saved_id,
+                                                const char* profile_key,
+                                                const char* space_id);
 
 
 void tangent_gpui_window_toggle_sidebar(void* window);

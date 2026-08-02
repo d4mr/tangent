@@ -1394,9 +1394,6 @@ impl BrowserFrame {
         self.close_palette(cx);
         self.history_panel
             .update(cx, |panel, cx| panel.force_close(cx));
-        if self.state.borrow().boost_editor.is_some() {
-            self.close_boost_editor(cx);
-        }
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.force_close_library_for_space_draft(cx)
         });
