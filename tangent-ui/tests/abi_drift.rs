@@ -21,12 +21,9 @@ use std::time::SystemTime;
 
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
-const CPP_BRIDGE: &str =
-    include_str!("../../tangent-chromium/browser/ui/views/tangent_browser_view_mac.mm");
 
 const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xde41_ee99_7457_87a0;
 const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xff49_981e_1efd_703f;
-const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0x0aec_a1ab_0467_dedc;
 const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x7b21_5857_20c8_c8c9;
 const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x6bcd_8b36_3371_3f23;
 
@@ -34,6 +31,14 @@ fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+fn cpp_host() -> String {
+    std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../tangent-chromium/browser/ui/views/tangent_browser_view_mac.mm"),
+    )
+    .expect("failed to read the C++ GPUI loader")
 }
 
 fn normalize_schema(text: &str) -> String {
@@ -116,34 +121,6 @@ fn rust_struct_schema(src: &str) -> String {
         .join("\n")
 }
 
-fn cpp_mirror_schema(src: &str) -> String {
-    let src = strip_c_comments(src);
-    let mut rows = Vec::new();
-    let mut at = 0;
-    while let Some(relative) = src[at..].find("struct FFI") {
-        let start = at + relative;
-        let name: String = src[start + "struct ".len()..]
-            .chars()
-            .take_while(|character| is_ident_char(*character))
-            .collect();
-        let Some(open) = src[start..].find('{').map(|value| start + value) else {
-            break;
-        };
-        let Some(close) = matching_delimiter(&src, open, b'{', b'}') else {
-            break;
-        };
-        rows.push(normalize_schema(&format!("{name} {}", &src[open..=close])));
-        at = close + 1;
-    }
-    for statement in src.split(';') {
-        let normalized = normalize_schema(statement);
-        if normalized.starts_with("using ") && normalized.contains("Fn =") {
-            rows.push(format!("{normalized};"));
-        }
-    }
-    rows.join("\n")
-}
-
 fn header_function_schema(header: &str) -> String {
     let src = strip_c_comments(header);
     src.split(';')
@@ -188,7 +165,7 @@ fn assert_schema_hash(label: &str, schema: String, expected: u64) {
 }
 
 #[test]
-fn struct_field_names_order_and_types_are_frozen_on_all_three_sides() {
+fn struct_field_names_order_and_types_are_frozen_on_both_sides() {
     assert_schema_hash(
         "C header structs",
         header_struct_schema(HEADER),
@@ -198,11 +175,6 @@ fn struct_field_names_order_and_types_are_frozen_on_all_three_sides() {
         "Rust repr(C) structs",
         rust_struct_schema(LIB_RS),
         EXPECTED_RUST_STRUCT_SCHEMA_HASH,
-    );
-    assert_schema_hash(
-        "C++ POD mirrors and function pointer aliases",
-        cpp_mirror_schema(CPP_BRIDGE),
-        EXPECTED_CPP_MIRROR_SCHEMA_HASH,
     );
 }
 
@@ -243,39 +215,40 @@ fn cpp_runtime_schema_hashes(src: &str) -> Vec<u64> {
 
 #[test]
 fn runtime_fingerprint_source_hashes_track_all_reviewed_schemas() {
+    let cpp_host = cpp_host();
     let actual = [
         fnv1a(&header_struct_schema(HEADER)),
         fnv1a(&rust_struct_schema(LIB_RS)),
-        fnv1a(&cpp_mirror_schema(CPP_BRIDGE)),
         fnv1a(&header_function_schema(HEADER)),
         fnv1a(&rust_function_schema(LIB_RS)),
     ];
     assert_eq!(tangent_ui::ABI_SOURCE_SCHEMA_HASHES, actual);
-    assert_eq!(cpp_runtime_schema_hashes(CPP_BRIDGE), actual);
+    assert_eq!(cpp_runtime_schema_hashes(&cpp_host), actual);
 }
 
 #[test]
 fn browser_loader_requires_and_enforces_the_abi_handshake() {
+    let cpp_host = cpp_host();
     // A dylib without the fingerprint can still export the core entry points.
     // Making either handshake optional would let such an image interpret
     // current struct arrays with an obsolete stride before any schema check can
     // run.
     assert!(
-        CPP_BRIDGE.contains("TANGENT_GPUI_SYMBOL(version, /*is_required=*/true)"),
+        cpp_host.contains("TANGENT_GPUI_SYMBOL(version, /*is_required=*/true)"),
         "the browser loader must reject a dylib without the version handshake"
     );
     assert!(
-        CPP_BRIDGE.contains("TANGENT_GPUI_SYMBOL(abi_fingerprint, /*is_required=*/true)"),
+        cpp_host.contains("TANGENT_GPUI_SYMBOL(abi_fingerprint, /*is_required=*/true)"),
         "the browser loader must reject a dylib without the ABI fingerprint"
     );
     assert!(
-        CPP_BRIDGE.contains("TANGENT_GPUI_SYMBOL(window_set_sealed_space, /*is_required=*/true)"),
+        cpp_host.contains("TANGENT_GPUI_SYMBOL(window_set_sealed_space, /*is_required=*/true)"),
         "the browser loader must reject a dylib that cannot install the committed incognito seal"
     );
     assert!(
-        CPP_BRIDGE.contains("if (!dylib_version || dylib_version != kExpectedVersion) {")
-            && CPP_BRIDGE.contains("GPUI bridge version mismatch")
-            && CPP_BRIDGE.contains("refusing to bridge."),
+        cpp_host.contains("if (!dylib_version || dylib_version != kExpectedVersion) {")
+            && cpp_host.contains("GPUI bridge version mismatch")
+            && cpp_host.contains("refusing to bridge."),
         "a stale version must fail closed rather than merely log and initialize"
     );
 }
@@ -585,4 +558,68 @@ fn repr_c_struct_layouts_are_frozen() {
         size: 24, align: 8,
         offsets: { title: 0, url: 8, kind: 16 }
     });
+}
+
+/// Every `#[repr(C)]` struct in lib.rs, discovered from the source rather than
+/// listed by hand.
+fn repr_c_struct_names(src: &str) -> BTreeSet<String> {
+    let src = strip_c_comments(src);
+    let lines: Vec<&str> = src.lines().collect();
+    let mut names = BTreeSet::new();
+    for (index, line) in lines.iter().enumerate() {
+        if !line.contains("#[repr(C)]") {
+            continue;
+        }
+        // Skip any intervening attributes (`#[derive(..)]`) to the item itself.
+        for ahead in lines.iter().skip(index + 1).take(6) {
+            if ahead.contains("pub enum ") {
+                break;
+            }
+            if let Some(rest) = ahead.split("pub struct ").nth(1) {
+                let name: String = rest.chars().take_while(|c| is_ident_char(*c)).collect();
+                assert!(!name.is_empty(), "unparsed #[repr(C)] struct near {ahead:?}");
+                names.insert(name);
+                break;
+            }
+        }
+    }
+    names
+}
+
+/// A twelfth `#[repr(C)]` struct must not be able to cross the FFI unfrozen.
+///
+/// Every other assertion in this file is keyed BY NAME off a hand-maintained
+/// list -- `rust_struct_schema`'s `names`, and the `assert_layout!` calls in
+/// `repr_c_struct_layouts_are_frozen`. A struct absent from those lists is not
+/// caught by them; it is simply not looked at. It would ship with no layout
+/// freeze and no schema hash, and the runtime fingerprint would not move.
+///
+/// This is the exhaustiveness those lists cannot state about themselves.
+#[test]
+fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
+    let frozen: BTreeSet<String> = [
+        "ArchivedTabInfo",
+        "DownloadRowInfo",
+        "ExtensionActionInfo",
+        "HistoryEntryInfo",
+        "PaletteSuggestionInfo",
+        "PeekInfo",
+        "ProfileInfo",
+        "ReadingListEntryInfo",
+        "SavedTabInfo",
+        "SpaceInfo",
+        "TabInfo",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    assert_eq!(
+        repr_c_struct_names(LIB_RS),
+        frozen,
+        "a #[repr(C)] struct was added or removed. Every one must ALSO be added \
+         to `rust_struct_schema`'s name list, to `header_struct_schema`'s header \
+         counterpart, and to an `assert_layout!` in \
+         `repr_c_struct_layouts_are_frozen` -- then regenerate the golden hashes."
+    );
 }

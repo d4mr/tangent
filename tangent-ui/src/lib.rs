@@ -301,7 +301,7 @@ pub struct TabInfo {
     /// Non-zero split group id: two tabs in the same side-by-side split carry
     /// the same value so the sidebar renders them as a grouped pair. 0 = the
     /// tab is not in any split. Appended last (natural alignment) to match the
-    /// host's FFITabInfo.
+    /// header's TangentTabInfo.
     pub split_group: u32,
     /// True when the tab is showing the distilled reader view
     /// (chrome-distiller:// URL). Drives the URL-strip reader toggle's active
@@ -421,7 +421,7 @@ pub struct ArchivedTabInfo {
     pub favicon_png_len: usize,
 }
 
-/// A Reading List entry from the host. Matches the C++ `FFIReadingListEntry`:
+/// A Reading List entry from the host. Matches `TangentReadingListEntryInfo`:
 /// two char*, a bool, then an int64 — natural alignment, NOT packed.
 #[repr(C)]
 pub struct ReadingListEntryInfo {
@@ -431,7 +431,7 @@ pub struct ReadingListEntryInfo {
     pub added_time_unix_sec: i64,
 }
 
-/// A History entry from the host. Matches the C++ `FFIHistoryEntry`: three
+/// A History entry from the host. Matches `TangentHistoryEntryInfo`: three
 /// char* (url, title, host) then an int64 — natural alignment, NOT packed.
 #[repr(C)]
 pub struct HistoryEntryInfo {
@@ -442,7 +442,7 @@ pub struct HistoryEntryInfo {
 }
 
 /// One Downloads-library row from the host. Field order and natural alignment
-/// MUST match the C++ `FFIDownloadRow` (four pointers, an i64, then a u32; NOT
+/// MUST match `TangentDownloadRowInfo` (four pointers, an i64, then a u32; NOT
 /// packed). Strings are only valid during the call — copy.
 #[repr(C)]
 pub struct DownloadRowInfo {
@@ -458,9 +458,9 @@ pub struct DownloadRowInfo {
     pub icon_png_len: usize,
 }
 
-/// An extension toolbar action from the host. Matches the C++
-/// `FFIExtensionActionInfo`: two char*, a byte pointer + length, a char*, then a
-/// trailing bool — natural alignment, NOT packed.
+/// An extension toolbar action from the host. Matches
+/// `TangentExtensionActionInfo`: two char*, a byte pointer + length, a char*,
+/// then a trailing bool — natural alignment, NOT packed.
 #[repr(C)]
 pub struct ExtensionActionInfo {
     pub id: *const c_char,
@@ -473,7 +473,7 @@ pub struct ExtensionActionInfo {
 }
 
 /// One command-palette omnibox autocomplete row from the host. Field order and
-/// natural alignment MUST match the C++ `FFIPaletteSuggestion` (two pointers
+/// natural alignment MUST match `TangentPaletteSuggestion` (two pointers
 /// then a `u8`; NOT packed).
 #[repr(C)]
 pub struct PaletteSuggestionInfo {
@@ -2192,13 +2192,12 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
     })
 }
 
-// Reviewed by tests/abi_drift.rs against the actual header, Rust exports, and
-// C++ mirror source. Any field/type/signature edit changes at least one value,
+// Reviewed by tests/abi_drift.rs against the actual header and Rust exports.
+// Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
-pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
+pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xde41_ee99_7457_87a0,
     0xff49_981e_1efd_703f,
-    0x0aec_a1ab_0467_dedc,
     0x7b21_5857_20c8_c8c9,
     0x6bcd_8b36_3371_3f23,
 ];

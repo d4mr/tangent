@@ -27,6 +27,7 @@
 #include "chrome/browser/ui/browser.h"
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent_gpui.h"
 #include "ui/events/event.h"
 #include "ui/events/event_constants.h"
 #include "ui/events/keycodes/keyboard_codes.h"
@@ -329,153 +330,6 @@ GpuiExtensionActionInfo& GpuiExtensionActionInfo::operator=(
 
 namespace {
 
-// FFI structs matching tangent-ui's TabInfo/SpaceInfo (v2). Natural
-// alignment: Rust's #[repr(C)] structs are NOT packed — a pack(1) here
-// mismatches the array stride and every element after the first reads
-// garbage (crashed in session restore on first boot).
-struct FFITabInfo {
-  uint8_t id[16];
-  const char* title;
-  const char* url;
-  const char* favicon_url;
-  const uint8_t* favicon_png;
-  size_t favicon_png_len;
-  bool is_pinned;
-  bool is_loading;
-  bool is_audible;
-  bool is_muted;
-  // Appended LAST with natural alignment (uint32_t). Rust's #[repr(C)] mirror
-  // adds the matching trailing field; never pack(1).
-  uint32_t split_group;
-  // Reader mode flag; appended after split_group (natural alignment).
-  // Rust's #[repr(C)] mirror adds the matching trailing bool; never pack(1).
-  bool is_reader;
-  // Owning space UUID bytes; appended LAST (append-only ABI, natural
-  // alignment). Rust's #[repr(C)] mirror adds the matching trailing
-  // [u8; 16]; never pack(1).
-  uint8_t space_id[16];
-  // Runtime profile identity; appended LAST (append-only ABI). Rust copies
-  // during the call.
-  const char* profile_key;
-};
-struct FFISpaceInfo {
-  uint8_t id[16];
-  const char* name;
-  const char* icon;
-  const char* profile_id;
-  const char* profile_name;
-  uint32_t seed_colors[3];
-  float grain;
-  uint8_t appearance;
-  float translucency;
-};
-struct FFIProfileInfo {
-  const char* key;
-  const char* name;
-};
-struct FFISavedTabInfo {
-  uint8_t id[16];
-  const char* title;
-  const char* url;
-  const uint8_t* favicon_png;
-  size_t favicon_png_len;
-  uint8_t space_id[16];
-  // Durable tab binding (all-zero = none). See GpuiSavedTabInfo::tab_id: the
-  // wire carries this FACT, and Rust derives loaded/active from it.
-  uint8_t tab_id[16];
-  bool is_favorite;
-  uint32_t favorite_index;
-  // Folder projection; appended LAST (append-only ABI, natural alignment).
-  // Rust's #[repr(C)] mirror appends the matching trailing bool + u8;
-  // never pack(1).
-  bool is_folder;
-  uint8_t depth;
-  const char* icon;
-  // Primitive BookmarkModel owner identity; appended LAST (append-only ABI).
-  const char* profile_key;
-  bool has_peek;
-  bool peek_is_loading;
-  const uint8_t* peek_favicon_png;
-  size_t peek_favicon_png_len;
-};
-struct FFIPeekInfo {
-  uint64_t generation;
-  uint8_t anchor_tab_id[16];
-  uint8_t peek_tab_id[16];
-  const char* profile_key;
-  const char* title;
-  const char* url;
-  const uint8_t* favicon_png;
-  size_t favicon_png_len;
-  bool is_loading;
-  bool is_audible;
-  bool is_muted;
-};
-// Matches tangent-ui's ArchivedTabInfo (two pointers, a byte pointer, a
-// length); natural alignment, NOT packed.
-struct FFIArchivedTabInfo {
-  const char* title;
-  const char* url;
-  const uint8_t* favicon_png;
-  size_t favicon_png_len;
-};
-// Matches tangent-ui's ReadingListEntry. Natural alignment (two pointers, a
-// bool, then an i64) — NOT packed; Rust's #[repr(C)] is not packed either.
-// Field-for-field: url@0, title@8, is_read@16 (7 bytes pad), added_time@24;
-// size 32, align 8.
-struct FFIReadingListEntry {
-  const char* url;
-  const char* title;
-  bool is_read;
-  int64_t added_time_unix_sec;
-};
-// Matches tangent-ui's PaletteSuggestionInfo. Natural alignment (two pointers
-// then a uint8_t) — NOT packed; Rust's #[repr(C)] is not packed either.
-struct FFIPaletteSuggestion {
-  const char* title;
-  const char* url;
-  uint8_t kind;  // 0 url, 1 search, 2 history
-};
-// Matches tangent-ui's ExtensionActionInfo. Natural alignment (never packed):
-// two char*, a byte pointer + length, a char*, then a trailing bool. Rust's
-// #[repr(C)] mirror matches field-for-field.
-struct FFIExtensionActionInfo {
-  const char* id;
-  const char* title;
-  const uint8_t* icon_png;
-  size_t icon_png_len;
-  const char* badge;
-  bool has_popup;
-  bool pinned;
-};
-// Matches tangent-ui's HistoryEntry FFI row. Natural alignment (three pointers
-// then an i64) — NOT packed; Rust's #[repr(C)] is not packed either.
-// Field-for-field: url@0, title@8, host@16, visit_time@24; size 32, align 8.
-struct FFIHistoryEntry {
-  const char* url;
-  const char* title;
-  const char* host;
-  int64_t visit_time_unix_sec;
-};
-// Matches tangent-ui's DownloadRowInfo FFI row (Downloads library panel — the
-// plural list push, NOT the singular pill's WindowSetDownloadFn above). Natural
-// alignment: filename@0, kind@8, host@16, path@24, time@32, id@40, then the
-// trailing icon blob icon_png@48 / icon_png_len@56; size 64, align 8. Strings
-// and icon bytes are C++-owned and only valid for the duration of the call.
-struct FFIDownloadRow {
-  const char* filename;
-  const char* kind;
-  const char* host;
-  const char* path;
-  int64_t time_unix_sec;
-  uint32_t id;
-  // File-type icon as 32x32 PNG bytes (nullptr/0 when unavailable). Appended
-  // LAST so the leading layout is unchanged; the Rust #[repr(C)] mirror appends
-  // the same two fields to match.
-  const uint8_t* icon_png;
-  size_t icon_png_len;
-};
-
 template <typename T>
 struct AbiFingerprintType;
 
@@ -498,244 +352,74 @@ TANGENT_ABI_TYPE_TAG(uint64_t, 11);
 TANGENT_ABI_TYPE_TAG(int32_t, 12);
 #undef TANGENT_ABI_TYPE_TAG
 
-// Mouse kinds / modifier bits per the FFI contract.
-enum : uint32_t {
-  kMouseDown = 0,
-  kMouseUp = 1,
-  kMouseMove = 2,
-  kMouseScroll = 3,
-  kMouseExited = 4,
-};
-
-using EventCallbackFn = void (*)(void* user_data, const char* event_json);
-using ContentBoundsCallbackFn =
-    void (*)(void* user_data, int32_t, int32_t, int32_t, int32_t, int32_t);
-using PeekBoundsCallbackFn = void (*)(void* user_data,
-                                      int32_t,
-                                      int32_t,
-                                      int32_t,
-                                      int32_t,
-                                      int32_t);
-
-using InitFn = int32_t (*)();
-using SetSpacesFn = void (*)(const FFISpaceInfo* spaces, size_t count);
-using SetProfilesFn = void (*)(const FFIProfileInfo* profiles,
-                               size_t count,
-                               const char* default_profile_key);
-// Tabs, saved tabs, and the active space are PER-WINDOW: windows can host
-// different profiles, so each pushes its own view of the world.
-using WindowSetTabsFn = void (*)(void* window,
-                                 const FFITabInfo* tabs,
-                                 size_t count);
-using WindowSetSavedTabsFn = void (*)(void* window,
-                                      const FFISavedTabInfo* tabs,
-                                      size_t count);
-using WindowSetPeekFn = void (*)(void* window, const FFIPeekInfo* info);
-using WindowSetPeekBoundsCallbackFn =
-    void (*)(void* window, PeekBoundsCallbackFn callback);
-using WindowSetArchivedTabsFn = void (*)(void* window,
-                                         const FFIArchivedTabInfo* tabs,
-                                         size_t count);
-using WindowSetReadingListFn = void (*)(void* window,
-                                        const FFIReadingListEntry* entries,
-                                        size_t count);
-using WindowSetActiveSpaceFn = void (*)(void* window, const uint8_t* space_id);
-using WindowSetSealedSpaceFn =
-    void (*)(void* window, const uint8_t* space_id, bool sealed);
-using WindowSetSpaceSelectionRequestResultFn = void (*)(void* window,
-                                                        const char* space_id,
-                                                        uint8_t outcome);
-using WindowSetSpaceDraftResultFn = void (*)(void* window,
-                                             uint64_t generation,
-                                             const char* error);
-using WindowOpenProfileCreationFn = void (*)(void* window,
-                                             const char* space_id);
-using WindowSetProfileCreationResultFn = void (*)(void* window,
-                                                  uint64_t generation,
-                                                  const char* profile_key,
-                                                  const char* profile_name,
-                                                  const char* error);
-using WindowSetSidebarWidthFn = void (*)(void* window, double width);
-using WindowSetUrlBarColorFn = void (*)(void* window, uint32_t rgba);
-using WindowSetFullscreenFn = void (*)(void* window, bool fullscreen);
-using WindowSetNavStateFn = void (*)(void* window,
-                                     bool can_go_back,
-                                     bool can_go_forward);
-using WindowSetDisplayedLoadingFn = void (*)(void* window,
-                                             bool loading,
-                                             bool is_reload);
-using WindowSetZoomFn = void (*)(void* window, int32_t percent);
-using WindowSetLocalHourFn = void (*)(void* window, uint8_t hour);
-using WindowSetDownloadFn = void (*)(void* window,
-                                     const char* filename,
-                                     float progress,
-                                     uint8_t state);
-using CreateWindowFn = void* (*)(void* parent_view,
-                                 double width,
-                                 double height,
-                                 double scale_factor,
-                                 bool sealed_ephemeral,
-                                 void* user_data,
-                                 EventCallbackFn event_callback,
-                                 ContentBoundsCallbackFn bounds_callback);
-using DestroyWindowFn = void (*)(void* window);
-using WindowOnFrameFn = bool (*)(void* window);
-using WindowResizedFn = void (*)(void* window, double width, double height);
-using WindowSetScaleFn = void (*)(void* window, double scale);
-using WindowSetActiveFn = void (*)(void* window, bool active);
-using WindowSetAppearanceFn = void (*)(void* window, bool dark);
-using VersionFn = const char* (*)();
-using AbiFingerprintFn = uint64_t (*)();
-using WindowHandleMouseFn = bool (*)(void* window,
-                                     uint32_t kind,
-                                     double x,
-                                     double y,
-                                     uint32_t button,
-                                     uint32_t modifiers,
-                                     uint32_t click_count,
-                                     double delta_x,
-                                     double delta_y);
-using WindowHandleKeyFn = bool (*)(void* window,
-                                   bool is_down,
-                                   const char* key,
-                                   const char* key_char,
-                                   uint32_t modifiers,
-                                   bool is_held);
-using WindowSetActiveTabFn = void (*)(void* window,
-                                      const uint8_t* tab_id,
-                                      const char* profile_key);
-using WindowSetUrlTextFn = void (*)(void* window, const char* url);
-using WindowBeginSpaceRenameFn = void (*)(void* window, const char* space_id);
-using WindowBeginSpaceIconPickerFn = void (*)(void* window,
-                                              const char* space_id);
-using WindowBeginSavedFolderIconPickerFn = void (*)(void* window,
-                                                    const char* folder_id,
-                                                    const char* profile_key,
-                                                    const char* space_id);
-using WindowOpenThemePickerFn = void (*)(void* window, const char* space_id);
-using WindowBeginTabRenameFn = void (*)(void* window,
-                                        const char* tab_id,
-                                        const char* profile_key);
-using WindowBeginSavedFolderRenameFn = void (*)(void* window,
-                                                const char* folder_id,
-                                                const char* profile_key,
-                                                const char* space_id);
-using WindowBeginSavedTabRenameFn = void (*)(void* window,
-                                             const char* saved_id,
-                                             const char* profile_key,
-                                             const char* space_id);
-using WindowOpenPaletteFn = void (*)(void* window, uint8_t mode);
-using WindowClosePaletteFn = void (*)(void* window);
-using WindowCloseTransientUiFn = void (*)(void* window);
-using WindowSetGhostFn = void (*)(void* window,
-                                  const char* profile_key,
-                                  const char* tab_uuid,
-                                  const char* title);
-using WindowSetRemoteActiveFn = void (*)(void* window,
-                                         const char* profile_key,
-                                         const char* tab_uuid,
-                                         const char* title,
-                                         const uint8_t* favicon_png,
-                                         size_t favicon_png_len);
-using WindowClearGhostFn = void (*)(void* window);
-using WindowSetEmptyFn = void (*)(void* window, bool empty);
-using WindowSetContentFrameFn = void (*)(void* window, void* io_surface);
-using WindowToggleSidebarFn = void (*)(void* window);
-using WindowSetPaletteSuggestionsFn =
-    void (*)(void* window, const FFIPaletteSuggestion* items, size_t count);
-using WindowSetExtensionActionsFn =
-    void (*)(void* window, const FFIExtensionActionInfo* actions, size_t count);
-using WindowSetMediaFn = void (*)(void* window,
-                                  const uint8_t* tab_id,
-                                  const char* profile_key,
-                                  const char* title,
-                                  bool playing,
-                                  bool can_previous,
-                                  bool can_next,
-                                  const uint8_t* artwork_png,
-                                  size_t artwork_png_len);
-// History browse panel: flat result array + two local-time scalars (start of
-// today, local, unix secs; today's civil date packed yyyymmdd) so GPUI buckets
-// by day without any timezone logic (the greeting's host-owns-local-time rule).
-using WindowSetHistoryFn = void (*)(void* window,
-                                    const FFIHistoryEntry* entries,
-                                    size_t count,
-                                    int64_t local_midnight_unix_sec,
-                                    uint32_t today_ymd);
-// Downloads library panel: flat, newest-first, pre-filtered row array. GPUI
-// does its own date bucketing from each row's time_unix_sec (same
-// host-owns-truth contract as History, but the panel groups relative-to-now so
-// no extra scalars).
-using WindowSetDownloadsListFn = void (*)(void* window,
-                                          const FFIDownloadRow* rows,
-                                          size_t count);
 // The dylib's resolved function-pointer surface: one member per exported
 // symbol, each named after its symbol minus the "tangent_gpui_" prefix
 // (kApiSymbols in LoadGpuiBridgeDylib relies on this). Optional symbols the
 // dylib omits stay null, so every call site null-checks its member.
 struct TangentGpuiApi {
+#define TANGENT_GPUI_API_MEMBER(name) \
+  decltype(&tangent_gpui_##name) name = nullptr
   // Required (LoadGpuiBridgeDylib fails without them): the create/destroy/
   // frame/input core.
-  InitFn init = nullptr;
-  CreateWindowFn create_window = nullptr;
-  DestroyWindowFn destroy_window = nullptr;
-  WindowOnFrameFn window_on_frame = nullptr;
-  WindowHandleMouseFn window_handle_mouse = nullptr;
-  WindowHandleKeyFn window_handle_key = nullptr;
+  TANGENT_GPUI_API_MEMBER(init);
+  TANGENT_GPUI_API_MEMBER(create_window);
+  TANGENT_GPUI_API_MEMBER(destroy_window);
+  TANGENT_GPUI_API_MEMBER(window_on_frame);
+  TANGENT_GPUI_API_MEMBER(window_handle_mouse);
+  TANGENT_GPUI_API_MEMBER(window_handle_key);
   // Optional: state pushes and UI nudges degrade to no-ops when missing.
-  SetSpacesFn set_spaces = nullptr;
-  SetProfilesFn set_profiles = nullptr;
-  WindowSetTabsFn window_set_tabs = nullptr;
-  WindowSetSavedTabsFn window_set_saved_tabs = nullptr;
-  WindowSetPeekFn window_set_peek = nullptr;
-  WindowSetPeekBoundsCallbackFn window_set_peek_bounds_callback = nullptr;
-  WindowSetArchivedTabsFn window_set_archived_tabs = nullptr;
-  WindowSetReadingListFn window_set_reading_list = nullptr;
-  WindowSetActiveSpaceFn window_set_active_space = nullptr;
-  WindowSetSealedSpaceFn window_set_sealed_space = nullptr;
-  WindowSetSpaceSelectionRequestResultFn
-      window_set_space_selection_request_result = nullptr;
-  WindowSetSpaceDraftResultFn window_set_space_draft_result = nullptr;
-  WindowOpenProfileCreationFn window_open_profile_creation = nullptr;
-  WindowSetProfileCreationResultFn window_set_profile_creation_result = nullptr;
-  WindowSetSidebarWidthFn window_set_sidebar_width = nullptr;
-  WindowSetNavStateFn window_set_nav_state = nullptr;
-  WindowSetDisplayedLoadingFn window_set_displayed_loading = nullptr;
-  WindowSetZoomFn window_set_zoom = nullptr;
-  WindowSetLocalHourFn window_set_local_hour = nullptr;
-  WindowSetUrlBarColorFn window_set_url_bar_color = nullptr;
-  WindowSetFullscreenFn window_set_fullscreen = nullptr;
-  WindowSetDownloadFn window_set_download = nullptr;
-  WindowResizedFn window_resized = nullptr;
-  WindowSetScaleFn window_set_scale = nullptr;
-  WindowSetActiveFn window_set_active = nullptr;
-  WindowSetAppearanceFn window_set_appearance = nullptr;
-  VersionFn version = nullptr;
-  AbiFingerprintFn abi_fingerprint = nullptr;
-  WindowSetActiveTabFn window_set_active_tab = nullptr;
-  WindowSetUrlTextFn window_set_url_text = nullptr;
-  WindowBeginSpaceRenameFn window_begin_space_rename = nullptr;
-  WindowBeginSpaceIconPickerFn window_begin_space_icon_picker = nullptr;
-  WindowBeginSavedFolderIconPickerFn window_begin_saved_folder_icon_picker =
-      nullptr;
-  WindowOpenThemePickerFn window_open_theme_picker = nullptr;
-  WindowBeginTabRenameFn window_begin_tab_rename = nullptr;
-  WindowBeginSavedFolderRenameFn window_begin_saved_folder_rename = nullptr;
-  WindowBeginSavedTabRenameFn window_begin_saved_tab_rename = nullptr;
-  WindowOpenPaletteFn window_open_palette = nullptr;
-  WindowClosePaletteFn window_close_palette = nullptr;
-  WindowCloseTransientUiFn window_close_transient_ui = nullptr;
-  WindowSetGhostFn window_set_ghost = nullptr;
-  WindowSetRemoteActiveFn window_set_remote_active = nullptr;
-  WindowClearGhostFn window_clear_ghost = nullptr;
-  WindowSetEmptyFn window_set_empty = nullptr;
-  WindowSetContentFrameFn window_set_content_frame = nullptr;
-  WindowToggleSidebarFn window_toggle_sidebar = nullptr;
-  WindowSetPaletteSuggestionsFn window_set_palette_suggestions = nullptr;
-  WindowSetExtensionActionsFn window_set_extension_actions = nullptr;
-  WindowSetMediaFn window_set_media = nullptr;
-  WindowSetHistoryFn window_set_history = nullptr;
-  WindowSetDownloadsListFn window_set_downloads = nullptr;
+  TANGENT_GPUI_API_MEMBER(set_spaces);
+  TANGENT_GPUI_API_MEMBER(set_profiles);
+  TANGENT_GPUI_API_MEMBER(window_set_tabs);
+  TANGENT_GPUI_API_MEMBER(window_set_saved_tabs);
+  TANGENT_GPUI_API_MEMBER(window_set_peek);
+  TANGENT_GPUI_API_MEMBER(window_set_peek_bounds_callback);
+  TANGENT_GPUI_API_MEMBER(window_set_archived_tabs);
+  TANGENT_GPUI_API_MEMBER(window_set_reading_list);
+  TANGENT_GPUI_API_MEMBER(window_set_active_space);
+  TANGENT_GPUI_API_MEMBER(window_set_sealed_space);
+  TANGENT_GPUI_API_MEMBER(window_set_space_selection_request_result);
+  TANGENT_GPUI_API_MEMBER(window_set_space_draft_result);
+  TANGENT_GPUI_API_MEMBER(window_open_profile_creation);
+  TANGENT_GPUI_API_MEMBER(window_set_profile_creation_result);
+  TANGENT_GPUI_API_MEMBER(window_set_sidebar_width);
+  TANGENT_GPUI_API_MEMBER(window_set_nav_state);
+  TANGENT_GPUI_API_MEMBER(window_set_displayed_loading);
+  TANGENT_GPUI_API_MEMBER(window_set_zoom);
+  TANGENT_GPUI_API_MEMBER(window_set_local_hour);
+  TANGENT_GPUI_API_MEMBER(window_set_url_bar_color);
+  TANGENT_GPUI_API_MEMBER(window_set_fullscreen);
+  TANGENT_GPUI_API_MEMBER(window_set_download);
+  TANGENT_GPUI_API_MEMBER(window_resized);
+  TANGENT_GPUI_API_MEMBER(window_set_scale);
+  TANGENT_GPUI_API_MEMBER(window_set_active);
+  TANGENT_GPUI_API_MEMBER(window_set_appearance);
+  TANGENT_GPUI_API_MEMBER(version);
+  TANGENT_GPUI_API_MEMBER(abi_fingerprint);
+  TANGENT_GPUI_API_MEMBER(window_set_active_tab);
+  TANGENT_GPUI_API_MEMBER(window_set_url_text);
+  TANGENT_GPUI_API_MEMBER(window_begin_space_rename);
+  TANGENT_GPUI_API_MEMBER(window_begin_space_icon_picker);
+  TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_icon_picker);
+  TANGENT_GPUI_API_MEMBER(window_open_theme_picker);
+  TANGENT_GPUI_API_MEMBER(window_begin_tab_rename);
+  TANGENT_GPUI_API_MEMBER(window_begin_saved_folder_rename);
+  TANGENT_GPUI_API_MEMBER(window_begin_saved_tab_rename);
+  TANGENT_GPUI_API_MEMBER(window_open_palette);
+  TANGENT_GPUI_API_MEMBER(window_close_palette);
+  TANGENT_GPUI_API_MEMBER(window_close_transient_ui);
+  TANGENT_GPUI_API_MEMBER(window_set_ghost);
+  TANGENT_GPUI_API_MEMBER(window_set_remote_active);
+  TANGENT_GPUI_API_MEMBER(window_clear_ghost);
+  TANGENT_GPUI_API_MEMBER(window_set_empty);
+  TANGENT_GPUI_API_MEMBER(window_set_content_frame);
+  TANGENT_GPUI_API_MEMBER(window_toggle_sidebar);
+  TANGENT_GPUI_API_MEMBER(window_set_palette_suggestions);
+  TANGENT_GPUI_API_MEMBER(window_set_extension_actions);
+  TANGENT_GPUI_API_MEMBER(window_set_media);
+  TANGENT_GPUI_API_MEMBER(window_set_history);
+  TANGENT_GPUI_API_MEMBER(window_set_downloads);
+#undef TANGENT_GPUI_API_MEMBER
 };
 
 void* g_dylib_handle = nullptr;
@@ -791,11 +475,11 @@ void HostViewForwardMouse(TangentGpuiHostView* view,
   uint32_t click_count = 0;
   double delta_x = 0;
   double delta_y = 0;
-  if (kind == kMouseDown || kind == kMouseUp) {
+  if (kind == TANGENT_MOUSE_DOWN || kind == TANGENT_MOUSE_UP) {
     click_count = static_cast<uint32_t>([event clickCount]);
-  } else if (kind == kMouseMove && button != UINT32_MAX) {
+  } else if (kind == TANGENT_MOUSE_MOVE && button != UINT32_MAX) {
     click_count = 1;  // drag: tells GPUI which button is held
-  } else if (kind == kMouseScroll || kind == kGpuiScrollKindBegan ||
+  } else if (kind == TANGENT_MOUSE_SCROLL || kind == kGpuiScrollKindBegan ||
              kind == kGpuiScrollKindEnded || kind == kGpuiScrollKindMomentum) {
     delta_x = [event scrollingDeltaX];
     delta_y = [event scrollingDeltaY];
@@ -1020,7 +704,7 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0xde41ee99745787a0ull, 0xff49981e1efd703full, 0x0aeca1ab0467dedcull,
+        0xde41ee99745787a0ull, 0xff49981e1efd703full,
         0x7b21585720c8c8c9ull, 0x6bcd8b3633713f23ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
@@ -1038,100 +722,100 @@ bool LoadGpuiBridgeDylib() {
 #define TANGENT_ABI_FIELD(type, field) \
   fold(offsetof(type, field));         \
   fold(AbiFingerprintType<decltype(type::field)>::value)
-    TANGENT_ABI_STRUCT(FFITabInfo);
-    TANGENT_ABI_FIELD(FFITabInfo, id);
-    TANGENT_ABI_FIELD(FFITabInfo, title);
-    TANGENT_ABI_FIELD(FFITabInfo, url);
-    TANGENT_ABI_FIELD(FFITabInfo, favicon_url);
-    TANGENT_ABI_FIELD(FFITabInfo, favicon_png);
-    TANGENT_ABI_FIELD(FFITabInfo, favicon_png_len);
-    TANGENT_ABI_FIELD(FFITabInfo, is_pinned);
-    TANGENT_ABI_FIELD(FFITabInfo, is_loading);
-    TANGENT_ABI_FIELD(FFITabInfo, is_audible);
-    TANGENT_ABI_FIELD(FFITabInfo, is_muted);
-    TANGENT_ABI_FIELD(FFITabInfo, split_group);
-    TANGENT_ABI_FIELD(FFITabInfo, is_reader);
-    TANGENT_ABI_FIELD(FFITabInfo, space_id);
-    TANGENT_ABI_FIELD(FFITabInfo, profile_key);
-    TANGENT_ABI_STRUCT(FFISpaceInfo);
-    TANGENT_ABI_FIELD(FFISpaceInfo, id);
-    TANGENT_ABI_FIELD(FFISpaceInfo, name);
-    TANGENT_ABI_FIELD(FFISpaceInfo, icon);
-    TANGENT_ABI_FIELD(FFISpaceInfo, profile_id);
-    TANGENT_ABI_FIELD(FFISpaceInfo, profile_name);
-    TANGENT_ABI_FIELD(FFISpaceInfo, seed_colors);
-    TANGENT_ABI_FIELD(FFISpaceInfo, grain);
-    TANGENT_ABI_FIELD(FFISpaceInfo, appearance);
-    TANGENT_ABI_FIELD(FFISpaceInfo, translucency);
-    TANGENT_ABI_STRUCT(FFISavedTabInfo);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, id);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, title);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, url);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, favicon_png);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, favicon_png_len);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, space_id);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, tab_id);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, is_favorite);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, favorite_index);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, is_folder);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, depth);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, icon);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, profile_key);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, has_peek);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, peek_is_loading);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, peek_favicon_png);
-    TANGENT_ABI_FIELD(FFISavedTabInfo, peek_favicon_png_len);
-    TANGENT_ABI_STRUCT(FFIPeekInfo);
-    TANGENT_ABI_FIELD(FFIPeekInfo, generation);
-    TANGENT_ABI_FIELD(FFIPeekInfo, anchor_tab_id);
-    TANGENT_ABI_FIELD(FFIPeekInfo, peek_tab_id);
-    TANGENT_ABI_FIELD(FFIPeekInfo, profile_key);
-    TANGENT_ABI_FIELD(FFIPeekInfo, title);
-    TANGENT_ABI_FIELD(FFIPeekInfo, url);
-    TANGENT_ABI_FIELD(FFIPeekInfo, favicon_png);
-    TANGENT_ABI_FIELD(FFIPeekInfo, favicon_png_len);
-    TANGENT_ABI_FIELD(FFIPeekInfo, is_loading);
-    TANGENT_ABI_FIELD(FFIPeekInfo, is_audible);
-    TANGENT_ABI_FIELD(FFIPeekInfo, is_muted);
-    TANGENT_ABI_STRUCT(FFIArchivedTabInfo);
-    TANGENT_ABI_FIELD(FFIArchivedTabInfo, title);
-    TANGENT_ABI_FIELD(FFIArchivedTabInfo, url);
-    TANGENT_ABI_FIELD(FFIArchivedTabInfo, favicon_png);
-    TANGENT_ABI_FIELD(FFIArchivedTabInfo, favicon_png_len);
-    TANGENT_ABI_STRUCT(FFIReadingListEntry);
-    TANGENT_ABI_FIELD(FFIReadingListEntry, url);
-    TANGENT_ABI_FIELD(FFIReadingListEntry, title);
-    TANGENT_ABI_FIELD(FFIReadingListEntry, is_read);
-    TANGENT_ABI_FIELD(FFIReadingListEntry, added_time_unix_sec);
-    TANGENT_ABI_STRUCT(FFIPaletteSuggestion);
-    TANGENT_ABI_FIELD(FFIPaletteSuggestion, title);
-    TANGENT_ABI_FIELD(FFIPaletteSuggestion, url);
-    TANGENT_ABI_FIELD(FFIPaletteSuggestion, kind);
-    TANGENT_ABI_STRUCT(FFIExtensionActionInfo);
-    TANGENT_ABI_FIELD(FFIExtensionActionInfo, id);
-    TANGENT_ABI_FIELD(FFIExtensionActionInfo, title);
-    TANGENT_ABI_FIELD(FFIExtensionActionInfo, icon_png);
-    TANGENT_ABI_FIELD(FFIExtensionActionInfo, icon_png_len);
-    TANGENT_ABI_FIELD(FFIExtensionActionInfo, badge);
-    TANGENT_ABI_FIELD(FFIExtensionActionInfo, has_popup);
-    TANGENT_ABI_FIELD(FFIExtensionActionInfo, pinned);
-    TANGENT_ABI_STRUCT(FFIHistoryEntry);
-    TANGENT_ABI_FIELD(FFIHistoryEntry, url);
-    TANGENT_ABI_FIELD(FFIHistoryEntry, title);
-    TANGENT_ABI_FIELD(FFIHistoryEntry, host);
-    TANGENT_ABI_FIELD(FFIHistoryEntry, visit_time_unix_sec);
-    TANGENT_ABI_STRUCT(FFIDownloadRow);
-    TANGENT_ABI_FIELD(FFIDownloadRow, filename);
-    TANGENT_ABI_FIELD(FFIDownloadRow, kind);
-    TANGENT_ABI_FIELD(FFIDownloadRow, host);
-    TANGENT_ABI_FIELD(FFIDownloadRow, path);
-    TANGENT_ABI_FIELD(FFIDownloadRow, time_unix_sec);
-    TANGENT_ABI_FIELD(FFIDownloadRow, id);
-    TANGENT_ABI_FIELD(FFIDownloadRow, icon_png);
-    TANGENT_ABI_FIELD(FFIDownloadRow, icon_png_len);
-    TANGENT_ABI_STRUCT(FFIProfileInfo);
-    TANGENT_ABI_FIELD(FFIProfileInfo, key);
-    TANGENT_ABI_FIELD(FFIProfileInfo, name);
+    TANGENT_ABI_STRUCT(TangentTabInfo);
+    TANGENT_ABI_FIELD(TangentTabInfo, id);
+    TANGENT_ABI_FIELD(TangentTabInfo, title);
+    TANGENT_ABI_FIELD(TangentTabInfo, url);
+    TANGENT_ABI_FIELD(TangentTabInfo, favicon_url);
+    TANGENT_ABI_FIELD(TangentTabInfo, favicon_png);
+    TANGENT_ABI_FIELD(TangentTabInfo, favicon_png_len);
+    TANGENT_ABI_FIELD(TangentTabInfo, is_pinned);
+    TANGENT_ABI_FIELD(TangentTabInfo, is_loading);
+    TANGENT_ABI_FIELD(TangentTabInfo, is_audible);
+    TANGENT_ABI_FIELD(TangentTabInfo, is_muted);
+    TANGENT_ABI_FIELD(TangentTabInfo, split_group);
+    TANGENT_ABI_FIELD(TangentTabInfo, is_reader);
+    TANGENT_ABI_FIELD(TangentTabInfo, space_id);
+    TANGENT_ABI_FIELD(TangentTabInfo, profile_key);
+    TANGENT_ABI_STRUCT(TangentSpaceInfo);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, id);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, name);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, icon);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, profile_id);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, profile_name);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, seed_colors);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, grain);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, appearance);
+    TANGENT_ABI_FIELD(TangentSpaceInfo, translucency);
+    TANGENT_ABI_STRUCT(TangentSavedTabInfo);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, id);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, title);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, url);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, favicon_png);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, favicon_png_len);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, space_id);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, tab_id);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, is_favorite);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, favorite_index);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, is_folder);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, depth);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, icon);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, profile_key);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, has_peek);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, peek_is_loading);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, peek_favicon_png);
+    TANGENT_ABI_FIELD(TangentSavedTabInfo, peek_favicon_png_len);
+    TANGENT_ABI_STRUCT(TangentPeekInfo);
+    TANGENT_ABI_FIELD(TangentPeekInfo, generation);
+    TANGENT_ABI_FIELD(TangentPeekInfo, anchor_tab_id);
+    TANGENT_ABI_FIELD(TangentPeekInfo, peek_tab_id);
+    TANGENT_ABI_FIELD(TangentPeekInfo, profile_key);
+    TANGENT_ABI_FIELD(TangentPeekInfo, title);
+    TANGENT_ABI_FIELD(TangentPeekInfo, url);
+    TANGENT_ABI_FIELD(TangentPeekInfo, favicon_png);
+    TANGENT_ABI_FIELD(TangentPeekInfo, favicon_png_len);
+    TANGENT_ABI_FIELD(TangentPeekInfo, is_loading);
+    TANGENT_ABI_FIELD(TangentPeekInfo, is_audible);
+    TANGENT_ABI_FIELD(TangentPeekInfo, is_muted);
+    TANGENT_ABI_STRUCT(TangentArchivedTabInfo);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, title);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, url);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, favicon_png);
+    TANGENT_ABI_FIELD(TangentArchivedTabInfo, favicon_png_len);
+    TANGENT_ABI_STRUCT(TangentReadingListEntryInfo);
+    TANGENT_ABI_FIELD(TangentReadingListEntryInfo, url);
+    TANGENT_ABI_FIELD(TangentReadingListEntryInfo, title);
+    TANGENT_ABI_FIELD(TangentReadingListEntryInfo, is_read);
+    TANGENT_ABI_FIELD(TangentReadingListEntryInfo, added_time_unix_sec);
+    TANGENT_ABI_STRUCT(TangentPaletteSuggestion);
+    TANGENT_ABI_FIELD(TangentPaletteSuggestion, title);
+    TANGENT_ABI_FIELD(TangentPaletteSuggestion, url);
+    TANGENT_ABI_FIELD(TangentPaletteSuggestion, kind);
+    TANGENT_ABI_STRUCT(TangentExtensionActionInfo);
+    TANGENT_ABI_FIELD(TangentExtensionActionInfo, id);
+    TANGENT_ABI_FIELD(TangentExtensionActionInfo, title);
+    TANGENT_ABI_FIELD(TangentExtensionActionInfo, icon_png);
+    TANGENT_ABI_FIELD(TangentExtensionActionInfo, icon_png_len);
+    TANGENT_ABI_FIELD(TangentExtensionActionInfo, badge);
+    TANGENT_ABI_FIELD(TangentExtensionActionInfo, has_popup);
+    TANGENT_ABI_FIELD(TangentExtensionActionInfo, pinned);
+    TANGENT_ABI_STRUCT(TangentHistoryEntryInfo);
+    TANGENT_ABI_FIELD(TangentHistoryEntryInfo, url);
+    TANGENT_ABI_FIELD(TangentHistoryEntryInfo, title);
+    TANGENT_ABI_FIELD(TangentHistoryEntryInfo, host);
+    TANGENT_ABI_FIELD(TangentHistoryEntryInfo, visit_time_unix_sec);
+    TANGENT_ABI_STRUCT(TangentDownloadRowInfo);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, filename);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, kind);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, host);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, path);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, time_unix_sec);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, id);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, icon_png);
+    TANGENT_ABI_FIELD(TangentDownloadRowInfo, icon_png_len);
+    TANGENT_ABI_STRUCT(TangentProfileInfo);
+    TANGENT_ABI_FIELD(TangentProfileInfo, key);
+    TANGENT_ABI_FIELD(TangentProfileInfo, name);
 #undef TANGENT_ABI_FIELD
 #undef TANGENT_ABI_STRUCT
     const uint64_t actual = g_api.abi_fingerprint();
@@ -1828,31 +1512,31 @@ bool ForwardMouseEventGpuiMac(uintptr_t handle, const ui::MouseEvent& event) {
   uint32_t click_count = static_cast<uint32_t>(event.GetClickCount());
   switch (event.type()) {
     case ui::EventType::kMousePressed:
-      kind = kMouseDown;
+      kind = TANGENT_MOUSE_DOWN;
       break;
     case ui::EventType::kMouseReleased:
-      kind = kMouseUp;
+      kind = TANGENT_MOUSE_UP;
       break;
     case ui::EventType::kMouseDragged:
       // GetClickCount() is only filled for press/release; the Rust side
       // reads (button, click_count>0) as "this button is HELD during the
       // move". Without this a drag forwards as a buttonless hover move and
       // GPUI can never track it. (The Obj-C palette path already does this.)
-      kind = kMouseMove;
+      kind = TANGENT_MOUSE_MOVE;
       click_count = 1;
       break;
     case ui::EventType::kMouseMoved:
-      kind = kMouseMove;
+      kind = TANGENT_MOUSE_MOVE;
       break;
     case ui::EventType::kMousewheel: {
-      kind = kMouseScroll;
+      kind = TANGENT_MOUSE_SCROLL;
       const ui::MouseWheelEvent& wheel = *event.AsMouseWheelEvent();
       delta_x = wheel.x_offset();
       delta_y = wheel.y_offset();
       break;
     }
     case ui::EventType::kMouseExited:
-      kind = kMouseExited;
+      kind = TANGENT_MOUSE_EXITED;
       break;
     default:
       return false;
@@ -1983,10 +1667,10 @@ void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
     profile_keys.push_back(tab.profile_key);
   }
 
-  std::vector<FFITabInfo> ffi_tabs;
+  std::vector<TangentTabInfo> ffi_tabs;
   ffi_tabs.reserve(tabs.size());
   for (size_t i = 0; i < tabs.size(); i++) {
-    FFITabInfo ffi_tab;
+    TangentTabInfo ffi_tab;
     std::copy(tabs[i].id.begin(), tabs[i].id.end(), ffi_tab.id);
     ffi_tab.title = titles[i].c_str();
     ffi_tab.url = urls[i].c_str();
@@ -2021,10 +1705,10 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces) {
     return;
   }
 
-  std::vector<FFISpaceInfo> ffi_spaces;
+  std::vector<TangentSpaceInfo> ffi_spaces;
   ffi_spaces.reserve(spaces.size());
   for (const auto& space : spaces) {
-    FFISpaceInfo ffi_space;
+    TangentSpaceInfo ffi_space;
     std::copy(space.id.begin(), space.id.end(), ffi_space.id);
     ffi_space.name = space.name.c_str();
     ffi_space.icon = space.icon.c_str();
@@ -2052,7 +1736,7 @@ void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
   if (!g_api.set_profiles) {
     return;
   }
-  std::vector<FFIProfileInfo> ffi_profiles;
+  std::vector<TangentProfileInfo> ffi_profiles;
   ffi_profiles.reserve(profiles.size());
   for (const auto& profile : profiles) {
     ffi_profiles.push_back({profile.key.c_str(), profile.name.c_str()});
@@ -2091,10 +1775,10 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
     profile_keys.push_back(tab.profile_key);
   }
 
-  std::vector<FFISavedTabInfo> ffi_tabs;
+  std::vector<TangentSavedTabInfo> ffi_tabs;
   ffi_tabs.reserve(tabs.size());
   for (size_t i = 0; i < tabs.size(); i++) {
-    FFISavedTabInfo ffi_tab;
+    TangentSavedTabInfo ffi_tab;
     std::copy(tabs[i].id.begin(), tabs[i].id.end(), ffi_tab.id);
     ffi_tab.title = titles[i].c_str();
     ffi_tab.url = urls[i].c_str();
@@ -2136,7 +1820,7 @@ void SetPeekGpuiMac(uintptr_t handle,
   }
   CHECK_NE(peek->generation, 0u);
   CHECK(!peek->profile_key.empty());
-  FFIPeekInfo ffi{};
+  TangentPeekInfo ffi{};
   ffi.generation = peek->generation;
   std::copy(peek->anchor_tab_id.begin(), peek->anchor_tab_id.end(),
             ffi.anchor_tab_id);
@@ -2168,10 +1852,10 @@ void SetArchivedTabsGpuiMac(uintptr_t handle,
     titles.push_back(tab.title);
     urls.push_back(tab.url);
   }
-  std::vector<FFIArchivedTabInfo> ffi_tabs;
+  std::vector<TangentArchivedTabInfo> ffi_tabs;
   ffi_tabs.reserve(tabs.size());
   for (size_t i = 0; i < tabs.size(); i++) {
-    FFIArchivedTabInfo ffi_tab;
+    TangentArchivedTabInfo ffi_tab;
     ffi_tab.title = titles[i].c_str();
     ffi_tab.url = urls[i].c_str();
     ffi_tab.favicon_png =
@@ -2199,10 +1883,10 @@ void SetReadingListGpuiMac(
     urls.push_back(entry.url);
     titles.push_back(entry.title);
   }
-  std::vector<FFIReadingListEntry> ffi_entries;
+  std::vector<TangentReadingListEntryInfo> ffi_entries;
   ffi_entries.reserve(entries.size());
   for (size_t i = 0; i < entries.size(); i++) {
-    FFIReadingListEntry ffi_entry;
+    TangentReadingListEntryInfo ffi_entry;
     ffi_entry.url = urls[i].c_str();
     ffi_entry.title = titles[i].c_str();
     ffi_entry.is_read = entries[i].is_read;
@@ -2468,10 +2152,10 @@ void SetPaletteSuggestionsGpuiMac(
     urls.push_back(suggestion.url);
   }
 
-  std::vector<FFIPaletteSuggestion> ffi_items;
+  std::vector<TangentPaletteSuggestion> ffi_items;
   ffi_items.reserve(suggestions.size());
   for (size_t i = 0; i < suggestions.size(); i++) {
-    FFIPaletteSuggestion item;
+    TangentPaletteSuggestion item;
     item.title = titles[i].c_str();
     item.url = urls[i].c_str();
     item.kind = suggestions[i].kind;
@@ -2503,10 +2187,10 @@ void SetHistoryGpuiMac(uintptr_t handle,
     titles.push_back(entry.title);
     hosts.push_back(entry.host);
   }
-  std::vector<FFIHistoryEntry> ffi_entries;
+  std::vector<TangentHistoryEntryInfo> ffi_entries;
   ffi_entries.reserve(entries.size());
   for (size_t i = 0; i < entries.size(); i++) {
-    FFIHistoryEntry ffi_entry;
+    TangentHistoryEntryInfo ffi_entry;
     ffi_entry.url = urls[i].c_str();
     ffi_entry.title = titles[i].c_str();
     ffi_entry.host = hosts[i].c_str();
@@ -2550,10 +2234,10 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
     icon_pngs.push_back(row.icon_png.empty() ? DownloadRowIconPng(row.path)
                                              : row.icon_png);
   }
-  std::vector<FFIDownloadRow> ffi_rows;
+  std::vector<TangentDownloadRowInfo> ffi_rows;
   ffi_rows.reserve(rows.size());
   for (size_t i = 0; i < rows.size(); i++) {
-    FFIDownloadRow ffi_row;
+    TangentDownloadRowInfo ffi_row;
     ffi_row.filename = filenames[i].c_str();
     ffi_row.kind = kinds[i].c_str();
     ffi_row.host = hosts[i].c_str();
@@ -2592,10 +2276,10 @@ void SetExtensionActionsGpuiMac(
     badges.push_back(action.badge);
   }
 
-  std::vector<FFIExtensionActionInfo> ffi_actions;
+  std::vector<TangentExtensionActionInfo> ffi_actions;
   ffi_actions.reserve(actions.size());
   for (size_t i = 0; i < actions.size(); i++) {
-    FFIExtensionActionInfo ffi_action;
+    TangentExtensionActionInfo ffi_action;
     ffi_action.id = ids[i].c_str();
     ffi_action.title = titles[i].c_str();
     ffi_action.icon_png =

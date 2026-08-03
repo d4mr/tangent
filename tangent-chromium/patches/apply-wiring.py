@@ -1767,6 +1767,15 @@ EDITS = [
     ),
     (
         "chrome/browser/ui/BUILD.gn",
+        '    include_dirs = [ "$target_gen_dir" ]\n',
+        '    include_dirs = [\n'
+        '      "$target_gen_dir",\n'
+        '      get_path_info("//", "abspath") + "/../../tangent-ui/include",\n'
+        '    ]\n',
+        "tangent-ui/include",
+    ),
+    (
+        "chrome/browser/ui/BUILD.gn",
         '      "//tangent/browser/ui/views/tangent_browser_view_mac.mm",\n',
         '      "//tangent/browser/ui/views/tangent_browser_view_mac.mm",\n'
         '      "//tangent/browser/ui/views/tangent_content_frame_capturer.cc",\n'
