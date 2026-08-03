@@ -2749,8 +2749,13 @@ mod draft_presentation_tests {
                 });
                 let resolved = Theme::resolve(&controller.draft().unwrap().theme);
                 let island = page_card_surface(&resolved, PageCardSurface::Glass);
-                let strip = page_card_surface(&resolved, PageCardSurface::Glass);
-                assert_eq!(strip, island);
+                // An `assert_eq!` between two identical calls to this same
+                // pure function used to stand here. It could only have failed
+                // if `page_card_surface` were non-deterministic, and it proved
+                // nothing about landing and draft agreeing -- that they agree
+                // is structural (both call sites pass `Glass`), not something
+                // a second call can witness. The assertions below are what
+                // actually constrain the resolved value.
                 // The card is the PLATE, deliberately not frame_base: with the
                 // same colour an empty page would have no visible boundary
                 // against the sidebar.

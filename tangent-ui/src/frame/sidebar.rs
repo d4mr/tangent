@@ -3358,7 +3358,7 @@ mod row_title_role_tests {
     use std::sync::Arc;
 
     #[test]
-    fn equivalent_saved_and_today_title_states_choose_the_same_role() {
+    fn row_title_role_ranks_active_over_viewed_elsewhere_over_dormant() {
         assert_eq!(
             row_title_role(true, true, true),
             InkRole::RowTitleActive,
@@ -3370,10 +3370,16 @@ mod row_title_role_tests {
         );
         assert_eq!(row_title_role(false, true, false), InkRole::RowTitleDormant);
 
-        let loaded_saved = row_title_role(false, false, false);
-        let inactive_today = row_title_role(false, false, false);
-        assert_eq!(loaded_saved, InkRole::RowTitleInactive);
-        assert_eq!(loaded_saved, inactive_today);
+        // A loaded Saved row and an inactive Today row present the SAME three
+        // facts, so they land on the same role. The old body proved this by
+        // calling this pure function twice with identical arguments and
+        // asserting the results matched -- a tautology. That Saved and Today
+        // agree is structural: there is one gateway, and both call it. What is
+        // worth asserting is the role that gateway returns.
+        assert_eq!(
+            row_title_role(false, false, false),
+            InkRole::RowTitleInactive
+        );
     }
 
     #[test]
