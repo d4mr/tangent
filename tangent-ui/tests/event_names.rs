@@ -117,9 +117,15 @@ fn event_names_header_is_current() {
     let expected = generate_header(&variants);
     let path = header_path();
 
+    // Regeneration is a TOOL invocation, not a passing test. It always fails in
+    // update mode, so a green run always means "verified", whatever the
+    // environment holds.
     if std::env::var_os("UPDATE_EVENT_NAMES").is_some() {
         std::fs::write(&path, &expected).expect("write event names header");
-        return;
+        panic!(
+            "regenerated {}; re-run WITHOUT UPDATE_EVENT_NAMES to verify it",
+            path.display()
+        );
     }
 
     let actual = std::fs::read_to_string(&path).unwrap_or_default();

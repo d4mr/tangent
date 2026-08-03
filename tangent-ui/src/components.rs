@@ -72,8 +72,12 @@ fn scale_factor() -> f32 {
 /// The mask matching the recorded scale, so one texel covers one device pixel.
 /// Scales beyond 3x clamp to the 3x asset rather than falling back to 1x,
 /// which would be the blurriest possible answer on the sharpest display.
+fn grain_index(scale_factor: f32) -> usize {
+    (scale_factor.round() as usize).clamp(1, 3) - 1
+}
+
 fn grain_image(scale_factor: f32) -> Arc<Image> {
-    let index = (scale_factor.round() as usize).clamp(1, 3) - 1;
+    let index = grain_index(scale_factor);
     GRAIN_IMAGES.with(|slot| {
         slot.borrow_mut()[index]
             .get_or_insert_with(|| {
@@ -1762,10 +1766,14 @@ mod grain_tests {
 
     #[test]
     fn scale_selection_clamps_instead_of_falling_back_to_blurriest() {
+        // This test recomputed the production expression inside itself and
+        // compared it to its own table, so it passed for ANY production
+        // formula -- including the wrap-around it is named after. It now calls
+        // the production function.
+        //
         // A 4x display must get the 3x asset, not wrap around to 1x.
         for (scale, expect_index) in [(1.0f32, 0usize), (2.0, 1), (2.4, 1), (3.0, 2), (4.0, 2)] {
-            let index = (scale.round() as usize).clamp(1, 3) - 1;
-            assert_eq!(index, expect_index, "scale {scale}");
+            assert_eq!(grain_index(scale), expect_index, "scale {scale}");
         }
     }
 }
