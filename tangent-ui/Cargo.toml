@@ -13,10 +13,6 @@ build = "build.rs"
 crate-type = ["cdylib", "staticlib", "rlib"]
 name = "tangent_ui"
 
-[[bin]]
-name = "tangent-ui-dev"
-path = "src/bin/dev.rs"
-
 [dependencies]
 gpui = { path = "../gpui-fork/crates/gpui" }
 gpui-component = { path = "../gpui-component/crates/ui" }

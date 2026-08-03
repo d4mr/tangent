@@ -602,28 +602,6 @@ pub fn worst_case_lc(surface_l: f32, alpha: f32, ink_l: f32) -> f32 {
     worst
 }
 
-/// Minimum surface opacity that keeps `ink_l` at |Lc| >= `lc_required` over
-/// EVERY backdrop — the contrast-derived alpha floor for a glass surface.
-/// Returns 1.0 when even the opaque surface fails (the caller must then keep
-/// the surface opaque; no amount of glass is safe under this ink). Monotone
-/// bisection: raising alpha pins the effective background to the surface, so
-/// worst-case contrast is non-decreasing in alpha.
-pub fn min_alpha_for_contrast(surface_l: f32, ink_l: f32, lc_required: f32) -> f32 {
-    if worst_case_lc(surface_l, 1.0, ink_l) < lc_required {
-        return 1.0;
-    }
-    let (mut lo, mut hi) = (0.0_f32, 1.0_f32);
-    for _ in 0..24 {
-        let mid = (lo + hi) * 0.5;
-        if worst_case_lc(surface_l, mid, ink_l) >= lc_required {
-            hi = mid;
-        } else {
-            lo = mid;
-        }
-    }
-    hi
-}
-
 // --- Accent ------------------------------------------------------------------
 
 /// The space's identity color for focus rings / active dot / Save button: the
@@ -1006,30 +984,22 @@ mod tests {
         assert!(lc_approx(1.0, 0.0) < -95.0);
     }
 
-    /// The floor is exactly the alpha where the worst backdrop stops
-    /// breaking the ink, it is monotone in the demanded contrast, and a
-    /// surface whose OWN color fails the ink returns 1.0 (no safe glass).
+    /// A glass surface is only as legible as its WORST backdrop: raising
+    /// alpha pins the effective background to the surface, so worst-case
+    /// contrast is non-decreasing in alpha, and ink that lands inside the
+    /// reachable range has no worst case at all.
     #[test]
-    fn min_alpha_floor_bounds_worst_case() {
+    fn worst_case_lc_is_monotone_in_alpha_and_zero_inside_the_range() {
         let ink_light = l_of_srgb_grey(0.95); // theme text_primary, dark ramp
-        let ink_dark = l_of_srgb_grey(0.10); // theme text_primary, light ramp
 
-        // Midnight-like dark surface under light ink: a real floor in (0, 1).
-        let floor = min_alpha_for_contrast(0.22, ink_light, LC_NORMAL_TEXT);
-        assert!(floor > 0.05 && floor < 1.0, "floor {floor}");
-        // At the floor the worst case passes; just below it fails.
-        assert!(worst_case_lc(0.22, floor, ink_light) >= LC_NORMAL_TEXT - 0.1);
-        assert!(worst_case_lc(0.22, floor - 0.02, ink_light) < LC_NORMAL_TEXT);
-        // Asking for more contrast can only raise the floor.
-        assert!(min_alpha_for_contrast(0.22, ink_light, 75.0) >= floor);
-
-        // Light-paper surface under dark ink: floors high — light glass is
-        // intrinsically bounded by a black desktop behind it.
-        let light_floor = min_alpha_for_contrast(0.90, ink_dark, LC_NORMAL_TEXT);
-        assert!(light_floor > floor, "light {light_floor} <= dark {floor}");
-
-        // Dark ink over a dark surface can never pass: floor pegs at 1.
-        assert_eq!(min_alpha_for_contrast(0.22, ink_dark, LC_NORMAL_TEXT), 1.0);
+        // Monotone in alpha over a midnight-like dark surface.
+        let mut previous = worst_case_lc(0.22, 0.0, ink_light);
+        for step in 1..=10 {
+            let alpha = step as f32 / 10.0;
+            let lc = worst_case_lc(0.22, alpha, ink_light);
+            assert!(lc >= previous, "alpha {alpha}: {lc} < {previous}");
+            previous = lc;
+        }
 
         // Ink inside the effective range zeroes the worst case.
         assert_eq!(worst_case_lc(0.5, 0.2, 0.55), 0.0);

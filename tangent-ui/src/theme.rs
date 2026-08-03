@@ -497,14 +497,10 @@ pub struct Theme {
     /// single Hsla is required: the island corner ring, edge strips against
     /// a solid frame, fallbacks.
     pub frame_base: Hsla,
-    /// Top strip over the content area (== the top of the gradient).
-    pub top_bar_bg: Hsla,
     /// The URL strip when it reads as the TOP OF THE VIEWPORT: a neutral
     /// page-top color, not a frame color: white in light, a typical dark-page
     /// tone in dark.
     pub viewport_top_bg: Hsla,
-    /// Bottom/right edge strips (== the bottom of the gradient).
-    pub edge_bg: Hsla,
     /// RESOLVED noise-overlay strength for `components::grain_overlay` (which
     /// multiplies it by its 0.30 legacy max): already through the perceptual
     /// ramp — `(0.13/0.30)·g^1.4` — NOT the stored detent `g` (that lives in
@@ -891,13 +887,11 @@ impl Theme {
             appearance: input.appearance,
             translucency,
             palette_tint_alpha,
-            top_bar_bg: frame_stops[0],
             viewport_top_bg: if input.appearance == Appearance::Light {
                 hsla(0.0, 0.0, 1.0, frame_alpha)
             } else {
                 hsla(0.0, 0.0, 0.125, frame_alpha)
             },
-            edge_bg: *frame_stops.last().expect("non-empty"),
             frame_stops,
             frame_offsets,
             frame_base,
@@ -1005,9 +999,7 @@ impl Theme {
             from.palette_tint_alpha + (to.palette_tint_alpha - from.palette_tint_alpha) * t;
         // Surfaces.
         out.frame_base = lerp_hsla(from.frame_base, to.frame_base, t);
-        out.top_bar_bg = lerp_hsla(from.top_bar_bg, to.top_bar_bg, t);
         out.viewport_top_bg = lerp_hsla(from.viewport_top_bg, to.viewport_top_bg, t);
-        out.edge_bg = lerp_hsla(from.edge_bg, to.edge_bg, t);
         out.grain = from.grain + (to.grain - from.grain) * t;
         // Panels & inputs.
         out.palette_bg = lerp_hsla(from.palette_bg, to.palette_bg, t);
@@ -1250,20 +1242,6 @@ impl Theme {
     fn slice_background(&self, a: f32, b: f32, offsets: &[f32]) -> Background {
         let [(color0, p0), (color1, p1)] = self.slice_stops(a, b, offsets);
         vertical_gradient((color0, p0), (color1, p1))
-    }
-
-    /// Tangent's XS elevation token: a one-step lift with no ambient layer or
-    /// spread. Geometry comes from the spacing scale (2px blur, 1px y offset);
-    /// strength is a restrained 0.16 of the appearance-resolved shadow tint.
-    /// It is deliberately independent of [`Theme::translucency`].
-    pub fn shadow_xs(&self) -> BoxShadow {
-        BoxShadow {
-            color: self.shadow_color.alpha(self.shadow_color.a * 0.16),
-            offset: point(Pixels::default(), self.space.xs / 2.0),
-            blur_radius: self.space.xs,
-            spread_radius: Pixels::default(),
-            inset: false,
-        }
     }
 
     pub fn island_shadow(&self) -> Vec<BoxShadow> {
@@ -2056,8 +2034,6 @@ mod tests {
         assert_hexish(theme.frame_base, "#12092e");
         assert_eq!(theme.frame_stops.len(), 1);
         assert_hexish(theme.frame_stops[0], "#12092e");
-        assert_hexish(theme.top_bar_bg, "#12092e");
-        assert_hexish(theme.edge_bg, "#12092e");
         assert_eq!(theme.frame_offsets, vec![0.0]);
         assert_hexish(theme.accent, "#a199e7");
         assert_eq!(theme.grain, 0.0);
