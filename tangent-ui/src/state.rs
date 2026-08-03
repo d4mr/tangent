@@ -62,6 +62,10 @@ impl TabTarget {
     pub(crate) fn uuid(&self) -> Uuid {
         self.tab_id
     }
+
+    pub(crate) fn profile_key(&self) -> &str {
+        self.profile.as_str()
+    }
 }
 
 impl Serialize for TabTarget {
@@ -206,6 +210,20 @@ pub type ContentBoundsCallback = extern "C" fn(
     corner_radius: i32,
 );
 
+/// `(x, y, width, height, corner_radius)` in window space -- the shape every
+/// viewport geometry report carries across the FFI.
+pub type ViewportRect = (i32, i32, i32, i32, i32);
+
+/// Reports unconditional chrome-owned Peek geometry for this viewport.
+pub type PeekBoundsCallback = extern "C" fn(
+    user_data: *mut c_void,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    corner_radius: i32,
+);
+
 #[derive(Clone, Debug)]
 pub struct Tab {
     pub key: TabKey,
@@ -294,12 +312,31 @@ pub struct SavedTab {
     /// space folder. Combined with the flat depth-first push order this
     /// fully encodes the tree (parent = nearest preceding row one level up).
     pub depth: u8,
+    /// Pushed row-domain Peek facts. Rust never correlates a separate Peek
+    /// list with favourites to derive these values.
+    pub has_peek: bool,
+    pub peek_is_loading: bool,
+    pub peek_favicon_png: Option<Arc<Vec<u8>>>,
 }
 
 impl SavedTab {
     pub(crate) fn target(&self) -> SavedTarget {
         self.key.target(self.space_id)
     }
+}
+
+/// Complete disposable overlay snapshot for this viewport.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeekSnapshot {
+    pub generation: u64,
+    pub anchor: TabTarget,
+    pub peek_tab_id: Uuid,
+    pub title: String,
+    pub url: String,
+    pub favicon_png: Option<Arc<Vec<u8>>>,
+    pub is_loading: bool,
+    pub is_audible: bool,
+    pub is_muted: bool,
 }
 
 /// One visible row of a space's Saved section after applying the per-window
@@ -786,6 +823,9 @@ pub struct WindowState {
     /// Set when this viewport's committed presentation is RemoteActive. The
     /// frame renders a bring-it-here card over the empty content island.
     pub ghost: Option<RemoteActiveOverlay>,
+    /// Attached Peek detail for this viewport. Parked and Opening Peeks are
+    /// absent while their row badges remain.
+    pub peek: Option<PeekSnapshot>,
     /// True when this window has zero tabs under the no-NTP model (host pushes
     /// it via `tangent_gpui_window_set_empty`). The Landing page reads it;
     /// the modal palette remains an independent transient surface.
@@ -806,6 +846,7 @@ pub struct WindowState {
     pub user_data: *mut c_void,
     pub event_callback: Option<EventCallback>,
     pub content_bounds_callback: Option<ContentBoundsCallback>,
+    pub peek_bounds_callback: Option<PeekBoundsCallback>,
     pub content_bounds_report_pending: bool,
 }
 
@@ -863,6 +904,7 @@ impl WindowState {
             space_draft_sidebar_width: None,
             scroll_is_momentum: false,
             ghost: None,
+            peek: None,
             empty_state: false,
             fullscreen: false,
             download: None,
@@ -874,6 +916,7 @@ impl WindowState {
             user_data,
             event_callback,
             content_bounds_callback,
+            peek_bounds_callback: None,
             content_bounds_report_pending: false,
         }
     }
@@ -1151,7 +1194,17 @@ impl WindowState {
         self.fullscreen && !self.space_draft_layout_active()
     }
 
-    pub fn report_content_bounds(state: &Rc<RefCell<Self>>) {
+    /// THE geometry-report gateway. Both rectangles are functions of the same
+    /// viewport inputs (size, sidebar width, fullscreen), so they are reported
+    /// together: one without the other would leave the native Peek overlay
+    /// sized for a sidebar width that no longer exists. Neither report holds a
+    /// borrow across its host callback.
+    pub fn report_viewport_geometry(state: &Rc<RefCell<Self>>) {
+        Self::report_content_bounds(state);
+        Self::report_peek_bounds(state);
+    }
+
+    fn report_content_bounds(state: &Rc<RefCell<Self>>) {
         let payload = {
             let state = state.borrow();
             let Some(callback) = state.content_bounds_callback else {
@@ -1173,10 +1226,62 @@ impl WindowState {
         callback(user_data, x, y, width, height, corner_radius);
     }
 
+    /// Report the unconditional chrome-owned viewport Peek rectangle without
+    /// retaining a RefCell borrow across any host callback.
+    pub fn report_peek_bounds(state: &Rc<RefCell<Self>>) {
+        let payload = {
+            let state = state.borrow();
+            let Some(callback) = state.peek_bounds_callback else {
+                return;
+            };
+            (callback, state.user_data, state.peek_overlay_rect())
+        };
+        let (callback, user_data, (x, y, width, height, corner_radius)) = payload;
+        callback(user_data, x, y, width, height, corner_radius);
+    }
+
+    /// One geometry source for both GPUI paint and the native attachment.
+    pub fn peek_overlay_rect(&self) -> ViewportRect {
+        let (content_x, content_y, content_width, content_height) =
+            if self.fullscreen_hides_chrome() {
+                (0, 0, self.width as i32, self.height as i32)
+            } else {
+                content_hole_rect(
+                    self.width as f32,
+                    self.height as f32,
+                    self.effective_sidebar_width().into(),
+                )
+            };
+        let inset = 18;
+        let max_width = (content_width - inset * 2).max(0);
+        let width = (max_width as f32 * 0.72).round() as i32;
+        let height = ((content_height - inset * 2).max(0) as f32 * 0.72).round() as i32;
+        (
+            content_x + (content_width - width) / 2,
+            content_y + (content_height - height) / 2,
+            width,
+            height,
+            14,
+        )
+    }
+
+    /// True when a window-space point falls inside this viewport's Peek
+    /// rectangle. Clicking an INERT AREA OUTSIDE a Peek dismisses it; a click
+    /// inside is the Peek's own surface and must never dismiss it.
+    pub fn point_is_inside_peek_overlay(&self, x: f32, y: f32) -> bool {
+        let (left, top, width, height, _) = self.peek_overlay_rect();
+        x >= left as f32
+            && x < (left + width) as f32
+            && y >= top as f32
+            && y < (top + height) as f32
+    }
+
     /// Drop callbacks before teardown so nothing re-enters a dying window.
     pub fn clear_callbacks(&mut self) {
         self.event_callback = None;
         self.content_bounds_callback = None;
+        self.peek_bounds_callback = None;
+        self.peek = None;
         self.user_data = std::ptr::null_mut();
     }
 }
@@ -1367,6 +1472,9 @@ mod saved_tree_tests {
             icon: String::new(),
             is_folder,
             depth,
+            has_peek: false,
+            peek_is_loading: false,
+            peek_favicon_png: None,
         }
     }
 
@@ -1698,6 +1806,9 @@ mod today_section_tests {
             icon: String::new(),
             is_folder: false,
             depth: 0,
+            has_peek: false,
+            peek_is_loading: false,
+            peek_favicon_png: None,
         }
     }
 
@@ -2122,5 +2233,75 @@ mod incognito_seal_tests {
             |_| false,
         );
         assert_eq!(kept.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod peek_geometry_tests {
+    use super::*;
+
+    thread_local! {
+        static REPORTS: RefCell<Vec<ViewportRect>> =
+            const { RefCell::new(Vec::new()) };
+    }
+
+    extern "C" fn capture(
+        _user_data: *mut c_void,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        radius: i32,
+    ) {
+        REPORTS.with(|reports| {
+            reports.borrow_mut().push((x, y, width, height, radius));
+        });
+    }
+
+    #[test]
+    fn absent_peek_still_reports_viewport_geometry() {
+        REPORTS.with(|reports| reports.borrow_mut().clear());
+        let state = Rc::new(RefCell::new(WindowState::new(
+            900.0,
+            700.0,
+            std::ptr::null_mut(),
+            None,
+            None,
+        )));
+        {
+            let mut state = state.borrow_mut();
+            assert!(state.peek.is_none());
+            state.peek_bounds_callback = Some(capture);
+        }
+
+        WindowState::report_peek_bounds(&state);
+
+        REPORTS.with(|reports| {
+            assert_eq!(*reports.borrow(), vec![(310, 147, 472, 441, 14)]);
+        });
+    }
+
+    // Clicking an inert area outside a Peek explicitly dismisses it; a click on
+    // the Peek's own surface never does.
+    #[test]
+    fn only_points_outside_the_overlay_are_dismiss_clicks() {
+        let state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
+        let (left, top, width, height, _) = state.peek_overlay_rect();
+
+        assert!(state.point_is_inside_peek_overlay(left as f32, top as f32));
+        assert!(
+            state
+                .point_is_inside_peek_overlay((left + width / 2) as f32, (top + height / 2) as f32)
+        );
+        // Half-open on the far edges: the last inside pixel, then the first
+        // outside one.
+        assert!(
+            state
+                .point_is_inside_peek_overlay((left + width - 1) as f32, (top + height - 1) as f32)
+        );
+        assert!(!state.point_is_inside_peek_overlay((left + width) as f32, (top + height) as f32));
+        assert!(!state.point_is_inside_peek_overlay((left - 1) as f32, top as f32));
+        assert!(!state.point_is_inside_peek_overlay(left as f32, (top - 1) as f32));
+        assert!(!state.point_is_inside_peek_overlay(0.0, 0.0));
     }
 }

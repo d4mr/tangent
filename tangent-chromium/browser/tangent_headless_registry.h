@@ -28,6 +28,10 @@ enum class InternalBrowserRole : int32_t {
   // physical extension exposure but is deliberately not "internal": it has
   // a real native window and TangentBrowserView.
   kEphemeralViewport = 3,
+  // One session-omitted transient host for one anchor-keyed Peek. Creation
+  // metadata includes the complete anchor and generation; placement never
+  // derives from the host or BrowserList.
+  kPeek = 4,
 };
 
 struct InternalBrowserInfo {
@@ -35,6 +39,8 @@ struct InternalBrowserInfo {
   // Immutable creation-time identity for kSpace. Empty for every other role
   // (a kFavoritesHost is identified by its Profile alone).
   std::string space_id;
+  std::string peek_anchor_tab_id;
+  uint64_t peek_generation = 0;
 };
 
 // Registration happens in Browser's constructor before BrowserWindowFeatures
@@ -43,7 +49,9 @@ struct InternalBrowserInfo {
 // All functions are UI-thread only; SessionIDs are never reused in-process.
 void RegisterInternalBrowser(int32_t window_session_id,
                              InternalBrowserRole role,
-                             std::string space_id = {});
+                             std::string space_id = {},
+                             std::string peek_anchor_tab_id = {},
+                             uint64_t peek_generation = 0);
 void UnregisterInternalBrowser(int32_t window_session_id);
 const InternalBrowserInfo* GetInternalBrowserInfo(int32_t window_session_id);
 InternalBrowserRole GetInternalBrowserRole(int32_t window_session_id);

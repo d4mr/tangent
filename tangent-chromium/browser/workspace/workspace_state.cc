@@ -33,6 +33,10 @@ bool IsEmpty(const TabId& id) {
   return id.value().empty();
 }
 
+bool IsEmpty(const SavedId& id) {
+  return id.value().empty();
+}
+
 bool IsValidTheme(const SpaceSeed& seed) {
   const auto unit = [](double value) {
     return std::isfinite(value) && value >= 0.0 && value <= 1.0;
@@ -916,6 +920,175 @@ const ViewportRecord* WorkspaceState::DisplayingViewport(
   return nullptr;
 }
 
+Status WorkspaceState::InstallOpeningPeek(PeekRecord record) {
+  if (IsEmpty(record.anchor.profile_key) ||
+      IsEmpty(record.anchor.anchor_tab_id) ||
+      IsEmpty(record.anchor_saved_id) || IsEmpty(record.peek_tab_id) ||
+      record.anchor.anchor_tab_id == record.peek_tab_id ||
+      record.generation == 0 || record.peek_host_incarnation.value() == 0 ||
+      record.phase != PeekPhase::kOpening) {
+    return Status::kInvalidArgument;
+  }
+  if (peeks_.contains(record.anchor)) {
+    return Status::kAlreadyExists;
+  }
+  const ProfileScopedAnchor key = record.anchor;
+  peeks_.emplace(key, std::move(record));
+  BumpRevision();
+  return Status::kOk;
+}
+
+const PeekRecord* WorkspaceState::FindPeek(
+    const ProfileScopedAnchor& anchor) const {
+  const auto it = peeks_.find(anchor);
+  return it == peeks_.end() ? nullptr : &it->second;
+}
+
+const PeekRecord* WorkspaceState::FindPeek(const PeekTarget& target) const {
+  const PeekRecord* record = FindPeek(
+      ProfileScopedAnchor{target.profile_key, target.anchor_tab_id});
+  return record && record->generation == target.generation &&
+                 record->peek_tab_id == target.peek_tab_id
+             ? record
+             : nullptr;
+}
+
+Status WorkspaceState::CommitPeekLive(const PeekTarget& target) {
+  const ProfileScopedAnchor key{target.profile_key, target.anchor_tab_id};
+  auto it = peeks_.find(key);
+  if (it == peeks_.end()) {
+    return Status::kNotFound;
+  }
+  if (it->second.generation != target.generation ||
+      it->second.peek_tab_id != target.peek_tab_id) {
+    return Status::kStaleRequest;
+  }
+  if (it->second.phase != PeekPhase::kOpening) {
+    return Status::kInvalidStage;
+  }
+  it->second.phase = PeekPhase::kLive;
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::ErasePeek(const PeekTarget& target) {
+  const ProfileScopedAnchor key{target.profile_key, target.anchor_tab_id};
+  auto it = peeks_.find(key);
+  if (it == peeks_.end()) {
+    return Status::kNotFound;
+  }
+  if (it->second.generation != target.generation ||
+      it->second.peek_tab_id != target.peek_tab_id) {
+    return Status::kStaleRequest;
+  }
+  peeks_.erase(it);
+  BumpRevision();
+  return Status::kOk;
+}
+
+Status WorkspaceState::ErasePeeksForProfile(
+    const ProfileKey& profile_key,
+    std::vector<PeekRecord>* erased) {
+  if (IsEmpty(profile_key)) {
+    return Status::kInvalidArgument;
+  }
+  bool changed = false;
+  for (auto it = peeks_.begin(); it != peeks_.end();) {
+    if (it->first.profile_key != profile_key) {
+      ++it;
+      continue;
+    }
+    if (erased) {
+      erased->push_back(it->second);
+    }
+    it = peeks_.erase(it);
+    changed = true;
+  }
+  if (changed) {
+    BumpRevision();
+  }
+  return Status::kOk;
+}
+
+std::optional<PeekPlacement> WorkspaceState::PlacementForPeek(
+    const ProfileScopedAnchor& anchor) const {
+  const ViewportRecord* viewport =
+      DisplayingViewport(anchor.profile_key, anchor.anchor_tab_id);
+  if (!viewport || !viewport->displayed) {
+    return std::nullopt;
+  }
+  if (const DisplayedTab* single =
+          std::get_if<DisplayedTab>(&*viewport->displayed)) {
+    if (single->tab_id == anchor.anchor_tab_id && single->is_favorite) {
+      return PeekPlacement{viewport->id};
+    }
+  }
+  return std::nullopt;
+}
+
+Status WorkspaceState::CommitPromotedPeek(
+    const ViewportId& source_viewport_id,
+    const PeekTarget& target,
+    std::optional<HostHandle> prepared_host) {
+  const PeekRecord* record = FindPeek(target);
+  if (!record) {
+    return FindPeek(ProfileScopedAnchor{target.profile_key,
+                                        target.anchor_tab_id})
+               ? Status::kStaleRequest
+               : Status::kNotFound;
+  }
+  if (record->phase != PeekPhase::kLive) {
+    return Status::kInvalidStage;
+  }
+  auto viewport_it = viewports_.find(source_viewport_id);
+  if (viewport_it == viewports_.end()) {
+    return Status::kNotFound;
+  }
+  ViewportRecord& viewport = viewport_it->second;
+  auto committed_it =
+      viewport.committed_space_id ? spaces_.find(*viewport.committed_space_id)
+                                  : spaces_.end();
+  SpaceRecord* committed =
+      committed_it == spaces_.end() ? nullptr : &committed_it->second;
+  if (!committed || committed->profile_key != target.profile_key) {
+    return Status::kProfileMismatch;
+  }
+  if ((committed->host && prepared_host && committed->host != prepared_host) ||
+      (!committed->host && !prepared_host)) {
+    return Status::kHostConflict;
+  }
+  if (!committed->host &&
+      (prepared_host->value() == 0 || space_by_host_.contains(*prepared_host))) {
+    return prepared_host->value() == 0 ? Status::kInvalidArgument
+                                       : Status::kHostConflict;
+  }
+  const std::optional<PeekPlacement> placement = PlacementForPeek(record->anchor);
+  if (!placement || placement->viewport_id != source_viewport_id) {
+    return Status::kStaleRequest;
+  }
+  const DisplayedTab promoted{target.peek_tab_id, /*is_favorite=*/false};
+  const Status display_status = ValidateDisplayedPresentation(
+      source_viewport_id, viewport.committed_space_id,
+      DisplayedPresentation(promoted));
+  if (display_status != Status::kOk) {
+    return display_status;
+  }
+
+  peeks_.erase(record->anchor);
+  if (!committed->host) {
+    committed->host = prepared_host;
+    space_by_host_.emplace(*prepared_host, committed->id);
+  }
+  viewport.displayed = DisplayedPresentation(promoted);
+  viewport.last_displayed_by_space.insert_or_assign(
+      *viewport.committed_space_id, promoted);
+  viewport.native_presentation_verification =
+      NativePresentationVerification::kVerified;
+  ClearOrphanedRemoteActive();
+  BumpRevision();
+  return Status::kOk;
+}
+
 Status WorkspaceState::SetDisplayedTab(const ViewportId& viewport_id,
                                        std::optional<DisplayedTab> displayed) {
   std::optional<DisplayedPresentation> presentation;
@@ -1158,6 +1331,9 @@ WorkspaceSnapshot WorkspaceState::Snapshot() const {
   for (const auto& [viewport_id, viewport] : viewports_) {
     snapshot.viewports.push_back(viewport);
   }
+  for (const auto& [anchor, peek] : peeks_) {
+    snapshot.peeks.push_back(peek);
+  }
   return snapshot;
 }
 
@@ -1336,6 +1512,59 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
   }
   if (focused > 1) {
     return fail("multiple focused viewports");
+  }
+
+  std::set<PeekHostHandle> peek_hosts;
+  std::set<TabTarget> peek_tabs;
+  for (const auto& [anchor, peek] : peeks_) {
+    if (anchor != peek.anchor || IsEmpty(anchor.profile_key) ||
+        IsEmpty(anchor.anchor_tab_id) || IsEmpty(peek.anchor_saved_id) ||
+        IsEmpty(peek.peek_tab_id) || peek.generation == 0 ||
+        peek.peek_host_incarnation.value() == 0 ||
+        peek.peek_tab_id == anchor.anchor_tab_id) {
+      return fail("invalid Peek identity");
+    }
+    if (!peek_hosts.insert(peek.peek_host_incarnation).second) {
+      return fail("duplicate Peek host incarnation");
+    }
+    const TabTarget peek_target{anchor.profile_key, peek.peek_tab_id};
+    if (!peek_tabs.insert(peek_target).second) {
+      return fail("duplicate profile-scoped Peek tab identity");
+    }
+    const ViewportRecord* anchor_viewport =
+        DisplayingViewport(anchor.profile_key, anchor.anchor_tab_id);
+    if (anchor_viewport) {
+      const bool exact_favorite_claim = std::ranges::any_of(
+          anchor_viewport->all_displayed_tabs(), [&](const DisplayedTab* tab) {
+            return tab->tab_id == anchor.anchor_tab_id && tab->is_favorite;
+          });
+      if (!exact_favorite_claim || !PlacementForPeek(anchor)) {
+        return fail("Peek anchor claim is not an exact favourite placement");
+      }
+    }
+    for (const auto& [viewport_id, viewport] : viewports_) {
+      const SpaceRecord* committed =
+          viewport.committed_space_id ? FindSpace(*viewport.committed_space_id)
+                                      : nullptr;
+      if (!committed || committed->profile_key != anchor.profile_key) {
+        continue;
+      }
+      for (const DisplayedTab* tab : viewport.all_displayed_tabs()) {
+        if (tab->tab_id == peek.peek_tab_id) {
+          return fail("Peek tab appears in ordinary display claim");
+        }
+      }
+      if (const DisplayedTab* remote = viewport.remote_active_tab();
+          remote && remote->tab_id == peek.peek_tab_id) {
+        return fail("Peek tab appears in RemoteActive");
+      }
+      for (const auto& [space_id, remembered] :
+           viewport.last_displayed_by_space) {
+        if (remembered.tab_id == peek.peek_tab_id) {
+          return fail("Peek tab appears in last-displayed memory");
+        }
+      }
+    }
   }
   return true;
 }

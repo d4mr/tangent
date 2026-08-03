@@ -24,13 +24,19 @@ std::map<int32_t, InternalBrowserInfo>& InternalBrowsers() {
 
 void RegisterInternalBrowser(int32_t window_session_id,
                              InternalBrowserRole role,
-                             std::string space_id) {
+                             std::string space_id,
+                             std::string peek_anchor_tab_id,
+                             uint64_t peek_generation) {
   if (role == InternalBrowserRole::kNone) {
     return;
   }
   CHECK_EQ(role == InternalBrowserRole::kSpace, !space_id.empty());
+  CHECK_EQ(role == InternalBrowserRole::kPeek,
+           !peek_anchor_tab_id.empty() && peek_generation != 0);
   InternalBrowsers().insert_or_assign(
-      window_session_id, InternalBrowserInfo{role, std::move(space_id)});
+      window_session_id,
+      InternalBrowserInfo{role, std::move(space_id),
+                          std::move(peek_anchor_tab_id), peek_generation});
 }
 
 void UnregisterInternalBrowser(int32_t window_session_id) {

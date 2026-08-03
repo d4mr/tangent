@@ -118,7 +118,7 @@ typedef struct {
 } TangentProfileInfo;
 
 /* A saved tab belonging to a space's SavedTabGroup
- * (Rust: SavedTabInfo). Layout (64-bit): size 112, align 8. */
+ * (Rust: SavedTabInfo). Layout (64-bit): size 136, align 8. */
 typedef struct {
     uint8_t id[16];             /* SavedTabGroupTab saved_tab_guid bytes */
     const char* title;          /* null-terminated UTF-8 */
@@ -149,7 +149,27 @@ typedef struct {
                                  * primitive row-domain fact: saved rows and
                                  * spaces cross separate push boundaries, so a
                                  * rebind cannot safely join their revisions. */
+    bool has_peek;              /* exact anchor-keyed Peek exists */
+    bool peek_is_loading;       /* exact Peek WebContents loading fact */
+    const uint8_t* peek_favicon_png; /* badge PNG; never a palette input */
+    size_t peek_favicon_png_len;     /* 0 may coexist with has_peek=true */
 } TangentSavedTabInfo;
+
+/* Attached Peek overlay detail for one viewport. Layout (64-bit): size 88,
+ * align 8. Strings and PNG bytes are copied during the setter call. */
+typedef struct {
+    uint64_t generation;
+    uint8_t anchor_tab_id[16];
+    uint8_t peek_tab_id[16];
+    const char* profile_key;
+    const char* title;
+    const char* url;
+    const uint8_t* favicon_png;
+    size_t favicon_png_len;
+    bool is_loading;
+    bool is_audible;
+    bool is_muted;
+} TangentPeekInfo;
 
 
 typedef struct {
@@ -226,6 +246,10 @@ typedef void (*TangentContentBoundsCallback)(void* user_data,
                                              int32_t x, int32_t y,
                                              int32_t width, int32_t height,
                                              int32_t corner_radius);
+typedef void (*TangentPeekBoundsCallback)(void* user_data,
+                                          int32_t x, int32_t y,
+                                          int32_t width, int32_t height,
+                                          int32_t corner_radius);
 
 /* ===== Global ===== */
 
@@ -354,6 +378,15 @@ void tangent_gpui_window_set_tabs(void* window,
 void tangent_gpui_window_set_saved_tabs(void* window,
                                         const TangentSavedTabInfo* tabs,
                                         size_t count);
+
+/* Set/clear this window's attached Peek projection. NULL clears only the
+ * projection; it does not destroy the logical Peek. */
+void tangent_gpui_window_set_peek(void* window,
+                                  const TangentPeekInfo* info);
+/* Install/clear the distinct unconditional Peek bounds reporter. */
+void tangent_gpui_window_set_peek_bounds_callback(
+    void* window,
+    TangentPeekBoundsCallback callback);
 
 /* Replace ONE window's archived-tabs list (host-pushed for the active
  * space). */

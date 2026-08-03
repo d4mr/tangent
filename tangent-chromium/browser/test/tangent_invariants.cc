@@ -23,14 +23,17 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_paths.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
+#include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
@@ -56,37 +59,37 @@ struct LiveInstance {
   bool favorite = false;
 };
 
-void AddError(TangentInvariantResult* result, std::string error) {
+void AddError(TangentInvariantResult *result, std::string error) {
   result->errors.push_back(std::move(error));
 }
 
-std::string IdOf(content::WebContents* contents) {
-  const base::Uuid* id = contents ? TangentTabId::Get(contents) : nullptr;
+std::string IdOf(content::WebContents *contents) {
+  const base::Uuid *id = contents ? TangentTabId::Get(contents) : nullptr;
   return id && id->is_valid() ? id->AsLowercaseString() : std::string();
 }
 
-content::WebContents* Resolve(Browser* host, const TabId& tab_id) {
+content::WebContents *Resolve(Browser *host, const TabId &tab_id) {
   const base::Uuid id = base::Uuid::ParseLowercase(tab_id.value());
   return host && id.is_valid()
              ? TangentTabId::FindInModel(host->tab_strip_model(), id)
              : nullptr;
 }
 
-TangentBrowserView* ViewForViewport(const std::string& viewport_id) {
-  Browser* browser =
+TangentBrowserView *ViewForViewport(const std::string &viewport_id) {
+  Browser *browser =
       DisplayContextRegistry::GetInstance()->ViewportBrowserById(viewport_id);
-  BrowserView* view =
+  BrowserView *view =
       browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
   return view ? views::AsViewClass<TangentBrowserView>(view) : nullptr;
 }
 
-}  // namespace
+} // namespace
 
 base::DictValue TangentInvariantResult::ToValue() const {
   base::DictValue value;
   value.Set("ok", ok());
   base::ListValue error_values;
-  for (const std::string& error : errors) {
+  for (const std::string &error : errors) {
     error_values.Append(error);
   }
   value.Set("errors", std::move(error_values));
@@ -96,21 +99,21 @@ base::DictValue TangentInvariantResult::ToValue() const {
 // static
 TangentInvariantResult TangentInvariants::Check() {
   TangentInvariantResult result;
-  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
   const workspace::WorkspaceSnapshot snapshot = service->CatalogSnapshot();
 
-  std::map<std::string, const SpaceRecord*> spaces;
-  for (const SpaceRecord& space : snapshot.spaces) {
+  std::map<std::string, const SpaceRecord *> spaces;
+  for (const SpaceRecord &space : snapshot.spaces) {
     spaces.emplace(space.id.value(), &space);
   }
 
-  std::map<std::string, Profile*> profiles;
-  ProfileManager* profile_manager =
+  std::map<std::string, Profile *> profiles;
+  ProfileManager *profile_manager =
       g_browser_process ? g_browser_process->profile_manager() : nullptr;
   base::FilePath user_data_dir;
   if (profile_manager &&
       base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
-    for (const SpaceRecord& space : snapshot.spaces) {
+    for (const SpaceRecord &space : snapshot.spaces) {
       profiles.try_emplace(
           space.profile_key.value(),
           profile_manager->GetProfileByPath(
@@ -118,14 +121,14 @@ TangentInvariantResult TangentInvariants::Check() {
     }
   }
 
-  std::map<Profile*, std::vector<LiveInstance>> live_by_profile;
-  for (const auto& [space_id, host] : service->LiveSpaceHosts()) {
+  std::map<Profile *, std::vector<LiveInstance>> live_by_profile;
+  for (const auto &[space_id, host] : service->LiveSpaceHosts()) {
     if (!host) {
       continue;
     }
     profiles[host->profile()->GetBaseName().AsUTF8Unsafe()] = host->profile();
     for (int index = 0; index < host->tab_strip_model()->count(); ++index) {
-      content::WebContents* contents =
+      content::WebContents *contents =
           host->tab_strip_model()->GetWebContentsAt(index);
       const std::string id = IdOf(contents);
       if (id.empty()) {
@@ -137,16 +140,16 @@ TangentInvariantResult TangentInvariants::Check() {
     }
   }
 
-  std::set<Profile*> favorite_profiles;
-  for (const auto& [profile_key, profile] : profiles) {
+  std::set<Profile *> favorite_profiles;
+  for (const auto &[profile_key, profile] : profiles) {
     if (!profile || !favorite_profiles.insert(profile).second) {
       continue;
     }
-    Browser* favorites =
+    Browser *favorites =
         TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
     for (int index = 0;
          favorites && index < favorites->tab_strip_model()->count(); ++index) {
-      content::WebContents* contents =
+      content::WebContents *contents =
           favorites->tab_strip_model()->GetWebContentsAt(index);
       const std::string id = IdOf(contents);
       if (id.empty()) {
@@ -158,12 +161,12 @@ TangentInvariantResult TangentInvariants::Check() {
     }
   }
 
-  for (const auto& [profile, instances] : live_by_profile) {
+  for (const auto &[profile, instances] : live_by_profile) {
     std::map<std::string, size_t> cardinality;
-    for (const LiveInstance& instance : instances) {
+    for (const LiveInstance &instance : instances) {
       ++cardinality[IdOf(instance.contents)];
     }
-    for (const auto& [id, count] : cardinality) {
+    for (const auto &[id, count] : cardinality) {
       if (count > 1) {
         AddError(&result,
                  base::StrCat({"duplicate live TangentTabId ", id,
@@ -172,13 +175,13 @@ TangentInvariantResult TangentInvariants::Check() {
     }
   }
 
-  for (const ViewportRecord& viewport : snapshot.viewports) {
+  for (const ViewportRecord &viewport : snapshot.viewports) {
     if (viewport.native_presentation_verification ==
         NativePresentationVerification::kUnverified) {
       AddError(&result, base::StrCat({"viewport ", viewport.id.value(),
                                       " native presentation is unverified"}));
     }
-    const SpaceRecord* committed = nullptr;
+    const SpaceRecord *committed = nullptr;
     if (viewport.committed_space_id) {
       auto it = spaces.find(viewport.committed_space_id->value());
       if (it == spaces.end()) {
@@ -201,15 +204,15 @@ TangentInvariantResult TangentInvariants::Check() {
       if (!committed) {
         AddError(&result, "display claim exists without committed space");
       } else {
-        Profile* profile = profiles[committed->profile_key.value()];
-        Browser* space_host = service->SpaceHostBrowser(committed->id.value());
-        Browser* favorites_host =
+        Profile *profile = profiles[committed->profile_key.value()];
+        Browser *space_host = service->SpaceHostBrowser(committed->id.value());
+        Browser *favorites_host =
             profile
                 ? TangentPresenterManager::GetInstance()->GetFavoritesBrowser(
                       profile)
                 : nullptr;
-        for (const DisplayedTab* displayed : viewport.all_displayed_tabs()) {
-          Browser* claimed_host =
+        for (const DisplayedTab *displayed : viewport.all_displayed_tabs()) {
+          Browser *claimed_host =
               displayed->is_favorite ? favorites_host : space_host;
           if (!Resolve(claimed_host, displayed->tab_id)) {
             AddError(&result,
@@ -221,8 +224,8 @@ TangentInvariantResult TangentInvariants::Check() {
       }
     }
 
-    TangentBrowserView* view = ViewForViewport(viewport.id.value());
-    TransplantController* transplant =
+    TangentBrowserView *view = ViewForViewport(viewport.id.value());
+    TransplantController *transplant =
         view ? view->transplant_controller() : nullptr;
     const size_t pane_count = transplant ? transplant->pane_count() : 0;
     if (!viewport.displayed ||
@@ -241,8 +244,8 @@ TangentInvariantResult TangentInvariants::Check() {
                              " has display claim without transplant"}));
       continue;
     }
-    if (const auto* single = std::get_if<DisplayedTab>(&*viewport.displayed)) {
-      content::WebContents* expected =
+    if (const auto *single = std::get_if<DisplayedTab>(&*viewport.displayed)) {
+      content::WebContents *expected =
           service->DisplayedContents(viewport.id.value());
       if (pane_count != 1 || transplant->pane_contents(0) != expected ||
           !transplant->pane_is_attached(0)) {
@@ -252,7 +255,7 @@ TangentInvariantResult TangentInvariants::Check() {
                                single->tab_id.value()}));
       }
     } else {
-      const std::optional<std::array<content::WebContents*, 2>> expected =
+      const std::optional<std::array<content::WebContents *, 2>> expected =
           service->DisplayedSplitContents(viewport.id.value());
       if (!expected || pane_count != 2 ||
           transplant->pane_contents(0) != (*expected)[0] ||
@@ -266,14 +269,14 @@ TangentInvariantResult TangentInvariants::Check() {
     }
   }
 
-  std::set<Profile*> checked_favorites;
-  std::map<Profile*, std::map<std::string, size_t>> favorite_row_counts;
-  for (const SpaceRecord& space : snapshot.spaces) {
-    Profile* profile = profiles[space.profile_key.value()];
+  std::set<Profile *> checked_favorites;
+  std::map<Profile *, std::map<std::string, size_t>> favorite_row_counts;
+  for (const SpaceRecord &space : snapshot.spaces) {
+    Profile *profile = profiles[space.profile_key.value()];
     if (!profile) {
       continue;
     }
-    TangentSavedTabBridge* bridge =
+    TangentSavedTabBridge *bridge =
         TangentSavedTabBridge::GetForProfile(profile);
     if (!bridge || !bridge->ready()) {
       continue;
@@ -283,19 +286,19 @@ TangentInvariantResult TangentInvariants::Check() {
     if (checked_favorites.insert(profile).second) {
       std::vector<TangentSavedTabBridge::Row> favorites =
           bridge->FavoriteRows();
-      for (const TangentSavedTabBridge::Row& favorite : favorites) {
+      for (const TangentSavedTabBridge::Row &favorite : favorites) {
         if (!favorite.is_folder && favorite.tab_id.is_valid()) {
           ++favorite_row_counts[profile][favorite.tab_id.AsLowercaseString()];
         }
       }
       rows.insert(rows.end(), favorites.begin(), favorites.end());
     }
-    for (const TangentSavedTabBridge::Row& row : rows) {
+    for (const TangentSavedTabBridge::Row &row : rows) {
       if (row.is_folder || !row.tab_id.is_valid()) {
         continue;
       }
       const std::string id = row.tab_id.AsLowercaseString();
-      for (const LiveInstance& instance : live_by_profile[profile]) {
+      for (const LiveInstance &instance : live_by_profile[profile]) {
         if (IdOf(instance.contents) != id) {
           continue;
         }
@@ -311,8 +314,8 @@ TangentInvariantResult TangentInvariants::Check() {
       }
     }
   }
-  for (const auto& [profile, instances] : live_by_profile) {
-    for (const LiveInstance& instance : instances) {
+  for (const auto &[profile, instances] : live_by_profile) {
+    for (const LiveInstance &instance : instances) {
       if (!instance.favorite) {
         continue;
       }
@@ -327,28 +330,262 @@ TangentInvariantResult TangentInvariants::Check() {
     }
   }
 
+  // Peek is a separate bidirectional physical invariant. Keep this beside,
+  // and not inside, the unchanged favorites-host exact-row invariant above:
+  // a parked Peek still has no native projection, but its host/tab/anchor
+  // ownership chain must remain complete in both directions.
+  const std::vector<TangentPresenterManager::PeekHostBinding> peek_hosts =
+      TangentPresenterManager::GetInstance()->PeekHostBindings();
+  std::vector<Browser *> live_role_peek_hosts;
+  for (BrowserWindowInterface *window : GetAllBrowserWindowInterfaces()) {
+    Browser *browser = window && !window->IsDeleteScheduled()
+                           ? window->GetBrowserForMigrationOnly()
+                           : nullptr;
+    const InternalBrowserInfo *role =
+        browser ? GetInternalBrowserInfo(browser->session_id().id()) : nullptr;
+    if (role && role->role == InternalBrowserRole::kPeek) {
+      live_role_peek_hosts.push_back(browser);
+      profiles[browser->profile()->GetBaseName().AsUTF8Unsafe()] =
+          browser->profile();
+    }
+  }
+  std::map<std::string, std::map<std::string, size_t>> peek_id_counts;
+  for (const workspace::PeekRecord &peek : snapshot.peeks) {
+    const std::string profile_key = peek.anchor.profile_key.value();
+    Profile *profile = profiles[profile_key];
+    Browser *host =
+        TangentPresenterManager::GetInstance()->ResolvePeekHost(peek.peek_host_incarnation);
+    const size_t registry_matches = std::ranges::count_if(
+        peek_hosts, [&](const TangentPresenterManager::PeekHostBinding &entry) {
+          return entry.handle == peek.peek_host_incarnation &&
+                 entry.anchor == peek.anchor &&
+                 entry.generation == peek.generation;
+        });
+    if (registry_matches != 1u || !profile || !host ||
+        host->profile() != profile) {
+      AddError(&result, base::StrCat({"Peek ", peek.peek_tab_id.value(),
+                                      " host ownership chain is incomplete"}));
+      continue;
+    }
+    const InternalBrowserInfo *role =
+        GetInternalBrowserInfo(host->session_id().id());
+    if (!role || role->role != InternalBrowserRole::kPeek ||
+        role->peek_anchor_tab_id != peek.anchor.anchor_tab_id.value() ||
+        role->peek_generation != peek.generation ||
+        host->tab_strip_model()->count() != 1) {
+      AddError(&result, base::StrCat({"Peek ", peek.peek_tab_id.value(),
+                                      " host role/cardinality disagrees"}));
+    }
+    content::WebContents *contents = Resolve(host, peek.peek_tab_id);
+    if (!contents || IdOf(contents) != peek.peek_tab_id.value()) {
+      AddError(&result, base::StrCat({"Peek ", peek.peek_tab_id.value(),
+                                      " exact tab does not resolve"}));
+    }
+    if (peek.peek_tab_id == peek.anchor.anchor_tab_id) {
+      AddError(&result, base::StrCat({"Peek ", peek.peek_tab_id.value(),
+                                      " reuses its anchor identity"}));
+    }
+    ++peek_id_counts[profile_key][peek.peek_tab_id.value()];
+
+    TangentSavedTabBridge *bridge =
+        TangentSavedTabBridge::GetForProfile(profile);
+    size_t anchor_rows = 0;
+    size_t peek_rows = 0;
+    if (bridge && bridge->ready()) {
+      for (const TangentSavedTabBridge::Row &row : bridge->FavoriteRows()) {
+        anchor_rows +=
+            row.saved_id.AsLowercaseString() == peek.anchor_saved_id.value() &&
+            row.tab_id.AsLowercaseString() == peek.anchor.anchor_tab_id.value();
+        peek_rows += row.tab_id.AsLowercaseString() == peek.peek_tab_id.value();
+      }
+      for (const SpaceRecord &space : snapshot.spaces) {
+        if (space.profile_key.value() != profile_key) {
+          continue;
+        }
+        for (const TangentSavedTabBridge::Row &row : bridge->RowsForSpace(
+                 base::Uuid::ParseLowercase(space.id.value()))) {
+          peek_rows +=
+              row.tab_id.AsLowercaseString() == peek.peek_tab_id.value();
+        }
+      }
+    }
+    if (anchor_rows != 1u || peek_rows != 0u) {
+      AddError(&result,
+               base::StrCat({"Peek ", peek.peek_tab_id.value(), " has ",
+                             base::NumberToString(anchor_rows),
+                             " exact anchor rows and ",
+                             base::NumberToString(peek_rows),
+                             " durable Peek rows"}));
+    }
+    const size_t ordinary_instances = std::ranges::count_if(
+        live_by_profile[profile], [&](const LiveInstance &instance) {
+          return IdOf(instance.contents) == peek.peek_tab_id.value();
+        });
+    if (ordinary_instances != 0u) {
+      AddError(&result, base::StrCat({"Peek ", peek.peek_tab_id.value(),
+                                      " leaked into an ordinary host"}));
+    }
+
+    const std::optional<workspace::PeekPlacement> placement =
+        service->state().PlacementForPeek(peek.anchor);
+    size_t attachments = 0;
+    size_t projections = 0;
+    bool exact_placement = true;
+    for (const ViewportRecord &viewport : snapshot.viewports) {
+      TangentBrowserView *view = ViewForViewport(viewport.id.value());
+      TransplantController *transplant =
+          view ? view->transplant_controller() : nullptr;
+      if (transplant) {
+        PeekOverlayPresenter *presenter = transplant->peek_presenter();
+        if (!presenter || !presenter->is_attached()) {
+          presenter = nullptr;
+        }
+        if (presenter) {
+          const PeekAttachmentTarget &attached = presenter->target();
+          if (attached.generation == peek.generation &&
+              attached.anchor_tab_id ==
+                  TangentTabId::ToBytes(base::Uuid::ParseLowercase(
+                      peek.anchor.anchor_tab_id.value())) &&
+              attached.peek_tab_id ==
+                  TangentTabId::ToBytes(
+                      base::Uuid::ParseLowercase(peek.peek_tab_id.value()))) {
+            ++attachments;
+            const std::optional<TangentBrowserView::PeekGeometryReceipt>
+                geometry = view->GetGpuiPeekBounds();
+            exact_placement &=
+                placement && placement->viewport_id == viewport.id &&
+                attached.home == host && attached.contents == contents &&
+                geometry && presenter->bounds() == geometry->bounds &&
+                presenter->corner_radius() == geometry->corner_radius;
+          }
+        }
+      }
+      if (viewport.displayed) {
+        if (const auto *split =
+                std::get_if<workspace::DisplayedSplit>(&*viewport.displayed)) {
+          exact_placement &= std::ranges::none_of(
+              split->panes, [&](const workspace::DisplayedTab &pane) {
+                return pane.is_favorite ||
+                       pane.tab_id == peek.anchor.anchor_tab_id;
+              });
+        }
+      }
+      if (!view) {
+        continue;
+      }
+      if (const std::optional<TangentBrowserView::PeekProjectionReceipt>
+              &projected = view->peek_projection_for_testing();
+          projected) {
+        if (projected->generation == peek.generation &&
+            projected->anchor_tab_id ==
+                TangentTabId::ToBytes(base::Uuid::ParseLowercase(
+                    peek.anchor.anchor_tab_id.value())) &&
+            projected->peek_tab_id ==
+                TangentTabId::ToBytes(
+                    base::Uuid::ParseLowercase(peek.peek_tab_id.value()))) {
+          ++projections;
+          exact_placement &= placement &&
+                             placement->viewport_id == viewport.id &&
+                             projected->profile_key == profile_key;
+        }
+      }
+    }
+    const size_t expected_visible =
+        peek.phase == workspace::PeekPhase::kLive && placement ? 1u : 0u;
+    if (attachments != expected_visible || projections != expected_visible ||
+        !exact_placement ||
+        (!placement && contents &&
+         contents->GetVisibility() != content::Visibility::HIDDEN)) {
+      AddError(
+          &result,
+          base::StrCat({"Peek ", peek.peek_tab_id.value(), " has ",
+                        base::NumberToString(attachments), " attachments and ",
+                        base::NumberToString(projections),
+                        " projections; expected ",
+                        base::NumberToString(expected_visible)}));
+    }
+  }
+  for (Browser *role_host : live_role_peek_hosts) {
+    const InternalBrowserInfo *role =
+        GetInternalBrowserInfo(role_host->session_id().id());
+    const size_t registry_entries =
+        std::ranges::count_if(peek_hosts, [role_host](const auto &entry) {
+          return entry.browser == role_host;
+        });
+    const size_t logical_records = std::ranges::count_if(
+        snapshot.peeks, [&](const workspace::PeekRecord &peek) {
+          return role &&
+                 peek.anchor.anchor_tab_id.value() ==
+                     role->peek_anchor_tab_id &&
+                 peek.generation == role->peek_generation &&
+                 TangentPresenterManager::GetInstance()->ResolvePeekHost(
+                     peek.peek_host_incarnation) == role_host;
+        });
+    if (registry_entries != 1u || logical_records != 1u) {
+      AddError(&result,
+               base::StrCat({"live kPeek Browser session ",
+                             base::NumberToString(role_host->session_id().id()),
+                             " has ", base::NumberToString(registry_entries),
+                             " registry entries and ",
+                             base::NumberToString(logical_records),
+                             " logical records"}));
+    }
+  }
+  for (const TangentPresenterManager::PeekHostBinding &entry : peek_hosts) {
+    const size_t records = std::ranges::count_if(
+        snapshot.peeks, [&](const workspace::PeekRecord &peek) {
+          return peek.peek_host_incarnation == entry.handle &&
+                 peek.anchor == entry.anchor &&
+                 peek.generation == entry.generation;
+        });
+    if (records != 1u) {
+      AddError(&result,
+               base::StrCat({"orphaned parked Peek host handle ",
+                             base::NumberToString(entry.handle.value())}));
+    }
+  }
+  for (const auto &[profile_key, counts] : peek_id_counts) {
+    Profile *profile = profiles[profile_key];
+    for (const auto &[id, peek_count] : counts) {
+      const size_t ordinary_count =
+          profile
+              ? std::ranges::count_if(live_by_profile[profile],
+                                      [&](const LiveInstance &instance) {
+                                        return IdOf(instance.contents) == id;
+                                      })
+              : 0u;
+      if (peek_count + ordinary_count != 1u) {
+        AddError(
+            &result,
+            base::StrCat({"profile ", profile_key, " TangentTabId ", id,
+                          " has global live cardinality ",
+                          base::NumberToString(peek_count + ordinary_count)}));
+      }
+    }
+  }
+
   return result;
 }
 
 // static
 TangentInvariantResult TangentDevToolsDockInvariants::Check() {
   TangentInvariantResult result;
-  for (const DisplayContext& context :
+  for (const DisplayContext &context :
        DisplayContextRegistry::GetInstance()->All()) {
-    TangentBrowserView* view = context.viewport_id.empty()
+    TangentBrowserView *view = context.viewport_id.empty()
                                    ? nullptr
                                    : ViewForViewport(context.viewport_id);
-    TangentDevToolsDockPresenter* presenter =
+    TangentDevToolsDockPresenter *presenter =
         view ? view->devtools_dock_presenter() : nullptr;
-    TransplantController* transplant =
+    TransplantController *transplant =
         view ? view->transplant_controller() : nullptr;
     if (!presenter) {
       continue;
     }
     for (int pane = 0; pane < 2; ++pane) {
-      content::WebContents* frontend = presenter->BoundFrontendContents(pane);
+      content::WebContents *frontend = presenter->BoundFrontendContents(pane);
       if (!frontend) {
-        views::WebView* endpoint = presenter->web_view_for_testing(pane);
+        views::WebView *endpoint = presenter->web_view_for_testing(pane);
         if (endpoint && endpoint->GetVisible()) {
           AddError(&result,
                    base::StrCat({"viewport ", context.viewport_id,
@@ -357,7 +594,7 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
         }
         continue;
       }
-      content::WebContents* inspected = presenter->BoundInspectedContents(pane);
+      content::WebContents *inspected = presenter->BoundInspectedContents(pane);
       const DevToolsDockAttachmentReceipt receipt = presenter->VerifyPane(pane);
       if (!receipt.verified()) {
         AddError(&result, base::StrCat({"viewport ", context.viewport_id,
@@ -380,7 +617,7 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
                           " dock inspected contents not displayed by pane=",
                           base::NumberToString(pane)}));
       }
-      DevToolsWindow* window =
+      DevToolsWindow *window =
           DevToolsWindow::GetInstanceForInspectedWebContents(inspected);
       DevToolsContentsResizingStrategy strategy;
       if (!window || DevToolsWindow::GetInTabWebContents(
@@ -395,4 +632,4 @@ TangentInvariantResult TangentDevToolsDockInvariants::Check() {
   return result;
 }
 
-}  // namespace tangent
+} // namespace tangent

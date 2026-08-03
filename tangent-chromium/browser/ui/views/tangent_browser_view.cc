@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <set>
 #include <string_view>
 #include <utility>
@@ -230,6 +231,16 @@ std::optional<workspace::SavedTarget> ParseSavedTarget(
 content::WebContents* FindTabByUuidInModel(TabStripModel* model,
                                            const base::Uuid& uuid) {
   return TangentTabId::FindInModel(model, uuid);
+}
+
+content::WebContents* ResolveTabInHost(Browser* host,
+                                       const workspace::TabId& tab_id) {
+  if (!host) {
+    return nullptr;
+  }
+  content::WebContents* contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(tab_id.value()));
+  return contents && !contents->IsBeingDestroyed() ? contents : nullptr;
 }
 
 workspace::TabTarget TabTargetForContents(content::WebContents* contents) {
@@ -479,6 +490,7 @@ struct WindowProjectionFanoutState {
   bool scheduled = false;
   bool tabs_dirty = false;
   bool saved_dirty = false;
+  bool peeks_dirty = false;
 };
 
 WindowProjectionFanoutState& GlobalWindowProjectionFanoutState() {
@@ -486,7 +498,9 @@ WindowProjectionFanoutState& GlobalWindowProjectionFanoutState() {
   return state;
 }
 
-void RunAllWindowProjectionFanout(bool sync_tabs, bool sync_saved) {
+void RunAllWindowProjectionFanout(bool sync_tabs,
+                                  bool sync_saved,
+                                  bool sync_peeks) {
   for (BrowserWindowInterface* window : GetAllBrowserWindowInterfaces()) {
     if (window->GetType() != BrowserWindowInterface::TYPE_NORMAL ||
         window->IsDeleteScheduled()) {
@@ -501,6 +515,11 @@ void RunAllWindowProjectionFanout(bool sync_tabs, bool sync_saved) {
     if (sync_tabs) {
       tangent_view->SyncTabsToGpui();
     }
+    // Peek placement is derived from the ordinary display map, so a tab pass
+    // always implies a Peek pass; a Peek page fact implies only this one.
+    if (sync_tabs || sync_peeks) {
+      tangent_view->SyncPeeksToGpui();
+    }
     if (sync_saved) {
       tangent_view->SyncSavedTabsToGpui();
     }
@@ -510,10 +529,13 @@ void RunAllWindowProjectionFanout(bool sync_tabs, bool sync_saved) {
 // One end-of-task process gate for the two per-window Chromium projections.
 // A tab transaction can dirty both inputs and a BookmarkModel burst can fire
 // many observer callbacks; either way each live window is visited once.
-void ScheduleAllWindowProjectionFanout(bool tabs_dirty, bool saved_dirty) {
+void ScheduleAllWindowProjectionFanout(bool tabs_dirty,
+                                       bool saved_dirty,
+                                       bool peeks_dirty = false) {
   WindowProjectionFanoutState& state = GlobalWindowProjectionFanoutState();
   state.tabs_dirty |= tabs_dirty;
   state.saved_dirty |= saved_dirty;
+  state.peeks_dirty |= peeks_dirty;
   if (state.scheduled) {
     return;
   }
@@ -524,8 +546,9 @@ void ScheduleAllWindowProjectionFanout(bool tabs_dirty, bool saved_dirty) {
             GlobalWindowProjectionFanoutState();
         const bool sync_tabs = std::exchange(pending.tabs_dirty, false);
         const bool sync_saved = std::exchange(pending.saved_dirty, false);
+        const bool sync_peeks = std::exchange(pending.peeks_dirty, false);
         pending.scheduled = false;
-        RunAllWindowProjectionFanout(sync_tabs, sync_saved);
+        RunAllWindowProjectionFanout(sync_tabs, sync_saved, sync_peeks);
       }));
 }
 
@@ -831,6 +854,31 @@ std::optional<uint64_t> FindGeneration(const base::DictValue& event,
     return std::nullopt;
   }
   return static_cast<uint64_t>(*value);
+}
+
+std::optional<workspace::PeekCommandTarget> ParsePeekCommandTarget(
+    const base::DictValue& event,
+    const std::string& source_viewport_id) {
+  const std::optional<uint64_t> generation =
+      FindGeneration(event, "generation");
+  const std::string* profile_key = event.FindString("profile_key");
+  const std::string* anchor_tab_id = event.FindString("anchor_tab_id");
+  const std::string* peek_tab_id = event.FindString("peek_tab_id");
+  const base::Uuid anchor =
+      anchor_tab_id ? base::Uuid::ParseLowercase(*anchor_tab_id) : base::Uuid();
+  const base::Uuid peek =
+      peek_tab_id ? base::Uuid::ParseLowercase(*peek_tab_id) : base::Uuid();
+  if (source_viewport_id.empty() || !generation || !profile_key ||
+      profile_key->empty() || !anchor.is_valid() || !peek.is_valid() ||
+      anchor == peek) {
+    return std::nullopt;
+  }
+  return workspace::PeekCommandTarget{
+      workspace::ViewportId(source_viewport_id),
+      workspace::ProfileKey(*profile_key),
+      workspace::TabId(anchor.AsLowercaseString()),
+      *generation,
+      workspace::TabId(peek.AsLowercaseString())};
 }
 
 void SetProfileCreationResultGpui(uintptr_t handle,
@@ -1244,19 +1292,19 @@ TangentBrowserView::~TangentBrowserView() {
     TangentDevToolsDockCoordinator::GetInstance()->DetachViewport(this);
     devtools_dock_presenter_.reset();
   }
-  if (transplant_controller_) {
-    transplant_controller_->Detach();
-  }
   if (!viewport_id_.empty()) {
     // Retire this viewport's logical extension window deterministically: the
     // removal events derive from the last emitted projection, so this does
     // not depend on mid-teardown derivability.
     TangentExtensionApi::UnmountViewport(viewport_id_);
-    // Unregister the context entry FIRST so the workspace projection sink
-    // cannot resolve this half-destroyed view while the service retires the
-    // viewport's presentation record.
-    DisplayContextRegistry::GetInstance()->UnregisterViewport(browser());
+    // The workspace gateway goes first while the ordinary panes and Peek
+    // presenters still exist. It captures and verifies every overlay park
+    // receipt before the view can destroy the native parents.
     TangentWorkspaceService::GetInstance()->UnregisterViewport(viewport_id_);
+    DisplayContextRegistry::GetInstance()->UnregisterViewport(browser());
+  }
+  if (transplant_controller_) {
+    transplant_controller_->Detach();
   }
   // The remaining per-window ScopedObservation members (toolbar actions and
   // zoom) and the per-feature controllers' observations remove themselves
@@ -1451,6 +1499,8 @@ void TangentBrowserView::InitializeWorkspaceViewport(
   // Create the view-transplant controller (adds its NativeViewHost as a child
   // of this view; the layout positions it at the island rect).
   transplant_controller_ = std::make_unique<TransplantController>(this);
+  // Created after the ordinary pane hosts so its native WebContents is above
+  // the anchor pane, and before GPUI/devtools overlay surfaces.
   // Dock endpoints are created after the transplant hosts so their sibling
   // order can mirror Chromium's inspected/devtools container stacking.
   devtools_dock_presenter_ =
@@ -1495,6 +1545,7 @@ void TangentBrowserView::FinishStartupInitialization() {
               view->RebindExtensionActionsToDisplayedProfile();
               view->SyncSpaceWindowStateToGpui();
               view->SyncTabsToGpui();
+              view->SyncPeeksToGpui();
               view->UpdateSpaceEmptyState();
               view->InvalidateLayout();
             },
@@ -1582,6 +1633,7 @@ void TangentBrowserView::FinishStartupInitialization() {
   SyncSpaceWindowStateToGpui();
   SyncProfilesToGpui();
   SyncTabsToGpui();
+  SyncPeeksToGpui();
   SyncSavedTabsToGpui();
   UpdateSpaceEmptyState();
   SurfaceCatalogAuthorityFailureIfNeeded();
@@ -1872,6 +1924,7 @@ void TangentBrowserView::OnWidgetActivationChanged(views::Widget* widget,
     WindowSetActiveGpuiMac(gpui_handle_, active);
     if (startup_initialization_finished_) {
       SyncTabsToGpui();
+      SyncPeeksToGpui();
     }
   }
 #endif
@@ -2185,6 +2238,11 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       // tab while a foreign-profile transplant is displayed. Falling through
       // here would close a tab of an inactive space and could empty or close
       // the visible Browser window. Never let the stock route run.
+      if (std::optional<workspace::PeekCommandTarget> peek =
+              AttachedPeekCommandTarget()) {
+        TangentWorkspaceService::GetInstance()->DismissPeek(std::move(*peek));
+        return true;
+      }
       if (MaybeUnloadPersistentTabOnClose()) {
         return true;
       }
@@ -2277,6 +2335,14 @@ void TangentBrowserView::SetGpuiContentBounds(const gfx::Rect& bounds,
   InvalidateLayout();
 }
 
+void TangentBrowserView::SetGpuiPeekBounds(const gfx::Rect& bounds,
+                                           int corner_radius) {
+  if (bounds.IsEmpty()) {
+    return;
+  }
+  gpui_peek_geometry_ = PeekGeometryReceipt{bounds, corner_radius};
+}
+
 content::WebContents* TangentBrowserView::EffectiveActiveWebContents() {
   const DisplayContext context =
       CommittedDisplayContext(browser(), viewport_id_, ActiveSpaceIdString());
@@ -2284,6 +2350,79 @@ content::WebContents* TangentBrowserView::EffectiveActiveWebContents() {
     return context.contents;
   }
   return GetActiveWebContents();
+}
+
+std::optional<workspace::PeekCommandTarget>
+TangentBrowserView::AttachedPeekCommandTarget() const {
+  TransplantController* transplant = transplant_controller_.get();
+  PeekOverlayPresenter* presenter =
+      transplant ? transplant->peek_presenter() : nullptr;
+  if (presenter && presenter->is_attached()) {
+    const PeekAttachmentTarget& attached = presenter->target();
+    content::WebContents* contents = attached.contents;
+    Browser* host = attached.home;
+    Profile* profile =
+        contents ? Profile::FromBrowserContext(contents->GetBrowserContext())
+                 : nullptr;
+    const std::string profile_key = ProfileRuntimeKey(profile);
+    const base::Uuid anchor_id = TangentTabId::FromBytes(attached.anchor_tab_id);
+    const base::Uuid peek_id = TangentTabId::FromBytes(attached.peek_tab_id);
+    const workspace::PeekTarget target{
+        workspace::ProfileKey(profile_key),
+        workspace::TabId(anchor_id.AsLowercaseString()), attached.generation,
+        workspace::TabId(peek_id.AsLowercaseString())};
+    const workspace::PeekRecord* record =
+        TangentWorkspaceService::GetInstance()->state().FindPeek(target);
+    const std::optional<workspace::PeekPlacement> placement =
+        record ? TangentWorkspaceService::GetInstance()->state().PlacementForPeek(
+                     record->anchor)
+               : std::nullopt;
+    if (record && placement && placement->viewport_id.value() == viewport_id_ &&
+        TangentPresenterManager::GetInstance()->ResolvePeekHost(
+            record->peek_host_incarnation) == host &&
+        contents && !contents->IsBeingDestroyed() &&
+        ResolveTabInHost(host, record->peek_tab_id) == contents) {
+      return workspace::PeekCommandTarget{
+          workspace::ViewportId(viewport_id_), target.profile_key,
+          target.anchor_tab_id, target.generation, target.peek_tab_id};
+    }
+  }
+  return std::nullopt;
+}
+
+content::WebContents* TangentBrowserView::EffectivePageWebContents() {
+  if (const std::optional<workspace::PeekCommandTarget> target =
+          AttachedPeekCommandTarget()) {
+    const workspace::PeekRecord* record =
+        TangentWorkspaceService::GetInstance()->state().FindPeek(
+            target->resource_target());
+    Browser* host = record ? TangentPresenterManager::GetInstance()->ResolvePeekHost(
+                                 record->peek_host_incarnation)
+                           : nullptr;
+    if (content::WebContents* contents =
+            record ? ResolveTabInHost(host, record->peek_tab_id) : nullptr) {
+      return contents;
+    }
+  }
+  return EffectiveActiveWebContents();
+}
+
+Browser* TangentBrowserView::EffectivePageCommandBrowser() {
+  content::WebContents* contents = EffectivePageWebContents();
+  if (transplant_controller_) {
+    PeekOverlayPresenter* presenter =
+        transplant_controller_->peek_presenter();
+    if (presenter && presenter->is_attached() &&
+        presenter->attached_contents() == contents) {
+      Browser* host = presenter->target().home;
+      if (host && !host->IsDeleteScheduled() &&
+          !host->IsAttemptingToCloseBrowser()) {
+        return host;
+      }
+      return nullptr;
+    }
+  }
+  return EffectiveCommandBrowser();
 }
 
 Browser* TangentBrowserView::EffectiveCommandBrowser() {
@@ -2361,6 +2500,7 @@ void TangentBrowserView::OnPresentationRefreshed(
   UpdateSpaceEmptyState();
   RebindExtensionActionsToDisplayedProfile();
   SyncTabsToGpui();
+  SyncPeeksToGpui();
   SyncSavedTabsToGpui();
 }
 
@@ -3182,7 +3322,7 @@ void TangentBrowserView::OnEventNavigate(const base::DictValue& event) {
 // never permission to run a chrome::* helper against browser().
 
 void TangentBrowserView::OnEventNavBack(const base::DictValue&) {
-  content::WebContents* contents = EffectiveActiveWebContents();
+  content::WebContents* contents = EffectivePageWebContents();
   if (contents && contents->GetController().CanGoBack()) {
     contents->GetController().GoBack();
     SyncTabsToGpui();
@@ -3190,7 +3330,7 @@ void TangentBrowserView::OnEventNavBack(const base::DictValue&) {
 }
 
 void TangentBrowserView::OnEventNavForward(const base::DictValue&) {
-  content::WebContents* contents = EffectiveActiveWebContents();
+  content::WebContents* contents = EffectivePageWebContents();
   if (contents && contents->GetController().CanGoForward()) {
     contents->GetController().GoForward();
     SyncTabsToGpui();
@@ -3198,7 +3338,7 @@ void TangentBrowserView::OnEventNavForward(const base::DictValue&) {
 }
 
 void TangentBrowserView::OnEventNavReload(const base::DictValue&) {
-  content::WebContents* active = EffectiveActiveWebContents();
+  content::WebContents* active = EffectivePageWebContents();
   if (!active) {
     return;
   }
@@ -3211,10 +3351,26 @@ void TangentBrowserView::OnEventNavReload(const base::DictValue&) {
   SyncTabsToGpui();
 }
 
+void TangentBrowserView::OnEventPeekDismissed(
+    const base::DictValue& event) {
+  if (std::optional<workspace::PeekCommandTarget> target =
+          ParsePeekCommandTarget(event, viewport_id_)) {
+    TangentWorkspaceService::GetInstance()->DismissPeek(std::move(*target));
+  }
+}
+
+void TangentBrowserView::OnEventPeekPromoted(
+    const base::DictValue& event) {
+  if (std::optional<workspace::PeekCommandTarget> target =
+          ParsePeekCommandTarget(event, viewport_id_)) {
+    TangentWorkspaceService::GetInstance()->PromotePeek(std::move(*target));
+  }
+}
+
 void TangentBrowserView::OnEventZoomReset(const base::DictValue&) {
   // Click on the GPUI per-site zoom indicator resets the active tab to 100%
   // (Cmd+0 equivalent). Chromium persists the reset per-host via HostZoomMap.
-  if (content::WebContents* contents = EffectiveActiveWebContents()) {
+  if (content::WebContents* contents = EffectivePageWebContents()) {
     zoom::PageZoom::Zoom(contents, content::PAGE_ZOOM_RESET);
   }
 }
@@ -3228,7 +3384,7 @@ void TangentBrowserView::HandleReaderToggle() {
   // view, or exit back to the article. Operates on the EFFECTIVE active
   // contents so a transplanted cross-profile tab toggles correctly (mirror
   // nav_back/nav_forward, but those key off browser(); reader must not).
-  content::WebContents* wc = EffectiveActiveWebContents();
+  content::WebContents* wc = EffectivePageWebContents();
   if (!wc) {
     return;
   }
@@ -3309,17 +3465,17 @@ void TangentBrowserView::OnEventSplitClose(const base::DictValue& event) {
 void TangentBrowserView::OnEventGeneralCommand(const base::DictValue& event) {
   if (const std::string* command = event.FindString("command")) {
     if (*command == "copy_url") {
-      if (content::WebContents* contents = EffectiveActiveWebContents()) {
+      if (content::WebContents* contents = EffectivePageWebContents()) {
         ui::ScopedClipboardWriter writer(ui::ClipboardBuffer::kCopyPaste);
         writer.WriteText(
             base::UTF8ToUTF16(TangentDisplayUrl(contents->GetVisibleURL())));
       }
     } else if (*command == "find") {
-      if (Browser* owner = EffectiveCommandBrowser()) {
+      if (Browser* owner = EffectivePageCommandBrowser()) {
         chrome::ExecuteCommand(owner, IDC_FIND);
       }
     } else if (*command == "devtools") {
-      if (Browser* owner = EffectiveCommandBrowser()) {
+      if (Browser* owner = EffectivePageCommandBrowser()) {
         // Use Chromium's regular command funnel, identical to Cmd+Option+I.
         // BrowserForUnhandledCommand keeps this on the displayed tab's
         // physical owner (space or favorites host); the DevTools controller
@@ -3327,7 +3483,7 @@ void TangentBrowserView::OnEventGeneralCommand(const base::DictValue& event) {
         chrome::ExecuteCommand(owner, IDC_DEV_TOOLS);
       }
     } else if (*command == "print") {
-      if (Browser* owner = EffectiveCommandBrowser()) {
+      if (Browser* owner = EffectivePageCommandBrowser()) {
         chrome::ExecuteCommand(owner, IDC_PRINT);
       }
     }
@@ -4685,13 +4841,27 @@ void TangentBrowserView::SyncTabsToAllWindows() {
 
 // static
 void TangentBrowserView::SyncTabsToAllWindowsNow() {
-  RunAllWindowProjectionFanout(/*sync_tabs=*/true, /*sync_saved=*/false);
+  RunAllWindowProjectionFanout(/*sync_tabs=*/true, /*sync_saved=*/false,
+                               /*sync_peeks=*/false);
 }
 
 // static
 void TangentBrowserView::SyncSavedTabsToAllWindows() {
   ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/false,
                                     /*saved_dirty=*/true);
+}
+
+// static
+void TangentBrowserView::SyncPeekProjectionsToAllWindows() {
+  ScheduleAllWindowProjectionFanout(/*tabs_dirty=*/false,
+                                    /*saved_dirty=*/true,
+                                    /*peeks_dirty=*/true);
+}
+
+// static
+void TangentBrowserView::SyncPeekProjectionsToAllWindowsNow() {
+  RunAllWindowProjectionFanout(/*sync_tabs=*/false, /*sync_saved=*/true,
+                               /*sync_peeks=*/true);
 }
 
 void TangentBrowserView::SyncTabsToGpui() {
@@ -4938,7 +5108,7 @@ void TangentBrowserView::SyncTabsToGpui() {
     WindowSetUrlTextGpuiMac(gpui_handle_, std::string());
     SetNavStateGpuiMac(gpui_handle_, false, false);
     WindowSetUrlBarColorGpuiMac(gpui_handle_, 0);
-  } else if (content::WebContents* active = EffectiveActiveWebContents();
+  } else if (content::WebContents* active = EffectivePageWebContents();
              active && !active->IsBeingDestroyed()) {
     //
     WindowSetUrlTextGpuiMac(gpui_handle_,
@@ -4986,6 +5156,88 @@ void TangentBrowserView::SyncTabsToGpui() {
 #endif
 }
 
+void TangentBrowserView::SyncPeeksToGpui() {
+#if BUILDFLAG(IS_MAC)
+  if (!gpui_handle_ || viewport_id_.empty()) {
+    return;
+  }
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  std::optional<GpuiPeekInfo> projected;
+  for (const workspace::PeekRecord& record :
+       service->CatalogSnapshot().peeks) {
+    if (record.phase != workspace::PeekPhase::kLive) {
+      continue;
+    }
+    const std::optional<workspace::PeekPlacement> placement =
+        service->state().PlacementForPeek(record.anchor);
+    if (!placement || placement->viewport_id.value() != viewport_id_) {
+      continue;
+    }
+    PeekOverlayPresenter* presenter =
+        transplant_controller_ ? transplant_controller_->peek_presenter()
+                               : nullptr;
+    Browser* host = TangentPresenterManager::GetInstance()->ResolvePeekHost(
+        record.peek_host_incarnation);
+    content::WebContents* contents =
+        ResolveTabInHost(host, record.peek_tab_id);
+    const PeekAttachmentTarget* attached =
+        presenter && presenter->is_attached() ? &presenter->target() : nullptr;
+    if (!contents || !attached || attached->home != host ||
+        attached->contents != contents ||
+        attached->generation != record.generation ||
+        attached->anchor_tab_id != TangentTabId::ToBytes(
+                                          base::Uuid::ParseLowercase(
+                                              record.anchor.anchor_tab_id
+                                                  .value())) ||
+        attached->peek_tab_id != TangentTabId::ToBytes(
+                                        base::Uuid::ParseLowercase(
+                                            record.peek_tab_id.value()))) {
+      continue;
+    }
+    GpuiPeekInfo info;
+    info.generation = record.generation;
+    info.anchor_tab_id = attached->anchor_tab_id;
+    info.peek_tab_id = attached->peek_tab_id;
+    info.profile_key = record.anchor.profile_key.value();
+    info.title = base::UTF16ToUTF8(contents->GetTitle());
+    info.url = TangentDisplayUrl(contents->GetVisibleURL());
+    if (info.title.empty()) {
+      info.title = info.url;
+    }
+    info.is_loading = contents->IsLoading();
+    info.is_audible = contents->IsCurrentlyAudible();
+    info.is_muted = contents->IsAudioMuted();
+    const std::optional<workspace::SpaceRecord> space =
+        service->FindSpace(ActiveSpaceIdString());
+    const bool dark_background = !space || space->theme_appearance == 0;
+    if (favicon_controller_) {
+      info.favicon_png = favicon_controller_->HiResFaviconPngFor(
+          Profile::FromBrowserContext(contents->GetBrowserContext()),
+          contents->GetLastCommittedURL(), contents, dark_background);
+    }
+    if (info.favicon_png.empty()) {
+      if (content::NavigationEntry* entry =
+              contents->GetController().GetVisibleEntry()) {
+        const content::FaviconStatus& favicon = entry->GetFavicon();
+        if (favicon.valid && !favicon.image.IsEmpty()) {
+          info.favicon_png =
+              FaviconPngForAppearance(favicon.image, dark_background);
+        }
+      }
+    }
+    CHECK(!projected.has_value());
+    projected = std::move(info);
+  }
+  gpui_peek_projection_.reset();
+  if (projected) {
+    gpui_peek_projection_ = PeekProjectionReceipt{
+        projected->generation, projected->anchor_tab_id,
+        projected->peek_tab_id, projected->profile_key};
+  }
+  SetPeekGpuiMac(gpui_handle_, projected);
+#endif
+}
+
 void TangentBrowserView::SyncDisplayedLoadingToGpui() {
 #if BUILDFLAG(IS_MAC)
   if (!gpui_handle_ || !displayed_loading_observer_) {
@@ -4994,11 +5246,9 @@ void TangentBrowserView::SyncDisplayedLoadingToGpui() {
   // Use the product's per-viewport presentation authority directly. A
   // displayed favorite is resolved in the favorites host; no Today-row or
   // space-host active-tab fallback is involved.
-  content::WebContents* displayed =
-      viewport_id_.empty()
-          ? GetActiveWebContents()
-          : TangentWorkspaceService::GetInstance()->DisplayedContents(
-                viewport_id_);
+  content::WebContents* displayed = viewport_id_.empty()
+                                        ? GetActiveWebContents()
+                                        : EffectivePageWebContents();
   if (displayed && displayed->IsBeingDestroyed()) {
     displayed = nullptr;
   }
@@ -5044,7 +5294,7 @@ void TangentBrowserView::SyncZoomToGpui() {
   // URL/nav-state push above). Re-point the zoom observer to that tab's
   // ZoomController so OnZoomChanged re-pushes on Cmd+= / Cmd+- / Cmd+0, which
   // fire NO tab-strip change.
-  content::WebContents* active = EffectiveActiveWebContents();
+  content::WebContents* active = EffectivePageWebContents();
   zoom::ZoomController* controller =
       active ? zoom::ZoomController::FromWebContents(active) : nullptr;
   if (controller != zoom_controller_observation_.GetSource()) {
@@ -5364,6 +5614,41 @@ void TangentBrowserView::SyncSavedTabsToGpui() {
       info.is_favorite = row.is_favorite;
       if (info.is_favorite) {
         info.favorite_index = favorite_count++;
+        if (row.tab_id.is_valid()) {
+          const workspace::ProfileScopedAnchor anchor{
+              workspace::ProfileKey(owning_profile_key),
+              workspace::TabId(row.tab_id.AsLowercaseString())};
+          const workspace::PeekRecord* peek =
+              TangentWorkspaceService::GetInstance()->state().FindPeek(anchor);
+          if (peek) {
+            // Pushed row fact: Rust receives this on every copy of the anchor
+            // tile and never joins a separate Peek list against favorites.
+            info.has_peek = true;
+            Browser* peek_host = TangentPresenterManager::GetInstance()->ResolvePeekHost(
+                peek->peek_host_incarnation);
+            content::WebContents* peek_contents =
+                peek_host ? TangentTabId::FindInModel(
+                                peek_host->tab_strip_model(),
+                                base::Uuid::ParseLowercase(
+                                    peek->peek_tab_id.value()))
+                          : nullptr;
+            if (peek_contents && peek_contents->IsBeingDestroyed()) {
+              peek_contents = nullptr;
+            }
+            info.peek_is_loading =
+                peek->phase == workspace::PeekPhase::kOpening ||
+                (peek_contents && peek_contents->IsLoading());
+            if (peek_contents) {
+              content::NavigationEntry* entry =
+                  peek_contents->GetController().GetLastCommittedEntry();
+              if (entry && entry->GetFavicon().valid) {
+                info.peek_favicon_png = FaviconPngForAppearance(
+                    entry->GetFavicon().image,
+                    /*dark_background=*/space.theme_appearance == 0);
+              }
+            }
+          }
+        }
       }
       // THE fact this row contributes about live state: which durable tab
       // identity it binds, if any. Resolving that identity against a host
@@ -6374,7 +6659,7 @@ void TangentBrowserView::HandleTabSaveRequested(workspace::TabTarget target,
 }
 
 void TangentBrowserView::HandleSiteSettingsRequested() {
-  content::WebContents* contents = EffectiveActiveWebContents();
+  content::WebContents* contents = EffectivePageWebContents();
   if (!contents) {
     return;
   }
@@ -6587,6 +6872,7 @@ void TangentBrowserView::ResyncAfterSpaceSwitch(int sidebar_width) {
             ResizeGpuiBridgeMac(view->gpui_handle_, view->GetWidget(),
                                 view->width(), view->height());
             view->SyncTabsToGpui();
+            view->SyncPeeksToGpui();
             view->SyncSavedTabsToGpui();
             view->SyncSpaceWindowStateToGpui();
             view->InvalidateLayout();
@@ -6629,7 +6915,7 @@ void TangentBrowserView::OnFrameTick() {
     // tab's fullscreen state (own tab, or the transplanted foreign tab).
     // Polling here (a cheap bool) avoids intercepting the Browser fullscreen
     // delegate / FullscreenController state machine.
-    content::WebContents* active = EffectiveActiveWebContents();
+    content::WebContents* active = EffectivePageWebContents();
     bool fs = active && active->IsFullscreen();
     if (fs != last_fullscreen_) {
       last_fullscreen_ = fs;
@@ -7077,7 +7363,7 @@ void TangentBrowserView::HandlePipToggle() {
     pip_manager->ExitPictureInPicture();
     return;
   }
-  content::WebContents* active_contents = EffectiveActiveWebContents();
+  content::WebContents* active_contents = EffectivePageWebContents();
   if (!active_contents) {
     return;
   }

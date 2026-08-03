@@ -4,6 +4,7 @@ import("//testing/libfuzzer/fuzzer_test.gni")
 
 source_set("workspace_core") {
   sources = [
+    "../tabs/peek_trigger.cc",
     "profile_restore_gate.cc",
     "profile_restore_gate.h",
     "workspace_coordinator.cc",
@@ -12,12 +13,18 @@ source_set("workspace_core") {
     "workspace_state.h",
   ]
 
-  public_deps = [ "//base" ]
+  public_deps = [
+    "//base",
+    "//net",
+    "//ui/base",
+    "//url",
+  ]
 }
 
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "../tabs/peek_trigger_unittest.cc",
     "profile_restore_gate_unittest.cc",
     "workspace_coordinator_interleaving_unittest.cc",
     "workspace_coordinator_unittest.cc",

@@ -1414,7 +1414,7 @@ impl BrowserFrame {
             crate::state::SpaceSlideSurface::Space,
             crate::state::SpaceSlideSurface::Draft,
         ));
-        WindowState::report_content_bounds(&self.state);
+        WindowState::report_viewport_geometry(&self.state);
         let generation = self
             .space_draft
             .borrow()

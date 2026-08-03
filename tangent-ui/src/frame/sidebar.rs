@@ -114,6 +114,35 @@ struct FavoriteItem {
     favicon_png: Option<std::sync::Arc<Vec<u8>>>,
     is_loading: bool,
     is_active: bool,
+    has_peek: bool,
+    peek_is_loading: bool,
+    peek_favicon_png: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PeekBadgeVisual {
+    Hidden,
+    Loading,
+    Favicon,
+    Placeholder,
+}
+
+fn peek_badge_visual(favorite: &FavoriteItem) -> PeekBadgeVisual {
+    if !favorite.has_peek {
+        PeekBadgeVisual::Hidden
+    } else if favorite.peek_is_loading {
+        PeekBadgeVisual::Loading
+    } else if favorite.peek_favicon_png.is_some() {
+        PeekBadgeVisual::Favicon
+    } else {
+        PeekBadgeVisual::Placeholder
+    }
+}
+
+// Palette and active border belong exclusively to the anchor tile favicon.
+// Peek's independent page favicon is a badge input and may never tint either.
+fn favorite_palette_png(favorite: &FavoriteItem) -> Option<&std::sync::Arc<Vec<u8>>> {
+    favorite.favicon_png.as_ref()
 }
 
 /// The sidebar: favorites grid, space header + saved rows, reading list, the
@@ -301,7 +330,7 @@ impl BrowserFrame {
             state.sidebar_transition_width = Some(px(from));
             (from, to)
         };
-        WindowState::report_content_bounds(&self.state);
+        WindowState::report_viewport_geometry(&self.state);
 
         self.sidebar_clock.start(cx, move |frame| {
             let t = frame.sidebar_clock.progress(190.0);
@@ -311,7 +340,7 @@ impl BrowserFrame {
                 let mut state = frame.state.borrow_mut();
                 state.sidebar_transition_width = (t < 1.0).then_some(px(width.max(0.0)));
             }
-            WindowState::report_content_bounds(&frame.state);
+            WindowState::report_viewport_geometry(&frame.state);
             t < 1.0
         });
         cx.notify();
@@ -346,7 +375,7 @@ impl BrowserFrame {
         if changed {
             // borrow_mut dropped above; the bounds callback re-enters the
             // host (relayout), which must not observe a live mutable borrow.
-            WindowState::report_content_bounds(&self.state);
+            WindowState::report_viewport_geometry(&self.state);
             cx.notify();
         }
     }
@@ -360,7 +389,7 @@ impl BrowserFrame {
             state.sidebar_resizing = false;
         }
         self.emit(HostEvent::SidebarResizeEnded);
-        WindowState::report_content_bounds(&self.state);
+        WindowState::report_viewport_geometry(&self.state);
         cx.notify();
     }
 }
@@ -1688,6 +1717,38 @@ impl SidebarView {
             FavoriteIdentity::Saved(_) => None,
         };
         let favorite_for_drag = favorite.clone();
+        let badge_visual = peek_badge_visual(favorite);
+        let peek_badge = (badge_visual != PeekBadgeVisual::Hidden).then(|| {
+            let image = (badge_visual == PeekBadgeVisual::Favicon)
+                .then(|| {
+                    favorite
+                        .peek_favicon_png
+                        .as_ref()
+                        .map(|png| self.cached_image(png))
+                })
+                .flatten();
+            div()
+                .absolute()
+                .top(px(-4.0))
+                .right(px(-4.0))
+                .size(px(20.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.palette_bg)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    components::FaviconSlot::new(
+                        &theme,
+                        ElementId::Name(format!("peek-loader-{}", favorite.title).into()),
+                    )
+                    .image(image)
+                    .loading(badge_visual == PeekBadgeVisual::Loading)
+                    .gutter(false),
+                )
+        });
         let tile = div()
             .id(ElementId::Name(
                 match &identity {
@@ -1699,6 +1760,7 @@ impl SidebarView {
                 .into(),
             ))
             .group("favorite-tile")
+            .relative()
             .flex()
             .items_center()
             .justify_center()
@@ -1826,7 +1888,8 @@ impl SidebarView {
                 .image(image)
                 .loading(favorite.is_loading)
                 .gutter(false)
-            });
+            })
+            .children(peek_badge);
         // Wrapper: spacing-only. It keeps the historical gap + border
         // GEOMETRY (so the cell metrics never changed) but the border no
         // longer paints for any state — the active indicator is the tile's
@@ -2072,6 +2135,9 @@ impl SidebarView {
                 favicon_png: tab.favicon_png.clone(),
                 is_loading: tab.is_loading,
                 is_active: Some(&tab.key) == active_tab_id.as_ref(),
+                has_peek: false,
+                peek_is_loading: false,
+                peek_favicon_png: None,
             })
             .collect();
         // The live-tab push omits persistent entries, so merge unloaded (and
@@ -2098,6 +2164,9 @@ impl SidebarView {
                     favicon_png,
                     is_loading: false,
                     is_active,
+                    has_peek: saved.has_peek,
+                    peek_is_loading: saved.peek_is_loading,
+                    peek_favicon_png: saved.peek_favicon_png,
                 },
             );
         }
@@ -2138,7 +2207,7 @@ impl SidebarView {
             let mut palettes = Vec::with_capacity(favorites.len());
             for favorite in &favorites {
                 let mut palette = Vec::new();
-                if let Some(png) = favorite.favicon_png.as_ref() {
+                if let Some(png) = favorite_palette_png(favorite) {
                     let image = self.favicon_cache.get_or_insert(png);
                     let image_id = image.id();
                     if let Some(cached) = self.tile_palettes.get(&image_id) {
@@ -3260,7 +3329,11 @@ impl Render for SidebarView {
 
 #[cfg(test)]
 mod row_title_role_tests {
-    use super::{InkRole, row_title_role};
+    use super::{
+        FavoriteIdentity, FavoriteItem, InkRole, PeekBadgeVisual, favorite_palette_png,
+        peek_badge_visual, row_title_role,
+    };
+    use std::sync::Arc;
 
     #[test]
     fn equivalent_saved_and_today_title_states_choose_the_same_role() {
@@ -3279,5 +3352,37 @@ mod row_title_role_tests {
         let inactive_today = row_title_role(false, false, false);
         assert_eq!(loaded_saved, InkRole::RowTitleInactive);
         assert_eq!(loaded_saved, inactive_today);
+    }
+
+    #[test]
+    fn peek_badge_is_distinct_and_never_supplies_the_tile_palette() {
+        let anchor_png = Arc::new(vec![1, 2, 3]);
+        let peek_png = Arc::new(vec![9, 8, 7]);
+        let mut favorite = FavoriteItem {
+            identity: FavoriteIdentity::Saved(crate::state::SavedTarget::new(
+                crate::state::ProfileKey::new("Default"),
+                uuid::Uuid::from_u128(1),
+                uuid::Uuid::from_u128(2),
+            )),
+            title: "Anchor".into(),
+            url: "https://anchor.example".into(),
+            favicon_png: Some(anchor_png.clone()),
+            is_loading: false,
+            is_active: false,
+            has_peek: true,
+            peek_is_loading: false,
+            peek_favicon_png: Some(peek_png),
+        };
+        assert_eq!(peek_badge_visual(&favorite), PeekBadgeVisual::Favicon);
+        assert_eq!(favorite_palette_png(&favorite), Some(&anchor_png));
+
+        favorite.peek_favicon_png = None;
+        assert_eq!(
+            peek_badge_visual(&favorite),
+            PeekBadgeVisual::Placeholder,
+            "has_peek with no PNG remains a rendered badge"
+        );
+        favorite.has_peek = false;
+        assert_eq!(peek_badge_visual(&favorite), PeekBadgeVisual::Hidden);
     }
 }

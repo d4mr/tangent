@@ -393,6 +393,23 @@ struct FFISavedTabInfo {
   const char* icon;
   // Primitive BookmarkModel owner identity; appended LAST (append-only ABI).
   const char* profile_key;
+  bool has_peek;
+  bool peek_is_loading;
+  const uint8_t* peek_favicon_png;
+  size_t peek_favicon_png_len;
+};
+struct FFIPeekInfo {
+  uint64_t generation;
+  uint8_t anchor_tab_id[16];
+  uint8_t peek_tab_id[16];
+  const char* profile_key;
+  const char* title;
+  const char* url;
+  const uint8_t* favicon_png;
+  size_t favicon_png_len;
+  bool is_loading;
+  bool is_audible;
+  bool is_muted;
 };
 // Matches tangent-ui's ArchivedTabInfo (two pointers, a byte pointer, a
 // length); natural alignment, NOT packed.
@@ -477,6 +494,8 @@ TANGENT_ABI_TYPE_TAG(float, 7);
 TANGENT_ABI_TYPE_TAG(uint8_t, 8);
 TANGENT_ABI_TYPE_TAG(int64_t, 9);
 TANGENT_ABI_TYPE_TAG(uint32_t[3], 10);
+TANGENT_ABI_TYPE_TAG(uint64_t, 11);
+TANGENT_ABI_TYPE_TAG(int32_t, 12);
 #undef TANGENT_ABI_TYPE_TAG
 
 // Mouse kinds / modifier bits per the FFI contract.
@@ -491,6 +510,12 @@ enum : uint32_t {
 using EventCallbackFn = void (*)(void* user_data, const char* event_json);
 using ContentBoundsCallbackFn =
     void (*)(void* user_data, int32_t, int32_t, int32_t, int32_t, int32_t);
+using PeekBoundsCallbackFn = void (*)(void* user_data,
+                                      int32_t,
+                                      int32_t,
+                                      int32_t,
+                                      int32_t,
+                                      int32_t);
 
 using InitFn = int32_t (*)();
 using SetSpacesFn = void (*)(const FFISpaceInfo* spaces, size_t count);
@@ -505,6 +530,9 @@ using WindowSetTabsFn = void (*)(void* window,
 using WindowSetSavedTabsFn = void (*)(void* window,
                                       const FFISavedTabInfo* tabs,
                                       size_t count);
+using WindowSetPeekFn = void (*)(void* window, const FFIPeekInfo* info);
+using WindowSetPeekBoundsCallbackFn =
+    void (*)(void* window, PeekBoundsCallbackFn callback);
 using WindowSetArchivedTabsFn = void (*)(void* window,
                                          const FFIArchivedTabInfo* tabs,
                                          size_t count);
@@ -659,6 +687,8 @@ struct TangentGpuiApi {
   SetProfilesFn set_profiles = nullptr;
   WindowSetTabsFn window_set_tabs = nullptr;
   WindowSetSavedTabsFn window_set_saved_tabs = nullptr;
+  WindowSetPeekFn window_set_peek = nullptr;
+  WindowSetPeekBoundsCallbackFn window_set_peek_bounds_callback = nullptr;
   WindowSetArchivedTabsFn window_set_archived_tabs = nullptr;
   WindowSetReadingListFn window_set_reading_list = nullptr;
   WindowSetActiveSpaceFn window_set_active_space = nullptr;
@@ -885,6 +915,9 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(set_profiles, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_tabs, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_saved_tabs, /*is_required=*/false),
+      TANGENT_GPUI_SYMBOL(window_set_peek, /*is_required=*/true),
+      TANGENT_GPUI_SYMBOL(window_set_peek_bounds_callback,
+                          /*is_required=*/true),
       TANGENT_GPUI_SYMBOL(window_set_archived_tabs, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_reading_list, /*is_required=*/false),
       TANGENT_GPUI_SYMBOL(window_set_active_space, /*is_required=*/false),
@@ -987,8 +1020,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x3d28bcf9341222c2ull, 0x28ab1d4b0bc1ec2aull, 0x844b063f10849583ull,
-        0x09fd373c5cb160e7ull, 0x842a50abf3b30bb8ull,
+        0xde41ee99745787a0ull, 0xff49981e1efd703full, 0x0aeca1ab0467dedcull,
+        0x7b21585720c8c8c9ull, 0x6bcd8b3633713f23ull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -1044,6 +1077,22 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_FIELD(FFISavedTabInfo, depth);
     TANGENT_ABI_FIELD(FFISavedTabInfo, icon);
     TANGENT_ABI_FIELD(FFISavedTabInfo, profile_key);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, has_peek);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, peek_is_loading);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, peek_favicon_png);
+    TANGENT_ABI_FIELD(FFISavedTabInfo, peek_favicon_png_len);
+    TANGENT_ABI_STRUCT(FFIPeekInfo);
+    TANGENT_ABI_FIELD(FFIPeekInfo, generation);
+    TANGENT_ABI_FIELD(FFIPeekInfo, anchor_tab_id);
+    TANGENT_ABI_FIELD(FFIPeekInfo, peek_tab_id);
+    TANGENT_ABI_FIELD(FFIPeekInfo, profile_key);
+    TANGENT_ABI_FIELD(FFIPeekInfo, title);
+    TANGENT_ABI_FIELD(FFIPeekInfo, url);
+    TANGENT_ABI_FIELD(FFIPeekInfo, favicon_png);
+    TANGENT_ABI_FIELD(FFIPeekInfo, favicon_png_len);
+    TANGENT_ABI_FIELD(FFIPeekInfo, is_loading);
+    TANGENT_ABI_FIELD(FFIPeekInfo, is_audible);
+    TANGENT_ABI_FIELD(FFIPeekInfo, is_muted);
     TANGENT_ABI_STRUCT(FFIArchivedTabInfo);
     TANGENT_ABI_FIELD(FFIArchivedTabInfo, title);
     TANGENT_ABI_FIELD(FFIArchivedTabInfo, url);
@@ -1127,6 +1176,19 @@ void OnContentBoundsChanged(void* user_data,
     static_cast<TangentBrowserView*>(user_data)->SetGpuiContentBounds(
         gfx::Rect(x, y, width, height), corner_radius);
   }
+}
+
+void OnPeekBoundsChanged(void* user_data,
+                         int32_t x,
+                         int32_t y,
+                         int32_t width,
+                         int32_t height,
+                         int32_t corner_radius) {
+  if (!user_data) {
+    return;
+  }
+  static_cast<TangentBrowserView*>(user_data)->SetGpuiPeekBounds(
+      gfx::Rect(x, y, width, height), corner_radius);
 }
 
 uint32_t ModifiersFromEventFlags(int flags) {
@@ -1511,6 +1573,7 @@ uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
 
   TangentGpuiHostView* host_view = static_cast<TangentGpuiHostView*>(gpui_view);
   host_view.tangentHandle = handle;
+  g_api.window_set_peek_bounds_callback(handle, OnPeekBoundsChanged);
   host_view.backdropView = backdrop_view;
   host_view.overlayGlassPanel = overlay_glass_panel;
   host_view.overlayUsesGlassEffect = overlay_uses_glass_effect;
@@ -2048,12 +2111,47 @@ void SetSavedTabsGpuiMac(uintptr_t handle,
     ffi_tab.icon = icons[i].c_str();
     // `profile_keys` owns this storage through the synchronous Rust call.
     ffi_tab.profile_key = profile_keys[i].c_str();
+    ffi_tab.has_peek = tabs[i].has_peek;
+    ffi_tab.peek_is_loading = tabs[i].peek_is_loading;
+    ffi_tab.peek_favicon_png = tabs[i].peek_favicon_png.empty()
+                                    ? nullptr
+                                    : tabs[i].peek_favicon_png.data();
+    ffi_tab.peek_favicon_png_len = tabs[i].peek_favicon_png.size();
     ffi_tabs.push_back(ffi_tab);
   }
 
   g_api.window_set_saved_tabs(reinterpret_cast<void*>(handle),
                               ffi_tabs.empty() ? nullptr : ffi_tabs.data(),
                               ffi_tabs.size());
+}
+
+void SetPeekGpuiMac(uintptr_t handle,
+                    const std::optional<GpuiPeekInfo>& peek) {
+  if (!handle || !g_api.window_set_peek) {
+    return;
+  }
+  if (!peek) {
+    g_api.window_set_peek(reinterpret_cast<void*>(handle), nullptr);
+    return;
+  }
+  CHECK_NE(peek->generation, 0u);
+  CHECK(!peek->profile_key.empty());
+  FFIPeekInfo ffi{};
+  ffi.generation = peek->generation;
+  std::copy(peek->anchor_tab_id.begin(), peek->anchor_tab_id.end(),
+            ffi.anchor_tab_id);
+  std::copy(peek->peek_tab_id.begin(), peek->peek_tab_id.end(),
+            ffi.peek_tab_id);
+  ffi.profile_key = peek->profile_key.c_str();
+  ffi.title = peek->title.c_str();
+  ffi.url = peek->url.c_str();
+  ffi.favicon_png =
+      peek->favicon_png.empty() ? nullptr : peek->favicon_png.data();
+  ffi.favicon_png_len = peek->favicon_png.size();
+  ffi.is_loading = peek->is_loading;
+  ffi.is_audible = peek->is_audible;
+  ffi.is_muted = peek->is_muted;
+  g_api.window_set_peek(reinterpret_cast<void*>(handle), &ffi);
 }
 
 void SetArchivedTabsGpuiMac(uintptr_t handle,

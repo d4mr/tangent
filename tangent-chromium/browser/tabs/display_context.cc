@@ -210,6 +210,11 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
   return result;
 }
 
+// DELIBERATELY NOT tangent::ResolveLiveBrowser (tangent_presenter_manager.h).
+// That predicate also rejects a Browser running its close sequence, which is
+// right for a HOST about to be commanded, and wrong here: unregistering a
+// closing VIEWPORT is exactly the transaction that has to resolve it. Only
+// delete-scheduled entries are stale for this registry.
 void DisplayContextRegistry::PruneStaleEntries() {
   std::erase_if(entries_, [](const Entry& entry) {
     BrowserWindowInterface* viewport = entry.viewport.get();

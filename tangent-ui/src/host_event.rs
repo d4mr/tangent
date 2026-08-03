@@ -128,6 +128,20 @@ pub enum HostEvent {
         target: &'static str,
     },
 
+    // --- Peek ---
+    PeekDismissed {
+        generation: u64,
+        profile_key: String,
+        anchor_tab_id: String,
+        peek_tab_id: String,
+    },
+    PeekPromoted {
+        generation: u64,
+        profile_key: String,
+        anchor_tab_id: String,
+        peek_tab_id: String,
+    },
+
     // --- Reading list ---
     ReadingListAdd,
     ReadingListMarkRead {

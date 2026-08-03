@@ -24,6 +24,7 @@ using ViewportId = base::StrongAlias<class ViewportIdTag, std::string>;
 // distinct DurableProfileKey and must convert explicitly at hydration.
 using ProfileKey = RuntimeProfileKey;
 using HostHandle = base::StrongAlias<class HostHandleTag, uint64_t>;
+using PeekHostHandle = base::StrongAlias<class PeekHostHandleTag, uint64_t>;
 // Durable Tangent tab identity (lowercase TangentTabId uuid string). The
 // state never resolves it against a live model; only presentation backends
 // do.
@@ -51,6 +52,64 @@ struct SavedTarget {
 
   friend bool operator==(const SavedTarget&, const SavedTarget&) = default;
   friend auto operator<=>(const SavedTarget&, const SavedTarget&) = default;
+};
+
+// Peek identity is profile-scoped because favourite identity is
+// profile-scoped. Space and viewport are deliberately absent: placement is
+// derived from the ordinary display claims below.
+struct ProfileScopedAnchor {
+  ProfileKey profile_key;
+  TabId anchor_tab_id;
+
+  friend bool operator==(const ProfileScopedAnchor&,
+                         const ProfileScopedAnchor&) = default;
+  friend auto operator<=>(const ProfileScopedAnchor&,
+                          const ProfileScopedAnchor&) = default;
+};
+
+enum class PeekPhase {
+  kOpening,
+  kLive,
+};
+
+// Every command and asynchronous completion carries this complete target.
+// A source viewport is a UI-command fact, not part of logical Peek identity,
+// so it is supplied separately by reducers which require it.
+struct PeekTarget {
+  ProfileKey profile_key;
+  TabId anchor_tab_id;
+  uint64_t generation = 0;
+  TabId peek_tab_id;
+
+  friend bool operator==(const PeekTarget&, const PeekTarget&) = default;
+};
+
+struct PeekRecord {
+  ProfileScopedAnchor anchor;
+  PeekPhase phase = PeekPhase::kOpening;
+  uint64_t generation = 0;
+  SavedId anchor_saved_id;
+  TabId peek_tab_id;
+  PeekHostHandle peek_host_incarnation{0};
+
+  // The complete resource target this record names. Every caller that needs
+  // one derives it here rather than re-listing the four fields in order --
+  // that hand-construction appeared a dozen times and is exactly the shape
+  // where a transposed anchor/peek id compiles and validates wrongly.
+  PeekTarget target() const;
+
+  friend bool operator==(const PeekRecord&, const PeekRecord&) = default;
+};
+
+inline PeekTarget PeekRecord::target() const {
+  return PeekTarget{anchor.profile_key, anchor.anchor_tab_id, generation,
+                    peek_tab_id};
+}
+
+struct PeekPlacement {
+  ViewportId viewport_id;
+
+  friend bool operator==(const PeekPlacement&, const PeekPlacement&) = default;
 };
 
 // Receipt state for the viewport's native presentation effect. kUnverified is
@@ -237,6 +296,7 @@ struct WorkspaceSnapshot {
   uint64_t revision = 0;
   std::vector<SpaceRecord> spaces;
   std::vector<ViewportRecord> viewports;
+  std::vector<PeekRecord> peeks;
 
   friend bool operator==(const WorkspaceSnapshot&,
                          const WorkspaceSnapshot&) = default;
@@ -469,6 +529,22 @@ class WorkspaceState {
   const ViewportRecord* DisplayingViewport(const ProfileKey& profile_key,
                                            const TabId& tab_id) const;
 
+  // Peek's sole logical mutation gateway. Physical host/native effects are
+  // performed and verified by the coordinator before these reducers commit.
+  Status InstallOpeningPeek(PeekRecord record);
+  Status CommitPeekLive(const PeekTarget& target);
+  Status ErasePeek(const PeekTarget& target);
+  Status ErasePeeksForProfile(const ProfileKey& profile_key,
+                              std::vector<PeekRecord>* erased = nullptr);
+  Status CommitPromotedPeek(const ViewportId& source_viewport_id,
+                            const PeekTarget& target,
+                            std::optional<HostHandle> prepared_host =
+                                std::nullopt);
+  const PeekRecord* FindPeek(const ProfileScopedAnchor& anchor) const;
+  const PeekRecord* FindPeek(const PeekTarget& target) const;
+  std::optional<PeekPlacement> PlacementForPeek(
+      const ProfileScopedAnchor& anchor) const;
+
   WorkspaceSnapshot Snapshot() const;
   bool CheckInvariants(std::string* error) const;
 
@@ -499,6 +575,7 @@ class WorkspaceState {
   // iteration order must never leak into a WorkspaceSnapshot.
   std::vector<SpaceId> space_order_;
   std::map<ViewportId, ViewportRecord> viewports_;
+  std::map<ProfileScopedAnchor, PeekRecord> peeks_;
   std::map<HostHandle, SpaceId> space_by_host_;
   uint64_t next_generation_ = 0;
   uint64_t next_focus_rank_ = 0;

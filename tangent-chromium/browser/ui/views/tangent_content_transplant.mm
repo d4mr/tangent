@@ -5,6 +5,7 @@
 
 #import <AppKit/AppKit.h>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -19,9 +20,9 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/contents_web_view.h"
 #include "chrome/browser/ui/web_modal/browser_window_modal_dialog_delegate.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/navigation_controller.h"
-#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
@@ -31,6 +32,7 @@
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/views/controls/native/native_view_host.h"
 
 namespace tangent {
@@ -40,34 +42,317 @@ namespace {
 // Diagnostic-only uuid rendering; never stamps an identity (GetOrCreate is
 // forbidden here — a fresh discard-replacement contents must reach the
 // migration seam in TangentBrowserView::OnTabStripModelChanged unstamped).
-std::string TabUuidForLog(content::WebContents* contents) {
-  const base::Uuid* uuid = TangentTabId::Get(contents);
+std::string TabUuidForLog(content::WebContents *contents) {
+  const base::Uuid *uuid = TangentTabId::Get(contents);
   return uuid ? uuid->AsLowercaseString() : std::string("none");
 }
 
-}  // namespace
+bool AttachNativeContents(views::NativeViewHost *host,
+                          content::WebContents *contents, Browser *home_browser,
+                          Browser *visible_browser) {
+  if (!host || !contents || !home_browser || !visible_browser ||
+      !contents->GetNativeView()) {
+    return false;
+  }
+
+  BrowserView *home_view = BrowserView::GetBrowserViewForBrowser(home_browser);
+  if (IsInternalBrowser(home_browser)) {
+    DCHECK(!home_view || !home_view->contents_web_view() ||
+           !home_view->contents_web_view()->web_contents())
+        << "internal home BrowserView holds a contents binding — the "
+           "steal-prevention seam is being bypassed";
+  } else if (home_view && home_view->contents_web_view() &&
+             home_view->contents_web_view()->web_contents() == contents) {
+    home_view->contents_web_view()->SetWebContents(nullptr);
+  }
+
+  host->Attach(contents->GetNativeView());
+  contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+  if (contents->WasDiscarded() &&
+      !contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
+    VLOG(1) << "tangent-diag: attach loading discarded contents=" << contents;
+    contents->GetController().SetNeedsReload();
+    contents->GetController().LoadIfNecessary();
+  }
+  if (auto *modal_manager =
+          web_modal::WebContentsModalDialogManager::FromWebContents(contents)) {
+    modal_manager->SetDelegate(
+        BrowserWindowModalDialogDelegate::From(visible_browser));
+  }
+  JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
+      contents, /*transplanted=*/true);
+  return true;
+}
+
+void DetachNativeContents(views::NativeViewHost *host,
+                          content::WebContents *contents) {
+  if (!contents) {
+    return;
+  }
+  Browser *owner = TransplantController::OwningBrowserOf(contents);
+  if (host && host->native_view()) {
+    host->Detach();
+  }
+  if (owner && !IsInternalBrowser(owner) &&
+      owner->tab_strip_model()->GetActiveWebContents() == contents) {
+    BrowserView *owner_view = BrowserView::GetBrowserViewForBrowser(owner);
+    if (owner_view && owner_view->contents_web_view()) {
+      owner_view->contents_web_view()->SetWebContents(contents);
+    }
+  } else if (!contents->IsBeingDestroyed()) {
+    contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
+  }
+  JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
+      contents, /*transplanted=*/false);
+  if (owner) {
+    if (auto *modal_manager =
+            web_modal::WebContentsModalDialogManager::FromWebContents(
+                contents)) {
+      modal_manager->SetDelegate(BrowserWindowModalDialogDelegate::From(owner));
+    }
+  }
+}
+
+} // namespace
+
+class PeekOverlayPresenter::ContentsObserver
+    : public content::WebContentsObserver {
+public:
+  explicit ContentsObserver(PeekOverlayPresenter *presenter)
+      : presenter_(presenter) {}
+
+  using content::WebContentsObserver::Observe;
+
+  void WebContentsDestroyed() override {
+    content::WebContents *contents = web_contents();
+    Observe(nullptr);
+    presenter_->OnContentsDestroyed(contents);
+  }
+
+private:
+  raw_ptr<PeekOverlayPresenter> presenter_;
+};
+
+PeekOverlayPresenter::PeekOverlayPresenter(TangentBrowserView *host_view)
+    : tangent_view_(host_view),
+      observer_(std::make_unique<ContentsObserver>(this)) {
+  auto native_host = std::make_unique<views::NativeViewHost>();
+  native_host_ = tangent_view_->AddChildView(std::move(native_host));
+}
+
+PeekOverlayPresenter::~PeekOverlayPresenter() {
+  if (observer_) {
+    observer_->Observe(nullptr);
+  }
+  // Teardown is the only unconditional park: this viewport is disappearing,
+  // so its exact attachment cannot remain visible. Logical Peek lifetime is
+  // owned by WorkspaceState/coordinator and is not changed here.
+  DetachWithoutReceipt();
+  native_host_ = nullptr;
+  tangent_view_ = nullptr;
+}
+
+views::View *PeekOverlayPresenter::host_view() const { return native_host_; }
+
+bool PeekOverlayPresenter::Matches(const PeekAttachmentTarget &target) const {
+  return target_.generation != 0 && target.generation == target_.generation &&
+         target.anchor_tab_id == target_.anchor_tab_id &&
+         target.peek_tab_id == target_.peek_tab_id &&
+         target.contents == target_.contents && target.home == target_.home;
+}
+
+PeekAttachmentReceipt PeekOverlayPresenter::Receipt() const {
+  PeekAttachmentReceipt receipt;
+  receipt.target = target_;
+  receipt.bounds = bounds_;
+  receipt.corner_radius = corner_radius_;
+  receipt.attached = attached_;
+  if (!attached_ || !target_.contents || !native_host_ || !tangent_view_ ||
+      !tangent_view_->GetWidget()) {
+    return receipt;
+  }
+  const gfx::NativeView native_view = target_.contents->GetNativeView();
+  NSView *contents_view = native_view.GetNativeNSView();
+  NSWindow *expected_window =
+      tangent_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
+  receipt.parent_verified = native_view && contents_view && expected_window &&
+                            native_host_->native_view() == native_view &&
+                            [contents_view window] == expected_window;
+  receipt.visibility_verified =
+      target_.contents->GetVisibility() == content::Visibility::VISIBLE;
+  return receipt;
+}
+
+PeekAttachmentReceipt
+PeekOverlayPresenter::Attach(const PeekAttachmentTarget &target,
+                             const gfx::Rect &bounds, int corner_radius) {
+  if (!target.generation || !target.contents || !target.home || !native_host_ ||
+      !tangent_view_ || !tangent_view_->GetWidget() || bounds.IsEmpty()) {
+    return {};
+  }
+  if (!Prepare(target)) {
+    return Receipt();
+  }
+  bounds_ = bounds;
+  corner_radius_ = std::max(0, corner_radius);
+  return AttachPrepared();
+}
+
+bool PeekOverlayPresenter::Prepare(const PeekAttachmentTarget &target) {
+  if (!target.generation || !target.contents || !target.home || !native_host_ ||
+      !tangent_view_ || !tangent_view_->GetWidget()) {
+    return false;
+  }
+  const InternalBrowserInfo *info =
+      GetInternalBrowserInfo(target.home->session_id().id());
+  const base::Uuid *peek_id = TangentTabId::Get(target.contents);
+  if (!info || info->role != InternalBrowserRole::kPeek ||
+      info->peek_generation != target.generation ||
+      info->peek_anchor_tab_id !=
+          TangentTabId::FromBytes(target.anchor_tab_id).AsLowercaseString() ||
+      !peek_id || TangentTabId::ToBytes(*peek_id) != target.peek_tab_id ||
+      target.home->tab_strip_model()->count() != 1 ||
+      target.home->tab_strip_model()->GetWebContentsAt(0) != target.contents) {
+    return false;
+  }
+
+  if (target_.contents) {
+    if (!Matches(target)) {
+      return false;
+    }
+  } else {
+    if (!target.contents->GetNativeView()) {
+      return false;
+    }
+    target_ = target;
+    observer_->Observe(target.contents);
+  }
+  return true;
+}
+
+PeekAttachmentReceipt PeekOverlayPresenter::AttachPrepared() {
+  if (!target_.contents || !native_host_ || bounds_.IsEmpty()) {
+    return Receipt();
+  }
+  if (!attached_) {
+    if (!AttachNativeContents(native_host_, target_.contents, target_.home,
+                              tangent_view_->browser())) {
+      return Receipt();
+    }
+    attached_ = true;
+  }
+  native_host_->SetBoundsRect(bounds_);
+  native_host_->SetCornerRadii(
+      gfx::RoundedCornersF(static_cast<float>(corner_radius_)));
+  target_.contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+  tangent_view_->InvalidateLayout();
+  return Receipt();
+}
+
+void PeekOverlayPresenter::CancelPrepared(const PeekAttachmentTarget &target) {
+  if (!Matches(target) || attached_) {
+    return;
+  }
+  observer_->Observe(nullptr);
+  target_ = {};
+  bounds_ = {};
+  corner_radius_ = 0;
+}
+
+void PeekOverlayPresenter::DetachWithoutReceipt() {
+  content::WebContents *contents = target_.contents;
+  if (observer_) {
+    observer_->Observe(nullptr);
+  }
+  DetachNativeContents(native_host_, contents);
+  target_ = {};
+  bounds_ = {};
+  corner_radius_ = 0;
+  attached_ = false;
+  if (native_host_) {
+    native_host_->SetBounds(0, 0, 0, 0);
+    native_host_->SetCornerRadii(gfx::RoundedCornersF(0));
+  }
+}
+
+PeekAttachmentReceipt
+PeekOverlayPresenter::Park(const PeekAttachmentTarget &target) {
+  if (!Matches(target) || !attached_) {
+    return Receipt();
+  }
+  content::WebContents *contents = target_.contents;
+  DetachWithoutReceipt();
+
+  PeekAttachmentReceipt receipt;
+  receipt.target = target;
+  receipt.attached = false;
+  if (!contents || contents->IsBeingDestroyed()) {
+    return receipt;
+  }
+  NSView *contents_view = contents->GetNativeView().GetNativeNSView();
+  receipt.parent_verified = !contents_view || [contents_view window] == nil;
+  receipt.visibility_verified =
+      contents->GetVisibility() == content::Visibility::HIDDEN;
+  if (tangent_view_) {
+    tangent_view_->InvalidateLayout();
+  }
+  return receipt;
+}
+
+PeekAttachmentReceipt
+PeekOverlayPresenter::SetBounds(const PeekAttachmentTarget &target,
+                                const gfx::Rect &bounds, int corner_radius) {
+  if (!Matches(target) || bounds.IsEmpty()) {
+    return Receipt();
+  }
+  bounds_ = bounds;
+  corner_radius_ = std::max(0, corner_radius);
+  native_host_->SetBoundsRect(bounds_);
+  native_host_->SetCornerRadii(
+      gfx::RoundedCornersF(static_cast<float>(corner_radius_)));
+  return Receipt();
+}
+
+void PeekOverlayPresenter::OnContentsDestroyed(content::WebContents *contents) {
+  if (target_.contents != contents) {
+    return;
+  }
+  if (native_host_ && native_host_->native_view()) {
+    native_host_->Detach();
+  }
+  target_ = {};
+  bounds_ = {};
+  corner_radius_ = 0;
+  attached_ = false;
+  if (native_host_) {
+    native_host_->SetBounds(0, 0, 0, 0);
+  }
+  if (tangent_view_) {
+    tangent_view_->InvalidateLayout();
+  }
+}
 
 // Per-pane destruction watch: each attached contents is observed so the pane
 // is invalidated the instant the contents dies outside our own Detach-first
 // close paths.
 class TransplantController::PaneObserver : public content::WebContentsObserver {
- public:
-  explicit PaneObserver(TransplantController* controller)
+public:
+  explicit PaneObserver(TransplantController *controller)
       : controller_(controller) {}
 
   using content::WebContentsObserver::Observe;
 
   void WebContentsDestroyed() override {
-    content::WebContents* contents = web_contents();
+    content::WebContents *contents = web_contents();
     Observe(nullptr);
     controller_->OnPaneContentsDestroyed(contents);
   }
 
- private:
+private:
   raw_ptr<TransplantController> controller_;
 };
 
-TransplantController::TransplantController(TangentBrowserView* host_view)
+TransplantController::TransplantController(TangentBrowserView *host_view)
     : host_view_(host_view) {
   // The NativeViewHosts live at the front of the host view's child list so
   // their hosted content NSViews are the topmost content subviews (cover this
@@ -77,6 +362,7 @@ TransplantController::TransplantController(TangentBrowserView* host_view)
   auto host = std::make_unique<views::NativeViewHost>();
   panes_[0].host = host_view_->AddChildView(std::move(host));
   panes_[0].observer = std::make_unique<PaneObserver>(this);
+  peek_ = std::make_unique<PeekOverlayPresenter>(host_view_);
   panes_[1].observer = std::make_unique<PaneObserver>(this);
 }
 
@@ -84,7 +370,7 @@ TransplantController::~TransplantController() {
   // The host view still owns the pane hosts at this point (members are
   // destroyed before the BrowserView base tears down child views). Detach the
   // NSViews so they do not dangle; do NOT re-bind to a possibly-closing home.
-  for (Pane& pane : panes_) {
+  for (Pane &pane : panes_) {
     if (pane.contents) {
       JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
           pane.contents, /*transplanted=*/false);
@@ -96,8 +382,7 @@ TransplantController::~TransplantController() {
       // callback to ever correct it. A split holds TWO such claims, so both
       // panes hide.
       if (!pane.contents->IsBeingDestroyed()) {
-        pane.contents->UpdateWebContentsVisibility(
-            content::Visibility::HIDDEN);
+        pane.contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
       }
     }
     if (pane.host && pane.host->native_view()) {
@@ -108,18 +393,18 @@ TransplantController::~TransplantController() {
   }
 }
 
-views::View* TransplantController::pane_host_view(int pane) const {
+views::View *TransplantController::pane_host_view(int pane) const {
   return pane == 0 || pane == 1 ? panes_[pane].host.get() : nullptr;
 }
 
-content::WebContents* TransplantController::transplanted_contents() const {
+content::WebContents *TransplantController::transplanted_contents() const {
   // The ACTIVE pane: a Single always occupies pane 0 with active_pane_ == 0;
   // a Split's active pane is set by ReplaceAttachedSplit. Existing callers'
   // semantics — commands/dialogs/focus target the active pane.
   return panes_[active_pane_ == 1 ? 1 : 0].contents;
 }
 
-content::WebContents* TransplantController::pane_contents(int pane) const {
+content::WebContents *TransplantController::pane_contents(int pane) const {
   return pane == 0 || pane == 1 ? panes_[pane].contents.get() : nullptr;
 }
 
@@ -128,31 +413,30 @@ bool TransplantController::pane_is_attached(int pane) const {
       !panes_[pane].contents) {
     return false;
   }
-  NSWindow* island_window =
+  NSWindow *island_window =
       host_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
   const gfx::NativeView native_view = panes_[pane].contents->GetNativeView();
-  NSView* contents_view = native_view.GetNativeNSView();
-  return panes_[pane].host &&
-         panes_[pane].host->native_view() == native_view && island_window &&
-         contents_view &&
+  NSView *contents_view = native_view.GetNativeNSView();
+  return panes_[pane].host && panes_[pane].host->native_view() == native_view &&
+         island_window && contents_view &&
          [contents_view window] == island_window;
 }
 
 // static
-Browser* TransplantController::OwningBrowserOf(content::WebContents* contents) {
+Browser *TransplantController::OwningBrowserOf(content::WebContents *contents) {
   // The tab's own Chromium ownership relationship: TabInterface ->
   // BrowserWindowInterface, re-derived fresh at every use. Null mid
   // detach/insert (no owner) and while the owner is closing — callers fail
   // closed for that interval. Never a BrowserList scan, never a cached copy,
   // which would go stale.
-  tabs::TabInterface* tab =
+  tabs::TabInterface *tab =
       contents ? tabs::TabInterface::MaybeGetFromContents(contents) : nullptr;
-  BrowserWindowInterface* window = tab ? tab->GetBrowserWindowInterface()
-                                       : nullptr;
+  BrowserWindowInterface *window =
+      tab ? tab->GetBrowserWindowInterface() : nullptr;
   if (!window || window->IsDeleteScheduled()) {
     return nullptr;
   }
-  Browser* browser = window->GetBrowserForMigrationOnly();
+  Browser *browser = window->GetBrowserForMigrationOnly();
   return browser && !browser->IsAttemptingToCloseBrowser() ? browser : nullptr;
 }
 
@@ -165,9 +449,9 @@ void TransplantController::EnsureSecondaryHost() {
 }
 
 bool TransplantController::AttachPane(int pane_index,
-                                      content::WebContents* contents,
-                                      Browser* home_browser) {
-  Pane& pane = panes_[pane_index];
+                                      content::WebContents *contents,
+                                      Browser *home_browser) {
+  Pane &pane = panes_[pane_index];
   if (!contents || !home_browser || !pane.host || pane.contents) {
     return false;
   }
@@ -175,56 +459,12 @@ bool TransplantController::AttachPane(int pane_index,
     return false;
   }
 
-  // 1. Post-seam invariant: an internal home's
-  //    BrowserView never binds contents (ShouldBindActiveContentsToBrowserView
-  //    suppresses every bind path), so there is nothing to free here. The
-  //    DCHECK turns the old assumption into a checked invariant. A
-  //    NON-internal home (move-to-window interplay) may legitimately hold a
-  //    binding; free it for clean ViewsHostable bookkeeping.
-  BrowserView* home_view = BrowserView::GetBrowserViewForBrowser(home_browser);
-  if (IsInternalBrowser(home_browser)) {
-    DCHECK(!home_view || !home_view->contents_web_view() ||
-           !home_view->contents_web_view()->web_contents())
-        << "internal home BrowserView holds a contents binding — the "
-           "steal-prevention seam is being bypassed";
-  } else if (home_view && home_view->contents_web_view() &&
-             home_view->contents_web_view()->web_contents() == contents) {
-    home_view->contents_web_view()->SetWebContents(nullptr);
-  }
-
-  // 2. Reparent the WebContentsViewCocoa NSView into this visible window via
-  //    the NativeViewHost/ViewsHostable path (SetParentNSView +
-  //    MigrateNSViewBridge + accessibility re-point all happen inside
-  //    NativeViewHostMac::AttachNativeView).
-  pane.host->Attach(contents->GetNativeView());
-  // 2b. Assert VISIBLE explicitly.
-  //     Findings, pinned: on macOS WebContents visibility is driven by the
-  //     APPKIT HIERARCHY, not by TabStripModel activation —
-  //     WebContentsViewCocoa's -viewDidMoveToWindow / occlusion callbacks
-  //     call updateWebContentsVisibility, which reports kVisible for a view
-  //     parented in an on-screen window (content/app_shim_remote_cocoa/
-  //     web_contents_view_cocoa.mm). A model-INACTIVE tab attached to a
-  //     visible island therefore renders, ticks rAF, keeps audio, and is
-  //     discard-protected exactly like an active one. Assert it explicitly
-  //     because the occlusion checker's kOccluded path is
-  //     coalesced/asynchronous (1s delay), so relying on the notification
-  //     is timing dependent. BOTH panes of a split assert VISIBLE under this
-  //     controller as the sole writer (Phase 3.5).
-  contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
-  // 2c. Displayed ⇒ loaded. A discarded tab (TabLifecycleUnit::FinishDiscard)
-  //     arrives as a freshly swapped WebContents with no renderer process and
-  //     needs_reload deliberately false; Chromium's reload-on-activation runs
-  //     ONLY through TabLifecycleUnit::SetFocused, which is driven by the
-  //     focused browser window's active tab — and a hidden space host is
-  //     never the focused browser, so no Chromium path ever reloads it here.
-  //     Without this, attaching a discarded tab presents a permanently blank
-  //     (grey) island. The renderer-liveness check makes this a no-op for
-  //     anything already loaded (WasDiscarded can linger across the reload).
-  if (contents->WasDiscarded() &&
-      !contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
-    VLOG(1) << "tangent-diag: attach loading discarded contents=" << contents;
-    contents->GetController().SetNeedsReload();
-    contents->GetController().LoadIfNecessary();
+  // One checked primitive owns home unbinding, NSView migration, explicit
+  // visibility, discarded-tab loading, and modal-dialog rewiring for both
+  // ordinary panes and Peek overlays.
+  if (!AttachNativeContents(pane.host, contents, home_browser,
+                            host_view_->browser())) {
+    return false;
   }
   VLOG(1) << "tangent-diag: attach pane=" << pane_index
           << " contents=" << contents << " uuid=" << TabUuidForLog(contents)
@@ -235,92 +475,29 @@ bool TransplantController::AttachPane(int pane_index,
   // Browser is never cached — derived fresh via OwningBrowserOf at every use.
   pane.observer->Observe(contents);
 
-  // 3. Rewire JS dialogs (alert/confirm/prompt) so they SHOW, and show at the
-  //    visible island, for this transplanted tab. Two independent Chromium
-  //    gates otherwise misfire because the foreign contents is not in the
-  //    visible window's tab strip:
-  //      a) Anchoring: point the contents' WebContentsModalDialogManager at the
-  //         VISIBLE browser's delegate. Its GetWebContentsModalDialogHostFor()
-  //         finds no matching ContentsContainerView (the foreign contents isn't
-  //         in the visible multi_contents_view) and falls back to the active
-  //         contents container's host, which the layout positions at the
-  //         visible island rect -- instead of the hidden home window's
-  //         offscreen host.
-  //      b) Foremost gate: register the contents so TabModalDialogManager's
-  //         IsWebContentsForemost() reports it as foremost rather than
-  //         suppressing the dialog as a background alert.
-  //    Both are undone in DetachPane(). (beforeunload is app-modal and already
-  //    parents to this now-visible NSWindow via GetTopLevelNativeWindow(), so
-  //    it needs no rewire.)
-  if (auto* modal_manager =
-          web_modal::WebContentsModalDialogManager::FromWebContents(contents)) {
-    modal_manager->SetDelegate(
-        BrowserWindowModalDialogDelegate::From(host_view_->browser()));
-  }
-  JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
-      contents, /*transplanted=*/true);
   return true;
 }
 
 void TransplantController::DetachPane(int pane_index) {
-  Pane& pane = panes_[pane_index];
+  Pane &pane = panes_[pane_index];
   if (!pane.contents) {
     return;
   }
-  content::WebContents* contents = pane.contents;
-  Browser* owner = OwningBrowserOf(contents);
+  content::WebContents *contents = pane.contents;
+  Browser *owner = OwningBrowserOf(contents);
   VLOG(1) << "tangent-diag: detach pane=" << pane_index
           << " contents=" << contents << " uuid=" << TabUuidForLog(contents)
           << " vis=" << static_cast<int>(contents->GetVisibility())
           << " owner_active="
-          << (owner && owner->tab_strip_model()->GetActiveWebContents() ==
-                           contents);
+          << (owner &&
+              owner->tab_strip_model()->GetActiveWebContents() == contents);
   pane.contents = nullptr;
   pane.observer->Observe(nullptr);
 
-  // Detach from the visible window. ViewsHostableDetach parks the NSView
-  // PARENTLESS ([ns_view removeFromSuperview]; the contentView-restore path
-  // in NativeViewHostMac never applies to a WebContents NSView, which is a
-  // subview, not a contentView). Parentless + HIDDEN is the stock
-  // background-tab steady state.
-  if (pane.host && pane.host->native_view()) {
-    pane.host->Detach();
-  }
-  // Re-bind ONLY into a NON-internal owner whose active tab this still is
-  // (the move-tab-to-visible-window case: that Browser's normal
-  // tab-selection path owns its ContentsWebView binding). Internal owners
-  // never bind (steal-prevention seam) — they fall through to the explicit
-  // HIDDEN branch regardless of model-active state (both panes of a split
-  // hide this way — Phase 3.5).
-  if (owner && !IsInternalBrowser(owner) &&
-      owner->tab_strip_model()->GetActiveWebContents() == contents) {
-    BrowserView* owner_view = BrowserView::GetBrowserViewForBrowser(owner);
-    if (owner_view && owner_view->contents_web_view()) {
-      owner_view->contents_web_view()->SetWebContents(contents);
-    }
-  } else if (!contents->IsBeingDestroyed()) {
-    // Model-INACTIVE contents returning to the hidden home (the ordinary
-    // multi-window same-space detach): no Chromium view path hides it —
-    // ViewsHostableDetach parks the NSView in the never-shown home NSWindow
-    // and the occlusion machinery's kOccluded downgrade is coalesced and
-    // asynchronous. Hide explicitly so an undisplayed tab never keeps
-    // rendering/rAF/discard-protection as if it were still on screen.
-    contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
-  }
-
-  // Undo the JS-dialog transplant wiring (symmetric with AttachPane step 3):
-  // stop treating the contents as foremost and restore its modal-dialog
-  // delegate to the Browser that owns the tab now (which may differ from its
-  // original headless home after a move-to-window command).
-  JavaScriptTabModalDialogManagerDelegateDesktop::SetContentsTransplanted(
-      contents, /*transplanted=*/false);
-  if (owner) {
-    if (auto* modal_manager =
-            web_modal::WebContentsModalDialogManager::FromWebContents(
-                contents)) {
-      modal_manager->SetDelegate(BrowserWindowModalDialogDelegate::From(owner));
-    }
-  }
+  // The same primitive used by Peek parks the NSView parentless, rebinds only
+  // a visible non-internal active owner, otherwise hides, and restores dialog
+  // ownership to the tab's freshly derived current Browser.
+  DetachNativeContents(pane.host, contents);
 }
 
 TransplantController::SavedPresentation
@@ -335,12 +512,11 @@ TransplantController::CapturePresentation() const {
   return saved;
 }
 
-bool TransplantController::RestorePresentation(
-    const SavedPresentation& saved) {
+bool TransplantController::RestorePresentation(const SavedPresentation &saved) {
   // Best effort, mirroring the historical failed-replace restore: each pane
   // is re-validated against its home model (the contents may have died in
   // between — then the viewport legitimately shows Landing/one pane).
-  const auto valid = [](const SavedPane& pane) {
+  const auto valid = [](const SavedPane &pane) {
     return pane.contents && pane.home &&
            pane.home->tab_strip_model()->GetIndexOfWebContents(pane.contents) !=
                TabStripModel::kNoTab;
@@ -363,7 +539,7 @@ bool TransplantController::RestorePresentation(
   if (!saved.panes[0].contents && !saved.panes[1].contents) {
     return true;
   }
-  for (const SavedPane& pane : saved.panes) {
+  for (const SavedPane &pane : saved.panes) {
     if (valid(pane)) {
       if (AttachPane(0, pane.contents, pane.home)) {
         active_pane_ = 0;
@@ -375,9 +551,8 @@ bool TransplantController::RestorePresentation(
   return false;
 }
 
-void TransplantController::Attach(content::WebContents* contents,
-                                  Browser* home_browser,
-                                  bool focus) {
+void TransplantController::Attach(content::WebContents *contents,
+                                  Browser *home_browser, bool focus) {
   if (!contents || !home_browser || !panes_[0].host) {
     return;
   }
@@ -413,9 +588,9 @@ void TransplantController::Attach(content::WebContents* contents,
   host_view_->InvalidateLayout();
 }
 
-bool TransplantController::ReplaceAttached(content::WebContents* new_contents,
-                                           Browser* new_home,
-                                           bool* previous_restored) {
+bool TransplantController::ReplaceAttached(content::WebContents *new_contents,
+                                           Browser *new_home,
+                                           bool *previous_restored) {
   if (previous_restored) {
     *previous_restored = true;
   }
@@ -454,18 +629,16 @@ bool TransplantController::ReplaceAttached(content::WebContents* new_contents,
 }
 
 bool TransplantController::ReplaceAttachedSplit(
-    const std::array<TransplantPane, 2>& request,
-    int active_pane,
-    double split_ratio,
-    bool* previous_restored) {
+    const std::array<TransplantPane, 2> &request, int active_pane,
+    double split_ratio, bool *previous_restored) {
   if (previous_restored) {
     *previous_restored = true;
   }
   if (!panes_[0].host || (active_pane != 0 && active_pane != 1)) {
     return false;
   }
-  content::WebContents* first = request[0].contents;
-  content::WebContents* second = request[1].contents;
+  content::WebContents *first = request[0].contents;
+  content::WebContents *second = request[1].contents;
   if (!first || !second || first == second || !request[0].home ||
       !request[1].home) {
     return false;
@@ -529,18 +702,18 @@ AttachmentReceipt TransplantController::ReassertAttached() {
   if (!host_view_ || !host_view_->GetWidget()) {
     return receipt;
   }
-  NSWindow* island_window =
+  NSWindow *island_window =
       host_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
   if (!island_window) {
     return receipt;
   }
   bool verified = true;
-  for (Pane& pane : panes_) {
+  for (Pane &pane : panes_) {
     if (!pane.contents) {
       continue;
     }
     ++receipt.pane_count;
-    NSView* contents_view = pane.contents->GetNativeView().GetNativeNSView();
+    NSView *contents_view = pane.contents->GetNativeView().GetNativeNSView();
     const gfx::NativeView native_view = pane.contents->GetNativeView();
     if (!contents_view || !pane.host ||
         pane.host->native_view() != native_view) {
@@ -580,16 +753,15 @@ AttachmentReceipt TransplantController::ReassertAttached() {
     LOG(DFATAL) << "tangent: displayed contents NSView reparented away from "
                    "the island — steal-prevention invariant violated. contents="
                 << pane.contents << " uuid=" << TabUuidForLog(pane.contents)
-                << " foreign_window=" << (__bridge void*)[contents_view window]
-                << " vis="
-                << static_cast<int>(pane.contents->GetVisibility());
+                << " foreign_window=" << (__bridge void *)[contents_view window]
+                << " vis=" << static_cast<int>(pane.contents->GetVisibility());
   }
   receipt.verified = verified && receipt.pane_count > 0;
   return receipt;
 }
 
 void TransplantController::OnPaneContentsDestroyed(
-    content::WebContents* contents) {
+    content::WebContents *contents) {
   // A pane's contents is being destroyed OUTSIDE our own Detach-first close
   // paths (home browser window closed, renderer-initiated window.close(),
   // profile teardown, discard swap). The WebContentsView (and its NSView)
@@ -606,7 +778,7 @@ void TransplantController::OnPaneContentsDestroyed(
   if (index < 0) {
     return;
   }
-  Pane& pane = panes_[index];
+  Pane &pane = panes_[index];
   VLOG(1) << "tangent-diag: transplanted contents destroyed under island, "
              "pane="
           << index << " contents=" << contents
@@ -640,8 +812,8 @@ void TransplantController::OnPaneContentsDestroyed(
   }
 }
 
-void TransplantController::LoadInCurrent(const GURL& url) {
-  content::WebContents* contents = transplanted_contents();
+void TransplantController::LoadInCurrent(const GURL &url) {
+  content::WebContents *contents = transplanted_contents();
   if (!contents || !url.is_valid()) {
     return;
   }
@@ -649,4 +821,4 @@ void TransplantController::LoadInCurrent(const GURL& url) {
                                     ui::PAGE_TRANSITION_TYPED, std::string());
 }
 
-}  // namespace tangent
+} // namespace tangent

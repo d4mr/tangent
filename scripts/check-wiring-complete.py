@@ -91,9 +91,14 @@ def wired_files(root: Path) -> set[str]:
         root / "tangent-chromium" / "patches" /
         "remove-bookmark-ntp-download-surfaces.py",
     ]
+    # The suffix set must stay in step with checkout_stock_changes(), which
+    # reports divergence regardless of suffix. A suffix listed there but not
+    # here turns a correctly wired edit into a false "local edit" failure --
+    # that is exactly what `.mojom` did the first time a wiring script needed
+    # to edit an IPC definition.
     path_re = re.compile(
         r"[\"']((?:[\w.+-]+/)+[\w.+-]+\."
-        r"(?:cc|mm|h|gn|gni|py|ts|js|css|html|grd|grdp|json))[\"']"
+        r"(?:cc|mm|h|gn|gni|py|ts|js|css|html|grd|grdp|json|mojom|proto))[\"']"
     )
     for source in sources:
         if not source.is_file():

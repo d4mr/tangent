@@ -420,7 +420,7 @@ class InterleavingHarness {
   explicit InterleavingHarness(Scenario scenario)
       : hosts_(&presentation_),
         favorites_(&hosts_, &presentation_),
-        coordinator_(profiles_, hosts_, favorites_, presentation_,
+        coordinator_(profiles_, hosts_, favorites_, presentation_, peek_,
                      projections_) {
     coordinator_.AddSpace(Space(1), Profile(1));
     coordinator_.AddSpace(Space(2), Profile(1));
@@ -593,6 +593,7 @@ class InterleavingHarness {
   ControlledPresentationBackend presentation_;
   ControlledHostBackend hosts_;
   ControlledFavoriteBackend favorites_;
+  PeekBackend peek_;
   NullProjectionSink projections_;
   WorkspaceCoordinator coordinator_;
   TerminalTracker terminals_;

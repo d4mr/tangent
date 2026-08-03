@@ -988,6 +988,76 @@ TEST(WorkspaceStateTest, SnapshotAndValidationArePureAndDeterministic) {
   EXPECT_EQ(first.viewports[0].id, Viewport(1));
 }
 
+TEST(WorkspaceStateTest, PeekLifecyclePlacementAndPromotionAreAnchorScoped) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpace(Space(2), Profile(2)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(1), Space(1))),
+            Status::kOk);
+  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(2), Space(2))),
+            Status::kOk);
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), Favorite("anchor")),
+            Status::kOk);
+
+  const PeekRecord opening{
+      ProfileScopedAnchor{Profile(1), TabId("anchor")},
+      PeekPhase::kOpening,
+      41,
+      SavedId("saved-anchor"),
+      TabId("peek"),
+      PeekHostHandle(9)};
+  const PeekTarget current{Profile(1), TabId("anchor"), 41, TabId("peek")};
+  ASSERT_EQ(state.InstallOpeningPeek(opening), Status::kOk);
+  ASSERT_EQ(state.Snapshot().peeks, (std::vector<PeekRecord>{opening}));
+  EXPECT_EQ(state.PlacementForPeek(opening.anchor),
+            (PeekPlacement{Viewport(1)}));
+  EXPECT_EQ(state.CommitPeekLive(
+                PeekTarget{Profile(1), TabId("anchor"), 40, TabId("peek")}),
+            Status::kStaleRequest);
+  ASSERT_EQ(state.CommitPeekLive(current), Status::kOk);
+
+  // Placement follows the ordinary favourite claim and is never stored in
+  // the Peek record. The same profile-scoped record therefore survives
+  // Parked placement without an identity or generation change. A Split is a
+  // space-host presentation and therefore cannot place a favourite Peek.
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("other")),
+            Status::kOk);
+  EXPECT_FALSE(state.PlacementForPeek(opening.anchor));
+  ASSERT_NE(state.FindPeek(current), nullptr);
+  ASSERT_EQ(state.SetDisplayedSplit(
+                Viewport(1),
+                Split("split", SpaceTab("other"), SpaceTab("other-2"), 1)),
+            Status::kOk);
+  EXPECT_FALSE(state.PlacementForPeek(opening.anchor));
+
+  // Equal ids in another profile neither place nor target this Peek.
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(2), Favorite("anchor")),
+            Status::kOk);
+  EXPECT_FALSE(state.PlacementForPeek(opening.anchor));
+  EXPECT_EQ(state.ErasePeek(
+                PeekTarget{Profile(2), TabId("anchor"), 41, TabId("peek")}),
+            Status::kNotFound);
+
+  ASSERT_EQ(state.SetDisplayedTab(Viewport(1), Favorite("anchor")),
+            Status::kOk);
+  const uint64_t before_promotion = state.revision();
+  ASSERT_EQ(state.CommitPromotedPeek(Viewport(1), current, HostHandle(99)),
+            Status::kOk);
+  EXPECT_EQ(state.FindSpace(Space(1))->host, HostHandle(99));
+  EXPECT_EQ(state.revision(), before_promotion + 1);
+  EXPECT_EQ(state.FindPeek(current), nullptr);
+  const ViewportRecord* promoted = state.FindViewport(Viewport(1));
+  ASSERT_NE(promoted, nullptr);
+  ASSERT_TRUE(promoted->displayed);
+  EXPECT_EQ(*promoted->displayed,
+            DisplayedPresentation(SpaceTab("peek")));
+  EXPECT_EQ(*state.LastDisplayedForSpace(Viewport(1), Space(1)),
+            SpaceTab("peek"));
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
   constexpr int kSeeds = 100;
   constexpr int kOperationsPerSeed = 2000;

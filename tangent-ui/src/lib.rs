@@ -218,7 +218,7 @@ macro_rules! ffi_window_setter {
                     (changed, report)
                 };
                 if report_content_bounds {
-                    WindowState::report_content_bounds(&handle.state);
+                    WindowState::report_viewport_geometry(&handle.state);
                 }
                 if changed {
                     frame::notify_window(&handle);
@@ -391,6 +391,26 @@ pub struct SavedTabInfo {
     /// saved rows are separate pushes and may momentarily carry different
     /// revisions during a profile rebind. Appended LAST (append-only ABI).
     pub profile_key: *const c_char,
+    /// Pushed Peek badge facts. Exact 64-bit tail offsets: 112, 113, 120, 128.
+    pub has_peek: bool,
+    pub peek_is_loading: bool,
+    pub peek_favicon_png: *const u8,
+    pub peek_favicon_png_len: usize,
+}
+
+#[repr(C)]
+pub struct PeekInfo {
+    pub generation: u64,
+    pub anchor_tab_id: [u8; 16],
+    pub peek_tab_id: [u8; 16],
+    pub profile_key: *const c_char,
+    pub title: *const c_char,
+    pub url: *const c_char,
+    pub favicon_png: *const u8,
+    pub favicon_png_len: usize,
+    pub is_loading: bool,
+    pub is_audible: bool,
+    pub is_muted: bool,
 }
 
 #[repr(C)]
@@ -649,6 +669,82 @@ pub unsafe extern "C" fn tangent_gpui_set_profiles(
     }
 }
 
+/// Replace one window's singular Peek projection. Null clears only projection;
+/// it destroys no logical Peek.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_set_peek(window: *mut c_void, info: *const PeekInfo) {
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_window_set_peek",
+            || (),
+            || {
+                let Some(handle) = window_from(window) else {
+                    return;
+                };
+                let snapshot = if info.is_null() {
+                    None
+                } else {
+                    let info = &*info;
+                    let anchor_id = bytes_to_uuid(info.anchor_tab_id);
+                    let peek_tab_id = bytes_to_uuid(info.peek_tab_id);
+                    let profile_key = c_str_to_string(info.profile_key);
+                    if info.generation == 0
+                        || anchor_id.is_nil()
+                        || peek_tab_id.is_nil()
+                        || anchor_id == peek_tab_id
+                        || profile_key.is_empty()
+                    {
+                        return;
+                    }
+                    let profile = crate::state::ProfileKey::new(profile_key);
+                    Some(crate::state::PeekSnapshot {
+                        generation: info.generation,
+                        anchor: crate::state::TabTarget::new(profile, anchor_id),
+                        peek_tab_id,
+                        title: c_str_to_string(info.title),
+                        url: c_str_to_string(info.url),
+                        favicon_png: copy_png(info.favicon_png, info.favicon_png_len),
+                        is_loading: info.is_loading,
+                        is_audible: info.is_audible,
+                        is_muted: info.is_muted,
+                    })
+                };
+                let changed = {
+                    let mut state = handle.state.borrow_mut();
+                    if state.peek == snapshot {
+                        false
+                    } else {
+                        state.peek = snapshot;
+                        true
+                    }
+                };
+                if changed {
+                    frame::notify_window(&handle);
+                }
+            },
+        )
+    }
+}
+
+/// Install or clear the distinct generation-scoped Peek bounds callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_set_peek_bounds_callback(
+    window: *mut c_void,
+    callback: Option<crate::state::PeekBoundsCallback>,
+) {
+    ffi_guard(
+        "tangent_gpui_window_set_peek_bounds_callback",
+        || (),
+        || {
+            let Some(handle) = window_from(window) else {
+                return;
+            };
+            handle.state.borrow_mut().peek_bounds_callback = callback;
+            WindowState::report_peek_bounds(&handle.state);
+        },
+    )
+}
+
 ffi_window_list_setter! {
     /// Replace ONE window's saved-tab set (all its profile's spaces; the sidebar
     /// filters to the window's active space).
@@ -669,6 +765,9 @@ ffi_window_list_setter! {
             icon: c_str_to_string(tab.icon),
             is_folder: tab.is_folder,
             depth: tab.depth,
+            has_peek: tab.has_peek,
+            peek_is_loading: tab.peek_is_loading,
+            peek_favicon_png: copy_png(tab.peek_favicon_png, tab.peek_favicon_png_len),
         }},
         assign |state, list| {
             state.saved_tabs = state.durable_only_rows(list);
@@ -1320,7 +1419,7 @@ pub unsafe extern "C" fn tangent_gpui_window_resized(handle: *mut c_void, width:
                 state.width = width;
                 state.height = height;
             }
-            WindowState::report_content_bounds(&handle.state);
+            WindowState::report_viewport_geometry(&handle.state);
             let scale_factor = handle.window.scale_factor();
             handle
                 .window
@@ -2097,11 +2196,11 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // C++ mirror source. Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 5] = [
-    0x3d28_bcf9_3412_22c2,
-    0x28ab_1d4b_0bc1_ec2a,
-    0x844b_063f_1084_9583,
-    0x09fd_373c_5cb1_60e7,
-    0x842a_50ab_f3b3_0bb8,
+    0xde41_ee99_7457_87a0,
+    0xff49_981e_1efd_703f,
+    0x0aec_a1ab_0467_dedc,
+    0x7b21_5857_20c8_c8c9,
+    0x6bcd_8b36_3371_3f23,
 ];
 
 #[cfg(test)]
@@ -2186,6 +2285,8 @@ abi_type_tag!(7, f32);
 abi_type_tag!(8, u8);
 abi_type_tag!(9, i64);
 abi_type_tag!(10, [u32; 3]);
+abi_type_tag!(11, u64);
+abi_type_tag!(12, i32);
 
 fn abi_field_type_tag<Struct, Field: AbiFingerprintType>(_field: fn(&Struct) -> &Field) -> u64 {
     Field::TAG
@@ -2263,6 +2364,23 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 depth,
                 icon,
                 profile_key,
+                has_peek,
+                peek_is_loading,
+                peek_favicon_png,
+                peek_favicon_png_len,
+            });
+            abi_struct!(PeekInfo {
+                generation,
+                anchor_tab_id,
+                peek_tab_id,
+                profile_key,
+                title,
+                url,
+                favicon_png,
+                favicon_png_len,
+                is_loading,
+                is_audible,
+                is_muted,
             });
             abi_struct!(ArchivedTabInfo {
                 title,

@@ -79,8 +79,13 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   TransplantController* transplant = browser_view_->transplant_controller();
   views::View* pane0 = transplant ? transplant->pane_host_view(0) : nullptr;
   views::View* pane1 = transplant ? transplant->pane_host_view(1) : nullptr;
+  PeekOverlayPresenter* peek =
+      transplant ? transplant->peek_presenter() : nullptr;
   TangentDevToolsDockPresenter* devtools =
       browser_view_->devtools_dock_presenter();
+  if (peek && peek->host_view()) {
+    peek->host_view()->SetBoundsRect(peek->bounds());
+  }
   if (pane0) {
     if (transplant->is_split() && pane1) {
       constexpr int kPaneGap = 8;  // MultiContentsView::kSplitViewContentInset
@@ -145,7 +150,8 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   for (views::View* child : host->children()) {
     if (child == gpui_host_view || child == extension_popup_anchor ||
         child == contents_container_view || child == pane0 ||
-        child == pane1 || (devtools && devtools->IsManagedView(child))) {
+        child == pane1 || (peek && child == peek->host_view()) ||
+        (devtools && devtools->IsManagedView(child))) {
       continue;
     }
     // Infobars included: Chrome's popup surfaces (API-keys warning, session

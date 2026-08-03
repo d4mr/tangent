@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/callback_list.h"
 #include "base/functional/callback.h"
@@ -24,16 +25,33 @@ class Profile;
 
 namespace tangent {
 
-// Physical registry of Tangent's permanent internal host Browsers:
-// exactly one hidden `InternalBrowserRole::kSpace` Browser per logical space
-//, and at most one hidden
-// `InternalBrowserRole::kFavoritesHost` Browser per profile owning that
-// profile's LIVE favorite instances. A
-// host's TabStripModel is the sole live authority for its tabs; viewports
-// only present them. The favorites host's active tab FOLLOWS FOCUS: the coordinator activates the focused viewport's displayed
-// favorite in it so stock tab/page commands route correctly. The alignment
-// is activation-event-scoped, and the active index is a follower — never a
-// source of truth or a displayed-tab resolution input.
+// THE "is this Browser still commandable" predicate. One definition, because
+// four independent copies of it drifted: a host that is delete-scheduled or
+// already running its close sequence must never be handed to a caller that is
+// about to mutate its TabStripModel or reparent its contents.
+//
+// DisplayContextRegistry deliberately does NOT use this: a viewport shell must
+// stay resolvable while it is closing, because unregistering it is exactly the
+// transaction that needs it. That is a different predicate, not a weaker copy
+// of this one.
+bool IsLiveBrowser(Browser* browser);
+Browser* ResolveLiveBrowser(
+    const base::WeakPtr<BrowserWindowInterface>& browser);
+
+// Physical registry of Tangent's permanent internal host Browsers: exactly one
+// hidden `InternalBrowserRole::kSpace` Browser per logical space, at most one
+// hidden `InternalBrowserRole::kFavoritesHost` Browser per profile owning that
+// profile's LIVE favorite instances, and one session-omitted
+// `InternalBrowserRole::kPeek` Browser per Opening/Live Peek. Peek does NOT get
+// a second registry: handle allocation, weak-Browser resolution, close
+// subscription, and retirement are one mechanism, so a Peek handle can never
+// collide with a space handle and a Peek host can never be resolved through the
+// space accessor. A host's TabStripModel is the sole live authority for its
+// tabs; viewports only present them. The favorites host's active tab FOLLOWS
+// FOCUS: the coordinator activates the focused viewport's displayed favorite in
+// it so stock tab/page commands route correctly. The alignment is
+// activation-event-scoped, and the active index is a follower — never a source
+// of truth or a displayed-tab resolution input.
 //
 // This class is deliberately NOT a workspace authority. It owns Browser
 // creation (with creation-time role identity in CreateParams, before
@@ -50,6 +68,24 @@ class TangentPresenterManager {
  public:
   struct RegisteredSpaceHost {
     workspace::HostHandle handle{0};
+    raw_ptr<Browser> browser = nullptr;
+  };
+
+  struct RegisteredPeekHost {
+    workspace::PeekHostHandle handle{0};
+    raw_ptr<Browser> browser = nullptr;
+  };
+
+  // The complete creation-time binding of one live kPeek Browser. This is a
+  // PRODUCTION type, not a testing seam: the renderer navigation gateway must
+  // recover the exact anchor/generation a physical host was created with before
+  // it can build a command target, and the system-wide invariant checker must
+  // enumerate both directions of the ownership chain (docs/peek.md, "Why a
+  // Parked Peek is not a leak").
+  struct PeekHostBinding {
+    workspace::PeekHostHandle handle{0};
+    workspace::ProfileScopedAnchor anchor;
+    uint64_t generation = 0;
     raw_ptr<Browser> browser = nullptr;
   };
 
@@ -114,15 +150,36 @@ class TangentPresenterManager {
   // job; this is only the physical effect.
   void RetireHost(workspace::HostHandle handle);
 
+  // Peek hosts. Creation stamps role, anchor, and
+  // generation into CreateParams before Browser::Create, exactly like a space
+  // host, and always sets omit_from_session_restore. Like every other entry
+  // here this is an incidental physical index: it cannot answer whether a Peek
+  // exists (WorkspaceState::peeks does) or where it renders (the ordinary
+  // display map does).
+  std::optional<RegisteredPeekHost> CreatePeekBrowser(
+      Profile* profile,
+      const workspace::ProfileScopedAnchor& anchor,
+      uint64_t generation);
+  Browser* ResolvePeekHost(workspace::PeekHostHandle handle) const;
+  std::optional<PeekHostBinding> PeekHostFor(Browser* browser) const;
+  std::vector<PeekHostBinding> PeekHostBindings() const;
+  void RetirePeekHost(workspace::PeekHostHandle handle);
+
   void SetBrowserFactoryForTesting(BrowserFactory factory);
 
  private:
   friend class base::NoDestructor<TangentPresenterManager>;
 
+  // One entry shape for every registered internal host. The role decides
+  // which accessor may resolve it and what the close notification carries.
   struct HostEntry {
+    InternalBrowserRole role = InternalBrowserRole::kNone;
     base::WeakPtr<BrowserWindowInterface> browser;
     base::CallbackListSubscription close_subscription;
     bool close_on_retire = true;
+    // kPeek only. Empty/zero for every other role.
+    workspace::ProfileScopedAnchor peek_anchor;
+    uint64_t peek_generation = 0;
   };
 
   struct FavoritesHostEntry {
@@ -137,21 +194,26 @@ class TangentPresenterManager {
                                         InternalBrowserRole role,
                                         const std::string& space_id);
 
-  Browser* ResolveBrowser(
-      const base::WeakPtr<BrowserWindowInterface>& browser) const;
   std::optional<RegisteredSpaceHost> RegisterSpaceHost(
       const std::string& space_id,
       Browser* browser);
   void OnSpaceHostDidClose(const std::string& space_id,
                            workspace::HostHandle expected_handle,
                            BrowserWindowInterface* closed_browser);
+  void OnPeekHostDidClose(workspace::PeekHostHandle expected_handle,
+                          BrowserWindowInterface* closed_browser);
   void PruneStaleFavoritesEntries();
+  // The one handle allocator. Space and Peek handles are distinct STRONG
+  // TYPES over the same process-global integer space, so a Peek incarnation
+  // can never alias a space incarnation even after a host is retired.
+  uint64_t NextHandleValue();
+  const HostEntry* FindEntry(uint64_t handle, InternalBrowserRole role) const;
 
   BrowserFactory browser_factory_;
   // Incidental physical registry only. Space identity is deliberately absent
   // from the key/value; the close callback captures it solely to submit the
   // incarnation-safe coordinator notification.
-  std::map<workspace::HostHandle, HostEntry> hosts_;
+  std::map<uint64_t, HostEntry> hosts_;
   // profile_key (directory basename) -> the profile's favorites host. No
   // HostHandle: favorites hosts are never bound into WorkspaceState — they
   // are per-profile presentation infrastructure, resolved directly by the

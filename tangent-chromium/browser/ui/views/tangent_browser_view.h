@@ -4,6 +4,7 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_H_
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -57,6 +58,7 @@ class View;
 namespace tangent {
 
 namespace workspace {
+struct PeekCommandTarget;
 enum class RefreshOutcome;
 enum class SelectionOutcome;
 enum class TabSelectionOutcome;
@@ -176,12 +178,47 @@ class TangentBrowserView : public BrowserView,
   // Called from the FFI callback when GPUI reports where web content goes.
   void SetGpuiContentBounds(const gfx::Rect& bounds, int corner_radius);
   const gfx::Rect& GetGpuiContentBounds() const { return gpui_content_bounds_; }
+  struct PeekGeometryReceipt {
+    gfx::Rect bounds;
+    int corner_radius = 0;
+  };
+  void SetGpuiPeekBounds(const gfx::Rect& bounds, int corner_radius);
+  const std::optional<PeekGeometryReceipt>& GetGpuiPeekBounds() const {
+    return gpui_peek_geometry_;
+  }
 
   // Called when GPUI sends an event (tab click, navigate, palette state).
   void OnGpuiEvent(const std::string& event_json);
 
   // Push this viewport's profile-scoped tab projection and active tab to GPUI.
   void SyncTabsToGpui();
+  // Push only Live Peeks whose authoritative favourite claim resolves to this
+  // viewport. Opening and Parked records deliberately produce null.
+  void SyncPeeksToGpui();
+  // A Peek WebContents changed a page fact (loading, title, favicon, audio).
+  // That fact reaches GPUI by two independent routes -- the attached viewport's
+  // Peek snapshot and every copy of the anchor's favourite row badge -- so both
+  // are dirtied here, through the SAME coalescing gate as every other
+  // projection. A synchronous pass per callback would scale as events x windows
+  // x saved rows.
+  static void SyncPeekProjectionsToAllWindows();
+  // The same pass, run immediately. Used by the commit-time publication,
+  // where the revision barrier requires both Peek surfaces to describe the
+  // committed revision before the reducer returns.
+  static void SyncPeekProjectionsToAllWindowsNow();
+  struct PeekProjectionReceipt {
+    uint64_t generation = 0;
+    std::array<uint8_t, 16> anchor_tab_id{};
+    std::array<uint8_t, 16> peek_tab_id{};
+    std::string profile_key;
+
+    friend bool operator==(const PeekProjectionReceipt&,
+                           const PeekProjectionReceipt&) = default;
+  };
+  const std::optional<PeekProjectionReceipt>& peek_projection_for_testing()
+      const {
+    return gpui_peek_projection_;
+  }
 
   // BROWSER.spaces and BROWSER.profiles are process-global projections. Each
   // has one process gateway; window methods project only per-window state.
@@ -290,6 +327,13 @@ class TangentBrowserView : public BrowserView,
   // transplanted foreign-profile tab when a cross-profile space is shown, else
   // GetActiveWebContents() (this window's own active tab).
   content::WebContents* EffectiveActiveWebContents();
+
+  // Page chrome follows an attached Peek in the active pane, while tab
+  // membership commands continue to use EffectiveActiveWebContents(). This
+  // separation is what keeps Cmd-D/Cmd-W from admitting Peek into ordinary
+  // saved/tab gateways.
+  content::WebContents* EffectivePageWebContents();
+  Browser* EffectivePageCommandBrowser();
 
   // Browser whose TabStripModel physically holds
   // EffectiveActiveWebContents() (the displayed context's contents_host):
@@ -420,6 +464,8 @@ class TangentBrowserView : public BrowserView,
 
  private:
   friend class TangentMediaController;
+  std::optional<workspace::PeekCommandTarget>
+  AttachedPeekCommandTarget() const;
   void InitializeWorkspaceViewport(bool allow_missing_gpui_for_testing = false);
   bool InitGpuiBridge();
   CommittedSurface ProjectCommittedSurface() const;
@@ -660,6 +706,8 @@ class TangentBrowserView : public BrowserView,
   void OnEventNavBack(const base::DictValue& event);
   void OnEventNavForward(const base::DictValue& event);
   void OnEventNavReload(const base::DictValue& event);
+  void OnEventPeekDismissed(const base::DictValue& event);
+  void OnEventPeekPromoted(const base::DictValue& event);
   void OnEventZoomReset(const base::DictValue& event);
   void OnEventReaderToggle(const base::DictValue& event);
   void OnEventHaptic(const base::DictValue& event);
@@ -770,6 +818,8 @@ class TangentBrowserView : public BrowserView,
   std::string extension_popup_action_id_;
   base::TimeTicks extension_popup_started_;
   gfx::Rect gpui_content_bounds_;
+  std::optional<PeekGeometryReceipt> gpui_peek_geometry_;
+  std::optional<PeekProjectionReceipt> gpui_peek_projection_;
 
   // GPUI-computed window-drag dead zones in BrowserView coordinates
   // (top-down DIP). Consulted by NonClientHitTest; pushed (deduped) by
@@ -897,7 +947,6 @@ class TangentBrowserView : public BrowserView,
   // View-transplant: reparents a hidden foreign-profile Browser's active-tab
   // NSView into this window on a cross-profile space switch.
   std::unique_ptr<TransplantController> transplant_controller_;
-
   // Two disposable DevTools dock-effect endpoints. They never decide which
   // inspected contents/frontend belongs here; the process coordinator derives
   // that from DisplayContext and owns every mutation.

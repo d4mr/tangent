@@ -237,6 +237,193 @@ TRANSITIONS = [
 
 EDITS = [
     # (file, anchor, insertion, marker-that-means-already-applied)
+    # Peek target=_blank needs renderer-owned link/form facts before Chromium
+    # creates a normal tab. Carry them through the existing window-creation
+    # permission seam; user activation alone cannot distinguish window.open().
+    (
+        "content/common/frame.mojom",
+        "  // Whether new window is created for a form submission.\n"
+        "  bool is_form_submission;\n",
+        "  // Whether new window is created for a form submission.\n"
+        "  bool is_form_submission;\n\n"
+        "  // Whether the renderer request came from an actual hyperlink activation.\n"
+        "  // Kept distinct from user activation: window.open() may have activation.\n"
+        "  bool was_initiated_by_link_click;\n",
+        "was_initiated_by_link_click",
+    ),
+    (
+        "content/renderer/render_frame_impl.cc",
+        "  params->is_form_submission = request.IsFormSubmission();\n",
+        "  params->is_form_submission = request.IsFormSubmission();\n"
+        "  params->was_initiated_by_link_click =\n"
+        "      request.GetRequestContext() ==\n"
+        "      blink::mojom::RequestContextType::HYPERLINK;\n",
+        # NOT the bare field name: upstream already writes
+        # `begin_params->was_initiated_by_link_click` in this file, and a
+        # substring marker matched it and silently skipped this insertion.
+        "params->was_initiated_by_link_click =\n"
+        "      request.GetRequestContext() ==",
+    ),
+    (
+        "content/browser/renderer_host/render_frame_host_impl.cc",
+        "          effective_transient_activation_state, params->opener_suppressed,\n"
+        "          &no_javascript_access);\n",
+        "          effective_transient_activation_state, params->opener_suppressed,\n"
+        "          params->is_form_submission,\n"
+        "          params->was_initiated_by_link_click,\n"
+        "          &no_javascript_access);\n",
+        "params->was_initiated_by_link_click",
+    ),
+    (
+        "content/public/browser/content_browser_client.cc",
+        "    bool user_gesture,\n"
+        "    bool opener_suppressed,\n"
+        "    bool* no_javascript_access)",
+        "    bool user_gesture,\n"
+        "    bool opener_suppressed,\n"
+        "    bool is_form_submission,\n"
+        "    bool was_initiated_by_link_click,\n"
+        "    bool* no_javascript_access)",
+        "bool was_initiated_by_link_click",
+    ),
+    (
+        "content/web_test/browser/web_test_content_browser_client.cc",
+        "    bool user_gesture,\n"
+        "    bool opener_suppressed,\n"
+        "    bool* no_javascript_access)",
+        "    bool user_gesture,\n"
+        "    bool opener_suppressed,\n"
+        "    bool is_form_submission,\n"
+        "    bool was_initiated_by_link_click,\n"
+        "    bool* no_javascript_access)",
+        "bool was_initiated_by_link_click",
+    ),
+    (
+        "android_webview/browser/aw_content_browser_client.cc",
+        "    bool user_gesture,\n"
+        "    bool opener_suppressed,\n"
+        "    bool* no_javascript_access)",
+        "    bool user_gesture,\n"
+        "    bool opener_suppressed,\n"
+        "    bool is_form_submission,\n"
+        "    bool was_initiated_by_link_click,\n"
+        "    bool* no_javascript_access)",
+        "bool was_initiated_by_link_click",
+    ),
+    (
+        "chromecast/browser/cast_content_browser_client.cc",
+        "    bool user_gesture,\n"
+        "    bool opener_suppressed,\n"
+        "    bool* no_javascript_access)",
+        "    bool user_gesture,\n"
+        "    bool opener_suppressed,\n"
+        "    bool is_form_submission,\n"
+        "    bool was_initiated_by_link_click,\n"
+        "    bool* no_javascript_access)",
+        "bool was_initiated_by_link_click",
+    ),
+    (
+        "chrome/browser/chrome_content_browser_client.cc",
+        "    bool user_gesture,\n"
+        "    bool opener_suppressed,\n"
+        "    bool* no_javascript_access)",
+        "    bool user_gesture,\n"
+        "    bool opener_suppressed,\n"
+        "    bool is_form_submission,\n"
+        "    bool was_initiated_by_link_click,\n"
+        "    bool* no_javascript_access)",
+        "bool was_initiated_by_link_click",
+    ),
+    # The base declaration wraps its parameters at six spaces; the four
+    # overrides align under `bool CanCreateWindow(`. Same edit, two anchors --
+    # sharing one anchor silently patched nothing in the base header.
+    (
+        "content/public/browser/content_browser_client.h",
+        "      bool user_gesture,\n"
+        "      bool opener_suppressed,\n"
+        "      bool* no_javascript_access)",
+        "      bool user_gesture,\n"
+        "      bool opener_suppressed,\n"
+        "      bool is_form_submission,\n"
+        "      bool was_initiated_by_link_click,\n"
+        "      bool* no_javascript_access)",
+        "bool was_initiated_by_link_click",
+    ),
+    (
+        "content/web_test/browser/web_test_content_browser_client.h",
+        "                       bool user_gesture,\n"
+        "                       bool opener_suppressed,\n"
+        "                       bool* no_javascript_access)",
+        "                       bool user_gesture,\n"
+        "                       bool opener_suppressed,\n"
+        "                       bool is_form_submission,\n"
+        "                       bool was_initiated_by_link_click,\n"
+        "                       bool* no_javascript_access)",
+        "bool was_initiated_by_link_click",
+    ),
+    (
+        "android_webview/browser/aw_content_browser_client.h",
+        "                       bool user_gesture,\n"
+        "                       bool opener_suppressed,\n"
+        "                       bool* no_javascript_access)",
+        "                       bool user_gesture,\n"
+        "                       bool opener_suppressed,\n"
+        "                       bool is_form_submission,\n"
+        "                       bool was_initiated_by_link_click,\n"
+        "                       bool* no_javascript_access)",
+        "bool was_initiated_by_link_click",
+    ),
+    (
+        "chromecast/browser/cast_content_browser_client.h",
+        "                       bool user_gesture,\n"
+        "                       bool opener_suppressed,\n"
+        "                       bool* no_javascript_access)",
+        "                       bool user_gesture,\n"
+        "                       bool opener_suppressed,\n"
+        "                       bool is_form_submission,\n"
+        "                       bool was_initiated_by_link_click,\n"
+        "                       bool* no_javascript_access)",
+        "bool was_initiated_by_link_click",
+    ),
+    (
+        "chrome/browser/chrome_content_browser_client.h",
+        "                       bool user_gesture,\n"
+        "                       bool opener_suppressed,\n"
+        "                       bool* no_javascript_access)",
+        "                       bool user_gesture,\n"
+        "                       bool opener_suppressed,\n"
+        "                       bool is_form_submission,\n"
+        "                       bool was_initiated_by_link_click,\n"
+        "                       bool* no_javascript_access)",
+        "bool was_initiated_by_link_click",
+    ),
+    (
+        "chrome/browser/chrome_content_browser_client.cc",
+        '#include "content/public/browser/permission_controller.h"\n',
+        '#include "content/public/browser/permission_controller.h"\n'
+        '#include "tangent/browser/tabs/peek_navigation.h"\n',
+        "tangent/browser/tabs/peek_navigation.h",
+    ),
+    (
+        "chrome/browser/chrome_content_browser_client.cc",
+        "  *no_javascript_access = false;\n\n"
+        "  // This block gives the Contextual Tasks feature",
+        "  *no_javascript_access = false;\n\n"
+        "  if (tangent::MaybeOpenPeekForNewWindow(\n"
+        "          opener, target_url, disposition, user_gesture, is_form_submission,\n"
+        "          was_initiated_by_link_click)) {\n"
+        "    return false;\n"
+        "  }\n\n"
+        "  // This block gives the Contextual Tasks feature",
+        "MaybeOpenPeekForNewWindow",
+    ),
+    (
+        "chrome/browser/chrome_content_browser_client.cc",
+        "  CreateAndAddChromeThrottlesForNavigation(registry);\n}",
+        "  CreateAndAddChromeThrottlesForNavigation(registry);\n"
+        "  tangent::MaybeAddPeekNavigationThrottle(registry);\n}",
+        "MaybeAddPeekNavigationThrottle",
+    ),
     (
         "chrome/browser/ui/views/frame/browser_view.h",
         "  gfx::Rect GetFindBarBoundingBox() const;\n",
@@ -572,6 +759,50 @@ EDITS = [
         "// Tangent: Guest launch implementation deleted.\n"
         "\n",
         "Guest launch implementation deleted",
+    ),
+    (
+        "chrome/browser/ui/views/profiles/profile_picker_view_browsertest.cc",
+        '  // Simulates a click on "Browse as Guest".\n'
+        "  void OpenGuestFromPicker() {\n"
+        "    base::ListValue args;\n"
+        "    profile_picker_handler()->HandleLaunchGuestProfile(args);\n"
+        "  }\n"
+        "\n",
+        "  // Tangent: Guest picker test helper deleted with the product entry.\n"
+        "\n",
+        "Guest picker test helper deleted",
+    ),
+    (
+        "chrome/browser/ui/views/profiles/profile_picker_view_browsertest.cc",
+        "// Regression test for https://crbug.com/40177639\n"
+        "IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,\n"
+        "                       OpenProfile_Guest) {\n"
+        "  auto scoped_iph_delay =\n"
+        "      AvatarToolbarButton::SetScopedIPHMinDelayAfterCreationForTesting(\n"
+        "          base::Seconds(0));\n"
+        "  ASSERT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());\n"
+        "  // Create a second profile.\n"
+        "  base::FilePath other_path = CreateNewProfileWithoutBrowser();\n"
+        "  // Open the picker.\n"
+        "  ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(\n"
+        "      ProfilePicker::EntryPoint::kProfileMenuManageProfiles));\n"
+        '  WaitForLoadStop(GURL("chrome://profile-picker"));\n'
+        "  // Open a Guest profile.\n"
+        "  BrowserAddedWaiter browser_waiter(2u, BrowserAddedWaiter::ReturnMode::kNew);\n"
+        "  OpenGuestFromPicker();\n"
+        "  // Browser for the guest profile is displayed.\n"
+        "  BrowserWindowInterface* const new_browser = browser_waiter.Wait();\n"
+        '  WaitForBrowserUrl(GURL("chrome://newtab"),\n'
+        "                    new_browser->GetTabStripModel()->GetActiveWebContents());\n"
+        "  EXPECT_TRUE(new_browser->GetProfile()->IsGuestSession());\n"
+        "  WaitForPickerClosed();\n"
+        "  // IPH is not shown.\n"
+        "  EXPECT_FALSE(ProfileSwitchPromoHasBeenShown(new_browser));\n"
+        "}\n"
+        "\n",
+        "// Tangent: Guest picker browser test deleted with the product entry.\n"
+        "\n",
+        "Guest picker browser test deleted",
     ),
     (
         "chrome/browser/resources/signin/profile_picker/manage_profiles_browser_proxy.ts",
@@ -961,7 +1192,7 @@ EDITS = [
         "\n"
         "    // Tangent infrastructure role. 0 = user-visible Browser, 1 =\n"
         "    // permanent space host, 2 = per-profile favorites host, 3 =\n"
-        "    // sealed Incognito viewport. Kept as\n"
+        "    // sealed Incognito viewport, 4 = session-omitted Peek host. Kept as\n"
         "    // an integer so upstream Browser has no dependency on Tangent's\n"
         "    // role enum; tangent_headless_registry.h is the contract.\n"
         "    int32_t tangent_internal_browser_role = 0;\n",
@@ -982,6 +1213,14 @@ EDITS = [
         "std::string tangent_space_id;",
     ),
     (
+        "chrome/browser/ui/browser.h",
+        "    std::string tangent_space_id;\n",
+        "    std::string tangent_space_id;\n"
+        "    std::string tangent_peek_anchor_tab_id;\n"
+        "    uint64_t tangent_peek_generation = 0;\n",
+        "tangent_peek_anchor_tab_id",
+    ),
+    (
         "chrome/browser/ui/browser.cc",
         "                                            KeepAliveRestartOption::DISABLED)) {\n",
         "                                            KeepAliveRestartOption::DISABLED)) {\n"
@@ -996,7 +1235,8 @@ EDITS = [
         "    tangent::RegisterInternalBrowser(\n"
         "        session_id_.id(),\n"
         "        static_cast<tangent::InternalBrowserRole>(tangent_role),\n"
-        "        params.tangent_space_id);\n"
+        "        params.tangent_space_id, params.tangent_peek_anchor_tab_id,\n"
+        "        params.tangent_peek_generation);\n"
         "  }\n"
         "\n",
         "publish logical-host identity before features Init",
@@ -1626,6 +1866,21 @@ EDITS = [
         '      "//tangent/browser/tabs/tangent_presenter_manager.cc",\n'
         '      "//tangent/browser/tabs/tangent_presenter_manager.h",\n',
         "tangent/browser/tabs/tangent_presenter_manager.cc",
+    ),
+    # Peek's physical hosts live in TangentPresenterManager (one registry for
+    # every internal Browser role), so only the navigation gateway is new here.
+    # peek_trigger.cc is deliberately ABSENT: it is compiled once, in
+    # //tangent/browser/workspace:workspace_core, which this target already
+    # deps on. Listing it in both source sets links two copies of
+    # tangent::ClassifyPeekTrigger into chrome and fails with duplicate symbols.
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/tabs/tangent_presenter_manager.h",\n',
+        '      "//tangent/browser/tabs/tangent_presenter_manager.h",\n'
+        '      "//tangent/browser/tabs/peek_navigation.cc",\n'
+        '      "//tangent/browser/tabs/peek_navigation.h",\n'
+        '      "//tangent/browser/tabs/peek_trigger.h",\n',
+        "tangent/browser/tabs/peek_navigation.cc",
     ),
     # The extension logical-topology projection is compiled into the UI layer
     # that owns its presentation call sites.

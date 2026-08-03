@@ -16,7 +16,8 @@ use crate::embedded_platform::TangentPlatform;
 use crate::embedded_window::EmbeddedWindowInner;
 use crate::host_event::HostEvent;
 use crate::state::{
-    BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, PickerDrag, WindowState,
+    BROWSER, ContentBoundsCallback, EventCallback, PaletteMode, PeekSnapshot, PickerDrag,
+    WindowState,
 };
 use crate::theme::{Appearance, SpaceTheme, Theme};
 use gpui::prelude::FluentBuilder;
@@ -863,7 +864,7 @@ pub fn create_window(
 
     let handle = WINDOWS.with(|windows| windows.borrow_mut().insert(entry.clone()));
 
-    WindowState::report_content_bounds(&entry.state);
+    WindowState::report_viewport_geometry(&entry.state);
     Ok(handle)
 }
 
@@ -1145,6 +1146,148 @@ impl BrowserFrame {
         }
     }
 
+    fn peek_event(peek: &PeekSnapshot, promote: bool) -> HostEvent {
+        let fields = (
+            peek.generation,
+            peek.anchor.profile_key().to_string(),
+            peek.anchor.uuid().to_string(),
+            peek.peek_tab_id.to_string(),
+        );
+        if promote {
+            HostEvent::PeekPromoted {
+                generation: fields.0,
+                profile_key: fields.1,
+                anchor_tab_id: fields.2,
+                peek_tab_id: fields.3,
+            }
+        } else {
+            HostEvent::PeekDismissed {
+                generation: fields.0,
+                profile_key: fields.1,
+                anchor_tab_id: fields.2,
+                peek_tab_id: fields.3,
+            }
+        }
+    }
+
+    fn render_peek_overlay(
+        &self,
+        peek: PeekSnapshot,
+        bounds: (i32, i32, i32, i32, i32),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = self.theme.clone();
+        let (x, y, width, height, radius) = bounds;
+        let title = if peek.title.is_empty() {
+            peek.url.clone()
+        } else {
+            peek.title.clone()
+        };
+        let close_target = peek.clone();
+        let promote_target = peek.clone();
+        let favicon = peek.favicon_png.as_ref().map(|png| self.cached_image(png));
+        div()
+            .id(ElementId::Name(
+                format!("peek-overlay-{}", peek.generation).into(),
+            ))
+            .absolute()
+            .left(px(x as f32))
+            .top(px(y as f32))
+            .w(px(width as f32))
+            .h(px(height as f32))
+            .rounded(px(radius as f32))
+            .border_1()
+            .border_color(theme.border)
+            .shadow(theme.panel_shadow())
+            .overflow_hidden()
+            .child(
+                div()
+                    .h(px(42.0))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .px(theme.space.md)
+                    .bg(theme.palette_bg)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        components::FaviconSlot::new(
+                            &theme,
+                            ElementId::Name(
+                                format!("peek-overlay-loader-{}", peek.generation).into(),
+                            ),
+                        )
+                        .image(favicon)
+                        .loading(peek.is_loading)
+                        .gutter(false),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .child(div().truncate().text_color(theme.text_primary).child(title))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(theme.text.url_text)
+                                    .text_color(theme.text_muted)
+                                    .child(peek.url.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(
+                                format!("peek-promote-{}", peek.generation).into(),
+                            ))
+                            .size(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius.sm)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.surface_hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.emit(Self::peek_event(&promote_target, true));
+                                }),
+                            )
+                            .child(crate::icons::icon(
+                                crate::icons::EXTERNAL,
+                                px(14.0),
+                                theme.text_secondary,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(
+                                format!("peek-dismiss-{}", peek.generation).into(),
+                            ))
+                            .size(px(28.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius.sm)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.surface_hover))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.emit(Self::peek_event(&close_target, false));
+                                }),
+                            )
+                            .child(crate::icons::icon(
+                                crate::icons::X,
+                                px(14.0),
+                                theme.text_secondary,
+                            )),
+                    ),
+            )
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // A create-space draft owns Escape before every child interception:
         // discard the command plus its icon/theme/profile overlays as one
@@ -1198,6 +1341,23 @@ impl BrowserFrame {
             self.palette
                 .update(cx, |palette, cx| palette.handle_key(event, cx));
             return;
+        }
+        // Peek's Escape / Cmd-W / Cmd-O sit BELOW every
+        // surface above that already owns keys. An attached Peek must not
+        // swallow the Escape that cancels a rename, discards a space draft,
+        // or closes the palette -- those own the keyboard while open, and a
+        // Peek can be attached under any of them.
+        let peek = {
+            let state = self.state.borrow();
+            state.peek.clone()
+        };
+        if let Some(peek) = peek {
+            let key = event.keystroke.key.as_str();
+            let platform = event.keystroke.modifiers.platform;
+            if key == "escape" || (platform && (key == "w" || key == "o")) {
+                self.emit(Self::peek_event(&peek, platform && key == "o"));
+                return;
+            }
         }
         if self.landing_input.read(cx).is_focused() && event.keystroke.key.as_str() == "escape" {
             self.landing_input
@@ -1406,7 +1566,7 @@ impl Render for BrowserFrame {
                 // reflow rides the animation, exactly as the collapse
                 // ease's clock ticks do. The drain's final report lands on
                 // the plain sidebar width.
-                WindowState::report_content_bounds(&self.state);
+                WindowState::report_viewport_geometry(&self.state);
             }
             open
         };
@@ -1438,7 +1598,7 @@ impl Render for BrowserFrame {
         if draft_exit_drained {
             self.space_draft.borrow_mut().finish_presentation_exit();
             self.state.borrow_mut().end_space_draft_layout();
-            WindowState::report_content_bounds(&self.state);
+            WindowState::report_viewport_geometry(&self.state);
         }
         if slide_live {
             self.slide_clock
@@ -1447,11 +1607,12 @@ impl Render for BrowserFrame {
             self.slide_clock.stop();
         }
 
-        let (sidebar_width, ghost, empty_state, fullscreen, content_frame) = {
+        let (sidebar_width, ghost, peeks, empty_state, fullscreen, content_frame) = {
             let state = self.state.borrow();
             (
                 state.effective_sidebar_width(),
                 state.ghost.clone(),
+                state.peek.clone(),
                 state.empty_state,
                 state.fullscreen_hides_chrome(),
                 state.content_frame.clone(),
@@ -1779,7 +1940,25 @@ impl Render for BrowserFrame {
             // the host keyboard claim. The field surface stops propagation.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    // An inert click OUTSIDE the Peek dismisses it
+                    //. The Peek's own surface must not.
+                    let dismiss = {
+                        let state = this.state.borrow();
+                        state
+                            .peek
+                            .as_ref()
+                            .filter(|_| {
+                                !state.point_is_inside_peek_overlay(
+                                    event.position.x.into(),
+                                    event.position.y.into(),
+                                )
+                            })
+                            .cloned()
+                    };
+                    if let Some(peek) = dismiss {
+                        this.emit(Self::peek_event(&peek, false));
+                    }
                     if this.landing_input.read(cx).is_focused() {
                         this.landing_input
                             .update(cx, |input, cx| input.release_focus(window, cx));
@@ -2262,6 +2441,10 @@ impl Render for BrowserFrame {
                 bar_height,
                 cx,
             ));
+        }
+        if let Some(peek) = peeks {
+            let bounds = self.state.borrow().peek_overlay_rect();
+            root = root.child(self.render_peek_overlay(peek, bounds, cx));
         }
         // Landing arrival edge: when the empty state first appears, arm the
         // arrival clock (greeting settle + tile stagger).

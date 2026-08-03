@@ -38,6 +38,7 @@
 #include "extensions/common/constants.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/tabs/display_context.h"
+#include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
@@ -302,11 +303,6 @@ bool IsUnmountingViewport(const std::string& viewport_id) {
   return UnmountingViewports().contains(viewport_id);
 }
 
-bool IsLiveHost(Browser* host) {
-  return host && !host->IsDeleteScheduled() &&
-         !host->IsAttemptingToCloseBrowser();
-}
-
 // The space's live host, or null. Space windows derive from
 // TangentWorkspaceService::LiveSpaceHosts() — the same enumeration the
 // projection source uses, so lookup and enumeration cannot disagree.
@@ -435,7 +431,7 @@ class ProductionProjectionSource final
           workspace->DisplayedTabId(context.viewport_id);
       Browser* favorites_host =
           workspace->FavoritesHostBrowser(context.viewport_id);
-      TabStripModel* favorites_model = IsLiveHost(favorites_host)
+      TabStripModel* favorites_model = IsLiveBrowser(favorites_host)
                                            ? favorites_host->tab_strip_model()
                                            : nullptr;
       content::WebContents* instance =
@@ -499,7 +495,7 @@ class CommittedHostObserver final : public TabStripModelObserver {
       // mutations must also drive projection diffs.
       Browser* favorites_host =
           workspace->FavoritesHostBrowser(context.viewport_id);
-      if (IsLiveHost(favorites_host)) {
+      if (IsLiveBrowser(favorites_host)) {
         desired.insert(favorites_host->tab_strip_model());
       }
     }

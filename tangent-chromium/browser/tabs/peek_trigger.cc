@@ -1,0 +1,64 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/tabs/peek_trigger.h"
+
+#include "base/strings/string_util.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
+
+namespace tangent {
+
+std::optional<std::string> PeekSiteKey(const GURL &url) {
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || url.host().empty()) {
+    return std::nullopt;
+  }
+  std::string key = net::registry_controlled_domains::GetDomainAndRegistry(
+      url, net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES);
+  if (key.empty()) {
+    key = url.host();
+  }
+  return base::ToLowerASCII(key);
+}
+
+PeekTriggerDecision ClassifyPeekTrigger(const PeekTriggerEvidence &evidence) {
+  const bool supported_disposition =
+      evidence.disposition == WindowOpenDisposition::CURRENT_TAB ||
+      (evidence.disposition == WindowOpenDisposition::NEW_FOREGROUND_TAB &&
+       evidence.declarative_target_blank && !evidence.script_created_popup);
+  if (!evidence.source_is_primary_main_frame ||
+      !evidence.source_is_exact_displayed_favorite ||
+      evidence.anchor_has_live_peek || !evidence.renderer_initiated ||
+      !evidence.initiated_by_link_click ||
+      !evidence.has_transient_user_activation || evidence.from_context_menu ||
+      evidence.is_form_submission || evidence.script_created_popup ||
+      evidence.has_input_modifiers || !supported_disposition) {
+    return PeekTriggerDecision::kPreserveNormalNavigation;
+  }
+
+  const std::optional<std::string> row_site =
+      PeekSiteKey(evidence.favorite_row_url);
+  const std::optional<std::string> source_site =
+      PeekSiteKey(evidence.source_last_committed_url);
+  const std::optional<std::string> destination_site =
+      PeekSiteKey(evidence.destination_url);
+  if (!row_site || !source_site || !destination_site ||
+      *row_site != *source_site) {
+    return PeekTriggerDecision::kPreserveNormalNavigation;
+  }
+  return *destination_site == *row_site
+             ? PeekTriggerDecision::kNavigateFavoriteWithRedirectGuard
+             : PeekTriggerDecision::kOpenPeek;
+}
+
+PeekResponseDecision ClassifyPeekResponse(bool is_download,
+                                          std::optional<int> response_code) {
+  if (is_download) {
+    return PeekResponseDecision::kRetireOpeningForDownload;
+  }
+  if (response_code == 204 || response_code == 205) {
+    return PeekResponseDecision::kRetireOpeningForNoContent;
+  }
+  return PeekResponseDecision::kCommitLive;
+}
+
+} // namespace tangent

@@ -44,6 +44,21 @@ def normalize_single_include(root, relative, include, after):
     print(f"include normalized: {relative} ({include.strip()})")
 
 
+def remove_exact_range(root, relative, start, end, replacement):
+    path = root / relative
+    text = path.read_text()
+    if replacement in text:
+        print(f"already removed: {relative} ({replacement.strip()})")
+        return
+    if text.count(start) != 1 or text.count(end) != 1:
+        raise RuntimeError(
+            f"expected unique range in {relative}: {start!r} .. {end!r}")
+    begin = text.index(start)
+    finish = text.index(end, begin)
+    path.write_text(text[:begin] + replacement + text[finish:])
+    print(f"removed range: {relative} ({replacement.strip()})")
+
+
 def main():
     if len(sys.argv) != 2:
         print(f"usage: {pathlib.Path(__file__).name} chromium-src",
@@ -710,6 +725,17 @@ bool HandleNewTabPageLocationOverride(
 
     for edit in edits:
         replace_exact(root, *edit)
+    # The process-global bridge is absent by product policy, so its upstream
+    # integration test is unreachable. Remove the complete declaration range
+    # with unique sentinels; a pinned-upstream drift fails legibly.
+    remove_exact_range(
+        root,
+        "chrome/browser/app_controller_mac_browsertest.mm",
+        "IN_PROC_BROWSER_TEST_F(AppControllerMainMenuBrowserTest,\n"
+        "    BookmarksMenuIsRestoredAfterProfileSwitch) {",
+        "// Tests opening a new window from a browser command while incognito is forced.",
+        "// Tangent has no process-global bookmark-menu bridge to test.\n\n",
+    )
     normalize_single_include(
         root,
         "chrome/browser/app_controller_mac.mm",

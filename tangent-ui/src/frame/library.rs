@@ -63,7 +63,7 @@ impl SidebarView {
         if was_open {
             self.bridge.emit(HostEvent::DownloadsClosed);
             // The state borrow is gone before this host callback can re-enter.
-            WindowState::report_content_bounds(&self.state);
+            WindowState::report_viewport_geometry(&self.state);
             cx.notify();
         }
     }
@@ -466,7 +466,7 @@ impl SidebarView {
         // First frame of the width ease (≈ from_width); the root render
         // re-reports every frame while the open/close slide runs, so the
         // island reflow tracks the eased width continuously.
-        WindowState::report_content_bounds(&self.state);
+        WindowState::report_viewport_geometry(&self.state);
         self.bridge.emit(HostEvent::DownloadsOpened);
         cx.notify();
     }

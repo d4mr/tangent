@@ -8,13 +8,14 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "ui/gfx/geometry/rect.h"
 
 namespace gfx {
-class Rect;
 class RectF;
 }  // namespace gfx
 
@@ -273,6 +274,26 @@ struct GpuiSavedTabInfo {
   // rows and spaces are published separately, so deriving this from space_id
   // would join revisions during profile rebind. Appended LAST in the wire POD.
   std::string profile_key;
+  // Exact row-domain projection of the anchor-keyed Peek authority. The Peek
+  // favicon is badge-only and must never enter the tile palette/border path.
+  bool has_peek = false;
+  bool peek_is_loading = false;
+  std::vector<uint8_t> peek_favicon_png;
+};
+
+// The singular per-window attached Peek snapshot. This never enters
+// GpuiTabInfo or saved membership.
+struct GpuiPeekInfo {
+  uint64_t generation = 0;
+  std::array<uint8_t, 16> anchor_tab_id{};
+  std::array<uint8_t, 16> peek_tab_id{};
+  std::string profile_key;
+  std::string title;
+  std::string url;
+  std::vector<uint8_t> favicon_png;
+  bool is_loading = false;
+  bool is_audible = false;
+  bool is_muted = false;
 };
 
 struct GpuiArchivedTabInfo {
@@ -354,6 +375,8 @@ void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces);
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs);
 void SetSavedTabsGpuiMac(uintptr_t handle,
                          const std::vector<GpuiSavedTabInfo>& tabs);
+void SetPeekGpuiMac(uintptr_t handle,
+                    const std::optional<GpuiPeekInfo>& peek);
 // Push this window's extension toolbar actions (keyed to the active tab's
 // per-tab badge/popup state). Mirrors SetSavedTabsGpuiMac.
 void SetExtensionActionsGpuiMac(

@@ -43,6 +43,8 @@ inline constexpr std::string_view kPaletteClosed = "palette_closed";
 inline constexpr std::string_view kPaletteOpened = "palette_opened";
 inline constexpr std::string_view kPaletteQuery = "palette_query";
 inline constexpr std::string_view kPaletteSuggestionChosen = "palette_suggestion_chosen";
+inline constexpr std::string_view kPeekDismissed = "peek_dismissed";
+inline constexpr std::string_view kPeekPromoted = "peek_promoted";
 inline constexpr std::string_view kPipToggle = "pip_toggle";
 inline constexpr std::string_view kProfileCreateRequested = "profile_create_requested";
 inline constexpr std::string_view kProfileCreationSheetClosed = "profile_creation_sheet_closed";
@@ -94,7 +96,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 77> kAll = {
+inline constexpr std::array<std::string_view, 79> kAll = {
     kDownloadsClosed,
     kDownloadsOpen,
     kDownloadsOpened,
@@ -122,6 +124,8 @@ inline constexpr std::array<std::string_view, 77> kAll = {
     kPaletteOpened,
     kPaletteQuery,
     kPaletteSuggestionChosen,
+    kPeekDismissed,
+    kPeekPromoted,
     kPipToggle,
     kProfileCreateRequested,
     kProfileCreationSheetClosed,

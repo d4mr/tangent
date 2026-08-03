@@ -6,10 +6,12 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
 class Browser;
@@ -22,7 +24,7 @@ class WebContents;
 namespace views {
 class NativeViewHost;
 class View;
-}  // namespace views
+} // namespace views
 
 namespace tangent {
 
@@ -42,6 +44,73 @@ struct AttachmentReceipt {
   bool verified = false;
   size_t pane_count = 0;
   int active_pane = 0;
+};
+
+// Complete immutable identity for one native Peek attachment request.
+struct PeekAttachmentTarget {
+  uint64_t generation = 0;
+  std::array<uint8_t, 16> anchor_tab_id{};
+  std::array<uint8_t, 16> peek_tab_id{};
+  raw_ptr<content::WebContents> contents = nullptr;
+  raw_ptr<Browser> home = nullptr;
+};
+
+// Observable receipt for a Peek native effect. This is intentionally richer
+// than a success boolean: callers can prove the exact target, parentage,
+// visibility and geometry established (or restored) by the operation.
+struct PeekAttachmentReceipt {
+  PeekAttachmentTarget target;
+  gfx::Rect bounds;
+  int corner_radius = 0;
+  bool attached = false;
+  bool parent_verified = false;
+  bool visibility_verified = false;
+
+  bool verified() const { return parent_verified && visibility_verified; }
+};
+
+// Per-viewport checked-effect adapter for Peek's native overlay. It owns
+// no logical Peek fact: WorkspaceState remains the authority for existence
+// and placement. TransplantController owns exactly one alongside its bounded
+// ordinary one/two-pane presenter.
+class PeekOverlayPresenter {
+public:
+  explicit PeekOverlayPresenter(TangentBrowserView *host_view);
+  PeekOverlayPresenter(const PeekOverlayPresenter &) = delete;
+  PeekOverlayPresenter &operator=(const PeekOverlayPresenter &) = delete;
+  ~PeekOverlayPresenter();
+
+  PeekAttachmentReceipt Attach(const PeekAttachmentTarget &target,
+                               const gfx::Rect &bounds, int corner_radius);
+  bool Prepare(const PeekAttachmentTarget &target);
+  PeekAttachmentReceipt AttachPrepared();
+  void CancelPrepared(const PeekAttachmentTarget &target);
+  PeekAttachmentReceipt Park(const PeekAttachmentTarget &target);
+  PeekAttachmentReceipt SetBounds(const PeekAttachmentTarget &target,
+                                  const gfx::Rect &bounds, int corner_radius);
+
+  views::View *host_view() const;
+  content::WebContents *attached_contents() const { return target_.contents; }
+  bool is_attached() const { return attached_; }
+  const PeekAttachmentTarget &target() const { return target_; }
+  const gfx::Rect &bounds() const { return bounds_; }
+  int corner_radius() const { return corner_radius_; }
+
+private:
+  class ContentsObserver;
+
+  bool Matches(const PeekAttachmentTarget &target) const;
+  PeekAttachmentReceipt Receipt() const;
+  void DetachWithoutReceipt();
+  void OnContentsDestroyed(content::WebContents *contents);
+
+  raw_ptr<TangentBrowserView> tangent_view_;
+  raw_ptr<views::NativeViewHost> native_host_ = nullptr;
+  PeekAttachmentTarget target_;
+  gfx::Rect bounds_;
+  int corner_radius_ = 0;
+  bool attached_ = false;
+  std::unique_ptr<ContentsObserver> observer_;
 };
 
 // View-transplant machinery (Architecture B), generalized to one or two panes
@@ -68,12 +137,12 @@ struct AttachmentReceipt {
 // tab-model.md — a cached copy with no write path on cross-host moves would go
 // stale).
 class TransplantController {
- public:
+public:
   // `host_view` must already be in a Widget (call from AddedToWidget). Adds
   // the primary transplant NativeViewHost as a child of `host_view`.
-  explicit TransplantController(TangentBrowserView* host_view);
-  TransplantController(const TransplantController&) = delete;
-  TransplantController& operator=(const TransplantController&) = delete;
+  explicit TransplantController(TangentBrowserView *host_view);
+  TransplantController(const TransplantController &) = delete;
+  TransplantController &operator=(const TransplantController &) = delete;
   ~TransplantController();
 
   // Transplant `contents` (a tab of hidden `home_browser`) into the host
@@ -82,8 +151,7 @@ class TransplantController {
   // reparent; the workspace presentation backend attaches WITHOUT focus
   // and focuses separately after commit (step
   // 8).
-  void Attach(content::WebContents* contents,
-              Browser* home_browser,
+  void Attach(content::WebContents *contents, Browser *home_browser,
               bool focus);
 
   // Checked presentation replace to a SINGLE pane (docs/tab-model.md,
@@ -92,9 +160,8 @@ class TransplantController {
   // On failure, restoring the previous presentation is best effort because its
   // contents may have died. `previous_restored` reports whether it came back
   // whole so the coordinator can degrade to Landing when needed.
-  bool ReplaceAttached(content::WebContents* new_contents,
-                       Browser* new_home,
-                       bool* previous_restored = nullptr);
+  bool ReplaceAttached(content::WebContents *new_contents, Browser *new_home,
+                       bool *previous_restored = nullptr);
 
   // Checked presentation replace to a TWO-PANE SPLIT (Phase 3.5). `panes` is
   // the host split's visual order (pane 0 left); `active_pane` selects which
@@ -105,10 +172,9 @@ class TransplantController {
   // on any failure restoration is best effort and reported through
   // `previous_restored`. Re-requesting the currently attached split is a
   // cheap no-op that still adopts `active_pane` and `split_ratio`.
-  bool ReplaceAttachedSplit(const std::array<TransplantPane, 2>& panes,
-                            int active_pane,
-                            double split_ratio,
-                            bool* previous_restored = nullptr);
+  bool ReplaceAttachedSplit(const std::array<TransplantPane, 2> &panes,
+                            int active_pane, double split_ratio,
+                            bool *previous_restored = nullptr);
 
   // Restore the current transplant (every pane) to its home hidden window.
   // No-op if none.
@@ -126,8 +192,8 @@ class TransplantController {
   // The ACTIVE pane's contents (pane 0 for a Single) — existing callers'
   // semantics: commands, dialogs, URL loads, and focus target the active
   // pane. Null when nothing is attached.
-  content::WebContents* transplanted_contents() const;
-  content::WebContents* pane_contents(int pane) const;
+  content::WebContents *transplanted_contents() const;
+  content::WebContents *pane_contents(int pane) const;
   // True only when the pane's recorded contents NSView is actually parented
   // in this viewport's native window. A stale slot whose view was reparented
   // elsewhere therefore fails attachment agreement.
@@ -137,22 +203,23 @@ class TransplantController {
   // TabInterface::GetBrowserWindowInterface (tab-model.md — never a BrowserList
   // scan, never a cached copy). Null while the tab is mid detach/insert (no
   // owner) or the owner is closing; callers fail closed for that interval.
-  static Browser* OwningBrowserOf(content::WebContents* contents);
+  static Browser *OwningBrowserOf(content::WebContents *contents);
 
   // Navigate the ACTIVE pane's contents (Cmd+L / palette while a foreign
   // space is shown). No-op if no transplant is active.
-  void LoadInCurrent(const GURL& url);
+  void LoadInCurrent(const GURL &url);
 
   // The NativeViewHost the layout positions for `pane`. Pane 0 is created at
   // construction (never null); pane 1 is lazy — null until the first split
   // attach.
-  views::View* pane_host_view(int pane) const;
+  views::View *pane_host_view(int pane) const;
+  PeekOverlayPresenter *peek_presenter() const { return peek_.get(); }
 
- private:
+private:
   class PaneObserver;
 
   struct Pane {
-    raw_ptr<views::NativeViewHost> host = nullptr;  // owned by the view tree
+    raw_ptr<views::NativeViewHost> host = nullptr; // owned by the view tree
     raw_ptr<content::WebContents> contents = nullptr;
     std::unique_ptr<PaneObserver> observer;
   };
@@ -172,7 +239,7 @@ class TransplantController {
   // contract (home unbind invariant, NSView reparent + VISIBLE assert,
   // discarded-tab reload, JS-dialog rewire). Fails without side effects when
   // the contents has no native view or the pane is occupied.
-  bool AttachPane(int pane, content::WebContents* contents, Browser* home);
+  bool AttachPane(int pane, content::WebContents *contents, Browser *home);
   // The per-pane detach primitive: NSView back to parentless, role-aware
   // re-bind or explicit HIDDEN, JS-dialog unwire.
   void DetachPane(int pane);
@@ -182,7 +249,7 @@ class TransplantController {
   SavedPresentation CapturePresentation() const;
   // Best-effort re-attach of a captured presentation (each pane re-validated
   // against its home model). Used only on a failed replace.
-  bool RestorePresentation(const SavedPresentation& saved);
+  bool RestorePresentation(const SavedPresentation &saved);
 
   // Verifies every pane's actual NSView parent and re-asserts VISIBLE for a
   // correctly parented pane. A foreign parent is logged but never repaired.
@@ -192,15 +259,16 @@ class TransplantController {
   // paths. Drops that pane's NSView and pointers BEFORE they dangle,
   // promotes a surviving pane to the primary slot, then lets the host view
   // re-orchestrate (deferred).
-  void OnPaneContentsDestroyed(content::WebContents* contents);
+  void OnPaneContentsDestroyed(content::WebContents *contents);
 
   raw_ptr<TangentBrowserView> host_view_;
   std::array<Pane, 2> panes_;
+  std::unique_ptr<PeekOverlayPresenter> peek_;
   int active_pane_ = 0;
   double split_ratio_ = 0.5;
   base::WeakPtrFactory<TransplantController> weak_factory_{this};
 };
 
-}  // namespace tangent
+} // namespace tangent
 
-#endif  // TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTENT_TRANSPLANT_H_
+#endif // TANGENT_BROWSER_UI_VIEWS_TANGENT_CONTENT_TRANSPLANT_H_

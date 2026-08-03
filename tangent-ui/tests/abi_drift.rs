@@ -24,11 +24,11 @@ const HEADER: &str = include_str!("../include/tangent_gpui.h");
 const CPP_BRIDGE: &str =
     include_str!("../../tangent-chromium/browser/ui/views/tangent_browser_view_mac.mm");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x3d28_bcf9_3412_22c2;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x28ab_1d4b_0bc1_ec2a;
-const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0x844b_063f_1084_9583;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x09fd_373c_5cb1_60e7;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x842a_50ab_f3b3_0bb8;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xde41_ee99_7457_87a0;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xff49_981e_1efd_703f;
+const EXPECTED_CPP_MIRROR_SCHEMA_HASH: u64 = 0x0aec_a1ab_0467_dedc;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x7b21_5857_20c8_c8c9;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x6bcd_8b36_3371_3f23;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -89,6 +89,7 @@ fn rust_struct_schema(src: &str) -> String {
         "SpaceInfo",
         "ProfileInfo",
         "SavedTabInfo",
+        "PeekInfo",
         "ArchivedTabInfo",
         "ReadingListEntryInfo",
         "HistoryEntryInfo",
@@ -490,7 +491,8 @@ macro_rules! assert_layout {
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
         ArchivedTabInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo,
-        PaletteSuggestionInfo, ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, TabInfo,
+        PaletteSuggestionInfo, PeekInfo, ProfileInfo, ReadingListEntryInfo, SavedTabInfo,
+        SpaceInfo, TabInfo,
     };
 
     // header: TangentTabInfo
@@ -521,12 +523,24 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentSavedTabInfo
     assert_layout!(SavedTabInfo {
-        size: 112, align: 8,
+        size: 136, align: 8,
         offsets: {
             id: 0, title: 16, url: 24, favicon_png: 32, favicon_png_len: 40,
             space_id: 48, tab_id: 64, is_favorite: 80,
             favorite_index: 84, is_folder: 88, depth: 89, icon: 96,
-            profile_key: 104,
+            profile_key: 104, has_peek: 112, peek_is_loading: 113,
+            peek_favicon_png: 120, peek_favicon_png_len: 128,
+        }
+    });
+
+    // header: TangentPeekInfo
+    assert_layout!(PeekInfo {
+        size: 88, align: 8,
+        offsets: {
+            generation: 0, anchor_tab_id: 8, peek_tab_id: 24,
+            profile_key: 40, title: 48, url: 56, favicon_png: 64,
+            favicon_png_len: 72, is_loading: 80,
+            is_audible: 81, is_muted: 82,
         }
     });
 

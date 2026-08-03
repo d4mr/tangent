@@ -12,7 +12,9 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
+#include "tangent/browser/tabs/peek_trigger.h"
 #include "tangent/browser/workspace/workspace_state.h"
+#include "ui/gfx/geometry/rect.h"
 
 namespace tangent::workspace {
 
@@ -53,8 +55,27 @@ struct FavoriteHostSelectionReceipt {
   std::optional<size_t> active_index;
   std::optional<size_t> anchor_index;
 
-  friend bool operator==(const FavoriteHostSelectionReceipt&,
-                         const FavoriteHostSelectionReceipt&) = default;
+  friend bool operator==(const FavoriteHostSelectionReceipt &,
+                         const FavoriteHostSelectionReceipt &) = default;
+};
+
+// Physical checked-effect receipt shared by every sanctioned same-profile
+// Browser-to-Browser tab move. Browser session ids are the process-scoped host
+// identities; domain receipts below add only their logical space/favourite
+// context. The one production mover and its one rollback own all
+// detach/insert and selection replay mechanics.
+struct HostTabMoveReceipt {
+  ProfileKey profile_key;
+  TabId tab_id;
+  int source_browser_session_id = -1;
+  int target_browser_session_id = -1;
+  size_t source_index = 0;
+  size_t target_index = 0;
+  FavoriteHostSelectionReceipt source_selection;
+  FavoriteHostSelectionReceipt target_selection;
+
+  friend bool operator==(const HostTabMoveReceipt &,
+                         const HostTabMoveReceipt &) = default;
 };
 
 // Exact receipt for rollback of the sanctioned favorite host move. Indices and
@@ -73,9 +94,12 @@ struct FavoriteLiveMoveReceipt {
   // hostless space. It is not yet a committed WorkspaceState binding while
   // effects/rollback run.
   std::optional<HostHandle> prepared_space_host;
+  // Present on production receipts. Kept as a tail field so existing
+  // browser-free aggregate fixtures remain source-compatible.
+  std::optional<HostTabMoveReceipt> host_move;
 
-  friend bool operator==(const FavoriteLiveMoveReceipt&,
-                         const FavoriteLiveMoveReceipt&) = default;
+  friend bool operator==(const FavoriteLiveMoveReceipt &,
+                         const FavoriteLiveMoveReceipt &) = default;
 };
 
 // Checked receipt for a live saved-tab move between two same-profile space
@@ -90,6 +114,7 @@ struct SavedSpaceLiveMoveReceipt {
   size_t target_index = 0;
   FavoriteHostSelectionReceipt source_selection;
   FavoriteHostSelectionReceipt target_selection;
+  std::optional<HostTabMoveReceipt> host_move;
 };
 
 struct SavedSpaceLiveResolution {
@@ -125,42 +150,42 @@ struct FavoriteLiveResolution {
 };
 
 class ProfileLoader {
- public:
+public:
   using Callback = base::OnceCallback<void(bool)>;
 
   virtual ~ProfileLoader() = default;
-  virtual bool Exists(const ProfileKey& profile_key) const = 0;
-  virtual void Load(const ProfileKey& profile_key, Callback callback) = 0;
+  virtual bool Exists(const ProfileKey &profile_key) const = 0;
+  virtual void Load(const ProfileKey &profile_key, Callback callback) = 0;
 };
 
 class SpaceHostBackend {
- public:
+public:
   using Callback = base::OnceCallback<void(HostPreparationResult)>;
 
   virtual ~SpaceHostBackend() = default;
-  virtual void PrepareSpace(const SpaceId& space_id,
-                            const ProfileKey& profile_key,
+  virtual void PrepareSpace(const SpaceId &space_id,
+                            const ProfileKey &profile_key,
                             Callback callback) = 0;
   // Candidate-host preparation for a profile rebind. The old catalog binding
   // and host deliberately remain committed until every affected viewport has
   // a checked new presentation receipt, so production must not require the
   // candidate profile to be published yet.
-  virtual void PrepareSpaceForRebind(const SpaceId& space_id,
-                                     const ProfileKey& profile_key,
+  virtual void PrepareSpaceForRebind(const SpaceId &space_id,
+                                     const ProfileKey &profile_key,
                                      Callback callback);
-  virtual void OnProfileRestoreComplete(const ProfileKey& profile_key,
+  virtual void OnProfileRestoreComplete(const ProfileKey &profile_key,
                                         bool success) = 0;
   // Read-only browser-test receipt for the production restore gate. Fakes may
   // retain the default false result when they do not model profile restore.
-  virtual bool IsProfileRestoreCompleteForTesting(
-      const ProfileKey& profile_key) const;
+  virtual bool
+  IsProfileRestoreCompleteForTesting(const ProfileKey &profile_key) const;
   virtual void RetireHost(HostHandle host) = 0;
   // Activates `tab_id` in `host`'s model. Host activation is a Chromium
   // mechanism that FOLLOWS the focused viewport: the coordinator issues this
   // only for the focused viewport's displayed tab, so Chromium behaviors keyed
   // on the active tab track the window the user is in. Must be a no-op when the
   // tab is already active or cannot be resolved.
-  virtual void ActivateTab(HostHandle host, const TabId& tab_id) = 0;
+  virtual void ActivateTab(HostHandle host, const TabId &tab_id) = 0;
   // Activates `tab_id` in the FAVORITES host backing `viewport_id`'s committed
   // space's profile. The favorites host has no HostHandle — it is per-profile,
   // presenter-managed, never bound into WorkspaceState — so the backend
@@ -168,8 +193,8 @@ class SpaceHostBackend {
   // activation-event-scoped and the active index remains a follower, never a
   // resolution input. Must be a no-op when the tab is already active or cannot
   // be resolved.
-  virtual void ActivateFavorite(const ViewportId& viewport_id,
-                                const TabId& tab_id) = 0;
+  virtual void ActivateFavorite(const ViewportId &viewport_id,
+                                const TabId &tab_id) = 0;
 };
 
 // Narrow checked-effect seam for favorite membership transactions. The
@@ -177,95 +202,79 @@ class SpaceHostBackend {
 // TabStripModel, or WebContents. Implementations resolve those authorities
 // transiently for each call and retain no favorite facts here.
 class FavoriteBackend {
- public:
+public:
   virtual ~FavoriteBackend() = default;
 
   virtual FavoriteRowResolution ResolveRowAndLiveInstance(
-      const SpaceId& space_id,
-      const ProfileKey& profile_key,
-      const std::string& saved_id,
-      const TabId& tab_id) = 0;
+      const SpaceId &space_id, const ProfileKey &profile_key,
+      const std::string &saved_id, const TabId &tab_id) = 0;
   // Creates (when needed) and validates the destination host for a live
   // instance. `favorite` names the destination kind.
-  virtual FavoriteTargetPreparation PrepareTargetHost(
-      const SpaceId& space_id,
-      const ProfileKey& profile_key,
-      bool favorite) = 0;
+  virtual FavoriteTargetPreparation
+  PrepareTargetHost(const SpaceId &space_id, const ProfileKey &profile_key,
+                    bool favorite) = 0;
 
   // Transaction-internal projection barrier. While held, BookmarkModel
   // observer fan-out and hidden-host tab-strip reconciliation coalesce; it
   // is not an authority and stores no product state.
-  virtual bool BeginProjectionSuppression(const ProfileKey& profile_key) = 0;
-  virtual void EndProjectionSuppression(const ProfileKey& profile_key) = 0;
+  virtual bool BeginProjectionSuppression(const ProfileKey &profile_key) = 0;
+  virtual void EndProjectionSuppression(const ProfileKey &profile_key) = 0;
 
   // Checked live move returns the exact prior state needed for rollback.
   virtual std::optional<FavoriteLiveMoveReceipt> MoveLiveInstance(
-      const SpaceId& space_id,
-      const ProfileKey& profile_key,
-      const TabId& tab_id,
-      bool favorite,
-      bool activate_target,
+      const SpaceId &space_id, const ProfileKey &profile_key,
+      const TabId &tab_id, bool favorite, bool activate_target,
       std::optional<HostHandle> prepared_space_host = std::nullopt) = 0;
-  virtual bool UndoLiveInstanceMove(const FavoriteLiveMoveReceipt& receipt) = 0;
+  virtual bool UndoLiveInstanceMove(const FavoriteLiveMoveReceipt &receipt) = 0;
   // If exact rollback cannot replay because a synchronous foreign observer
   // invalidated its receipt, converge live host kind to the still authoritative
   // BookmarkModel membership. This is explicit forward recovery, not an
   // inverse-command rollback.
   virtual bool RecoverLiveInstanceToDurableState(
-      const SpaceId& space_id,
-      const ProfileKey& profile_key,
-      const TabId& tab_id,
-      bool durable_favorite,
+      const SpaceId &space_id, const ProfileKey &profile_key,
+      const TabId &tab_id, bool durable_favorite,
       std::optional<HostHandle> prepared_space_host = std::nullopt) = 0;
 
   // Durable BookmarkModel commit points.
-  virtual bool MoveBookmarkRow(
-      const SpaceId& space_id,
-                               const ProfileKey& profile_key,
-                               const std::string& saved_id,
-      bool favorite,
-      std::optional<std::string> target_folder_id = std::nullopt,
-      std::optional<size_t> target_index = std::nullopt) = 0;
-  virtual bool RemoveBookmarkRow(const SpaceId& space_id,
-                                 const ProfileKey& profile_key,
-                                 const std::string& saved_id) = 0;
+  virtual bool
+  MoveBookmarkRow(const SpaceId &space_id, const ProfileKey &profile_key,
+                  const std::string &saved_id, bool favorite,
+                  std::optional<std::string> target_folder_id = std::nullopt,
+                  std::optional<size_t> target_index = std::nullopt) = 0;
+  virtual bool RemoveBookmarkRow(const SpaceId &space_id,
+                                 const ProfileKey &profile_key,
+                                 const std::string &saved_id) = 0;
 
   // External BookmarkModel space→space moves are serialized by the
   // coordinator. Defaults fail closed for fakes that do not model this path.
   virtual SavedSpaceLiveResolution ResolveSavedSpaceLiveInstance(
-      const SpaceId& source_space_id,
-      const SpaceId& target_space_id,
-      const ProfileKey& profile_key,
-      const TabId& tab_id);
+      const SpaceId &source_space_id, const SpaceId &target_space_id,
+      const ProfileKey &profile_key, const TabId &tab_id);
   virtual std::optional<SavedSpaceLiveMoveReceipt>
-  MoveSavedLiveInstanceBetweenSpaces(const SpaceId& source_space_id,
-                                     const SpaceId& target_space_id,
-                                     const ProfileKey& profile_key,
-                                     const TabId& tab_id,
+  MoveSavedLiveInstanceBetweenSpaces(const SpaceId &source_space_id,
+                                     const SpaceId &target_space_id,
+                                     const ProfileKey &profile_key,
+                                     const TabId &tab_id,
                                      std::optional<size_t> target_index);
-  virtual ExtensionTabMoveResolution ResolveExtensionTabMove(
-      const SpaceId& source_space_id,
-      const SpaceId& target_space_id,
-      const ProfileKey& profile_key,
-      const TabId& tab_id);
+  virtual ExtensionTabMoveResolution
+  ResolveExtensionTabMove(const SpaceId &source_space_id,
+                          const SpaceId &target_space_id,
+                          const ProfileKey &profile_key, const TabId &tab_id);
   virtual std::optional<SavedRowSpaceMoveReceipt> MoveSavedRowBetweenSpaces(
-      const SpaceId& source_space_id,
-      const SpaceId& target_space_id,
-      const ProfileKey& profile_key,
-      const TabId& tab_id,
-      const std::string& saved_id,
-      std::optional<size_t> target_index);
-  virtual bool UndoSavedRowMove(const SavedRowSpaceMoveReceipt& receipt);
+      const SpaceId &source_space_id, const SpaceId &target_space_id,
+      const ProfileKey &profile_key, const TabId &tab_id,
+      const std::string &saved_id, std::optional<size_t> target_index);
+  virtual bool UndoSavedRowMove(const SavedRowSpaceMoveReceipt &receipt);
   // External BookmarkModel deletion has already removed the row, so this
   // identity-only lookup verifies the remaining live authority without
   // trying to resolve a now-absent durable row.
-  virtual FavoriteLiveResolution ResolveFavoriteLiveInstance(
-      const ProfileKey& profile_key,
-      const TabId& tab_id);
+  virtual FavoriteLiveResolution
+  ResolveFavoriteLiveInstance(const ProfileKey &profile_key,
+                              const TabId &tab_id);
 
   // Failure-to-UI contract: force the authoritative saved-row projection so
   // an optimistic GPUI toggle snaps back.
-  virtual void SyncSavedTabs(const ProfileKey& profile_key) = 0;
+  virtual void SyncSavedTabs(const ProfileKey &profile_key) = 0;
 };
 
 // Result of a presentation replace. `displayed_tab` reports the tab the
@@ -300,8 +309,8 @@ struct RebindViewportReceipt {
   bool landing_presented = false;
   bool native_verified = false;
 
-  friend bool operator==(const RebindViewportReceipt&,
-                         const RebindViewportReceipt&) = default;
+  friend bool operator==(const RebindViewportReceipt &,
+                         const RebindViewportReceipt &) = default;
 };
 
 enum class RebindOutcome {
@@ -320,14 +329,14 @@ struct RebindSpaceProfileResult {
 };
 
 class PresentationBackend {
- public:
+public:
   virtual ~PresentationBackend() = default;
 
   // Checked detach of another viewport's current native presentation. Used
   // only by SelectTab claim transfer, before the winner's checked Replace.
   // Returns false without changing logical state when the viewport cannot be
   // resolved. Production resolves the loser's view/transplant fresh.
-  virtual bool Detach(const ViewportId& viewport_id) = 0;
+  virtual bool Detach(const ViewportId &viewport_id) = 0;
 
   // Success leaves a tab of `target_host`, a favorite instance of
   // `profile_key`'s favorites host, or Landing attached. Failure attempts to
@@ -353,30 +362,24 @@ class PresentationBackend {
   //     detach to Landing and succeed with displayed_tab = nullopt. The
   //     favorites host never participates in the 2./3. fallbacks — its active
   //     tab is a focus FOLLOWER, never a resolution input.
-  virtual PresentationReplaceResult Replace(
-      const ViewportId& viewport_id,
-      std::optional<HostHandle> old_host,
-      std::optional<HostHandle> target_host,
-      const ProfileKey& profile_key,
-      std::optional<TabId> target_tab,
-      bool require_target,
-      const std::vector<TabId>& excluded_tabs) = 0;
+  virtual PresentationReplaceResult
+  Replace(const ViewportId &viewport_id, std::optional<HostHandle> old_host,
+          std::optional<HostHandle> target_host, const ProfileKey &profile_key,
+          std::optional<TabId> target_tab, bool require_target,
+          const std::vector<TabId> &excluded_tabs) = 0;
   // Exact host-model split transactions. Implementations validate both ids in
   // `host`, attach and verify the requested native presentation first, then
   // commit AddToNewSplit/RemoveSplit and report the exact result.
-  virtual PresentationReplaceResult CreateSplit(
-      const ViewportId& viewport_id,
-      HostHandle host,
-      const ProfileKey& profile_key,
-      const TabId& displayed_tab,
-      const TabId& other_tab,
-      const std::vector<TabId>& excluded_tabs) = 0;
-  virtual PresentationReplaceResult CloseSplit(
-      const ViewportId& viewport_id,
-      HostHandle host,
-      const ProfileKey& profile_key,
-      const DisplayedSplit& displayed_split,
-      const std::vector<TabId>& excluded_tabs) = 0;
+  virtual PresentationReplaceResult
+  CreateSplit(const ViewportId &viewport_id, HostHandle host,
+              const ProfileKey &profile_key, const TabId &displayed_tab,
+              const TabId &other_tab,
+              const std::vector<TabId> &excluded_tabs) = 0;
+  virtual PresentationReplaceResult
+  CloseSplit(const ViewportId &viewport_id, HostHandle host,
+             const ProfileKey &profile_key,
+             const DisplayedSplit &displayed_split,
+             const std::vector<TabId> &excluded_tabs) = 0;
   // Suppresses Tangent's derived extension projection while the exact split
   // native effect and model commit complete.
   virtual void BeginModelMutationSuppression();
@@ -386,7 +389,140 @@ class PresentationBackend {
   // Detach failure for the next transaction.
   virtual void FailNextReplaceForTesting();
   virtual void FailNextReplaceAndDetachForTesting();
-  virtual void Focus(const ViewportId& viewport_id) = 0;
+  virtual void Focus(const ViewportId &viewport_id) = 0;
+};
+
+struct PeekOpenIntent {
+  ViewportId source_viewport_id;
+  ProfileKey profile_key;
+  SavedId anchor_saved_id;
+  TabId anchor_tab_id;
+  PeekTriggerEvidence trigger;
+};
+
+struct PeekCommandTarget {
+  ViewportId source_viewport_id;
+  ProfileKey profile_key;
+  TabId anchor_tab_id;
+  uint64_t generation = 0;
+  TabId peek_tab_id;
+
+  PeekTarget resource_target() const {
+    return PeekTarget{profile_key, anchor_tab_id, generation, peek_tab_id};
+  }
+};
+
+struct PeekNavigationRequest {
+  PeekCommandTarget target;
+  GURL destination;
+  bool route_to_committed_space = false;
+  SpaceId destination_space_id;
+  std::optional<HostHandle> destination_host;
+  bool foreground = true;
+};
+
+struct PeekCreationReceipt {
+  ProfileScopedAnchor anchor;
+  uint64_t generation = 0;
+  SavedId anchor_saved_id;
+  TabId peek_tab_id;
+  PeekHostHandle host;
+
+  PeekTarget target() const {
+    return PeekTarget{anchor.profile_key, anchor.anchor_tab_id, generation,
+                      peek_tab_id};
+  }
+};
+
+struct PeekPlacementEffect {
+  PeekTarget target;
+  std::optional<PeekPlacement> old_placement;
+  std::optional<PeekPlacement> new_placement;
+};
+
+struct PeekPlacementEffectReceipt {
+  PeekPlacementEffect effect;
+  // Exact presenter geometry captured before either side of the transaction
+  // moves. Rollback replays these facts; it never asks the current GPUI
+  // projection to reconstruct a rectangle from a state being rolled back.
+  std::optional<gfx::Rect> old_bounds;
+  int old_corner_radius = 0;
+  std::optional<gfx::Rect> new_bounds;
+  int new_corner_radius = 0;
+  bool old_verified = false;
+  bool new_verified = false;
+};
+
+struct PeekPromotionRequest {
+  PeekCommandTarget target;
+  SpaceId destination_space_id;
+  HostHandle destination_host;
+  bool destination_host_was_prepared = false;
+  std::optional<DisplayedPresentation> prior_presentation;
+};
+
+struct PeekPromotionReceipt {
+  PeekTarget target;
+  ViewportId source_viewport_id;
+  SpaceId destination_space_id;
+  ProfileKey profile_key;
+  PeekHostHandle source_host;
+  HostHandle destination_host;
+  bool destination_host_was_prepared = false;
+  std::optional<HostTabMoveReceipt> host_move;
+  std::optional<DisplayedPresentation> prior_presentation;
+  std::vector<PeekPlacementEffectReceipt> parked_overlays;
+  bool overlays_parked_verified = false;
+  bool movement_verified = false;
+  bool native_verified = false;
+};
+
+enum class PeekPromotionRecovery {
+  kPeekParked,
+  kPromoted,
+  kCleared,
+  kFailed,
+};
+
+// The promotion inverse is a dependency chain, not a bag of cleanup callbacks.
+// Keeping the sequencing primitive shared by production and tests makes it
+// impossible to report success after a later prerequisite failed.
+bool RunPeekPromotionRollbackStages(
+    base::OnceCallback<bool()> restore_ordinary,
+    base::OnceCallback<bool()> restore_movement_and_selections,
+    base::OnceCallback<bool()> restore_overlays);
+
+// Browser-free checked-effect seam. Implementations resolve only the exact
+// handles/ids supplied here and retain no logical Peek state.
+class PeekBackend {
+public:
+  virtual ~PeekBackend() = default;
+
+  virtual bool ValidateAnchor(const PeekOpenIntent &intent);
+  virtual std::optional<PeekCreationReceipt>
+  Create(const PeekOpenIntent &intent, uint64_t generation);
+  virtual bool BeginNavigation(const PeekCreationReceipt &receipt,
+                               const GURL &destination);
+  virtual bool ValidateOpening(const PeekRecord &record);
+  virtual void Retire(const PeekCreationReceipt &receipt);
+  virtual bool Retire(const PeekRecord &record);
+  virtual bool Navigate(const PeekNavigationRequest &request);
+
+  // Applies all placement differences as one checked native transaction.
+  // Failure must leave/replay the complete old placement before returning.
+  virtual std::optional<std::vector<PeekPlacementEffectReceipt>>
+  ApplyPlacements(const std::vector<PeekPlacementEffect> &effects);
+  virtual bool
+  RestorePlacements(const std::vector<PeekPlacementEffectReceipt> &receipts);
+
+  // Moves the exact tab and performs the composite ordinary+overlay native
+  // effect. Failure returns nullopt only after exact internal rollback.
+  virtual std::optional<PeekPromotionReceipt>
+  Promote(const PeekPromotionRequest &request, const PeekRecord &record);
+  virtual bool UndoPromotion(const PeekPromotionReceipt &receipt);
+  virtual PeekPromotionRecovery
+  RecoverPromotion(const PeekPromotionReceipt &receipt);
+  virtual void RetirePromotedHost(const PeekPromotionReceipt &receipt);
 };
 
 // Why a catalog write did not commit. A plain bool collapsed two failures
@@ -407,14 +543,14 @@ enum class CatalogPersistOutcome {
 };
 
 class WorkspaceProjectionSink {
- public:
+public:
   virtual ~WorkspaceProjectionSink() = default;
   // Checked durable gateway for catalog-changing transactions. Production
   // persists the candidate snapshot before the coordinator acknowledges or
   // publishes it; tests may reject the receipt to exercise exact rollback.
-  virtual CatalogPersistOutcome PersistCatalogMutation(
-      const WorkspaceSnapshot& snapshot);
-  virtual void Publish(const WorkspaceSnapshot& snapshot) = 0;
+  virtual CatalogPersistOutcome
+  PersistCatalogMutation(const WorkspaceSnapshot &snapshot);
+  virtual void Publish(const WorkspaceSnapshot &snapshot) = 0;
 };
 
 enum class SelectionOutcome {
@@ -445,6 +581,21 @@ enum class TabSelectionOutcome {
   kInvalidRequest,
   kClaimedByOtherViewport,
   kPresentationFailed,
+};
+
+enum class PeekOpenOutcome {
+  kOpened,
+  kPreservedNormalNavigation,
+  kInvalidRequest,
+  kCreationFailed,
+  kNavigationFailed,
+};
+
+enum class PeekCommandOutcome {
+  kCommitted,
+  kInvalidRequest,
+  kNativeEffectFailed,
+  kPromotionFailed,
 };
 
 enum class RefreshOutcome {
@@ -484,7 +635,7 @@ enum class ExternalSavedRowMoveOutcome {
 // such work joins `queue_` and runs only after the current transition reaches a
 // complete commit/failure boundary.
 class WorkspaceCoordinator {
- public:
+public:
   using StatusCallback = base::OnceCallback<void(Status)>;
   using SelectionCallback = base::OnceCallback<void(SelectionOutcome)>;
   using CreateSpaceCallback = base::OnceCallback<void(CreateSpaceOutcome)>;
@@ -496,30 +647,31 @@ class WorkspaceCoordinator {
   using ExternalSavedRowMoveCallback =
       base::OnceCallback<void(ExternalSavedRowMoveOutcome)>;
   using RebindCallback = base::OnceCallback<void(RebindSpaceProfileResult)>;
+  using PeekOpenCallback = base::OnceCallback<void(PeekOpenOutcome)>;
+  using PeekCommandCallback = base::OnceCallback<void(PeekCommandOutcome)>;
 
-  WorkspaceCoordinator(ProfileLoader& profile_loader,
-                       SpaceHostBackend& host_backend,
-                       FavoriteBackend& favorite_backend,
-                       PresentationBackend& presentation_backend,
-                       WorkspaceProjectionSink& projection_sink);
+  WorkspaceCoordinator(ProfileLoader &profile_loader,
+                       SpaceHostBackend &host_backend,
+                       FavoriteBackend &favorite_backend,
+                       PresentationBackend &presentation_backend,
+                       PeekBackend &peek_backend,
+                       WorkspaceProjectionSink &projection_sink);
   ~WorkspaceCoordinator();
 
-  WorkspaceCoordinator(const WorkspaceCoordinator&) = delete;
-  WorkspaceCoordinator& operator=(const WorkspaceCoordinator&) = delete;
+  WorkspaceCoordinator(const WorkspaceCoordinator &) = delete;
+  WorkspaceCoordinator &operator=(const WorkspaceCoordinator &) = delete;
 
   // One-shot catalog bootstrap. All rows install in one reducer transition
   // and therefore produce one publication, never partial startup catalogs.
   void InitializeCatalog(std::vector<SpaceSeed> seeds,
                          StatusCallback callback = {});
   void AddSpace(SpaceSeed seed, StatusCallback callback = {});
-  void AddSpace(SpaceId space_id,
-                ProfileKey profile_key,
+  void AddSpace(SpaceId space_id, ProfileKey profile_key,
                 StatusCallback callback = {});
   // Atomic create+select: validate/load profile, prepare Landing, then commit
   // catalog row and viewport in one WorkspaceState revision.
   void CreateSpaceForViewport(ViewportId viewport_id,
-                              uint64_t client_generation,
-                              SpaceSeed seed,
+                              uint64_t client_generation, SpaceSeed seed,
                               CreateSpaceCallback callback = {});
   void CancelCreateSpaceForViewport(ViewportId viewport_id,
                                     uint64_t client_generation);
@@ -531,64 +683,49 @@ class WorkspaceCoordinator {
   // once. A native detach that cannot be verified produces
   // kCommittedWithDegradation and quarantines the old host; it never invites
   // the caller to create another profile and retry.
-  void RebindSpaceProfile(SpaceId space_id,
-                          ProfileKey profile_key,
+  void RebindSpaceProfile(SpaceId space_id, ProfileKey profile_key,
                           RebindCallback callback = {});
-  void RenameSpace(SpaceId space_id,
-                   std::string name,
+  void RenameSpace(SpaceId space_id, std::string name,
                    StatusCallback callback = {});
-  void SetSpaceIcon(SpaceId space_id,
-                    std::string icon,
+  void SetSpaceIcon(SpaceId space_id, std::string icon,
                     StatusCallback callback = {});
-  void SetSpaceTheme(SpaceId space_id,
-                     std::vector<std::string> colors,
-                     double grain,
-                     int appearance,
-                     double translucency,
+  void SetSpaceTheme(SpaceId space_id, std::vector<std::string> colors,
+                     double grain, int appearance, double translucency,
                      StatusCallback callback = {});
-  void ReorderSpace(SpaceId space_id,
-                    size_t to_index,
+  void ReorderSpace(SpaceId space_id, size_t to_index,
                     StatusCallback callback = {});
   // Physical host lifecycle notifications enter through the same serialized
   // reducer queue as selection. Bind is used after checked creation/restore;
   // unbind is incarnation-safe via `expected_host`.
-  void BindHost(SpaceId space_id,
-                ProfileKey profile_key,
-                HostHandle host,
+  void BindHost(SpaceId space_id, ProfileKey profile_key, HostHandle host,
                 StatusCallback callback = {});
-  void UnbindHost(SpaceId space_id,
-                  HostHandle expected_host,
+  void UnbindHost(SpaceId space_id, HostHandle expected_host,
                   StatusCallback callback = {});
   // Materializes and binds a host without changing any viewport commitment.
   // Concurrent requests for one host coalesce behind one profile/restore
   // transaction; extensions use this for the first tab in a hostless space.
   void EnsureSpaceHost(SpaceId space_id, EnsureSpaceHostCallback callback);
-  void RegisterViewport(ViewportId viewport_id,
-                        StatusCallback callback = {},
+  void RegisterViewport(ViewportId viewport_id, StatusCallback callback = {},
                         bool sealed_ephemeral = false);
   // Sealed OTR creation gateway. The caller has registered the visible
   // Browser as a physical host; this operation validates the one-space
   // lifetime, performs and verifies the native attach, then commits one
   // runtime-only revision. It never calls PersistCatalogMutation.
-  void OpenEphemeralViewport(ViewportId viewport_id,
-                             SpaceId space_id,
-                             ProfileKey profile_key,
-                             HostHandle host,
+  void OpenEphemeralViewport(ViewportId viewport_id, SpaceId space_id,
+                             ProfileKey profile_key, HostHandle host,
                              std::optional<TabId> target_tab,
                              StatusCallback callback = {});
   void UnregisterViewport(ViewportId viewport_id, StatusCallback callback = {});
   void SetFocusedViewport(ViewportId viewport_id, StatusCallback callback = {});
   void ClearFocusedViewport(ViewportId expected_viewport_id,
                             StatusCallback callback = {});
-  void SelectSpace(ViewportId viewport_id,
-                   SpaceId target_space_id,
+  void SelectSpace(ViewportId viewport_id, SpaceId target_space_id,
                    SelectionCallback callback = {});
   // Startup-default variant: fills an UNTOUCHED viewport only. Yields with
   // kSuperseded (no state change) when the viewport already committed a space
   // or has a selection in flight — a persisted default must never stomp a real
   // selection (the deferred startup init can land after an explicit selection).
-  void SelectStartupSpace(ViewportId viewport_id,
-                          SpaceId target_space_id,
+  void SelectStartupSpace(ViewportId viewport_id, SpaceId target_space_id,
                           SelectionCallback callback = {});
   // Per-viewport tab selection:
   // attaches `tab_id` to the viewport's island (checked native effect) and
@@ -604,20 +741,16 @@ class WorkspaceCoordinator {
   // loser RemoteActive. A favorite display NEVER mutates any SPACE host's
   // active tab. Fails closed: on any failure the previous logical and native
   // presentation is restored and logical state is unchanged.
-  void SelectTab(ViewportId viewport_id,
-                 TabTarget target,
+  void SelectTab(ViewportId viewport_id, TabTarget target,
                  TabSelectionCallback callback = {});
   // Synchronous facade for APIs whose response is the transaction receipt.
   // Returns nullopt without enqueueing when another reducer/rebind owns the
   // viewport; callers must fail closed rather than acknowledge deferred work.
-  std::optional<TabSelectionOutcome> TrySelectTabSynchronously(
-      ViewportId viewport_id,
-      TabTarget target);
-  void CreateSplit(ViewportId viewport_id,
-                   TabTarget target,
+  std::optional<TabSelectionOutcome>
+  TrySelectTabSynchronously(ViewportId viewport_id, TabTarget target);
+  void CreateSplit(ViewportId viewport_id, TabTarget target,
                    TabSelectionCallback callback = {});
-  void CloseSplit(ViewportId viewport_id,
-                  TabTarget target,
+  void CloseSplit(ViewportId viewport_id, TabTarget target,
                   TabSelectionCallback callback = {});
   // Re-performs the committed presentation effect for `viewport_id` without
   // changing its space/tab commitment — used when the committed host's
@@ -632,58 +765,62 @@ class WorkspaceCoordinator {
   // suppress projections -> checked live move -> durable row move ->
   // displayed-host-kind re-record -> one final publish. Failure leaves both
   // authorities unchanged and re-syncs the saved-row projection.
-  void SetFavorite(SavedTarget target,
-                   TabId tab_id,
-                   bool favorite,
+  void SetFavorite(SavedTarget target, TabId tab_id, bool favorite,
                    FavoriteMutationCallback callback = {});
   // Favorite → saved folder is one serialized intent. It shares SetFavorite's
   // live-host receipt but commits the durable row directly at the requested
   // parent/index rather than emitting a second command.
-  void MoveFavoriteToFolder(SavedTarget target,
-                            TabId tab_id,
-                            std::string folder_id,
-                            std::optional<size_t> index,
+  void MoveFavoriteToFolder(SavedTarget target, TabId tab_id,
+                            std::string folder_id, std::optional<size_t> index,
                             FavoriteMutationCallback callback = {});
   // Saved-row deletion uses the same discipline. A favorite live instance is
   // demoted to `space_id` first, then the row is removed.
-  void RemoveSavedRow(SavedTarget target,
-                      TabId tab_id,
+  void RemoveSavedRow(SavedTarget target, TabId tab_id,
                       FavoriteMutationCallback callback = {});
   // Reconciles a BookmarkModel writer that already moved a saved row between
   // two space folders. Unclaimed live state follows through one checked move;
   // failure tells the bridge to replay the durable parent/index receipt.
-  void ReconcileExternalSavedRowMove(
-      SpaceId source_space_id,
-      SpaceId target_space_id,
-      TabId tab_id,
-      ExternalSavedRowMoveCallback callback = {});
+  void
+  ReconcileExternalSavedRowMove(SpaceId source_space_id,
+                                SpaceId target_space_id, TabId tab_id,
+                                ExternalSavedRowMoveCallback callback = {});
   // Tangent-authored extension intent: move any bound BookmarkModel row first,
   // then the unclaimed live instance under one projection barrier. This is
   // deliberately separate from reconciliation, whose durable writer already
   // ran before the coordinator was called.
   std::optional<ExternalSavedRowMoveOutcome>
   TryMoveTabBetweenSpacesSynchronously(SpaceId source_space_id,
-                                       SpaceId target_space_id,
-                                       TabId tab_id,
+                                       SpaceId target_space_id, TabId tab_id,
                                        std::optional<size_t> target_index);
   // Reconciles a hostile writer that removed a favorite row. A live favorite
   // demotes to the displayed/focused/first same-profile space before the
   // bridge exposes the deletion; failure tells the bridge to restore its
   // exact BookmarkModel receipt.
-  void ReconcileExternalFavoriteRemoval(ProfileKey profile_key,
-                                        TabId tab_id,
+  void ReconcileExternalFavoriteRemoval(ProfileKey profile_key, TabId tab_id,
                                         FavoriteMutationCallback callback = {});
   // One external BookmarkModel subtree deletion is one authority
   // transaction. All live favorite instances demote, or every checked move
   // replays its exact receipt before the callback rejects the durable write.
-  void ReconcileExternalFavoriteRemovals(
-      ProfileKey profile_key,
-      std::vector<TabId> tab_ids,
-      FavoriteMutationCallback callback = {});
+  void
+  ReconcileExternalFavoriteRemovals(ProfileKey profile_key,
+                                    std::vector<TabId> tab_ids,
+                                    FavoriteMutationCallback callback = {});
 
-  const WorkspaceState& state() const { return state_; }
+  void OpenPeek(PeekOpenIntent intent, PeekOpenCallback callback = {});
+  // Renderer navigation gateways must decide synchronously whether Chromium's
+  // original navigation proceeds. Refuses (without enqueueing) while another
+  // reducer/barrier owns the FIFO; otherwise enters the same OpenPeek reducer.
+  bool TryOpenPeekNow(PeekOpenIntent intent);
+  bool TryNavigatePeekNow(PeekNavigationRequest request);
+  void CompletePeekOpening(PeekTarget target, PeekResponseDecision decision);
+  void DismissPeek(PeekCommandTarget target, PeekCommandCallback callback = {});
+  void PromotePeek(PeekCommandTarget target, PeekCommandCallback callback = {});
+  void OnPeekResourceLost(PeekTarget target);
+  void RetirePeeksForProfile(ProfileKey profile_key);
 
- private:
+  const WorkspaceState &state() const { return state_; }
+
+private:
   void Enqueue(base::OnceClosure operation,
                std::optional<SpaceId> space_id = std::nullopt,
                std::optional<ViewportId> viewport_id = std::nullopt,
@@ -693,60 +830,46 @@ class WorkspaceCoordinator {
                                StatusCallback callback);
   void ReduceAddSpace(SpaceSeed seed, StatusCallback callback);
   void ReduceCreateSpaceForViewport(ViewportId viewport_id,
-                                    uint64_t client_generation,
-                                    SpaceSeed seed,
+                                    uint64_t client_generation, SpaceSeed seed,
                                     CreateSpaceCallback callback);
   void ReduceCancelCreateSpaceForViewport(ViewportId viewport_id,
                                           uint64_t client_generation);
   void OnCreateProfileLoaded(uint64_t operation_generation, bool success);
   void ReduceRemoveSpace(SpaceId space_id, StatusCallback callback);
-  void ReduceRebindSpaceProfile(SpaceId space_id,
-                                ProfileKey profile_key,
+  void ReduceRebindSpaceProfile(SpaceId space_id, ProfileKey profile_key,
                                 RebindCallback callback);
   void OnRebindProfileLoaded(uint64_t generation, bool success);
   void OnRebindHostPrepared(uint64_t generation, HostPreparationResult result);
   void FinishRebind(uint64_t generation, RebindSpaceProfileResult result);
-  void ReduceRenameSpace(SpaceId space_id,
-                         std::string name,
+  void ReduceRenameSpace(SpaceId space_id, std::string name,
                          StatusCallback callback);
-  void ReduceSetSpaceIcon(SpaceId space_id,
-                          std::string icon,
+  void ReduceSetSpaceIcon(SpaceId space_id, std::string icon,
                           StatusCallback callback);
-  void ReduceSetSpaceTheme(SpaceId space_id,
-                           std::vector<std::string> colors,
-                           double grain,
-                           int appearance,
-                           double translucency,
+  void ReduceSetSpaceTheme(SpaceId space_id, std::vector<std::string> colors,
+                           double grain, int appearance, double translucency,
                            StatusCallback callback);
-  void ReduceReorderSpace(SpaceId space_id,
-                          size_t to_index,
+  void ReduceReorderSpace(SpaceId space_id, size_t to_index,
                           StatusCallback callback);
-  void ReduceBindHost(SpaceId space_id,
-                      ProfileKey profile_key,
-                      HostHandle host,
+  void ReduceBindHost(SpaceId space_id, ProfileKey profile_key, HostHandle host,
                       StatusCallback callback);
-  void ReduceUnbindHost(SpaceId space_id,
-                        HostHandle expected_host,
+  void ReduceUnbindHost(SpaceId space_id, HostHandle expected_host,
                         StatusCallback callback);
   void ReduceEnsureSpaceHost(SpaceId space_id,
                              EnsureSpaceHostCallback callback);
   void OnEnsureSpaceHostProfileLoaded(SpaceId space_id, bool success);
   void OnEnsureSpaceHostPrepared(SpaceId space_id,
                                  HostPreparationResult result);
-  void FinishEnsureSpaceHost(const SpaceId& space_id, Status status);
+  void FinishEnsureSpaceHost(const SpaceId &space_id, Status status);
   // Checked removal effect while the old host is still resolvable. Returns
   // the same per-viewport Landing/native receipts used by profile rebind;
   // ReduceRemoveSpace owns the single logical commit and the subsequent
   // retire-or-quarantine decision.
-  std::vector<RebindViewportReceipt> ReleaseSpacePresentations(
-      const SpaceId& space_id);
-  void ReduceRegisterViewport(ViewportId viewport_id,
-                              bool sealed_ephemeral,
+  std::vector<RebindViewportReceipt>
+  ReleaseSpacePresentations(const SpaceId &space_id);
+  void ReduceRegisterViewport(ViewportId viewport_id, bool sealed_ephemeral,
                               StatusCallback callback);
-  void ReduceOpenEphemeralViewport(ViewportId viewport_id,
-                                   SpaceId space_id,
-                                   ProfileKey profile_key,
-                                   HostHandle host,
+  void ReduceOpenEphemeralViewport(ViewportId viewport_id, SpaceId space_id,
+                                   ProfileKey profile_key, HostHandle host,
                                    std::optional<TabId> target_tab,
                                    StatusCallback callback);
   void ReduceUnregisterViewport(ViewportId viewport_id,
@@ -755,68 +878,76 @@ class WorkspaceCoordinator {
                                 StatusCallback callback);
   void ReduceClearFocusedViewport(ViewportId expected_viewport_id,
                                   StatusCallback callback);
-  void ReduceSelectStartupSpace(ViewportId viewport_id,
-                                SpaceId target_space_id,
+  void ReduceSelectStartupSpace(ViewportId viewport_id, SpaceId target_space_id,
                                 SelectionCallback callback);
-  void ReduceSelectSpace(ViewportId viewport_id,
-                         SpaceId target_space_id,
+  void ReduceSelectSpace(ViewportId viewport_id, SpaceId target_space_id,
                          SelectionCallback callback);
-  void ReduceSelectTab(ViewportId viewport_id,
-                       TabTarget target,
+  void ReduceSelectTab(ViewportId viewport_id, TabTarget target,
                        TabSelectionCallback callback);
-  void ReduceCreateSplit(ViewportId viewport_id,
-                         TabTarget target,
+  void ReduceCreateSplit(ViewportId viewport_id, TabTarget target,
                          TabSelectionCallback callback);
-  void ReduceCloseSplit(ViewportId viewport_id,
-                        TabTarget target,
+  void ReduceCloseSplit(ViewportId viewport_id, TabTarget target,
                         TabSelectionCallback callback);
   void ReduceRefreshPresentation(ViewportId viewport_id,
                                  RefreshCallback callback);
-  void ReduceSetFavorite(SavedTarget target,
-                         TabId tab_id,
-                         bool favorite,
+  void ReduceSetFavorite(SavedTarget target, TabId tab_id, bool favorite,
                          std::optional<std::string> target_folder_id,
                          std::optional<size_t> target_index,
                          FavoriteMutationCallback callback);
-  void ReduceRemoveSavedRow(SavedTarget target,
-                            TabId tab_id,
+  void ReduceRemoveSavedRow(SavedTarget target, TabId tab_id,
                             FavoriteMutationCallback callback);
-  void ReduceReconcileExternalSavedRowMove(
-      SpaceId source_space_id,
-      SpaceId target_space_id,
-      TabId tab_id,
-      std::optional<size_t> target_index,
-      ExternalSavedRowMoveCallback callback);
+  void
+  ReduceReconcileExternalSavedRowMove(SpaceId source_space_id,
+                                      SpaceId target_space_id, TabId tab_id,
+                                      std::optional<size_t> target_index,
+                                      ExternalSavedRowMoveCallback callback);
   void ReduceMoveTabBetweenSpaces(SpaceId source_space_id,
-      SpaceId target_space_id,
-      TabId tab_id,
-      std::optional<size_t> target_index,
-      ExternalSavedRowMoveCallback callback);
-  void ReduceReconcileExternalFavoriteRemoval(
-      ProfileKey profile_key,
-      TabId tab_id,
-      FavoriteMutationCallback callback);
-  void ReduceReconcileExternalFavoriteRemovals(
-      ProfileKey profile_key,
-      std::vector<TabId> tab_ids,
-      FavoriteMutationCallback callback);
+                                  SpaceId target_space_id, TabId tab_id,
+                                  std::optional<size_t> target_index,
+                                  ExternalSavedRowMoveCallback callback);
+  void
+  ReduceReconcileExternalFavoriteRemoval(ProfileKey profile_key, TabId tab_id,
+                                         FavoriteMutationCallback callback);
+  void
+  ReduceReconcileExternalFavoriteRemovals(ProfileKey profile_key,
+                                          std::vector<TabId> tab_ids,
+                                          FavoriteMutationCallback callback);
+  void ReduceOpenPeek(PeekOpenIntent intent, PeekOpenCallback callback);
+  void ReduceNavigatePeek(PeekNavigationRequest request,
+                          base::OnceCallback<void(bool)> callback);
+  void ReduceCompletePeekOpening(PeekTarget target,
+                                 PeekResponseDecision decision);
+  void ReduceDismissPeek(PeekCommandTarget target,
+                         PeekCommandCallback callback);
+  void ReducePromotePeek(PeekCommandTarget target,
+                         PeekCommandCallback callback);
+  bool RecoverFailedPeekPromotion(const PeekCommandTarget &command,
+                                  const PeekTarget &target,
+                                  const PeekRecord &record,
+                                  const PeekPromotionReceipt &receipt);
+  void ReducePeekResourceLost(PeekTarget target);
+  void ReduceRetirePeeksForProfile(ProfileKey profile_key);
   void OnProfileLoaded(SelectionToken token, bool success);
   void OnHostPrepared(SelectionToken token, HostPreparationResult result);
 
   // Records a successful Replace's complete resolution through the unified
   // validate-then-mutate state entry (Split claims BOTH panes).
-  Status CommitReplacedPresentation(const ViewportId& viewport_id,
-                                    const PresentationReplaceResult& replaced);
+  Status CommitReplacedPresentation(const ViewportId &viewport_id,
+                                    const PresentationReplaceResult &replaced);
   // LAW 3: replay the complete pre-effect presentation receipt. Landing and
   // RemoteActive require a verified empty native island; Single and Split
   // require the exact prior variant, never a new host-active fallback.
   bool RestorePresentationReceipt(
-      const ViewportId& viewport_id,
-      std::optional<HostHandle> old_host,
-      const ProfileKey& profile_key,
-      const std::optional<DisplayedPresentation>& receipt);
-  void DegradeViewportToLanding(const ViewportId& viewport_id,
-                                const char* reason);
+      const ViewportId &viewport_id, std::optional<HostHandle> old_host,
+      const ProfileKey &profile_key,
+      const std::optional<DisplayedPresentation> &receipt);
+  std::optional<std::vector<PeekPlacementEffectReceipt>>
+  ParkPeekOverlays(const std::vector<ViewportId> &viewports);
+  std::optional<std::vector<PeekPlacementEffectReceipt>>
+  AttachPeekOverlaysForCandidate(const WorkspaceState &candidate,
+                                 const std::vector<ViewportId> &viewports);
+  void DegradeViewportToLanding(const ViewportId &viewport_id,
+                                const char *reason);
   void PublishIfChanged();
   void DrainQueue();
   // Profile-scoped hostile bookmark operations always carry their authority
@@ -825,24 +956,23 @@ class WorkspaceCoordinator {
   void EnqueueProfileScoped(base::OnceClosure operation,
                             ProfileKey profile_key);
   bool IsBlockedByPendingRebind(
-      const std::optional<SpaceId>& space_id,
-      const std::optional<ViewportId>& viewport_id,
-      const std::optional<SpaceId>& secondary_space_id = std::nullopt,
-      const std::optional<ProfileKey>& profile_key = std::nullopt) const;
+      const std::optional<SpaceId> &space_id,
+      const std::optional<ViewportId> &viewport_id,
+      const std::optional<SpaceId> &secondary_space_id = std::nullopt,
+      const std::optional<ProfileKey> &profile_key = std::nullopt) const;
   void ResumeRebindScopedQueue();
-  void MarkViewportNativeVerified(const ViewportId& viewport_id);
+  void MarkViewportNativeVerified(const ViewportId &viewport_id);
   void QuarantineHostUntilVerified(HostHandle host,
-                                   const std::vector<ViewportId>& viewports);
-  void FinishSelection(const SelectionToken& token, SelectionOutcome outcome);
-  bool IsCurrent(const SelectionToken& token) const;
-  std::optional<HostHandle> HostForCommittedViewport(
-      const ViewportId& viewport_id) const;
+                                   const std::vector<ViewportId> &viewports);
+  void FinishSelection(const SelectionToken &token, SelectionOutcome outcome);
+  bool IsCurrent(const SelectionToken &token) const;
+  std::optional<HostHandle>
+  HostForCommittedViewport(const ViewportId &viewport_id) const;
   // Tabs displayed by `profile_key`'s viewports OTHER than `viewport_id` —
   // the exclusion set the presentation backend must skip during displayed-tab
   // resolution. Equal UUIDs in another profile are different runtime tabs.
   std::vector<TabId> TabsDisplayedByOtherViewports(
-      const ViewportId& viewport_id,
-      const ProfileKey& profile_key,
+      const ViewportId &viewport_id, const ProfileKey &profile_key,
       std::optional<ViewportId> also_ignore = std::nullopt) const;
   // Host activation follows focus: activates `viewport_id`'s displayed tab in
   // its OWNING host when the viewport is focused — the committed space host for
@@ -850,15 +980,15 @@ class WorkspaceCoordinator {
   // (favorites-host active-follows-focus; activation-event-scoped alignment). A
   // favorite still never activates in a SPACE host — that is exactly the
   // cross-space active-tab leak this design removes.
-  void ActivateDisplayedTabIfFocused(const ViewportId& viewport_id);
-  void RecordDisplayedFavoriteHostKind(const ProfileKey& profile_key,
-                                       const TabId& tab_id,
-                                       bool favorite);
+  void ActivateDisplayedTabIfFocused(const ViewportId &viewport_id);
+  void RecordDisplayedFavoriteHostKind(const ProfileKey &profile_key,
+                                       const TabId &tab_id, bool favorite);
 
   raw_ref<ProfileLoader> profile_loader_;
   raw_ref<SpaceHostBackend> host_backend_;
   raw_ref<FavoriteBackend> favorite_backend_;
   raw_ref<PresentationBackend> presentation_backend_;
+  raw_ref<PeekBackend> peek_backend_;
   raw_ref<WorkspaceProjectionSink> projection_sink_;
   WorkspaceState state_;
   struct QueuedOperation {
@@ -910,11 +1040,12 @@ class WorkspaceCoordinator {
   std::deque<QueuedOperation> rebind_scoped_queue_;
   uint64_t next_rebind_generation_ = 0;
   uint64_t next_create_generation_ = 0;
+  uint64_t next_peek_generation_ = 0;
   uint64_t last_published_revision_ = 0;
   bool dispatching_ = false;
   base::WeakPtrFactory<WorkspaceCoordinator> weak_factory_{this};
 };
 
-}  // namespace tangent::workspace
+} // namespace tangent::workspace
 
-#endif  // TANGENT_BROWSER_WORKSPACE_WORKSPACE_COORDINATOR_H_
+#endif // TANGENT_BROWSER_WORKSPACE_WORKSPACE_COORDINATOR_H_

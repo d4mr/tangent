@@ -424,9 +424,16 @@ void SpaceRegistry::OnProfileAdded(Profile* profile) {
 }
 
 void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
-  // The user deleted the profile from Chrome's own UI: release our pin FIRST
-  // so the deletion proceeds.
   const std::string deleted_key = profile->GetBaseName().AsUTF8Unsafe();
+
+  // Peeks are retired BEFORE the pin is released (docs/peek.md, "Closing and
+  // lifetime", step 1): parking an overlay and destroying a kPeek tab both need
+  // this Profile, its favourites host, and the viewport presenters alive. After
+  // the keep-alive drops they may not be.
+  TangentWorkspaceService::GetInstance()->RetirePeeksForProfile(deleted_key);
+
+  // The user deleted the profile from Chrome's own UI: release our pin so the
+  // deletion proceeds.
   profile_keep_alives_.erase(deleted_key);
 
   // Profile-deletion rebind (docs/tab-model.md, "Profile binding and

@@ -45,9 +45,9 @@ struct CatalogInitializationPlan {
   std::string startup_active_space_id;
 };
 
-CatalogInitializationPlan PlanCatalogInitialization(
-    SpaceRegistry::LoadedCatalog loaded,
-    const std::string& default_profile_key);
+CatalogInitializationPlan
+PlanCatalogInitialization(SpaceRegistry::LoadedCatalog loaded,
+                          const std::string &default_profile_key);
 
 // Restore-time adoption of a Chromium-restored hidden kSpace host
 // (docs/tab-model.md, "Persistence and restore"). Validates the host's
@@ -56,18 +56,18 @@ CatalogInitializationPlan PlanCatalogInitialization(
 // duplicate, or malformed record is discarded deterministically (the host
 // Browser is closed via a posted task, VLOG'd). Called from the session-restore
 // hand-over seam (MaybeAdoptRestoredSpaceHost).
-void AdoptRestoredSpaceHost(const std::string& space_id, Browser* browser);
+void AdoptRestoredSpaceHost(const std::string &space_id, Browser *browser);
 
 // Restore-time adoption of a Chromium-restored hidden kFavoritesHost Browser.
 // Validation is per-profile: the creation- time role must be kFavoritesHost and
 // the profile must exist as a regular (non-OTR) profile;
 // TangentPresenterManager rejects duplicates. Invalid or duplicate candidates
 // are closed deterministically like space hosts.
-void AdoptRestoredFavoritesHost(Browser* browser);
+void AdoptRestoredFavoritesHost(Browser *browser);
 
 // Chromium SessionRestore completion, after all restored windows reached the
 // adoption hand-over. Opens or resets the production per-profile prepare gate.
-void CompleteTangentSessionRestore(Profile* profile, bool success);
+void CompleteTangentSessionRestore(Profile *profile, bool success);
 
 // The single production workspace authority. Owns the
 // WorkspaceCoordinator plus the four production adapters:
@@ -87,7 +87,7 @@ void CompleteTangentSessionRestore(Profile* profile, bool success);
 // no view, registry, or projection may keep an independently committed copy.
 // All methods are UI-sequence only.
 class TangentWorkspaceService {
- public:
+public:
   enum class CatalogInitializationState {
     kNotStarted,
     kPending,
@@ -129,105 +129,91 @@ class TangentWorkspaceService {
   using RebindCallback = workspace::WorkspaceCoordinator::RebindCallback;
   using StatusCallback = workspace::WorkspaceCoordinator::StatusCallback;
 
-  static TangentWorkspaceService* GetInstance();
+  static TangentWorkspaceService *GetInstance();
 
-  TangentWorkspaceService(const TangentWorkspaceService&) = delete;
-  TangentWorkspaceService& operator=(const TangentWorkspaceService&) = delete;
+  TangentWorkspaceService(const TangentWorkspaceService &) = delete;
+  TangentWorkspaceService &operator=(const TangentWorkspaceService &) = delete;
 
   // Catalog transactions. Rebinding is one checked multi-viewport transition;
   // committed degradation is explicit when any native receipt is unverified.
-  void EnsureCatalogInitialized(const std::string& default_profile_key);
+  void EnsureCatalogInitialized(const std::string &default_profile_key);
   bool catalog_authority_unestablished() const {
     return catalog_initialization_state_ ==
            CatalogInitializationState::kAuthorityUnestablished;
   }
-  void OnProfileRestoreComplete(const std::string& profile_key, bool success);
-  bool IsProfileRestoreCompleteForTesting(const std::string& profile_key) const;
+  void OnProfileRestoreComplete(const std::string &profile_key, bool success);
+  bool IsProfileRestoreCompleteForTesting(const std::string &profile_key) const;
   void FailNextReplaceForTesting();
   void FailNextReplaceAndDetachForTesting();
-  void AddSpace(const std::string& space_id,
-                const std::string& profile_key,
-                const std::string& name,
-                const std::string& icon,
+  void FailNextHostTabMoveAfterInsertForTesting();
+  void AddSpace(const std::string &space_id, const std::string &profile_key,
+                const std::string &name, const std::string &icon,
                 std::vector<std::string> theme_colors = {},
-                double theme_grain = 0.0,
-                int theme_appearance = 0,
-                double theme_translucency = 0.0,
-                StatusCallback callback = {});
-  void CreateSpaceForViewport(const std::string& viewport_id,
-                              uint64_t generation,
-                              const std::string& space_id,
-                              const std::string& profile_key,
-                              const std::string& name,
-                              const std::string& icon,
+                double theme_grain = 0.0, int theme_appearance = 0,
+                double theme_translucency = 0.0, StatusCallback callback = {});
+  void CreateSpaceForViewport(const std::string &viewport_id,
+                              uint64_t generation, const std::string &space_id,
+                              const std::string &profile_key,
+                              const std::string &name, const std::string &icon,
                               std::vector<std::string> theme_colors,
-                              double theme_grain,
-                              int theme_appearance,
+                              double theme_grain, int theme_appearance,
                               double theme_translucency,
                               CreateSpaceCallback callback = {});
-  void CancelCreateSpaceForViewport(const std::string& viewport_id,
+  void CancelCreateSpaceForViewport(const std::string &viewport_id,
                                     uint64_t generation);
-  void RemoveSpace(const std::string& space_id, StatusCallback callback = {});
-  void RebindSpaceProfile(const std::string& space_id,
-                          const std::string& profile_key,
+  void RemoveSpace(const std::string &space_id, StatusCallback callback = {});
+  void RebindSpaceProfile(const std::string &space_id,
+                          const std::string &profile_key,
                           RebindCallback callback = {});
-  void RenameSpace(const std::string& space_id,
-                   const std::string& name,
+  void RenameSpace(const std::string &space_id, const std::string &name,
                    StatusCallback callback = {});
-  void SetSpaceIcon(const std::string& space_id,
-                    const std::string& icon,
+  void SetSpaceIcon(const std::string &space_id, const std::string &icon,
                     StatusCallback callback = {});
-  void SetSpaceTheme(const std::string& space_id,
-                     std::vector<std::string> colors,
-                     double grain,
-                     int appearance,
-                     double translucency,
+  void SetSpaceTheme(const std::string &space_id,
+                     std::vector<std::string> colors, double grain,
+                     int appearance, double translucency,
                      StatusCallback callback = {});
-  void ReorderSpace(const std::string& space_id,
-                    size_t to_index,
+  void ReorderSpace(const std::string &space_id, size_t to_index,
                     StatusCallback callback = {});
 
   // Internal physical-host lifecycle seams. The presenter creates/registers
   // Browsers, but only these serialized coordinator operations may change
   // SpaceRecord::host.
-  void BindHost(const std::string& space_id,
-                const std::string& profile_key,
-                workspace::HostHandle host,
-                StatusCallback callback = {});
-  void UnbindHost(const std::string& space_id,
+  void BindHost(const std::string &space_id, const std::string &profile_key,
+                workspace::HostHandle host, StatusCallback callback = {});
+  void UnbindHost(const std::string &space_id,
                   workspace::HostHandle expected_host,
                   StatusCallback callback = {});
-  void EnsureSpaceHost(const std::string& space_id, StatusCallback callback);
+  void EnsureSpaceHost(const std::string &space_id, StatusCallback callback);
 
   // Viewport lifecycle.
-  void RegisterViewport(const std::string& viewport_id,
+  void RegisterViewport(const std::string &viewport_id,
                         StatusCallback callback = {});
   // Opens the one runtime-only space owned by an incognito viewport. The
   // Browser itself is its tab host; the callback reports only after native
   // attachment is verified and WorkspaceState commits.
-  void OpenEphemeralViewport(const std::string& viewport_id,
-                             Browser* viewport_browser,
+  void OpenEphemeralViewport(const std::string &viewport_id,
+                             Browser *viewport_browser,
                              StatusCallback callback = {});
-  void UnregisterViewport(const std::string& viewport_id,
+  void UnregisterViewport(const std::string &viewport_id,
                           StatusCallback callback = {});
-  void SetFocusedViewport(const std::string& viewport_id,
+  void SetFocusedViewport(const std::string &viewport_id,
                           StatusCallback callback = {});
-  void ClearFocusedViewport(const std::string& expected_viewport_id,
+  void ClearFocusedViewport(const std::string &expected_viewport_id,
                             StatusCallback callback = {});
 
   // The one space-selection entry point. The one-shot catalog hydration has
   // already completed; selection runs only against coordinator state: load
   // profile -> prepare host -> checked native attach -> commit -> focus ->
   // project.
-  void SelectSpace(const std::string& viewport_id,
-                   const std::string& space_id,
+  void SelectSpace(const std::string &viewport_id, const std::string &space_id,
                    SelectionCallback callback = {});
 
   // Startup-default selection: fills an untouched viewport only, yielding
   // (kSuperseded, no state change) when a selection already committed or is
   // in flight. See WorkspaceCoordinator::SelectStartupSpace.
-  void SelectStartupSpace(const std::string& viewport_id,
-                          const std::string& space_id,
+  void SelectStartupSpace(const std::string &viewport_id,
+                          const std::string &space_id,
                           SelectionCallback callback = {});
 
   // Per-viewport tab selection:
@@ -235,73 +221,65 @@ class TangentWorkspaceService {
   // the viewport's displayed tab. A tab displayed by another viewport
   // transfers to this one and leaves RemoteActive at the loser. When the
   // viewport is focused, the host model activates the tab.
-  void SelectTab(const std::string& viewport_id,
-                 workspace::TabTarget target,
+  void SelectTab(const std::string &viewport_id, workspace::TabTarget target,
                  TabSelectionCallback callback = {});
-  std::optional<workspace::TabSelectionOutcome> TrySelectTabSynchronously(
-      const std::string& viewport_id,
-      workspace::TabTarget target);
-  void CreateSplit(const std::string& viewport_id,
-                   workspace::TabTarget target,
+  std::optional<workspace::TabSelectionOutcome>
+  TrySelectTabSynchronously(const std::string &viewport_id,
+                            workspace::TabTarget target);
+  void CreateSplit(const std::string &viewport_id, workspace::TabTarget target,
                    TabSelectionCallback callback = {});
-  void CloseSplit(const std::string& viewport_id,
-                  workspace::TabTarget target,
+  void CloseSplit(const std::string &viewport_id, workspace::TabTarget target,
                   TabSelectionCallback callback = {});
 
   // Re-performs the committed presentation effect (e.g. after the committed
   // host's active tab changed, or a transplant was lost). Serialized with
   // selections; skipped while a selection is pending for the viewport.
-  void RefreshPresentation(const std::string& viewport_id,
+  void RefreshPresentation(const std::string &viewport_id,
                            RefreshCallback callback = {});
 
-  void SetFavorite(workspace::SavedTarget target,
-                   const std::string& tab_id,
-                   bool favorite,
-                   FavoriteMutationCallback callback = {});
+  void SetFavorite(workspace::SavedTarget target, const std::string &tab_id,
+                   bool favorite, FavoriteMutationCallback callback = {});
   void MoveFavoriteToFolder(workspace::SavedTarget target,
-                            const std::string& tab_id,
-                            const std::string& folder_id,
+                            const std::string &tab_id,
+                            const std::string &folder_id,
                             std::optional<size_t> index,
                             FavoriteMutationCallback callback = {});
-  void RemoveSavedRow(workspace::SavedTarget target,
-                      const std::string& tab_id,
+  void RemoveSavedRow(workspace::SavedTarget target, const std::string &tab_id,
                       FavoriteMutationCallback callback = {});
   void ReconcileExternalSavedRowMove(
-      const std::string& source_space_id,
-      const std::string& target_space_id,
-      const std::string& tab_id,
-      ExternalSavedRowMoveCallback callback = {});
+      const std::string &source_space_id, const std::string &target_space_id,
+      const std::string &tab_id, ExternalSavedRowMoveCallback callback = {});
   std::optional<workspace::ExternalSavedRowMoveOutcome>
-  TryMoveTabBetweenSpacesSynchronously(const std::string& source_space_id,
-                                       const std::string& target_space_id,
-                                       const std::string& tab_id,
+  TryMoveTabBetweenSpacesSynchronously(const std::string &source_space_id,
+                                       const std::string &target_space_id,
+                                       const std::string &tab_id,
                                        std::optional<size_t> target_index);
-  void ReconcileExternalFavoriteRemoval(const std::string& profile_key,
-                                        const std::string& tab_id,
+  void ReconcileExternalFavoriteRemoval(const std::string &profile_key,
+                                        const std::string &tab_id,
                                         FavoriteMutationCallback callback = {});
-  void ReconcileExternalFavoriteRemovals(
-      const std::string& profile_key,
-      std::vector<std::string> tab_ids,
-      FavoriteMutationCallback callback = {});
+  void
+  ReconcileExternalFavoriteRemovals(const std::string &profile_key,
+                                    std::vector<std::string> tab_ids,
+                                    FavoriteMutationCallback callback = {});
 
   // Read facades over the runtime authority. All fail closed (empty/null).
-  std::optional<workspace::SpaceRecord> FindSpace(
-      const std::string& space_id) const;
+  std::optional<workspace::SpaceRecord>
+  FindSpace(const std::string &space_id) const;
   workspace::WorkspaceSnapshot CatalogSnapshot() const;
   // Initial selection for a newly registered viewport: the currently focused
   // committed space when available, otherwise the process-start persisted
   // default, then a same-profile/first-row fallback.
-  std::string InitialSpaceId(const std::string& profile_key) const;
-  std::string CommittedSpaceId(const std::string& viewport_id) const;
-  std::string PendingTargetSpaceId(const std::string& viewport_id) const;
-  bool HasPendingSelection(const std::string& viewport_id) const;
-  Browser* CommittedSpaceBrowser(const std::string& viewport_id) const;
-  Browser* SpaceHostBrowser(const std::string& space_id) const;
-  ResolvedTabTarget Resolve(const workspace::TabTarget& target) const;
-  ResolvedSavedTarget Resolve(const workspace::SavedTarget& target) const;
-  bool IsCommittedPresentation(const std::string& viewport_id,
-                               const std::string& space_id,
-                               Browser* space_browser) const;
+  std::string InitialSpaceId(const std::string &profile_key) const;
+  std::string CommittedSpaceId(const std::string &viewport_id) const;
+  std::string PendingTargetSpaceId(const std::string &viewport_id) const;
+  bool HasPendingSelection(const std::string &viewport_id) const;
+  Browser *CommittedSpaceBrowser(const std::string &viewport_id) const;
+  Browser *SpaceHostBrowser(const std::string &space_id) const;
+  ResolvedTabTarget Resolve(const workspace::TabTarget &target) const;
+  ResolvedSavedTarget Resolve(const workspace::SavedTarget &target) const;
+  bool IsCommittedPresentation(const std::string &viewport_id,
+                               const std::string &space_id,
+                               Browser *space_browser) const;
 
   // Per-viewport displayed tab (multi-window same-space). DisplayedTabId is
   // the recorded product fact (may be empty when unset). DisplayedContents
@@ -311,32 +289,51 @@ class TangentWorkspaceService {
   // space host's active tab (restore does not persist displayed tabs).
   // DisplayingViewportId returns the viewport currently displaying the
   // profile-scoped runtime identity (`profile_key`, `tab_id`), or empty.
-  std::string DisplayedTabId(const std::string& viewport_id) const;
-  bool DisplayedTabIsFavorite(const std::string& viewport_id) const;
-  content::WebContents* DisplayedContents(const std::string& viewport_id) const;
+  std::string DisplayedTabId(const std::string &viewport_id) const;
+  bool DisplayedTabIsFavorite(const std::string &viewport_id) const;
+  content::WebContents *DisplayedContents(const std::string &viewport_id) const;
   // Resolves BOTH panes of a logically displayed Split in visual order.
   // Null when the viewport is not Split-shaped or either recorded pane no
   // longer resolves in its authoritative host.
-  std::optional<std::array<content::WebContents*, 2>> DisplayedSplitContents(
-      const std::string& viewport_id) const;
-  std::string DisplayingViewportId(const std::string& profile_key,
-                                   const std::string& tab_id) const;
+  std::optional<std::array<content::WebContents *, 2>>
+  DisplayedSplitContents(const std::string &viewport_id) const;
+  std::string DisplayingViewportId(const std::string &profile_key,
+                                   const std::string &tab_id) const;
+
+  void
+  OpenPeek(workspace::PeekOpenIntent intent,
+           workspace::WorkspaceCoordinator::PeekOpenCallback callback = {});
+  bool TryOpenPeekNow(workspace::PeekOpenIntent intent);
+  bool TryNavigatePeekNow(workspace::PeekNavigationRequest request);
+  void CompletePeekOpening(workspace::PeekTarget target,
+                           PeekResponseDecision decision);
+  void DismissPeek(
+      workspace::PeekCommandTarget target,
+      workspace::WorkspaceCoordinator::PeekCommandCallback callback = {});
+  void PromotePeek(
+      workspace::PeekCommandTarget target,
+      workspace::WorkspaceCoordinator::PeekCommandCallback callback = {});
+  void OnPeekResourceLost(workspace::PeekTarget target);
+  // Pre-destruction gateway (docs/peek.md, "Closing and lifetime"): every Peek
+  // keyed to this profile is parked, erased, and its resources retired while
+  // its Profile, hosts, and presenters are still alive.
+  void RetirePeeksForProfile(const std::string &profile_key);
 
   // The per-profile favorites host backing the viewport's committed space's
   // profile, or null (no committed space / none materialized yet). Lookup
   // only — creation happens at favorite materialization.
-  Browser* FavoritesHostBrowser(const std::string& viewport_id) const;
+  Browser *FavoritesHostBrowser(const std::string &viewport_id) const;
 
   // Every space with a LIVE, non-poisoned host Browser, as {space_id, host}
   // pairs (extension window = Space projection: one logical extension window
   // per live space host, committed by a viewport or not). Read-only enumeration
   // over the fully hydrated coordinator catalog. Raw pointers must not be
   // retained across tasks.
-  std::vector<std::pair<std::string, Browser*>> LiveSpaceHosts() const;
+  std::vector<std::pair<std::string, Browser *>> LiveSpaceHosts() const;
 
-  const workspace::WorkspaceState& state() const;
+  const workspace::WorkspaceState &state() const;
 
- private:
+private:
   friend class base::NoDestructor<TangentWorkspaceService>;
 
   TangentWorkspaceService();
@@ -346,6 +343,7 @@ class TangentWorkspaceService {
   std::unique_ptr<workspace::SpaceHostBackend> host_backend_;
   std::unique_ptr<workspace::FavoriteBackend> favorite_backend_;
   std::unique_ptr<workspace::PresentationBackend> presentation_backend_;
+  std::unique_ptr<workspace::PeekBackend> peek_backend_;
   std::unique_ptr<workspace::WorkspaceProjectionSink> projection_sink_;
   std::unique_ptr<workspace::WorkspaceCoordinator> coordinator_;
   CatalogInitializationState catalog_initialization_state_ =
@@ -355,6 +353,6 @@ class TangentWorkspaceService {
   SEQUENCE_CHECKER(sequence_checker_);
 };
 
-}  // namespace tangent
+} // namespace tangent
 
-#endif  // TANGENT_BROWSER_WORKSPACE_TANGENT_WORKSPACE_SERVICE_H_
+#endif // TANGENT_BROWSER_WORKSPACE_TANGENT_WORKSPACE_SERVICE_H_
