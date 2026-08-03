@@ -380,6 +380,31 @@ pub enum FavoriteTile {
     Saved(SavedKey),
 }
 
+/// One addressable position in a window's visible tab order
+/// ([`WindowState::visible_tabs`]) — what Cmd+1..9 selects.
+///
+/// Deliberately its own type rather than a reuse of [`FavoriteTile`]: that
+/// names a position in the favourites GRID, this names a position in the whole
+/// visible list (grid then Today). They coincide for the grid's prefix and
+/// must not be conflated where they stop coinciding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VisibleTab {
+    /// A live tab — pinned (grid) or ordinary (Today).
+    Live(TabKey),
+    /// A persistent favourite row. It may have no live instance, in which case
+    /// selecting it materializes the row rather than activating a WebContents.
+    Saved(SavedKey),
+}
+
+impl From<FavoriteTile> for VisibleTab {
+    fn from(tile: FavoriteTile) -> Self {
+        match tile {
+            FavoriteTile::Live(key) => VisibleTab::Live(key),
+            FavoriteTile::Saved(key) => VisibleTab::Saved(key),
+        }
+    }
+}
+
 /// An extension toolbar action to surface in the URL strip.
 /// `icon_png` is the rasterized action icon (None -> puzzle-piece glyph);
 /// `badge`/`has_popup` reflect the active tab.
@@ -1097,6 +1122,43 @@ impl WindowState {
             tiles.insert(index, FavoriteTile::Saved(saved.key.clone()));
         }
         tiles
+    }
+
+    /// The window's visible tab order for space `id`, exactly as the sidebar
+    /// lays it out: the favourites grid first ([`Self::favorite_tiles`]), then
+    /// Today's non-pinned rows. Cmd+1..9 addresses THIS list.
+    ///
+    /// The host cannot compute it. `SelectVisibleTabAtIndex` indexed the space
+    /// host's raw `TabStripModel` while its own comment promised "the Nth tab
+    /// as GPUI lays them out"; the two diverge the moment a favourite exists or
+    /// any tab is saved-bound — the ordinary case — so Cmd+N selected the wrong
+    /// tab. That is the same mistake [`Self::today_tabs`] documents, made a
+    /// third time: a rule that lives in this crate, recomputed in C++.
+    pub fn visible_tabs(&self, id: Uuid) -> Vec<VisibleTab> {
+        let mut visible: Vec<VisibleTab> = self
+            .favorite_tiles(id)
+            .into_iter()
+            .map(VisibleTab::from)
+            .collect();
+        visible.extend(
+            self.today_tabs(id)
+                .filter(|tab| !tab.is_pinned)
+                .map(|tab| VisibleTab::Live(tab.key.clone())),
+        );
+        visible
+    }
+
+    /// Resolve one Cmd+N ordinal against [`Self::visible_tabs`]. `index` is
+    /// 0-based; a NEGATIVE index means the last visible tab, because Cmd+9
+    /// selects the last tab rather than the ninth (native `SELECT_LAST_TAB`).
+    /// Past the end is `None`: Cmd+N beyond the last tab is a no-op, again
+    /// matching native.
+    pub fn visible_tab_at(&self, id: Uuid, index: i32) -> Option<VisibleTab> {
+        let visible = self.visible_tabs(id);
+        match usize::try_from(index) {
+            Ok(index) => visible.into_iter().nth(index),
+            Err(_) => visible.into_iter().next_back(),
+        }
     }
 
     /// Width the CONTENT reserves for the sidebar. Cmd+S collapse = the 8px
@@ -1880,6 +1942,54 @@ mod today_section_tests {
         let state = window(vec![tab(1, space())], vec![row(9, space(), Some(1), false)]);
         assert!(today_ids(&state).is_empty());
         assert!(state.saved_is_loaded(&state.saved_tabs[0]));
+    }
+
+    #[test]
+    fn visible_order_is_grid_then_today_never_the_hosts_raw_model_order() {
+        // Live bug until 2026-08-03: `SelectVisibleTabAtIndex` indexed the
+        // space host's raw TabStripModel while its own comment promised "the
+        // Nth tab as GPUI lays them out". Cmd+N therefore selected the wrong
+        // tab whenever a favourite existed or any tab was saved-bound.
+        //
+        // Host model order here is 1, 2, 3, 4. Tab 1 is saved-bound so Today
+        // drops it; tab 2 is pinned so the grid takes it; two unloaded
+        // favourites hold grid slots 0 and 1. Displayed order is therefore
+        // FIVE entries that share no ordinal with the model's four.
+        let mut pinned = tab(2, space());
+        pinned.is_pinned = true;
+        let bound_row = row(10, space(), Some(1), false);
+        let mut first_favorite = row(11, space(), None, true);
+        first_favorite.favorite_index = 0;
+        let mut second_favorite = row(12, space(), None, true);
+        second_favorite.favorite_index = 1;
+
+        let state = window(
+            vec![tab(1, space()), pinned, tab(3, space()), tab(4, space())],
+            vec![bound_row, first_favorite, second_favorite],
+        );
+
+        let live = |id: u128| VisibleTab::Live(TabKey::new(profile_a(), Uuid::from_u128(id)));
+        let saved = |id: u128| VisibleTab::Saved(SavedKey::new(profile_a(), Uuid::from_u128(id)));
+
+        assert_eq!(
+            state.visible_tabs(space()),
+            vec![saved(11), saved(12), live(2), live(3), live(4)],
+            "grid tiles first (favourite_index order), then Today's non-pinned rows"
+        );
+
+        // NO ordinal agrees with the raw model, so an implementation that
+        // followed model order would fail every one of these.
+        for (index, model_tab) in [1_u128, 2, 3, 4].into_iter().enumerate() {
+            assert_ne!(
+                state.visible_tab_at(space(), index as i32),
+                Some(live(model_tab)),
+                "visible index {index} must not resolve to the model's tab at {index}"
+            );
+        }
+
+        // Cmd+9 is the LAST visible tab, not the ninth; past the end is a no-op.
+        assert_eq!(state.visible_tab_at(space(), -1), Some(live(4)));
+        assert_eq!(state.visible_tab_at(space(), 5), None);
     }
 
     #[test]

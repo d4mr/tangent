@@ -2101,7 +2101,7 @@ impl SidebarView {
         // Persistent tabs have two presentation strata. `is_favorite` rows
         // stay in the Favorite grid even with no WebContents; the Saved
         // section renders `visible_saved` (the folder-aware walk above).
-        let mut saved_favorites: Vec<crate::state::SavedTab> = saved_tabs
+        let saved_favorites: Vec<crate::state::SavedTab> = saved_tabs
             .into_iter()
             .filter(|saved| Some(saved.space_id) == space_id && saved.is_favorite)
             .collect();
@@ -2126,50 +2126,72 @@ impl SidebarView {
         } else {
             tabs.iter().partition(|tab| tab.is_pinned)
         };
-        let mut favorites: Vec<FavoriteItem> = pinned
-            .into_iter()
-            .map(|tab| FavoriteItem {
-                identity: FavoriteIdentity::Live(tab.key.clone()),
-                title: tab.title.clone(),
-                url: tab.url.clone(),
-                favicon_png: tab.favicon_png.clone(),
-                is_loading: tab.is_loading,
-                is_active: Some(&tab.key) == active_tab_id.as_ref(),
-                has_peek: false,
-                peek_is_loading: false,
-                peek_favicon_png: None,
-            })
-            .collect();
-        // The live-tab push omits persistent entries, so merge unloaded (and
-        // loaded persistent) Favorites back into their registry positions.
-        // Same merge as `WindowState::favorite_tiles` — the drag machine's
-        // reorder slots index that list, so the two must stay in lockstep.
-        saved_favorites.sort_by_key(|saved| saved.favorite_index);
-        for saved in saved_favorites {
-            let index = (saved.favorite_index as usize).min(favorites.len());
-            // A tile is lit when THIS window displays the instance its row
-            // binds. Derived from the same two facts the Saved rows use; the
-            // host no longer computes a per-tile `is_active`.
-            let is_active = crate::state::saved_row_is_active(&saved, active_tab_id.as_ref());
-            // Same derivation as the Saved rows: a favourite promoted while
-            // its page was still loading has no cached bytes for its URL, and
-            // the icon that arrives afterwards arrives on the LIVE instance.
-            let favicon_png = self.state.borrow().saved_favicon(&saved);
-            favorites.insert(
-                index,
-                FavoriteItem {
-                    identity: FavoriteIdentity::Saved(saved.target()),
-                    title: saved.title,
-                    url: saved.url,
-                    favicon_png,
-                    is_loading: false,
-                    is_active,
-                    has_peek: saved.has_peek,
-                    peek_is_loading: saved.peek_is_loading,
-                    peek_favicon_png: saved.peek_favicon_png,
-                },
-            );
-        }
+        // ONE merge. [`WindowState::favorite_tiles`] is the authority on grid
+        // order. This was a second hand-maintained copy of that walk, carrying
+        // a comment asking the two to stay in lockstep; a rule with two
+        // implementations is a rule that eventually disagrees with itself.
+        // Now the grid render, the drag machine's reorder slots, and the
+        // visible order Cmd+1..9 addresses all index the SAME list, so they
+        // cannot drift. This render only attaches presentation to each
+        // identity the authority yields.
+        //
+        // A sealed (Incognito) window has no favourites grid at all, so the
+        // walk is skipped rather than filtered: `favorite_tiles` reads the
+        // durable rows, which a sealed window must not surface.
+        let mut favorites: Vec<FavoriteItem> = {
+            let state = self.state.borrow();
+            let tiles = if sealed {
+                Vec::new()
+            } else {
+                space_id
+                    .map(|id| state.favorite_tiles(id))
+                    .unwrap_or_default()
+            };
+            tiles
+                .into_iter()
+                .filter_map(|tile| match tile {
+                    crate::state::FavoriteTile::Live(key) => {
+                        let tab = pinned.iter().find(|tab| tab.key == key)?;
+                        Some(FavoriteItem {
+                            is_active: Some(&tab.key) == active_tab_id.as_ref(),
+                            identity: FavoriteIdentity::Live(key),
+                            title: tab.title.clone(),
+                            url: tab.url.clone(),
+                            favicon_png: tab.favicon_png.clone(),
+                            is_loading: tab.is_loading,
+                            has_peek: false,
+                            peek_is_loading: false,
+                            peek_favicon_png: None,
+                        })
+                    }
+                    crate::state::FavoriteTile::Saved(key) => {
+                        let saved = saved_favorites.iter().find(|saved| saved.key == key)?;
+                        Some(FavoriteItem {
+                            identity: FavoriteIdentity::Saved(saved.target()),
+                            title: saved.title.clone(),
+                            url: saved.url.clone(),
+                            // Same derivation as the Saved rows: a favourite
+                            // promoted while its page was still loading has no
+                            // cached bytes for its URL, and the icon that
+                            // arrives afterwards arrives on the LIVE instance.
+                            favicon_png: state.saved_favicon(saved),
+                            is_loading: false,
+                            // A tile is lit when THIS window displays the
+                            // instance its row binds. Derived from the same two
+                            // facts the Saved rows use; the host no longer
+                            // computes a per-tile `is_active`.
+                            is_active: crate::state::saved_row_is_active(
+                                saved,
+                                active_tab_id.as_ref(),
+                            ),
+                            has_peek: saved.has_peek,
+                            peek_is_loading: saved.peek_is_loading,
+                            peek_favicon_png: saved.peek_favicon_png.clone(),
+                        })
+                    }
+                })
+                .collect()
+        };
         // Live reorder preview (favorites drag-reorder): while a favorite
         // tile drags inside its zone, render the dragged tile AT the preview
         // slot, dimmed — the other tiles reflow to exactly the arrangement
