@@ -1353,8 +1353,44 @@ mod sealed_window_tests {
     use super::*;
 
     #[test]
-    fn incognito_seal_drops_and_permanently_refuses_durable_surfaces() {
+    fn incognito_seal_discards_every_surface_pushed_before_it() {
+        // Every collection the seal clears is non-empty first, and the seal is
+        // invoked once, through the real entry point.
         let mut state = WindowState::new(800.0, 600.0, std::ptr::null_mut(), None, None);
+        let foreign = ProfileKey::new("Other Profile");
+
+        // A live tab from a FOREIGN profile, mid-flight when the seal lands.
+        state.tabs.push(Tab {
+            key: TabKey::new(foreign.clone(), Uuid::from_u128(0xA1)),
+            title: "foreign live tab".into(),
+            url: "https://foreign.test".into(),
+            favicon_url: None,
+            favicon_png: None,
+            is_pinned: false,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            split_group: 0,
+            is_reader: false,
+            space_id: Uuid::from_u128(0xB1),
+        });
+        // A durable saved row -- the surface a sealed window must never show.
+        state.saved_tabs.push(SavedTab {
+            key: SavedKey::new(foreign.clone(), Uuid::from_u128(0xA2)),
+            title: "durable row".into(),
+            url: "https://durable.test".into(),
+            favicon_png: None,
+            space_id: Uuid::from_u128(0xB1),
+            tab_key: None,
+            is_favorite: true,
+            favorite_index: 0,
+            icon: String::new(),
+            is_folder: false,
+            depth: 0,
+            has_peek: false,
+            peek_is_loading: false,
+            peek_favicon_png: None,
+        });
         state.reading_list.push(ReadingListEntry {
             url: "https://example.test".into(),
             title: "durable".into(),
@@ -1368,9 +1404,13 @@ mod sealed_window_tests {
             from_width: 200.0,
         });
 
-        state.prepare_incognito_boundary();
-        assert!(state.durable_surfaces_refused);
-        assert!(state.durable_only_rows(vec![1_u8]).is_empty());
+        // If these were not seeded, the assertions below would hold for an
+        // empty window and prove nothing.
+        assert!(!state.tabs.is_empty());
+        assert!(!state.saved_tabs.is_empty());
+        assert!(!state.reading_list.is_empty());
+        assert!(state.library.is_some());
+        assert!(!state.durable_surfaces_refused);
         assert!(state.sealed_space.is_none());
 
         let space_id = Uuid::from_u128(42);
@@ -1381,7 +1421,17 @@ mod sealed_window_tests {
         assert_eq!(sealed.name, "Incognito");
         assert!(sealed.theme.approx_eq(&INCOGNITO_PRESET.space_theme()));
         assert_eq!(state.active_space_id, Some(space_id));
-        assert!(state.saved_tabs.is_empty());
+        assert!(state.durable_surfaces_refused);
+
+        // The load-bearing half: everything pushed before the seal is gone.
+        assert!(
+            state.tabs.is_empty(),
+            "a foreign profile's live tab survived the seal"
+        );
+        assert!(
+            state.saved_tabs.is_empty(),
+            "a durable saved row survived the seal"
+        );
         assert!(state.reading_list.is_empty());
         assert!(state.library.is_none());
         assert!(
