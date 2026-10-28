@@ -56,6 +56,7 @@
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tabs/tangent_infrastructure_tab.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
+#include "tangent/browser/tabs/peek_navigation.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/tangent_profile_domain.h"
@@ -832,6 +833,15 @@ private:
 
 // Production FavoriteBackend. All Browser/BookmarkModel knowledge is
 // confined here; the coordinator sees only checked booleans and value ids.
+// The one host holding `tab_id` live in `profile` (a space host or the
+// profile's favorites host), from the workspace resolver.
+Browser *LiveHostOf(Profile *profile, const TabId &tab_id) {
+  return TangentWorkspaceService::GetInstance()
+      ->Resolve(workspace::TabTarget{ProfileKey(ProfileRuntimeKey(profile)),
+                                     tab_id})
+      .host;
+}
+
 class ProductionFavoriteBackend : public workspace::FavoriteBackend {
 public:
   FavoriteRowResolution ResolveRowAndLiveInstance(
@@ -866,12 +876,6 @@ public:
     content::WebContents *in_space = ResolveTabInHost(space_host, tab_id);
     content::WebContents *in_favorites =
         ResolveTabInHost(favorites_host, tab_id);
-    if (in_space && in_favorites) {
-      LOG(ERROR) << "tangent-diag: duplicate live TangentTabId during "
-                    "favorite transaction tab="
-                 << tab_id.value();
-      return {};
-    }
     return {true, row->is_favorite, in_space || in_favorites,
             in_space || in_favorites
                 ? std::make_optional(in_favorites != nullptr)
@@ -1087,6 +1091,23 @@ public:
     return true;
   }
 
+  bool CanRemoveSpaceFolder(const SpaceId &space_id,
+                            const ProfileKey &profile_key) override {
+    TangentSavedTabBridge *bridge = TangentSavedTabBridge::GetForProfile(
+        LoadedProfileForKey(profile_key.value()));
+    return bridge &&
+           bridge->CanRemoveSpaceFolder(
+               base::Uuid::ParseLowercase(space_id.value()));
+  }
+
+  bool RemoveSpaceFolder(const SpaceId &space_id,
+                         const ProfileKey &profile_key) override {
+    TangentSavedTabBridge *bridge = TangentSavedTabBridge::GetForProfile(
+        LoadedProfileForKey(profile_key.value()));
+    return bridge && bridge->RemoveSpaceFolder(
+                         base::Uuid::ParseLowercase(space_id.value()));
+  }
+
   SavedSpaceLiveResolution ResolveSavedSpaceLiveInstance(
       const SpaceId &source_space_id, const SpaceId &target_space_id,
       const ProfileKey &profile_key, const TabId &tab_id) override {
@@ -1098,25 +1119,11 @@ public:
         source->profile() != profile || target->profile() != profile) {
       return {};
     }
-    Browser *live_host = nullptr;
-    size_t matches = 0;
-    for (const auto &[space_id, host] : service->LiveSpaceHosts()) {
-      if (host->profile() == profile && ResolveTabInHost(host, tab_id)) {
-        live_host = host;
-        ++matches;
-      }
-    }
-    Browser *favorites =
-        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
-    if (ResolveTabInHost(favorites, tab_id)) {
-      live_host = favorites;
-      ++matches;
-    }
-    if (matches > 1 ||
-        (matches == 1 && live_host != source && live_host != target)) {
+    Browser *live_host = LiveHostOf(profile, tab_id);
+    if (live_host && live_host != source && live_host != target) {
       return {};
     }
-    return {true, matches == 1, live_host == target};
+    return {true, live_host != nullptr, live_host == target};
   }
 
   FavoriteLiveResolution
@@ -1127,24 +1134,11 @@ public:
       return {};
     }
     TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
-    Browser *live_host = nullptr;
-    size_t matches = 0;
-    for (const auto &[space_id, host] : service->LiveSpaceHosts()) {
-      if (host->profile() == profile && ResolveTabInHost(host, tab_id)) {
-        live_host = host;
-        ++matches;
-      }
-    }
-    Browser *favorites =
-        TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile);
-    if (ResolveTabInHost(favorites, tab_id)) {
-      live_host = favorites;
-      ++matches;
-    }
-    if (matches > 1) {
-      return {};
-    }
-    return {true, matches == 1, matches == 1 && live_host == favorites};
+    Browser *live_host = LiveHostOf(profile, tab_id);
+    return {true, live_host != nullptr,
+            live_host &&
+                live_host == TangentPresenterManager::GetInstance()
+                                 ->GetFavoritesBrowser(profile)};
   }
 
   std::optional<SavedSpaceLiveMoveReceipt> MoveSavedLiveInstanceBetweenSpaces(
@@ -1922,6 +1916,7 @@ public:
       TangentPresenterManager::GetInstance()->RetirePeekHost(created->handle);
       return std::nullopt;
     }
+    SetPeekGrowthOrigin(inserted, intent.origin_in_screen);
     workspace::PeekCreationReceipt receipt{
         anchor, generation, intent.anchor_saved_id,
         workspace::TabId(peek_uuid.AsLowercaseString()), created->handle};
@@ -2709,9 +2704,16 @@ public:
       const NativePresentationVerification old_native_verification =
           previous ? previous->native_presentation_verification
                    : NativePresentationVerification::kVerified;
+      const auto remote_of = [&viewport](const WorkspaceSnapshot &from)
+          -> std::optional<DisplayedTab> {
+        const auto it = from.remote_active.find(viewport.id);
+        return it == from.remote_active.end() ? std::nullopt
+                                              : std::make_optional(it->second);
+      };
       if (old_committed != viewport.committed_space_id) {
         ProjectCommittedChange(viewport);
-      } else if (old_displayed != viewport.displayed) {
+      } else if (old_displayed != viewport.displayed ||
+                 remote_of(last_snapshot_) != remote_of(snapshot)) {
         // Displayed-tab-only revision (multi-window same-space): the
         // committed space is unchanged, but WHAT this viewport presents
         // moved. Re-run the per-viewport projections that depend on the
@@ -2995,7 +2997,7 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
           base::Unretained(this), preferred_startup_id));
 }
 
-void TangentWorkspaceService::AddSpace(
+void TangentWorkspaceService::AddSpaceForTesting(
     const std::string &space_id, const std::string &profile_key,
     const std::string &name, const std::string &icon,
     std::vector<std::string> theme_colors, double theme_grain,
@@ -3009,7 +3011,7 @@ void TangentWorkspaceService::AddSpace(
     }
     return;
   }
-  coordinator_->AddSpace(SpaceSeed{SpaceId(space_id),
+  coordinator_->AddSpaceForTesting(SpaceSeed{SpaceId(space_id),
                                    durable_profile->runtime_key(), name, icon,
                                    std::move(theme_colors), theme_grain,
                                    theme_appearance, theme_translucency},
@@ -3440,42 +3442,37 @@ TangentWorkspaceService::Resolve(const TabTarget &target) const {
     return {};
   }
 
-  ResolvedTabTarget resolved;
-  const auto consider = [&](Browser *host, std::optional<SpaceId> space_id,
-                            bool is_favorite) -> bool {
-    if (!host || host->IsDeleteScheduled() ||
-        host->IsAttemptingToCloseBrowser() ||
-        ProfileRuntimeKey(host->profile()) != target.profile_key.value()) {
-      return true;
-    }
-    content::WebContents *contents = ResolveTabInHost(host, target.tab_id);
-    if (!contents) {
-      return true;
-    }
-    if (resolved) {
-      LOG(ERROR) << "Tangent: duplicate live tab identity while resolving "
-                 << target.profile_key.value() << ":" << target.tab_id.value();
-      resolved = {};
-      return false;
-    }
-    resolved = {.host = host,
-                .contents = contents,
-                .space_id = std::move(space_id),
-                .is_favorite = is_favorite};
-    return true;
-  };
-
-  for (const auto &[space_id, host] : LiveSpaceHosts()) {
-    if (!consider(host, SpaceId(space_id), /*is_favorite=*/false)) {
-      return {};
+  // Identity -> carrier through the profile-scoped registry, carrier -> host
+  // through Chromium's TabModel; only the host's Tangent ROLE is checked here.
+  content::WebContents *contents =
+      TangentTabId::FindLive(target.profile_key.value(), parsed);
+  tabs::TabInterface *tab =
+      IsPresentableContents(contents)
+          ? tabs::TabInterface::MaybeGetFromContents(contents)
+          : nullptr;
+  BrowserWindowInterface *window =
+      tab ? tab->GetBrowserWindowInterface() : nullptr;
+  Browser *host = window ? window->GetBrowserForMigrationOnly() : nullptr;
+  if (!host || host->IsDeleteScheduled() ||
+      host->IsAttemptingToCloseBrowser() ||
+      ProfileRuntimeKey(host->profile()) != target.profile_key.value()) {
+    return {};
+  }
+  if (host == TangentPresenterManager::GetInstance()
+                  ->GetFavoritesBrowserForProfileKey(
+                      target.profile_key.value())) {
+    return {.host = host, .contents = contents, .is_favorite = true};
+  }
+  for (const auto &[space_id, space_host] : LiveSpaceHosts()) {
+    if (space_host == host) {
+      return {.host = host,
+              .contents = contents,
+              .space_id = SpaceId(space_id),
+              .is_favorite = false};
     }
   }
-  Browser *favorites_host =
-      TangentPresenterManager::GetInstance()->GetFavoritesBrowserForProfileKey(
-          target.profile_key.value());
-  return consider(favorites_host, std::nullopt, /*is_favorite=*/true)
-             ? resolved
-             : ResolvedTabTarget{};
+  // A Peek, popup, or app window: not a workspace host.
+  return {};
 }
 
 TangentWorkspaceService::ResolvedSavedTarget
@@ -3559,9 +3556,6 @@ content::WebContents *TangentWorkspaceService::DisplayedContents(
   if (!viewport) {
     return nullptr;
   }
-  if (viewport->remote_active_tab()) {
-    return nullptr;
-  }
   // Contents resolution keys on the ACTIVE displayed tab (a split's active pane
   // — commands, dialogs, and focus target the active pane).
   const DisplayedTab *displayed = viewport->active_displayed_tab();
@@ -3577,17 +3571,13 @@ content::WebContents *TangentWorkspaceService::DisplayedContents(
   if (!host) {
     return nullptr;
   }
-  if (displayed) {
-    // A recorded-but-vanished displayed tab fails closed until the pending
-    // RefreshPresentation re-resolves it; never silently substitute the
-    // host's active tab for a viewport that claims a specific one.
-    return ResolveTabInHost(host, displayed->tab_id);
-  }
-  // Unset displayed tab (fresh restore): the host's active tab is the
-  // documented fallback.
-  content::WebContents *active =
-      host->tab_strip_model()->GetActiveWebContents();
-  return IsPresentableContents(active) ? active : nullptr;
+  // Landing is a presentation fact (every presentable tab claimed, a
+  // degraded attachment, or "active in another window"): the viewport
+  // presents nothing. The host's active tab is never inferred for it -- under
+  // a claim transfer that tab is the one ANOTHER viewport now presents.
+  // A recorded-but-vanished displayed tab likewise fails closed until the
+  // pending RefreshPresentation re-resolves it.
+  return displayed ? ResolveTabInHost(host, displayed->tab_id) : nullptr;
 }
 
 std::optional<std::array<content::WebContents *, 2>>

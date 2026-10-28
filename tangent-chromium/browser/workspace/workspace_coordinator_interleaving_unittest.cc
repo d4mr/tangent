@@ -378,6 +378,12 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
   }
 
   void SyncSavedTabs(const ProfileKey& profile_key) override {}
+  bool CanRemoveSpaceFolder(const SpaceId&, const ProfileKey&) override {
+    return true;
+  }
+  bool RemoveSpaceFolder(const SpaceId&, const ProfileKey&) override {
+    return true;
+  }
 
  private:
   raw_ptr<ControlledHostBackend> hosts_;
@@ -422,8 +428,8 @@ class InterleavingHarness {
         favorites_(&hosts_, &presentation_),
         coordinator_(profiles_, hosts_, favorites_, presentation_, peek_,
                      projections_) {
-    coordinator_.AddSpace(Space(1), Profile(1));
-    coordinator_.AddSpace(Space(2), Profile(1));
+    coordinator_.AddSpaceForTesting(Space(1), Profile(1));
+    coordinator_.AddSpaceForTesting(Space(2), Profile(1));
     coordinator_.RegisterViewport(Viewport(1));
     hosts_.SetTabs(Space(1), {Tab(1), Tab(2)});
     hosts_.SetTabs(Space(2), {Tab(3), Tab(4)});

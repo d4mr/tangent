@@ -188,6 +188,14 @@ class TangentSavedTabBridge final
 
   bool RemoveRow(const base::Uuid& space_id, const base::Uuid& saved_id);
 
+  // Space deletion owns the space's folder (docs/tab-model.md, invariant 10).
+  // The preflight is true when the bridge is Ready and the tagged folder is
+  // absent or unique; a successful preflight makes the removal, run in the same
+  // task, infallible. Absent is success: a space that never saved a row has no
+  // folder.
+  bool CanRemoveSpaceFolder(const base::Uuid& space_id) const;
+  bool RemoveSpaceFolder(const base::Uuid& space_id);
+
   // Reorder within the profile's Favorites folder — the ONE favorites-order
   // authority. `to_index` is the row's FINAL 0-based position among the
   // folder's children after the move (this adjusts for BookmarkModel::Move's

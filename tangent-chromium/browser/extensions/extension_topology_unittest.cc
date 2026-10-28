@@ -105,7 +105,7 @@ class ExtensionTopologyTest : public testing::Test {
         profile ? profile : &profile_, nullptr);
   }
 
-  DerivedWindowState& AddSpace(const SpaceUuid& space_id,
+  DerivedWindowState& AddSpaceForTesting(const SpaceUuid& space_id,
                                Profile* profile = nullptr) {
     DerivedWindowState& state = source_.Upsert(space_id);
     state.profile = profile ? profile : &profile_;
@@ -223,10 +223,10 @@ TEST_F(ExtensionTopologyTest,
     event_batches_.clear();
     ConfigureTopology();
 
-    DerivedWindowState& lower = AddSpace(lower_space, lower_profile);
+    DerivedWindowState& lower = AddSpaceForTesting(lower_space, lower_profile);
     AddTab(lower, lower_contents);
     lower.active_index = 0;
-    DerivedWindowState& upper = AddSpace(upper_space, upper_profile);
+    DerivedWindowState& upper = AddSpaceForTesting(upper_space, upper_profile);
     AddTab(upper, upper_contents);
     upper.active_index = 0;
     topology_->EmitDiffs();
@@ -288,7 +288,7 @@ TEST_F(ExtensionTopologyTest, WindowAndTabIdsAreStableAcrossEmitsAndReorders) {
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* first = CreateWebContents();
   content::WebContents* second = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, first);
   AddTab(state, second);
   state.active_index = 0;
@@ -335,7 +335,7 @@ TEST_F(ExtensionTopologyTest, WindowAndTabIdsAreStableAcrossEmitsAndReorders) {
 TEST_F(ExtensionTopologyTest, CommittedChangeEmitsOneLogicalBatch) {
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* first = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, first);
   state.active_index = 0;
   state.focused = true;
@@ -411,7 +411,7 @@ TEST_F(ExtensionTopologyTest,
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* promoted = CreateWebContents();
   content::WebContents* other = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, promoted);
   AddTab(state, other);
   state.active_index = 0;
@@ -449,7 +449,7 @@ TEST_F(ExtensionTopologyTest,
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* promoted = CreateWebContents();
   content::WebContents* other = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, promoted);
   AddTab(state, other);
   state.active_index = 0;
@@ -477,7 +477,7 @@ TEST_F(ExtensionTopologyTest,
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* first = CreateWebContents();
   content::WebContents* second = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, first);
   AddTab(state, second);
   state.active_index = 0;
@@ -503,7 +503,7 @@ TEST_F(ExtensionTopologyTest,
 TEST_F(ExtensionTopologyTest, ProfileRebindAllocatesFreshWindowId) {
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* contents = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, contents);
   state.active_index = 0;
   topology_->EmitDiffs();
@@ -549,7 +549,7 @@ TEST_F(ExtensionTopologyTest, ProfileRebindAllocatesFreshWindowId) {
 TEST_F(ExtensionTopologyTest, EventSinkMayQueryAndReenterEmit) {
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* contents = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
 
   bool queried_committed_tab = false;
   bool did_reenter = false;
@@ -601,7 +601,7 @@ TEST_F(ExtensionTopologyTest, DestroyedWebContentsRetiresIndexAndEmitsRemoval) {
   std::unique_ptr<content::WebContents> doomed = CreateOwnedWebContents();
   content::WebContents* doomed_address = doomed.get();
   content::WebContents* survivor = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, doomed.get());
   AddTab(state, survivor);
   state.active_index = 1;
@@ -635,7 +635,7 @@ TEST_F(ExtensionTopologyTest, ProfileDestructionRetiresLogicalWindows) {
   auto profile = std::make_unique<TestingProfile>(
       base::CreateUniqueTempDirectoryScopedToTest());
   const SpaceUuid space = NewSpaceUuid();
-  AddSpace(space, profile.get());
+  AddSpaceForTesting(space, profile.get());
   topology_->EmitDiffs();
 
   const std::optional<LogicalWindowSnapshot> window =
@@ -661,7 +661,7 @@ TEST_F(ExtensionTopologyTest, ProfileDestructionRetiresLogicalWindows) {
 TEST_F(ExtensionTopologyTest, SpaceHostRetirementEmitsWindowRemoval) {
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* contents = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, contents);
   state.active_index = 0;
   topology_->EmitDiffs();
@@ -687,7 +687,7 @@ TEST_F(ExtensionTopologyTest, SpaceHostRetirementEmitsWindowRemoval) {
   // The durable extension tab id survives while its contents lives: host
   // re-creation re-projects the SAME extension tab id under a fresh window
   // id (windows.onCreated for the revived space).
-  DerivedWindowState& revived = AddSpace(space);
+  DerivedWindowState& revived = AddSpaceForTesting(space);
   AddTab(revived, contents);
   revived.active_index = 0;
   topology_->EmitDiffs();
@@ -707,11 +707,11 @@ TEST_F(ExtensionTopologyTest, CrossSpaceMoveEmitsDetachAttach) {
   content::WebContents* moved = CreateWebContents();
   content::WebContents* stays = CreateWebContents();
   content::WebContents* target_tab = CreateWebContents();
-  DerivedWindowState& first_state = AddSpace(first_space);
+  DerivedWindowState& first_state = AddSpaceForTesting(first_space);
   AddTab(first_state, moved);
   AddTab(first_state, stays);
   first_state.active_index = 1;
-  DerivedWindowState& second_state = AddSpace(second_space);
+  DerivedWindowState& second_state = AddSpaceForTesting(second_space);
   AddTab(second_state, target_tab);
   second_state.active_index = 0;
   topology_->EmitDiffs();
@@ -753,10 +753,10 @@ TEST_F(ExtensionTopologyTest,
   const SpaceUuid first_space = NewSpaceUuid();
   const SpaceUuid second_space = NewSpaceUuid();
   content::WebContents* moved = CreateWebContents();
-  DerivedWindowState& first_state = AddSpace(first_space);
+  DerivedWindowState& first_state = AddSpaceForTesting(first_space);
   AddTab(first_state, moved);
   first_state.active_index = 0;
-  DerivedWindowState& second_state = AddSpace(second_space);
+  DerivedWindowState& second_state = AddSpaceForTesting(second_space);
   topology_->EmitDiffs();
   event_batches_.clear();
 
@@ -784,7 +784,7 @@ TEST_F(ExtensionTopologyTest, OpenerResolvesInWindowAndClearsOnRemoval) {
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* opener = CreateWebContents();
   content::WebContents* child = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, opener);
   AddTab(state, child);
   state.tabs[1].opener_contents = opener;
@@ -824,7 +824,7 @@ TEST_F(ExtensionTopologyTest, SameSpaceViewportsProjectOneLogicalWindow) {
   content::WebContents* first_tab = CreateWebContents();
   content::WebContents* second_tab = CreateWebContents();
 
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, first_tab);
   AddTab(state, second_tab);
   state.active_index = 0;
@@ -861,7 +861,7 @@ TEST_F(ExtensionTopologyTest, FocusFlipBetweenSameSpaceViewportsEmitsNothing) {
   // NO batch at all.
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* contents = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, contents);
   state.active_index = 0;
   state.focused = true;
@@ -882,11 +882,11 @@ TEST_F(ExtensionTopologyTest, CrossSpaceFocusFlipEmitsOnlyWindowMetadata) {
   const SpaceUuid second_space = NewSpaceUuid();
   content::WebContents* first_tab = CreateWebContents();
   content::WebContents* second_tab = CreateWebContents();
-  DerivedWindowState& first_state = AddSpace(first_space);
+  DerivedWindowState& first_state = AddSpaceForTesting(first_space);
   AddTab(first_state, first_tab);
   first_state.active_index = 0;
   first_state.focused = true;
-  DerivedWindowState& second_state = AddSpace(second_space);
+  DerivedWindowState& second_state = AddSpaceForTesting(second_space);
   AddTab(second_state, second_tab);
   second_state.active_index = 0;
   second_state.focused = false;
@@ -915,7 +915,7 @@ TEST_F(ExtensionTopologyTest, BackgroundSpaceStillEnumeratesUnfocused) {
   // (e.g. a background-space tabs.create).
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* contents = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, contents);
   state.active_index = 0;
   state.focused = false;
@@ -950,7 +950,7 @@ TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
   content::WebContents* host_tab = CreateWebContents();
   content::WebContents* favorite_instance = CreateWebContents();
 
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, host_tab);
   state.active_index = 0;
   topology_->EmitDiffs();
@@ -1012,7 +1012,7 @@ TEST_F(ExtensionTopologyTest, AuditThreeOperationClassificationIsExhaustive) {
   const SpaceUuid space = NewSpaceUuid();
   content::WebContents* space_contents = CreateWebContents();
   content::WebContents* favorite_contents = CreateWebContents();
-  DerivedWindowState& state = AddSpace(space);
+  DerivedWindowState& state = AddSpaceForTesting(space);
   AddTab(state, space_contents);
   AddTab(state, favorite_contents);
   state.tabs.back().is_favorite = true;

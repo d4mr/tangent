@@ -53,7 +53,7 @@ bool AttachmentAgrees(Browser* viewport_browser,
     // a non-empty space can land when every presentable tab is claimed.
     return transplant->pane_count() == 0;
   }
-  if (tangent_view->ghost_active() || viewport->remote_active_tab()) {
+  if (tangent_view->ghost_active()) {
     return false;
   }
   if (std::holds_alternative<workspace::DisplayedTab>(*viewport->displayed)) {
@@ -165,10 +165,10 @@ DisplayContext DisplayContextRegistry::Resolve(const Entry& entry) const {
     result.owner_browser = nullptr;
     return result;
   }
-  // What this viewport displays is its own DISPLAYED tab, not the host's single active tab: several
-  // viewports may project the same owner with different tabs. The service
-  // resolves the recorded displayed tab in the host model (falling back to
-  // host active only when unset) and fails closed when it vanished.
+  // What this viewport displays is its own DISPLAYED tab, not the host's single
+  // active tab: several viewports may project the same owner with different
+  // tabs. The service resolves the recorded displayed tab in the host model,
+  // fails closed when it vanished, and resolves nothing for a Landing viewport.
   result.contents = service->DisplayedContents(result.viewport_id);
   // The Browser whose TabStripModel physically holds the displayed contents:
   // the committed space host normally, the profile's FAVORITES host for a

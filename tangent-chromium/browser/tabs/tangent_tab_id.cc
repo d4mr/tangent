@@ -161,6 +161,14 @@ const base::Uuid* TangentTabId::Get(content::WebContents* contents) {
 }
 
 // static
+content::WebContents* TangentTabId::FindLive(const std::string& profile_key,
+                                             const base::Uuid& uuid) {
+  const LiveIdentityRegistry& registry = GetLiveIdentityRegistry();
+  const auto it = registry.find(ProfileScopedUuid{profile_key, uuid});
+  return it == registry.end() ? nullptr : it->second.get();
+}
+
+// static
 content::WebContents* TangentTabId::FindInModel(TabStripModel* model,
                                                 const base::Uuid& uuid) {
   if (!model || !uuid.is_valid()) {

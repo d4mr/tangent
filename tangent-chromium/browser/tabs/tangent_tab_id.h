@@ -65,6 +65,12 @@ class TangentTabId : public content::WebContentsUserData<TangentTabId> {
   // scan BrowserList or infer ownership from a profile.
   static content::WebContents* FindInModel(TabStripModel* model,
                                            const base::Uuid& uuid);
+  // The one live carrier of `uuid` in `profile_key`'s namespace, or null.
+  // Identity says nothing about ownership: which host holds the carrier is
+  // Chromium's TabModel fact (tabs::TabInterface), and the caller checks
+  // that host's Tangent role. No caller scans hosts to find a tab.
+  static content::WebContents* FindLive(const std::string& profile_key,
+                                        const base::Uuid& uuid);
 
   // How durable tab identity survives a restart: the UUID rides in Chromium's
   // own `SessionTab::extra_data`, written on save and read back before strip

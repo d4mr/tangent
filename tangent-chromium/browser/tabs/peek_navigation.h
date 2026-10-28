@@ -4,6 +4,7 @@
 #ifndef TANGENT_BROWSER_TABS_PEEK_NAVIGATION_H_
 #define TANGENT_BROWSER_TABS_PEEK_NAVIGATION_H_
 
+#include <optional>
 #include <vector>
 
 #include "ui/base/window_open_disposition.h"
@@ -52,6 +53,15 @@ PeekClickSnapshotFor(content::WebContents *contents,
 
 void RecordPeekClickOrigin(content::WebContents *contents,
                            const blink::WebInputEvent &event);
+
+// The SCREEN-space rect a Peek grows from, held on the Peek's OWN contents from
+// creation until that contents dies. The growth replays from here on every
+// reattach, so it survives parking; a Peek that parks and reattaches in another
+// window grows from the same physical place.
+void SetPeekGrowthOrigin(content::WebContents *peek_contents,
+                         std::optional<gfx::Rect> origin_in_screen);
+std::optional<gfx::Rect> PeekGrowthOriginFor(
+    content::WebContents *peek_contents);
 
 } // namespace tangent
 

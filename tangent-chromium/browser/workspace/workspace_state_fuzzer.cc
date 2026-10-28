@@ -7,8 +7,10 @@
 #include <stdint.h>
 
 #include <array>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 #include <variant>
 
 #include "base/check.h"
@@ -35,14 +37,46 @@ TabId TabFor(size_t index) {
   return TabId("tab-" + std::to_string(index % kPoolSize));
 }
 
-void Audit(const WorkspaceState& state) {
+// The snapshot minus its revision: what an operation actually changed.
+WorkspaceSnapshot Content(WorkspaceSnapshot snapshot) {
+  snapshot.revision = 0;
+  return snapshot;
+}
+
+// Every reducer validates before it mutates and bumps the revision exactly
+// when it changes something. A rejected operation must leave the whole
+// authority untouched; any operation must leave it valid.
+void Audit(const WorkspaceState& state,
+           const WorkspaceSnapshot& before,
+           std::optional<Status> status,
+           uint8_t opcode) {
   std::string error;
-  CHECK(state.CheckInvariants(&error)) << error;
-  const uint64_t revision = state.revision();
-  const WorkspaceSnapshot before = state.Snapshot();
-  CHECK(state.CheckInvariants(&error)) << error;
-  CHECK(before == state.Snapshot());
-  CHECK_EQ(revision, state.revision());
+  CHECK(state.CheckInvariants(&error)) << "opcode " << int{opcode} << ": "
+                                        << error;
+  const WorkspaceSnapshot after = state.Snapshot();
+  const bool changed = Content(after) != Content(before);
+  if (status && *status != Status::kOk) {
+    CHECK(after == before) << "opcode " << int{opcode}
+                           << ": rejected operation mutated state, status="
+                           << static_cast<int>(*status);
+  }
+  CHECK_EQ(after.revision != before.revision, changed)
+      << "opcode " << int{opcode}
+      << ": revision must move exactly when content changes";
+}
+
+std::optional<DisplayedPresentation> PresentationFor(size_t a, size_t b) {
+  switch (b % 3) {
+    case 0:
+      return std::nullopt;
+    case 1:
+      return DisplayedTab{TabFor(a), /*is_favorite=*/(b & 4) != 0};
+    default:
+      return DisplayedSplit{
+          TabId("split-" + std::to_string(a % kPoolSize)),
+          {DisplayedTab{TabFor(a), false}, DisplayedTab{TabFor(a + b), false}},
+          static_cast<int>(b % 2)};
+  }
 }
 
 }  // namespace
@@ -55,84 +89,75 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   size_t operations = 0;
   while (provider.remaining_bytes() && operations++ < 512) {
-    const uint8_t opcode = provider.ConsumeIntegral<uint8_t>() % 23;
+    const uint8_t opcode = provider.ConsumeIntegral<uint8_t>() % 24;
     const size_t a = provider.ConsumeIntegral<uint8_t>();
     const size_t b = provider.ConsumeIntegral<uint8_t>();
     const SpaceId space = SpaceFor(a);
     const ViewportId viewport = ViewportFor(b);
+    const std::optional<HostHandle> host =
+        (b & 1) ? std::make_optional(HostHandle(1 + (a % 16))) : std::nullopt;
+    // A composite opcode audits each reducer step: `before` is re-taken at
+    // every step boundary, because "revision moves iff content changes" is a
+    // per-reducer law (two real changes may net to no content change).
+    WorkspaceSnapshot before = state.Snapshot();
+    // Set for every reducer that reports one; the audit then proves a
+    // rejection left the authority untouched.
+    std::optional<Status> status;
 
     switch (opcode) {
       case 0:
-        state.AddSpace(SpaceSeed{space, ProfileFor(b),
-                                 "name-" + std::to_string(a % kPoolSize),
-                                 "icon-" + std::to_string(b % kPoolSize)},
-                       /*profile_exists=*/true);
+        status = state.CreateSpaceForViewport(
+            SpaceSeed{space, ProfileFor(b),
+                      "name-" + std::to_string(a % kPoolSize),
+                      "phosphor:circle"},
+            /*profile_exists=*/(a & 1) == 0, viewport, host);
         break;
       case 1:
-        state.RemoveSpace(space);
+        status = state.RemoveSpace(
+            space, (b & 2) ? std::vector<ViewportId>{viewport}
+                           : std::vector<ViewportId>{});
         break;
-      case 2:
-        state.RebindSpaceProfile(space, ProfileFor(b));
+      case 2: {
+        // The production rebind commit: the coordinator supplies the exact
+        // set of viewports showing or targeting the space.
+        std::vector<ViewportId> affected;
+        for (const ViewportRecord& record : before.viewports) {
+          if (record.committed_space_id == space ||
+              (record.pending &&
+               record.pending->token.target_space_id == space)) {
+            affected.push_back(record.id);
+          }
+        }
+        if ((a & 2) && !affected.empty()) {
+          affected.pop_back();
+        }
+        std::vector<ViewportId> unverified;
+        if ((b & 2) && !affected.empty()) {
+          unverified.push_back(affected.front());
+        }
+        status = state.CommitRebindSpaceProfile(space, ProfileFor(b), host,
+                                                affected, unverified);
         break;
+      }
       case 3: {
         const SpaceRecord* record = state.FindSpace(space);
-        state.BindHost(space, record ? record->profile_key : ProfileFor(b),
-                       HostHandle(1 + (a % 16)));
+        status = state.BindHost(
+            space, record ? record->profile_key : ProfileFor(b),
+            HostHandle(1 + (a % 16)));
         break;
       }
       case 4:
-        state.UnbindHost(space, HostHandle(1 + (b % 16)));
+        status = state.UnbindHost(space, HostHandle(1 + (b % 16)));
         break;
       case 5:
-        state.RegisterViewport(viewport);
+        status = state.RegisterViewport(viewport, /*sealed_ephemeral=*/a & 1);
         break;
       case 6:
-        state.UnregisterViewport(viewport);
+        status = state.UnregisterViewport(viewport);
         break;
       case 7:
-        state.SetFocusedViewport(viewport);
+        status = state.SetFocusedViewport(viewport);
         break;
-      case 21:
-        state.ClearFocusedViewport(viewport);
-        break;
-      case 22: {
-        // Claim transfer: take the selected claimant's whole presentation,
-        // make the selected pane active, and atomically install RemoteActive
-        // at the loser. Invalid/uncommitted winners are ordinary rejections.
-        const TabId selected_id = TabFor(a);
-        const ViewportRecord* winner = state.FindViewport(viewport);
-        const SpaceRecord* winner_space = state.CommittedSpace(viewport);
-        const ViewportRecord* claimant =
-            winner_space
-                ? state.DisplayingViewport(winner_space->profile_key,
-                                           selected_id)
-                : nullptr;
-        if (!claimant || !winner || claimant->id == viewport ||
-            !claimant->displayed) {
-          break;
-        }
-        const DisplayedTab* selected = nullptr;
-        for (const DisplayedTab* tab : claimant->all_displayed_tabs()) {
-          if (tab->tab_id == selected_id) {
-            selected = tab;
-          }
-        }
-        if (!selected) {
-          break;
-        }
-        DisplayedPresentation presentation = *claimant->displayed;
-        if (DisplayedSplit* split =
-                std::get_if<DisplayedSplit>(&presentation)) {
-          split->active_pane = split->panes[1].tab_id == selected_id ? 1 : 0;
-        }
-        const Status status = state.TransferDisplayedPresentation(
-            viewport, claimant->id, *selected, std::move(presentation));
-        CHECK(status == Status::kOk || status == Status::kNotFound ||
-              status == Status::kInvalidStage ||
-              status == Status::kClaimedByOtherViewport ||
-              status == Status::kStaleRequest);
-        break;
-      }
       case 8:
         state.BeginSelection(viewport, space);
         break;
@@ -147,20 +172,26 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         if (opcode == 9) {
           const SelectionStage stage = record->pending->stage;
           if (stage == SelectionStage::kLoadingProfile) {
-            state.AdvanceSelection(token, SelectionStage::kEnsuringHost);
+            status =
+                state.AdvanceSelection(token, SelectionStage::kEnsuringHost);
           } else if (stage == SelectionStage::kEnsuringHost) {
-            state.AdvanceSelection(token, SelectionStage::kReadyToAttach);
+            status =
+                state.AdvanceSelection(token, SelectionStage::kReadyToAttach);
           } else {
-            state.CommitSelection(token);
+            status = state.CommitSelectionWithPresentation(
+                token, PresentationFor(a, b));
           }
         } else if (opcode == 10) {
-          state.FailSelection(token);
+          status = state.FailSelection(token);
         } else {
           SelectionToken stale = token;
           stale.generation += 1 + (a % 7);
-          state.AdvanceSelection(stale, SelectionStage::kReadyToAttach);
-          state.CommitSelection(stale);
-          state.FailSelection(stale);
+          CHECK(state.AdvanceSelection(stale, SelectionStage::kReadyToAttach) !=
+                Status::kOk);
+          CHECK(state.CommitSelectionWithPresentation(
+                    stale, PresentationFor(a, b)) != Status::kOk);
+          CHECK(state.FailSelection(stale) != Status::kOk);
+          CHECK(state.Snapshot() == before);
         }
         break;
       }
@@ -169,51 +200,48 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         BeginSelectionResult old = state.BeginSelection(viewport, space);
         BeginSelectionResult current =
             state.BeginSelection(viewport, SpaceFor(a + 1));
-        if (old.token) {
+        if (old.token && current.token) {
+          const WorkspaceSnapshot superseded = state.Snapshot();
           state.AdvanceSelection(*old.token, SelectionStage::kEnsuringHost);
-          state.CommitSelection(*old.token);
+          state.CommitSelectionWithPresentation(*old.token, std::nullopt);
+          CHECK(state.Snapshot() == superseded);
         }
         if (current.token && (b & 1)) {
-          state.FailSelection(*current.token);
+          Audit(state, before, std::nullopt, opcode);
+          before = state.Snapshot();
+          status = state.FailSelection(*current.token);
         }
         break;
       }
       case 13:
-        state.Snapshot();
+        status = state.DegradePresentationToLanding(viewport,
+                                                    /*native_verified=*/a & 1);
         break;
       case 14: {
-        // Displayed-tab claim: set/clear a viewport's displayed tab (space
-        // host or favorites-host instance) and audit that a granted claim is
-        // exclusive, derivable, and mirrored into the per-space memory.
+        // Displayed-tab claim: a granted claim is exclusive, derivable, and
+        // mirrored into the per-space memory.
         const DisplayedTab tab{TabFor(a), /*is_favorite=*/(b & 4) != 0};
         if ((a & 3) == 0) {
-          state.SetDisplayedTab(viewport, std::nullopt);
-        } else {
-          const Status status = state.SetDisplayedTab(viewport, tab);
-          if (status == Status::kOk) {
-            const SpaceRecord* committed = state.CommittedSpace(viewport);
-            CHECK(committed);
-            const ViewportRecord* claimant =
-                state.DisplayingViewport(committed->profile_key, tab.tab_id);
-            CHECK(claimant && claimant->id == viewport);
-            const ViewportRecord* record = state.FindViewport(viewport);
-            CHECK(record && record->committed_space_id);
-            const DisplayedTab* memory = state.LastDisplayedForSpace(
-                viewport, *record->committed_space_id);
-            CHECK(memory && *memory == tab);
-          } else {
-            CHECK(status == Status::kNotFound ||
-                  status == Status::kInvalidStage ||
-                  status == Status::kClaimedByOtherViewport);
-          }
+          status = state.SetDisplayedTab(viewport, std::nullopt);
+          break;
+        }
+        status = state.SetDisplayedTab(viewport, tab);
+        if (*status == Status::kOk) {
+          const SpaceRecord* committed = state.CommittedSpace(viewport);
+          CHECK(committed);
+          const ViewportRecord* claimant =
+              state.DisplayingViewport(committed->profile_key, tab.tab_id);
+          CHECK(claimant && claimant->id == viewport);
+          const DisplayedTab* memory = state.LastDisplayedForSpace(
+              viewport, committed->id);
+          CHECK(memory && *memory == tab);
         }
         break;
       }
       case 15: {
-        // Split display: pane ids
-        // may collide (duplicate rejection) and active_pane may be out of
-        // range (bounds rejection). A granted split must claim BOTH panes
-        // and mirror the ACTIVE pane into the per-space memory.
+        // Split display: pane ids may collide and active_pane may be out of
+        // range. A granted split claims BOTH panes and remembers the ACTIVE
+        // pane.
         DisplayedSplit split;
         split.split_id = TabId("split-" + std::to_string(a % kPoolSize));
         split.panes[0] = DisplayedTab{TabFor(a), /*is_favorite=*/(b & 4) != 0};
@@ -221,8 +249,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             DisplayedTab{TabFor(a + b), /*is_favorite=*/(b & 8) != 0};
         split.active_pane =
             static_cast<int>(provider.ConsumeIntegral<uint8_t>() % 3);
-        const Status status = state.SetDisplayedSplit(viewport, split);
-        if (status == Status::kOk) {
+        status = state.SetDisplayedPresentation(viewport, split);
+        if (*status == Status::kOk) {
           const SpaceRecord* committed = state.CommittedSpace(viewport);
           CHECK(committed);
           for (const DisplayedTab& pane : split.panes) {
@@ -230,45 +258,83 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
                 state.DisplayingViewport(committed->profile_key, pane.tab_id);
             CHECK(claimant && claimant->id == viewport);
           }
-          const ViewportRecord* record = state.FindViewport(viewport);
-          CHECK(record && record->committed_space_id);
           const DisplayedTab* memory = state.LastDisplayedForSpace(
-              viewport, *record->committed_space_id);
+              viewport, committed->id);
           CHECK(memory && *memory == split.panes[split.active_pane]);
-        } else {
-          CHECK(status == Status::kNotFound ||
-                status == Status::kInvalidArgument ||
-                status == Status::kInvalidStage ||
-                status == Status::kClaimedByOtherViewport);
         }
         break;
       }
       case 16:
-        state.RenameSpace(space, "renamed-" + std::to_string(b % kPoolSize));
+        status =
+            state.RenameSpace(space, "renamed-" + std::to_string(b % kPoolSize));
         break;
       case 17:
-        state.SetSpaceIcon(space, "icon-" + std::to_string(b % kPoolSize));
+        status = state.SetSpaceIcon(
+            space, (b & 1) ? "phosphor:star" : "not-a-namespace:icon");
         break;
       case 18:
-        state.SetSpaceTheme(space, {"#112233", (b & 1) ? "#abcdef" : "#445566"},
-                            static_cast<double>(a) / 255.0, b % 2,
-                            static_cast<double>(b % 5) / 4.0);
+        status = state.SetSpaceTheme(
+            space, {"#112233", (b & 1) ? "#abcdef" : "#445566"},
+            static_cast<double>(a) / 255.0, b % 2,
+            static_cast<double>(b % 5) / 4.0);
         break;
-      case 19: {
-        const WorkspaceSnapshot snapshot = state.Snapshot();
-        if (!snapshot.spaces.empty()) {
-          state.ReorderSpace(space, b % snapshot.spaces.size());
+      case 19:
+        status = state.ReorderSpace(space, b % (before.spaces.size() + 1));
+        break;
+      case 20:
+        status = state.InitializeCatalog(
+            {SpaceSeed{SpaceFor(a), ProfileFor(a), "hydrated-a",
+                       "phosphor:circle"},
+             SpaceSeed{SpaceFor(a + 1), ProfileFor(b), "hydrated-b",
+                       "phosphor:square"}});
+        break;
+      case 21:
+        status = state.ClearFocusedViewport(viewport);
+        break;
+      case 22: {
+        // Claim transfer: take the claimant's whole presentation with the
+        // selected pane active. The loser's derived overlay must then name
+        // its remembered tab, now displayed by the winner.
+        const TabId selected_id = TabFor(a);
+        const SpaceRecord* winner_space = state.CommittedSpace(viewport);
+        const ViewportRecord* claimant =
+            winner_space
+                ? state.DisplayingViewport(winner_space->profile_key,
+                                           selected_id)
+                : nullptr;
+        if (!claimant || claimant->id == viewport || !claimant->displayed) {
+          break;
+        }
+        const ViewportId loser = claimant->id;
+        DisplayedPresentation presentation = *claimant->displayed;
+        DisplayedTab selected{selected_id, false};
+        for (const DisplayedTab* tab : claimant->all_displayed_tabs()) {
+          if (tab->tab_id == selected_id) {
+            selected = *tab;
+          }
+        }
+        if (DisplayedSplit* split =
+                std::get_if<DisplayedSplit>(&presentation)) {
+          split->active_pane = split->panes[1].tab_id == selected_id ? 1 : 0;
+        }
+        status = state.TransferDisplayedPresentation(
+            viewport, loser, selected, std::move(presentation));
+        if (*status == Status::kOk) {
+          const DisplayedTab* remote = state.RemoteActiveTab(loser);
+          CHECK(remote);
+          const ViewportRecord* displaying = state.DisplayingViewport(
+              winner_space->profile_key, remote->tab_id);
+          CHECK(displaying && displaying->id == viewport);
         }
         break;
       }
-      case 20:
-        state.InitializeCatalog(
-            {SpaceSeed{SpaceFor(a), ProfileFor(a), "hydrated-a", "a"},
-             SpaceSeed{SpaceFor(a + 1), ProfileFor(b), "hydrated-b", "b"}});
+      case 23:
+        status = state.CreateEphemeralSpaceForViewport(
+            space, ProfileFor(b), viewport, HostHandle(1 + (a % 16)),
+            PresentationFor(a, b));
         break;
     }
-    Audit(state);
+    Audit(state, before, status, opcode);
   }
-  Audit(state);
   return 0;
 }

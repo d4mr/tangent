@@ -252,6 +252,48 @@ PeekClickSnapshotFor(content::WebContents *contents,
 
 namespace {
 
+class PeekGrowthOrigin
+    : public content::WebContentsUserData<PeekGrowthOrigin> {
+public:
+  ~PeekGrowthOrigin() override = default;
+  const gfx::Rect &origin_in_screen() const { return origin_in_screen_; }
+
+private:
+  friend class content::WebContentsUserData<PeekGrowthOrigin>;
+  PeekGrowthOrigin(content::WebContents *contents, gfx::Rect origin_in_screen)
+      : content::WebContentsUserData<PeekGrowthOrigin>(*contents),
+        origin_in_screen_(origin_in_screen) {}
+
+  const gfx::Rect origin_in_screen_;
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(PeekGrowthOrigin);
+
+} // namespace
+
+void SetPeekGrowthOrigin(content::WebContents *peek_contents,
+                         std::optional<gfx::Rect> origin_in_screen) {
+  if (!peek_contents) {
+    return;
+  }
+  peek_contents->RemoveUserData(PeekGrowthOrigin::UserDataKey());
+  if (origin_in_screen) {
+    PeekGrowthOrigin::CreateForWebContents(peek_contents, *origin_in_screen);
+  }
+}
+
+std::optional<gfx::Rect> PeekGrowthOriginFor(
+    content::WebContents *peek_contents) {
+  const PeekGrowthOrigin *origin =
+      peek_contents ? PeekGrowthOrigin::FromWebContents(peek_contents)
+                    : nullptr;
+  return origin ? std::make_optional(origin->origin_in_screen())
+                : std::nullopt;
+}
+
+namespace {
+
 bool HandleNavigationFromPeek(content::WebContents *source,
                               const GURL &destination,
                               WindowOpenDisposition disposition,

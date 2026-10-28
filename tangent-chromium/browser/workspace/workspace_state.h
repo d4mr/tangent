@@ -14,8 +14,6 @@
 #include <vector>
 
 #include "base/types/strong_alias.h"
-#include "ui/gfx/geometry/point.h"
-#include "ui/gfx/geometry/rect.h"
 #include "tangent/browser/workspace/profile_key.h"
 
 namespace tangent::workspace {
@@ -93,12 +91,6 @@ struct PeekRecord {
   SavedId anchor_saved_id;
   TabId peek_tab_id;
   PeekHostHandle peek_host_incarnation{0};
-  // Carried from the opening intent, in SCREEN coordinates: the clicked LINK
-  // element's rect when the renderer reported it, else the click point as a
-  // zero-size rect. The Peek's growth animation replays from
-  // here on every reattach, so it survives parking instead of being a
-  // one-shot consumed at open.
-  std::optional<gfx::Rect> origin_in_screen;
 
   // The complete resource target this record names. Every caller that needs
   // one derives it here rather than re-listing the four fields in order --
@@ -240,19 +232,11 @@ struct DisplayedSplit {
                          const DisplayedSplit&) = default;
 };
 
-// The selected tab is attached to another viewport. This is a committed UI
-// presentation, but deliberately NOT a display claim: the losing viewport's
-// native island is empty and GPUI renders the bring-it-here overlay there.
-struct RemoteActive {
-  DisplayedTab tab;
-
-  friend bool operator==(const RemoteActive&, const RemoteActive&) = default;
-};
-
-// What a viewport presents: a single tab, a two-pane split, RemoteActive, or
-// (as std::nullopt at the ViewportRecord field) Landing.
-using DisplayedPresentation =
-    std::variant<DisplayedTab, DisplayedSplit, RemoteActive>;
+// What a viewport presents: a single tab, a two-pane split, or (as
+// std::nullopt at the ViewportRecord field) Landing. "Active in another
+// window" is not a presentation: it is derived from claims and memory by
+// WorkspaceState::RemoteActiveTab, so it cannot outlive the claim it names.
+using DisplayedPresentation = std::variant<DisplayedTab, DisplayedSplit>;
 
 struct ViewportRecord {
   ViewportId id;
@@ -285,13 +269,11 @@ struct ViewportRecord {
       NativePresentationVerification::kVerified;
 
   // The ACTIVE displayed tab: a Single's tab, or a Split's active pane.
-  // Null at Landing and RemoteActive (which has no native attachment or
-  // claim). This is what host activation, refresh preference, and memory
-  // semantics key on.
+  // Null at Landing. This is what host activation, refresh preference, and
+  // memory semantics key on.
   const DisplayedTab* active_displayed_tab() const;
-  const DisplayedTab* remote_active_tab() const;
   // Every CLAIMED displayed tab: 1 entry for Single, 2 for Split, empty at
-  // Landing and RemoteActive.
+  // Landing.
   // EVERY claim derivation must iterate ALL panes — display exclusivity
   // spans every pane Chromium considers visible together.
   std::vector<const DisplayedTab*> all_displayed_tabs() const;
@@ -305,6 +287,10 @@ struct WorkspaceSnapshot {
   std::vector<SpaceRecord> spaces;
   std::vector<ViewportRecord> viewports;
   std::vector<PeekRecord> peeks;
+  // Derived at snapshot time from claims and memory, never stored: every
+  // Landing viewport whose remembered tab for its committed space is now
+  // displayed by another viewport (the bring-it-here overlay).
+  std::map<ViewportId, DisplayedTab> remote_active;
 
   friend bool operator==(const WorkspaceSnapshot&,
                          const WorkspaceSnapshot&) = default;
@@ -356,10 +342,10 @@ class WorkspaceState {
   Status InitializeCatalog(std::vector<SpaceSeed> seeds);
   // `profile_exists` is an effect receipt from the profile adapter. A
   // nonempty directory key alone is never sufficient external validation.
-  Status AddSpace(SpaceSeed seed, bool profile_exists);
+  Status AddSpaceForTesting(SpaceSeed seed, bool profile_exists);
   // Convenience overload retained for browser-free tests and callers that do
   // not care about presentation metadata.
-  Status AddSpace(SpaceId space_id, ProfileKey profile_key);
+  Status AddSpaceForTesting(SpaceId space_id, ProfileKey profile_key);
   // Final commit for the create-space coordinator operation. The catalog row
   // and viewport Landing commitment enter one revision or neither enters.
   Status CreateSpaceForViewport(SpaceSeed seed,
@@ -390,7 +376,6 @@ class WorkspaceState {
   // this before releasing native presentations or retiring the old host.
   Status ValidateRebindSpaceProfile(const SpaceId& space_id,
                                     const ProfileKey& profile_key) const;
-  Status RebindSpaceProfile(const SpaceId& space_id, ProfileKey profile_key);
   // Atomic rebind commit used after the coordinator has obtained one checked
   // Landing presentation receipt for EVERY viewport that was showing or
   // targeting the Space. `affected_viewports` must be that complete exact set;
@@ -464,22 +449,9 @@ class WorkspaceState {
   Status SetDisplayedTab(const ViewportId& viewport_id,
                          std::optional<DisplayedTab> displayed);
 
-  // The Split setter. Validated:
-  // registered viewport, committed space, non-empty split identity,
-  // active_pane in {0, 1}, panes with distinct non-empty tab ids, and NEITHER
-  // pane displayed by another
-  // viewport (kClaimedByOtherViewport; the scan counts all panes of all
-  // other viewports). On success the ACTIVE pane is recorded in the
-  // per-space last-displayed memory — deliberately not a split-shaped entry:
-  // the split FACT lives in the host TabStripModel, so a remembered pane tab
-  // re-resolves the whole split at commit time (Phase 3.5). Setting the
-  // current value is an Ok no-op without a revision bump, like
-  // SetDisplayedTab.
-  Status SetDisplayedSplit(const ViewportId& viewport_id, DisplayedSplit split);
 
   // Unified validate-then-mutate entry for checked native replacement
-  // results. Accepts Landing (null), Single, or Split; RemoteActive is only
-  // produced by TransferDisplayedPresentation. Validation of the complete
+  // results. Accepts Landing (null), Single, or Split. Validation of the complete
   // value and every foreign claim finishes before any record is changed.
   Status SetDisplayedPresentation(
       const ViewportId& viewport_id,
@@ -495,8 +467,9 @@ class WorkspaceState {
   // `winner_viewport_id`. `winner_presentation` is the checked backend's
   // resolved Single/Split result and must contain `selected_tab`; when the
   // loser displays a Split it must be that same whole split. The winner gets
-  // the claim(s), the loser becomes RemoteActive{selected_tab}, both records
-  // change in one revision, and the loser's per-space memory is untouched.
+  // the claim(s), the loser becomes verified Landing, both records change in
+  // one revision, and the loser's per-space memory is untouched — which is
+  // exactly what RemoteActiveTab derives the loser's overlay from.
   Status TransferDisplayedPresentation(
       const ViewportId& winner_viewport_id,
       const ViewportId& loser_viewport_id,
@@ -520,7 +493,6 @@ class WorkspaceState {
   Status CommitSelectionWithPresentation(
       const SelectionToken& token,
       std::optional<DisplayedPresentation> presentation);
-  Status CommitSelection(const SelectionToken& token);
   Status FailSelection(const SelectionToken& token);
 
   const SpaceRecord* FindSpace(const SpaceId& space_id) const;
@@ -536,6 +508,11 @@ class WorkspaceState {
   // the same space.
   const ViewportRecord* DisplayingViewport(const ProfileKey& profile_key,
                                            const TabId& tab_id) const;
+  // "Active in another window": the tab a Landing viewport last displayed
+  // for its committed space, while another viewport displays it. Derived on
+  // every read from DisplayingViewport and the per-space memory, so no
+  // reducer has to clear it when the claimant moves on. Null otherwise.
+  const DisplayedTab* RemoteActiveTab(const ViewportId& viewport_id) const;
 
   // Peek's sole logical mutation gateway. Physical host/native effects are
   // performed and verified by the coordinator before these reducers commit.
@@ -572,10 +549,6 @@ class WorkspaceState {
       const ViewportId& viewport_id,
       const std::optional<SpaceId>& committed_space_id,
       const std::optional<DisplayedPresentation>& presentation) const;
-  // RemoteActive is valid only while another viewport holds the referenced
-  // claim. Presentation/teardown mutations clear orphan overlays to Landing
-  // (and apply Landing's existing memory erase) inside the same revision.
-  bool ClearOrphanedRemoteActive();
   void BumpRevision();
 
   std::map<SpaceId, SpaceRecord> spaces_;

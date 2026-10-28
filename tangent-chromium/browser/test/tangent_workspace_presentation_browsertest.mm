@@ -241,7 +241,7 @@ protected:
                                    Profile *profile) {
     const std::string profile_key = profile->GetBaseName().AsUTF8Unsafe();
     base::test::TestFuture<Status> added;
-    service_->AddSpace(space_id, profile_key, "Test space", "",
+    service_->AddSpaceForTesting(space_id, profile_key, "Test space", "",
                        /*theme_colors=*/{}, /*theme_grain=*/0.0,
                        /*theme_appearance=*/0,
                        /*theme_translucency=*/0.0, added.GetCallback());
@@ -3787,7 +3787,7 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const std::string secondary_space_id =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
   base::test::TestFuture<Status> secondary_added;
-  service_->AddSpace(secondary_space_id, secondary_profile_key,
+  service_->AddSpaceForTesting(secondary_space_id, secondary_profile_key,
                      "Second profile space", "", /*theme_colors=*/{},
                      /*theme_grain=*/0.0, /*theme_appearance=*/0,
                      /*theme_translucency=*/0.0, secondary_added.GetCallback());
@@ -3992,7 +3992,7 @@ IN_PROC_BROWSER_TEST_F(
       base::Uuid::GenerateRandomV4().AsLowercaseString();
 
   base::test::TestFuture<Status> secondary_added;
-  service_->AddSpace(secondary_space_id, secondary_profile_key,
+  service_->AddSpaceForTesting(secondary_space_id, secondary_profile_key,
                      "Saved projection neighbour", "",
                      /*theme_colors=*/{}, /*theme_grain=*/0.0,
                      /*theme_appearance=*/0, /*theme_translucency=*/0.0,
@@ -4081,7 +4081,7 @@ IN_PROC_BROWSER_TEST_F(
   const std::string space_id =
       base::Uuid::GenerateRandomV4().AsLowercaseString();
   base::test::TestFuture<Status> added;
-  service_->AddSpace(space_id, profile_key, "Existing profile space", "",
+  service_->AddSpaceForTesting(space_id, profile_key, "Existing profile space", "",
                      /*theme_colors=*/{}, /*theme_grain=*/0.0,
                      /*theme_appearance=*/0, /*theme_translucency=*/0.0,
                      added.GetCallback());

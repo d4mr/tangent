@@ -480,6 +480,24 @@ bool TangentSavedTabBridge::RemoveRow(const base::Uuid& space_id,
   return true;
 }
 
+bool TangentSavedTabBridge::CanRemoveSpaceFolder(
+    const base::Uuid& space_id) const {
+  return ready() && model_ && space_id.is_valid() &&
+         LookupSpaceFolder(space_id).state != LookupState::kConflict;
+}
+
+bool TangentSavedTabBridge::RemoveSpaceFolder(const base::Uuid& space_id) {
+  if (!CanRemoveSpaceFolder(space_id)) {
+    return false;
+  }
+  const FolderLookup lookup = LookupSpaceFolder(space_id);
+  if (lookup.state == LookupState::kFound) {
+    model_->Remove(lookup.node, bookmarks::metrics::BookmarkEditSource::kUser,
+                   FROM_HERE);
+  }
+  return LookupSpaceFolder(space_id).state == LookupState::kAbsent;
+}
+
 bool TangentSavedTabBridge::ReorderFavorite(const base::Uuid& saved_id,
                                             size_t to_index) {
   if (!ready() || !saved_id.is_valid() || !model_) {

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <ranges>
 #include <set>
 #include <utility>
 #include <variant>
@@ -68,6 +69,33 @@ void ClearCommittedPresentation(
   viewport.native_presentation_verification = native_verification;
 }
 
+// The shape of a presentation, independent of any state: non-empty ids, a
+// valid active pane, two distinct panes. Fills `claims` with the tabs it
+// would display. The one shape check every presentation reducer uses.
+Status ValidatePresentationShape(const DisplayedPresentation& presentation,
+                                 std::vector<const DisplayedTab*>* claims) {
+  if (const DisplayedTab* single = std::get_if<DisplayedTab>(&presentation)) {
+    if (IsEmpty(single->tab_id)) {
+      return Status::kInvalidArgument;
+    }
+    *claims = {single};
+    return Status::kOk;
+  }
+  if (const DisplayedSplit* split =
+          std::get_if<DisplayedSplit>(&presentation)) {
+    if (IsEmpty(split->split_id) ||
+        (split->active_pane != 0 && split->active_pane != 1) ||
+        IsEmpty(split->panes[0].tab_id) ||
+        IsEmpty(split->panes[1].tab_id) ||
+        split->panes[0].tab_id == split->panes[1].tab_id) {
+      return Status::kInvalidArgument;
+    }
+    *claims = {&split->panes[0], &split->panes[1]};
+    return Status::kOk;
+  }
+  return Status::kInvalidArgument;
+}
+
 }  // namespace
 
 const DisplayedTab* ViewportRecord::active_displayed_tab() const {
@@ -83,14 +111,6 @@ const DisplayedTab* ViewportRecord::active_displayed_tab() const {
   }
   // active_pane is setter/invariant-validated; index defensively anyway.
   return &split->panes[split->active_pane == 1 ? 1 : 0];
-}
-
-const DisplayedTab* ViewportRecord::remote_active_tab() const {
-  if (!displayed) {
-    return nullptr;
-  }
-  const RemoteActive* remote = std::get_if<RemoteActive>(&*displayed);
-  return remote ? &remote->tab : nullptr;
 }
 
 std::vector<const DisplayedTab*> ViewportRecord::all_displayed_tabs() const {
@@ -184,7 +204,7 @@ Status WorkspaceState::InitializeCatalog(std::vector<SpaceSeed> seeds) {
   return Status::kOk;
 }
 
-Status WorkspaceState::AddSpace(SpaceSeed seed, bool profile_exists) {
+Status WorkspaceState::AddSpaceForTesting(SpaceSeed seed, bool profile_exists) {
   if (IsEmpty(seed.id) || IsEmpty(seed.profile_key) || !profile_exists ||
       !IsValidTheme(seed)) {
     return Status::kInvalidArgument;
@@ -204,8 +224,8 @@ Status WorkspaceState::AddSpace(SpaceSeed seed, bool profile_exists) {
   return Status::kOk;
 }
 
-Status WorkspaceState::AddSpace(SpaceId space_id, ProfileKey profile_key) {
-  return AddSpace(SpaceSeed{std::move(space_id), std::move(profile_key)},
+Status WorkspaceState::AddSpaceForTesting(SpaceId space_id, ProfileKey profile_key) {
+  return AddSpaceForTesting(SpaceSeed{std::move(space_id), std::move(profile_key)},
                   /*profile_exists=*/true);
 }
 
@@ -287,41 +307,17 @@ Status WorkspaceState::CreateEphemeralSpaceForViewport(
   if (viewport.pending || viewport.committed_space_id) {
     return Status::kSpaceBusy;
   }
-  if (displayed &&
-      std::ranges::any_of(viewports_, [&](const auto& candidate) {
-        if (candidate.first == viewport_id) {
-          return false;
-        }
-        if (!candidate.second.committed_space_id) {
-          return false;
-        }
-        const SpaceRecord* candidate_space =
-            FindSpace(*candidate.second.committed_space_id);
-        if (!candidate_space ||
-            candidate_space->profile_key != profile_key) {
-          return false;
-        }
-        const std::vector<const DisplayedTab*> incoming =
-            std::visit([](const auto& value) {
-              std::vector<const DisplayedTab*> tabs;
-              using T = std::decay_t<decltype(value)>;
-              if constexpr (std::is_same_v<T, DisplayedTab>) {
-                tabs.push_back(&value);
-              } else if constexpr (std::is_same_v<T, DisplayedSplit>) {
-                tabs.push_back(&value.panes[0]);
-                tabs.push_back(&value.panes[1]);
-              }
-              return tabs;
-            }, *displayed);
-        const std::vector<const DisplayedTab*> existing =
-            candidate.second.all_displayed_tabs();
-        return std::ranges::any_of(incoming, [&](const DisplayedTab* tab) {
-          return std::ranges::any_of(existing, [&](const DisplayedTab* other) {
-            return tab->tab_id == other->tab_id;
-          });
-        });
-      })) {
-    return Status::kClaimedByOtherViewport;
+  if (displayed) {
+    std::vector<const DisplayedTab*> claims;
+    if (const Status shape = ValidatePresentationShape(*displayed, &claims);
+        shape != Status::kOk) {
+      return shape;
+    }
+    for (const DisplayedTab* tab : claims) {
+      if (DisplayingViewport(profile_key, tab->tab_id)) {
+        return Status::kClaimedByOtherViewport;
+      }
+    }
   }
 
   SpaceId committed_id = space_id;
@@ -361,6 +357,13 @@ Status WorkspaceState::RemoveSpace(
   if (space_it->second.lifetime == SpaceLifetime::kEphemeral) {
     return Status::kInvalidArgument;
   }
+  // The catalog never loses its last durable space. An empty durable catalog
+  // loads as "not first run", so every window would start with nothing to
+  // select.
+  if (std::ranges::count(spaces_ | std::views::values, SpaceLifetime::kDurable,
+                         &SpaceRecord::lifetime) <= 1) {
+    return Status::kInvalidArgument;
+  }
   const std::set<ViewportId> unverified(unverified_viewports.begin(),
                                         unverified_viewports.end());
   if (unverified.size() != unverified_viewports.size() ||
@@ -393,7 +396,6 @@ Status WorkspaceState::RemoveSpace(
   }
   spaces_.erase(space_it);
   std::erase(space_order_, space_id);
-  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -411,44 +413,6 @@ Status WorkspaceState::ValidateRebindSpaceProfile(
   if (it->second.lifetime == SpaceLifetime::kEphemeral) {
     return Status::kInvalidArgument;
   }
-  return Status::kOk;
-}
-
-Status WorkspaceState::RebindSpaceProfile(const SpaceId& space_id,
-                                          ProfileKey profile_key) {
-  const Status validation =
-      ValidateRebindSpaceProfile(space_id, profile_key);
-  if (validation != Status::kOk) {
-    return validation;
-  }
-  auto it = spaces_.find(space_id);
-  if (it->second.profile_key == profile_key) {
-    return Status::kOk;
-  }
-  // Transactional, mirroring RemoveSpace: the old-profile host cannot
-  // survive a rebind (a WebContents' BrowserContext is immutable), and any
-  // viewport presenting or targeting the space loses that claim — the
-  // caller re-selects explicitly. The coordinator retires the physical host.
-  if (it->second.host) {
-    space_by_host_.erase(*it->second.host);
-    it->second.host.reset();
-  }
-  for (auto& [viewport_id, viewport] : viewports_) {
-    if (viewport.committed_space_id == space_id) {
-      ClearCommittedPresentation(
-          viewport, NativePresentationVerification::kVerified);
-    }
-    if (viewport.pending &&
-        viewport.pending->token.target_space_id == space_id) {
-      viewport.pending.reset();
-    }
-    // Remembered tabs lived in the OLD profile's hosts (space host or the
-    // profile's favorites host); a rebind invalidates them wholesale.
-    viewport.last_displayed_by_space.erase(space_id);
-  }
-  it->second.profile_key = std::move(profile_key);
-  ClearOrphanedRemoteActive();
-  BumpRevision();
   return Status::kOk;
 }
 
@@ -490,7 +454,6 @@ Status WorkspaceState::CommitRebindSpaceProfile(
             ? NativePresentationVerification::kUnverified
             : NativePresentationVerification::kVerified;
   }
-  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -681,6 +644,11 @@ Status WorkspaceState::UnbindHost(const SpaceId& space_id,
   if (space_it == spaces_.end()) {
     return Status::kNotFound;
   }
+  if (space_it->second.lifetime == SpaceLifetime::kEphemeral) {
+    // An ephemeral space's host is its owner's own window; it is retired
+    // only with the owner (UnregisterViewport), never unbound alone.
+    return Status::kInvalidArgument;
+  }
   if (!space_it->second.host || *space_it->second.host != expected_host) {
     return Status::kStaleRequest;
   }
@@ -738,7 +706,6 @@ Status WorkspaceState::UnregisterViewport(
       other.last_displayed_by_space.erase(*ephemeral_space);
     }
   }
-  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -826,10 +793,6 @@ Status WorkspaceState::AdvanceSelection(const SelectionToken& token,
   return Status::kOk;
 }
 
-Status WorkspaceState::CommitSelection(const SelectionToken& token) {
-  return CommitSelectionWithPresentation(token, std::nullopt);
-}
-
 Status WorkspaceState::CommitSelectionWithPresentation(
     const SelectionToken& token,
     std::optional<DisplayedPresentation> presentation) {
@@ -860,7 +823,6 @@ Status WorkspaceState::CommitSelectionWithPresentation(
     viewport.last_displayed_by_space.erase(token.target_space_id);
   }
   viewport.pending.reset();
-  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -1084,7 +1046,6 @@ Status WorkspaceState::CommitPromotedPeek(
       *viewport.committed_space_id, promoted);
   viewport.native_presentation_verification =
       NativePresentationVerification::kVerified;
-  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -1096,12 +1057,6 @@ Status WorkspaceState::SetDisplayedTab(const ViewportId& viewport_id,
     presentation = DisplayedPresentation(std::move(*displayed));
   }
   return SetDisplayedPresentation(viewport_id, std::move(presentation));
-}
-
-Status WorkspaceState::SetDisplayedSplit(const ViewportId& viewport_id,
-                                         DisplayedSplit split) {
-  return SetDisplayedPresentation(
-      viewport_id, DisplayedPresentation(std::move(split)));
 }
 
 Status WorkspaceState::SetDisplayedPresentation(
@@ -1132,7 +1087,6 @@ Status WorkspaceState::SetDisplayedPresentation(
     // Landing has no remembered target for this space.
     viewport.last_displayed_by_space.erase(*viewport.committed_space_id);
   }
-  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -1160,7 +1114,6 @@ Status WorkspaceState::DegradePresentationToLanding(
   viewport.native_presentation_verification =
       native_verified ? NativePresentationVerification::kVerified
                       : NativePresentationVerification::kUnverified;
-  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -1179,25 +1132,9 @@ Status WorkspaceState::ValidateDisplayedPresentation(
   // of the viewport's commitment state (argument validity is
   // state-independent, and callers/tests rely on that precedence).
   std::vector<const DisplayedTab*> claims;
-  if (const DisplayedTab* single =
-          std::get_if<DisplayedTab>(&*presentation)) {
-    if (IsEmpty(single->tab_id)) {
-      return Status::kInvalidArgument;
-    }
-    claims.push_back(single);
-  } else if (const DisplayedSplit* split =
-                 std::get_if<DisplayedSplit>(&*presentation)) {
-    if (IsEmpty(split->split_id) ||
-        (split->active_pane != 0 && split->active_pane != 1) ||
-        IsEmpty(split->panes[0].tab_id) ||
-        IsEmpty(split->panes[1].tab_id) ||
-        split->panes[0].tab_id == split->panes[1].tab_id) {
-      return Status::kInvalidArgument;
-    }
-    claims = {&split->panes[0], &split->panes[1]};
-  } else {
-    // RemoteActive is created only by the two-viewport transfer operation.
-    return Status::kInvalidArgument;
+  if (const Status shape = ValidatePresentationShape(*presentation, &claims);
+      shape != Status::kOk) {
+    return shape;
   }
 
   if (!committed_space_id) {
@@ -1300,11 +1237,11 @@ Status WorkspaceState::TransferDisplayedPresentation(
   winner.last_displayed_by_space.insert_or_assign(
       *winner.committed_space_id, winner_active);
   // Transfer does not rewrite the losing viewport's per-space memory. Its
-  // last real display remains remembered exactly as before the transfer.
-  loser.displayed = DisplayedPresentation(RemoteActive{selected_tab});
+  // last real display remains remembered exactly as before the transfer,
+  // and RemoteActiveTab derives the bring-it-here overlay from it.
+  loser.displayed.reset();
   loser.native_presentation_verification =
       NativePresentationVerification::kVerified;
-  ClearOrphanedRemoteActive();
   BumpRevision();
   return Status::kOk;
 }
@@ -1334,7 +1271,30 @@ WorkspaceSnapshot WorkspaceState::Snapshot() const {
   for (const auto& [anchor, peek] : peeks_) {
     snapshot.peeks.push_back(peek);
   }
+  for (const auto& [viewport_id, viewport] : viewports_) {
+    if (const DisplayedTab* remote = RemoteActiveTab(viewport_id)) {
+      snapshot.remote_active.emplace(viewport_id, *remote);
+    }
+  }
   return snapshot;
+}
+
+const DisplayedTab* WorkspaceState::RemoteActiveTab(
+    const ViewportId& viewport_id) const {
+  const ViewportRecord* viewport = FindViewport(viewport_id);
+  if (!viewport || viewport->displayed || !viewport->committed_space_id) {
+    return nullptr;
+  }
+  const SpaceRecord* committed = FindSpace(*viewport->committed_space_id);
+  const auto remembered =
+      viewport->last_displayed_by_space.find(*viewport->committed_space_id);
+  if (!committed || remembered == viewport->last_displayed_by_space.end()) {
+    return nullptr;
+  }
+  const ViewportRecord* displaying =
+      DisplayingViewport(committed->profile_key, remembered->second.tab_id);
+  return displaying && displaying->id != viewport_id ? &remembered->second
+                                                     : nullptr;
 }
 
 bool WorkspaceState::CheckInvariants(std::string* error) const {
@@ -1435,27 +1395,6 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
         if (split->panes[0].tab_id == split->panes[1].tab_id) {
           return fail("split panes not distinct");
         }
-      } else if (const RemoteActive* remote =
-                     std::get_if<RemoteActive>(&*viewport.displayed)) {
-        if (IsEmpty(remote->tab.tab_id)) {
-          return fail("empty remote-active tab id");
-        }
-        const SpaceRecord* committed =
-            FindSpace(*viewport.committed_space_id);
-        if (!committed) {
-          return fail("remote-active committed space missing");
-        }
-        const ViewportRecord* displaying =
-            DisplayingViewport(committed->profile_key, remote->tab.tab_id);
-        const bool same_displayed_tab =
-            displaying && std::ranges::any_of(
-                              displaying->all_displayed_tabs(),
-                              [&remote](const DisplayedTab* tab) {
-                                return *tab == remote->tab;
-                              });
-        if (!same_displayed_tab || displaying->id == viewport_id) {
-          return fail("remote-active tab has no other displaying viewport");
-        }
       }
       // Exclusivity counts ALL panes: a split claims both tabs.
       for (const DisplayedTab* tab : viewport.all_displayed_tabs()) {
@@ -1554,10 +1493,6 @@ bool WorkspaceState::CheckInvariants(std::string* error) const {
           return fail("Peek tab appears in ordinary display claim");
         }
       }
-      if (const DisplayedTab* remote = viewport.remote_active_tab();
-          remote && remote->tab_id == peek.peek_tab_id) {
-        return fail("Peek tab appears in RemoteActive");
-      }
       for (const auto& [space_id, remembered] :
            viewport.last_displayed_by_space) {
         if (remembered.tab_id == peek.peek_tab_id) {
@@ -1573,39 +1508,6 @@ bool WorkspaceState::TokenIsCurrent(const SelectionToken& token) const {
   auto it = viewports_.find(token.viewport_id);
   return it != viewports_.end() && it->second.pending &&
          it->second.pending->token == token;
-}
-
-bool WorkspaceState::ClearOrphanedRemoteActive() {
-  bool changed = false;
-  for (auto& [viewport_id, viewport] : viewports_) {
-    const DisplayedTab* remote = viewport.remote_active_tab();
-    if (!remote) {
-      continue;
-    }
-    const SpaceRecord* committed =
-        viewport.committed_space_id
-            ? FindSpace(*viewport.committed_space_id)
-            : nullptr;
-    const ViewportRecord* displaying =
-        committed
-            ? DisplayingViewport(committed->profile_key, remote->tab_id)
-            : nullptr;
-    const bool same_displayed_tab =
-        displaying && std::ranges::any_of(
-                          displaying->all_displayed_tabs(),
-                          [remote](const DisplayedTab* tab) {
-                            return *tab == *remote;
-                          });
-    if (same_displayed_tab && displaying->id != viewport_id) {
-      continue;
-    }
-    viewport.displayed.reset();
-    if (viewport.committed_space_id) {
-      viewport.last_displayed_by_space.erase(*viewport.committed_space_id);
-    }
-    changed = true;
-  }
-  return changed;
 }
 
 void WorkspaceState::BumpRevision() {

@@ -139,11 +139,11 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
     ASSERT_TRUE(saved_->ready());
   }
 
-  void AddSpace(const std::string& space_id,
+  void AddSpaceForTesting(const std::string& space_id,
                 const std::string& name,
                 const std::string& icon) {
     base::test::TestFuture<Status> result;
-    service_->AddSpace(space_id, profile_key_, name, icon,
+    service_->AddSpaceForTesting(space_id, profile_key_, name, icon,
                        /*theme_colors=*/{}, /*theme_grain=*/0.0,
                        /*theme_appearance=*/0,
                        /*theme_translucency=*/0.0, result.GetCallback());
@@ -352,7 +352,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
                        PRE_CatalogRoundTripsAdversarialValues) {
   const std::vector<AdversarialSpaceCase> cases = AdversarialSpaceCases();
   for (const AdversarialSpaceCase& entry : cases) {
-    AddSpace(entry.id, "before restart", "phosphor:circle");
+    AddSpaceForTesting(entry.id, "before restart", "phosphor:circle");
     // Every adversarial value goes through rename, the production transaction
     // it would arrive by.
     RenameSpace(entry.id, entry.name);
@@ -419,8 +419,8 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
                        PRE_SavedRowsAndFavoritesRoundTripExact) {
-  AddSpace(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
-  AddSpace(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  AddSpaceForTesting(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
   const base::Uuid first_space = base::Uuid::ParseLowercase(kFirstSpaceId);
   const base::Uuid second_space = base::Uuid::ParseLowercase(kSecondSpaceId);
 
@@ -535,8 +535,8 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   // condition is therefore not a startup preference: every tab must have a
   // committed NavigationEntry before PRE_ exits. AddTab waits for that exact
   // receipt; the session parser discards a tab with no persisted navigation.
-  AddSpace(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
-  AddSpace(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
+  AddSpaceForTesting(kFirstSpaceId, kFirstSpaceName, kFirstSpaceIcon);
+  AddSpaceForTesting(kSecondSpaceId, kSecondSpaceName, kSecondSpaceIcon);
   Browser* first_host = CreateAndBindHost(kFirstSpaceId);
   Browser* second_host = CreateAndBindHost(kSecondSpaceId);
   ASSERT_NE(first_host, nullptr);

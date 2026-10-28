@@ -146,7 +146,7 @@ public:
   void FailNextReplaceForTesting();
   void FailNextReplaceAndDetachForTesting();
   void FailNextHostTabMoveAfterInsertForTesting();
-  void AddSpace(const std::string &space_id, const std::string &profile_key,
+  void AddSpaceForTesting(const std::string &space_id, const std::string &profile_key,
                 const std::string &name, const std::string &icon,
                 std::vector<std::string> theme_colors = {},
                 double theme_grain = 0.0, int theme_appearance = 0,
@@ -216,10 +216,10 @@ public:
                           const std::string &space_id,
                           SelectionCallback callback = {});
 
-  // Per-viewport tab selection:
-  // checked native attach of the tab to this viewport's island, recorded as
-  // the viewport's displayed tab. A tab displayed by another viewport
-  // transfers to this one and leaves RemoteActive at the loser. When the
+  // Per-viewport tab selection: checked native attach of the tab to this
+  // viewport's island, recorded as the viewport's displayed tab. A tab
+  // displayed by another viewport transfers to this one and leaves the loser at
+  // Landing, where the derived bring-it-here overlay names it. When the
   // viewport is focused, the host model activates the tab.
   void SelectTab(const std::string &viewport_id, workspace::TabTarget target,
                  TabSelectionCallback callback = {});
@@ -281,14 +281,14 @@ public:
                                const std::string &space_id,
                                Browser *space_browser) const;
 
-  // Per-viewport displayed tab (multi-window same-space). DisplayedTabId is
-  // the recorded product fact (may be empty when unset). DisplayedContents
-  // resolves it in the committed space host's model — or, for a favorite
-  // display, in the profile's favorites host: a recorded-but-vanished tab fails closed (nullptr, until
-  // the next refresh re-resolves); an UNSET displayed tab falls back to the
-  // space host's active tab (restore does not persist displayed tabs).
-  // DisplayingViewportId returns the viewport currently displaying the
-  // profile-scoped runtime identity (`profile_key`, `tab_id`), or empty.
+  // Per-viewport displayed tab (multi-window same-space). DisplayedTabId is the
+  // recorded product fact (may be empty when unset). DisplayedContents resolves
+  // it in the committed space host's model — or, for a favorite display, in the
+  // profile's favorites host: a recorded-but-vanished tab fails closed
+  // (nullptr, until the next refresh re-resolves), and a Landing viewport
+  // presents nothing (never the host's active tab, which another viewport may
+  // present). DisplayingViewportId returns the viewport currently displaying
+  // the profile-scoped runtime identity (`profile_key`, `tab_id`), or empty.
   std::string DisplayedTabId(const std::string &viewport_id) const;
   bool DisplayedTabIsFavorite(const std::string &viewport_id) const;
   content::WebContents *DisplayedContents(const std::string &viewport_id) const;

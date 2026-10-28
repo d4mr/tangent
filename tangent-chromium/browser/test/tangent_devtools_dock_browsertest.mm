@@ -85,7 +85,7 @@ class TangentDevToolsDockTest : public TangentBrowserTestBase {
   Browser* AddBoundSpace(const std::string& space_id) {
     CHECK(service_) << "SetUpOnMainThread failed before the body ran";
     base::test::TestFuture<Status> added;
-    service_->AddSpace(space_id, profile_key_, "DevTools space", "",
+    service_->AddSpaceForTesting(space_id, profile_key_, "DevTools space", "",
                        /*theme_colors=*/{}, /*theme_grain=*/0.0,
                        /*theme_appearance=*/0,
                        /*theme_translucency=*/0.0, added.GetCallback());

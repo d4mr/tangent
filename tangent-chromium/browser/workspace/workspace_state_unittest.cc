@@ -59,6 +59,21 @@ void ExpectValid(const WorkspaceState& state) {
   EXPECT_TRUE(state.CheckInvariants(&error)) << error;
 }
 
+// The production rebind commit with the complete affected set it requires.
+Status Rebind(WorkspaceState& state,
+              const SpaceId& space,
+              ProfileKey profile) {
+  std::vector<ViewportId> affected;
+  for (const ViewportRecord& viewport : state.Snapshot().viewports) {
+    if (viewport.committed_space_id == space ||
+        (viewport.pending && viewport.pending->token.target_space_id == space)) {
+      affected.push_back(viewport.id);
+    }
+  }
+  return state.CommitRebindSpaceProfile(space, std::move(profile),
+                                        std::nullopt, affected, {});
+}
+
 SelectionToken BeginAndReady(WorkspaceState& state,
                              const ViewportId& viewport,
                              const SpaceId& space) {
@@ -210,7 +225,7 @@ TEST(WorkspaceStateTest, InvalidThemeShapesAreRejectedWithoutMutation) {
 
 TEST(WorkspaceStateTest, AddSpaceRequiresProfileExistenceReceipt) {
   WorkspaceState state;
-  EXPECT_EQ(state.AddSpace(Seed(1, 1, "Rejected"),
+  EXPECT_EQ(state.AddSpaceForTesting(Seed(1, 1, "Rejected"),
                            /*profile_exists=*/false),
             Status::kInvalidArgument);
   EXPECT_TRUE(state.Snapshot().spaces.empty());
@@ -243,8 +258,8 @@ TEST(WorkspaceStateTest, CreateSpaceAndViewportCommitShareOneRevision) {
 
 TEST(WorkspaceStateTest, HostBindingIsOneToOneAndProfileChecked) {
   WorkspaceState state;
-  EXPECT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  EXPECT_EQ(state.AddSpace(Space(2), Profile(2)), Status::kOk);
+  EXPECT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  EXPECT_EQ(state.AddSpaceForTesting(Space(2), Profile(2)), Status::kOk);
 
   EXPECT_EQ(state.BindHost(Space(1), Profile(2), HostHandle(1)),
             Status::kProfileMismatch);
@@ -294,16 +309,16 @@ TEST(WorkspaceStateTest, MultipleViewportsMayCommitTheSameSpace) {
   // Multi-window same-space: spaces are not exclusively claimed. Two viewports
   // commit the same space concurrently.
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
 
   SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
   EXPECT_EQ(state.BeginSelection(Viewport(2), Space(1)).status, Status::kOk);
-  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(first, std::nullopt), Status::kOk);
 
   SelectionToken second = BeginAndReady(state, Viewport(2), Space(1));
-  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(second, std::nullopt), Status::kOk);
   EXPECT_EQ(state.CommittedSpace(Viewport(1))->id, Space(1));
   EXPECT_EQ(state.CommittedSpace(Viewport(2))->id, Space(1));
   ExpectValid(state);
@@ -312,8 +327,8 @@ TEST(WorkspaceStateTest, MultipleViewportsMayCommitTheSameSpace) {
 TEST(WorkspaceStateTest,
      AtomicSelectionRejectsInvalidSplitAndForeignClaimWithoutMutation) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
 
@@ -348,7 +363,7 @@ TEST(WorkspaceStateTest,
 TEST(WorkspaceStateTest,
      AtomicSelectionCommitsSpaceAndPresentationInOneRevision) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
   const uint64_t before_revision = state.revision();
@@ -379,7 +394,7 @@ TEST(WorkspaceStateTest,
 
 TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
 
@@ -392,9 +407,9 @@ TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
             Status::kInvalidArgument);
 
   SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(first, std::nullopt), Status::kOk);
   SelectionToken second = BeginAndReady(state, Viewport(2), Space(1));
-  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(second, std::nullopt), Status::kOk);
 
   EXPECT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-1")), Status::kOk);
   EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1"))->id,
@@ -428,13 +443,13 @@ TEST(WorkspaceStateTest, DisplayedTabClaimIsDerivedAndExclusive) {
 
 TEST(WorkspaceStateTest, DisplayedTabClaimsUseProfileScopedRuntimeIdentity) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(2)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(2)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
-  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(1), Space(1))),
+  ASSERT_EQ(state.CommitSelectionWithPresentation(BeginAndReady(state, Viewport(1), Space(1)), std::nullopt),
             Status::kOk);
-  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(2), Space(2))),
+  ASSERT_EQ(state.CommitSelectionWithPresentation(BeginAndReady(state, Viewport(2), Space(2)), std::nullopt),
             Status::kOk);
 
   // The same durable UUID may materialize once in each profile. The second
@@ -459,13 +474,13 @@ TEST(WorkspaceStateTest, DisplayedSplitClaimsBothPanes) {
   // A Split presentation claims EVERY pane — display exclusivity spans every
   // pane Chromium considers visible together.
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(token), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(token, std::nullopt), Status::kOk);
 
   ASSERT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
                              /*active_pane=*/1)),
       Status::kOk);
@@ -500,18 +515,18 @@ TEST(WorkspaceStateTest, DisplayedSplitClaimsBothPanes) {
 
 TEST(WorkspaceStateTest, DisplayedSplitPaneClaimsAreExclusiveBothDirections) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
   SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(first, std::nullopt), Status::kOk);
   SelectionToken second = BeginAndReady(state, Viewport(2), Space(1));
-  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(second, std::nullopt), Status::kOk);
 
   // Split-then-single: a split claims both panes, so another viewport can
   // display NEITHER pane — regardless of host kind.
   ASSERT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
       Status::kOk);
   EXPECT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-1")),
@@ -522,12 +537,12 @@ TEST(WorkspaceStateTest, DisplayedSplitPaneClaimsAreExclusiveBothDirections) {
             Status::kClaimedByOtherViewport);
   // Split-then-split: a foreign split may not take either claimed pane.
   EXPECT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(2), Split("split-2", SpaceTab("tab-2"), SpaceTab("tab-3"))),
       Status::kClaimedByOtherViewport);
   // An unclaimed pair is fine.
   EXPECT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(2), Split("split-2", SpaceTab("tab-3"), SpaceTab("tab-4"))),
       Status::kOk);
   ExpectValid(state);
@@ -538,11 +553,11 @@ TEST(WorkspaceStateTest, DisplayedSplitPaneClaimsAreExclusiveBothDirections) {
   ASSERT_EQ(state.SetDisplayedTab(Viewport(2), std::nullopt), Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-2")), Status::kOk);
   EXPECT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
       Status::kClaimedByOtherViewport);
   EXPECT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("split-1", SpaceTab("tab-2"), SpaceTab("tab-1"))),
       Status::kClaimedByOtherViewport);
   // The rejected split left no partial claim behind.
@@ -552,47 +567,47 @@ TEST(WorkspaceStateTest, DisplayedSplitPaneClaimsAreExclusiveBothDirections) {
 
 TEST(WorkspaceStateTest, DisplayedSplitValidatesPanesAndActivePane) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
 
   // Unregistered viewport / no committed space fail like SetDisplayedTab.
   EXPECT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(9), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
       Status::kNotFound);
   EXPECT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"))),
       Status::kInvalidStage);
 
   SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(token), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(token, std::nullopt), Status::kOk);
 
   // Empty host split identity rejected.
   EXPECT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("", SpaceTab("tab-1"), SpaceTab("tab-2"))),
       Status::kInvalidArgument);
   // Duplicate panes rejected — a split of a tab with itself is not a thing.
   EXPECT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-1"))),
       Status::kInvalidArgument);
   // Empty pane ids rejected.
-  EXPECT_EQ(state.SetDisplayedSplit(
+  EXPECT_EQ(state.SetDisplayedPresentation(
                 Viewport(1), Split("split-1", SpaceTab(""), SpaceTab("tab-2"))),
             Status::kInvalidArgument);
-  EXPECT_EQ(state.SetDisplayedSplit(
+  EXPECT_EQ(state.SetDisplayedPresentation(
                 Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab(""))),
             Status::kInvalidArgument);
   // active_pane out of range rejected.
   EXPECT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
                              /*active_pane=*/2)),
       Status::kInvalidArgument);
   EXPECT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
                              /*active_pane=*/-1)),
       Status::kInvalidArgument);
@@ -604,21 +619,21 @@ TEST(WorkspaceStateTest, DisplayedSplitValidatesPanesAndActivePane) {
 
 TEST(WorkspaceStateTest, EqualDisplayedSplitReSetIsNoOpWithoutRevisionBump) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(token), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(token, std::nullopt), Status::kOk);
 
   const DisplayedSplit split =
       Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"), /*active_pane=*/0);
-  ASSERT_EQ(state.SetDisplayedSplit(Viewport(1), split), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedPresentation(Viewport(1), split), Status::kOk);
   const uint64_t revision = state.revision();
-  EXPECT_EQ(state.SetDisplayedSplit(Viewport(1), split), Status::kOk);
+  EXPECT_EQ(state.SetDisplayedPresentation(Viewport(1), split), Status::kOk);
   EXPECT_EQ(state.revision(), revision);
 
   // Any component change IS a change: flipping the active pane re-sets (and
   // re-records the new active pane in the per-space memory).
-  EXPECT_EQ(state.SetDisplayedSplit(
+  EXPECT_EQ(state.SetDisplayedPresentation(
                 Viewport(1), Split("split-1", SpaceTab("tab-1"),
                                    SpaceTab("tab-2"), /*active_pane=*/1)),
             Status::kOk);
@@ -636,17 +651,17 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
   // teardown paths (space removal / profile rebind) clear split
   // presentations like single ones.
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
   SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(first, std::nullopt), Status::kOk);
   SelectionToken second = BeginAndReady(state, Viewport(2), Space(2));
-  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(second, std::nullopt), Status::kOk);
 
   ASSERT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("split-1", SpaceTab("tab-1"), Favorite("fav-1"))),
       Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-2")), Status::kOk);
@@ -655,7 +670,7 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
   // Committing another space clears the split presentation (and releases
   // both claims) exactly like a single display.
   SelectionToken third = BeginAndReady(state, Viewport(1), Space(2));
-  ASSERT_EQ(state.CommitSelection(third), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(third, std::nullopt), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
   EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1")), nullptr);
   EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("fav-1")), nullptr);
@@ -663,7 +678,7 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
 
   // Space removal retires a split presentation atomically.
   ASSERT_EQ(
-      state.SetDisplayedSplit(
+      state.SetDisplayedPresentation(
           Viewport(1), Split("split-2", SpaceTab("tab-3"), SpaceTab("tab-4"))),
       Status::kOk);
   ASSERT_EQ(state.RemoveSpace(Space(2)), Status::kOk);
@@ -674,19 +689,19 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
 }
 
 TEST(WorkspaceStateTest,
-     RemoteActiveHasNoClaimAndTransferPreservesLoserMemory) {
+     RemoteActiveIsDerivedAndTransferPreservesLoserMemory) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
-  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(1), Space(1))),
+  ASSERT_EQ(state.CommitSelectionWithPresentation(BeginAndReady(state, Viewport(1), Space(1)), std::nullopt),
             Status::kOk);
-  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(2), Space(1))),
+  ASSERT_EQ(state.CommitSelectionWithPresentation(BeginAndReady(state, Viewport(2), Space(1)), std::nullopt),
             Status::kOk);
   const DisplayedSplit split =
       Split("split-1", SpaceTab("tab-1"), SpaceTab("tab-2"),
             /*active_pane=*/0);
-  ASSERT_EQ(state.SetDisplayedSplit(Viewport(1), split), Status::kOk);
+  ASSERT_EQ(state.SetDisplayedPresentation(Viewport(1), split), Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-3")), Status::kOk);
   const DisplayedTab loser_memory =
       *state.LastDisplayedForSpace(Viewport(1), Space(1));
@@ -699,9 +714,13 @@ TEST(WorkspaceStateTest,
             Status::kOk);
 
   EXPECT_EQ(state.revision(), revision + 1);
-  EXPECT_EQ(state.FindViewport(Viewport(1))->displayed,
-            DisplayedPresentation(RemoteActive{SpaceTab("tab-2")}));
-  EXPECT_TRUE(state.FindViewport(Viewport(1))->all_displayed_tabs().empty());
+  // The loser holds nothing; "active in another window" is derived from
+  // its own memory being displayed by the winner.
+  EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
+  ASSERT_NE(state.RemoteActiveTab(Viewport(1)), nullptr);
+  EXPECT_EQ(*state.RemoteActiveTab(Viewport(1)), loser_memory);
+  EXPECT_EQ(state.Snapshot().remote_active.at(Viewport(1)), loser_memory);
+  EXPECT_EQ(state.RemoteActiveTab(Viewport(2)), nullptr);
   EXPECT_EQ(*state.LastDisplayedForSpace(Viewport(1), Space(1)), loser_memory);
   EXPECT_EQ(state.DisplayingViewport(Profile(1), TabId("tab-1"))->id,
             Viewport(2));
@@ -709,10 +728,12 @@ TEST(WorkspaceStateTest,
             Viewport(2));
   ExpectValid(state);
 
-  // When the sole claimant leaves, RemoteActive can no longer satisfy its
-  // invariant and resolves to Landing inside that same mutation.
+  // When the claimant leaves the remembered tab, the derivation reads
+  // Landing in that same mutation; there is nothing stored to orphan.
   ASSERT_EQ(state.SetDisplayedTab(Viewport(2), SpaceTab("tab-3")), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
+  EXPECT_EQ(state.RemoteActiveTab(Viewport(1)), nullptr);
+  EXPECT_FALSE(state.Snapshot().remote_active.contains(Viewport(1)));
   ExpectValid(state);
 }
 
@@ -721,12 +742,12 @@ TEST(WorkspaceStateTest, PerSpaceMemoryFollowsDisplayedTab) {
   // clear erases it; commits keep the OLD space's entry so returning to that
   // space can consult it.
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
 
   SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(first, std::nullopt), Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(1), Favorite("fav-1")), Status::kOk);
   const DisplayedTab* memory =
       state.LastDisplayedForSpace(Viewport(1), Space(1));
@@ -735,7 +756,7 @@ TEST(WorkspaceStateTest, PerSpaceMemoryFollowsDisplayedTab) {
 
   // Committing space 2 clears the displayed tab but keeps space 1's memory.
   SelectionToken second = BeginAndReady(state, Viewport(1), Space(2));
-  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(second, std::nullopt), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
   memory = state.LastDisplayedForSpace(Viewport(1), Space(1));
   ASSERT_NE(memory, nullptr);
@@ -764,14 +785,14 @@ TEST(WorkspaceStateTest, PerSpaceMemoryFollowsDisplayedTab) {
 
 TEST(WorkspaceStateTest, ProfileRebindPurgesSpaceMemory) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(token), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(token, std::nullopt), Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(1), Favorite("fav-1")), Status::kOk);
 
   // Remembered tabs lived in the old profile's hosts; the rebind drops them.
-  ASSERT_EQ(state.RebindSpaceProfile(Space(1), Profile(2)), Status::kOk);
+  ASSERT_EQ(Rebind(state, Space(1), Profile(2)), Status::kOk);
   EXPECT_EQ(state.LastDisplayedForSpace(Viewport(1), Space(1)), nullptr);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
   ExpectValid(state);
@@ -779,34 +800,34 @@ TEST(WorkspaceStateTest, ProfileRebindPurgesSpaceMemory) {
 
 TEST(WorkspaceStateTest, CommitAndSpaceTransactionsClearDisplayedTab) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
 
   SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(first, std::nullopt), Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-1")), Status::kOk);
 
   // Committing another space clears the (previous space's) displayed tab;
   // the coordinator records the freshly resolved one right after commit.
   SelectionToken second = BeginAndReady(state, Viewport(1), Space(2));
-  ASSERT_EQ(state.CommitSelection(second), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(second, std::nullopt), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
 
   ASSERT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-2")), Status::kOk);
-  ASSERT_EQ(state.RebindSpaceProfile(Space(2), Profile(2)), Status::kOk);
+  ASSERT_EQ(Rebind(state, Space(2), Profile(2)), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->displayed.has_value());
   ExpectValid(state);
 }
 
 TEST(WorkspaceStateTest, FailurePreservesPreviousCommit) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
 
   SelectionToken first = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(first), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(first, std::nullopt), Status::kOk);
   SelectionToken second = BeginAndReady(state, Viewport(1), Space(2));
   ASSERT_EQ(state.FailSelection(second), Status::kOk);
 
@@ -819,8 +840,8 @@ TEST(WorkspaceStateTest, FailurePreservesPreviousCommit) {
 
 TEST(WorkspaceStateTest, SupersededAndDestroyedViewportTokensStayStale) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
 
   SelectionToken old = *state.BeginSelection(Viewport(1), Space(1)).token;
@@ -841,7 +862,7 @@ TEST(WorkspaceStateTest, SupersededAndDestroyedViewportTokensStayStale) {
 TEST(WorkspaceStateTest,
      EphemeralSpaceIsOwnedByOneViewportAndDiesWithIt) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2), /*sealed_ephemeral=*/true),
             Status::kOk);
@@ -869,6 +890,10 @@ TEST(WorkspaceStateTest,
   EXPECT_EQ(state.SetSpaceTheme(Space(2), {"#ffffff"}, 0.0, 0, 0.0),
             Status::kInvalidArgument);
   EXPECT_EQ(state.RemoveSpace(Space(2)), Status::kInvalidArgument);
+  // The host is the owner's own window and dies only with it (unbinding would
+  // leave a hostless ephemeral space).
+  EXPECT_EQ(state.UnbindHost(Space(2), HostHandle(8)),
+            Status::kInvalidArgument);
 
   std::optional<HostHandle> retired;
   ASSERT_EQ(state.UnregisterViewport(Viewport(2), &retired), Status::kOk);
@@ -878,11 +903,34 @@ TEST(WorkspaceStateTest,
   ExpectValid(state);
 }
 
+// Found by the production-reducer fuzzer: the ephemeral reducer hand-rolled a
+// claim scan and skipped the presentation shape check, committing a split whose
+// two panes were one tab.
+TEST(WorkspaceStateTest, EphemeralSpaceRejectsAMalformedPresentation) {
+  WorkspaceState state;
+  ASSERT_EQ(state.RegisterViewport(Viewport(1), /*sealed_ephemeral=*/true),
+            Status::kOk);
+  const WorkspaceSnapshot before = state.Snapshot();
+  EXPECT_EQ(state.CreateEphemeralSpaceForViewport(
+                Space(2), Profile(2), Viewport(1), HostHandle(8),
+                DisplayedPresentation(DisplayedSplit{
+                    TabId("split-1"),
+                    {SpaceTab("otr-tab"), SpaceTab("otr-tab")},
+                    0})),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.CreateEphemeralSpaceForViewport(
+                Space(2), Profile(2), Viewport(1), HostHandle(8),
+                DisplayedPresentation(SpaceTab(""))),
+            Status::kInvalidArgument);
+  EXPECT_EQ(state.Snapshot(), before);
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest,
      DurableCatalogSnapshotOmitsEphemeralSpaceAndOwner) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2), /*sealed_ephemeral=*/true),
             Status::kOk);
@@ -912,11 +960,11 @@ TEST(WorkspaceStateTest,
 
 TEST(WorkspaceStateTest, HostDestructionDoesNotInventPresentationState) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.BindHost(Space(1), Profile(1), HostHandle(9)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   SelectionToken token = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(token), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(token, std::nullopt), Status::kOk);
 
   ASSERT_EQ(state.UnbindHost(Space(1), HostHandle(9)), Status::kOk);
   EXPECT_EQ(state.CommittedSpace(Viewport(1))->id, Space(1));
@@ -927,32 +975,32 @@ TEST(WorkspaceStateTest, HostDestructionDoesNotInventPresentationState) {
 
 TEST(WorkspaceStateTest, ProfileRebindRequiresUnhostedUnclaimedSpace) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  EXPECT_EQ(state.RebindSpaceProfile(Space(1), Profile(2)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  EXPECT_EQ(Rebind(state, Space(1), Profile(2)), Status::kOk);
 
   // Rebinding is transactional: a bound host is unbound (the coordinator
   // retires the physical Browser) and presentation claims are released.
   ASSERT_EQ(state.BindHost(Space(1), Profile(2), HostHandle(1)), Status::kOk);
-  EXPECT_EQ(state.RebindSpaceProfile(Space(1), Profile(3)), Status::kOk);
+  EXPECT_EQ(Rebind(state, Space(1), Profile(3)), Status::kOk);
   EXPECT_FALSE(state.FindSpace(Space(1))->host.has_value());
   EXPECT_EQ(state.FindSpace(Space(1))->profile_key, Profile(3));
 
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.BeginSelection(Viewport(1), Space(1)).status, Status::kOk);
-  EXPECT_EQ(state.RebindSpaceProfile(Space(1), Profile(2)), Status::kOk);
+  EXPECT_EQ(Rebind(state, Space(1), Profile(2)), Status::kOk);
   EXPECT_FALSE(state.FindViewport(Viewport(1))->pending.has_value());
   ExpectValid(state);
 }
 
 TEST(WorkspaceStateTest, RemoveSpaceAtomicallyRetiresAllReferences) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
   ASSERT_EQ(state.BindHost(Space(1), Profile(1), HostHandle(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
   SelectionToken committed = BeginAndReady(state, Viewport(1), Space(1));
-  ASSERT_EQ(state.CommitSelection(committed), Status::kOk);
+  ASSERT_EQ(state.CommitSelectionWithPresentation(committed, std::nullopt), Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(1), SpaceTab("tab-1")), Status::kOk);
   ASSERT_EQ(state.BeginSelection(Viewport(2), Space(2)).status, Status::kOk);
 
@@ -968,8 +1016,8 @@ TEST(WorkspaceStateTest, RemoveSpaceAtomicallyRetiresAllReferences) {
 
 TEST(WorkspaceStateTest, SnapshotAndValidationArePureAndDeterministic) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.SetFocusedViewport(Viewport(2)), Status::kOk);
@@ -990,13 +1038,13 @@ TEST(WorkspaceStateTest, SnapshotAndValidationArePureAndDeterministic) {
 
 TEST(WorkspaceStateTest, PeekLifecyclePlacementAndPromotionAreAnchorScoped) {
   WorkspaceState state;
-  ASSERT_EQ(state.AddSpace(Space(1), Profile(1)), Status::kOk);
-  ASSERT_EQ(state.AddSpace(Space(2), Profile(2)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(2)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
   ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
-  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(1), Space(1))),
+  ASSERT_EQ(state.CommitSelectionWithPresentation(BeginAndReady(state, Viewport(1), Space(1)), std::nullopt),
             Status::kOk);
-  ASSERT_EQ(state.CommitSelection(BeginAndReady(state, Viewport(2), Space(2))),
+  ASSERT_EQ(state.CommitSelectionWithPresentation(BeginAndReady(state, Viewport(2), Space(2)), std::nullopt),
             Status::kOk);
   ASSERT_EQ(state.SetDisplayedTab(Viewport(1), Favorite("anchor")),
             Status::kOk);
@@ -1026,7 +1074,7 @@ TEST(WorkspaceStateTest, PeekLifecyclePlacementAndPromotionAreAnchorScoped) {
             Status::kOk);
   EXPECT_FALSE(state.PlacementForPeek(opening.anchor));
   ASSERT_NE(state.FindPeek(current), nullptr);
-  ASSERT_EQ(state.SetDisplayedSplit(
+  ASSERT_EQ(state.SetDisplayedPresentation(
                 Viewport(1),
                 Split("split", SpaceTab("other"), SpaceTab("other-2"), 1)),
             Status::kOk);
@@ -1072,13 +1120,13 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
       const ViewportId viewport = Viewport(b);
       switch (opcode) {
         case 0:
-          state.AddSpace(space, Profile(b % 3));
+          state.AddSpaceForTesting(space, Profile(b % 3));
           break;
         case 1:
           state.RemoveSpace(space);
           break;
         case 2:
-          state.RebindSpaceProfile(space, Profile(b % 3));
+          Rebind(state, space, Profile(b % 3));
           break;
         case 3: {
           const SpaceRecord* record = state.FindSpace(space);
@@ -1119,14 +1167,14 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
                        SelectionStage::kEnsuringHost) {
               state.AdvanceSelection(token, SelectionStage::kReadyToAttach);
             } else {
-              state.CommitSelection(token);
+              state.CommitSelectionWithPresentation(token, std::nullopt);
             }
           } else if (opcode == 10) {
             state.FailSelection(token);
           } else {
             token.generation += 1 + (a % 7);
             state.AdvanceSelection(token, SelectionStage::kReadyToAttach);
-            state.CommitSelection(token);
+            state.CommitSelectionWithPresentation(token, std::nullopt);
             state.FailSelection(token);
           }
           break;
@@ -1137,7 +1185,7 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
               state.BeginSelection(viewport, Space((a + 1) % 8));
           if (old.token) {
             state.AdvanceSelection(*old.token, SelectionStage::kEnsuringHost);
-            state.CommitSelection(*old.token);
+            state.CommitSelectionWithPresentation(*old.token, std::nullopt);
           }
           if (current.token && (b & 1)) {
             state.FailSelection(*current.token);
@@ -1181,7 +1229,7 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
               DisplayedTab{TabId("tab-" + std::to_string((a + b) % 8)),
                            /*is_favorite=*/(b & 2) != 0};
           split.active_pane = static_cast<int>(random() % 3);
-          const Status status = state.SetDisplayedSplit(viewport, split);
+          const Status status = state.SetDisplayedPresentation(viewport, split);
           if (status == Status::kOk) {
             const SpaceRecord* committed = state.CommittedSpace(viewport);
             ASSERT_TRUE(committed);
@@ -1216,6 +1264,15 @@ TEST(WorkspaceStateTest, DeterministicRandomizedTransitionStress) {
       EXPECT_EQ(revision, state.revision());
     }
   }
+}
+
+TEST(WorkspaceStateTest, RemoveSpaceRefusesTheLastDurableSpace) {
+  WorkspaceState state;
+  ASSERT_EQ(state.InitializeCatalog({Seed(1, 1, "Only")}), Status::kOk);
+  const WorkspaceSnapshot before = state.Snapshot();
+  EXPECT_EQ(state.RemoveSpace(Space(1)), Status::kInvalidArgument);
+  EXPECT_EQ(state.Snapshot(), before);
+  ExpectValid(state);
 }
 
 }  // namespace

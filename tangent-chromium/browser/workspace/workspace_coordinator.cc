@@ -198,17 +198,17 @@ void WorkspaceCoordinator::InitializeCatalog(std::vector<SpaceSeed> seeds,
                          std::move(callback)));
 }
 
-void WorkspaceCoordinator::AddSpace(SpaceSeed seed, StatusCallback callback) {
+void WorkspaceCoordinator::AddSpaceForTesting(SpaceSeed seed, StatusCallback callback) {
   const SpaceId scope = seed.id;
-  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceAddSpace,
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceAddSpaceForTesting,
                          weak_factory_.GetWeakPtr(), std::move(seed),
                          std::move(callback)),
           scope);
 }
 
-void WorkspaceCoordinator::AddSpace(SpaceId space_id, ProfileKey profile_key,
+void WorkspaceCoordinator::AddSpaceForTesting(SpaceId space_id, ProfileKey profile_key,
                                     StatusCallback callback) {
-  AddSpace(SpaceSeed{std::move(space_id), std::move(profile_key)},
+  AddSpaceForTesting(SpaceSeed{std::move(space_id), std::move(profile_key)},
            std::move(callback));
 }
 
@@ -708,12 +708,27 @@ void WorkspaceCoordinator::ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
   }
 }
 
-void WorkspaceCoordinator::ReduceAddSpace(SpaceSeed seed,
+void WorkspaceCoordinator::ReduceAddSpaceForTesting(SpaceSeed seed,
                                           StatusCallback callback) {
   const bool profile_exists = profile_loader_->Exists(seed.profile_key);
+  RunCatalogMutation(base::BindOnce(
+                         [](SpaceSeed seed, bool profile_exists,
+                            WorkspaceState &candidate) {
+                           return candidate.AddSpaceForTesting(std::move(seed),
+                                                     profile_exists);
+                         },
+                         std::move(seed), profile_exists),
+                     std::move(callback));
+}
+
+void WorkspaceCoordinator::RunCatalogMutation(
+    base::OnceCallback<Status(WorkspaceState &)> reduce,
+    StatusCallback callback) {
   WorkspaceState candidate(state_);
-  Status status = candidate.AddSpace(std::move(seed), profile_exists);
-  if (status == Status::kOk &&
+  Status status = std::move(reduce).Run(candidate);
+  // An Ok reduction that changed nothing (no revision bump) has nothing to
+  // persist.
+  if (status == Status::kOk && candidate.revision() != state_.revision() &&
       projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
           CatalogPersistOutcome::kCommitted) {
     status = Status::kPersistenceFailed;
@@ -916,39 +931,27 @@ void WorkspaceCoordinator::OnCreateProfileLoaded(uint64_t operation_generation,
 
 void WorkspaceCoordinator::ReduceRenameSpace(SpaceId space_id, std::string name,
                                              StatusCallback callback) {
-  WorkspaceState candidate(state_);
-  Status status = candidate.RenameSpace(space_id, std::move(name));
-  if (status == Status::kOk &&
-      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
-          CatalogPersistOutcome::kCommitted) {
-    status = Status::kPersistenceFailed;
-  }
-  if (status == Status::kOk) {
-    state_ = std::move(candidate);
-    PublishIfChanged();
-  }
-  if (callback) {
-    std::move(callback).Run(status);
-  }
+  RunCatalogMutation(base::BindOnce(
+                         [](SpaceId space_id, std::string name,
+                            WorkspaceState &candidate) {
+                           return candidate.RenameSpace(space_id,
+                                                        std::move(name));
+                         },
+                         std::move(space_id), std::move(name)),
+                     std::move(callback));
 }
 
 void WorkspaceCoordinator::ReduceSetSpaceIcon(SpaceId space_id,
                                               std::string icon,
                                               StatusCallback callback) {
-  WorkspaceState candidate(state_);
-  Status status = candidate.SetSpaceIcon(space_id, std::move(icon));
-  if (status == Status::kOk &&
-      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
-          CatalogPersistOutcome::kCommitted) {
-    status = Status::kPersistenceFailed;
-  }
-  if (status == Status::kOk) {
-    state_ = std::move(candidate);
-    PublishIfChanged();
-  }
-  if (callback) {
-    std::move(callback).Run(status);
-  }
+  RunCatalogMutation(base::BindOnce(
+                         [](SpaceId space_id, std::string icon,
+                            WorkspaceState &candidate) {
+                           return candidate.SetSpaceIcon(space_id,
+                                                         std::move(icon));
+                         },
+                         std::move(space_id), std::move(icon)),
+                     std::move(callback));
 }
 
 void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
@@ -956,51 +959,97 @@ void WorkspaceCoordinator::ReduceSetSpaceTheme(SpaceId space_id,
                                                double grain, int appearance,
                                                double translucency,
                                                StatusCallback callback) {
-  WorkspaceState candidate(state_);
-  Status status = candidate.SetSpaceTheme(space_id, std::move(colors), grain,
-                                          appearance, translucency);
-  if (status == Status::kOk &&
-      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
-          CatalogPersistOutcome::kCommitted) {
-    status = Status::kPersistenceFailed;
-  }
-  if (status == Status::kOk) {
-    state_ = std::move(candidate);
-    PublishIfChanged();
-  }
-  if (callback) {
-    std::move(callback).Run(status);
-  }
+  RunCatalogMutation(
+      base::BindOnce(
+          [](SpaceId space_id, std::vector<std::string> colors, double grain,
+             int appearance, double translucency, WorkspaceState &candidate) {
+            return candidate.SetSpaceTheme(space_id, std::move(colors), grain,
+                                           appearance, translucency);
+          },
+          std::move(space_id), std::move(colors), grain, appearance,
+          translucency),
+      std::move(callback));
 }
 
 void WorkspaceCoordinator::ReduceReorderSpace(SpaceId space_id, size_t to_index,
                                               StatusCallback callback) {
-  WorkspaceState candidate(state_);
-  Status status = candidate.ReorderSpace(space_id, to_index);
-  if (status == Status::kOk &&
-      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
-          CatalogPersistOutcome::kCommitted) {
-    status = Status::kPersistenceFailed;
-  }
-  if (status == Status::kOk) {
-    state_ = std::move(candidate);
-    PublishIfChanged();
-  }
-  if (callback) {
-    std::move(callback).Run(status);
-  }
+  RunCatalogMutation(base::BindOnce(
+                         [](SpaceId space_id, size_t to_index,
+                            WorkspaceState &candidate) {
+                           return candidate.ReorderSpace(space_id, to_index);
+                         },
+                         std::move(space_id), to_index),
+                     std::move(callback));
 }
 
 void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
                                              StatusCallback callback) {
+  // Refuse an unknown, ephemeral, or last durable space before loading
+  // anything.
+  WorkspaceState dry_run(state_);
+  const Status validation = dry_run.RemoveSpace(space_id);
+  if (validation != Status::kOk) {
+    if (callback) {
+      std::move(callback).Run(validation);
+    }
+    return;
+  }
+  // The space's saved folder lives in its profile's BookmarkModel; the
+  // profile must be loaded for the transaction to remove it.
+  const ProfileKey profile_key = state_.FindSpace(space_id)->profile_key;
+  const SpaceId scope = space_id;
+  profile_loader_->Load(
+      profile_key,
+      base::BindOnce(
+          [](base::WeakPtr<WorkspaceCoordinator> coordinator, SpaceId space_id,
+             StatusCallback callback, bool success) {
+            if (!coordinator) {
+              return;
+            }
+            const SpaceId scope = space_id;
+            coordinator->Enqueue(
+                base::BindOnce(
+                    &WorkspaceCoordinator::OnRemoveSpaceProfileLoaded,
+                    coordinator, std::move(space_id), std::move(callback),
+                    success),
+                scope);
+          },
+          weak_factory_.GetWeakPtr(), scope, std::move(callback)));
+}
+
+void WorkspaceCoordinator::OnRemoveSpaceProfileLoaded(SpaceId space_id,
+                                                      StatusCallback callback,
+                                                      bool profile_loaded) {
   const SpaceRecord *space = state_.FindSpace(space_id);
-  const std::optional<HostHandle> host = space ? space->host : std::nullopt;
+  if (!space) {
+    if (callback) {
+      std::move(callback).Run(Status::kNotFound);
+    }
+    return;
+  }
+  const ProfileKey profile_key = space->profile_key;
+  // A profile that no longer exists on disk took its BookmarkModel with it,
+  // so there is no folder to remove. One that exists but failed to load
+  // still holds the folder: refuse rather than orphan it.
+  const bool remove_folder = profile_loaded;
+  if (!profile_loaded && profile_loader_->Exists(profile_key)) {
+    if (callback) {
+      std::move(callback).Run(Status::kProfileLoadFailed);
+    }
+    return;
+  }
+  if (remove_folder &&
+      !favorite_backend_->CanRemoveSpaceFolder(space_id, profile_key)) {
+    if (callback) {
+      std::move(callback).Run(Status::kPersistenceFailed);
+    }
+    return;
+  }
+  const std::optional<HostHandle> host = space->host;
   std::vector<ViewportId> affected_viewports;
-  if (space) {
-    for (const ViewportRecord &viewport : state_.Snapshot().viewports) {
-      if (viewport.committed_space_id == space_id) {
-        affected_viewports.push_back(viewport.id);
-      }
+  for (const ViewportRecord &viewport : state_.Snapshot().viewports) {
+    if (viewport.committed_space_id == space_id) {
+      affected_viewports.push_back(viewport.id);
     }
   }
   std::optional<std::vector<PeekPlacementEffectReceipt>> parked =
@@ -1025,16 +1074,14 @@ void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
     status = Status::kPersistenceFailed;
   }
   if (status != Status::kOk) {
-    CHECK(peek_backend_->RestorePlacements(*parked));
+    RestoreParkedPeeksOrDegrade(*parked);
     if (callback) {
       std::move(callback).Run(status);
     }
     return;
   }
-  std::vector<RebindViewportReceipt> receipts;
-  if (space) {
-    receipts = ReleaseSpacePresentations(space_id);
-  }
+  std::vector<RebindViewportReceipt> receipts =
+      ReleaseSpacePresentations(space_id);
   std::vector<ViewportId> unverified;
   for (const RebindViewportReceipt &receipt : receipts) {
     if (!receipt.native_verified) {
@@ -1056,6 +1103,14 @@ void WorkspaceCoordinator::ReduceRemoveSpace(SpaceId space_id,
       } else {
         QuarantineHostUntilVerified(*host, unverified);
       }
+    }
+    // Preflighted above in this same task, so this cannot fail; if it ever
+    // did, the orphan folder is inert data, never a second authority.
+    if (remove_folder &&
+        !favorite_backend_->RemoveSpaceFolder(space_id, profile_key)) {
+      LOG(ERROR) << "tangent-diag: preflighted space folder removal failed "
+                    "space="
+                 << space_id.value();
     }
   }
   PublishIfChanged();
@@ -1219,7 +1274,7 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
   if (durable_status != Status::kOk ||
       projection_sink_->PersistCatalogMutation(durable_candidate.Snapshot()) !=
           CatalogPersistOutcome::kCommitted) {
-    CHECK(peek_backend_->RestorePlacements(*parked));
+    RestoreParkedPeeksOrDegrade(*parked);
     host_backend_->RetireHost(prepared.host->handle);
     RebindSpaceProfileResult failed;
     failed.status = durable_status == Status::kOk ? Status::kPersistenceFailed
@@ -1633,36 +1688,26 @@ void WorkspaceCoordinator::ReduceUnregisterViewport(ViewportId viewport_id,
     return;
   }
   MarkViewportNativeVerified(viewport_id);
-  if (last_viewport) {
-    for (const PeekRecord &peek : retiring_peeks) {
-      CHECK_EQ(state_.ErasePeek(peek.target()),
-               Status::kOk);
-    }
+  WorkspaceState candidate(state_);
+  for (const PeekRecord &peek : retiring_peeks) {
+    CHECK_EQ(candidate.ErasePeek(peek.target()), Status::kOk);
   }
   std::optional<HostHandle> retired_ephemeral_host;
   const Status status =
-      state_.UnregisterViewport(viewport_id, &retired_ephemeral_host);
-  if (status != Status::kOk) {
-    if (last_viewport) {
-      for (const PeekRecord &peek : retiring_peeks) {
-        CHECK_EQ(state_.InstallOpeningPeek(
-                     PeekRecord{peek.anchor, PeekPhase::kOpening,
-                                peek.generation, peek.anchor_saved_id,
-                                peek.peek_tab_id, peek.peek_host_incarnation,
-                                peek.origin_in_screen}),
-                 Status::kOk);
-        if (peek.phase == PeekPhase::kLive) {
-          CHECK_EQ(state_.CommitPeekLive(peek.target()),
-                   Status::kOk);
-        }
-      }
-    }
-    CHECK(peek_backend_->RestorePlacements(*parked));
+      candidate.UnregisterViewport(viewport_id, &retired_ephemeral_host);
+  if (status == Status::kOk) {
+    state_ = std::move(candidate);
+  } else {
+    RestoreParkedPeeksOrDegrade(*parked);
   }
   PublishIfChanged();
-  if (status == Status::kOk && last_viewport) {
+  if (status == Status::kOk) {
     for (const PeekRecord &peek : retiring_peeks) {
-      CHECK(peek_backend_->Retire(peek));
+      if (!peek_backend_->Retire(peek)) {
+        LOG(ERROR) << "tangent-diag: closing window's Peek retire failed "
+                      "generation="
+                   << peek.generation;
+      }
     }
   }
   if (retired_ephemeral_host) {
@@ -1858,12 +1903,6 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
 
   const std::optional<HostHandle> old_host =
       HostForCommittedViewport(token.viewport_id);
-  const ViewportRecord *prior_viewport = state_.FindViewport(token.viewport_id);
-  const SpaceRecord *prior_space = state_.CommittedSpace(token.viewport_id);
-  const std::optional<DisplayedPresentation> prior_presentation =
-      prior_viewport ? prior_viewport->displayed : std::nullopt;
-  const ProfileKey prior_profile =
-      prior_space ? prior_space->profile_key : ProfileKey();
   target = state_.FindSpace(token.target_space_id);
   const std::optional<HostHandle> target_host =
       target ? target->host : std::nullopt;
@@ -1880,61 +1919,29 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
       state_.LastDisplayedForSpace(token.viewport_id, token.target_space_id);
   const std::optional<TabId> preferred_tab =
       remembered ? std::make_optional(remembered->tab_id) : std::nullopt;
-  std::optional<std::vector<PeekPlacementEffectReceipt>> parked =
-      ParkPeekOverlays({token.viewport_id});
-  if (!parked) {
+  const bool committed = RunPresentationTransaction(
+      token.viewport_id,
+      base::BindOnce(&PresentationBackend::Replace,
+                     base::Unretained(&*presentation_backend_),
+                     token.viewport_id, old_host, target_host,
+                     target_profile_key, preferred_tab,
+                     /*require_target=*/false,
+                     TabsDisplayedByOtherViewports(token.viewport_id,
+                                                   target_profile_key)),
+      base::BindOnce(
+          [](const SelectionToken &token, WorkspaceState &candidate,
+             std::optional<DisplayedPresentation> presentation) {
+            return candidate.CommitSelectionWithPresentation(
+                token, std::move(presentation));
+          },
+          token),
+      {}, "space selection");
+  if (!committed) {
     state_.FailSelection(token);
     PublishIfChanged();
     FinishSelection(token, SelectionOutcome::kPresentationFailed);
     return;
   }
-  const PresentationReplaceResult replaced = presentation_backend_->Replace(
-      token.viewport_id, old_host, target_host, target_profile_key,
-      preferred_tab,
-      /*require_target=*/false,
-      TabsDisplayedByOtherViewports(token.viewport_id, target_profile_key));
-  if (!replaced.success) {
-    CHECK(peek_backend_->RestorePlacements(*parked));
-    state_.FailSelection(token);
-    if (!replaced.previous_restored) {
-      DegradeViewportToLanding(token.viewport_id,
-                               "space selection rollback failed");
-    }
-    PublishIfChanged();
-    FinishSelection(token, SelectionOutcome::kPresentationFailed);
-    return;
-  }
-  CHECK(!(replaced.displayed_split && replaced.displayed_tab));
-  std::optional<DisplayedPresentation> presentation;
-  if (replaced.displayed_split) {
-    presentation = *replaced.displayed_split;
-  } else if (replaced.displayed_tab) {
-    presentation = *replaced.displayed_tab;
-  }
-  // Replace already succeeded. The serialized reducer made the token, stage,
-  // presentation, and claims the backend validated unreachable to races; a
-  // rejection here is a broken backend contract and native/logical divergence
-  // must crash fast rather than silently strand the selection callback.
-  WorkspaceState candidate(state_);
-  CHECK_EQ(
-      candidate.CommitSelectionWithPresentation(token, std::move(presentation)),
-      Status::kOk);
-  if (!AttachPeekOverlaysForCandidate(candidate, {token.viewport_id})) {
-    const bool ordinary_restored = RestorePresentationReceipt(
-        token.viewport_id, old_host, prior_profile, prior_presentation);
-    const bool peeks_restored = peek_backend_->RestorePlacements(*parked);
-    state_.FailSelection(token);
-    if (!ordinary_restored || !peeks_restored) {
-      DegradeViewportToLanding(token.viewport_id,
-                               "space selection Peek rollback failed");
-    }
-    PublishIfChanged();
-    FinishSelection(token, SelectionOutcome::kPresentationFailed);
-    return;
-  }
-  state_ = std::move(candidate);
-  MarkViewportNativeVerified(token.viewport_id);
-  ActivateDisplayedTabIfFocused(token.viewport_id);
   presentation_backend_->Focus(token.viewport_id);
   PublishIfChanged();
   FinishSelection(token, SelectionOutcome::kCommitted);
@@ -2042,23 +2049,26 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
         DegradeViewportToLanding(loser.id,
                                  "claim-transfer loser restore failed");
       } else {
-        CHECK(peek_backend_->RestorePlacements(*parked));
+        RestoreParkedPeeksOrDegrade(*parked);
       }
       PublishIfChanged();
       finish(TabSelectionOutcome::kPresentationFailed);
       return;
     }
 
-    CHECK(replaced.displayed_split || replaced.displayed_tab);
-    const DisplayedPresentation winner_presentation =
-        replaced.displayed_split
-            ? DisplayedPresentation(*replaced.displayed_split)
-            : DisplayedPresentation(*replaced.displayed_tab);
+    std::optional<DisplayedPresentation> winner_presentation;
+    if (replaced.displayed_split) {
+      winner_presentation = *replaced.displayed_split;
+    } else if (replaced.displayed_tab) {
+      winner_presentation = *replaced.displayed_tab;
+    }
     WorkspaceState candidate(state_);
-    CHECK_EQ(candidate.TransferDisplayedPresentation(
-                 viewport_id, loser.id, *selected, winner_presentation),
-             Status::kOk);
-    if (!AttachPeekOverlaysForCandidate(candidate, {viewport_id, loser.id})) {
+    if (!winner_presentation ||
+        candidate.TransferDisplayedPresentation(viewport_id, loser.id,
+                                                *selected,
+                                                *winner_presentation) !=
+            Status::kOk ||
+        !AttachPeekOverlaysForCandidate(candidate, {viewport_id, loser.id})) {
       const bool winner_restored = RestorePresentationReceipt(
           viewport_id, winner_space->host, winner_space->profile_key,
           original_winner_presentation);
@@ -2084,70 +2094,26 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
     finish(TabSelectionOutcome::kSelected);
     return;
   }
-  // A hostless (empty) committed space is still selectable INTO for a
-  // favorite: the instance lives in the profile's favorites host, not the
-  // space host. The backend fails closed
-  // when the tab resolves in neither host.
-  const std::optional<HostHandle> host =
-      committed ? committed->host : std::nullopt;
-  const ProfileKey profile_key =
-      committed ? committed->profile_key : ProfileKey();
-  const std::optional<DisplayedPresentation> prior_presentation =
-      viewport->displayed;
-  std::optional<std::vector<PeekPlacementEffectReceipt>> parked =
-      ParkPeekOverlays({viewport_id});
-  if (!parked) {
-    finish(TabSelectionOutcome::kPresentationFailed);
-    return;
-  }
-  // Run the checked native effect even when tab_id is already the displayed
-  // tab: Replace re-asserts the attachment (a hidden host BrowserView
-  // can transiently re-parent a newly activated contents; see the
-  // production backend).
-  const PresentationReplaceResult replaced = presentation_backend_->Replace(
-      viewport_id, host, host, profile_key, tab_id, /*require_target=*/true,
-      TabsDisplayedByOtherViewports(viewport_id, profile_key));
-  if (!replaced.success) {
-    CHECK(peek_backend_->RestorePlacements(*parked));
-    if (!replaced.previous_restored) {
-      DegradeViewportToLanding(viewport_id, "tab selection rollback failed");
-      PublishIfChanged();
-    }
-    finish(TabSelectionOutcome::kPresentationFailed);
-    return;
-  }
-  // A tab resolved INSIDE a host split records the whole split with that tab
-  // as active pane (Phase 3.5): selecting the other pane's tab of the
-  // currently displayed split is therefore a pure active-pane flip — same
-  // split value with a moved active_pane, no native re-attach beyond the
-  // focus/activation below.
-  WorkspaceState candidate(state_);
-  std::optional<DisplayedPresentation> candidate_presentation;
-  if (replaced.displayed_split) {
-    candidate_presentation = *replaced.displayed_split;
-  } else if (replaced.displayed_tab) {
-    candidate_presentation = *replaced.displayed_tab;
-  }
-  CHECK_EQ(
-      candidate.SetDisplayedPresentation(viewport_id, candidate_presentation),
-      Status::kOk);
-  if (!AttachPeekOverlaysForCandidate(candidate, {viewport_id})) {
-    const bool ordinary_restored = RestorePresentationReceipt(
-        viewport_id, host, profile_key, prior_presentation);
-    const bool peeks_restored = peek_backend_->RestorePlacements(*parked);
-    if (!ordinary_restored || !peeks_restored) {
-      DegradeViewportToLanding(viewport_id,
-                               "tab selection Peek rollback failed");
-      PublishIfChanged();
-    }
-    finish(TabSelectionOutcome::kPresentationFailed);
-    return;
-  }
-  state_ = std::move(candidate);
-  MarkViewportNativeVerified(viewport_id);
-  ActivateDisplayedTabIfFocused(viewport_id);
+  // A hostless (empty) committed space is still selectable INTO for a favorite:
+  // the instance lives in the profile's favorites host, not the space host; the
+  // backend fails closed when the tab resolves in neither. The effect runs even
+  // when tab_id is already displayed: Replace re-asserts the attachment (a
+  // hidden host BrowserView can transiently re-parent a newly activated
+  // contents). A tab inside a host split resolves the whole split with that tab
+  // active, so selecting the other pane is a pure active-pane flip.
+  const std::optional<HostHandle> host = committed->host;
+  const ProfileKey profile_key = committed->profile_key;
+  const bool selected = RunPresentationTransaction(
+      viewport_id,
+      base::BindOnce(&PresentationBackend::Replace,
+                     base::Unretained(&*presentation_backend_), viewport_id,
+                     host, host, profile_key, std::make_optional(tab_id),
+                     /*require_target=*/true,
+                     TabsDisplayedByOtherViewports(viewport_id, profile_key)),
+      {}, {}, "tab selection");
   PublishIfChanged();
-  finish(TabSelectionOutcome::kSelected);
+  finish(selected ? TabSelectionOutcome::kSelected
+                  : TabSelectionOutcome::kPresentationFailed);
 }
 
 void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
@@ -2178,58 +2144,41 @@ void WorkspaceCoordinator::ReduceCreateSplit(ViewportId viewport_id,
     return;
   }
 
+  const HostHandle host = *space->host;
+  const ProfileKey profile_key = space->profile_key;
+  const DisplayedTab single = *displayed;
+  const std::vector<TabId> excluded =
+      TabsDisplayedByOtherViewports(viewport_id, profile_key);
   presentation_backend_->BeginModelMutationSuppression();
-  std::optional<std::vector<PeekPlacementEffectReceipt>> parked =
-      ParkPeekOverlays({viewport_id});
-  if (!parked) {
-    presentation_backend_->EndModelMutationSuppression();
-    finish(TabSelectionOutcome::kPresentationFailed);
-    return;
-  }
-  const PresentationReplaceResult result = presentation_backend_->CreateSplit(
-      viewport_id, *space->host, space->profile_key, displayed->tab_id,
-      other_tab_id,
-      TabsDisplayedByOtherViewports(viewport_id, space->profile_key));
-  if (!result.success) {
-    CHECK(peek_backend_->RestorePlacements(*parked));
-    if (!result.previous_restored) {
-      DegradeViewportToLanding(viewport_id, "split-create rollback failed");
-      PublishIfChanged();
-    }
-    presentation_backend_->EndModelMutationSuppression();
-    finish(TabSelectionOutcome::kPresentationFailed);
-    return;
-  }
-  CHECK(result.displayed_split);
-  WorkspaceState candidate(state_);
-  CHECK_EQ(candidate.SetDisplayedPresentation(
-               viewport_id, DisplayedPresentation(*result.displayed_split)),
-           Status::kOk);
-  if (!AttachPeekOverlaysForCandidate(candidate, {viewport_id})) {
-    const PresentationReplaceResult ordinary_rollback =
-        presentation_backend_->CloseSplit(
-            viewport_id, *space->host, space->profile_key,
-            *result.displayed_split,
-            TabsDisplayedByOtherViewports(viewport_id, space->profile_key));
-    const bool peeks_restored =
-        ordinary_rollback.success &&
-        ordinary_rollback.displayed_tab == std::make_optional(*displayed) &&
-        peek_backend_->RestorePlacements(*parked);
-    if (!peeks_restored) {
-      DegradeViewportToLanding(viewport_id,
-                               "split-create Peek rollback failed");
-      PublishIfChanged();
-    }
-    presentation_backend_->EndModelMutationSuppression();
-    finish(TabSelectionOutcome::kPresentationFailed);
-    return;
-  }
-  state_ = std::move(candidate);
-  MarkViewportNativeVerified(viewport_id);
-  ActivateDisplayedTabIfFocused(viewport_id);
+  const bool created = RunPresentationTransaction(
+      viewport_id,
+      base::BindOnce(&PresentationBackend::CreateSplit,
+                     base::Unretained(&*presentation_backend_), viewport_id,
+                     host, profile_key, single.tab_id, other_tab_id, excluded),
+      {},
+      // The receipt for a created split is dissolving it again; only an
+      // exact return to the prior single tab counts as replayed.
+      base::BindOnce(
+          [](PresentationBackend *backend, const ViewportId &viewport_id,
+             HostHandle host, const ProfileKey &profile_key,
+             const DisplayedTab &single, const std::vector<TabId> &excluded,
+             const PresentationReplaceResult &created) {
+            if (!created.displayed_split) {
+              return false;
+            }
+            const PresentationReplaceResult closed = backend->CloseSplit(
+                viewport_id, host, profile_key, *created.displayed_split,
+                excluded);
+            return closed.success && !closed.displayed_split &&
+                   closed.displayed_tab == single;
+          },
+          base::Unretained(&*presentation_backend_), viewport_id, host,
+          profile_key, single, excluded),
+      "split-create");
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
-  finish(TabSelectionOutcome::kSelected);
+  finish(created ? TabSelectionOutcome::kSelected
+                 : TabSelectionOutcome::kPresentationFailed);
 }
 
 void WorkspaceCoordinator::ReduceCloseSplit(ViewportId viewport_id,
@@ -2264,49 +2213,25 @@ void WorkspaceCoordinator::ReduceCloseSplit(ViewportId viewport_id,
     }
   }
 
+  const DisplayedSplit closing = *split;
   presentation_backend_->BeginModelMutationSuppression();
-  std::optional<std::vector<PeekPlacementEffectReceipt>> parked =
-      ParkPeekOverlays({viewport_id});
-  if (!parked) {
-    presentation_backend_->EndModelMutationSuppression();
-    finish(TabSelectionOutcome::kPresentationFailed);
-    return;
-  }
-  const PresentationReplaceResult result = presentation_backend_->CloseSplit(
-      viewport_id, *space->host, space->profile_key, *split,
-      TabsDisplayedByOtherViewports(viewport_id, space->profile_key));
-  if (!result.success) {
-    CHECK(peek_backend_->RestorePlacements(*parked));
-    if (!result.previous_restored) {
-      DegradeViewportToLanding(viewport_id, "split-close rollback failed");
-      PublishIfChanged();
-    }
-    presentation_backend_->EndModelMutationSuppression();
-    finish(TabSelectionOutcome::kPresentationFailed);
-    return;
-  }
-  CHECK(result.displayed_tab);
-  WorkspaceState candidate(state_);
-  CHECK_EQ(candidate.SetDisplayedPresentation(
-               viewport_id, DisplayedPresentation(*result.displayed_tab)),
-           Status::kOk);
-  if (!AttachPeekOverlaysForCandidate(candidate, {viewport_id})) {
-    // CloseSplit has already removed the host-model split identity. Recreating
-    // a different split would be a false rollback receipt, so the specified
-    // forward/fail-closed branch releases the stale ordinary claims and keeps
-    // every valid Peek parked.
-    DegradeViewportToLanding(viewport_id, "split-close Peek attachment failed");
-    PublishIfChanged();
-    presentation_backend_->EndModelMutationSuppression();
-    finish(TabSelectionOutcome::kPresentationFailed);
-    return;
-  }
-  state_ = std::move(candidate);
-  MarkViewportNativeVerified(viewport_id);
-  ActivateDisplayedTabIfFocused(viewport_id);
+  const bool closed = RunPresentationTransaction(
+      viewport_id,
+      base::BindOnce(&PresentationBackend::CloseSplit,
+                     base::Unretained(&*presentation_backend_), viewport_id,
+                     *space->host, space->profile_key, closing,
+                     TabsDisplayedByOtherViewports(viewport_id,
+                                                   space->profile_key)),
+      {},
+      // CloseSplit already removed the host-model split identity, and a new
+      // split would be a false receipt: fail closed to Landing and keep
+      // every valid Peek parked.
+      base::BindOnce([](const PresentationReplaceResult &) { return false; }),
+      "split-close");
   PublishIfChanged();
   presentation_backend_->EndModelMutationSuppression();
-  finish(TabSelectionOutcome::kSelected);
+  finish(closed ? TabSelectionOutcome::kSelected
+                : TabSelectionOutcome::kPresentationFailed);
 }
 
 void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
@@ -2355,14 +2280,11 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
     finish(RefreshOutcome::kInvalidRequest);
     return;
   }
-  if (const DisplayedTab *remote = viewport->remote_active_tab()) {
-    // RemoteActive has no native effect to reassert. As long as the state
-    // invariant's other claimant exists, preserve the overlay; when that
-    // claimant changes/vanishes, the same state mutation clears orphan
-    // RemoteActive records and its projection resolves to Landing.
-    const ViewportRecord *displaying =
-        state_.DisplayingViewport(committed->profile_key, remote->tab_id);
-    CHECK(displaying && displaying->id != viewport_id);
+  if (state_.RemoteActiveTab(viewport_id)) {
+    // The bring-it-here overlay has no native effect to reassert, and
+    // auto-filling this Landing would steal the user's choice to leave the
+    // tab where it is. Once the other viewport lets the tab go the derived
+    // overlay is gone and the next refresh fills Landing as usual.
     finish(RefreshOutcome::kRefreshed);
     return;
   }
@@ -2395,54 +2317,98 @@ void WorkspaceCoordinator::ReduceRefreshPresentation(ViewportId viewport_id,
       displayed && (!viewport->focused || displayed->is_favorite);
   const std::optional<TabId> preferred_tab =
       keep_displayed ? std::make_optional(displayed->tab_id) : std::nullopt;
+  // A focused fallback (the displayed tab closed and Chromium activated a
+  // neighbour another viewport shows) moves host activation with it inside the
+  // transaction, or stock commands keep targeting the neighbour.
+  const bool refreshed = RunPresentationTransaction(
+      viewport_id,
+      base::BindOnce(&PresentationBackend::Replace,
+                     base::Unretained(&*presentation_backend_), viewport_id,
+                     host, host, profile_key, preferred_tab,
+                     /*require_target=*/false,
+                     TabsDisplayedByOtherViewports(viewport_id, profile_key)),
+      {}, {}, "presentation refresh");
+  PublishIfChanged();
+  finish(refreshed ? RefreshOutcome::kRefreshed
+                   : RefreshOutcome::kPresentationFailed);
+}
+
+bool WorkspaceCoordinator::RunPresentationTransaction(
+    const ViewportId &viewport_id,
+    base::OnceCallback<PresentationReplaceResult()> effect,
+    StagePresentationCallback stage, UndoPresentationCallback undo,
+    const char *reason) {
+  const SpaceRecord *prior_space = state_.CommittedSpace(viewport_id);
+  const std::optional<HostHandle> prior_host =
+      prior_space ? prior_space->host : std::nullopt;
+  const ProfileKey prior_profile =
+      prior_space ? prior_space->profile_key : ProfileKey();
+  const ViewportRecord *prior_viewport = state_.FindViewport(viewport_id);
   const std::optional<DisplayedPresentation> prior_presentation =
-      viewport->displayed;
+      prior_viewport ? prior_viewport->displayed : std::nullopt;
+
   std::optional<std::vector<PeekPlacementEffectReceipt>> parked =
       ParkPeekOverlays({viewport_id});
   if (!parked) {
-    finish(RefreshOutcome::kPresentationFailed);
-    return;
+    return false;
   }
-  const PresentationReplaceResult replaced = presentation_backend_->Replace(
-      viewport_id, host, host, profile_key, preferred_tab,
-      /*require_target=*/false,
-      TabsDisplayedByOtherViewports(viewport_id, profile_key));
+  const PresentationReplaceResult replaced = std::move(effect).Run();
   if (!replaced.success) {
-    CHECK(peek_backend_->RestorePlacements(*parked));
+    RestoreParkedPeeksOrDegrade(*parked);
     if (!replaced.previous_restored) {
-      DegradeViewportToLanding(viewport_id,
-                               "presentation refresh rollback failed");
-      PublishIfChanged();
+      DegradeViewportToLanding(viewport_id, reason);
     }
-    finish(RefreshOutcome::kPresentationFailed);
-    return;
+    return false;
+  }
+  std::optional<DisplayedPresentation> presentation;
+  if (replaced.displayed_split) {
+    presentation = *replaced.displayed_split;
+  } else if (replaced.displayed_tab) {
+    presentation = *replaced.displayed_tab;
   }
   WorkspaceState candidate(state_);
-  std::optional<DisplayedPresentation> candidate_presentation;
-  if (replaced.displayed_split) {
-    candidate_presentation = *replaced.displayed_split;
-  } else if (replaced.displayed_tab) {
-    candidate_presentation = *replaced.displayed_tab;
-  }
-  CHECK_EQ(
-      candidate.SetDisplayedPresentation(viewport_id, candidate_presentation),
-      Status::kOk);
-  if (!AttachPeekOverlaysForCandidate(candidate, {viewport_id})) {
-    const bool ordinary_restored = RestorePresentationReceipt(
-        viewport_id, host, profile_key, prior_presentation);
-    const bool peeks_restored = peek_backend_->RestorePlacements(*parked);
-    if (!ordinary_restored || !peeks_restored) {
-      DegradeViewportToLanding(viewport_id,
-                               "presentation refresh Peek rollback failed");
-      PublishIfChanged();
+  const Status staged =
+      stage ? std::move(stage).Run(candidate, presentation)
+            : candidate.SetDisplayedPresentation(viewport_id, presentation);
+  if (staged != Status::kOk ||
+      (replaced.displayed_split && replaced.displayed_tab) ||
+      !AttachPeekOverlaysForCandidate(candidate, {viewport_id})) {
+    // The effect succeeded but its result cannot commit: replay the exact
+    // pre-effect receipt, then the parked overlays. Whatever cannot be replayed
+    // fails closed to Landing; nothing CHECKs.
+    const bool ordinary_restored =
+        undo ? std::move(undo).Run(replaced)
+             : RestorePresentationReceipt(viewport_id, prior_host,
+                                          prior_profile, prior_presentation);
+    if (ordinary_restored) {
+      RestoreParkedPeeksOrDegrade(*parked);
+    } else {
+      DegradeViewportToLanding(viewport_id, reason);
     }
-    finish(RefreshOutcome::kPresentationFailed);
-    return;
+    return false;
   }
   state_ = std::move(candidate);
   MarkViewportNativeVerified(viewport_id);
+  ActivateDisplayedTabIfFocused(viewport_id);
+  return true;
+}
+
+void WorkspaceCoordinator::RestoreParkedPeeksOrDegrade(
+    const std::vector<PeekPlacementEffectReceipt> &parked) {
+  if (peek_backend_->RestorePlacements(parked)) {
+    return;
+  }
+  // A Peek that cannot be re-placed stays Parked. Its placement is derived from
+  // the anchor favorite's display, so degrading the viewport that held it makes
+  // the authority agree with the parked overlay instead of CHECK-crashing the
+  // browser.
+  for (const PeekPlacementEffectReceipt &receipt : parked) {
+    if (receipt.effect.old_placement) {
+      DegradeViewportToLanding(receipt.effect.old_placement->viewport_id,
+                               "Peek placement replay failed");
+    }
+  }
   PublishIfChanged();
-  finish(RefreshOutcome::kRefreshed);
 }
 
 void WorkspaceCoordinator::DegradeViewportToLanding(
@@ -2463,7 +2429,7 @@ bool WorkspaceCoordinator::RestorePresentationReceipt(
     const ViewportId &viewport_id, std::optional<HostHandle> old_host,
     const ProfileKey &profile_key,
     const std::optional<DisplayedPresentation> &receipt) {
-  if (!receipt || std::holds_alternative<RemoteActive>(*receipt)) {
+  if (!receipt) {
     return presentation_backend_->Detach(viewport_id);
   }
 
@@ -2525,134 +2491,270 @@ void WorkspaceCoordinator::ReduceSetFavorite(
   }
   const bool durable_needs_move =
       resolved.is_favorite != favorite || placement_requested;
-  const PeekRecord *keyed_peek =
-      !favorite ? state_.FindPeek(ProfileScopedAnchor{profile_key, tab_id})
-                : nullptr;
-  const std::optional<PeekRecord> peek_to_retire =
-      keyed_peek ? std::make_optional(*keyed_peek) : std::nullopt;
   if (!live_needs_move && !durable_needs_move) {
     // Idempotent requests still honor the failure-to-UI/snap-back contract.
     favorite_backend_->SyncSavedTabs(profile_key);
     finish(FavoriteMutationOutcome::kCommitted);
     return;
   }
-  FavoriteTargetPreparation prepared{true, std::nullopt};
-  if (live_needs_move) {
-    prepared =
-        favorite_backend_->PrepareTargetHost(space_id, profile_key, favorite);
-    if (!prepared.success ||
-        (prepared.space_host &&
-         (prepared.space_host->space_id != space_id ||
-          prepared.space_host->profile_key != profile_key ||
-          (space->host && space->host != prepared.space_host->handle)))) {
+  // An unfavorited row and its live instance land in ONE space, chosen by
+  // the one demotion policy. A folder in another space than the one the
+  // instance is on screen in cannot be honoured atomically, so it is refused
+  // before any effect (rule 17).
+  SpaceId row_space_id = space_id;
+  if (!favorite) {
+    row_space_id = DemotionTargetSpace(profile_key, tab_id, space_id);
+    if (placement_requested && row_space_id != space_id) {
       favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kTargetPreparationFailed);
+      finish(FavoriteMutationOutcome::kInvalidRequest);
       return;
+    }
+  }
+  FavoriteTransaction transaction;
+  transaction.profile_key = profile_key;
+  transaction.recover_to_favorite = resolved.is_favorite;
+  if (live_needs_move) {
+    const FavoriteMutationOutcome planned = PlanFavoriteLiveMove(
+        profile_key, tab_id, favorite, row_space_id, &transaction.moves);
+    if (planned != FavoriteMutationOutcome::kCommitted) {
+      favorite_backend_->SyncSavedTabs(profile_key);
+      finish(planned);
+      return;
+    }
+  }
+  if (!favorite) {
+    if (const PeekRecord *peek =
+            state_.FindPeek(ProfileScopedAnchor{profile_key, tab_id})) {
+      transaction.peeks_to_retire.push_back(*peek);
+    }
+  }
+  if (durable_needs_move) {
+    transaction.durable_effect = base::BindOnce(
+        [](FavoriteBackend *backend, SpaceId space_id, ProfileKey profile_key,
+           std::string saved_id, bool favorite,
+           std::optional<std::string> folder, std::optional<size_t> index) {
+          return backend->MoveBookmarkRow(space_id, profile_key, saved_id,
+                                          favorite, std::move(folder), index);
+        },
+        base::Unretained(&*favorite_backend_), row_space_id, profile_key,
+        saved_id, favorite, std::move(target_folder_id), target_index);
+  }
+  finish(RunFavoriteTransaction(std::move(transaction)));
+}
+
+SpaceId WorkspaceCoordinator::DemotionTargetSpace(
+    const ProfileKey &profile_key, const TabId &tab_id,
+    std::optional<SpaceId> command_space_id) const {
+  // The ONE demotion policy. The instance follows the viewport that shows it,
+  // so no viewport ever displays a tab from a space it has not committed.
+  const ViewportRecord *claimant = state_.DisplayingViewport(profile_key, tab_id);
+  if (claimant && claimant->committed_space_id) {
+    return *claimant->committed_space_id;
+  }
+  if (command_space_id) {
+    return *command_space_id;
+  }
+  const WorkspaceSnapshot snapshot = state_.Snapshot();
+  for (const ViewportRecord &viewport : snapshot.viewports) {
+    const SpaceRecord *space = viewport.committed_space_id
+                                   ? state_.FindSpace(*viewport.committed_space_id)
+                                   : nullptr;
+    if (viewport.focused && space && space->profile_key == profile_key) {
+      return space->id;
+    }
+  }
+  for (const SpaceRecord &space : snapshot.spaces) {
+    if (space.profile_key == profile_key) {
+      return space.id;
+    }
+  }
+  return SpaceId(std::string());
+}
+
+FavoriteMutationOutcome WorkspaceCoordinator::PlanFavoriteLiveMove(
+    const ProfileKey &profile_key, const TabId &tab_id, bool to_favorites,
+    const SpaceId &target_space_id, std::vector<FavoriteLiveMovePlan> *plans) {
+  const SpaceRecord *target = state_.FindSpace(target_space_id);
+  if (!target || target->profile_key != profile_key) {
+    return FavoriteMutationOutcome::kTargetPreparationFailed;
+  }
+  const auto prior = std::ranges::find_if(*plans, [&](const auto &plan) {
+    return plan.to_favorites == to_favorites &&
+           plan.target_space_id == target_space_id;
+  });
+  const FavoriteTargetPreparation prepared =
+      prior != plans->end()
+          ? FavoriteTargetPreparation{true, prior->destination_host}
+          : favorite_backend_->PrepareTargetHost(target_space_id, profile_key,
+                                                 to_favorites);
+  const bool newly_prepared = prepared.space_host && !target->host &&
+                              prior == plans->end();
+  if (!prepared.success ||
+      (prepared.space_host &&
+       (prepared.space_host->space_id != target_space_id ||
+        prepared.space_host->profile_key != profile_key ||
+        (target->host && target->host != prepared.space_host->handle)))) {
+    if (newly_prepared) {
+      host_backend_->RetireHost(prepared.space_host->handle);
+    }
+    return FavoriteMutationOutcome::kTargetPreparationFailed;
+  }
+  const ViewportRecord *claimant = state_.DisplayingViewport(profile_key, tab_id);
+  plans->push_back(FavoriteLiveMovePlan{
+      tab_id, to_favorites, target_space_id, claimant && claimant->focused,
+      prepared.space_host, newly_prepared});
+  return FavoriteMutationOutcome::kCommitted;
+}
+
+FavoriteMutationOutcome WorkspaceCoordinator::RunFavoriteTransaction(
+    FavoriteTransaction transaction) {
+  const ProfileKey &profile_key = transaction.profile_key;
+  const auto retire_prepared_hosts = [&] {
+    for (const FavoriteLiveMovePlan &plan : transaction.moves) {
+      if (plan.bind_destination_host) {
+        host_backend_->RetireHost(plan.destination_host->handle);
+      }
+    }
+  };
+  const auto reject = [&](FavoriteMutationOutcome outcome) {
+    retire_prepared_hosts();
+    favorite_backend_->SyncSavedTabs(profile_key);
+    return outcome;
+  };
+
+  // Validate: every resulting fact is staged on a candidate before any
+  // effect, so the commit after the effects cannot fail.
+  WorkspaceState candidate(state_);
+  for (const FavoriteLiveMovePlan &plan : transaction.moves) {
+    if (plan.bind_destination_host &&
+        !candidate.FindSpace(plan.target_space_id)->host &&
+        candidate.BindHost(plan.target_space_id, profile_key,
+                           plan.destination_host->handle) != Status::kOk) {
+      return reject(FavoriteMutationOutcome::kTargetPreparationFailed);
+    }
+    // A favorite transition detaches the tab from any host split, so the
+    // claimant re-records Single in the destination host's kind.
+    const ViewportRecord *claimant =
+        candidate.DisplayingViewport(profile_key, plan.tab_id);
+    if (claimant &&
+        candidate.SetDisplayedTab(
+            claimant->id, DisplayedTab{plan.tab_id, plan.to_favorites}) !=
+            Status::kOk) {
+      return reject(FavoriteMutationOutcome::kInvalidRequest);
+    }
+  }
+  for (const PeekRecord &peek : transaction.peeks_to_retire) {
+    if (candidate.ErasePeek(peek.target()) != Status::kOk) {
+      return reject(FavoriteMutationOutcome::kInvalidRequest);
     }
   }
   if (!favorite_backend_->BeginProjectionSuppression(profile_key)) {
-    favorite_backend_->SyncSavedTabs(profile_key);
-    finish(FavoriteMutationOutcome::kProjectionSuppressionFailed);
-    return;
+    return reject(FavoriteMutationOutcome::kProjectionSuppressionFailed);
   }
-  const ViewportRecord *displayed =
-      state_.DisplayingViewport(profile_key, tab_id);
-  const bool activate_target = displayed && displayed->focused;
-  std::optional<FavoriteLiveMoveReceipt> live_move_receipt;
-  if (live_needs_move) {
-    live_move_receipt = favorite_backend_->MoveLiveInstance(
-        space_id, profile_key, tab_id, favorite, activate_target,
-        prepared.space_host ? std::make_optional(prepared.space_host->handle)
-                            : std::nullopt);
-    if (!live_move_receipt) {
-      favorite_backend_->EndProjectionSuppression(profile_key);
-      favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kLiveMoveFailed);
-      return;
+
+  // Effects, each with its exact receipt.
+  std::vector<FavoriteLiveMoveReceipt> receipts;
+  const auto undo_live_moves = [&]() -> bool {
+    bool exact = true;
+    for (auto it = receipts.rbegin(); it != receipts.rend(); ++it) {
+      exact = favorite_backend_->UndoLiveInstanceMove(*it) && exact;
     }
-  }
-  std::optional<std::vector<PeekPlacementEffectReceipt>> peek_receipts;
-  if (peek_to_retire) {
-    const PeekTarget peek_target{peek_to_retire->anchor.profile_key,
-                                 peek_to_retire->anchor.anchor_tab_id,
-                                 peek_to_retire->generation,
-                                 peek_to_retire->peek_tab_id};
-    peek_receipts = peek_backend_->ApplyPlacements({PeekPlacementEffect{
-        peek_target, state_.PlacementForPeek(peek_to_retire->anchor),
-        std::nullopt}});
-    if (!peek_receipts || peek_receipts->size() != 1 ||
-        !peek_receipts->front().new_verified) {
-      if (live_move_receipt) {
-        CHECK(favorite_backend_->UndoLiveInstanceMove(*live_move_receipt));
-      }
-      favorite_backend_->EndProjectionSuppression(profile_key);
-      favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kLiveMoveFailed);
-      return;
+    if (exact) {
+      return true;
     }
-  }
-  if (durable_needs_move && !favorite_backend_->MoveBookmarkRow(
-                                space_id, profile_key, saved_id, favorite,
-                                target_folder_id, target_index)) {
-    if (live_move_receipt &&
-        !favorite_backend_->UndoLiveInstanceMove(*live_move_receipt)) {
-      if (displayed) {
-        const ViewportId displayed_viewport = displayed->id;
-        DegradeViewportToLanding(
-            displayed_viewport,
-            "favorite exact rollback failed before forward recovery");
+    // A foreign writer invalidated an exact receipt. Fail the displaying
+    // viewports closed, then forward-recover each instance to the durable
+    // membership the bookmark row keeps after this rejection.
+    for (const FavoriteLiveMoveReceipt &receipt : receipts) {
+      if (const ViewportRecord *claimant =
+              state_.DisplayingViewport(profile_key, receipt.tab_id)) {
+        DegradeViewportToLanding(claimant->id,
+                                 "favorite exact rollback failed");
       }
-      const bool recovered =
-          favorite_backend_->RecoverLiveInstanceToDurableState(
-              space_id, profile_key, tab_id, resolved.is_favorite);
-      if (!recovered) {
+    }
+    for (const FavoriteLiveMoveReceipt &receipt : receipts) {
+      if (!favorite_backend_->RecoverLiveInstanceToDurableState(
+              receipt.space_id, profile_key, receipt.tab_id,
+              transaction.recover_to_favorite, receipt.prepared_space_host)) {
         LOG(ERROR) << "tangent-diag: favorite rollback and fail-closed "
                       "forward recovery both failed tab="
-                   << tab_id.value();
+                   << receipt.tab_id.value();
+        continue;
       }
-      if (peek_receipts && !peek_backend_->RestorePlacements(*peek_receipts) &&
-          displayed) {
-        DegradeViewportToLanding(displayed->id,
-                                 "favorite forward recovery left Peek Parked");
+      // Recovery into a host this transaction prepared puts a tab in it, so
+      // that host is bound, never retired with the tab inside.
+      if (!transaction.recover_to_favorite && receipt.prepared_space_host) {
+        for (FavoriteLiveMovePlan &plan : transaction.moves) {
+          if (plan.bind_destination_host &&
+              plan.destination_host->handle == *receipt.prepared_space_host &&
+              state_.BindHost(receipt.space_id, profile_key,
+                              *receipt.prepared_space_host) == Status::kOk) {
+            plan.bind_destination_host = false;
+          }
+        }
       }
-      PublishIfChanged();
-      favorite_backend_->EndProjectionSuppression(profile_key);
-      favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kRollbackFailed);
-      return;
     }
+    PublishIfChanged();
+    return false;
+  };
+  // Set only once every Peek retirement placement verified.
+  std::optional<std::vector<PeekPlacementEffectReceipt>> peek_receipts;
+  const auto fail = [&](FavoriteMutationOutcome outcome) {
+    const bool exact = undo_live_moves();
     if (peek_receipts) {
-      CHECK(peek_backend_->RestorePlacements(*peek_receipts));
+      RestoreParkedPeeksOrDegrade(*peek_receipts);
     }
     favorite_backend_->EndProjectionSuppression(profile_key);
-    favorite_backend_->SyncSavedTabs(profile_key);
-    finish(FavoriteMutationOutcome::kDurableMutationFailed);
-    return;
+    return reject(exact ? outcome : FavoriteMutationOutcome::kRollbackFailed);
+  };
+  for (const FavoriteLiveMovePlan &plan : transaction.moves) {
+    std::optional<FavoriteLiveMoveReceipt> receipt =
+        favorite_backend_->MoveLiveInstance(
+            plan.target_space_id, profile_key, plan.tab_id, plan.to_favorites,
+            plan.activate_target,
+            plan.destination_host
+                ? std::make_optional(plan.destination_host->handle)
+                : std::nullopt);
+    if (!receipt || receipt->space_id != plan.target_space_id ||
+        receipt->profile_key != profile_key || receipt->tab_id != plan.tab_id ||
+        receipt->moved_to_favorite != plan.to_favorites) {
+      return fail(FavoriteMutationOutcome::kLiveMoveFailed);
+    }
+    receipts.push_back(std::move(*receipt));
   }
-  if (live_move_receipt) {
-    RecordDisplayedFavoriteHostKind(profile_key, tab_id, favorite);
+  if (!transaction.peeks_to_retire.empty()) {
+    std::vector<PeekPlacementEffect> effects;
+    for (const PeekRecord &peek : transaction.peeks_to_retire) {
+      effects.push_back(PeekPlacementEffect{
+          peek.target(), state_.PlacementForPeek(peek.anchor), std::nullopt});
+    }
+    // ApplyPlacements replays the old placement itself on failure.
+    std::optional<std::vector<PeekPlacementEffectReceipt>> applied =
+        peek_backend_->ApplyPlacements(effects);
+    if (!applied || applied->size() != effects.size() ||
+        std::ranges::any_of(*applied, [](const auto &receipt) {
+          return !receipt.new_verified;
+        })) {
+      return fail(FavoriteMutationOutcome::kLiveMoveFailed);
+    }
+    peek_receipts = std::move(applied);
   }
-  if (prepared.space_host && !state_.FindSpace(space_id)->host) {
-    CHECK_EQ(
-        state_.BindHost(space_id, profile_key, prepared.space_host->handle),
-        Status::kOk);
+  if (transaction.durable_effect &&
+      !std::move(transaction.durable_effect).Run()) {
+    return fail(FavoriteMutationOutcome::kDurableMutationFailed);
   }
-  if (peek_to_retire) {
-    CHECK_EQ(state_.ErasePeek(PeekTarget{peek_to_retire->anchor.profile_key,
-                                         peek_to_retire->anchor.anchor_tab_id,
-                                         peek_to_retire->generation,
-                                         peek_to_retire->peek_tab_id}),
-             Status::kOk);
-  }
-  // Exactly one final workspace publication. SyncSavedTabsToGpui is itself
-  // suppressed until EndProjectionSuppression, so both projection paths see
-  // the completed state only.
+
+  // Commit and publish exactly once. SyncSavedTabsToGpui is suppressed until
+  // EndProjectionSuppression, so both projections see the completed state.
+  state_ = std::move(candidate);
   PublishIfChanged();
   favorite_backend_->EndProjectionSuppression(profile_key);
-  if (peek_to_retire) {
-    CHECK(peek_backend_->Retire(*peek_to_retire));
+  for (const PeekRecord &peek : transaction.peeks_to_retire) {
+    if (!peek_backend_->Retire(peek)) {
+      LOG(ERROR) << "tangent-diag: committed Peek retirement failed";
+    }
   }
-  finish(FavoriteMutationOutcome::kCommitted);
+  return FavoriteMutationOutcome::kCommitted;
 }
 
 void WorkspaceCoordinator::ReduceMoveTabBetweenSpaces(
@@ -2806,7 +2908,6 @@ void WorkspaceCoordinator::ReduceDemoteFavoriteInstances(
     finish(FavoriteMutationOutcome::kInvalidRequest);
     return;
   }
-
   std::ranges::sort(tab_ids, [](const TabId &left, const TabId &right) {
     return left.value() < right.value();
   });
@@ -2818,240 +2919,50 @@ void WorkspaceCoordinator::ReduceDemoteFavoriteInstances(
     finish(FavoriteMutationOutcome::kInvalidRequest);
     return;
   }
-
-  struct DemotionPlan {
-    TabId tab_id;
-    SpaceId target_space_id;
-    bool activate_target = false;
-    std::optional<PreparedHost> prepared_host;
-  };
-  std::vector<DemotionPlan> plans;
-  plans.reserve(tab_ids.size());
-  std::vector<HostHandle> uncommitted_prepared_hosts;
-  const auto retire_uncommitted_prepared_hosts = [&uncommitted_prepared_hosts,
-                                                  this]() {
-    for (HostHandle host : uncommitted_prepared_hosts) {
-      host_backend_->RetireHost(host);
+  // The bookmark row is already gone (an outside writer), and the bridge
+  // replays it if this transaction is rejected, so recovery targets
+  // favorite membership.
+  FavoriteTransaction transaction;
+  transaction.profile_key = profile_key;
+  transaction.recover_to_favorite = true;
+  const auto reject_planning = [&](FavoriteMutationOutcome outcome) {
+    for (const FavoriteLiveMovePlan &plan : transaction.moves) {
+      if (plan.bind_destination_host) {
+        host_backend_->RetireHost(plan.destination_host->handle);
+      }
     }
-    uncommitted_prepared_hosts.clear();
+    favorite_backend_->SyncSavedTabs(profile_key);
+    finish(outcome);
   };
-  const WorkspaceSnapshot snapshot = state_.Snapshot();
-  std::vector<PeekRecord> peeks_to_retire;
   for (const TabId &tab_id : tab_ids) {
     if (const PeekRecord *peek =
             state_.FindPeek(ProfileScopedAnchor{profile_key, tab_id})) {
-      peeks_to_retire.push_back(*peek);
+      transaction.peeks_to_retire.push_back(*peek);
     }
-  }
-  for (const TabId &tab_id : tab_ids) {
     const FavoriteLiveResolution resolved =
         favorite_backend_->ResolveFavoriteLiveInstance(profile_key, tab_id);
     if (!resolved.success) {
-      retire_uncommitted_prepared_hosts();
-      favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kInvalidRequest);
+      reject_planning(FavoriteMutationOutcome::kInvalidRequest);
       return;
     }
     if (!resolved.has_live_instance || !resolved.live_is_favorite) {
       continue;
     }
-
-    // The target is a validated transaction fact, chosen before any effect:
-    // claimant's space, then focused same-profile space, then catalog order.
-    std::optional<SpaceId> target_space_id;
-    const ViewportRecord *displayed =
-        state_.DisplayingViewport(profile_key, tab_id);
-    if (displayed && displayed->committed_space_id) {
-      target_space_id = displayed->committed_space_id;
-    }
-    if (!target_space_id) {
-      for (const ViewportRecord &viewport : snapshot.viewports) {
-        const SpaceRecord *space =
-            viewport.committed_space_id
-                ? state_.FindSpace(*viewport.committed_space_id)
-                : nullptr;
-        if (viewport.focused && space && space->profile_key == profile_key) {
-          target_space_id = space->id;
-          break;
-        }
-      }
-    }
-    if (!target_space_id) {
-      for (const SpaceRecord &space : snapshot.spaces) {
-        if (space.profile_key == profile_key) {
-          target_space_id = space.id;
-          break;
-        }
-      }
-    }
-    const SpaceRecord *target =
-        target_space_id ? state_.FindSpace(*target_space_id) : nullptr;
-    if (!target) {
-      retire_uncommitted_prepared_hosts();
-      favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kTargetPreparationFailed);
+    const FavoriteMutationOutcome planned = PlanFavoriteLiveMove(
+        profile_key, tab_id, /*to_favorites=*/false,
+        DemotionTargetSpace(profile_key, tab_id, std::nullopt),
+        &transaction.moves);
+    if (planned != FavoriteMutationOutcome::kCommitted) {
+      reject_planning(planned);
       return;
     }
-    const auto prior_target =
-        std::ranges::find(plans, target->id, &DemotionPlan::target_space_id);
-    const FavoriteTargetPreparation prepared =
-        prior_target != plans.end()
-            ? FavoriteTargetPreparation{true, prior_target->prepared_host}
-            : favorite_backend_->PrepareTargetHost(target->id, profile_key,
-                                                   /*favorite=*/false);
-    if (!prepared.success ||
-        (prepared.space_host &&
-         (prepared.space_host->space_id != target->id ||
-          prepared.space_host->profile_key != profile_key ||
-          (target->host && target->host != prepared.space_host->handle)))) {
-      retire_uncommitted_prepared_hosts();
-      favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kTargetPreparationFailed);
-      return;
-    }
-    if (prepared.space_host && !target->host &&
-        !std::ranges::contains(uncommitted_prepared_hosts,
-                               prepared.space_host->handle)) {
-      uncommitted_prepared_hosts.push_back(prepared.space_host->handle);
-    }
-    plans.push_back({tab_id, target->id, displayed && displayed->focused,
-                     prepared.space_host});
   }
-
-  if (plans.empty() && peeks_to_retire.empty()) {
+  if (transaction.moves.empty() && transaction.peeks_to_retire.empty()) {
     favorite_backend_->SyncSavedTabs(profile_key);
     finish(FavoriteMutationOutcome::kCommitted);
     return;
   }
-
-  // Preflight the entire logical commit on a candidate. No observer can see
-  // one demotion while another is still pending.
-  WorkspaceState candidate(state_);
-  for (const DemotionPlan &plan : plans) {
-    const SpaceRecord *target = candidate.FindSpace(plan.target_space_id);
-    if (!target) {
-      retire_uncommitted_prepared_hosts();
-      favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kTargetPreparationFailed);
-      return;
-    }
-    if (plan.prepared_host) {
-      if (target->host && target->host != plan.prepared_host->handle) {
-        retire_uncommitted_prepared_hosts();
-        favorite_backend_->SyncSavedTabs(profile_key);
-        finish(FavoriteMutationOutcome::kTargetPreparationFailed);
-        return;
-      }
-      if (!target->host &&
-          candidate.BindHost(plan.target_space_id, profile_key,
-                             plan.prepared_host->handle) != Status::kOk) {
-        retire_uncommitted_prepared_hosts();
-        favorite_backend_->SyncSavedTabs(profile_key);
-        finish(FavoriteMutationOutcome::kTargetPreparationFailed);
-        return;
-      }
-    }
-    const ViewportRecord *displaying =
-        candidate.DisplayingViewport(profile_key, plan.tab_id);
-    if (displaying &&
-        candidate.SetDisplayedTab(
-            displaying->id, DisplayedTab{plan.tab_id, /*is_favorite=*/false}) !=
-            Status::kOk) {
-      retire_uncommitted_prepared_hosts();
-      favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kInvalidRequest);
-      return;
-    }
-  }
-  for (const PeekRecord &peek : peeks_to_retire) {
-    CHECK_EQ(candidate.ErasePeek(peek.target()),
-             Status::kOk);
-  }
-
-  if (!favorite_backend_->BeginProjectionSuppression(profile_key)) {
-    retire_uncommitted_prepared_hosts();
-    favorite_backend_->SyncSavedTabs(profile_key);
-    finish(FavoriteMutationOutcome::kProjectionSuppressionFailed);
-    return;
-  }
-
-  std::vector<FavoriteLiveMoveReceipt> receipts;
-  receipts.reserve(plans.size());
-  bool all_effects_verified = true;
-  for (const DemotionPlan &plan : plans) {
-    std::optional<FavoriteLiveMoveReceipt> receipt =
-        favorite_backend_->MoveLiveInstance(
-            plan.target_space_id, profile_key, plan.tab_id,
-            /*favorite=*/false, plan.activate_target,
-            plan.prepared_host ? std::make_optional(plan.prepared_host->handle)
-                               : std::nullopt);
-    if (!receipt || receipt->space_id != plan.target_space_id ||
-        receipt->profile_key != profile_key || receipt->tab_id != plan.tab_id ||
-        receipt->moved_to_favorite) {
-      all_effects_verified = false;
-      break;
-    }
-    receipts.push_back(std::move(*receipt));
-  }
-
-  if (!all_effects_verified) {
-    bool exact_rollback = true;
-    for (auto it = receipts.rbegin(); it != receipts.rend(); ++it) {
-      exact_rollback =
-          favorite_backend_->UndoLiveInstanceMove(*it) && exact_rollback;
-    }
-    if (!exact_rollback) {
-      // The bridge will replay the deleted durable subtree after this
-      // rejection. If a synchronous foreign writer invalidated an exact live
-      // receipt, forward-recover those instances to that durable favorite
-      // state instead of issuing an inverse command.
-      for (const FavoriteLiveMoveReceipt &receipt : receipts) {
-        favorite_backend_->RecoverLiveInstanceToDurableState(
-            receipt.space_id, receipt.profile_key, receipt.tab_id,
-            /*durable_favorite=*/true, receipt.prepared_space_host);
-      }
-    }
-    favorite_backend_->EndProjectionSuppression(profile_key);
-    retire_uncommitted_prepared_hosts();
-    favorite_backend_->SyncSavedTabs(profile_key);
-    finish(exact_rollback ? FavoriteMutationOutcome::kLiveMoveFailed
-                          : FavoriteMutationOutcome::kRollbackFailed);
-    return;
-  }
-
-  std::vector<PeekPlacementEffect> peek_effects;
-  for (const PeekRecord &peek : peeks_to_retire) {
-    peek_effects.push_back(PeekPlacementEffect{
-        peek.target(),
-        state_.PlacementForPeek(peek.anchor), std::nullopt});
-  }
-  std::optional<std::vector<PeekPlacementEffectReceipt>> peek_receipts =
-      peek_backend_->ApplyPlacements(peek_effects);
-  if (!peek_receipts || peek_receipts->size() != peek_effects.size() ||
-      std::ranges::any_of(*peek_receipts, [](const auto &receipt) {
-        return !receipt.new_verified;
-      })) {
-    bool exact_rollback = true;
-    for (auto it = receipts.rbegin(); it != receipts.rend(); ++it) {
-      exact_rollback =
-          favorite_backend_->UndoLiveInstanceMove(*it) && exact_rollback;
-    }
-    favorite_backend_->EndProjectionSuppression(profile_key);
-    retire_uncommitted_prepared_hosts();
-    favorite_backend_->SyncSavedTabs(profile_key);
-    finish(exact_rollback ? FavoriteMutationOutcome::kLiveMoveFailed
-                          : FavoriteMutationOutcome::kRollbackFailed);
-    return;
-  }
-
-  state_ = std::move(candidate);
-  PublishIfChanged();
-  favorite_backend_->EndProjectionSuppression(profile_key);
-  favorite_backend_->SyncSavedTabs(profile_key);
-  for (const PeekRecord &peek : peeks_to_retire) {
-    CHECK(peek_backend_->Retire(peek));
-  }
-  finish(FavoriteMutationOutcome::kCommitted);
+  finish(RunFavoriteTransaction(std::move(transaction)));
 }
 
 void WorkspaceCoordinator::ReduceRemoveSavedRow(
@@ -3079,126 +2990,33 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
     finish(FavoriteMutationOutcome::kInvalidRequest);
     return;
   }
-  const bool demote_live =
-      resolved.is_favorite && resolved.live_is_favorite.value_or(false);
-  const PeekRecord *keyed_peek =
-      state_.FindPeek(ProfileScopedAnchor{profile_key, tab_id});
-  const std::optional<PeekRecord> peek_to_retire =
-      keyed_peek ? std::make_optional(*keyed_peek) : std::nullopt;
-  FavoriteTargetPreparation prepared{true, std::nullopt};
-  if (demote_live) {
-    prepared = favorite_backend_->PrepareTargetHost(space_id, profile_key,
-                                                    /*favorite=*/false);
-    if (!prepared.success ||
-        (prepared.space_host &&
-         (prepared.space_host->space_id != space_id ||
-          prepared.space_host->profile_key != profile_key ||
-          (space->host && space->host != prepared.space_host->handle)))) {
+  FavoriteTransaction transaction;
+  transaction.profile_key = profile_key;
+  transaction.recover_to_favorite = resolved.is_favorite;
+  // A live favorite is demoted first, by the same policy as unfavoriting,
+  // then its row is removed.
+  if (resolved.is_favorite && resolved.live_is_favorite.value_or(false)) {
+    const FavoriteMutationOutcome planned = PlanFavoriteLiveMove(
+        profile_key, tab_id, /*to_favorites=*/false,
+        DemotionTargetSpace(profile_key, tab_id, space_id),
+        &transaction.moves);
+    if (planned != FavoriteMutationOutcome::kCommitted) {
       favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kTargetPreparationFailed);
+      finish(planned);
       return;
     }
   }
-  if (!favorite_backend_->BeginProjectionSuppression(profile_key)) {
-    favorite_backend_->SyncSavedTabs(profile_key);
-    finish(FavoriteMutationOutcome::kProjectionSuppressionFailed);
-    return;
+  if (const PeekRecord *peek =
+          state_.FindPeek(ProfileScopedAnchor{profile_key, tab_id})) {
+    transaction.peeks_to_retire.push_back(*peek);
   }
-  const ViewportRecord *displayed =
-      state_.DisplayingViewport(profile_key, tab_id);
-  const bool activate_target = displayed && displayed->focused;
-  std::optional<FavoriteLiveMoveReceipt> live_move_receipt;
-  if (demote_live) {
-    live_move_receipt = favorite_backend_->MoveLiveInstance(
-        space_id, profile_key, tab_id, /*favorite=*/false, activate_target,
-        prepared.space_host ? std::make_optional(prepared.space_host->handle)
-                            : std::nullopt);
-  }
-  if (demote_live && !live_move_receipt) {
-    favorite_backend_->EndProjectionSuppression(profile_key);
-    favorite_backend_->SyncSavedTabs(profile_key);
-    finish(FavoriteMutationOutcome::kLiveMoveFailed);
-    return;
-  }
-  std::optional<std::vector<PeekPlacementEffectReceipt>> peek_receipts;
-  if (peek_to_retire) {
-    const PeekTarget peek_target{peek_to_retire->anchor.profile_key,
-                                 peek_to_retire->anchor.anchor_tab_id,
-                                 peek_to_retire->generation,
-                                 peek_to_retire->peek_tab_id};
-    peek_receipts = peek_backend_->ApplyPlacements({PeekPlacementEffect{
-        peek_target, state_.PlacementForPeek(peek_to_retire->anchor),
-        std::nullopt}});
-    if (!peek_receipts || peek_receipts->size() != 1 ||
-        !peek_receipts->front().new_verified) {
-      if (live_move_receipt) {
-        CHECK(favorite_backend_->UndoLiveInstanceMove(*live_move_receipt));
-      }
-      favorite_backend_->EndProjectionSuppression(profile_key);
-      favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kLiveMoveFailed);
-      return;
-    }
-  }
-  if (!favorite_backend_->RemoveBookmarkRow(space_id, profile_key, saved_id)) {
-    if (live_move_receipt &&
-        !favorite_backend_->UndoLiveInstanceMove(*live_move_receipt)) {
-      if (displayed) {
-        const ViewportId displayed_viewport = displayed->id;
-        DegradeViewportToLanding(
-            displayed_viewport,
-            "saved-row removal exact rollback failed before forward recovery");
-      }
-      const bool recovered =
-          favorite_backend_->RecoverLiveInstanceToDurableState(
-              space_id, profile_key, tab_id, resolved.is_favorite);
-      if (!recovered) {
-        LOG(ERROR)
-            << "tangent-diag: saved-row removal rollback and fail-closed "
-               "forward recovery both failed tab="
-            << tab_id.value();
-      }
-      if (peek_receipts && !peek_backend_->RestorePlacements(*peek_receipts) &&
-          displayed) {
-        DegradeViewportToLanding(displayed->id,
-                                 "saved-row removal recovery left Peek Parked");
-      }
-      PublishIfChanged();
-      favorite_backend_->EndProjectionSuppression(profile_key);
-      favorite_backend_->SyncSavedTabs(profile_key);
-      finish(FavoriteMutationOutcome::kRollbackFailed);
-      return;
-    }
-    if (peek_receipts) {
-      CHECK(peek_backend_->RestorePlacements(*peek_receipts));
-    }
-    favorite_backend_->EndProjectionSuppression(profile_key);
-    favorite_backend_->SyncSavedTabs(profile_key);
-    finish(FavoriteMutationOutcome::kDurableMutationFailed);
-    return;
-  }
-  if (demote_live) {
-    RecordDisplayedFavoriteHostKind(profile_key, tab_id,
-                                    /*favorite=*/false);
-  }
-  if (prepared.space_host && !state_.FindSpace(space_id)->host) {
-    CHECK_EQ(
-        state_.BindHost(space_id, profile_key, prepared.space_host->handle),
-        Status::kOk);
-  }
-  if (peek_to_retire) {
-    CHECK_EQ(state_.ErasePeek(PeekTarget{peek_to_retire->anchor.profile_key,
-                                         peek_to_retire->anchor.anchor_tab_id,
-                                         peek_to_retire->generation,
-                                         peek_to_retire->peek_tab_id}),
-             Status::kOk);
-  }
-  PublishIfChanged();
-  favorite_backend_->EndProjectionSuppression(profile_key);
-  if (peek_to_retire) {
-    CHECK(peek_backend_->Retire(*peek_to_retire));
-  }
-  finish(FavoriteMutationOutcome::kCommitted);
+  transaction.durable_effect = base::BindOnce(
+      [](FavoriteBackend *backend, SpaceId space_id, ProfileKey profile_key,
+         std::string saved_id) {
+        return backend->RemoveBookmarkRow(space_id, profile_key, saved_id);
+      },
+      base::Unretained(&*favorite_backend_), space_id, profile_key, saved_id);
+  finish(RunFavoriteTransaction(std::move(transaction)));
 }
 
 std::optional<HostHandle>
@@ -3216,7 +3034,16 @@ WorkspaceCoordinator::ResolveOrPrepareSpaceHost(const SpaceRecord &space) {
     }
     return std::nullopt;
   }
-  return prepared.space_host->handle;
+  // An unbound host is invisible to every later reducer, so the next caller
+  // would prepare another one and strand this one's tabs. Bind it before any
+  // effect puts a tab in it.
+  const HostHandle handle = prepared.space_host->handle;
+  if (state_.BindHost(space.id, space.profile_key, handle) != Status::kOk) {
+    host_backend_->RetireHost(handle);
+    return std::nullopt;
+  }
+  PublishIfChanged();
+  return handle;
 }
 
 void WorkspaceCoordinator::RecoverConsumedPeekNavigation(
@@ -3352,29 +3179,22 @@ void WorkspaceCoordinator::ReduceOpenPeek(PeekOpenIntent intent,
     return;
   }
 
-  std::optional<PeekRecord> superseded;
-  if (existing) {
-    superseded = *existing;
-    CHECK_EQ(state_.ErasePeek(PeekTarget{
-                 existing->anchor.profile_key, existing->anchor.anchor_tab_id,
-                 existing->generation, existing->peek_tab_id}),
-             Status::kOk);
+  const std::optional<PeekRecord> superseded =
+      existing ? std::make_optional(*existing) : std::nullopt;
+  WorkspaceState candidate(state_);
+  if (superseded) {
+    CHECK_EQ(candidate.ErasePeek(superseded->target()), Status::kOk);
   }
-  PeekRecord opening{anchor,
-                     PeekPhase::kOpening,
-                     generation,
-                     intent.anchor_saved_id,
-                     created->peek_tab_id,
-                     created->host,
-                     intent.origin_in_screen};
-  if (state_.InstallOpeningPeek(opening) != Status::kOk) {
-    if (superseded) {
-      CHECK_EQ(state_.InstallOpeningPeek(*superseded), Status::kOk);
-    }
+  if (candidate.InstallOpeningPeek(PeekRecord{anchor, PeekPhase::kOpening,
+                                              generation,
+                                              intent.anchor_saved_id,
+                                              created->peek_tab_id,
+                                              created->host}) != Status::kOk) {
     peek_backend_->Retire(*created);
     finish(PeekOpenOutcome::kCreationFailed);
     return;
   }
+  state_ = std::move(candidate);
   PublishIfChanged();
   if (superseded) {
     peek_backend_->Retire(*superseded);
@@ -3696,7 +3516,7 @@ void WorkspaceCoordinator::ReduceRetirePeeksForProfile(ProfileKey profile_key) {
   std::vector<PeekRecord> erased;
   if (state_.ErasePeeksForProfile(profile_key, &erased) != Status::kOk) {
     if (receipts) {
-      CHECK(peek_backend_->RestorePlacements(*receipts));
+      RestoreParkedPeeksOrDegrade(*receipts);
     }
     return;
   }
@@ -3704,24 +3524,6 @@ void WorkspaceCoordinator::ReduceRetirePeeksForProfile(ProfileKey profile_key) {
   for (const PeekRecord &record : erased) {
     peek_backend_->Retire(record);
   }
-}
-
-Status WorkspaceCoordinator::CommitReplacedPresentation(
-    const ViewportId &viewport_id, const PresentationReplaceResult &replaced) {
-  CHECK(!(replaced.displayed_split && replaced.displayed_tab));
-  if (replaced.displayed_split) {
-    // Split commit claims BOTH panes; the
-    // per-space memory records the active pane — the split FACT lives in the
-    // host model, so remembering the active pane alone reconstitutes the
-    // split on return.
-    return state_.SetDisplayedPresentation(
-        viewport_id, DisplayedPresentation(*replaced.displayed_split));
-  }
-  std::optional<DisplayedPresentation> presentation;
-  if (replaced.displayed_tab) {
-    presentation = DisplayedPresentation(*replaced.displayed_tab);
-  }
-  return state_.SetDisplayedPresentation(viewport_id, std::move(presentation));
 }
 
 std::optional<std::vector<PeekPlacementEffectReceipt>>
@@ -3863,21 +3665,6 @@ void WorkspaceCoordinator::ActivateDisplayedTabIfFocused(
   if (host) {
     host_backend_->ActivateTab(*host, displayed->tab_id);
   }
-}
-
-void WorkspaceCoordinator::RecordDisplayedFavoriteHostKind(
-    const ProfileKey &profile_key, const TabId &tab_id, bool favorite) {
-  const ViewportRecord *displaying =
-      state_.DisplayingViewport(profile_key, tab_id);
-  if (!displaying) {
-    return;
-  }
-  const ViewportId viewport_id = displaying->id;
-  // A favorite transition detaches the tab from any host split. Re-recording
-  // Single is therefore the same SelectTab-shaped state commit the old view
-  // repair path performed, without a second queue operation or publication.
-  CHECK_EQ(state_.SetDisplayedTab(viewport_id, DisplayedTab{tab_id, favorite}),
-           Status::kOk);
 }
 
 } // namespace tangent::workspace

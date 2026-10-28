@@ -48,7 +48,6 @@ namespace {
 
 using workspace::DisplayedTab;
 using workspace::NativePresentationVerification;
-using workspace::RemoteActive;
 using workspace::SpaceRecord;
 using workspace::TabId;
 using workspace::ViewportRecord;
@@ -102,6 +101,11 @@ TangentInvariantResult TangentInvariants::Check() {
   TangentInvariantResult result;
   TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
   const workspace::WorkspaceSnapshot snapshot = service->CatalogSnapshot();
+  // The authority's own invariants first: the live checks below compare it with
+  // Chromium, which only means something when it is self-consistent.
+  if (std::string error; !service->state().CheckInvariants(&error)) {
+    AddError(&result, "WorkspaceState invariant: " + error);
+  }
 
   std::map<std::string, const SpaceRecord *> spaces;
   for (const SpaceRecord &space : snapshot.spaces) {
@@ -162,20 +166,6 @@ TangentInvariantResult TangentInvariants::Check() {
     }
   }
 
-  for (const auto &[profile, instances] : live_by_profile) {
-    std::map<std::string, size_t> cardinality;
-    for (const LiveInstance &instance : instances) {
-      ++cardinality[IdOf(instance.contents)];
-    }
-    for (const auto &[id, count] : cardinality) {
-      if (count > 1) {
-        AddError(&result,
-                 base::StrCat({"duplicate live TangentTabId ", id,
-                               " count=", base::NumberToString(count)}));
-      }
-    }
-  }
-
   for (const ViewportRecord &viewport : snapshot.viewports) {
     if (viewport.native_presentation_verification ==
         NativePresentationVerification::kUnverified) {
@@ -200,8 +190,7 @@ TangentInvariantResult TangentInvariants::Check() {
       }
     }
 
-    if (viewport.displayed &&
-        !std::holds_alternative<RemoteActive>(*viewport.displayed)) {
+    if (viewport.displayed) {
       if (!committed) {
         AddError(&result, "display claim exists without committed space");
       } else {
@@ -229,9 +218,7 @@ TangentInvariantResult TangentInvariants::Check() {
     TransplantController *transplant =
         view ? view->transplant_controller() : nullptr;
     const size_t pane_count = transplant ? transplant->pane_count() : 0;
-    if (!viewport.displayed ||
-        (viewport.displayed &&
-         std::holds_alternative<RemoteActive>(*viewport.displayed))) {
+    if (!viewport.displayed) {
       if (pane_count != 0) {
         AddError(&result,
                  base::StrCat({"viewport ", viewport.id.value(),

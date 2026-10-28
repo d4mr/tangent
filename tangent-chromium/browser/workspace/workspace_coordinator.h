@@ -275,6 +275,14 @@ public:
   // Failure-to-UI contract: force the authoritative saved-row projection so
   // an optimistic GPUI toggle snaps back.
   virtual void SyncSavedTabs(const ProfileKey &profile_key) = 0;
+  // Space deletion owns the space's saved folder (docs/tab-model.md, invariant
+  // 10). The preflight answers in the same task as the removal, so a successful
+  // preflight makes the removal infallible: the bridge is Ready and the tagged
+  // folder is absent or unique.
+  virtual bool CanRemoveSpaceFolder(const SpaceId &space_id,
+                                    const ProfileKey &profile_key) = 0;
+  virtual bool RemoveSpaceFolder(const SpaceId &space_id,
+                                 const ProfileKey &profile_key) = 0;
 };
 
 // Result of a presentation replace. `displayed_tab` reports the tab the
@@ -399,11 +407,12 @@ struct PeekOpenIntent {
   TabId anchor_tab_id;
   PeekTriggerEvidence trigger;
   // Where the click that opened this Peek landed, in SCREEN coordinates: the
-  // clicked link element's rect when known, else the click point as a
-  // zero-size rect. Screen space is the only frame the input
-  // event and every viewport agree on; the presenting view converts to its
-  // own window coordinates when it projects. Empty when no click was
-  // recorded, in which case GPUI grows the Peek from its own settled rect.
+  // clicked link element's rect when known, else the click point as a zero-size
+  // rect. Screen space is the only frame the input event and every viewport
+  // agree on; the presenting view converts to its own window coordinates when
+  // it projects. Empty when no click was recorded, in which case GPUI grows the
+  // Peek from its own settled rect. An effect input for PeekBackend::Create,
+  // which keeps it on the Peek's own contents; it never enters WorkspaceState.
   std::optional<gfx::Rect> origin_in_screen;
 };
 
@@ -682,8 +691,12 @@ public:
   // and therefore produce one publication, never partial startup catalogs.
   void InitializeCatalog(std::vector<SpaceSeed> seeds,
                          StatusCallback callback = {});
-  void AddSpace(SpaceSeed seed, StatusCallback callback = {});
-  void AddSpace(SpaceId space_id, ProfileKey profile_key,
+  // Test fixtures only: production creates spaces through InitializeCatalog
+  // (startup) and CreateSpaceForViewport. The fixtures that still call this add
+  // spaces after startup and bind hosts by hand; moving them to
+  // CreateSpaceForViewport deletes this path.
+  void AddSpaceForTesting(SpaceSeed seed, StatusCallback callback = {});
+  void AddSpaceForTesting(SpaceId space_id, ProfileKey profile_key,
                 StatusCallback callback = {});
   // Atomic create+select: validate/load profile, prepare Landing, then commit
   // catalog row and viewport in one WorkspaceState revision.
@@ -744,20 +757,18 @@ public:
   // selection (the deferred startup init can land after an explicit selection).
   void SelectStartupSpace(ViewportId viewport_id, SpaceId target_space_id,
                           SelectionCallback callback = {});
-  // Per-viewport tab selection:
-  // attaches `tab_id` to the viewport's island (checked native effect) and
-  // records it as the viewport's displayed tab. The backend resolves the tab
-  // in the committed space host OR the profile's favorites host
-  //. When another viewport displays it,
-  // selection transfers that claim. When the selecting viewport is focused,
-  // the resolved tab additionally activates in its OWNING host —
-  // the space host for a space-host tab, the profile's favorites host for a
-  // favorite. A tab
-  // claimed by another viewport transfers atomically: loser detach, checked
-  // winner attach, then one state commit setting winner Single/Split and
-  // loser RemoteActive. A favorite display NEVER mutates any SPACE host's
-  // active tab. Fails closed: on any failure the previous logical and native
-  // presentation is restored and logical state is unchanged.
+  // Per-viewport tab selection: attaches `tab_id` to the viewport's island
+  // (checked native effect) and records it as the viewport's displayed tab. The
+  // backend resolves the tab in the committed space host OR the profile's
+  // favorites host. When another viewport displays it, selection transfers that
+  // claim. When the selecting viewport is focused, the resolved tab
+  // additionally activates in its OWNING host — the space host for a space-host
+  // tab, the profile's favorites host for a favorite. A tab claimed by another
+  // viewport transfers atomically: loser detach, checked winner attach, then
+  // one state commit setting winner Single/Split and loser Landing (its overlay
+  // is derived). A favorite display NEVER mutates any SPACE host's active tab.
+  // Fails closed: on any failure the previous logical and native presentation
+  // is restored and logical state is unchanged.
   void SelectTab(ViewportId viewport_id, TabTarget target,
                  TabSelectionCallback callback = {});
   // Synchronous facade for APIs whose response is the transaction receipt.
@@ -860,7 +871,11 @@ private:
                std::optional<SpaceId> secondary_space_id = std::nullopt);
   void ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
                                StatusCallback callback);
-  void ReduceAddSpace(SpaceSeed seed, StatusCallback callback);
+  void ReduceAddSpaceForTesting(SpaceSeed seed, StatusCallback callback);
+  // The one catalog-metadata transaction: reduce on a candidate, persist the
+  // candidate when it changed, then install and publish.
+  void RunCatalogMutation(base::OnceCallback<Status(WorkspaceState &)> reduce,
+                          StatusCallback callback);
   void ReduceCreateSpaceForViewport(ViewportId viewport_id,
                                     uint64_t client_generation, SpaceSeed seed,
                                     CreateSpaceCallback callback);
@@ -868,6 +883,8 @@ private:
                                           uint64_t client_generation);
   void OnCreateProfileLoaded(uint64_t operation_generation, bool success);
   void ReduceRemoveSpace(SpaceId space_id, StatusCallback callback);
+  void OnRemoveSpaceProfileLoaded(SpaceId space_id, StatusCallback callback,
+                                  bool profile_loaded);
   void ReduceRebindSpaceProfile(SpaceId space_id, ProfileKey profile_key,
                                 RebindCallback callback);
   void OnRebindProfileLoaded(uint64_t generation, bool success);
@@ -953,6 +970,44 @@ private:
   // space (same contract as promotion's step 7.1.2). Returns nullopt on any
   // preparation/validation failure, after retiring a half-prepared host.
   std::optional<HostHandle> ResolveOrPrepareSpaceHost(const SpaceRecord &space);
+
+  // One favorite membership transaction. SetFavorite, RemoveSavedRow and
+  // external-removal demotion differ only in their plans and their durable
+  // effect; validation, staging, effects, rollback and the single publication
+  // are shared.
+  struct FavoriteLiveMovePlan {
+    TabId tab_id;
+    bool to_favorites = false;
+    SpaceId target_space_id;
+    bool activate_target = false;
+    // The validated destination space host (absent for promotion).
+    std::optional<PreparedHost> destination_host;
+    // The host was prepared for a hostless space by this transaction: it is
+    // bound in the commit, or retired on rejection.
+    bool bind_destination_host = false;
+  };
+  struct FavoriteTransaction {
+    ProfileKey profile_key;
+    std::vector<FavoriteLiveMovePlan> moves;
+    std::vector<PeekRecord> peeks_to_retire;
+    // The BookmarkModel effect; null when an outside writer already made
+    // the durable change and only live state follows.
+    base::OnceCallback<bool()> durable_effect;
+    // Durable favorite membership after a rejection, for forward recovery
+    // when an exact live receipt can no longer be undone.
+    bool recover_to_favorite = false;
+  };
+  // The ONE demotion target: the claimant viewport's committed space, else
+  // `command_space_id`, else the focused same-profile space, else catalog
+  // order.
+  SpaceId DemotionTargetSpace(const ProfileKey &profile_key,
+                              const TabId &tab_id,
+                              std::optional<SpaceId> command_space_id) const;
+  FavoriteMutationOutcome PlanFavoriteLiveMove(
+      const ProfileKey &profile_key, const TabId &tab_id, bool to_favorites,
+      const SpaceId &target_space_id, std::vector<FavoriteLiveMovePlan> *plans);
+  FavoriteMutationOutcome RunFavoriteTransaction(
+      FavoriteTransaction transaction);
   // A Peek whose original navigation was consumed (CANCEL_AND_IGNORE) is
   // about to be retired without ever showing: reroute its URL into the
   // claimant viewport's committed space so the click is not lost.
@@ -972,13 +1027,29 @@ private:
   void OnProfileLoaded(SelectionToken token, bool success);
   void OnHostPrepared(SelectionToken token, HostPreparationResult result);
 
-  // Records a successful Replace's complete resolution through the unified
-  // validate-then-mutate state entry (Split claims BOTH panes).
-  Status CommitReplacedPresentation(const ViewportId &viewport_id,
-                                    const PresentationReplaceResult &replaced);
-  // LAW 3: replay the complete pre-effect presentation receipt. Landing and
-  // RemoteActive require a verified empty native island; Single and Split
-  // require the exact prior variant, never a new host-active fallback.
+  // The ONE single-viewport presentation transaction: park the viewport's Peek
+  // overlays, run the checked native `effect`, stage its result on a candidate
+  // (`stage`, default SetDisplayedPresentation), attach overlays for the
+  // candidate, then commit, verify and activate. A rejected successful effect
+  // is undone by `undo` (default: replay the prior presentation receipt);
+  // whatever cannot be replayed degrades to Landing. Never CHECKs. The caller
+  // publishes and reports.
+  using StagePresentationCallback = base::OnceCallback<Status(
+      WorkspaceState &, std::optional<DisplayedPresentation>)>;
+  using UndoPresentationCallback =
+      base::OnceCallback<bool(const PresentationReplaceResult &)>;
+  bool RunPresentationTransaction(
+      const ViewportId &viewport_id,
+      base::OnceCallback<PresentationReplaceResult()> effect,
+      StagePresentationCallback stage, UndoPresentationCallback undo,
+      const char *reason);
+  // Replays parked Peek receipts after a rejected transaction; a failed
+  // replay degrades the viewports that held them (never a CHECK).
+  void RestoreParkedPeeksOrDegrade(
+      const std::vector<PeekPlacementEffectReceipt> &parked);
+  // Replay the complete pre-effect presentation receipt. Landing requires a
+  // verified empty native island; Single and Split require the exact prior
+  // variant, never a new host-active fallback.
   bool RestorePresentationReceipt(
       const ViewportId &viewport_id, std::optional<HostHandle> old_host,
       const ProfileKey &profile_key,
@@ -1023,8 +1094,6 @@ private:
   // favorite still never activates in a SPACE host — that is exactly the
   // cross-space active-tab leak this design removes.
   void ActivateDisplayedTabIfFocused(const ViewportId &viewport_id);
-  void RecordDisplayedFavoriteHostKind(const ProfileKey &profile_key,
-                                       const TabId &tab_id, bool favorite);
 
   raw_ref<ProfileLoader> profile_loader_;
   raw_ref<SpaceHostBackend> host_backend_;

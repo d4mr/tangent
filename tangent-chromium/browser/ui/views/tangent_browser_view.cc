@@ -271,48 +271,18 @@ workspace::SavedTarget SavedTargetForRow(
       workspace::SavedId(row.saved_id.AsLowercaseString())};
 }
 
-struct ProfileLiveTabMatch {
-  raw_ptr<content::WebContents> contents = nullptr;
-  raw_ptr<Browser> host = nullptr;
-  std::string space_id;
-  bool favorite = false;
-  bool conflict = false;
-};
-
-// Identity-law check used immediately before every saved-row materialization.
-// Hosts come from the workspace catalog and per-profile favorites registry,
-// never BrowserList inference.
-ProfileLiveTabMatch FindProfileLiveTab(Profile* profile,
-                                       const base::Uuid& tab_id) {
-  ProfileLiveTabMatch result;
+// Which host holds a saved row's live instance, asked of the one workspace
+// resolver immediately before every saved-row materialization. Identity is
+// unique per profile by construction, so there is no conflict case.
+TangentWorkspaceService::ResolvedTabTarget FindProfileLiveTab(
+    Profile* profile,
+    const base::Uuid& tab_id) {
   if (!profile || !tab_id.is_valid()) {
-    return result;
+    return {};
   }
-  const auto record = [&](Browser* host, const std::string& space_id,
-                          bool favorite, ProfileLiveTabMatch* match) {
-    content::WebContents* contents =
-        host ? FindTabByUuidInModel(host->tab_strip_model(), tab_id) : nullptr;
-    if (!contents) {
-      return;
-    }
-    if (match->contents && match->contents != contents) {
-      match->conflict = true;
-      return;
-    }
-    match->contents = contents;
-    match->host = host;
-    match->space_id = space_id;
-    match->favorite = favorite;
-  };
-  for (const auto& [space_id, host] :
-       TangentWorkspaceService::GetInstance()->LiveSpaceHosts()) {
-    if (host && host->profile() == profile) {
-      record(host, space_id, /*favorite=*/false, &result);
-    }
-  }
-  record(TangentPresenterManager::GetInstance()->GetFavoritesBrowser(profile),
-         std::string(), /*favorite=*/true, &result);
-  return result;
+  return TangentWorkspaceService::GetInstance()->Resolve(workspace::TabTarget{
+      workspace::ProfileKey(ProfileRuntimeKey(profile)),
+      workspace::TabId(tab_id.AsLowercaseString())});
 }
 
 std::map<std::string, std::u16string>& TabCustomTitles() {
@@ -2674,10 +2644,12 @@ void TangentBrowserView::OnPresentationRefreshed(
     LOG(ERROR) << "Tangent: presentation refresh failed for viewport "
                << viewport_id_;
   }
-  // Refreshes change no logical state, so the projection sink stays silent;
-  // re-run this viewport's projections against the (possibly re-attached)
-  // committed presentation. The display context needs no push: it derives
-  // commitment and attachment agreement on every query (plan 3.1).
+  // A refresh that changed the displayed presentation already published it;
+  // one that only re-asserted the native attachment changed no logical state
+  // and published nothing. Either way, re-run this viewport's projections
+  // against the (possibly re-attached) committed presentation. The display
+  // context needs no push: it derives commitment and attachment agreement on
+  // every query (plan 3.1).
   UpdateSpaceEmptyState();
   RebindExtensionActionsToDisplayedProfile();
   SyncTabsToGpui();
@@ -4242,20 +4214,14 @@ void TangentBrowserView::MaterializeGpuiUrlInSpace(
       return;
     }
     tab_uuid = row->tab_id;
-    const ProfileLiveTabMatch live =
+    const TangentWorkspaceService::ResolvedTabTarget live =
         FindProfileLiveTab(owner->profile(), tab_uuid);
-    if (live.conflict) {
-      LOG(ERROR) << "tangent-diag: refusing saved materialization for "
-                    "duplicate TangentTabId "
-                 << tab_uuid;
-      return;
-    }
-    if (live.contents) {
-      if (!live.favorite && live.host == owner) {
+    if (live) {
+      if (!live.is_favorite && live.host == owner) {
         HandleTabSelected(TabTargetForContents(live.contents));
         return;
       }
-      if (live.favorite) {
+      if (live.is_favorite) {
         TangentWorkspaceService::GetInstance()->SetFavorite(
             SavedTargetForRow(owner->profile(), space_uuid, *row),
             tab_uuid.AsLowercaseString(), /*favorite=*/false,
@@ -4380,7 +4346,7 @@ void TangentBrowserView::SyncRemoteActiveOverlay() {
   const workspace::ViewportRecord *viewport =
       service->state().FindViewport(workspace::ViewportId(viewport_id_));
   const workspace::DisplayedTab *remote =
-      viewport ? viewport->remote_active_tab() : nullptr;
+      service->state().RemoteActiveTab(workspace::ViewportId(viewport_id_));
   if (!remote) {
     ClearGhostMode();
     return;
@@ -5002,11 +4968,13 @@ TangentBrowserView::ProjectCommittedSurface() const {
                       workspace::NativePresentationVerification::kUnverified) {
     return CommittedSurface::kAttachmentUnverified;
   }
-  if (!viewport || !viewport->committed_space_id || !viewport->displayed) {
+  if (!viewport || !viewport->committed_space_id) {
     return CommittedSurface::kLanding;
   }
-  if (std::holds_alternative<workspace::RemoteActive>(*viewport->displayed)) {
-    return CommittedSurface::kRemoteActive;
+  if (!viewport->displayed) {
+    return service->state().RemoteActiveTab(viewport->id)
+               ? CommittedSurface::kRemoteActive
+               : CommittedSurface::kLanding;
   }
   if (!transplant_controller_) {
     return CommittedSurface::kAttachmentUnverified;
@@ -5572,13 +5540,15 @@ void TangentBrowserView::SyncPeeksToGpui() {
     // because that is the only frame the input event and every viewport agree
     // on; a Peek that parks and reattaches in a different window must grow
     // from the same physical place, not the same offset.
-    if (record.origin_in_screen && GetWidget()) {
+    const std::optional<gfx::Rect> origin_in_screen =
+        PeekGrowthOriginFor(contents);
+    if (origin_in_screen && GetWidget()) {
       const gfx::Point window_origin =
           GetWidget()->GetWindowBoundsInScreen().origin();
-      info.origin = gfx::Rect(record.origin_in_screen->x() - window_origin.x(),
-                              record.origin_in_screen->y() - window_origin.y(),
-                              record.origin_in_screen->width(),
-                              record.origin_in_screen->height());
+      info.origin = gfx::Rect(origin_in_screen->x() - window_origin.x(),
+                              origin_in_screen->y() - window_origin.y(),
+                              origin_in_screen->width(),
+                              origin_in_screen->height());
       // The link's own pixels for the card's first frame,
       // held on the ANCHOR contents by the click that opened this Peek. A
       // Peek anchors on a FAVORITE, and favorites live in the profile's
@@ -5589,7 +5559,7 @@ void TangentBrowserView::SyncPeeksToGpui() {
           record.anchor.anchor_tab_id);
       const std::vector<uint8_t>* png =
           anchor_contents ? PeekClickSnapshotFor(anchor_contents,
-                                                 *record.origin_in_screen)
+                                                 *origin_in_screen)
                           : nullptr;
       if (png) {
         info.origin_snapshot_png = *png;
@@ -5597,7 +5567,7 @@ void TangentBrowserView::SyncPeeksToGpui() {
         VLOG(1) << "tangent-diag: peek link snapshot absent for generation "
                 << record.generation << " (anchor "
                 << (anchor_contents ? "resolved" : "unresolved")
-                << ", origin " << record.origin_in_screen->ToString() << ")";
+                << ", origin " << origin_in_screen->ToString() << ")";
       }
     }
     // The snapshot reaches the Peek page LAYER too: GPUI
@@ -6118,19 +6088,15 @@ void TangentBrowserView::MaterializeOrActivateFavorite(
     const TangentSavedTabBridge::Row& row,
     Profile* profile) {
   const base::Uuid tab_id = row.tab_id;
-  const ProfileLiveTabMatch live = FindProfileLiveTab(profile, tab_id);
-  if (live.conflict) {
-    LOG(ERROR) << "tangent-diag: refusing favorite materialization for "
-                  "duplicate TangentTabId "
-               << tab_id;
-    return;
-  }
-  if (live.contents) {
-    if (live.favorite) {
+  const TangentWorkspaceService::ResolvedTabTarget live =
+      FindProfileLiveTab(profile, tab_id);
+  if (live) {
+    if (live.is_favorite) {
       HandleTabSelected(TabTargetForContents(live.contents));
       return;
     }
-    const base::Uuid source_space = base::Uuid::ParseLowercase(live.space_id);
+    const base::Uuid source_space = base::Uuid::ParseLowercase(
+        live.space_id ? live.space_id->value() : std::string());
     if (!source_space.is_valid()) {
       return;
     }
@@ -7668,12 +7634,11 @@ void TangentBrowserView::PollTestInput() {
                 std::get<workspace::DisplayedSplit>(*viewport.displayed);
             viewport_dict.Set("split_id", split.split_id.value());
             viewport_dict.Set("active_pane", split.active_pane);
-          } else if (std::holds_alternative<workspace::RemoteActive>(
-                         *viewport.displayed)) {
-            presentation = "remote";
           } else {
             presentation = "single";
           }
+        } else if (workspace_service->state().RemoteActiveTab(viewport.id)) {
+          presentation = "remote";
         }
         viewport_dict.Set("presentation", presentation);
         viewport_dict.Set("displayed_tabs", std::move(displayed_tabs));
