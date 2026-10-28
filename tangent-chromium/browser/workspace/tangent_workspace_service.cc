@@ -733,25 +733,53 @@ public:
   void OnProfileRestoreComplete(const ProfileKey &profile_key,
                                 bool success) override {
     Profile *profile = LoadedProfileForKey(profile_key.value());
-    const bool completed = success && profile;
+    if (!profile) {
+      // The profile went away under the restore; nothing can be prepared in
+      // it, and its next load restores afresh.
+      OnProfileRestoreAbandoned(profile_key);
+      return;
+    }
     const bool backend_started_restore =
         backend_started_restores_.erase(profile_key) > 0;
-    if (completed && backend_started_restore) {
+    if (!success) {
+      // Final either way: the restorer already offered every window it could
+      // read, and replaying the same file would only materialize those hosts
+      // a second time. The unreadable remainder is lost, as it is for
+      // stock Chromium.
+      LOG(ERROR) << "tangent-diag: session restore for profile "
+                 << profile_key.value()
+                 << " hit a read error; continuing with what it restored";
+    }
+    if (backend_started_restore) {
       CloseStaleVisibleWindows(profile);
-    } else if (!completed && profile) {
-      // SessionRestore marks this flag at attempt start, even when its command
-      // read later fails. Clear it with the gate reset so a retry actually
-      // replays the session instead of immediately failing again.
-      profile->set_restored_last_session(false);
     }
     std::vector<workspace::ProfileRestoreGate::Callback> waiters =
-        restore_gate_.Complete(profile_key, completed);
+        restore_gate_.Complete(profile_key);
     // Post each waiter separately. The first callback can create and bind a
     // host through the coordinator before the next queued prepare resolves
     // the same space, so a restore burst cannot materialize duplicates.
     for (auto &waiter : waiters) {
       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(waiter), completed));
+          FROM_HERE, base::BindOnce(std::move(waiter), true));
+    }
+  }
+
+  void OnProfileRestoreAbandoned(const ProfileKey &profile_key) override {
+    backend_started_restores_.erase(profile_key);
+    std::vector<workspace::ProfileRestoreGate::Callback> waiters =
+        restore_gate_.Abandon(profile_key);
+    if (waiters.empty()) {
+      // Not in flight: this restorer's exit follows its own completion.
+      return;
+    }
+    if (Profile *profile = LoadedProfileForKey(profile_key.value())) {
+      // SessionRestore sets this at attempt start. The attempt processed no
+      // window, so the next prepare must replay the session.
+      profile->set_restored_last_session(false);
+    }
+    for (auto &waiter : waiters) {
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(std::move(waiter), false));
     }
   }
 
@@ -916,7 +944,7 @@ private:
   void StartRestore(const ProfileKey &profile_key) {
     Profile *profile = LoadedProfileForKey(profile_key.value());
     if (!profile) {
-      OnProfileRestoreComplete(profile_key, false);
+      OnProfileRestoreAbandoned(profile_key);
       return;
     }
     // Another restore may have started after PrepareSpace posted this task.
@@ -931,8 +959,12 @@ private:
                                          SessionRestore::RESTORE_BROWSER,
                                      StartupTabs());
     }
+    // A synchronous restore that returned without reaching the completion
+    // seam had no session to replay (or it was already replayed). A restore
+    // still running reports through the seam or its restorer's exit.
     if (restore_gate_.state(profile_key) ==
-        workspace::ProfileRestoreGate::State::kInFlight) {
+            workspace::ProfileRestoreGate::State::kInFlight &&
+        !SessionRestore::IsRestoring(profile)) {
       VLOG(1) << "tangent-diag: restore returned without completion seam "
               << profile_key.value();
       OnProfileRestoreComplete(profile_key, false);
@@ -3167,6 +3199,14 @@ void CompleteTangentSessionRestore(Profile *profile, bool success) {
       profile->GetBaseName().AsUTF8Unsafe(), success);
 }
 
+void AbandonTangentSessionRestore(Profile *profile) {
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+  TangentWorkspaceService::GetInstance()->OnProfileRestoreAbandoned(
+      profile->GetBaseName().AsUTF8Unsafe());
+}
+
 // static
 TangentWorkspaceService *TangentWorkspaceService::GetInstance() {
   static base::NoDestructor<TangentWorkspaceService> service;
@@ -3190,6 +3230,12 @@ void TangentWorkspaceService::OnProfileRestoreComplete(
     const std::string &profile_key, bool success) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   host_backend_->OnProfileRestoreComplete(ProfileKey(profile_key), success);
+}
+
+void TangentWorkspaceService::OnProfileRestoreAbandoned(
+    const std::string &profile_key) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  host_backend_->OnProfileRestoreAbandoned(ProfileKey(profile_key));
 }
 
 bool TangentWorkspaceService::IsProfileRestoreCompleteForTesting(
@@ -3239,11 +3285,27 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
   }
   startup_default_space_id_ = std::move(plan.startup_active_space_id);
   const std::string preferred_startup_id = startup_default_space_id_;
+  const workspace::CatalogOrigin origin =
+      plan.load_outcome == SpaceRegistry::LoadOutcome::kAbsent
+          ? workspace::CatalogOrigin::kMinted
+          : workspace::CatalogOrigin::kLoaded;
   coordinator_->InitializeCatalog(
-      std::move(plan.seeds),
+      std::move(plan.seeds), origin,
       base::BindOnce(
           [](TangentWorkspaceService *service, std::string preferred_startup_id,
              Status status) {
+            // A first-run catalog that could not be written committed
+            // nothing. Running on an unsaved catalog would mint a different
+            // Personal space next launch, so no authority is established.
+            if (status == Status::kPersistenceFailed) {
+              LOG(ERROR) << "tangent-diag: the first-run workspace catalog "
+                            "could not be written; leaving the workspace "
+                            "uninitialized";
+              service->startup_default_space_id_.clear();
+              service->catalog_initialization_state_ =
+                  CatalogInitializationState::kAuthorityUnestablished;
+              return;
+            }
             // SpaceRegistry's complete validation and WorkspaceState's seed
             // validation are one contract. A disagreement is a programmer bug,
             // not an external-data recovery opportunity, and must never mint a

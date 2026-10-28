@@ -372,6 +372,7 @@ public:
 
   void OnProfileRestoreComplete(const ProfileKey &profile_key,
                                 bool success) override {}
+  void OnProfileRestoreAbandoned(const ProfileKey &profile_key) override {}
 
   void RetireHost(HostHandle host) override { retired.push_back(host); }
 
@@ -1656,7 +1657,7 @@ TEST_F(WorkspaceCoordinatorTest,
   coordinator.InitializeCatalog(
       {SpaceSeed{
            Space(2), Profile(1), "Two", "icon-2", {"#112233"}, 0.5, 1, 0.25},
-       SpaceSeed{Space(1), Profile(2), "One", "icon-1"}},
+       SpaceSeed{Space(1), Profile(2), "One", "icon-1"}}, CatalogOrigin::kLoaded,
       base::BindOnce(
           [](std::optional<Status> *out, Status value) { *out = value; },
           &status));
@@ -1675,7 +1676,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   status.reset();
   coordinator.InitializeCatalog(
-      {}, base::BindOnce(
+      {}, CatalogOrigin::kLoaded, base::BindOnce(
               [](std::optional<Status> *out, Status value) { *out = value; },
               &status));
   EXPECT_EQ(status, Status::kAlreadyExists);
@@ -1687,7 +1688,7 @@ TEST_F(WorkspaceCoordinatorTest,
        InitializeCatalogAcceptsAndPublishesLegitimatelyEmptyCatalog) {
   std::optional<Status> status;
   coordinator.InitializeCatalog(
-      {}, base::BindOnce(
+      {}, CatalogOrigin::kLoaded, base::BindOnce(
               [](std::optional<Status> *out, Status value) { *out = value; },
               &status));
 
@@ -1698,7 +1699,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   status.reset();
   coordinator.InitializeCatalog(
-      {SpaceSeed{Space(9), Profile(1), "Fictional", "home"}},
+      {SpaceSeed{Space(9), Profile(1), "Fictional", "home"}}, CatalogOrigin::kLoaded,
       base::BindOnce(
           [](std::optional<Status> *out, Status value) { *out = value; },
           &status));
@@ -1707,9 +1708,61 @@ TEST_F(WorkspaceCoordinatorTest,
   ExpectValid();
 }
 
+// The first-run catalog exists nowhere but memory. It is written inside the
+// init transaction, not left to the write-behind flush that a crash could beat.
+TEST_F(WorkspaceCoordinatorTest, MintedCatalogIsWrittenBeforeItCommits) {
+  std::optional<Status> status;
+  projections.persist_hook = base::BindRepeating(
+      [](FakeProjectionSink *sink, const WorkspaceSnapshot &) {
+        // Nothing is published before the write answers.
+        EXPECT_TRUE(sink->snapshots.empty());
+        return true;
+      },
+      &projections);
+  coordinator.InitializeCatalog(
+      {SpaceSeed{Space(1), Profile(1), "Personal", "home"}},
+      CatalogOrigin::kMinted,
+      base::BindOnce(
+          [](std::optional<Status> *out, Status value) { *out = value; },
+          &status));
+  EXPECT_EQ(status, Status::kOk);
+  ASSERT_EQ(projections.persistence_candidates.size(), 1u);
+  ASSERT_EQ(projections.persistence_candidates.front().spaces.size(), 1u);
+  EXPECT_EQ(projections.persistence_candidates.front().spaces.front().id,
+            Space(1));
+  ASSERT_EQ(projections.snapshots.size(), 1u);
+  EXPECT_EQ(coordinator.state().Snapshot().spaces.size(), 1u);
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, MintedCatalogWhoseWriteFailsCommitsNothing) {
+  projections.persistence_success = false;
+  std::optional<Status> status;
+  coordinator.InitializeCatalog(
+      {SpaceSeed{Space(1), Profile(1), "Personal", "home"}},
+      CatalogOrigin::kMinted,
+      base::BindOnce(
+          [](std::optional<Status> *out, Status value) { *out = value; },
+          &status));
+  EXPECT_EQ(status, Status::kPersistenceFailed);
+  EXPECT_EQ(projections.persistence_candidates.size(), 1u);
+  EXPECT_TRUE(projections.snapshots.empty());
+  EXPECT_TRUE(coordinator.state().Snapshot().spaces.empty());
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorTest, LoadedCatalogIsNotRewritten) {
+  coordinator.InitializeCatalog(
+      {SpaceSeed{Space(1), Profile(1), "Personal", "home"}},
+      CatalogOrigin::kLoaded);
+  EXPECT_TRUE(projections.persistence_candidates.empty());
+  EXPECT_EQ(projections.snapshots.size(), 1u);
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, HydratedCatalogSelectsWithoutPerSpaceAdd) {
   coordinator.InitializeCatalog(
-      {SpaceSeed{Space(7), Profile(2), "Hydrated", "seed"}});
+      {SpaceSeed{Space(7), Profile(2), "Hydrated", "seed"}}, CatalogOrigin::kLoaded);
   AddViewport(Viewport(1));
   projections.snapshots.clear();
 
@@ -1734,7 +1787,7 @@ TEST_F(WorkspaceCoordinatorTest,
        RejectedHydrationAcceptsCleanFallbackAndNeverStaysEmpty) {
   std::optional<Status> status;
   coordinator.InitializeCatalog(
-      {SpaceSeed{Space(1), Profile(1)}, SpaceSeed{Space(1), Profile(2)}},
+      {SpaceSeed{Space(1), Profile(1)}, SpaceSeed{Space(1), Profile(2)}}, CatalogOrigin::kLoaded,
       base::BindOnce(
           [](std::optional<Status> *out, Status value) { *out = value; },
           &status));
@@ -1743,7 +1796,7 @@ TEST_F(WorkspaceCoordinatorTest,
 
   status.reset();
   coordinator.InitializeCatalog(
-      {SpaceSeed{Space(9), Profile(1), "Personal", "home"}},
+      {SpaceSeed{Space(9), Profile(1), "Personal", "home"}}, CatalogOrigin::kLoaded,
       base::BindOnce(
           [](std::optional<Status> *out, Status value) { *out = value; },
           &status));
@@ -1756,7 +1809,7 @@ TEST_F(WorkspaceCoordinatorTest,
 TEST_F(WorkspaceCoordinatorTest, CatalogMetadataAndOrderOpsPublishCoherently) {
   coordinator.InitializeCatalog({SpaceSeed{Space(3), Profile(1), "Three", "3"},
                                  SpaceSeed{Space(1), Profile(1), "One", "1"},
-                                 SpaceSeed{Space(2), Profile(1), "Two", "2"}});
+                                 SpaceSeed{Space(2), Profile(1), "Two", "2"}}, CatalogOrigin::kLoaded);
   projections.snapshots.clear();
 
   coordinator.RenameSpace(Space(1), "Renamed");
@@ -1782,7 +1835,7 @@ TEST_F(WorkspaceCoordinatorTest, CatalogMetadataAndOrderOpsPublishCoherently) {
 
 TEST_F(WorkspaceCoordinatorTest, UnchangedCatalogMetadataWritesNothing) {
   coordinator.InitializeCatalog({SpaceSeed{Space(1), Profile(1), "One", "1"},
-                                 SpaceSeed{Space(2), Profile(1), "Two", "2"}});
+                                 SpaceSeed{Space(2), Profile(1), "Two", "2"}}, CatalogOrigin::kLoaded);
   projections.persistence_candidates.clear();
   projections.snapshots.clear();
   std::vector<Status> results;

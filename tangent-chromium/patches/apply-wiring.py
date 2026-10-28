@@ -3489,10 +3489,25 @@ EDITS = [
         "        profile_, static_cast<int>(restored_tabs.size()));\n"
         "    // Tangent: every restored window has now passed the hidden-host adoption\n"
         "    // hand-over above. Only this completion opens the per-profile PrepareSpace\n"
-        "    // gate; a read failure leaves it retryable.\n"
+        "    // gate, and it is final: a read error is logged, never replayed.\n"
         "    tangent::CompleteTangentSessionRestore(profile_, !read_error_);\n"
         "    return result;\n",
         "CompleteTangentSessionRestore(profile_, !read_error_)",
+    ),
+    # i2. Every restorer exit answers the gate. An async restorer whose browser
+    #     closes mid-restore deletes itself in OnBrowserClosed without reaching
+    #     the completion seam above, which left PrepareSpace waiting forever
+    #. The destructor sees every exit; after the seam it is a no-op.
+    #     The restorer's ScopedProfileKeepAlive keeps profile_ valid here.
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "  ~SessionRestoreImpl() override { GetActiveSessionRestorers().erase(this); }\n",
+        "  ~SessionRestoreImpl() override {\n"
+        "    // Tangent: answers the per-profile PrepareSpace gate from every exit.\n"
+        "    tangent::AbandonTangentSessionRestore(profile_);\n"
+        "    GetActiveSessionRestorers().erase(this);\n"
+        "  }\n",
+        "tangent::AbandonTangentSessionRestore(profile_)",
     ),
     # Cmd+N (File > New Window) rides OpenEmptyWindow, which injects the same
     # NTP tab: gate it through the same predicate so a new window opens on

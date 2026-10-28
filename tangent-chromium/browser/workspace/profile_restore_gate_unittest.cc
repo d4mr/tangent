@@ -31,7 +31,7 @@ TEST(ProfileRestoreGateTest, QueuesDuringFlightAndDrainsAfterCompletion) {
   EXPECT_TRUE(completed.empty());
 
   std::vector<ProfileRestoreGate::Callback> waiters =
-      gate.Complete(profile, true);
+      gate.Complete(profile);
   ASSERT_EQ(waiters.size(), 2u);
   for (auto& waiter : waiters) {
     std::move(waiter).Run(true);
@@ -41,33 +41,42 @@ TEST(ProfileRestoreGateTest, QueuesDuringFlightAndDrainsAfterCompletion) {
             ProfileRestoreGate::State::kCompleted);
 }
 
-TEST(ProfileRestoreGateTest, FailureIsRetryable) {
+// A completion is final. Resetting after a read error would replay the same
+// session and materialize its readable windows a second time.
+TEST(ProfileRestoreGateTest, CompletionIsFinal) {
   ProfileRestoreGate gate;
   const ProfileKey profile("Profile 1");
-  std::optional<bool> first_result;
-  EXPECT_EQ(
-      gate.Request(
-          profile,
-          base::BindOnce(
-              [](std::optional<bool>* result, bool success) {
-                *result = success;
-              },
-              &first_result)),
-      ProfileRestoreGate::RequestDisposition::kStartRestore);
-  auto failed = gate.Complete(profile, false);
-  ASSERT_EQ(failed.size(), 1u);
-  std::move(failed.front()).Run(false);
-  EXPECT_EQ(first_result, false);
-  EXPECT_EQ(gate.state(profile),
-            ProfileRestoreGate::State::kNotStarted);
-
   EXPECT_EQ(gate.Request(profile, base::BindOnce([](bool) {})),
             ProfileRestoreGate::RequestDisposition::kStartRestore);
+  ASSERT_EQ(gate.Complete(profile).size(), 1u);
+  EXPECT_EQ(gate.state(profile), ProfileRestoreGate::State::kCompleted);
+  EXPECT_TRUE(gate.Abandon(profile).empty());
+  EXPECT_EQ(gate.state(profile), ProfileRestoreGate::State::kCompleted);
+  EXPECT_EQ(gate.Request(profile, base::BindOnce([](bool) {})),
+            ProfileRestoreGate::RequestDisposition::kCompleted);
+}
 
-  ProfileRestoreGate pre_request_failure;
-  EXPECT_TRUE(pre_request_failure.Complete(profile, false).empty());
-  EXPECT_TRUE(pre_request_failure.has_profile(profile));
-  EXPECT_EQ(pre_request_failure.Request(profile, base::BindOnce([](bool) {})),
+// A restorer deleted before it processed its windows must not leave the gate in
+// flight. Abandoning hands the waiters back and lets the next request restore
+// afresh.
+TEST(ProfileRestoreGateTest, AbandonRestartsOnlyAnInFlightAttempt) {
+  ProfileRestoreGate gate;
+  const ProfileKey profile("Profile 1");
+  std::optional<bool> result;
+  EXPECT_TRUE(gate.Abandon(profile).empty());
+  EXPECT_FALSE(gate.has_profile(profile));
+  EXPECT_EQ(
+      gate.Request(profile,
+                   base::BindOnce([](std::optional<bool>* out,
+                                     bool success) { *out = success; },
+                                  &result)),
+      ProfileRestoreGate::RequestDisposition::kStartRestore);
+  std::vector<ProfileRestoreGate::Callback> waiters = gate.Abandon(profile);
+  ASSERT_EQ(waiters.size(), 1u);
+  std::move(waiters.front()).Run(false);
+  EXPECT_EQ(result, false);
+  EXPECT_EQ(gate.state(profile), ProfileRestoreGate::State::kNotStarted);
+  EXPECT_EQ(gate.Request(profile, base::BindOnce([](bool) {})),
             ProfileRestoreGate::RequestDisposition::kStartRestore);
 }
 
@@ -91,7 +100,7 @@ TEST(ProfileRestoreGateTest, CompletedRequestsDoNotQueueOrRematerialize) {
             ProfileRestoreGate::RequestDisposition::kStartRestore);
   EXPECT_EQ(gate.Request(profile, prepare()),
             ProfileRestoreGate::RequestDisposition::kQueued);
-  auto waiters = gate.Complete(profile, true);
+  auto waiters = gate.Complete(profile);
   ASSERT_EQ(waiters.size(), 2u);
   for (auto& waiter : waiters) {
     std::move(waiter).Run(true);
@@ -100,14 +109,14 @@ TEST(ProfileRestoreGateTest, CompletedRequestsDoNotQueueOrRematerialize) {
 
   EXPECT_EQ(gate.Request(profile, prepare()),
             ProfileRestoreGate::RequestDisposition::kCompleted);
-  EXPECT_TRUE(gate.Complete(profile, true).empty());
+  EXPECT_TRUE(gate.Complete(profile).empty());
   EXPECT_EQ(materializations, 1);
 }
 
 TEST(ProfileRestoreGateTest, StartupCompletionBeforePrepareLatchesCompleted) {
   ProfileRestoreGate gate;
   const ProfileKey profile("Default");
-  EXPECT_TRUE(gate.Complete(profile, true).empty());
+  EXPECT_TRUE(gate.Complete(profile).empty());
   EXPECT_EQ(gate.state(profile), ProfileRestoreGate::State::kCompleted);
 
   bool called = false;

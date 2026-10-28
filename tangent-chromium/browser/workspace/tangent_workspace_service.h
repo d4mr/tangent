@@ -66,8 +66,11 @@ void AdoptRestoredSpaceHost(const std::string &space_id, Browser *browser);
 void AdoptRestoredFavoritesHost(Browser *browser);
 
 // Chromium SessionRestore completion, after all restored windows reached the
-// adoption hand-over. Opens or resets the production per-profile prepare gate.
+// adoption hand-over. Final: opens the production per-profile prepare gate.
 void CompleteTangentSessionRestore(Profile *profile, bool success);
+// Every SessionRestoreImpl exit. A no-op after its completion; before it, the
+// in-flight attempt is abandoned so waiting prepares fail instead of hanging.
+void AbandonTangentSessionRestore(Profile *profile);
 
 // The single production workspace authority. Owns the
 // WorkspaceCoordinator plus the four production adapters:
@@ -142,6 +145,7 @@ public:
            CatalogInitializationState::kAuthorityUnestablished;
   }
   void OnProfileRestoreComplete(const std::string &profile_key, bool success);
+  void OnProfileRestoreAbandoned(const std::string &profile_key);
   bool IsProfileRestoreCompleteForTesting(const std::string &profile_key) const;
   void FailNextReplaceForTesting();
   void FailNextReplaceAndDetachForTesting();

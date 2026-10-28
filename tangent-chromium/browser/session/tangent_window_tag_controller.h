@@ -83,8 +83,11 @@ void MaybeAdoptRestoredSpaceHost(
     Browser* browser);
 
 // Completion half of the hand-over. Called after all restored windows were
-// offered above; `success=false` resets the per-profile prepare gate.
+// offered above; final whatever `success` says (a read error is logged).
 void CompleteTangentSessionRestore(Profile* profile, bool success);
+// Called from every SessionRestoreImpl exit. After the completion above it is
+// a no-op; a restorer deleted before it abandons the in-flight attempt.
+void AbandonTangentSessionRestore(Profile* profile);
 
 // Write side of the tagging contract, owned per-Browser by
 // BrowserWindowFeatures for session-persisted internal hosts only (kSpace

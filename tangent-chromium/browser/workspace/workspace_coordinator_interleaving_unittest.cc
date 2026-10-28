@@ -206,9 +206,18 @@ class ControlledHostBackend final : public SpaceHostBackend {
                                 bool success) override {
     pending_restores_.erase(profile_key);
     std::vector<ProfileRestoreGate::Callback> waiters =
-        restore_gate_.Complete(profile_key, success);
+        restore_gate_.Complete(profile_key);
     for (auto& waiter : waiters) {
-      std::move(waiter).Run(success);
+      std::move(waiter).Run(true);
+    }
+  }
+
+  void OnProfileRestoreAbandoned(const ProfileKey& profile_key) override {
+    pending_restores_.erase(profile_key);
+    std::vector<ProfileRestoreGate::Callback> waiters =
+        restore_gate_.Abandon(profile_key);
+    for (auto& waiter : waiters) {
+      std::move(waiter).Run(false);
     }
   }
 

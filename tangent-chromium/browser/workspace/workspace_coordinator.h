@@ -206,8 +206,13 @@ public:
   // orders disagree is a failed carry; retiring the candidate undoes it.
   virtual std::optional<RebindTabCarryReceipt>
   CarryTabsForRebind(HostHandle source_host, HostHandle target_host) = 0;
+  // Chromium SessionRestore processed the profile's windows. Final: a read
+  // error is logged, never replayed.
   virtual void OnProfileRestoreComplete(const ProfileKey &profile_key,
                                         bool success) = 0;
+  // The restorer exited before processing any window. Waiting prepares fail
+  // and the next prepare restores afresh.
+  virtual void OnProfileRestoreAbandoned(const ProfileKey &profile_key) = 0;
   // Read-only browser-test receipt for the production restore gate. Fakes may
   // retain the default false result when they do not model profile restore.
   virtual bool
@@ -603,6 +608,11 @@ public:
 // declined to overwrite it. The second is what happens after a durable schema
 // change, and reporting it as a disk problem sends people to the wrong
 // diagnosis -- it cost me a wrong first guess on a real alpha report.
+enum class CatalogOrigin {
+  kLoaded,
+  kMinted,
+};
+
 enum class CatalogPersistOutcome {
   kCommitted,
   // The write itself failed: no storage path, IO error, verification
@@ -735,7 +745,10 @@ public:
 
   // One-shot catalog bootstrap. All rows install in one reducer transition
   // and therefore produce one publication, never partial startup catalogs.
-  void InitializeCatalog(std::vector<SpaceSeed> seeds,
+  // A kMinted catalog (first run: nothing on disk) exists nowhere else, so it
+  // is durably written before it commits; a failed write commits nothing and
+  // answers kPersistenceFailed. A kLoaded catalog came from disk.
+  void InitializeCatalog(std::vector<SpaceSeed> seeds, CatalogOrigin origin,
                          StatusCallback callback = {});
   // Test fixtures only: production creates spaces through InitializeCatalog
   // (startup) and CreateSpaceForViewport. The fixtures that still call this add
@@ -927,6 +940,7 @@ private:
                std::optional<SpaceId> secondary_space_id = std::nullopt,
                std::optional<ProfileKey> profile_key = std::nullopt);
   void ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
+                               CatalogOrigin origin,
                                StatusCallback callback);
   void ReduceAddSpaceForTesting(SpaceSeed seed, StatusCallback callback);
   // The one catalog-metadata transaction: reduce on a candidate, persist the

@@ -192,9 +192,10 @@ WorkspaceCoordinator::WorkspaceCoordinator(
 WorkspaceCoordinator::~WorkspaceCoordinator() = default;
 
 void WorkspaceCoordinator::InitializeCatalog(std::vector<SpaceSeed> seeds,
+                                             CatalogOrigin origin,
                                              StatusCallback callback) {
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceInitializeCatalog,
-                         weak_factory_.GetWeakPtr(), std::move(seeds),
+                         weak_factory_.GetWeakPtr(), std::move(seeds), origin,
                          std::move(callback)));
 }
 
@@ -704,9 +705,22 @@ void WorkspaceCoordinator::ResumeRebindScopedQueue() {
 }
 
 void WorkspaceCoordinator::ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
+                                                   CatalogOrigin origin,
                                                    StatusCallback callback) {
-  const Status status = state_.InitializeCatalog(std::move(seeds));
-  PublishIfChanged();
+  WorkspaceState candidate(state_);
+  Status status = candidate.InitializeCatalog(std::move(seeds));
+  // A minted catalog has no copy on disk. Leaving it to the write-behind
+  // projection let a crash before the deferred flush lose it, and the next
+  // launch minted a different Personal space.
+  if (status == Status::kOk && origin == CatalogOrigin::kMinted &&
+      projection_sink_->PersistCatalogMutation(candidate.Snapshot()) !=
+          CatalogPersistOutcome::kCommitted) {
+    status = Status::kPersistenceFailed;
+  }
+  if (status == Status::kOk) {
+    state_ = std::move(candidate);
+    PublishIfChanged();
+  }
   if (callback) {
     std::move(callback).Run(status);
   }
