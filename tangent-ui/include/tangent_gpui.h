@@ -613,6 +613,14 @@ void tangent_gpui_set_profiles(const TangentProfileInfo* profiles,
                                size_t count,
                                const char* default_profile_key);
 
+/* A profile deletion the user asked for was cancelled: the profile
+ * and its spaces survive. The host carries the fact; the chrome owns the
+ * wording. Every window's top bar shows it once. */
+#define TANGENT_PROFILE_DELETION_REFUSED_NO_PROFILE_FOR_SPACES 1u
+#define TANGENT_PROFILE_DELETION_REFUSED_SPACE_COULD_NOT_MOVE 2u
+void tangent_gpui_profile_deletion_refused(const char* profile_key,
+                                           uint8_t reason);
+
 /* ===== Window state from the host: scalars ===== */
 
 /* Which profile-scoped tab this window is viewing (16 UUID bytes plus the

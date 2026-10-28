@@ -17,6 +17,8 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
+#include <vector>
 #include <variant>
 
 #include "base/check.h"
@@ -2880,6 +2882,62 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(carried->GetController().GetEntryAtIndex(1)->GetURL(),
             GURL("data:text/html,second"));
   EXPECT_TRUE(IsProfileDirectoryMarkedForDeletion(doomed_path));
+  ExpectSystemInvariants();
+}
+
+// TM-5. A space that cannot move cancels the deletion: the profile, the space's
+// binding, host and open tab all survive, and the user is told. Before the
+// notice, the cancellation reached only the log, and the picker's dialog just
+// stayed open.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeletionCancelledByAFailedMoveKeepsTheProfileAndSaysSo) {
+  Profile *doomed = CreateProfile(u"Kept");
+  ASSERT_NE(doomed, nullptr);
+  const std::string doomed_key = doomed->GetBaseName().AsUTF8Unsafe();
+  const base::FilePath doomed_path = doomed->GetPath();
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *old_host = AddBoundSpaceForProfile(space_id, doomed);
+  ASSERT_NE(old_host, nullptr);
+  const std::string tab_id =
+      AddTab(old_host, /*foreground=*/true, GURL("data:text/html,kept"));
+  const base::Uuid tab_uuid = base::Uuid::ParseLowercase(tab_id);
+  SelectSpace(space_id);
+
+  std::vector<std::pair<std::string, ProfileDeletionRefusal>> refusals;
+  SetProfileDeletionRefusedPushCallbackForTesting(base::BindRepeating(
+      [](std::vector<std::pair<std::string, ProfileDeletionRefusal>> *seen,
+         const std::string &profile_key, ProfileDeletionRefusal reason) {
+        seen->emplace_back(profile_key, reason);
+      },
+      &refusals));
+  service_->FailNextRebindTabCarryForTesting();
+  base::test::TestFuture<Profile *> deleted;
+  g_browser_process->profile_manager()
+      ->GetDeleteProfileHelper()
+      .MaybeScheduleProfileForDeletion(
+          doomed_path, deleted.GetCallback(),
+          ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+  ASSERT_TRUE(base::test::RunUntil([&] { return !refusals.empty(); }));
+  SetProfileDeletionRefusedPushCallbackForTesting({});
+
+  ASSERT_EQ(refusals.size(), 1u);
+  EXPECT_EQ(refusals[0].first, doomed_key);
+  EXPECT_EQ(refusals[0].second, ProfileDeletionRefusal::kSpaceCouldNotMove);
+  EXPECT_FALSE(deleted.IsReady())
+      << "a cancelled deletion never reports a deleted profile";
+  EXPECT_FALSE(IsProfileDirectoryMarkedForDeletion(doomed_path));
+  EXPECT_EQ(g_browser_process->profile_manager()->GetProfileByPath(doomed_path),
+            doomed);
+  const std::optional<workspace::SpaceRecord> space =
+      service_->FindSpace(space_id);
+  ASSERT_TRUE(space);
+  EXPECT_EQ(space->profile_key.value(), doomed_key);
+  EXPECT_EQ(service_->SpaceHostBrowser(space_id), old_host);
+  content::WebContents *kept =
+      TangentTabId::FindInModel(old_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(kept, nullptr);
+  EXPECT_EQ(kept->GetBrowserContext(), doomed);
   ExpectSystemInvariants();
 }
 

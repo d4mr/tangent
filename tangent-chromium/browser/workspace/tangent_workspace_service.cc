@@ -346,6 +346,7 @@ struct HostTabMoveAttempt {
 };
 
 bool g_fail_next_host_tab_move_after_insert_for_testing = false;
+bool g_fail_next_rebind_tab_carry_for_testing = false;
 
 bool UndoTabModelBetweenHosts(Browser *original_source,
                               Browser *original_target,
@@ -811,10 +812,15 @@ public:
     }
     TabStripModel *source_model = source->tab_strip_model();
     TabStripModel *target_model = target->tab_strip_model();
+    bool drop_one_tab =
+        std::exchange(g_fail_next_rebind_tab_carry_for_testing, false);
     for (int index = 0; index < source_model->count(); ++index) {
       content::WebContents *contents = source_model->GetWebContentsAt(index);
       const base::Uuid *tab_uuid = TangentTabId::Get(contents);
       if (!IsPresentableContents(contents) || !tab_uuid) {
+        continue;
+      }
+      if (std::exchange(drop_one_tab, false)) {
         continue;
       }
       std::vector<sessions::SerializedNavigationEntry> navigations;
@@ -3250,6 +3256,12 @@ void TangentWorkspaceService::FailNextHostTabMoveAfterInsertForTesting() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK_IS_TEST();
   g_fail_next_host_tab_move_after_insert_for_testing = true;
+}
+
+void TangentWorkspaceService::FailNextRebindTabCarryForTesting() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK_IS_TEST();
+  g_fail_next_rebind_tab_carry_for_testing = true;
 }
 
 void TangentWorkspaceService::EnsureCatalogInitialized(

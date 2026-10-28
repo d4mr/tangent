@@ -5139,6 +5139,14 @@ void TangentBrowserView::SyncProfilesToGpui() {
 #endif
 }
 
+void TangentBrowserView::ReportProfileDeletionRefused(
+    const std::string& profile_key,
+    ProfileDeletionRefusal reason) {
+#if BUILDFLAG(IS_MAC)
+  ProfileDeletionRefusedGpuiMac(profile_key, reason);
+#endif
+}
+
 uint64_t TangentBrowserView::profile_projection_revision_for_testing() {
   return GlobalProfileProjectionObserver().revision();
 }

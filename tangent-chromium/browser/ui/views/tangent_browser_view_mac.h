@@ -32,6 +32,7 @@ class Widget;
 namespace tangent {
 
 class TangentBrowserView;
+enum class ProfileDeletionRefusal : uint8_t;
 enum class SpaceSelectionRequestOutcome : uint8_t;
 struct GpuiSavedTabInfo;
 
@@ -141,6 +142,10 @@ void SetSpacesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
 void SetProfilesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
+// Runs with the key and reason after each cancelled deletion reaches GPUI.
+void SetProfileDeletionRefusedPushCallbackForTesting(
+    base::RepeatingCallback<void(const std::string&, ProfileDeletionRefusal)>
+        callback);
 // Runs with the window handle after each seal reaches GPUI.
 void SetSealPushCallbackForTesting(
     base::RepeatingCallback<void(uintptr_t)> callback);
@@ -280,6 +285,11 @@ struct GpuiProfileInfo {
 
 void SetProfilesGpuiMac(const std::vector<GpuiProfileInfo>& profiles,
                         const std::string& default_profile_key);
+
+// A profile deletion was cancelled with the profile intact. GPUI owns the
+// wording.
+void ProfileDeletionRefusedGpuiMac(const std::string& profile_key,
+                                   ProfileDeletionRefusal reason);
 
 // A saved tab belonging to a space's SavedTabGroup.
 struct GpuiSavedTabInfo {

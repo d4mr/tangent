@@ -30,6 +30,7 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
+#include "tangent/browser/ui/views/tangent_browser_view.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "tangent/browser/workspace/workspace_state.h"
 
@@ -606,6 +607,8 @@ bool SpaceRegistry::DivertProfileDeletion(
                  << "' cancelled: profile '" << target_key
                  << "' cannot take its spaces";
       pending_profile_deletions_.erase(deleted_key);
+      TangentBrowserView::ReportProfileDeletionRefused(
+          deleted_key, ProfileDeletionRefusal::kNoProfileForSpaces);
     }
     return true;
   }
@@ -628,6 +631,8 @@ void SpaceRegistry::OnProfileDeletionTargetReady(std::string deleted_key,
     LOG(ERROR) << "Tangent spaces: deletion of profile '" << deleted_key
                << "' cancelled: no profile could take its spaces";
     pending_profile_deletions_.erase(pending);
+    TangentBrowserView::ReportProfileDeletionRefused(
+        deleted_key, ProfileDeletionRefusal::kNoProfileForSpaces);
     return;
   }
   pending->second.target_key = target->GetBaseName().AsUTF8Unsafe();
@@ -684,6 +689,8 @@ void SpaceRegistry::OnSpaceMovedForDeletion(
                << " could not move (status " << static_cast<int>(result.status)
                << ")";
     pending_profile_deletions_.erase(pending);
+    TangentBrowserView::ReportProfileDeletionRefused(
+        deleted_key, ProfileDeletionRefusal::kSpaceCouldNotMove);
     return;
   }
   MoveNextSpaceForDeletion(std::move(deleted_key));

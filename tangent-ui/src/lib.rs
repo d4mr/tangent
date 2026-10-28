@@ -915,6 +915,46 @@ pub unsafe extern "C" fn tangent_gpui_set_profiles(
     }
 }
 
+/// A profile deletion the user asked for was cancelled: the profile
+/// and its spaces survive. `reason` is a `TANGENT_PROFILE_DELETION_REFUSED_*`
+/// code; an unknown code or a null key is dropped. Every window's top bar
+/// shows it once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_profile_deletion_refused(
+    profile_key: *const c_char,
+    reason: u8,
+) {
+    unsafe {
+        ffi_guard(
+            "tangent_gpui_profile_deletion_refused",
+            || (),
+            || {
+                let Some(reason) = crate::state::ProfileDeletionRefusal::from_wire(reason) else {
+                    return;
+                };
+                if profile_key.is_null() {
+                    return;
+                }
+                let profile_key = c_str_to_string(profile_key);
+                BROWSER.with(|browser| {
+                    let mut browser = browser.borrow_mut();
+                    let generation = browser
+                        .profile_deletion_refused
+                        .as_ref()
+                        .map_or(0, |refused| refused.generation)
+                        + 1;
+                    browser.profile_deletion_refused = Some(crate::state::ProfileDeletionRefused {
+                        profile_key,
+                        reason,
+                        generation,
+                    });
+                });
+                frame::notify_all_windows();
+            },
+        )
+    }
+}
+
 /// Replace one window's singular Peek projection. Null clears only projection;
 /// it destroys no logical Peek.
 #[unsafe(no_mangle)]
@@ -2501,8 +2541,8 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
     0xc1e6_0dcf_1aa8_9760,
     0x4530_2f2b_f088_9a4d,
-    0x69f6_387b_9f05_16e7,
-    0xc7f9_169e_f58e_fb9a,
+    0xe4a9_b23d_2f21_e176,
+    0xb0ad_122d_0426_6c0a,
 ];
 
 #[cfg(test)]

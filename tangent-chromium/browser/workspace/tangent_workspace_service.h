@@ -150,6 +150,9 @@ public:
   void FailNextReplaceForTesting();
   void FailNextReplaceAndDetachForTesting();
   void FailNextHostTabMoveAfterInsertForTesting();
+  // The next rebind's tab carry leaves one tab behind, so the coordinator's
+  // read-back rejects it and the space keeps its old binding.
+  void FailNextRebindTabCarryForTesting();
   void AddSpaceForTesting(const std::string &space_id, const std::string &profile_key,
                 const std::string &name, const std::string &icon,
                 std::vector<std::string> theme_colors = {},

@@ -530,6 +530,58 @@ pub struct ProfileOption {
     pub name: String,
 }
 
+/// Why a profile deletion the user asked for was cancelled. The host
+/// carries the fact; this crate owns the wording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileDeletionRefusal {
+    /// No surviving profile could be loaded or created to take the spaces.
+    NoProfileForSpaces,
+    /// A space bound to the profile could not move. Its move left it, its
+    /// tabs and its saved folder on the profile, so nothing was deleted.
+    SpaceCouldNotMove,
+}
+
+impl ProfileDeletionRefusal {
+    /// `TANGENT_PROFILE_DELETION_REFUSED_*` in tangent_gpui.h.
+    pub fn from_wire(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::NoProfileForSpaces),
+            2 => Some(Self::SpaceCouldNotMove),
+            _ => None,
+        }
+    }
+}
+
+/// The latest cancelled profile deletion. `generation` rises with every
+/// cancellation, so each one is shown once, even for the same profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileDeletionRefused {
+    pub profile_key: String,
+    pub reason: ProfileDeletionRefusal,
+    pub generation: u64,
+}
+
+/// The notice for a cancelled deletion. It names the profile by its display
+/// name while the profile list still has it, which it should: the profile
+/// was not deleted.
+pub fn profile_deletion_refused_message(
+    refused: &ProfileDeletionRefused,
+    profiles: &[ProfileOption],
+) -> String {
+    let name = profiles
+        .iter()
+        .find(|profile| profile.key == refused.profile_key)
+        .map_or_else(|| "the profile".to_string(), |profile| format!("“{}”", profile.name));
+    match refused.reason {
+        ProfileDeletionRefusal::NoProfileForSpaces => {
+            format!("Didn’t delete {name}: no other profile could take its spaces")
+        }
+        ProfileDeletionRefusal::SpaceCouldNotMove => {
+            format!("Didn’t delete {name}: one of its spaces couldn’t move")
+        }
+    }
+}
+
 /// Which surface the Library (the view that replaces the sidebar) is showing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LibrarySection {
@@ -650,6 +702,9 @@ pub struct BrowserState {
     pub profiles: Vec<ProfileOption>,
     /// Chromium's validated initial/last-used regular profile key.
     pub default_profile_key: String,
+    /// The latest profile deletion the host cancelled, shown once per
+    /// generation by every window's top bar.
+    pub profile_deletion_refused: Option<ProfileDeletionRefused>,
     /// True once the "Drag to add Favorites" empty-state card was dismissed
     /// (session-scoped; it still re-appears as a drop target during a drag).
     pub favorites_hint_dismissed: bool,
@@ -2963,5 +3018,61 @@ mod peek_geometry_tests {
         assert!(!state.point_is_inside_peek_overlay((left - 1) as f32, top as f32));
         assert!(!state.point_is_inside_peek_overlay(left as f32, (top - 1) as f32));
         assert!(!state.point_is_inside_peek_overlay(0.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod profile_deletion_refused_tests {
+    use super::*;
+
+    fn refused(reason: ProfileDeletionRefusal) -> ProfileDeletionRefused {
+        ProfileDeletionRefused {
+            profile_key: "Profile 2".into(),
+            reason,
+            generation: 1,
+        }
+    }
+
+    #[test]
+    fn the_notice_names_the_profile_that_survived() {
+        let profiles = [ProfileOption {
+            key: "Profile 2".into(),
+            name: "Work".into(),
+        }];
+        assert_eq!(
+            profile_deletion_refused_message(
+                &refused(ProfileDeletionRefusal::SpaceCouldNotMove),
+                &profiles
+            ),
+            "Didn’t delete “Work”: one of its spaces couldn’t move"
+        );
+        assert_eq!(
+            profile_deletion_refused_message(
+                &refused(ProfileDeletionRefusal::NoProfileForSpaces),
+                &profiles
+            ),
+            "Didn’t delete “Work”: no other profile could take its spaces"
+        );
+        assert_eq!(
+            profile_deletion_refused_message(
+                &refused(ProfileDeletionRefusal::SpaceCouldNotMove),
+                &[]
+            ),
+            "Didn’t delete the profile: one of its spaces couldn’t move"
+        );
+    }
+
+    #[test]
+    fn an_unknown_reason_is_not_a_refusal() {
+        assert_eq!(
+            ProfileDeletionRefusal::from_wire(1),
+            Some(ProfileDeletionRefusal::NoProfileForSpaces)
+        );
+        assert_eq!(
+            ProfileDeletionRefusal::from_wire(2),
+            Some(ProfileDeletionRefusal::SpaceCouldNotMove)
+        );
+        assert_eq!(ProfileDeletionRefusal::from_wire(0), None);
+        assert_eq!(ProfileDeletionRefusal::from_wire(3), None);
     }
 }

@@ -71,6 +71,7 @@ enum class SelectionOutcome;
 enum class TabSelectionOutcome;
 }  // namespace workspace
 
+enum class ProfileDeletionRefusal : uint8_t;
 class TangentBrowserViewLayout;
 class TangentDownloadsController;
 class TangentSurfacesController;
@@ -278,6 +279,10 @@ class TangentBrowserView : public BrowserView,
   // has one process gateway; window methods project only per-window state.
   static void SyncGlobalSpacesToGpui();
   static void SyncProfilesToGpui();
+  // A profile deletion was cancelled with the profile and its spaces intact;
+  // every window shows the notice.
+  static void ReportProfileDeletionRefused(const std::string& profile_key,
+                                           ProfileDeletionRefusal reason);
   void SyncSpaceWindowStateToGpui();
   std::vector<std::string> VisibleProfileKeysForTesting() const;
   // The profile this window's per-profile services are bound to (the reading

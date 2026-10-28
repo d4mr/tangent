@@ -38,6 +38,14 @@ struct RebindSpaceProfileResult;
 struct WorkspaceSnapshot;
 }
 
+// Why a profile deletion was cancelled with the profile and its spaces left
+// intact. Crosses the C-FFI as TANGENT_PROFILE_DELETION_REFUSED_*; GPUI owns
+// the wording. Append new values, never renumber.
+enum class ProfileDeletionRefusal : uint8_t {
+  kNoProfileForSpaces = 1,
+  kSpaceCouldNotMove = 2,
+};
+
 // Serialized, coalescing forward-recovery state for profile deletion. Chromium
 // owns the deletion and cannot be rolled back, so each affected space remains
 // queued until the workspace gateway durably commits its replacement binding
