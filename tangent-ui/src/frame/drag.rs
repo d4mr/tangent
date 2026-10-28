@@ -130,7 +130,7 @@ impl BrowserFrame {
             (
                 state
                     .active_space_id
-                    .map(|id| state.today_tabs(id).filter(|tab| !tab.is_pinned).count())
+                    .map(|id| state.today_tabs(id).count())
                     .unwrap_or(0),
                 visible,
                 state
@@ -430,7 +430,7 @@ impl BrowserFrame {
                     .active_space_id
                     .map(|id| state.today_tabs(id).map(|tab| tab.key.clone()).collect())
                     .unwrap_or_default();
-                let is_row = |tab: &crate::state::Tab| !tab.is_pinned && today.contains(&tab.key);
+                let is_row = |tab: &crate::state::Tab| today.contains(&tab.key);
                 let regs: Vec<usize> = space_tabs
                     .iter()
                     .enumerate()
@@ -514,8 +514,9 @@ impl BrowserFrame {
                         let crate::state::DragIdentity::Live(key) = &drag.identity else {
                             return;
                         };
-                        Some(HostEvent::TabPinToggled {
+                        Some(HostEvent::TabFavoriteSet {
                             target: key.clone(),
+                            favorite: true,
                         })
                     }
                     DragSource::List if over_saved => {
@@ -571,8 +572,9 @@ impl BrowserFrame {
                         // Unpin; when dropped at a specific list slot (not the
                         // end), follow with a positioned reorder so the tab
                         // lands exactly where the insertion line showed.
-                        events.push(HostEvent::TabPinToggled {
+                        events.push(HostEvent::TabFavoriteSet {
                             target: key.clone(),
+                            favorite: false,
                         });
                         if let Some(&target_union) = slot.and_then(|s| regs.get(s)) {
                             events.push(HostEvent::TabReordered {

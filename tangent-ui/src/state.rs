@@ -1166,11 +1166,11 @@ impl WindowState {
     /// renders, shared so the drag machine's reorder slots index the same
     /// list.
     pub fn favorite_tiles(&self, id: Uuid) -> Vec<FavoriteTile> {
-        let mut tiles: Vec<FavoriteTile> = self
-            .today_tabs(id)
-            .filter(|tab| tab.is_pinned)
-            .map(|tab| FavoriteTile::Live(tab.key.clone()))
-            .collect();
+        // Favourites are durable rows only. A tab pinned in the host model (an
+        // extension's tabs.update) is an ordinary Today row: reading the pin
+        // here would make it a second favourite authority, and dragging that
+        // tile out of the grid would promote it to a durable favourite.
+        let mut tiles: Vec<FavoriteTile> = Vec::new();
         let mut favorites: Vec<&SavedTab> = self
             .saved_tabs
             .iter()
@@ -1200,7 +1200,6 @@ impl WindowState {
             .collect();
         visible.extend(
             self.today_tabs(id)
-                .filter(|tab| !tab.is_pinned)
                 .map(|tab| VisibleTab::Live(tab.key.clone())),
         );
         visible
@@ -2295,14 +2294,26 @@ mod today_section_tests {
     }
 
     #[test]
+    fn a_host_pinned_tab_is_a_today_row_never_a_favourite_tile() {
+        // a pin in the host model made a Live favourite tile, a second
+        // favourite authority beside the durable rows.
+        let mut pinned = tab(2, space());
+        pinned.is_pinned = true;
+        let state = window(vec![tab(1, space()), pinned], Vec::new());
+        assert!(state.favorite_tiles(space()).is_empty());
+        let live = |id: u128| VisibleTab::Live(TabKey::new(profile_a(), Uuid::from_u128(id)));
+        assert_eq!(state.visible_tabs(space()), vec![live(1), live(2)]);
+    }
+
+    #[test]
     fn visible_order_is_grid_then_today_never_the_hosts_raw_model_order() {
         // Cmd+N follows the displayed order, not the space host's raw
         // TabStripModel.
         //
         // Host model order here is 1, 2, 3, 4. Tab 1 is saved-bound so Today
-        // drops it; tab 2 is pinned so the grid takes it; two unloaded
-        // favourites hold grid slots 0 and 1. Displayed order is therefore
-        // FIVE entries that share no ordinal with the model's four.
+        // drops it; tab 2 is host-pinned, which is only a Today row;
+        // two unloaded favourites hold grid slots 0 and 1. Displayed order is
+        // therefore FIVE entries that share no ordinal with the model's four.
         let mut pinned = tab(2, space());
         pinned.is_pinned = true;
         let bound_row = row(10, space(), Some(1), false);
@@ -2322,7 +2333,7 @@ mod today_section_tests {
         assert_eq!(
             state.visible_tabs(space()),
             vec![saved(11), saved(12), live(2), live(3), live(4)],
-            "grid tiles first (favourite_index order), then Today's non-pinned rows"
+            "grid tiles first (favourite_index order), then Today's rows"
         );
 
         // NO ordinal agrees with the raw model, so an implementation that

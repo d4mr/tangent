@@ -599,7 +599,7 @@ class TangentBrowserView : public BrowserView,
   // GPUI event handlers.
   void HandleTabSelected(workspace::TabTarget target);
   void HandleTabClosed(workspace::TabTarget target);
-  void HandleTabPinToggled(workspace::TabTarget target);
+  void HandleTabFavoriteSet(workspace::TabTarget target, bool favorite);
   void HandleTabMuteToggled(workspace::TabTarget target);
   void HandleTabReordered(workspace::TabTarget target, int to_index);
   // Split View (Approach A: native MultiContentsView). GPUI emits
@@ -786,7 +786,7 @@ class TangentBrowserView : public BrowserView,
   void OnEventMediaControl(const base::DictValue& event);
   void OnEventMediaTabSelected(const base::DictValue& event);
   void OnEventTabReordered(const base::DictValue& event);
-  void OnEventTabPinToggled(const base::DictValue& event);
+  void OnEventTabFavoriteSet(const base::DictValue& event);
   void OnEventTabContextRequested(const base::DictValue& event);
   void OnEventTabMuteToggled(const base::DictValue& event);
   void OnEventSplitCreate(const base::DictValue& event);

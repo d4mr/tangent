@@ -3660,9 +3660,11 @@ void TangentBrowserView::OnEventTabReordered(const base::DictValue& event) {
   }
 }
 
-void TangentBrowserView::OnEventTabPinToggled(const base::DictValue& event) {
-  if (std::optional<workspace::TabTarget> target = ParseTabTarget(event)) {
-    HandleTabPinToggled(std::move(*target));
+void TangentBrowserView::OnEventTabFavoriteSet(const base::DictValue& event) {
+  std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  const std::optional<bool> favorite = event.FindBool("favorite");
+  if (target && favorite) {
+    HandleTabFavoriteSet(std::move(*target), *favorite);
   }
 }
 
@@ -4462,46 +4464,48 @@ void TangentBrowserView::HandleTabClosed(workspace::TabTarget command) {
                                 TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
 }
 
-void TangentBrowserView::HandleTabPinToggled(workspace::TabTarget command) {
+void TangentBrowserView::HandleTabFavoriteSet(workspace::TabTarget command,
+                                              bool favorite) {
   const auto target = TangentWorkspaceService::GetInstance()->Resolve(command);
   if (!target || target.host->tab_strip_model()->GetIndexOfWebContents(
                      target.contents) == TabStripModel::kNoTab) {
     return;
   }
-  // Pinning IS favoriting (P4B invariant): a favorite is a row in the
-  // profile's Favorites folder, so the toggle locates/records the tab's
-  // durable row and MOVES it between the Favorites folder and the current
-  // space's folder. Host-model SetTabPinned is no longer called — the native
-  // pinned prefix is decoupled from favorites entirely, and the favorites
-  // projection renders from the single Favorites folder walk alone.
+  // A favorite is a row in the profile's Favorites folder; SetFavorite MOVES
+  // the tab's durable row between that folder and a space's folder. The
+  // gesture states the result it wants: a toggle read the state back
+  // here, so a drag meant to demote could promote. The host model's pinned
+  // prefix is not a favorite fact and is never read.
   Profile* profile = target.host->GetProfile();
   TangentSavedTabBridge* bridge =
       profile ? TangentSavedTabBridge::GetForProfile(profile) : nullptr;
-  const base::Uuid space_id =
-      target.space_id
-          ? base::Uuid::ParseLowercase(target.space_id->value())
-          : base::Uuid();
-  if (!bridge || !bridge->ready() || !space_id.is_valid() ||
-      target.is_favorite) {
+  // A favorite has no space of its own: it demotes into the space this
+  // window shows. A space tab promotes from its own space.
+  const std::string space_string =
+      target.is_favorite
+          ? TangentWorkspaceService::GetInstance()->CommittedSpaceId(
+                viewport_id_)
+          : (target.space_id ? target.space_id->value() : std::string());
+  const base::Uuid space_id = base::Uuid::ParseLowercase(space_string);
+  if (!bridge || !bridge->ready() || !space_id.is_valid()) {
     return;
   }
   const base::Uuid tab_uuid = TangentTabId::GetOrCreate(target.contents);
   std::optional<TangentSavedTabBridge::Row> row =
       bridge->RowForTabId(space_id, tab_uuid);
-  if (!row) {
+  if (!row && favorite) {
     // No durable row yet: record one in the space's folder first
     // (HandleTabSaveRequested stamps the tab's UUID onto the new row), then
     // promote it below.
     HandleTabSaveRequested(command, /*index=*/std::nullopt);
     row = bridge->RowForTabId(space_id, tab_uuid);
-    if (!row) {
-      return;
-    }
   }
-  const bool now_favorite = !row->is_favorite;
+  if (!row || row->is_favorite == favorite) {
+    return;
+  }
   TangentWorkspaceService::GetInstance()->SetFavorite(
-      SavedTargetForRow(profile, space_id, *row),
-      tab_uuid.AsLowercaseString(), now_favorite);
+      SavedTargetForRow(profile, space_id, *row), tab_uuid.AsLowercaseString(),
+      favorite);
 }
 
 void TangentBrowserView::HandleTabMuteToggled(workspace::TabTarget command) {
@@ -6921,7 +6925,7 @@ void TangentBrowserView::ExecuteCommand(int command_id, int event_flags) {
     case kTabMenuRemoveFavorite: {
       const auto target = resolve_menu_tab();
       if (target && target.is_favorite) {
-        HandleTabPinToggled(*menu_target_tab_);
+        HandleTabFavoriteSet(*menu_target_tab_, /*favorite=*/false);
       }
       return;
     }

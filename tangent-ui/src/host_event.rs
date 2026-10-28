@@ -382,8 +382,11 @@ pub enum HostEvent {
     TabMuteToggled {
         target: TabTarget,
     },
-    TabPinToggled {
+    /// Explicit target state: a toggle read back at the host could promote a
+    /// tab the gesture meant to demote.
+    TabFavoriteSet {
         target: TabTarget,
+        favorite: bool,
     },
     TabRenameRequested {
         target: TabTarget,
