@@ -700,6 +700,22 @@ std::map<std::string, CachedProxyMetadata>& SpaceProxyMetadataCache() {
   return *cache;
 }
 
+// Records `space_key`'s last proxy metadata and drops every entry whose
+// space has left the catalog, so the cache never outgrows the live spaces.
+void RecordProxyMetadata(const std::string& space_key,
+                         CachedProxyMetadata metadata) {
+  std::map<std::string, CachedProxyMetadata>& cache = SpaceProxyMetadataCache();
+  std::set<std::string> live;
+  for (const workspace::SpaceRecord& record :
+       TangentWorkspaceService::GetInstance()->CatalogSnapshot().spaces) {
+    live.insert(record.id.value());
+  }
+  std::erase_if(cache, [&live](const auto& entry) {
+    return !live.contains(entry.first);
+  });
+  cache[space_key] = std::move(metadata);
+}
+
 }  // namespace
 
 ExtensionTopologyMutationBarrier::ExtensionTopologyMutationBarrier() {
@@ -1152,12 +1168,6 @@ int TangentExtensionApi::CurrentLogicalWindowId(Profile* profile,
 }
 
 // static
-bool TangentExtensionApi::HasCurrentWindow(Profile* profile,
-                                           bool include_incognito) {
-  return ResolveCurrentWindow(profile, include_incognito) != nullptr;
-}
-
-// static
 bool TangentExtensionApi::MaterializeLogicalWindow(
     Profile* profile,
     int window_id,
@@ -1410,7 +1420,7 @@ base::DictValue TangentExtensionApi::CreateWindowValue(
     value.Set("width", metadata.bounds.width());
     value.Set("height", metadata.bounds.height());
     value.Set("state", metadata.state);
-    SpaceProxyMetadataCache()[space_key] = std::move(metadata);
+    RecordProxyMetadata(space_key, std::move(metadata));
   } else if (auto cached = SpaceProxyMetadataCache().find(space_key);
              cached != SpaceProxyMetadataCache().end()) {
     // A committed-viewport-less (background) space reports its last proxy's

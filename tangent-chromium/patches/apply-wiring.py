@@ -3519,6 +3519,24 @@ EDITS = [
         "  }\n",
         "  // Tangent: capture the logical active tab (what the window shows),\n",
     ),
+    # a tab group's windowId went straight to the holding Browser's
+    # SessionID, leaking a hidden host's physical id. Resolve it through the
+    # window controller like every other windowId.
+    (
+        "chrome/browser/extensions/extension_tab_util.cc",
+        "int GetWindowIdOfGroup(const tab_groups::TabGroupId& id) {\n"
+        "  if (BrowserWindowInterface* const browser = FindBrowserWithGroup(id);\n"
+        "      browser) {\n"
+        "    return browser->GetSessionID().id();\n"
+        "  }\n",
+        "int GetWindowIdOfGroup(const tab_groups::TabGroupId& id) {\n"
+        "  if (BrowserWindowInterface* const browser = FindBrowserWithGroup(id);\n"
+        "      browser) {\n"
+        "    // Tangent: the logical window id, never a hidden host's SessionID.\n"
+        "    return ExtensionTabUtil::GetWindowId(browser);\n"
+        "  }\n",
+        "    return ExtensionTabUtil::GetWindowId(browser);\n",
+    ),
     # Gate 3/3 — chrome.tabs/windows calls targeting a windowId must never
     # resolve a hidden home browser: tabs.create into the pool is a space-
     # partition corruption vector (Reconcile would sweep the injected tab

@@ -89,6 +89,10 @@ CONTRACTS = {
         {"      window_controller->GetActiveTab();\n"
          "  ::tabs::TabInterface* tab =": 2},
     ),
+    "tabGroups logical windowId": (
+        "chrome/browser/extensions/extension_tab_util.cc",
+        {"    return ExtensionTabUtil::GetWindowId(browser);\n": 1},
+    ),
     "tab resolution": (
         "chrome/browser/extensions/extension_tab_util.cc",
         {API + "ResolveTab(": 1, API + "ResolveWindow(": 1,

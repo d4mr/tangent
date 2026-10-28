@@ -143,9 +143,6 @@ class TangentExtensionApi {
   // available for a committed hostless space.
   static int CurrentLogicalWindowId(Profile* profile,
                                     bool include_incognito);
-  // True only when ResolveCurrentWindow can return a physical mutation
-  // executor. Logical current-window existence is CurrentLogicalWindowId.
-  static bool HasCurrentWindow(Profile* profile, bool include_incognito);
   // Returns true when `window_id` names a recognized hostless space and an
   // asynchronous first-host transaction was started.
   static bool MaterializeLogicalWindow(Profile* profile,

@@ -27,6 +27,17 @@
 
 namespace tangent {
 
+// A fresh topology per test; ExtensionTopology's constructor and destructor
+// are private to keep production on the one process instance.
+class ExtensionTopologyTestAccess {
+ public:
+  struct Deleter {
+    void operator()(ExtensionTopology* topology) const { delete topology; }
+  };
+  using Owned = std::unique_ptr<ExtensionTopology, Deleter>;
+  static Owned Create() { return Owned(new ExtensionTopology()); }
+};
+
 namespace {
 
 using DerivedTabFacts = ExtensionTopology::DerivedTabFacts;
@@ -75,8 +86,7 @@ class FakeProjectionSource final : public ExtensionTopology::ProjectionSource {
 class ExtensionTopologyTest : public testing::Test {
  protected:
   void SetUp() override {
-    topology_ = ExtensionTopology::GetInstance();
-    topology_->ResetForTesting();
+    topology_ = ExtensionTopologyTestAccess::Create();
     ConfigureTopology();
   }
 
@@ -87,7 +97,7 @@ class ExtensionTopologyTest : public testing::Test {
   }
 
   void TearDown() override {
-    topology_->ResetForTesting();
+    topology_.reset();
     // Drop derived raw pointers before the WebContents they reference die.
     source_.Clear();
     web_contents_.clear();
@@ -170,7 +180,7 @@ class ExtensionTopologyTest : public testing::Test {
   TestingProfile other_profile_{
       base::CreateUniqueTempDirectoryScopedToTest()};
   FakeProjectionSource source_;
-  raw_ptr<ExtensionTopology> topology_ = nullptr;
+  ExtensionTopologyTestAccess::Owned topology_;
   std::vector<std::unique_ptr<content::WebContents>> web_contents_;
   std::vector<ExtensionTopology::EventBatch> event_batches_;
 };
@@ -220,7 +230,7 @@ TEST_F(ExtensionTopologyTest,
       [&](Profile* lower_profile, content::WebContents* lower_contents,
           Profile* upper_profile,
           content::WebContents* upper_contents) -> ProjectionOutcome {
-    topology_->ResetForTesting();
+    topology_ = ExtensionTopologyTestAccess::Create();
     source_.Clear();
     event_batches_.clear();
     ConfigureTopology();

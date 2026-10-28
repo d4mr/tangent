@@ -41,6 +41,7 @@
 #include "chrome/browser/extensions/api/tabs/tabs_api.h"
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
+#include "chrome/browser/extensions/extension_tab_util.h"
 #include "chrome/browser/extensions/window_controller_list.h"
 #include "chrome/browser/profiles/delete_profile_helper.h"
 #include "chrome/browser/profiles/nuke_profile_directory_utils.h"
@@ -1710,11 +1711,6 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       TangentExtensionApi::LogicalWindowId(favorite_contents);
   EXPECT_GT(logical_tab_id, 0);
   EXPECT_GT(logical_window_id, 0);
-  EXPECT_EQ(TangentExtensionApi::HasCurrentWindow(browser()->GetProfile(),
-                                                  /*include_incognito=*/false),
-            TangentExtensionApi::ResolveCurrentWindow(
-                browser()->GetProfile(), /*include_incognito=*/false) !=
-                nullptr);
   EXPECT_EQ(TangentExtensionApi::CurrentLogicalWindowId(
                 browser()->GetProfile(), /*include_incognito=*/false),
             logical_window_id);
@@ -5244,6 +5240,36 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_TRUE(host->tab_strip_model()->group_model()->ListTabGroups().empty());
   ExpectSingle(space_id, first, host);
   ExpectSystemInvariants();
+}
+
+// a group that reached a host model outside the gateway (a Chromium
+// feature, a restored session) still reports the logical window it belongs
+// to, never the hidden host's SessionID.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       TabGroupObjectReportsTheLogicalWindowId) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  content::WebContents *first_contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(first));
+  ASSERT_NE(first_contents, nullptr);
+  const int logical_window_id =
+      TangentExtensionApi::LogicalWindowId(first_contents);
+  ASSERT_GT(logical_window_id, 0);
+  ASSERT_NE(logical_window_id, host->GetSessionID().id());
+
+  const int index =
+      host->tab_strip_model()->GetIndexOfWebContents(first_contents);
+  const tab_groups::TabGroupId group =
+      host->tab_strip_model()->AddToNewGroup({index});
+  const std::optional<extensions::api::tab_groups::TabGroup> object =
+      extensions::ExtensionTabUtil::CreateTabGroupObject(group);
+  ASSERT_TRUE(object.has_value());
+  EXPECT_EQ(object->window_id, logical_window_id);
+  host->tab_strip_model()->RemoveFromGroup({index});
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
