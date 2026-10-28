@@ -15,6 +15,32 @@ pub(crate) fn eased_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
+/// Cubic ease-in: the mirror of [`eased_out_cubic`], for motion that should
+/// ACCELERATE into its end (the Peek's close melt into its link). Input is
+/// clamped to `0..=1`.
+pub(crate) fn eased_in_cubic(t: f32) -> f32 {
+    t.clamp(0.0, 1.0).powi(3)
+}
+
+/// Spring ease-out with a small overshoot — the Peek's open growth. A damped cosine normalised so the
+/// curve starts at exactly 0 and ends at exactly 1: it reaches the settled
+/// value about two fifths of the way in, overshoots by roughly 2.5% near the
+/// midpoint and eases back. Input is clamped to `0..=1`; output may exceed 1
+/// in between, never at the ends.
+pub(crate) fn eased_spring_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    const DAMPING: f32 = 5.5;
+    const FREQUENCY: f32 = 4.0;
+    let damped = |t: f32| 1.0 - (-DAMPING * t).exp() * (FREQUENCY * t).cos();
+    damped(t) / damped(1.0)
+}
+
 /// Tick interval for animation frame pumps.
 const FRAME_MS: u64 = 16;
 
@@ -129,11 +155,24 @@ impl AnimClock {
                 cx.background_executor()
                     .timer(Duration::from_millis(interval_ms))
                     .await;
-                let keep_going = this.update(cx, |frame, cx| {
-                    let keep_going = live(frame);
-                    cx.notify();
-                    keep_going
-                });
+                // A tick is a GPUI dispatch like any host entry: hold a
+                // DispatchGuard around the entity update so any host event
+                // the tick emits (`run_or_defer`) is DEFERRED until the
+                // AppCell borrow is released, then drained by the guard's
+                // drop. Without it a tick-emitted event reached the host
+                // synchronously from inside the update; the host's own
+                // reducers ran at once (WorkspaceCoordinator::Enqueue drains
+                // synchronously) and their push setters re-entered GPUI
+                // under the live borrow — panics swallowed by the FFI
+                // firewall, the transaction half-applied.
+                let keep_going = {
+                    let _guard = crate::frame::DispatchGuard::enter();
+                    this.update(cx, |frame, cx| {
+                        let keep_going = live(frame);
+                        cx.notify();
+                        keep_going
+                    })
+                };
                 if !matches!(keep_going, Ok(true)) {
                     running.set(false);
                     break;

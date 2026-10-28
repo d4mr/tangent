@@ -124,6 +124,7 @@
 #include "tangent/browser/reading_list/reading_list_bridge.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
 #include "tangent/browser/tabs/display_context.h"
+#include "tangent/browser/tabs/peek_navigation.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
@@ -131,6 +132,7 @@
 #include "tangent/browser/tangent_switches.h"
 #include "tangent/browser/test/tangent_invariants.h"
 #include "tangent/browser/ui/tangent_event_names.h"
+#include "tangent/browser/ui/tangent_ui_thread_watch.h"
 #include "tangent/browser/ui/views/space_selection_request_receipt.h"
 #include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
@@ -142,6 +144,7 @@
 #include "tangent/browser/ui/views/tangent_history_controller.h"
 #include "tangent/browser/ui/views/tangent_image_ingest.h"
 #include "tangent/browser/ui/views/tangent_palette_autocomplete_controller.h"
+#include "tangent/browser/ui/views/tangent_peek_scrim_view.h"
 #include "tangent/browser/ui/views/tangent_profile_scoped_key.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
@@ -1221,6 +1224,17 @@ class TangentBrowserView::DisplayedLoadingObserver
     Observe(contents);
   }
 
+  // Where a Peek grows from.
+  //
+  // A Peek opens out of the link the user clicked, so the browser has to know
+  // where the click landed -- and the navigation gateway cannot answer that: a
+  // throttle sees a URL and a disposition, never a cursor. This is the one
+  // callback in the browser process that carries the position, and it is
+  // already attached to exactly the contents a Peek can be anchored to.
+  void DidGetUserInteraction(const blink::WebInputEvent& event) override {
+    RecordPeekClickOrigin(web_contents(), event);
+  }
+
   // Reload classification is reported FROM HERE, because this is the only
   // callback that knows it.
   //
@@ -1278,10 +1292,15 @@ TangentBrowserView::TangentBrowserView(Browser* browser)
   // coalesced process fan-out through its owning view exactly once.
   VLOG(1) << "TangentBrowserView: creating (extends BrowserView)";
   GlobalProfileProjectionObserver().EnsureObserving();
+  UiThreadWatch::InstallIfEnabled();
 }
 
 TangentBrowserView::~TangentBrowserView() {
   frame_timer_.Stop();
+#if BUILDFLAG(IS_MAC)
+  vsync_callback_.reset();
+  display_link_.reset();
+#endif
   // Cancel every pending weak callback (selection/refresh completions,
   // deferred syncs) before the workspace service retires this viewport:
   // UnregisterViewport fails a pending selection synchronously, and its
@@ -1322,6 +1341,7 @@ TangentBrowserView::~TangentBrowserView() {
   tangent_layout_ = nullptr;
   gpui_host_ = nullptr;
   extension_popup_anchor_ = nullptr;
+  peek_scrim_ = nullptr;
 }
 
 void TangentBrowserView::Layout(PassKey key) {
@@ -1329,10 +1349,20 @@ void TangentBrowserView::Layout(PassKey key) {
   // Bypass BrowserView's layout, which assumes its toolbar/tabstrip geometry;
   // our TangentBrowserViewLayout positions everything instead.
   LayoutSuperclass<views::View>(this);
+  // Post-layout is the single point where the captured pane's bounds are
+  // settled; re-pin the live capture buffer so a window/sidebar resize while
+  // an overlay popup is open cannot letterbox the page.
+  if (content_frame_capturer_ && content_frame_capturer_->IsCapturing()) {
+    content_frame_capturer_->UpdateCaptureSize(EffectiveActiveWebContents());
+  }
 }
 
 void TangentBrowserView::AddedToWidget() {
+  const base::TimeTicks added_started = base::TimeTicks::Now();
   BrowserView::AddedToWidget();
+  VLOG(1) << "tangent-diag: BrowserView::AddedToWidget took "
+          << (base::TimeTicks::Now() - added_started).InMillisecondsF()
+          << "ms (headless_home=" << headless_home_browser_ << ")";
 
   // Tangent's chrome bring-up (GPUI boot below, and the posted
   // FinishStartupInitialization) creates additional service-owned Browsers via
@@ -1505,6 +1535,13 @@ void TangentBrowserView::InitializeWorkspaceViewport(
   // order can mirror Chromium's inspected/devtools container stacking.
   devtools_dock_presenter_ =
       std::make_unique<TangentDevToolsDockPresenter>(this);
+  // The native Peek scrim: a solid-colour layer above the island content
+  // (anchor page, panes, dock). Created after every island content endpoint
+  // exists; EnsureIslandLayerOrder keeps it ordered above them from here on.
+  // The Peek PAGE is not in this tree at all: it is a native layer above the
+  // GPUI overlay (PeekNativeLayer, peek.md).
+  peek_scrim_ = AddChildView(std::make_unique<TangentPeekScrimView>());
+  EnsureIslandLayerOrder();
 
   // BrowserView::AddedToWidget runs before BrowserWindowFeatures finishes
   // InitPostWindowConstruction and before StartupBrowserCreator completes its
@@ -1700,6 +1737,10 @@ void TangentBrowserView::OnMouseEvent(ui::MouseEvent* event) {
        // harness (which calls OnMouseEvent directly, bypassing AppKit) reach
        // those rows.
        gpui_wants_keys_ || type == ui::EventType::kMouseExited ||
+       // Peek chrome (scrim, bar, margin controls) is GPUI paint INSIDE the
+       // island; without this term those events stop at the content-bounds
+       // guard below and every Peek control is dead.
+       PeekChromeClaimsPoint(event->location()) ||
        !gpui_content_bounds_.Contains(event->location()))) {
     const bool consumed = ForwardMouseEventGpuiMac(gpui_handle_, *event);
     if (type == ui::EventType::kMousePressed) {
@@ -2229,6 +2270,16 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
       // Cmd+9: the last tab in GPUI's display order.
       SelectVisibleTabAtIndex(-1);
       return true;
+    case IDC_OPEN_FILE:
+      // Cmd+O while a Peek is attached promotes it to a real tab (the same
+      // command the Peek's margin control emits); the stock open-file dialog
+      // keeps the shortcut when no Peek is up.
+      if (std::optional<workspace::PeekCommandTarget> peek =
+              AttachedPeekCommandTarget()) {
+        TangentWorkspaceService::GetInstance()->PromotePeek(std::move(*peek));
+        return true;
+      }
+      return false;
     case IDC_CLOSE_TAB:
       // Cmd+W on a persistent tab (saved row materialization or pinned
       // favorite) UNLOADS it — the live WebContents closes but the saved row
@@ -2312,9 +2363,16 @@ void TangentBrowserView::SetGpuiContentBounds(const gfx::Rect& bounds,
   // Hide the traffic lights whenever no sidebar column exists to host them:
   // x == 0 is HTML5 fullscreen; x <= 8 covers the Cmd+S-collapsed and
   // auto-hidden sidebar, both of which reserve exactly the 8px frame edge
-  // (tangent-ui WindowState::effective_sidebar_width). The GPUI chrome moves
-  // the expand affordance inline into the top bar's nav cluster while
-  // collapsed (top_bar.rs "sidebar-expand").
+  // (tangent-ui WindowState::effective_sidebar_width). The report is ALWAYS
+  // the flush island (sandwich compositing stage 1): the Peek recede is a
+  // layer transform (TangentBrowserViewLayout::SetContentRecede), never a
+  // different rect, so the threshold is exactly the frame edge again. The
+  // former `+ 9` existed only for the snapped receded report (x = 17 with a
+  // collapsed sidebar) and also re-introduced ledger A4's phantom
+  // sidebar-resize zone — the resize-zone rule below reads the same flush
+  // x, so a Peek can no longer publish an island-side handle that is not
+  // there. The GPUI chrome moves the expand affordance inline into the top
+  // bar's nav cluster while collapsed (top_bar.rs "sidebar-expand").
   SetTrafficLightsHiddenGpuiMac(gpui_handle_, bounds.x() <= 8);
   // Publish the sidebar-resize handle zone (12px straddling the island's
   // left edge, spanning the island's height) so the GPUI host view claims
@@ -2332,7 +2390,37 @@ void TangentBrowserView::SetGpuiContentBounds(const gfx::Rect& bounds,
     tangent_layout_->SetContentBounds(bounds);
     tangent_layout_->SetContentCornerRadius(corner_radius);
   }
+  UpdatePeekInputClaim();
   InvalidateLayout();
+}
+
+void TangentBrowserView::SetGpuiPeekPresentation(float recede,
+                                                 SkColor scrim,
+                                                 const gfx::Rect& presented,
+                                                 float snapshot_alpha,
+                                                 SkColor plate) {
+  gpui_peek_presentation_ =
+      PeekPresentationReceipt{recede, scrim, presented, snapshot_alpha, plate};
+  // Apply, never interpret: GPUI owns
+  // the clocks and reports per tick; each fact lands on exactly one native
+  // layer effect. No relayout and no WebContents resize on this path — the
+  // recede is a layer transform, the scrim a solid-colour layer, the
+  // presented rect a scale-to-fill transform on the Peek page layer, the
+  // snapshot alpha its snapshot layer's opacity, and the plate its
+  // background colour. The layout re-applies all
+  // of it whenever bounds settle (TangentBrowserViewLayout::Layout).
+  if (tangent_layout_) {
+    tangent_layout_->SetContentRecede(recede);
+  }
+  if (peek_scrim_) {
+    peek_scrim_->SetScrimColor(scrim);
+  }
+  if (transplant_controller_) {
+    if (PeekOverlayPresenter* presenter =
+            transplant_controller_->peek_presenter()) {
+      presenter->SetPresentation(presented, snapshot_alpha, plate);
+    }
+  }
 }
 
 void TangentBrowserView::SetGpuiPeekBounds(const gfx::Rect& bounds,
@@ -2341,6 +2429,97 @@ void TangentBrowserView::SetGpuiPeekBounds(const gfx::Rect& bounds,
     return;
   }
   gpui_peek_geometry_ = PeekGeometryReceipt{bounds, corner_radius};
+  // The receipt is the live authority for where the Peek's page shows; a
+  // store-only receipt froze the native view at attach-time geometry, so a
+  // window resize or sidebar change moved GPUI's card and scrim hole while
+  // the page stayed put.
+  if (transplant_controller_) {
+    PeekOverlayPresenter* presenter = transplant_controller_->peek_presenter();
+    if (presenter && presenter->is_attached() &&
+        (presenter->bounds() != bounds ||
+         presenter->corner_radius() != corner_radius)) {
+      presenter->SetBounds(presenter->target(), bounds, corner_radius);
+      InvalidateLayout();
+    }
+  }
+  UpdatePeekInputClaim();
+}
+
+bool TangentBrowserView::PeekChromeClaimsPoint(const gfx::Point& point) const {
+  PeekOverlayPresenter* presenter =
+      transplant_controller_ ? transplant_controller_->peek_presenter()
+                             : nullptr;
+  if (!presenter || !presenter->is_attached()) {
+    return false;
+  }
+  return gpui_content_bounds_.Contains(point) &&
+         !presenter->bounds().Contains(point);
+}
+
+void TangentBrowserView::UpdatePeekInputClaim() {
+#if BUILDFLAG(IS_MAC)
+  if (!gpui_handle_) {
+    return;
+  }
+  // The claim is the whole island: the scrim, the Peek bar and the margin
+  // controls are GPUI paint over it. The Peek PAGE needs no hole — its
+  // native layer sits above the overlay and AppKit hit-tests it first
+
+  gfx::Rect outer;
+  PeekOverlayPresenter* presenter =
+      transplant_controller_ ? transplant_controller_->peek_presenter()
+                             : nullptr;
+  if (presenter && presenter->is_attached()) {
+    outer = gpui_content_bounds_;
+  }
+  SetPeekInputClaimGpuiMac(gpui_handle_, outer);
+#endif
+}
+
+void TangentBrowserView::EnsureIslandLayerOrder() {
+  // Two strata inside this view's child list, bottom to top:
+  //   island content (contents_container, pane hosts, dock web views and
+  //   dock scrims — their RELATIVE order is the dock presenter's business,
+  //   ApplyRequiredZOrder, and is preserved untouched here)
+  //   < the native Peek scrim.
+  // The Peek PAGE is not a child here: it is a native layer above the GPUI
+  // overlay. Only the scrim moves, and
+  // only when it is not already directly above the island's top
+  // (ReorderChildView is a no-op then, so a settled tree costs nothing and
+  // never re-invalidates layout).
+  std::optional<size_t> top;
+  auto consider = [this, &top](views::View* view) {
+    if (!view || view->parent() != this) {
+      return;
+    }
+    const std::optional<size_t> index = GetIndexOf(view);
+    if (index && (!top || *index > *top)) {
+      top = index;
+    }
+  };
+  consider(contents_container());
+  if (transplant_controller_) {
+    consider(transplant_controller_->pane_host_view(0));
+    consider(transplant_controller_->pane_host_view(1));
+  }
+  if (devtools_dock_presenter_) {
+    for (views::View* child : children()) {
+      if (child != peek_scrim_.get() &&
+          devtools_dock_presenter_->IsManagedView(child)) {
+        consider(child);
+      }
+    }
+  }
+  if (!top || !peek_scrim_ || peek_scrim_->parent() != this) {
+    return;
+  }
+  const std::optional<size_t> current = GetIndexOf(peek_scrim_);
+  if (!current) {
+    return;
+  }
+  // Moving a child from below the anchor shifts the anchor down by one, so
+  // the target is the anchor's index itself; from above, it is anchor + 1.
+  ReorderChildView(peek_scrim_, *current < *top ? *top : *top + 1);
 }
 
 content::WebContents* TangentBrowserView::EffectiveActiveWebContents() {
@@ -3061,6 +3240,37 @@ void TangentBrowserView::OnEventFavoriteReordered(
   }
 }
 
+void TangentBrowserView::OnEventFavoriteDemoted(const base::DictValue& event) {
+  // Cmd-click on a loaded favourite tile. The bridge owns the durable half
+  // (mint the row's next `tangent.tab_uuid`) and then enters the SAME
+  // workspace demotion transaction a hostile external row deletion enters --
+  // it is the same transition, so it must not grow a second implementation.
+  const std::optional<workspace::TabTarget> target = ParseTabTarget(event);
+  if (!target) {
+    return;
+  }
+  // Resolve the profile by the TARGET's own key, exactly as the sibling
+  // saved-tab handlers do: a window can display a space (and its favourite
+  // tiles) belonging to another loaded profile, and validating against
+  // browser()->profile() silently dropped every cross-profile demotion.
+  Profile* profile = FindLoadedSpaceProfile(
+      LoadedSpaceProfiles(browser()->profile()), target->profile_key.value());
+  if (!profile) {
+    VLOG(1) << "tangent-diag: favourite demotion dropped, profile not loaded";
+    return;
+  }
+  TangentSavedTabBridge* bridge =
+      TangentSavedTabBridge::GetForProfile(profile);
+  if (!bridge || !bridge->ready()) {
+    VLOG(1) << "tangent-diag: favourite demotion dropped, bridge not ready";
+    return;
+  }
+  if (!bridge->DemoteFavoriteInstance(
+          base::Uuid::ParseLowercase(target->tab_id.value()))) {
+    VLOG(1) << "tangent-diag: favourite demotion rejected by the bridge";
+  }
+}
+
 void TangentBrowserView::OnEventSavedFolderCreate(
     const base::DictValue& event) {
   const std::string* profile_key = event.FindString("profile_key");
@@ -3364,6 +3574,47 @@ void TangentBrowserView::OnEventPeekPromoted(
   if (std::optional<workspace::PeekCommandTarget> target =
           ParsePeekCommandTarget(event, viewport_id_)) {
     TangentWorkspaceService::GetInstance()->PromotePeek(std::move(*target));
+  }
+}
+
+content::NavigationController* TangentBrowserView::AttachedPeekController(
+    const base::DictValue& event) {
+  const std::optional<workspace::PeekCommandTarget> command =
+      ParsePeekCommandTarget(event, viewport_id_);
+  const std::optional<workspace::PeekCommandTarget> attached =
+      AttachedPeekCommandTarget();
+  if (!command || !attached ||
+      command->resource_target() != attached->resource_target()) {
+    return nullptr;
+  }
+  TransplantController* transplant = transplant_controller_.get();
+  PeekOverlayPresenter* presenter =
+      transplant ? transplant->peek_presenter() : nullptr;
+  if (!presenter || !presenter->is_attached()) {
+    return nullptr;
+  }
+  content::WebContents* contents = presenter->target().contents;
+  return contents ? &contents->GetController() : nullptr;
+}
+
+void TangentBrowserView::OnEventPeekNavBack(const base::DictValue& event) {
+  content::NavigationController* controller = AttachedPeekController(event);
+  if (controller && controller->CanGoBack()) {
+    controller->GoBack();
+  }
+}
+
+void TangentBrowserView::OnEventPeekNavForward(const base::DictValue& event) {
+  content::NavigationController* controller = AttachedPeekController(event);
+  if (controller && controller->CanGoForward()) {
+    controller->GoForward();
+  }
+}
+
+void TangentBrowserView::OnEventPeekNavReload(const base::DictValue& event) {
+  if (content::NavigationController* controller =
+          AttachedPeekController(event)) {
+    controller->Reload(content::ReloadType::NORMAL, /*check_for_repost=*/true);
   }
 }
 
@@ -5108,8 +5359,13 @@ void TangentBrowserView::SyncTabsToGpui() {
     WindowSetUrlTextGpuiMac(gpui_handle_, std::string());
     SetNavStateGpuiMac(gpui_handle_, false, false);
     WindowSetUrlBarColorGpuiMac(gpui_handle_, 0);
-  } else if (content::WebContents* active = EffectivePageWebContents();
+  } else if (content::WebContents* active = EffectiveActiveWebContents();
              active && !active->IsBeingDestroyed()) {
+    // The WINDOW bar projects the window's own page (the anchor while a Peek
+    // is open) -- URL, nav state, strip colour. The Peek has its own bar
+    // EffectivePageWebContents (attached Peek first) is the COMMAND routing
+    // resolution, never this projection: projecting it here dressed the
+    // window bar in the Peek's colour and URL.
     //
     WindowSetUrlTextGpuiMac(gpui_handle_,
                             TangentDisplayUrl(active->GetVisibleURL()));
@@ -5121,39 +5377,58 @@ void TangentBrowserView::SyncTabsToGpui() {
     // SEGV protection during InitGpuiBridge (no active tab yet -> skipped).
     SetNavStateGpuiMac(gpui_handle_, active->GetController().CanGoBack(),
                        active->GetController().CanGoForward());
-    std::optional<SkColor> tc;
-    if (content::RenderWidgetHostView* rwhv =
-            active->GetRenderWidgetHostView()) {
-      std::optional<SkColor> bg = rwhv->GetBackgroundColor();
-      if (bg.has_value() && SkColorGetA(*bg) == 0xFF) {
-        tc = bg;
-      }
-    }
-    if (!tc.has_value()) {
-      tc = active->GetThemeColor();
-    }
-    const int32_t active_session_id =
-        sessions::SessionTabHelper::IdForTab(active).id();
-    uint32_t packed = 0;
-    if (tc.has_value()) {
-      SkColor c = *tc;
-      // Force opaque: theme-color may carry alpha (YouTube declares
-      // rgba(255,255,255,0.98)); the strip is a solid surface.
-      packed = (static_cast<uint32_t>(SkColorGetR(c)) << 24) |
-               (static_cast<uint32_t>(SkColorGetG(c)) << 16) |
-               (static_cast<uint32_t>(SkColorGetB(c)) << 8) | 0xFFu;
-      url_strip_color_session_id_ = active_session_id;
-      url_strip_color_packed_ = packed;
-    } else if (active_session_id == url_strip_color_session_id_) {
-      packed = url_strip_color_packed_;
-    }
-    WindowSetUrlBarColorGpuiMac(gpui_handle_, packed);
+    WindowSetUrlBarColorGpuiMac(gpui_handle_,
+                                ResolveStripColor(active, &url_strip_color_hold_));
   }
   // Per-site zoom indicator: (re)bind the active tab's ZoomController and push
   // its current percent so the URL strip shows a pill when zoom != 100%.
   SyncDisplayedLoadingToGpui();
   SyncZoomToGpui();
 #endif
+}
+
+// static
+uint32_t TangentBrowserView::ResolveStripColor(content::WebContents* contents,
+                                               StripColorHold* hold) {
+  if (!contents || contents->IsBeingDestroyed()) {
+    return 0;
+  }
+  // The PAGE's colour: the committed document's own
+  // CSS background as the renderer reports it, else its theme-color. Never
+  // the RenderWidgetHostView's background — that is the HOST's default (the
+  // owning BrowserView's ContentsWebView theme colour) until the renderer
+  // reports one, which for a Peek is the hidden kPeek host's theme, not the
+  // page. And never before a document has committed: the initial empty
+  // document has no colour of its own.
+  std::optional<SkColor> tc;
+  if (!contents->GetLastCommittedURL().is_empty()) {
+    std::optional<SkColor> bg = contents->GetBackgroundColor();
+    if (bg.has_value() && SkColorGetA(*bg) == 0xFF) {
+      tc = bg;
+    }
+    if (!tc.has_value()) {
+      tc = contents->GetThemeColor();
+    }
+  }
+  const base::Uuid tab_id = TangentTabId::GetOrCreate(contents);
+  if (tc.has_value()) {
+    SkColor c = *tc;
+    // Force opaque: theme-color may carry alpha (YouTube declares
+    // rgba(255,255,255,0.98)); the strip is a solid surface.
+    const uint32_t packed = (static_cast<uint32_t>(SkColorGetR(c)) << 24) |
+                            (static_cast<uint32_t>(SkColorGetG(c)) << 16) |
+                            (static_cast<uint32_t>(SkColorGetB(c)) << 8) |
+                            0xFFu;
+    if (hold) {
+      hold->tab_id = tab_id;
+      hold->packed = packed;
+    }
+    return packed;
+  }
+  if (hold && tab_id.is_valid() && tab_id == hold->tab_id) {
+    return hold->packed;
+  }
+  return 0;
 }
 
 void TangentBrowserView::SyncPeeksToGpui() {
@@ -5165,39 +5440,48 @@ void TangentBrowserView::SyncPeeksToGpui() {
   std::optional<GpuiPeekInfo> projected;
   for (const workspace::PeekRecord& record :
        service->CatalogSnapshot().peeks) {
-    if (record.phase != workspace::PeekPhase::kLive) {
-      continue;
-    }
     const std::optional<workspace::PeekPlacement> placement =
         service->state().PlacementForPeek(record.anchor);
     if (!placement || placement->viewport_id.value() != viewport_id_) {
       continue;
     }
-    PeekOverlayPresenter* presenter =
-        transplant_controller_ ? transplant_controller_->peek_presenter()
-                               : nullptr;
     Browser* host = TangentPresenterManager::GetInstance()->ResolvePeekHost(
         record.peek_host_incarnation);
     content::WebContents* contents =
         ResolveTabInHost(host, record.peek_tab_id);
-    const PeekAttachmentTarget* attached =
-        presenter && presenter->is_attached() ? &presenter->target() : nullptr;
-    if (!contents || !attached || attached->home != host ||
-        attached->contents != contents ||
-        attached->generation != record.generation ||
-        attached->anchor_tab_id != TangentTabId::ToBytes(
-                                          base::Uuid::ParseLowercase(
-                                              record.anchor.anchor_tab_id
-                                                  .value())) ||
-        attached->peek_tab_id != TangentTabId::ToBytes(
-                                        base::Uuid::ParseLowercase(
-                                            record.peek_tab_id.value()))) {
+    if (!contents) {
       continue;
     }
+    const std::array<uint8_t, 16> anchor_bytes = TangentTabId::ToBytes(
+        base::Uuid::ParseLowercase(record.anchor.anchor_tab_id.value()));
+    const std::array<uint8_t, 16> peek_bytes = TangentTabId::ToBytes(
+        base::Uuid::ParseLowercase(record.peek_tab_id.value()));
+    if (record.phase == workspace::PeekPhase::kLive) {
+      // A Live Peek is projected only against a verified attachment: the
+      // presenter must hold exactly this record's contents.
+      PeekOverlayPresenter* presenter =
+          transplant_controller_ ? transplant_controller_->peek_presenter()
+                                 : nullptr;
+      const PeekAttachmentTarget* attached =
+          presenter && presenter->is_attached() ? &presenter->target()
+                                                : nullptr;
+      if (!attached || attached->home != host ||
+          attached->contents != contents ||
+          attached->generation != record.generation ||
+          attached->anchor_tab_id != anchor_bytes ||
+          attached->peek_tab_id != peek_bytes) {
+        continue;
+      }
+    }
+    // An OPENING Peek projects with no attachment to verify — that is the
+    // point: the card, its recede, and its growth
+    // animation all start on the click, and GPUI paints a placeholder over
+    // the page area until the attachment lands and flips the phase.
     GpuiPeekInfo info;
+    info.is_opening = record.phase == workspace::PeekPhase::kOpening;
     info.generation = record.generation;
-    info.anchor_tab_id = attached->anchor_tab_id;
-    info.peek_tab_id = attached->peek_tab_id;
+    info.anchor_tab_id = anchor_bytes;
+    info.peek_tab_id = peek_bytes;
     info.profile_key = record.anchor.profile_key.value();
     info.title = base::UTF16ToUTF8(contents->GetTitle());
     info.url = TangentDisplayUrl(contents->GetVisibleURL());
@@ -5207,6 +5491,56 @@ void TangentBrowserView::SyncPeeksToGpui() {
     info.is_loading = contents->IsLoading();
     info.is_audible = contents->IsCurrentlyAudible();
     info.is_muted = contents->IsAudioMuted();
+    // The Peek's OWN history, so its bar is the frame's real URL bar rather
+    // than a lookalike that only knows how to show a URL.
+    info.can_go_back = contents->GetController().CanGoBack();
+    info.can_go_forward = contents->GetController().CanGoForward();
+    // The Peek bar is the Peek page's cap, exactly as the window bar is the
+    // displayed page's: same derivation, its own hold.
+    info.strip_color_rgba = ResolveStripColor(contents, &peek_strip_color_hold_);
+    // Screen -> this window's coordinates. The record stores screen space
+    // because that is the only frame the input event and every viewport agree
+    // on; a Peek that parks and reattaches in a different window must grow
+    // from the same physical place, not the same offset.
+    if (record.origin_in_screen && GetWidget()) {
+      const gfx::Point window_origin =
+          GetWidget()->GetWindowBoundsInScreen().origin();
+      info.origin = gfx::Rect(record.origin_in_screen->x() - window_origin.x(),
+                              record.origin_in_screen->y() - window_origin.y(),
+                              record.origin_in_screen->width(),
+                              record.origin_in_screen->height());
+      // The link's own pixels for the card's first frame,
+      // held on the ANCHOR contents by the click that opened this Peek. A
+      // Peek anchors on a FAVORITE, and favorites live in the profile's
+      // favorites host (favorites-host spec), never in this window's own
+      // strip -- the open intent resolved the anchor the same way.
+      content::WebContents* anchor_contents = ResolveTabInHost(
+          service->FavoritesHostBrowser(viewport_id_),
+          record.anchor.anchor_tab_id);
+      const std::vector<uint8_t>* png =
+          anchor_contents ? PeekClickSnapshotFor(anchor_contents,
+                                                 *record.origin_in_screen)
+                          : nullptr;
+      if (png) {
+        info.origin_snapshot_png = *png;
+      } else if (record.phase == workspace::PeekPhase::kOpening) {
+        VLOG(1) << "tangent-diag: peek link snapshot absent for generation "
+                << record.generation << " (anchor "
+                << (anchor_contents ? "resolved" : "unresolved")
+                << ", origin " << record.origin_in_screen->ToString() << ")";
+      }
+    }
+    // The snapshot reaches the Peek page LAYER too: GPUI
+    // paints it only while the Peek is still Opening (nothing native exists
+    // yet); from the attach on, the layer's own copy fades at GPUI's
+    // reported alpha over GPUI's reported plate.
+    // Pushed unconditionally: the presenter stores per-Peek facts whether or
+    // not it is attached yet, and resets them on detach.
+    if (PeekOverlayPresenter* layer_presenter =
+            transplant_controller_ ? transplant_controller_->peek_presenter()
+                                   : nullptr) {
+      layer_presenter->SetSnapshot(info.origin_snapshot_png);
+    }
     const std::optional<workspace::SpaceRecord> space =
         service->FindSpace(ActiveSpaceIdString());
     const bool dark_background = !space || space->theme_appearance == 0;
@@ -6903,12 +7237,84 @@ void TangentBrowserView::HandleSavedTabRemoved(
       std::move(target), row->tab_id.AsLowercaseString());
 }
 
+#if BUILDFLAG(IS_MAC)
+void TangentBrowserView::StartFrameClock() {
+  const int64_t display_id =
+      GetWidget() ? display::Screen::Get()
+                        ->GetDisplayNearestWindow(GetWidget()->GetNativeWindow())
+                        .id()
+                  : display::kInvalidDisplayId;
+  if (display_id != display::kInvalidDisplayId &&
+      display_id == display_link_display_id_ && vsync_callback_) {
+    return;
+  }
+  vsync_callback_.reset();
+  display_link_.reset();
+  display_link_display_id_ = display_id;
+  const char* clock_override = getenv("TANGENT_FRAME_CLOCK");
+  const bool force_timer =
+      clock_override && std::string_view(clock_override) == "timer";
+  if (display_id != display::kInvalidDisplayId && !force_timer) {
+    display_link_ = ui::DisplayLinkMac::GetForDisplay(display_id);
+  }
+  if (display_link_) {
+    // The callback is delivered on THIS thread (VSyncCallbackMac posts from
+    // the display-link thread to the registering sequence), once per vsync
+    // of the window's own display, for as long as the callback object lives.
+    vsync_callback_ = display_link_->RegisterCallback(base::BindRepeating(
+        [](base::WeakPtr<TangentBrowserView> self, ui::VSyncParamsMac params) {
+          if (self) {
+            self->OnVSync(params);
+          }
+        },
+        weak_factory_.GetWeakPtr()));
+  }
+  if (vsync_callback_) {
+    frame_timer_.Stop();
+    VLOG(1) << "TangentBrowserView: frame clock = display link, display "
+            << display_id << " interval "
+            << display_link_->GetRefreshInterval().InMicroseconds() << "us";
+  } else if (!frame_timer_.IsRunning()) {
+    LOG(WARNING) << "TangentBrowserView: no display link for display "
+                 << display_id << "; frame clock = 120Hz timer";
+    frame_timer_.Start(FROM_HERE, base::Hertz(120), this,
+                       &TangentBrowserView::OnFrameTick);
+  }
+}
+#endif
+
+#if BUILDFLAG(IS_MAC)
+void TangentBrowserView::OnVSync(ui::VSyncParamsMac params) {
+  const base::TimeTicks now = base::TimeTicks::Now();
+  base::TimeDelta interval = params.callback_times_valid
+                                 ? params.callback_interval
+                                 : (display_link_ ? display_link_->GetRefreshInterval()
+                                                  : base::Hertz(120));
+  if (interval <= base::TimeDelta()) {
+    interval = base::Hertz(120);
+  }
+  // One frame per backlog (see last_vsync_frame_).
+  if (!last_vsync_frame_.is_null() && now - last_vsync_frame_ < interval / 2) {
+    return;
+  }
+  last_vsync_frame_ = now;
+  OnFrameTick();
+}
+#endif
+
 void TangentBrowserView::OnFrameTick() {
 #if BUILDFLAG(IS_MAC)
   // Internal space-host browsers never create a bridge or start the frame
-  // timer; belt-and-braces so a stray tick can never drive GPUI for one.
+  // clock; belt-and-braces so a stray tick can never drive GPUI for one.
   if (headless_home_browser_) {
     return;
+  }
+  // Follow the window's display: re-resolve it about once a second (cheap;
+  // a display change mid-animation costs at most that long of the old
+  // cadence) and re-arm the clock when it moved.
+  if (++ticks_since_display_check_ >= 120) {
+    ticks_since_display_check_ = 0;
+    StartFrameClock();
   }
   if (gpui_handle_) {
     // HTML5 fullscreen: drive GPUI's chrome-hide off the EFFECTIVE active
@@ -6934,11 +7340,20 @@ void TangentBrowserView::OnFrameTick() {
     }
     if (!FrameTickGpuiMac(gpui_handle_)) {
       // The GPUI window is dead (a draw panicked and gpui dropped it).
-      // Stop burning 120Hz ticks on it; the log carries the Rust backtrace.
+      // Stop burning ticks on it; the log carries the Rust backtrace.
       LOG(ERROR) << "TangentBrowserView: GPUI window reported dead; "
-                    "stopping frame timer";
+                    "stopping frame clock";
       frame_timer_.Stop();
+      vsync_callback_.reset();
+      display_link_.reset();
     }
+    // ONE commit per tick: everything this tick wrote into
+    // Core Animation's implicit transaction — the Peek page layer's geometry
+    // and plate, the island recede transform (from GPUI's presentation
+    // report during the render above) AND the overlay's Metal drawable (its
+    // CAMetalLayer presents with the transaction) — goes to the render
+    // server now, together, instead of whenever the run loop next idles.
+    FlushCoreAnimationGpuiMac();
   }
 #endif
 }
@@ -7390,9 +7805,9 @@ bool TangentBrowserView::InitGpuiBridge() {
       VLOG(1) << "TangentBrowserView: test-input harness active";
     }
 #endif
-    // ~120Hz tick; GPUI internally skips frames with no dirty state.
-    frame_timer_.Start(FROM_HERE, base::Hertz(120), this,
-                       &TangentBrowserView::OnFrameTick);
+    // Vsync-phase ticks from the display link (timer fallback); GPUI
+    // internally skips frames with no dirty state.
+    StartFrameClock();
     displayed_loading_observer_ =
         std::make_unique<DisplayedLoadingObserver>(this);
     // Hi-res favicons (controller shape, like the feature controllers below,

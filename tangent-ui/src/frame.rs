@@ -4,6 +4,23 @@
 //! Rendering reads the global [`BrowserState`] plus this window's
 //! [`WindowState`]; any FFI mutation calls [`notify_window`]/[`notify_all_windows`]
 //! so GPUI redraws on the next host frame tick.
+//!
+//! Compositing model: a window has TWO GPUI
+//! surfaces around Chromium's one views compositor. This module's
+//! [`BrowserFrame`] is the OVERLAY — the frontmost layer, the only input
+//! target — and paints what sits in front of pages: sidebar, top bar, Peek
+//! card, palette, menus, pickers, drag ghost. [`underlay::UnderlayFrame`] is
+//! the UNDERLAY — behind every page — and paints what sits behind them: the
+//! full-window frame fill and the island's plate + shadow. Effects BETWEEN
+//! two pages (the Peek scrim, the original page's recede) and the Peek
+//! page's own motion
+//! are native
+//! layer effects the host applies from the per-tick
+//! [`WindowState::report_peek_presentation`]
+//! report; GPUI stays the animation authority (it owns the clocks), the
+//! host applies and never interprets. Nothing in either surface is tiled
+//! around a page any more: a page is not a hole in the chrome, it is a layer
+//! between two chrome surfaces.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -45,9 +62,11 @@ mod spaces;
 mod swipe;
 mod theme_picker;
 mod top_bar;
+mod underlay;
 
-pub(crate) use anim::{AnimClock, eased_out_cubic};
+pub(crate) use anim::{AnimClock, eased_in_cubic, eased_out_cubic, eased_spring_out};
 pub(crate) use space_ftux::ProfileCreationTarget;
+pub(crate) use underlay::UnderlayFacts;
 
 use drag::DragUi;
 use sidebar::{SidebarEvent, SidebarView};
@@ -115,10 +134,28 @@ pub(crate) fn run_or_defer(work: impl FnOnce() + 'static) {
 
 #[derive(Clone)]
 pub struct WindowEntry {
+    /// The OVERLAY's embedded window: the frontmost surface and the only
+    /// input target (every `dispatch_input` lands here).
     pub window: Rc<EmbeddedWindowInner>,
     pub gpui_window: WindowHandle<BrowserFrame>,
     pub state: Rc<RefCell<WindowState>>,
+    /// The resolved theme the overlay root writes at the top of every render
+    /// and every child entity — and the underlay — reads. Held here so
+    /// [`attach_underlay`] can hand it to the underlay root.
+    theme_shared: Rc<RefCell<Theme>>,
+    /// The paint-only UNDERLAY, attached by the host after
+    /// creation; `None` until then and `None` again after destroy. Shared
+    /// across the entry's clones (the registry hands out clones).
+    underlay: Rc<RefCell<Option<Underlay>>>,
     pending_repaint: PendingRepaint,
+}
+
+/// One window's underlay surface: its embedded window, its gpui window, and
+/// the facts it last painted (the dirty edge for [`fire_window_frame`]).
+struct Underlay {
+    window: Rc<EmbeddedWindowInner>,
+    gpui_window: WindowHandle<underlay::UnderlayFrame>,
+    last_facts: Rc<RefCell<Option<UnderlayFacts>>>,
 }
 
 /// A coalescing, lossless repaint settle budget shared by every clone of a
@@ -335,6 +372,154 @@ pub(crate) fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     })
 }
 
+/// Attach the window's paint-only UNDERLAY: a second gpui
+/// window on `parent_view` — the host's NSView sorted BELOW the views
+/// compositor — sharing this window's `WindowState` and resolved theme, whose
+/// root ([`underlay::UnderlayFrame`]) paints only what sits behind web
+/// content and claims no input. Opened through the same embedded-platform
+/// handoff `create_window` uses (`set_next_parent_view` / `take_last_window`).
+/// At most one per window: a second attach is a logged no-op. The FFI entry
+/// (`tangent_gpui_window_attach_underlay`) is the only caller.
+pub fn attach_underlay(entry: &WindowEntry, parent_view: *mut c_void) {
+    let Some(parent_view) = NonNull::new(parent_view) else {
+        return;
+    };
+    if entry.underlay.borrow().is_some() {
+        log::warn!("attach_underlay: this window already has an underlay; ignoring");
+        return;
+    }
+    let platform =
+        GPUI_APP.with(|slot| slot.borrow().as_ref().map(|(_, platform)| platform.clone()));
+    let Some(platform) = platform else {
+        log::error!("attach_underlay: no GPUI application (create_window never ran)");
+        return;
+    };
+    let (width, height) = {
+        let state = entry.state.borrow();
+        (state.width, state.height)
+    };
+    platform.set_next_parent_view(parent_view, entry.window.scale_factor());
+    let state = entry.state.clone();
+    let theme = entry.theme_shared.clone();
+    // Same one-time raw open as `create_window`: the host attaches at window
+    // setup, outside any GPUI dispatch. `with_app` holds the dispatch guard
+    // so a host push re-entered from inside the open defers.
+    let opened = with_app(|cx| {
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    gpui::Point::default(),
+                    gpui::Size {
+                        width: px(width as f32),
+                        height: px(height as f32),
+                    },
+                ))),
+                titlebar: None,
+                focus: false,
+                show: true,
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|_| underlay::UnderlayFrame::new(state, theme)),
+        )
+    });
+    let gpui_window = match opened {
+        Some(Ok(window)) => window,
+        Some(Err(error)) => {
+            log::error!("attach_underlay: failed to open the underlay window: {error:?}");
+            return;
+        }
+        None => {
+            log::error!("attach_underlay: GPUI application unavailable");
+            return;
+        }
+    };
+    let Some(window) = platform.take_last_window() else {
+        log::error!("attach_underlay: platform did not record the opened underlay window");
+        return;
+    };
+    *entry.underlay.borrow_mut() = Some(Underlay {
+        window,
+        gpui_window,
+        last_facts: Rc::new(RefCell::new(None)),
+    });
+    log::info!("attach_underlay: underlay root attached ({width}x{height})");
+}
+
+/// Drive one host frame for BOTH of a window's surfaces: the overlay's
+/// embedded window first (its render writes the shared theme and runs the
+/// animation clocks), then the underlay — drawn only when a fact it paints
+/// changed since its last draw ([`UnderlayFacts`], the same capture its
+/// render reads) or its renderer still owes a presentation. Returns the
+/// OVERLAY's liveness: a poisoned underlay logs and is simply not drawn
+/// again, it must not stop the host's frame timer for the window that
+/// still carries the chrome.
+pub fn fire_window_frame(entry: &WindowEntry) -> bool {
+    crate::embedded_window::frame_stats::observe_host_tick();
+    let alive = entry.window.fire_frame();
+    tick_underlay(entry);
+    alive
+}
+
+fn tick_underlay(entry: &WindowEntry) {
+    // Clone the pieces out and release the cell: the underlay's draw must
+    // not run under a borrow of the slot an attach/destroy would write.
+    let parts = entry
+        .underlay
+        .borrow()
+        .as_ref()
+        .map(|u| (u.window.clone(), u.gpui_window, u.last_facts.clone()));
+    let Some((window, gpui_window, last_facts)) = parts else {
+        return;
+    };
+    let facts = {
+        let state = entry.state.borrow();
+        let theme = entry.theme_shared.borrow();
+        UnderlayFacts::capture(&state, &theme)
+    };
+    let dirty = last_facts.borrow().as_ref() != Some(&facts);
+    if !dirty && !window.present_pending() {
+        return;
+    }
+    if dirty {
+        // Same shape as `prepare_window_frame`: a dispatch guard around the
+        // app update, the facts committed only once the notify was accepted
+        // (a contended tick retries on the next one).
+        let _guard = DispatchGuard::enter();
+        let accepted = GPUI_APP.with(|slot| {
+            let slot = slot.borrow();
+            let Some((app, _)) = slot.as_ref() else {
+                return false;
+            };
+            app.try_update(|cx| gpui_window.update(cx, |_, _, cx| cx.notify()).is_ok())
+                .unwrap_or(false)
+        });
+        if !accepted {
+            return;
+        }
+        *last_facts.borrow_mut() = Some(facts);
+    }
+    window.fire_frame();
+}
+
+/// Host size/scale push, fanned out to both surfaces: the underlay's Metal
+/// layer must track the window exactly or its frame fill tears at the edge.
+pub fn set_window_size_and_scale(entry: &WindowEntry, width: f64, height: f64, scale_factor: f32) {
+    entry.window.set_size_and_scale(width, height, scale_factor);
+    let underlay = entry.underlay.borrow().as_ref().map(|u| u.window.clone());
+    if let Some(underlay) = underlay {
+        underlay.set_size_and_scale(width, height, scale_factor);
+    }
+}
+
+/// Host light/dark appearance push, fanned out to both surfaces.
+pub fn set_window_appearance(entry: &WindowEntry, dark: bool) {
+    entry.window.set_appearance(dark);
+    let underlay = entry.underlay.borrow().as_ref().map(|u| u.window.clone());
+    if let Some(underlay) = underlay {
+        underlay.set_appearance(dark);
+    }
+}
+
 /// Redraw one window on its next frame tick.
 pub fn notify_window(entry: &WindowEntry) {
     // Do not call ApplicationHandle::update here. Host setters can be reached
@@ -425,6 +610,15 @@ pub fn create_window(
     if sealed_ephemeral {
         state.borrow_mut().prepare_incognito_boundary();
     }
+    let initial_theme = if sealed_ephemeral {
+        Theme::resolve(&crate::theme::INCOGNITO_PRESET.space_theme())
+    } else {
+        Theme::default_dark()
+    };
+    // The shared theme cell outlives the root's closure: the entry keeps a
+    // clone so the underlay (attached later) reads the same resolved tokens.
+    let theme_shared = Rc::new(RefCell::new(initial_theme.clone()));
+    let theme_shared_for_entry = theme_shared.clone();
 
     let entry = GPUI_APP.with(|app_slot| -> Result<WindowEntry, String> {
         let mut app_slot = app_slot.borrow_mut();
@@ -468,12 +662,6 @@ pub fn create_window(
                         let bridge = HostBridge {
                             state: state_for_view.clone(),
                         };
-                        let initial_theme = if sealed_ephemeral {
-                            Theme::resolve(&crate::theme::INCOGNITO_PRESET.space_theme())
-                        } else {
-                            Theme::default_dark()
-                        };
-                        let theme_shared = Rc::new(RefCell::new(initial_theme.clone()));
                         let overlay_glass =
                             Rc::new(RefCell::new(overlay_glass::OverlayGlassUi::default()));
                         // BrowserFrame owns the ephemeral create-space command
@@ -639,6 +827,28 @@ pub fn create_window(
                                 bridge.clone(),
                                 drag_regions.clone(),
                                 favicon_cache.clone(),
+                                top_bar::TopBarSource::Window,
+                            )
+                        });
+                        // Its probe cell is NOT the window bar's. Both bars
+                        // write the same probe slots, so sharing one cell let
+                        // whichever painted last clobber the other: the Peek
+                        // bar's strip/cluster bounds published WINDOW-drag
+                        // zones over Peek chrome and stripped the window
+                        // bar's own exclusions. The assembler reads only
+                        // `drag_regions`; this cell is a write-only sink that
+                        // exists so the shared component keeps its probes.
+                        let peek_drag_regions: Rc<RefCell<drag_regions::DragRegionUi>> =
+                            Rc::new(RefCell::new(drag_regions::DragRegionUi::default()));
+                        let peek_bar = cx.new(|_| {
+                            top_bar::TopBar::new(
+                                state_for_view.clone(),
+                                space_draft.clone(),
+                                theme_shared.clone(),
+                                bridge.clone(),
+                                peek_drag_regions,
+                                favicon_cache.clone(),
+                                top_bar::TopBarSource::Peek,
                             )
                         });
                         let landing_input_subscription = cx.subscribe(
@@ -810,6 +1020,7 @@ pub fn create_window(
                             space_name_input,
                             profile_name_input,
                             top_bar,
+                            peek_bar,
                             sidebar,
                             space_draft,
                             profile_creation,
@@ -837,6 +1048,17 @@ pub fn create_window(
                             swipe_scroll_last: None,
                             swipe_armed: None,
                             landing_clock: AnimClock::new(),
+                            peek_clock: AnimClock::new(),
+                            peek_recede_from: 0.0,
+                            peek_recede_to: 0.0,
+                            peek_recede_ms: BrowserFrame::PEEK_RECEDE_MS,
+                            peek_recede_ease_in: false,
+                            peek_close: None,
+                            peek_open_clock: AnimClock::new(),
+                            peek_open_generation: 0,
+                            peek_origin_image: None,
+                            peek_first_frame_logged: 0,
+                            last_presentation: None,
                             prev_empty_state: false,
                             ghost_morph: None,
                             prev_as_tile: false,
@@ -858,6 +1080,8 @@ pub fn create_window(
             window,
             gpui_window,
             state,
+            theme_shared: theme_shared_for_entry,
+            underlay: Rc::new(RefCell::new(None)),
             pending_repaint: PendingRepaint::default(),
         })
     })?;
@@ -877,12 +1101,25 @@ pub fn destroy_window(handle: u64) {
     };
     entry.state.borrow_mut().clear_callbacks();
     entry.window.clear_callbacks();
+    // The underlay dies with its window: take it out of the shared slot
+    // (clones of the entry see `None` from here on), silence its callbacks,
+    // and remove both gpui windows under one app update.
+    let underlay = entry.underlay.borrow_mut().take();
+    if let Some(underlay) = &underlay {
+        underlay.window.clear_callbacks();
+    }
 
     let target = entry.gpui_window;
     with_app(|cx| {
         target
             .update(cx, |_, window, _| window.remove_window())
             .ok();
+        if let Some(underlay) = underlay {
+            underlay
+                .gpui_window
+                .update(cx, |_, window, _| window.remove_window())
+                .ok();
+        }
     });
 }
 
@@ -1028,6 +1265,9 @@ pub struct BrowserFrame {
     /// sibling, and toggles the root-owned site-menu overlay on
     /// `ToggleSiteMenu` via `_subscriptions`.
     top_bar: Entity<top_bar::TopBar>,
+    /// The same bar component, projecting the attached Peek's own page. Built
+    /// once and rendered only while a Peek is attached.
+    peek_bar: Entity<top_bar::TopBar>,
     /// The sidebar (rail + tab strip + sections + library + account), a child
     /// entity (E5a of the view decomposition): owns the row-animation state,
     /// section collapse flags, Downloads panel search state, the downloads
@@ -1091,6 +1331,49 @@ pub struct BrowserFrame {
     /// empty_state false→true edge; drives the frost/greeting/tile-stagger
     /// arrival. Stopped when it completes so a bounce back replays it.
     landing_clock: AnimClock,
+    /// The Peek recede transition. `peek_recede_from` is where the recede was
+    /// when this transition was stamped and `peek_recede_to` is where it is
+    /// heading (1.0 while a Peek is attached, 0.0 once it is gone); the clock
+    /// supplies the progress between them. Storing the START rather than
+    /// assuming 0.0 is what lets a Peek dismissed mid-open reverse from
+    /// wherever it actually got to instead of snapping out to full recede
+    /// first.
+    peek_clock: AnimClock,
+    peek_recede_from: f32,
+    peek_recede_to: f32,
+    /// The duration and curve of the CURRENT recede transition: the open's
+    /// 190ms ease-out, or — while a close melt runs — the melt's own 220ms
+    /// ease-in, so the island comes back in sync with the card.
+    peek_recede_ms: f32,
+    peek_recede_ease_in: bool,
+    /// A GPUI-initiated Peek close in flight: the card melts back into its link over [`Self::PEEK_CLOSE_MS`]
+    /// WITH its page (the host keeps the page attached because the dismiss
+    /// event is held here until the melt ends), then the stored event is
+    /// emitted once and the host retires the record. Cleared when the
+    /// snapshot goes away or changes generation.
+    peek_close: Option<PeekClose>,
+    /// The Peek's growth out of the link that opened it. Keyed by generation
+    /// so a second Peek replaces the first's animation instead of inheriting
+    /// its finished clock and appearing fully grown. The growth runs at most
+    /// once per generation: a park stops (and un-stamps) the clock, and an
+    /// unstamped clock reads progress 1.0, so a reattach under the SAME
+    /// generation renders settled by rule (render's else-branch below).
+    peek_open_clock: AnimClock,
+    peek_open_generation: u64,
+    /// Decoded link snapshot for the current Peek's first frame, keyed by the
+    /// PNG bytes it was built from, so the growth does not re-decode a PNG
+    /// every tick.
+    peek_origin_image: Option<PeekOriginImage>,
+    /// Generation whose first painted card frame has been logged.
+    peek_first_frame_logged: u64,
+    /// The last Peek presentation DELIVERED to the host
+    /// ([`WindowState::report_peek_presentation`]) — the
+    /// change detector for the per-tick report. Presentation state, so it
+    /// lives here, not in the FFI-shared `WindowState` (ffi-and-state).
+    /// `None` until the first delivery, and only ever written on delivery, so
+    /// a callback installed late still receives the current facts on the
+    /// next render.
+    last_presentation: Option<PeekPresentation>,
     /// Tracks the previous frame's empty_state to detect the arrival edge.
     prev_empty_state: bool,
     /// Favorite drag morph: the flip Instant + target form (true = tile)
@@ -1146,6 +1429,186 @@ impl BrowserFrame {
         }
     }
 
+    /// How long the island takes to recede behind an opening Peek, and to come
+    /// back, on [`eased_out_cubic`].
+    const PEEK_RECEDE_MS: f32 = 190.0;
+
+    /// How long the Peek takes to grow out of the link that opened it — the
+    /// same duration as the recede (they are one motion) on a SPRING curve
+
+    const PEEK_OPEN_MS: f32 = 190.0;
+
+    /// The recede LEADS the card: the
+    /// island has already started receding for a couple of frames before the
+    /// card's first frame. The card is not painted during the lead; its
+    /// growth clock starts after it.
+    const PEEK_CARD_LEAD_MS: f32 = 33.0;
+
+    /// How long the Peek takes to melt back into the link that opened it
+    ///: ease-IN, so the card
+    /// accelerates into the link, carrying its page the whole way.
+    const PEEK_CLOSE_MS: f32 = 150.0;
+
+    /// Advance the Peek recede one tick. The value is a PRESENTATION fact,
+    /// never geometry: the reported content rect stays the flush island
+    /// (`content_hole_rect`), and the host shrinks the page by a native layer
+    /// transform driven by the per-tick presentation report, which the render
+    /// that follows this tick delivers. Pushing geometry here instead would
+    /// resize the native page view every tick of the animation and, with the
+    /// sidebar collapsed, walk it across the host's traffic-light threshold.
+    ///
+    /// The clock's last tick lands EXACTLY on the target: the report's
+    /// recede edges (0.0 and 1.0) are contractual — the host takes its
+    /// lifecycle receipts there — and `from + (to - from) * 1.0` is not
+    /// guaranteed to round back to `to` in f32.
+    fn advance_peek_recede(&mut self) -> bool {
+        let progress = self.peek_clock.progress(self.peek_recede_ms);
+        let value = if progress >= 1.0 {
+            self.peek_recede_to
+        } else {
+            let eased = if self.peek_recede_ease_in {
+                eased_in_cubic(progress)
+            } else {
+                eased_out_cubic(progress)
+            };
+            self.peek_recede_from + (self.peek_recede_to - self.peek_recede_from) * eased
+        };
+        self.state.borrow_mut().peek_recede = value;
+        progress < 1.0
+    }
+
+    /// Close (or promote) a Peek from a gesture in the chrome. Promotion emits
+    /// at once: the Peek becomes a tab, there is nothing to melt. A dismissal
+    /// starts the close melt: the card
+    /// shrinks back into its link over [`Self::PEEK_CLOSE_MS`] with its page,
+    /// the island un-recedes in sync, and ONLY THEN is the dismiss event
+    /// emitted — holding it is what keeps the host's page attached to melt
+    /// with. A Peek with no click origin has nothing to melt into and
+    /// dismisses at once. Repeated dismiss gestures DURING the melt are
+    /// absorbed (the close is already in flight for this generation); a
+    /// repeated gesture AFTER the held event went out re-emits it. The host
+    /// is the authority on whether a dismiss applies and may reject one
+    /// (loudly, on its side); the frame never swallows the user's gesture on
+    /// the strength of its own bookkeeping, so a rejected dismiss can never
+    /// leave the window unreachable behind the scrim.
+    fn begin_peek_close(&mut self, peek: &PeekSnapshot, promote: bool, cx: &mut Context<Self>) {
+        if promote {
+            self.emit(Self::peek_event(peek, true));
+            return;
+        }
+        if let Some(close) = self
+            .peek_close
+            .as_ref()
+            .filter(|close| close.generation == peek.generation)
+        {
+            if close.emitted {
+                let event = close.event.clone();
+                self.emit(event);
+            }
+            return;
+        }
+        let event = Self::peek_event(peek, false);
+        if peek.origin.is_none() {
+            self.emit(event);
+            return;
+        }
+        let mut clock = AnimClock::new();
+        clock.start(cx, |frame| {
+            let done = frame
+                .peek_close
+                .as_ref()
+                .is_none_or(|close| close.clock.progress(Self::PEEK_CLOSE_MS) >= 1.0);
+            if done {
+                frame.finish_peek_close();
+            }
+            !done
+        });
+        self.peek_close = Some(PeekClose {
+            generation: peek.generation,
+            event,
+            clock,
+            emitted: false,
+        });
+        cx.notify();
+    }
+
+    /// The decoded link snapshot for this Peek's first frame, built once per
+    /// PNG and reused across the growth's ticks.
+    /// Decoded SYNCHRONOUSLY into a [`gpui::RenderImage`] the moment it is
+    /// first needed: an `img()` over
+    /// PNG bytes decodes on a background task and paints nothing for its
+    /// first frame or two, which is exactly the card's first frames — the
+    /// snapshot then arrived mid-fade and the first frame was the black
+    /// placeholder. A link rect is a few KB; the decode is well under a
+    /// millisecond. The previous image's GPU texture is released when a new
+    /// generation replaces it.
+    fn peek_origin_image_for(
+        &mut self,
+        peek: &PeekSnapshot,
+        window: &mut Window,
+        cx: &App,
+    ) -> Option<(std::sync::Arc<gpui::RenderImage>, gpui::Hsla)> {
+        let png = peek.origin_snapshot.as_ref()?;
+        // Same CONTENT, not same allocation: every host push that changes any
+        // other Peek fact (the strip colour landing, Opening -> Live) rebuilds
+        // the snapshot with a fresh `Arc<Vec<u8>>` (lib.rs `copy_png`), and an
+        // address-keyed cache would decode and re-upload the link's pixels
+        // on each of those pushes mid-growth. The pointer check is only the
+        // fast path of the byte compare.
+        if let Some(decoded) = &self.peek_origin_image
+            && (std::sync::Arc::ptr_eq(&decoded.source, png)
+                || decoded.source.as_slice() == png.as_slice())
+        {
+            return Some((decoded.image.clone(), decoded.background));
+        }
+        let decode_started = std::time::Instant::now();
+        let decoded = gpui::Image::from_bytes(gpui::ImageFormat::Png, (**png).clone())
+            .to_image_data(cx.svg_renderer());
+        let image = match decoded {
+            Ok(image) => image,
+            Err(err) => {
+                log::warn!("peek link snapshot PNG did not decode: {err}");
+                return None;
+            }
+        };
+        let background = snapshot_background(&image).unwrap_or(gpui::black());
+        if crate::embedded_window::frame_stats::enabled() {
+            let size = image.size(0);
+            log::info!(
+                "peek link snapshot decoded: {}x{} px from {} PNG bytes in {:.2}ms",
+                size.width.0,
+                size.height.0,
+                png.len(),
+                decode_started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        if let Some(old) = self.peek_origin_image.take() {
+            let _ = window.drop_image(old.image);
+        }
+        self.peek_origin_image = Some(PeekOriginImage {
+            source: png.clone(),
+            image: image.clone(),
+            background,
+        });
+        Some((image, background))
+    }
+
+    /// The close melt reached its end: emit the held dismiss event exactly
+    /// once. The closing state stays (card parked at its link rect) until the
+    /// host retires the record and the snapshot disappears.
+    fn finish_peek_close(&mut self) {
+        let event = match self.peek_close.as_mut() {
+            Some(close) if !close.emitted => {
+                close.emitted = true;
+                Some(close.event.clone())
+            }
+            _ => None,
+        };
+        if let Some(event) = event {
+            self.emit(event);
+        }
+    }
+
     fn peek_event(peek: &PeekSnapshot, promote: bool) -> HostEvent {
         let fields = (
             peek.generation,
@@ -1170,121 +1633,258 @@ impl BrowserFrame {
         }
     }
 
-    fn render_peek_overlay(
+    /// One of the Peek's three controls, stacked on the frame margin to the
+    /// RIGHT of the card rather than inside its chrome strip.
+    ///
+    /// Outside is deliberate: the Peek's bar is the same
+    /// URL bar the frame uses everywhere else, and hanging Peek-only verbs off
+    /// it would make that bar mean something different here than it does two
+    /// inches away.
+    fn peek_margin_control(
         &self,
-        peek: PeekSnapshot,
-        bounds: (i32, i32, i32, i32, i32),
+        peek: &PeekSnapshot,
+        name: &'static str,
+        glyph: &'static str,
+        promote: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = self.theme.clone();
-        let (x, y, width, height, radius) = bounds;
-        let title = if peek.title.is_empty() {
-            peek.url.clone()
-        } else {
-            peek.title.clone()
-        };
-        let close_target = peek.clone();
-        let promote_target = peek.clone();
-        let favicon = peek.favicon_png.as_ref().map(|png| self.cached_image(png));
+        let target = peek.clone();
         div()
             .id(ElementId::Name(
-                format!("peek-overlay-{}", peek.generation).into(),
+                format!("peek-{name}-{}", peek.generation).into(),
             ))
-            .absolute()
-            .left(px(x as f32))
-            .top(px(y as f32))
-            .w(px(width as f32))
-            .h(px(height as f32))
-            .rounded(px(radius as f32))
-            .border_1()
-            .border_color(theme.border)
-            .shadow(theme.panel_shadow())
-            .overflow_hidden()
+            .size(px(30.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme.radius.sm)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.surface_hover))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.begin_peek_close(&target, promote, cx);
+                }),
+            )
+            .child(crate::icons::icon(glyph, px(15.0), theme.text_secondary))
+    }
+
+    /// The Peek card and its margin controls.
+    ///
+    /// `settled` is the CARD at rest ([`WindowState::peek_card_rect`]): the
+    /// top-bar box plus the page. Once the Peek is attached its page is a
+    /// native layer ABOVE this overlay at [`WindowState::peek_overlay_rect`]
+    /// and covers the card's page area; only while the Peek
+    /// is still OPENING (nothing native exists yet) does this card paint the
+    /// page area itself — the opaque placeholder and the link snapshot. The
+    /// page's motion (scale-to-fill into the presented rect, the snapshot's
+    /// fade) is the host's layer effect from the per-tick presentation
+    /// report; the card's shadow is this surface's (the page layer covers
+    /// its body over the page, the opaque bar covers the rest).
+    ///
+    /// `motion.progress` is the eased growth from the clicked link's rect to
+    /// `settled`; the card's rect follows it ([`peek_growth_rect`]) and the
+    /// reported presented rect is that rect's page part
+    /// ([`peek_presented_rect`]), so the native page appears exactly where
+    /// the card has grown to. With no reported origin there is nothing to
+    /// animate. The rest of `motion` drives the open's content system
+    ///: the link snapshot as the first frame, fading into
+    /// black / the page colour / the page itself.
+    fn render_peek_overlay(
+        &self,
+        peek: PeekSnapshot,
+        settled: (i32, i32, i32, i32, i32),
+        motion: PeekMotion,
+        viewport: gpui::Size<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let progress = motion.progress;
+        let theme = self.theme.clone();
+        let (settled_x, _settled_y, settled_w, settled_h, _settled_radius) = settled;
+        // No reported origin (a Peek opened by something other than a click)
+        // grows from its own settled rect, which is a no-op rather than a
+        // guess about where the user was looking.
+        let (x, y, width, height, radius) = peek_growth_rect(peek.origin, settled, progress);
+        // The bar box is the bare strip ([`crate::state::PEEK_BAR_HEIGHT`])
+        // scaled with the card ([`peek_bar_height`]): the card's top edge IS
+        // its nav bar and the card grows/melts as one
+        // uniformly scaled thing, bar included. No frame gutter and NO
+        // material of its own behind the bar — the bar component paints the
+        // Peek page's opaque strip surface (its page colour, neutral when
+        // unknown), exactly as the window bar caps the window's page; a
+        // translucent frame-glass box here read as a purple band over a
+        // rounded strip. While the card is in motion
+        // the bar is that strip surface alone (its nav cluster and URL would
+        // be unreadable at a third scale and GPUI does not scale components);
+        // the live bar component takes over the moment the card is settled.
+        let bar_height = peek_bar_height(width, settled_w);
+        let bar_box = px(bar_height as f32);
+        let card_settled = (width, height) == (settled_w, settled_h);
+        let strip_surface =
+            page_card_surface(&theme, PageCardSurface::Web(peek.strip_color));
+        let placeholder_visible = peek.is_opening;
+        let placeholder = motion.plate;
+        // The link snapshot (item 3): the clicked element's own pixels, darkened,
+        // scaled to the card's width, shown from the card's first frame and
+        // faded out over the first ~60% of the growth ([`peek_snapshot_alpha`])
+        // — into the placeholder (black / page colour) or, for a page that has
+        // painted, into the page itself. Painted HERE only while Opening; from
+        // the attach on the page layer carries its own copy at the alpha this
+        // frame reports, so the hand-over frame is indistinguishable. Only
+        // while the open growth runs; the close melts the page, never the
+        // snapshot.
+        let snapshot = motion.opening.filter(|_| peek.is_opening).and_then(|t| {
+            let image = motion.origin_image.clone()?;
+            let (_, _, ow, oh, _) = peek.origin?;
+            if ow <= 0 || oh <= 0 {
+                return None;
+            }
+            let alpha = peek_snapshot_alpha(Some(t));
+            (alpha > 0.0).then_some((image, alpha, oh as f32 / ow as f32, ow as f32))
+        });
+        // The bar while the card is in motion: the strip surface with the
+        // Peek's URL at the card's scale. GPUI does not scale
+        // components, so this is the bar's facsimile — its surface and its
+        // one readable fact, the host, at a font size scaled with the card
+        // — and the live bar component takes over the moment the card is
+        // settled.
+        let motion_scale = if settled_w > 0 {
+            (width.max(0) as f32 / settled_w as f32).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let motion_url = format_url(&peek.url);
+        let motion_ink = theme.strip_ink(strip_surface);
+        let motion_text = px((f32::from(theme.text.url_text) * motion_scale).max(1.0));
+        // Controls sit centred on the margin between the card's right edge and
+        // the window's right frame gutter.
+        let margin_left = px(settled_x as f32 + settled_w as f32);
+        let margin_width =
+            px((f32::from(viewport.width) - settled_x as f32 - settled_w as f32).max(0.0));
+        div()
             .child(
                 div()
-                    .h(px(42.0))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(theme.space.sm)
-                    .px(theme.space.md)
-                    .bg(theme.palette_bg)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .id(ElementId::Name(
+                        format!("peek-overlay-{}", peek.generation).into(),
+                    ))
+                    .absolute()
+                    .left(px(x as f32))
+                    .top(px(y as f32))
+                    .w(px(width.max(0) as f32))
+                    .h(px(height.max(0) as f32))
+                    .rounded(px(radius as f32))
+                    // The card's elevation: the island's own shadow. A gpui
+                    // shadow paints its blurred body across the whole rect
+                    // too — harmless now: the Peek page layer sits ABOVE this
+                    // overlay and covers the body over the page, the opaque bar and the Opening placeholder
+                    // cover the rest. No `.border_1()`: a border's
+                    // translucent ink composited the window background as a
+                    // bright line along the card's top.
+                    .shadow(theme.island_shadow())
+                    .overflow_hidden()
                     .child(
-                        components::FaviconSlot::new(
-                            &theme,
-                            ElementId::Name(
-                                format!("peek-overlay-loader-{}", peek.generation).into(),
-                            ),
+                        div()
+                            .h(bar_box)
+                            .w_full()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .when(card_settled, |bar| bar.child(self.peek_bar.clone()))
+                            .when(!card_settled, |bar| {
+                                // The card's `overflow_hidden` mask is
+                                // rectangular (GPUI content masks are), so
+                                // the bar rounds its own top corners at the
+                                // card's CURRENT radius — R1, peek.md §13.16:
+                                // the live bar rounds itself, and a square
+                                // facsimile lost the corners the instant the
+                                // melt began.
+                                bar.bg(strip_surface)
+                                    .rounded_tl(px(radius as f32))
+                                    .rounded_tr(px(radius as f32))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .overflow_hidden()
+                                    .text_size(motion_text)
+                                    .line_height(motion_text)
+                                    .text_color(motion_ink.muted)
+                                    .child(motion_url)
+                            }),
+                    )
+                    // Placeholder: opaque over the
+                    // card's page area while the Peek is Opening — black, or
+                    // the page colour when known. The favicon marks it only
+                    // when there is no link snapshot to show instead.
+                    .when(placeholder_visible, |card| {
+                        let show_favicon = motion.origin_image.is_none();
+                        card.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(bar_box)
+                                .bottom_0()
+                                .bg(placeholder)
+                                // Same rectangular-mask reason: the plate
+                                // rounds the card's bottom corners itself.
+                                .rounded_bl(px(radius as f32))
+                                .rounded_br(px(radius as f32))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .children(peek.favicon_png.as_ref().filter(|_| show_favicon).map(
+                                    |png| {
+                                        let image = std::sync::Arc::new(gpui::Image::from_bytes(
+                                            gpui::ImageFormat::Png,
+                                            (**png).clone(),
+                                        ));
+                                        gpui::img(image).size(px(28.0)).rounded(theme.radius.xs)
+                                    },
+                                )),
                         )
-                        .image(favicon)
-                        .loading(peek.is_loading)
-                        .gutter(false),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .overflow_hidden()
-                            .child(div().truncate().text_color(theme.text_primary).child(title))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(theme.text.url_text)
-                                    .text_color(theme.text_muted)
-                                    .child(peek.url.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id(ElementId::Name(
-                                format!("peek-promote-{}", peek.generation).into(),
-                            ))
-                            .size(px(28.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.radius.sm)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.surface_hover))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.emit(Self::peek_event(&promote_target, true));
-                                }),
-                            )
-                            .child(crate::icons::icon(
-                                crate::icons::EXTERNAL,
-                                px(14.0),
-                                theme.text_secondary,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id(ElementId::Name(
-                                format!("peek-dismiss-{}", peek.generation).into(),
-                            ))
-                            .size(px(28.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(theme.radius.sm)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(theme.surface_hover))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.emit(Self::peek_event(&close_target, false));
-                                }),
-                            )
-                            .child(crate::icons::icon(
-                                crate::icons::X,
-                                px(14.0),
-                                theme.text_secondary,
-                            )),
-                    ),
+                    })
+                    // The link snapshot, darkened, fading out as the card grows.
+                    .when_some(snapshot, |card, (image, alpha, aspect, link_w)| {
+                        let page_h = (height.max(0) as f32 - bar_height as f32).max(0.0);
+                        let snap_w = peek_snapshot_width(width.max(0) as f32, link_w);
+                        let snap_h = (snap_w * aspect).min(page_h);
+                        card.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top(bar_box)
+                                .w(px(snap_w))
+                                .h(px(snap_h))
+                                .overflow_hidden()
+                                .opacity(alpha)
+                                .child(gpui::img(image).w_full().h_full())
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .bg(gpui::black().alpha(PEEK_SNAPSHOT_DIM)),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(margin_left)
+                    .w(margin_width)
+                    .top(px(y as f32))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(theme.space.xs)
+                    .child(self.peek_margin_control(&peek, "dismiss", crate::icons::X, false, cx))
+                    .child(self.peek_margin_control(
+                        &peek,
+                        "promote",
+                        crate::icons::EXTERNAL,
+                        true,
+                        cx,
+                    )),
             )
     }
 
@@ -1355,7 +1955,7 @@ impl BrowserFrame {
             let key = event.keystroke.key.as_str();
             let platform = event.keystroke.modifiers.platform;
             if key == "escape" || (platform && (key == "w" || key == "o")) {
-                self.emit(Self::peek_event(&peek, platform && key == "o"));
+                self.begin_peek_close(&peek, platform && key == "o", cx);
                 return;
             }
         }
@@ -1369,10 +1969,10 @@ impl BrowserFrame {
 /// Stacked children painting one region's slice of the window-space frame
 /// gradient ([`Theme::frame_fill_stack`] for `[y0, y1]`): fill a `flex_col`
 /// container with these (each child grows by its slice weight from a zero
-/// basis). Shared by every full-height frame region outside the sidebar's
-/// own backdrop — the right edge strip, the auto-hide peek strip, and the
-/// sidebar's library-slide card — so they all resolve the exact colors the
-/// sidebar column paints at the same window-y.
+/// basis). The UNDERLAY paints the whole window through this
+///; the only overlay consumer left is the
+/// sidebar's library-slide card (frame/sidebar.rs), a COVER over the
+/// library that must match the frame colour at its window-y exactly.
 pub(crate) fn frame_fill_children(
     theme: &Theme,
     y0: gpui::Pixels,
@@ -1392,108 +1992,324 @@ pub(crate) fn frame_fill_children(
         })
 }
 
-/// The page-card shadow's clip-band geometry: four window-space rects
-/// tiling the frame region around the island EXACTLY, in the order above /
-/// below / left of / right of the island. Pure math, factored out of `render`
-/// so the invariants are unit-tested (`island_shadow_band_tests`):
+/// Where the Peek's card is at a given point in its growth.
 ///
-/// - no gap — a gap is a side with missing falloff (the "no shadow on the
-///   left" QA bug was the renderer dropping band carriers, but a band-math
-///   gap would present identically);
-/// - no overlap — an overlapped region would paint the falloff twice and
-///   read as a darker seam;
-/// - never inside the island rect — its interior is the transparent content
-///   hole, and shadow painted there tints the page.
+/// `origin` is the clicked link's rect. With none reported the card sits at
+/// its settled rect for the whole animation — it appears rather than guessing
+/// an origin the user was not looking at.
 ///
-/// The above/below bands span the full frame width so each corner's falloff
-/// belongs to exactly one band; the left/right bands hand over to them
-/// precisely at the island's top/bottom edges.
-///
-/// The `island` rect the renderer passes is [`island_shadow_surface`] — the
-/// complete page card, from the top of its URL strip through content.
-pub(crate) fn island_shadow_bands(
-    viewport: gpui::Size<gpui::Pixels>,
-    island: gpui::Bounds<gpui::Pixels>,
-) -> [gpui::Bounds<gpui::Pixels>; 4] {
-    let clamp = |v: gpui::Pixels| px(f32::from(v).max(0.0));
-    let zero = px(0.0);
-    [
-        // Above the island (top bar region), full width.
-        gpui::Bounds::new(
-            gpui::point(zero, zero),
-            gpui::size(viewport.width, clamp(island.top())),
-        ),
-        // Below the island (bottom strip), full width.
-        gpui::Bounds::new(
-            gpui::point(zero, island.bottom()),
-            gpui::size(viewport.width, clamp(viewport.height - island.bottom())),
-        ),
-        // Left of the island (sidebar column).
-        gpui::Bounds::new(
-            gpui::point(zero, island.top()),
-            gpui::size(clamp(island.left()), island.size.height),
-        ),
-        // Right of the island (right edge strip).
-        gpui::Bounds::new(
-            gpui::point(island.right(), island.top()),
-            gpui::size(clamp(viewport.width - island.right()), island.size.height),
-        ),
-    ]
-}
-
-/// The rect the island shadow wraps: the complete page card — x from the
-/// sidebar's right edge to the right frame gutter, y from the top of the
-/// page-coloured URL strip through the content's bottom edge.
-pub(crate) fn island_shadow_surface(
-    viewport: gpui::Size<gpui::Pixels>,
-    sidebar_width: gpui::Pixels,
-    edge: gpui::Pixels,
-) -> gpui::Bounds<gpui::Pixels> {
-    gpui::Bounds::new(
-        gpui::point(sidebar_width, edge),
-        gpui::size(
-            px(f32::from(viewport.width - sidebar_width - edge).max(0.0)),
-            px(f32::from(viewport.height - edge - edge).max(0.0)),
-        ),
+/// Progress is clamped below at 0 and above at [`PEEK_GROWTH_OVERSHOOT_CAP`]:
+/// the spring ([`eased_spring_out`]) carries the card a little PAST settled
+/// mid-open and back — the host's presentation transform scales the page
+/// with it — but the curve ends at exactly 1, so at rest the card and the
+/// native web view reported at the settled rect agree exactly.
+pub(crate) fn peek_growth_rect(
+    origin: Option<crate::state::ViewportRect>,
+    settled: crate::state::ViewportRect,
+    progress: f32,
+) -> crate::state::ViewportRect {
+    let Some(origin) = origin else {
+        return settled;
+    };
+    let start = peek_start_rect(origin, settled);
+    let t = progress.clamp(0.0, PEEK_GROWTH_OVERSHOOT_CAP);
+    let lerp = |from: i32, to: i32| (from as f32 + (to as f32 - from as f32) * t).round() as i32;
+    // The corner radius travels WITH the card:
+    // the whole card is one uniformly scaled thing, radius included, so the
+    // native page's layer corners (r in layer space, r·s on screen under the
+    // host's scale) and this card agree at every frame.
+    (
+        lerp(start.0, settled.0),
+        lerp(start.1, settled.1),
+        lerp(start.2, settled.2),
+        lerp(start.3, settled.3),
+        lerp(start.4, settled.4),
     )
 }
 
-/// Paints the square-minus-quarter-circle a rounded rect leaves uncovered in
-/// each of its corners — and nothing else.
+/// The card's START rect for a growth (and END rect for the close melt),
+/// top-left on the clicked link's top-left.
+pub(crate) fn peek_start_rect(
+    origin: crate::state::ViewportRect,
+    settled: crate::state::ViewportRect,
+) -> crate::state::ViewportRect {
+    let min_width = (settled.2 as f32 * PEEK_START_FRACTION).round();
+    let has_element = origin.2 > 0 && origin.3 > 0;
+    let width = if has_element {
+        (origin.2 as f32).clamp(min_width, settled.2.max(1) as f32)
+    } else {
+        min_width
+    };
+    let scale = if settled.2 > 0 { width / settled.2 as f32 } else { 1.0 };
+    let height = if has_element {
+        let bar = peek_bar_height(width.round() as i32, settled.2) as f32;
+        let snapshot_h =
+            origin.3 as f32 * peek_snapshot_width(width, origin.2 as f32) / origin.2 as f32;
+        bar + (snapshot_h * PEEK_START_PAGE_FACTOR).min((settled.3 as f32 - bar).max(0.0))
+    } else {
+        settled.3 as f32 * scale
+    };
+    (
+        origin.0,
+        origin.1,
+        width.round() as i32,
+        height.round() as i32,
+        (settled.4 as f32 * scale).round() as i32,
+    )
+}
+
+pub(crate) fn peek_bar_height(card_width: i32, settled_width: i32) -> i32 {
+    if settled_width <= 0 || card_width == settled_width {
+        return crate::state::PEEK_BAR_HEIGHT as i32;
+    }
+    (crate::state::PEEK_BAR_HEIGHT * card_width.max(0) as f32 / settled_width as f32).round()
+        as i32
+}
+
+pub(crate) const PEEK_START_FRACTION: f32 = 1.0 / 3.0;
+
+pub(crate) const PEEK_START_PAGE_FACTOR: f32 = 2.25;
+
+/// How far past settled the spring may carry the growth rect (the
+/// [`eased_spring_out`] overshoot is ~2.5%; this is the safety cap on the
+/// lerp, not a target).
+pub(crate) const PEEK_GROWTH_OVERSHOOT_CAP: f32 = 1.08;
+
+/// The Peek PAGE's currently PRESENTED rect `(x, y, width, height)`: the page
+/// part — below the card's scaled bar ([`peek_bar_height`]) — of the growing
+/// (or melting) card ([`peek_growth_rect`]), clamped to non-negative size.
+/// The host presents the full settled page scaled-to-fill into it, anchored
+/// top-left, over a black plate, which
+/// is how the page grows out of the link with its content and melts back
+/// into it with its content. Because the bar scales with the card, this rect
+/// keeps the settled page's aspect, so the fill scale is uniform with no
+/// overflow and the page's rounded corners survive the whole motion. Once
+/// settled it equals [`WindowState::peek_overlay_rect`] by construction: the
+/// settled card is [`WindowState::peek_card_rect`] and the page rect is that
+/// card minus the same bar box.
+pub(crate) fn peek_presented_rect(
+    origin: Option<crate::state::ViewportRect>,
+    settled: crate::state::ViewportRect,
+    progress: f32,
+) -> (i32, i32, i32, i32) {
+    let (x, y, width, height, _) = peek_growth_rect(origin, settled, progress);
+    let bar_box = peek_bar_height(width, settled.2);
+    (x, y + bar_box, width.max(0), (height - bar_box).max(0))
+}
+
+/// A Peek close melt in flight (see `BrowserFrame::peek_close`).
+struct PeekClose {
+    generation: u64,
+    event: HostEvent,
+    clock: AnimClock,
+    emitted: bool,
+}
+
+/// The open/close motion's per-frame inputs to `render_peek_overlay`: computed
+/// ONCE per frame beside the presentation report so the painted card and the
+/// reported presented rect agree.
+#[derive(Clone)]
+struct PeekMotion {
+    /// Eased growth 0..=1 (spring: may exceed 1 mid-open) from the start rect
+    /// at the link to settled; the close melt runs it backwards.
+    progress: f32,
+    /// False only during the recede's lead, before the card's first frame.
+    card_visible: bool,
+    /// `Some(t)` while the OPEN growth runs (raw 0..1 time), driving the link
+    /// snapshot's fade ([`peek_snapshot_alpha`]); `None` settled or closing.
+    opening: Option<f32>,
+    /// Decoded link snapshot for the first frame, while it is in use.
+    origin_image: Option<std::sync::Arc<gpui::RenderImage>>,
+    /// The page area's PLATE colour this frame ([`peek_plate_color`]): what
+    /// shows under an unpainted page and under the fading snapshot — ONE
+    /// value for this overlay's own placeholder paint and the presentation
+    /// report the host's page layer applies.
+    plate: gpui::Hsla,
+}
+
+/// The decoded link snapshot of the current Peek's open, keyed by the PNG
+/// bytes it was built from (the growth never re-decodes a PNG per tick), with
+/// the link's BACKGROUND colour sampled from it ([`snapshot_background`]) —
+/// the colour the plate starts from.
+struct PeekOriginImage {
+    source: std::sync::Arc<Vec<u8>>,
+    image: std::sync::Arc<gpui::RenderImage>,
+    background: gpui::Hsla,
+}
+
+/// The Peek's live presentation facts, as last delivered to the host
+/// ([`WindowState::report_peek_presentation`]). Compared whole: the report
+/// fires when any field changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PeekPresentation {
+    recede: f32,
+    scrim_argb: u32,
+    presented: Option<(i32, i32, i32, i32)>,
+    snapshot_alpha: f32,
+    plate_argb: u32,
+}
+
+/// The link snapshot's opacity over the Peek page at raw open-growth time
+/// `opening`: 1 at the card's first frame and held
+/// there while the card covers the first [`PEEK_SNAPSHOT_HOLD_PROGRESS`] of
+/// its GROWTH (the spring's eased value, the same quantity the card's size
+/// follows) so the scaling is seen, then fading linearly with the progress
+/// and gone at [`PEEK_SNAPSHOT_FADE_PROGRESS`] of the way — the spring
+/// covers that in its first ~50ms, and the snapshot only has to sell the
+/// initial scaling, not ride the card up to full size as a giant blurred
+/// link. Keyed to progress, not time, so it cannot outlive the
+/// motion it explains. 0 once settled, while closing, or with no growth at
+/// all. ONE function for both consumers — this overlay's own paint while the
+/// Peek is Opening and the presentation report the host's Peek page layer
+/// applies from the attach on — so the hand-over between
+/// the two painters is seamless by construction.
+pub(crate) fn peek_snapshot_alpha(opening: Option<f32>) -> f32 {
+    match opening {
+        Some(t) => {
+            let progress = eased_spring_out(t);
+            let span = PEEK_SNAPSHOT_FADE_PROGRESS - PEEK_SNAPSHOT_HOLD_PROGRESS;
+            (1.0 - (progress - PEEK_SNAPSHOT_HOLD_PROGRESS) / span).clamp(0.0, 1.0)
+        }
+        None => 0.0,
+    }
+}
+
+/// The growth progress (0..1 of the distance from the start rect to settled)
+/// up to which the link snapshot is fully opaque — the scaling is SEEN
+/// — and the progress at which it has
+/// fully faded.
+pub(crate) const PEEK_SNAPSHOT_HOLD_PROGRESS: f32 = 0.3;
+pub(crate) const PEEK_SNAPSHOT_FADE_PROGRESS: f32 = 0.9;
+
+/// The most the link snapshot is ever magnified over the link's own size on
+/// screen. A tiny link scaled to fill the card's minimum width would be a
+/// distorted zoom; capped, the
+/// snapshot sits top-left at up to this scale and the rest of the card is
+/// the plate — the link's own dimmed background ([`peek_plate_color`]) — so
+/// the card reads as a natural extension of the page around the link.
+pub(crate) const PEEK_SNAPSHOT_MAX_SCALE: f32 = 3.0;
+
+/// The link snapshot's painted width inside a card `card_width` wide, for a
+/// link `link_width` wide on screen: the card's width, capped at
+/// [`PEEK_SNAPSHOT_MAX_SCALE`] times the link. ONE function for the overlay's
+/// paint, the start rect's height, and (by the same arithmetic on the PNG's
+/// pixel width over the backing scale) the host layer's snapshot layout.
+pub(crate) fn peek_snapshot_width(card_width: f32, link_width: f32) -> f32 {
+    if link_width <= 0.0 {
+        return card_width.max(0.0);
+    }
+    card_width.max(0.0).min(link_width * PEEK_SNAPSHOT_MAX_SCALE)
+}
+
+/// How much the link snapshot is darkened (black at this alpha over it) —
+/// the overlay's paint, the host layer's dim sublayer, and the plate's start
+/// colour ([`peek_plate_color`]) all use this one number so the band under
+/// the snapshot continues the snapshot's own darkened background seamlessly.
+pub(crate) const PEEK_SNAPSHOT_DIM: f32 = 0.35;
+
+/// The Peek page area's PLATE colour: what shows
+/// under an unpainted page and under the fading link snapshot.
 ///
-/// A rect inflated by `radius` on every side, given outer corner radius
-/// `2 * radius` and a `radius`-thick border, has its inner edge exactly on the
-/// original rounded rect: both arcs are concentric, so the border annulus is
-/// precisely the four uncovered corner regions.
-///
-/// It must be a BORDER and not a fill. A `radius` square dropped in the corner
-/// covers the notch too, but it also covers the quarter-circle the rounded
-/// rect already paints. Against an opaque surface that is invisible; the
-/// moment the surface is translucent that region composites its alpha twice
-/// and reads as a dark chip — which is exactly how it was reported. Covering a
-/// hole and double-covering a filled area are the same code, and the only
-/// difference is whether anything is behind.
-///
-/// Clip the result to the rect's top- or bottom-`radius` slice to take one
-/// pair of corners; the middle of that slice falls inside the inner rect,
-/// where a border paints nothing.
-fn corner_notch_ring(radius: gpui::Pixels, color: gpui::Hsla) -> gpui::Div {
-    let r: f32 = radius.into();
-    let mut ring = div()
-        .absolute()
-        .left(-radius)
-        .right(-radius)
-        .top(-radius)
-        .bottom(-radius)
-        .rounded(px(r * 2.0))
-        .border_color(color);
-    let border_width: gpui::AbsoluteLength = radius.into();
-    let style = ring.style();
-    style.border_widths.top = Some(border_width);
-    style.border_widths.bottom = Some(border_width);
-    style.border_widths.left = Some(border_width);
-    style.border_widths.right = Some(border_width);
-    ring
+/// The plate's resting value is the PAGE COLOUR when the host knows it, else
+/// BLACK. During the open growth it STARTS from the clicked link's own
+/// background (`snapshot_bg`, sampled from the snapshot), darkened exactly
+/// like the snapshot, and blends to the resting value on the same curve the
+/// snapshot fades on — so the card's first frame is the link extended (a link
+/// on a black page opens black; one on a light page opens as that light grey,
+/// darkened), and by the time the snapshot is gone the plate is the fallback
+///. Settled, closing, or with no
+/// snapshot it is the resting value outright.
+pub(crate) fn peek_plate_color(
+    snapshot_bg: Option<gpui::Hsla>,
+    page_color: Option<gpui::Hsla>,
+    opening: Option<f32>,
+) -> gpui::Hsla {
+    let rest = page_color.unwrap_or(gpui::black());
+    let (Some(bg), Some(t)) = (snapshot_bg, opening) else {
+        return rest;
+    };
+    let keep = peek_snapshot_alpha(Some(t));
+    let start = gpui::Rgba::from(bg);
+    let rest_rgb = gpui::Rgba::from(rest);
+    let dim = 1.0 - PEEK_SNAPSHOT_DIM;
+    let mix = |a: f32, b: f32| (a * dim) * keep + b * (1.0 - keep);
+    gpui::Hsla::from(gpui::Rgba {
+        r: mix(start.r, rest_rgb.r),
+        g: mix(start.g, rest_rgb.g),
+        b: mix(start.b, rest_rgb.b),
+        a: 1.0,
+    })
+}
+
+/// The link snapshot's BACKGROUND colour: the most common colour (quantised
+/// to 5 bits per channel, then averaged exactly) along the image's border —
+/// a text link's snapshot is its page background with a run of glyphs in the
+/// middle, an image link's is the image's own edge. `None` for an empty
+/// image. Reads the decoded BGRA bytes; alpha is ignored (the PNG was
+/// encoded without transparency).
+pub(crate) fn snapshot_background(image: &gpui::RenderImage) -> Option<gpui::Hsla> {
+    let size = image.size(0);
+    let (w, h) = (size.width.0.max(0) as usize, size.height.0.max(0) as usize);
+    let bytes = image.as_bytes(0)?;
+    if w == 0 || h == 0 || bytes.len() < w * h * 4 {
+        return None;
+    }
+    let mut bins: std::collections::HashMap<u16, (u64, u64, u64, u64)> =
+        std::collections::HashMap::new();
+    let mut visit = |x: usize, y: usize| {
+        let i = (y * w + x) * 4;
+        let (b, g, r) = (bytes[i] as u64, bytes[i + 1] as u64, bytes[i + 2] as u64);
+        let key = (((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3)) as u16;
+        let e = bins.entry(key).or_insert((0, 0, 0, 0));
+        e.0 += 1;
+        e.1 += r;
+        e.2 += g;
+        e.3 += b;
+    };
+    for x in 0..w {
+        visit(x, 0);
+        if h > 1 {
+            visit(x, h - 1);
+        }
+    }
+    for y in 1..h.saturating_sub(1) {
+        visit(0, y);
+        if w > 1 {
+            visit(w - 1, y);
+        }
+    }
+    let (n, r, g, b) = bins.values().copied().max_by_key(|e| e.0)?;
+    if n == 0 {
+        return None;
+    }
+    Some(gpui::Hsla::from(gpui::Rgba {
+        r: r as f32 / n as f32 / 255.0,
+        g: g as f32 / n as f32 / 255.0,
+        b: b as f32 / n as f32 / 255.0,
+        a: 1.0,
+    }))
+}
+
+pub(crate) fn peek_scrim_color(theme: &Theme, recede: f32) -> gpui::Hsla {
+    let mut scrim = theme.frame_color_at(0.5);
+    scrim.a = 0.72 * recede.clamp(0.0, 1.0);
+    scrim
+}
+
+/// Pack an Hsla as `0xAARRGGBB` (the `scrim_argb` field of
+/// `TangentPeekPresentationCallback`): straight (non-premultiplied) 8-bit
+/// channels, rounded, through gpui's own HSL→RGB so the host's scrim matches
+/// the overlay's strip scrim byte for byte.
+pub(crate) fn hsla_to_argb(color: gpui::Hsla) -> u32 {
+    let rgba: gpui::Rgba = color.into();
+    let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (channel(rgba.a) << 24) | (channel(rgba.r) << 16) | (channel(rgba.g) << 8) | channel(rgba.b)
+}
+
+/// The host-side scrim colour for a recede: [`peek_scrim_color`] packed by
+/// [`hsla_to_argb`].
+pub(crate) fn scrim_argb(theme: &Theme, recede: f32) -> u32 {
+    hsla_to_argb(peek_scrim_color(theme, recede))
 }
 
 /// Discrete space-switch slide: one duration paces BOTH consumers of
@@ -1509,13 +2325,10 @@ impl Render for BrowserFrame {
         // grain tile must land one texel per DEVICE pixel, and the
         // renderers that draw it hold no Window.
         crate::components::set_scale_factor(window.scale_factor());
-        // Window height in logical px: every frame region slices the
-        // window-space theme gradient against it (see frame_fill_children /
-        // Theme::frame_fill_band), so regions painted as separate elements
-        // resolve identical colors at shared boundaries. The full size feeds
-        // the island-shadow surface/band geometry below.
+        // Window size in logical px: the Peek card's margin geometry and the
+        // drag-zone assembler read it. (The frame fill itself is the
+        // underlay's, one full-window stack — this root slices nothing.)
         let viewport_size = window.viewport_size();
-        let viewport_height = viewport_size.height;
         // Native overlay glass follows the topmost supported surface in the
         // same order those children are appended below. Reset the probe slot
         // once per render; paint repopulates it with real laid-out bounds.
@@ -1607,17 +2420,157 @@ impl Render for BrowserFrame {
             self.slide_clock.stop();
         }
 
-        let (sidebar_width, ghost, peeks, empty_state, fullscreen, content_frame) = {
+        let (sidebar_width, ghost, peeks, peek_recede, empty_state, fullscreen, content_frame) = {
             let state = self.state.borrow();
             (
                 state.effective_sidebar_width(),
                 state.ghost.clone(),
                 state.peek.clone(),
+                state.peek_recede,
                 state.empty_state,
                 state.fullscreen_hides_chrome(),
                 state.content_frame.clone(),
             )
         };
+        // Peek recede clock. The target is a pure function of whether a Peek
+        // is attached, so opening, dismissing, and dismissing an open that is
+        // still in flight are all one transition — no state machine, and no
+        // path that leaves the island parked halfway.
+        //
+        // Render only ARMS the clock; the tick owns the write. The recede is
+        // a PRESENTATION fact: the reported content rect
+        // never moves with it — the host shrinks the page by a native layer
+        // transform from the presentation report below — so nothing is
+        // republished here at either edge.
+        //
+        // A close melt in flight (`peek_close`) belongs to exactly one
+        // snapshot generation: if the snapshot is gone or a different Peek is
+        // showing, the melt is over. While it runs, the recede target is 0
+        // on the MELT's clock shape (220ms ease-in), so the island comes
+        // back in sync with the card.
+        if let Some(close) = &self.peek_close
+            && peeks.as_ref().map(|peek| peek.generation) != Some(close.generation)
+        {
+            self.peek_close = None;
+        }
+        let closing = self.peek_close.is_some();
+        let peek_target = if peeks.is_some() && !closing {
+            1.0
+        } else {
+            0.0
+        };
+        if self.peek_recede_to != peek_target {
+            self.peek_recede_from = peek_recede;
+            self.peek_recede_to = peek_target;
+            self.peek_recede_ms = if closing {
+                Self::PEEK_CLOSE_MS
+            } else {
+                Self::PEEK_RECEDE_MS
+            };
+            self.peek_recede_ease_in = closing;
+            self.peek_clock
+                .start(cx, |frame| frame.advance_peek_recede());
+        }
+        // Peek growth clock: armed on the generation edge, alive only while
+        // it is still moving. A frame with no snapshot (park, dismissal in
+        // decay) ends this generation's growth outright: `stop` clears the
+        // stamp, and an unstamped clock reads progress 1.0, so a later
+        // reattach under the SAME generation renders settled BY RULE — not
+        // because the old stamp happens to be more than 190ms in the past.
+        let peek_motion = match peeks.as_ref() {
+            // A close melt runs the growth backwards on its own clock: the
+            // card (and the presented page with it) travels from settled back
+            // to its start rect at the link, accelerating in.
+            Some(peek) if closing => {
+                let close_strip_color = peek.strip_color;
+                let close = self
+                    .peek_close
+                    .as_ref()
+                    .expect("closing implies peek_close");
+                let progress = 1.0 - eased_in_cubic(close.clock.progress(Self::PEEK_CLOSE_MS));
+                PeekMotion {
+                    progress,
+                    card_visible: true,
+                    opening: None,
+                    origin_image: None,
+                    plate: peek_plate_color(None, close_strip_color, None),
+                }
+            }
+            Some(peek) => {
+                if self.peek_open_generation != peek.generation {
+                    self.peek_open_generation = peek.generation;
+                    self.peek_open_clock.start(cx, |frame| {
+                        frame.peek_open_clock.progress(
+                            BrowserFrame::PEEK_CARD_LEAD_MS + BrowserFrame::PEEK_OPEN_MS,
+                        ) < 1.0
+                    });
+                }
+                // The open timeline: the recede starts at
+                // once (its clock is armed above); the card appears after
+                // the lead and grows on the spring from there. With no
+                // reported origin there is no growth: the card appears
+                // settled, at once.
+                let total = Self::PEEK_CARD_LEAD_MS + Self::PEEK_OPEN_MS;
+                let elapsed_ms = self.peek_open_clock.progress(total) * total;
+                let has_origin = peek.origin.is_some();
+                let growth_t = if has_origin {
+                    ((elapsed_ms - Self::PEEK_CARD_LEAD_MS) / Self::PEEK_OPEN_MS).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let growing =
+                    has_origin && self.peek_open_clock.started().is_some() && growth_t < 1.0;
+                // Decoded for the growth: the image is painted by this
+                // overlay only while the Peek is Opening,
+                // but the link's background colour drives the plate for the
+                // whole growth, whoever paints it.
+                let decoded = if growing {
+                    self.peek_origin_image_for(peek, window, cx)
+                } else {
+                    None
+                };
+                let origin_image = decoded
+                    .as_ref()
+                    .filter(|_| peek.is_opening)
+                    .map(|(image, _)| image.clone());
+                let plate = peek_plate_color(
+                    decoded.map(|(_, background)| background),
+                    peek.strip_color,
+                    growing.then_some(growth_t),
+                );
+                let card_visible = !has_origin || elapsed_ms >= Self::PEEK_CARD_LEAD_MS;
+                if card_visible && self.peek_first_frame_logged != peek.generation {
+                    self.peek_first_frame_logged = peek.generation;
+                    log::info!(
+                        "peek first card frame: generation {} at {elapsed_ms:.1}ms, origin {:?}, \
+                         link snapshot {}, opening {}",
+                        peek.generation,
+                        peek.origin,
+                        if origin_image.is_some() { "PRESENT" } else { "ABSENT" },
+                        peek.is_opening
+                    );
+                }
+                PeekMotion {
+                    progress: eased_spring_out(growth_t),
+                    card_visible,
+                    opening: growing.then_some(growth_t),
+                    origin_image,
+                    plate,
+                }
+            }
+            None => {
+                self.peek_open_clock.stop();
+                PeekMotion {
+                    progress: 1.0,
+                    card_visible: true,
+                    opening: None,
+                    origin_image: None,
+                    plate: gpui::black(),
+                }
+            }
+        };
+        let peek_progress = peek_motion.progress;
+
         // One scoped snapshot drives every draft projection in this frame.
         // The draft is root-owned ephemeral state, never a host/workspace fact.
         let draft_presentation = self.space_draft.borrow().presentation();
@@ -1746,10 +2699,64 @@ impl Render for BrowserFrame {
             sidebar.set_root_mirrors(space_accent, palette_mode, cx)
         });
 
-        // HTML5 fullscreen: paint NOTHING — no sidebar, strip, edges, or ring.
-        // The content hole is the whole window (report_content_bounds returns
-        // full-window while fullscreen), so the web content fills the screen.
-        // Keep focus + key routing so Escape/F exit fullscreen reach the page.
+        // THE Peek presentation report: the one site that hands the host the
+        // live recede, the scrim colour, and the Peek page's presented rect
+        // (scale-to-fill transform + clip). It sits here, after the theme is
+        // resolved (the scrim samples it) and BEFORE the fullscreen
+        // early-return (a Peek is projected in fullscreen too: `peek_card_rect`
+        // has a fullscreen branch, and its page must be placed and clipped
+        // there as well). Delivered only when a fact changed since the last
+        // DELIVERY: the recede clock's last tick lands exactly on 0.0 / 1.0
+        // (`advance_peek_recede`), so each edge is reported exactly once; a
+        // late-installed callback receives the current facts on the next
+        // render because the memo is written only on delivery. No borrow is
+        // held across the callback — the gateway releases its own before
+        // calling, and `settled` below is a scoped read.
+        let presentation = PeekPresentation {
+            recede: peek_recede,
+            scrim_argb: scrim_argb(&theme, peek_recede),
+            presented: peeks.as_ref().map(|peek| {
+                let settled = self.state.borrow().peek_card_rect();
+                peek_presented_rect(peek.origin, settled, peek_progress)
+            }),
+            // Reported whether or not a snapshot exists: the host's layer
+            // has its own copy (or none) and applies the alpha to it.
+            snapshot_alpha: peek_snapshot_alpha(peek_motion.opening),
+            // The plate under the page / the fading snapshot, this frame's
+            // value of the one function the overlay paints from too.
+            plate_argb: hsla_to_argb(peek_motion.plate),
+        };
+        if closing
+            && let Some(presented) = presentation.presented
+            && crate::embedded_window::frame_stats::enabled()
+        {
+            let settled = self.state.borrow().peek_card_rect();
+            let card = peeks
+                .as_ref()
+                .map(|peek| peek_growth_rect(peek.origin, settled, peek_progress));
+            log::info!(
+                "peek melt frame: progress {peek_progress:.3} card {card:?} presented {presented:?}"
+            );
+        }
+        if self.last_presentation != Some(presentation)
+            && WindowState::report_peek_presentation(
+                &self.state,
+                presentation.recede,
+                presentation.scrim_argb,
+                presentation.presented,
+                presentation.snapshot_alpha,
+                presentation.plate_argb,
+            )
+        {
+            self.last_presentation = Some(presentation);
+        }
+
+        // HTML5 fullscreen: paint NOTHING — no sidebar, strip, or Peek card.
+        // The reported content rect is the whole window
+        // (report_content_bounds returns full-window while fullscreen), so
+        // the web content fills the screen; the underlay paints nothing
+        // either. Keep focus + key routing so Escape/F exit fullscreen reach
+        // the page.
         if fullscreen {
             // Fullscreen paints no chrome and skips the drag-zone assembler
             // below — push the zones empty (deduped) so no host-claimed rect
@@ -1765,6 +2772,19 @@ impl Render for BrowserFrame {
         let edge = theme.metrics.edge_padding;
         let radius = theme.metrics.island_radius;
         let bar_height = theme.metrics.top_bar_height;
+        // Peek recede: the island CHROME (this root's URL strip, the
+        // underlay's plate) draws inset while a Peek sits above it, and the
+        // host transforms the page by the same live value from the
+        // presentation report — so strip, plate, and page recede as one
+        //. The
+        // reported content rect stays flush.
+        //
+        // The SIDEBAR is deliberately untouched. Receding it too would read as
+        // the whole browser stepping back, and the point of a Peek is that the
+        // rest of the session is still right there.
+        let recede = px(crate::state::PEEK_RECEDE_INSET * peek_recede);
+        let island_left = sidebar_width + recede;
+        let island_edge = edge + recede;
 
         // Sidebar: the child entity (E5a) wrapped in the root's positioned
         // container. The root keeps the width math and the two-finger swipe
@@ -1815,6 +2835,12 @@ impl Render for BrowserFrame {
             let swipe_none = self.swipe_ui.borrow().is_none();
             let tab_drag_none = self.drag_ui.borrow().tab_drag.is_none();
             let sidebar_sup = self.sidebar.read(cx).drag_zone_suppressed();
+            // A Peek makes the probed strip geometry a lie twice over: the
+            // recede slides the very chrome the probes measured (in-flight
+            // both ways), and while attached/scrimmed a press there must
+            // dismiss the Peek, not drag the window. Both terms are live
+            // per-frame facts (host-pushed snapshot; tick-written recede).
+            let peek_inert = peeks.is_none() && peek_recede == 0.0;
             let zones_enabled = state_terms_ok
                 && !resizing
                 && !library_open
@@ -1827,14 +2853,16 @@ impl Render for BrowserFrame {
                 && space_ftux::ftux_allows_drag_zones(draft_open, profile_creation_open)
                 && swipe_none
                 && tab_drag_none
-                && !sidebar_sup;
+                && !sidebar_sup
+                && peek_inert;
             let mut dz = self.drag_regions.borrow_mut();
             if dz.enabled != zones_enabled {
                 // Gate-flip diagnostic: names the term holding the gate. RUST_LOG=debug.
                 log::debug!(
                     "drag zones gate -> {}: state_ok={} resize={} lib={} \
                      slide={} site={} spaceMenu={} palette={} history={} \
-                     theme={} draft={} profile={} swipeNone={} tabDragNone={} sidebarSup={}",
+                     theme={} draft={} profile={} swipeNone={} tabDragNone={} \
+                     sidebarSup={} peekInert={}",
                     zones_enabled,
                     state_terms_ok,
                     resizing,
@@ -1850,6 +2878,7 @@ impl Render for BrowserFrame {
                     swipe_none,
                     tab_drag_none,
                     sidebar_sup,
+                    peek_inert,
                 );
             }
             dz.enabled = zones_enabled;
@@ -1957,7 +2986,7 @@ impl Render for BrowserFrame {
                             .cloned()
                     };
                     if let Some(peek) = dismiss {
-                        this.emit(Self::peek_event(&peek, false));
+                        this.begin_peek_close(&peek, false, cx);
                     }
                     if this.landing_input.read(cx).is_focused() {
                         this.landing_input
@@ -2036,104 +3065,24 @@ impl Render for BrowserFrame {
             // `ThemePickerView::render_drag_capture`) — no root-level
             // listeners needed here anymore.
             //
-            // No root background: the content region stays transparent — web
-            // content (a native view BEHIND the GPUI layer) shows through it.
+            // No root background: this overlay is transparent wherever it
+            // paints no chrome — the pages (native layers BELOW it) and the
+            // underlay's frame fill (below them) show through.
             //
             // Captured web-content frame, streamed by the host while a glass
             // overlay is open: painted into GPUI's own framebuffer at the
-            // exact content-hole rect so backdrop blur has real page pixels
-            // to sample (the native web view behind the Metal layer is
-            // invisible to the renderer). Painted BELOW the corner ring and
-            // all chrome so the island's rounded corners keep masking it.
+            // exact content rect so backdrop blur has real page pixels to
+            // sample (a native layer below this surface is invisible to the
+            // renderer). Painted below all chrome.
             .when_some(content_frame, |root, buffer| {
                 root.child(
                     gpui::surface(buffer)
                         .object_fit(gpui::ObjectFit::Fill)
                         .absolute()
-                        .left(sidebar_width)
-                        .top(edge + bar_height)
-                        .right(edge)
-                        .bottom(edge),
-                )
-            })
-            // Bottom-corner mask around the content hole, painted FIRST. The
-            // card's top corners belong to the page-coloured URL strip (they
-            // get the same treatment on the strip's own rect, below); the
-            // content seam is square, so only the two bottom notches exist
-            // here. [`corner_notch_ring`] has its inner edge exactly on the
-            // native circular clip and paints those notches frame-color.
-            //
-            // The ring geometry uses the SAME integer rect sent to native
-            // layout (floor origin / ceil far edges), while an outer clip uses
-            // the real fractional content rect so the mask never double-paints
-            // translucent frame gutters. This removes the stale-rect wedge at
-            // the bottom-right on fractional window/sidebar geometry.
-            .child({
-                let content_top = edge + bar_height;
-                let (native_x, native_y, native_w, native_h) = crate::state::content_hole_rect(
-                    f32::from(viewport_size.width),
-                    f32::from(viewport_size.height),
-                    f32::from(sidebar_width),
-                );
-                let native_x = px(native_x as f32);
-                let native_y = px(native_y as f32);
-                let native_w = px(native_w as f32);
-                let native_h = px(native_h as f32);
-                let native_bottom_slice_top = native_h - radius;
-                let h = f32::from(viewport_height).max(1.0);
-                let bottom_color = theme.frame_color_at((h - f32::from(edge)) / h);
-
-                // Outer: real content rect, excluding every frame pixel.
-                // Inner: native integer rect, then only its bottom-radius slice.
-                div()
-                    .absolute()
-                    .left(sidebar_width)
-                    .right(edge)
-                    .top(content_top)
-                    .bottom(edge)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(native_x - sidebar_width)
-                            .top(native_y - content_top + native_bottom_slice_top)
-                            .w(native_w)
-                            .h(radius)
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .top(-native_bottom_slice_top)
-                                    .w(native_w)
-                                    .h(native_h)
-                                    .child(corner_notch_ring(radius, bottom_color)),
-                            ),
-                    )
-                    .into_any_element()
-            })
-            // Collapsed left frame edge: with symmetric island insets the
-            // collapsed state reserves the same 8px on the left as the right
-            // frame edge, so that band needs the frame gradient painted
-            // (there is no sidebar to cover it). Painted BEFORE the sidebar:
-            // during the collapse/expand transition the (wider) sliding
-            // sidebar covers it, and it only shows once the sidebar hides.
-            .when(collapsed_flag, |root| {
-                root.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(edge)
-                        .flex()
-                        .flex_col()
-                        .children(frame_fill_children(
-                            &theme,
-                            px(0.0),
-                            viewport_height,
-                            viewport_height,
-                        )),
+                        .left(island_left)
+                        .top(island_edge + bar_height)
+                        .right(island_edge)
+                        .bottom(island_edge),
                 )
             })
             .children(sidebar)
@@ -2154,17 +3103,8 @@ impl Render for BrowserFrame {
                         .top_0()
                         .bottom_0()
                         .w(px(8.0))
-                        // Full-height slice of the window-space gradient —
-                        // the strip stands in for the hidden sidebar, so it
-                        // paints the same column of colors.
-                        .flex()
-                        .flex_col()
-                        .children(frame_fill_children(
-                            &theme,
-                            px(0.0),
-                            viewport_height,
-                            viewport_height,
-                        ))
+                        // No fill: the underlay's frame fill is behind it
+                        //; this is a hit zone only.
                         .on_mouse_move(cx.listener(|this, _, _, cx| {
                             let mut s = this.state.borrow_mut();
                             if !s.sidebar_peek {
@@ -2209,56 +3149,21 @@ impl Render for BrowserFrame {
             // Top bar: frame gutter (loading pill) + URL strip, a child
             // entity (E4). The root keeps only the positioned wrapper — the
             // bar spans from the sidebar's right edge to the right frame
-            // gutter, one gutter plus one strip tall; the separate right-edge
-            // region owns its pixels, so translucent material never overlaps.
+            // gutter, one gutter plus the recede plus one strip tall. The
+            // wrapper's TOP is fixed at the frame's top: the gutter and its
+            // loading pill never move,
+            // and the STRIP alone rides the recede with the island (the
+            // TopBar offsets it by `WindowState::peek_recede`). The wrapper
+            // and the gutter have no fill and the strip rounds its own top
+            // corners: the underlay's frame fill is behind all of it, so the
+            // two corner notches simply show the frame.
             .child(
                 div()
                     .absolute()
-                    .left(sidebar_width)
-                    .top_0()
-                    .right(edge)
-                    .h(edge + bar_height)
-                    // Top-corner mask, the mirror of the content hole's bottom
-                    // one. The URL strip rounds its own top corners, and this
-                    // wrapper has no fill, so each corner leaves a
-                    // square-minus-quarter-circle with NOTHING behind it: on a
-                    // translucent frame it reads as a see-through hole.
-                    //
-                    // The earlier patch here was a `radius` square of frame
-                    // colour, which fills the notch but also lays a second
-                    // translucent layer over the quarter-circle the strip
-                    // already paints — the doubled alpha is the dark corner
-                    // chip. [`corner_notch_ring`] paints the notch and only
-                    // the notch; clipped to the strip's top-`radius` slice it
-                    // covers exactly this pair of corners.
-                    .child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .right_0()
-                            .top(edge)
-                            .h(radius)
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left_0()
-                                    .right_0()
-                                    .top_0()
-                                    .h(bar_height)
-                                    .child(corner_notch_ring(radius, {
-                                        // A border takes one solid colour, so
-                                        // sample the window gradient at the
-                                        // notch band's midpoint — the same
-                                        // single-sample approach the bottom
-                                        // ring takes, and over `radius` the
-                                        // gradient moves imperceptibly.
-                                        let h = f32::from(viewport_height).max(1.0);
-                                        let mid = f32::from(edge) + f32::from(radius) * 0.5;
-                                        theme.frame_color_at(mid / h)
-                                    })),
-                            ),
-                    )
+                    .left(island_left)
+                    .top(px(0.0))
+                    .right(island_edge)
+                    .h(edge + recede + bar_height)
                     .child(self.top_bar.clone())
                     .children(draft_open.then(|| {
                         div()
@@ -2267,76 +3172,6 @@ impl Render for BrowserFrame {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     })),
             )
-            // Right frame edge (full height): the exact window-space
-            // gradient slice — the same stacked segments the sidebar
-            // backdrop paints, so the two columns match at every y.
-            .child(
-                div()
-                    .absolute()
-                    .right_0()
-                    .top_0()
-                    .w(edge)
-                    .bottom_0()
-                    .flex()
-                    .flex_col()
-                    .children(frame_fill_children(
-                        &theme,
-                        px(0.0),
-                        viewport_height,
-                        viewport_height,
-                    )),
-            )
-            // Bottom frame edge: the gradient's bottom band, sliced so its
-            // top edge meets the sidebar/right strip at the identical color.
-            .child(
-                div()
-                    .absolute()
-                    .left(sidebar_width)
-                    .bottom_0()
-                    .right(edge)
-                    .h(edge)
-                    .bg(theme.frame_fill_band(
-                        viewport_height - edge,
-                        viewport_height,
-                        viewport_height,
-                    )),
-            )
-            .when(!draft_open, |root| {
-                root.child({
-                    // Elevation wraps the whole [URL strip][content] page card.
-                    let island = island_shadow_surface(viewport_size, sidebar_width, edge);
-                    let bands = island_shadow_bands(viewport_size, island);
-                    let shadows = theme.island_shadow();
-                    div().absolute().inset_0().children(
-                        bands
-                            .into_iter()
-                            .filter(|band| !band.is_empty())
-                            .map(|band| {
-                                // The carrier in band-local space: identical
-                                // island geometry in every band, so the four
-                                // clipped falloff fields meet seamlessly.
-                                let local = island.origin - band.origin;
-                                div()
-                                    .absolute()
-                                    .left(band.origin.x)
-                                    .top(band.origin.y)
-                                    .w(band.size.width)
-                                    .h(band.size.height)
-                                    .overflow_hidden()
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .left(local.x)
-                                            .top(local.y)
-                                            .w(island.size.width)
-                                            .h(island.size.height)
-                                            .rounded(radius)
-                                            .shadow(shadows.clone()),
-                                    )
-                            }),
-                    )
-                })
-            })
             // Sidebar control lives beside the traffic lights, not inside the
             // active space header. The lights and this button form ONE fixed
             // cluster on a shared horizontal axis: the host pins the lights
@@ -2417,14 +3252,16 @@ impl Render for BrowserFrame {
             // resolved glass strength. The host-side draft visibility effect
             // suppresses the committed WebContents independently, so desktop
             // blur can show through without leaking the previous page. The
-            // ordinary island shadow is suppressed above.
+            // underlay paints no island plate (and so no shadow) while the
+            // draft's layout lease is held (frame/underlay.rs), for the same
+            // reason: an opaque plate would block that blur.
             root = root.child(
                 div()
                     .absolute()
-                    .left(sidebar_width)
-                    .right(edge)
-                    .top(edge + bar_height)
-                    .bottom(edge)
+                    .left(island_left)
+                    .right(island_edge)
+                    .top(island_edge + bar_height)
+                    .bottom(island_edge)
                     .bg(page_card_surface(&theme, PageCardSurface::Glass))
                     .rounded_bl(radius)
                     .rounded_br(radius)
@@ -2442,9 +3279,46 @@ impl Render for BrowserFrame {
                 cx,
             ));
         }
-        if let Some(peek) = peeks {
-            let bounds = self.state.borrow().peek_overlay_rect();
-            root = root.child(self.render_peek_overlay(peek, bounds, cx));
+        // ONE full piece across the strip, every frame.
+        // It used to be cut out over the card's x-span whenever the card's
+        // rect touched the strip row, from the era when the Peek page sat
+        // BELOW this overlay and the scrim landed on it; the page layer is
+        // above the overlay now and the card's bar and plate are
+        // opaque, so nothing painted under the card is visible — while the
+        // cut-out left the original URL bar bare ABOVE a card whose top was
+        // inside the row.
+        if peek_recede > 0.0 {
+            let strip_left = f32::from(island_left);
+            let strip_right = f32::from(viewport_size.width) - f32::from(island_edge);
+            if strip_right > strip_left {
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px(strip_left))
+                        .w(px(strip_right - strip_left))
+                        .top(recede + edge)
+                        .h(bar_height)
+                        .bg(peek_scrim_color(&theme, peek_recede))
+                        .rounded_tl(radius)
+                        .rounded_tr(radius),
+                );
+            }
+        }
+        if let Some(peek) = peeks
+            && peek_motion.card_visible
+        {
+            // The growth clock was armed (and `peek_motion` read) above,
+            // beside the presentation report, so the card and the reported
+            // presented rect are the same frame's value. During the recede's
+            // lead the card is not painted at all.
+            let settled = self.state.borrow().peek_card_rect();
+            root = root.child(self.render_peek_overlay(
+                peek,
+                settled,
+                peek_motion,
+                viewport_size,
+                cx,
+            ));
         }
         // Landing arrival edge: when the empty state first appears, arm the
         // arrival clock (greeting settle + tile stagger).
@@ -2777,157 +3651,279 @@ mod draft_presentation_tests {
 }
 
 #[cfg(test)]
-mod island_shadow_band_tests {
-    use super::{island_shadow_bands, island_shadow_surface};
-    use crate::theme::Theme;
-    use gpui::{Bounds, Pixels, px};
+mod peek_growth_tests {
+    use super::{
+        PEEK_START_FRACTION, PEEK_START_PAGE_FACTOR, peek_bar_height, peek_growth_rect,
+        peek_start_rect,
+    };
 
-    const W: f32 = 1440.0;
-    const H: f32 = 900.0;
+    const ORIGIN: (i32, i32, i32, i32, i32) = (900, 600, 40, 20, 0);
+    const SETTLED: (i32, i32, i32, i32, i32) = (272, 53, 548, 630, 14);
 
-    /// Representative window geometry: 240px sidebar, 8px edge padding and a
-    /// 36px URL row (the `FrameMetrics` defaults). The shadowed rect is the
-    /// complete page card, so it starts at the strip's y = 8.
-    fn island() -> Bounds<Pixels> {
-        island_shadow_surface(gpui::size(px(W), px(H)), px(240.0), px(8.0))
-    }
-
-    /// The page-coloured URL row is the card's top, so the shadow begins above
-    /// it and wraps one continuous [strip][content] surface.
+    /// The Peek starts AT the clicked link — a third-size copy of its settled
+    /// card with its top-left on the link's top-left
+    /// — and ends at its settled rect.
+    ///
+    /// Both ends matter. Starting anywhere else loses the connection to what
+    /// was clicked — the whole point of the gesture — and ending anywhere else
+    /// leaves the card misaligned with the native web view underneath, which
+    /// is reported at the settled rect and never moves.
     #[test]
-    fn shadow_surface_wraps_the_complete_page_card() {
-        let surface = island();
+    fn growth_runs_from_the_clicked_link_to_the_settled_rect() {
+        let at = |t| peek_growth_rect(Some(ORIGIN), SETTLED, t);
+        let start = peek_start_rect(ORIGIN, SETTLED);
         assert_eq!(
-            f32::from(surface.top()),
-            8.0,
-            "surface starts at the page-coloured URL row"
+            (start.0, start.1),
+            (ORIGIN.0, ORIGIN.1),
+            "starts on the link"
         );
-        assert_eq!(f32::from(surface.left()), 240.0);
-        assert_eq!(f32::from(surface.right()), W - 8.0);
-        assert_eq!(f32::from(surface.bottom()), H - 8.0);
-        // The band above the card contains only the 8px outer gutter.
-        let [above, ..] = island_shadow_bands(gpui::size(px(W), px(H)), surface);
-        assert_eq!(f32::from(above.size.height), 8.0);
-    }
+        assert_eq!(
+            (start.2, start.4),
+            (
+                (SETTLED.2 as f32 * PEEK_START_FRACTION).round() as i32,
+                (SETTLED.4 as f32 * PEEK_START_FRACTION).round() as i32
+            ),
+            "a third of the settled width, a third of its radius"
+        );
+        assert!(
+            start.3 < SETTLED.3 / 2,
+            "a link starts link-shaped, not as a tall copy of the card: {}",
+            start.3
+        );
+        assert!(start.2 > 0 && start.3 > 0, "never a zero-size sliver");
+        assert_eq!(at(0.0), start);
+        assert_eq!(at(1.0), SETTLED);
 
-    fn bands_for(island: Bounds<Pixels>) -> [Bounds<Pixels>; 4] {
-        island_shadow_bands(gpui::size(px(W), px(H)), island)
-    }
-
-    /// Half-open containment so tiling is assertable exactly: a point on a
-    /// shared edge belongs to exactly one rect.
-    fn contains(bounds: &Bounds<Pixels>, x: f32, y: f32) -> bool {
-        let (bx, by) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-        let (bw, bh) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-        x >= bx && x < bx + bw && y >= by && y < by + bh
-    }
-
-    /// The falloff reach implied by the theme's island shadow: the renderer
-    /// draws the gaussian tail out to 3x the blur radius from the casting
-    /// rect (`vs_shadow`'s margin), shifted by the layer's offset.
-    fn falloff_reach() -> f32 {
-        Theme::default_dark()
-            .island_shadow()
-            .iter()
-            .map(|shadow| 3.0 * f32::from(shadow.blur_radius) + f32::from(shadow.offset.y).abs())
-            .fold(0.0, f32::max)
-    }
-
-    /// Union == frame minus island, and pairwise non-overlapping: every frame
-    /// point is covered by exactly one band iff it lies outside the island.
-    /// No gap (a missing-falloff side), no overlap (a double-painted seam),
-    /// and nothing over the transparent content hole.
-    #[test]
-    fn bands_tile_frame_minus_island_exactly() {
-        let island = island();
-        let bands = bands_for(island);
-        // Off-grid sample stride so points never land exactly on edges;
-        // fine enough to catch any misalignment wider than 2px, with the
-        // exact edge seams pinned by `band_edges_are_flush_and_uncut`.
-        let mut x = 0.25_f32;
-        while x < W {
-            let mut y = 0.25_f32;
-            while y < H {
-                let in_island = contains(&island, x, y);
-                let covering = bands.iter().filter(|band| contains(band, x, y)).count();
-                assert_eq!(
-                    covering,
-                    usize::from(!in_island),
-                    "({x}, {y}): covered by {covering} bands, in_island {in_island}"
-                );
-                y += 1.75;
-            }
-            x += 1.75;
-        }
-    }
-
-    /// Each band's clip fully contains its side's shadow falloff: flush
-    /// against the island edge (zero gap — the field starts exactly at the
-    /// outline) and extending to the frame boundary, so no clip edge lands
-    /// inside the falloff reach. Where a frame margin is narrower than the
-    /// reach (the 8px bottom/right strips vs a 120px tail) the only cut is
-    /// the window edge itself.
-    #[test]
-    fn band_edges_are_flush_and_uncut() {
-        let island = island();
-        let [above, below, left, right] = bands_for(island);
-        let reach = falloff_reach();
-        assert!(reach > 0.0);
-
-        // Perpendicular extent: island edge on one side, frame edge on the
-        // other (or at least the full reach, were the margin ever wider).
-        let spans = [
-            (f32::from(above.origin.y), 0.0),
-            (f32::from(above.bottom()), f32::from(island.top())),
-            (f32::from(below.origin.y), f32::from(island.bottom())),
-            (f32::from(below.bottom()), H),
-            (f32::from(left.origin.x), 0.0),
-            (f32::from(left.right()), f32::from(island.left())),
-            (f32::from(right.origin.x), f32::from(island.right())),
-            (f32::from(right.right()), W),
-        ];
-        for (actual, expected) in spans {
+        // Halfway is genuinely between, on every edge and on the radius.
+        let mid = peek_growth_rect(Some(ORIGIN), SETTLED, 0.5);
+        for (from, at, to) in [
+            (start.0, mid.0, SETTLED.0),
+            (start.1, mid.1, SETTLED.1),
+            (start.2, mid.2, SETTLED.2),
+            (start.3, mid.3, SETTLED.3),
+            (start.4, mid.4, SETTLED.4),
+        ] {
             assert!(
-                (actual - expected).abs() < 1e-3,
-                "band edge {actual} != {expected}"
+                (at - from).abs() > 0 && (at - to).abs() > 0,
+                "edge {from}->{to} did not move through {at}"
             );
+            assert!(at > from.min(to) && at < from.max(to));
         }
-
-        // Along the island edge, the full-width above/below bands own the
-        // corner falloff; the left/right bands hand over to them exactly at
-        // the island's top/bottom edges — so together each side's clip
-        // contains the whole reach that fits inside the frame.
-        assert_eq!(f32::from(above.size.width), W);
-        assert_eq!(f32::from(below.size.width), W);
-        assert!((f32::from(left.size.height) - f32::from(island.size.height)).abs() < 1e-3);
-        assert!((f32::from(right.size.height) - f32::from(island.size.height)).abs() < 1e-3);
-
-        // This window's left margin (the sidebar) is wider than the reach:
-        // the falloff must die out inside the band, never at a clip edge.
-        assert!(f32::from(left.size.width) >= reach);
     }
 
-    /// Degenerate geometry (collapsed sidebar: the island starts at x = 0)
-    /// keeps the tiling exact — the left band is empty, not negative, and
-    /// nothing overlaps.
+    /// A Peek with no reported click grows from its settled rect: it simply
+    /// appears. Guessing an origin would put the animation somewhere the user
+    /// was not looking, which is worse than no animation.
     #[test]
-    fn collapsed_sidebar_yields_empty_left_band() {
-        let island = Bounds::new(
-            gpui::point(px(0.0), px(44.0)),
-            gpui::size(px(W - 8.0), px(H - 44.0 - 8.0)),
+    fn a_peek_with_no_click_origin_never_moves() {
+        for progress in [0.0_f32, 0.3, 0.75, 1.0] {
+            assert_eq!(peek_growth_rect(None, SETTLED, progress), SETTLED);
+        }
+    }
+
+    /// Progress is clamped at 0 below and at the overshoot cap above: the
+    /// spring may carry the card a little past settled mid-open, but nothing
+    /// can fling it further, and the curve's own end is exactly 1.
+    #[test]
+    fn out_of_range_progress_clamps_to_the_start_rect_and_the_overshoot_cap() {
+        assert_eq!(
+            peek_growth_rect(Some(ORIGIN), SETTLED, 1.4),
+            peek_growth_rect(Some(ORIGIN), SETTLED, super::PEEK_GROWTH_OVERSHOOT_CAP)
         );
-        let bands = bands_for(island);
-        assert!(bands[2].is_empty());
-        let mut x = 0.25_f32;
-        while x < W {
-            let mut y = 0.25_f32;
-            while y < H {
-                let in_island = contains(&island, x, y);
-                let covering = bands.iter().filter(|band| contains(band, x, y)).count();
-                assert_eq!(covering, usize::from(!in_island), "({x}, {y})");
-                y += 3.75;
+        assert_eq!(
+            peek_growth_rect(Some(ORIGIN), SETTLED, -0.3),
+            peek_start_rect(ORIGIN, SETTLED)
+        );
+        assert_eq!(peek_growth_rect(Some(ORIGIN), SETTLED, 1.0), SETTLED);
+        assert_eq!(super::eased_spring_out(1.0), 1.0);
+        assert_eq!(super::eased_spring_out(0.0), 0.0);
+        // The spring overshoots a little and comes back: somewhere mid-way
+        // the curve is above 1, never by more than the cap.
+        let peak = (1..100)
+            .map(|i| super::eased_spring_out(i as f32 / 100.0))
+            .fold(0.0_f32, f32::max);
+        assert!(peak > 1.01 && peak < super::PEEK_GROWTH_OVERSHOOT_CAP, "peak {peak}");
+    }
+
+    /// The first frame is the LINK fitted into the minimum width
+    /// and LINK-SHAPED: a narrow text
+    /// link scales up to a third of the card's width and is as tall as its
+    /// scaled bar plus `PEEK_START_PAGE_FACTOR` snapshot heights; a wide
+    /// image link starts at its own width (never wider than settled); nothing
+    /// starts taller than the settled card; a point-only origin (no element
+    /// aspect) starts as a minimum-width copy of the card's aspect — all with
+    /// a proportionally scaled radius, top-left on the link.
+    #[test]
+    fn the_start_rect_is_the_link_fitted_into_the_minimum_width() {
+        let min_w = (SETTLED.2 as f32 * PEEK_START_FRACTION).round() as i32;
+        let card_aspect =
+            |w: i32| (SETTLED.3 as f32 * w as f32 / SETTLED.2 as f32).round() as i32;
+        let link_shaped = |w: i32, ow: i32, oh: i32| {
+            let snap_h = oh as f32 * w as f32 / ow as f32;
+            (peek_bar_height(w, SETTLED.2) as f32 + snap_h * PEEK_START_PAGE_FACTOR).round()
+                as i32
+        };
+        let narrow = peek_start_rect((40, 50, 120, 18, 0), SETTLED);
+        assert_eq!(
+            (narrow.0, narrow.1, narrow.2, narrow.3),
+            (40, 50, min_w, link_shaped(min_w, 120, 18))
+        );
+        assert!(narrow.3 < card_aspect(min_w), "a text link is not a tall card");
+        let wide_w = min_w + 200;
+        let wide = peek_start_rect((40, 50, wide_w, 60, 0), SETTLED);
+        assert_eq!((wide.2, wide.3), (wide_w, link_shaped(wide_w, wide_w, 60)));
+        let tall = peek_start_rect((40, 50, wide_w, 900, 0), SETTLED);
+        assert_eq!((tall.2, tall.3), (wide_w, SETTLED.3), "never taller than settled");
+        let huge = peek_start_rect((0, 0, SETTLED.2 * 3, 900, 0), SETTLED);
+        assert_eq!((huge.2, huge.3, huge.4), (SETTLED.2, SETTLED.3, SETTLED.4));
+        let point = peek_start_rect((40, 50, 0, 0, 0), SETTLED);
+        assert_eq!((point.2, point.3), (min_w, card_aspect(min_w)));
+        assert!(narrow.4 < SETTLED.4 && narrow.4 > 0, "radius scales with the card");
+    }
+
+    /// The plate: at rest the page colour, else
+    /// black; during the growth it starts as the link's own background
+    /// darkened like the snapshot and blends to the resting value on the
+    /// snapshot's fade — a link on a black page opens black, a link on a
+    /// light page opens as that grey, and with no snapshot there is nothing
+    /// to blend from.
+    #[test]
+    fn the_plate_starts_as_the_links_background_and_blends_to_the_fallback() {
+        use super::{PEEK_SNAPSHOT_DIM, peek_plate_color, peek_snapshot_alpha};
+        let white = gpui::white();
+        let black = gpui::black();
+        let page = gpui::hsla(0.6, 0.5, 0.5, 1.0);
+        assert_eq!(peek_plate_color(None, None, None), black);
+        assert_eq!(peek_plate_color(None, Some(page), None), page);
+        assert_eq!(peek_plate_color(Some(white), Some(page), None), page, "settled: page colour");
+        assert_eq!(peek_plate_color(None, None, Some(0.0)), black, "no snapshot: nothing to blend");
+        let first = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.0)));
+        let dimmed = 1.0 - PEEK_SNAPSHOT_DIM;
+        assert!((first.r - dimmed).abs() < 0.01 && (first.g - dimmed).abs() < 0.01);
+        let on_black = gpui::Rgba::from(peek_plate_color(Some(black), None, Some(0.0)));
+        assert!(on_black.r < 0.01 && on_black.g < 0.01 && on_black.b < 0.01);
+        // The fade is keyed to GROWTH PROGRESS: over once the card is 60% of
+        // the way to settled, which the spring reaches within its first
+        // fifth — the snapshot sells the initial scaling and is gone.
+        assert_eq!(peek_snapshot_alpha(Some(0.0)), 1.0);
+        assert_eq!(peek_snapshot_alpha(Some(0.04)), 1.0, "held while the scaling is seen");
+        assert!(super::eased_spring_out(0.3) > super::PEEK_SNAPSHOT_FADE_PROGRESS);
+        assert_eq!(peek_snapshot_alpha(Some(0.3)), 0.0, "gone by 30% of the time");
+        let done = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.3)));
+        assert!(done.r < 0.01 && done.g < 0.01, "faded: black");
+        let mid = gpui::Rgba::from(peek_plate_color(Some(white), None, Some(0.12)));
+        assert!(mid.r < dimmed && mid.r > 0.0, "mid-fade is between: {}", mid.r);
+    }
+}
+
+#[cfg(test)]
+mod peek_presentation_tests {
+    use super::{hsla_to_argb, peek_presented_rect, peek_scrim_color, scrim_argb};
+    use crate::state::WindowState;
+    use crate::theme::Theme;
+
+    const ORIGIN: (i32, i32, i32, i32, i32) = (900, 600, 40, 20, 0);
+
+    /// `0xAARRGGBB`, straight alpha, rounded 8-bit channels — the packing
+    /// `TangentPeekPresentationCallback` documents. Pinned on the primaries
+    /// and on a translucent grey so a channel-order or premultiply slip
+    /// cannot pass.
+    #[test]
+    fn argb_packs_channels_in_aarrggbb_order() {
+        assert_eq!(hsla_to_argb(gpui::white()), 0xFFFF_FFFF);
+        assert_eq!(hsla_to_argb(gpui::black()), 0xFF00_0000);
+        assert_eq!(hsla_to_argb(gpui::black().alpha(0.0)), 0x0000_0000);
+        assert_eq!(hsla_to_argb(gpui::hsla(0.0, 1.0, 0.5, 1.0)), 0xFFFF_0000);
+        assert_eq!(
+            hsla_to_argb(gpui::hsla(1.0 / 3.0, 1.0, 0.5, 1.0)),
+            0xFF00_FF00
+        );
+        assert_eq!(
+            hsla_to_argb(gpui::hsla(2.0 / 3.0, 1.0, 0.5, 1.0)),
+            0xFF00_00FF
+        );
+        // Mid grey at half alpha: every channel rounds, none truncates
+        // (0.5 * 255 = 127.5 -> 128), and the alpha is NOT multiplied in.
+        assert_eq!(hsla_to_argb(gpui::hsla(0.0, 0.0, 0.5, 0.5)), 0x8080_8080);
+    }
+
+    /// The native scrim and the overlay's strip scrim are ONE colour: the
+    /// packed report is exactly the painted Hsla, and its alpha follows the
+    /// recede (0 at rest, 0.72 fully receded).
+    #[test]
+    fn the_scrim_report_is_the_painted_scrim_colour() {
+        let theme = Theme::default_dark();
+        for recede in [0.0_f32, 0.25, 0.5, 1.0] {
+            let painted = peek_scrim_color(&theme, recede);
+            assert!((painted.a - 0.72 * recede).abs() < 1e-6, "recede {recede}");
+            assert_eq!(scrim_argb(&theme, recede), hsla_to_argb(painted));
+        }
+        assert_eq!(scrim_argb(&theme, 0.0) >> 24, 0, "no scrim at rest");
+        assert_eq!(
+            scrim_argb(&theme, 1.0) >> 24,
+            (0.72_f32 * 255.0).round() as u32
+        );
+        // Out-of-range recedes clamp like every other consumer of the value.
+        assert_eq!(scrim_argb(&theme, 1.6), scrim_argb(&theme, 1.0));
+        assert_eq!(scrim_argb(&theme, -0.3), scrim_argb(&theme, 0.0));
+    }
+
+    /// Settled, the presented rect IS the Peek page rect the host attached at
+    /// (`peek_overlay_rect`): the same card minus the same bar box, so the
+    /// presentation (identity) and the placement cannot disagree by
+    /// construction — with or without a click origin, and in fullscreen too.
+    #[test]
+    fn the_settled_presented_rect_is_the_peek_page_rect() {
+        let mut state = WindowState::new(1440.0, 900.0, std::ptr::null_mut(), None, None);
+        for fullscreen in [false, true] {
+            state.fullscreen = fullscreen;
+            let settled = state.peek_card_rect();
+            let (px_, py, pw, ph, _) = state.peek_overlay_rect();
+            assert_eq!(
+                peek_presented_rect(Some(ORIGIN), settled, 1.0),
+                (px_, py, pw, ph)
+            );
+            assert_eq!(peek_presented_rect(None, settled, 0.3), (px_, py, pw, ph));
+            assert!(pw > 0 && ph > 0, "fixture must have a real page");
+        }
+    }
+
+    /// Mid-growth the presented rect is the page part of the GROWING card:
+    /// never negative, growing monotonically, and from the very first frame a
+    /// real page area (the card starts at a third of its width, link-shaped,
+    /// so there is a page to present under the bar at once — never a sliver,
+    /// never a transparent beat) — the page appears where the card has reached and
+    /// melts back the same way.
+    #[test]
+    fn mid_growth_presented_rect_is_the_growing_cards_page_part() {
+        let state = WindowState::new(1440.0, 900.0, std::ptr::null_mut(), None, None);
+        let settled = state.peek_card_rect();
+        let (sx, sy, sw, sh, _) = state.peek_overlay_rect();
+        let mut last_area = -1;
+        for progress in [0.0_f32, 0.1, 0.4, 0.7, 0.95, 1.0] {
+            let (x, y, w, h) = peek_presented_rect(Some(ORIGIN), settled, progress);
+            assert!(w > 0 && h > 0, "progress {progress}: no page area");
+            if progress == 0.0 {
+                assert_eq!(
+                    w,
+                    (sw as f32 / 3.0).round() as i32,
+                    "a third of the page width"
+                );
+                // The page part is LINK-SHAPED at the start (the start rect
+                // follows the link's aspect, `peek_start_rect`): the host
+                // scale-to-fills the settled page into it by width and clips
+                // the overflow at the presented rect.
+                assert!(h < sh / 2, "link-shaped start, not a tall page (got {h})");
             }
-            x += 3.75;
+            let area = w * h;
+            assert!(
+                area >= last_area,
+                "progress {progress}: presented rect shrank"
+            );
+            last_area = area;
+            if progress == 1.0 {
+                assert_eq!((x, y, w, h), (sx, sy, sw, sh));
+            }
         }
     }
 }

@@ -22,10 +22,10 @@ use std::time::SystemTime;
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xde41_ee99_7457_87a0;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0xff49_981e_1efd_703f;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x7b21_5857_20c8_c8c9;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0x6bcd_8b36_3371_3f23;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x707e_dbd3_5235_ecbd;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x6d0c_08c0_468e_d5bd;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xf5d0_b7b2_6753_7da5;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xbed3_1d55_8c80_1b44;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -39,6 +39,25 @@ fn cpp_host() -> String {
             .join("../tangent-chromium/browser/ui/views/tangent_browser_view_mac.mm"),
     )
     .expect("failed to read the C++ GPUI loader")
+}
+
+fn macro_invocation_args(src: &str, macro_name: &str) -> BTreeSet<String> {
+    let needle = format!("{macro_name}(");
+    let mut args = BTreeSet::new();
+    let mut at = 0;
+    while let Some(relative) = src[at..].find(&needle) {
+        let start = at + relative + needle.len();
+        let arg: String = src[start..]
+            .chars()
+            .skip_while(|character| character.is_whitespace())
+            .take_while(|character| is_ident_char(*character))
+            .collect();
+        at = start + arg.len();
+        if !arg.is_empty() && arg != "name" && arg != "member" {
+            args.insert(arg);
+        }
+    }
+    args
 }
 
 fn normalize_schema(text: &str) -> String {
@@ -95,7 +114,6 @@ fn rust_struct_schema(src: &str) -> String {
         "ProfileInfo",
         "SavedTabInfo",
         "PeekInfo",
-        "ArchivedTabInfo",
         "ReadingListEntryInfo",
         "HistoryEntryInfo",
         "DownloadRowInfo",
@@ -229,27 +247,78 @@ fn runtime_fingerprint_source_hashes_track_all_reviewed_schemas() {
 #[test]
 fn browser_loader_requires_and_enforces_the_abi_handshake() {
     let cpp_host = cpp_host();
+    let api_members = macro_invocation_args(&cpp_host, "TANGENT_GPUI_API_MEMBER");
+    let required_symbols = macro_invocation_args(&cpp_host, "TANGENT_GPUI_SYMBOL");
+    assert!(
+        !api_members.is_empty(),
+        "parsed zero TangentGpuiApi members"
+    );
+    assert_eq!(
+        api_members, required_symbols,
+        "every callable TangentGpuiApi member must have a required kApiSymbols row"
+    );
     // A dylib without the fingerprint can still export the core entry points.
     // Making either handshake optional would let such an image interpret
     // current struct arrays with an obsolete stride before any schema check can
     // run.
     assert!(
-        cpp_host.contains("TANGENT_GPUI_SYMBOL(version, /*is_required=*/true)"),
-        "the browser loader must reject a dylib without the version handshake"
+        cpp_host.contains("TANGENT_GPUI_SYMBOL(version)")
+            && cpp_host.contains("TANGENT_GPUI_SYMBOL(abi_fingerprint)")
+            && cpp_host.contains("TANGENT_GPUI_SYMBOL(window_set_sealed_space)"),
+        "the exact-version loader must resolve both handshake symbols and every state push"
     );
     assert!(
-        cpp_host.contains("TANGENT_GPUI_SYMBOL(abi_fingerprint, /*is_required=*/true)"),
-        "the browser loader must reject a dylib without the ABI fingerprint"
-    );
-    assert!(
-        cpp_host.contains("TANGENT_GPUI_SYMBOL(window_set_sealed_space, /*is_required=*/true)"),
-        "the browser loader must reject a dylib that cannot install the committed incognito seal"
+        !cpp_host.contains("is_required")
+            && !cpp_host.contains("bool required")
+            && !cpp_host.contains("missing optional symbol")
+            && cpp_host.contains("if (!all_symbols_resolved) {")
+            && cpp_host.contains("GPUI bridge missing required symbol:"),
+        "every symbol must be required; an optional-symbol path can bridge an incomplete ABI"
     );
     assert!(
         cpp_host.contains("if (!dylib_version || dylib_version != kExpectedVersion) {")
             && cpp_host.contains("GPUI bridge version mismatch")
             && cpp_host.contains("refusing to bridge."),
         "a stale version must fail closed rather than merely log and initialize"
+    );
+}
+
+/// The quoted literal following `marker` in `src` (text up to the next `"`).
+fn quoted_literal_after<'a>(src: &'a str, marker: &str) -> &'a str {
+    let start = src
+        .find(marker)
+        .unwrap_or_else(|| panic!("missing {marker:?}"))
+        + marker.len();
+    let end = src[start..]
+        .find('"')
+        .unwrap_or_else(|| panic!("unterminated literal after {marker:?}"));
+    &src[start..start + end]
+}
+
+/// The handshake compares the dylib's `tangent_gpui_version()` string against
+/// the loader's `kExpectedVersion`, and both are bare literals: bumping one
+/// without the other makes every load fail closed (or, worse, lets a
+/// deliberate bump ship unenforced). Pin the two source literals to each
+/// other so the pair can only move together.
+#[test]
+fn rust_version_literal_matches_the_cpp_expected_version() {
+    // lib.rs: `static VERSION: &[u8] = b"0.11.0\0";` — strip the explicit
+    // NUL escape, which is C-string plumbing rather than version.
+    let rust_version =
+        quoted_literal_after(LIB_RS, "static VERSION: &[u8] = b\"").trim_end_matches("\\0");
+    // tangent_browser_view_mac.mm:
+    // `constexpr std::string_view kExpectedVersion = "0.11.0";`
+    let cpp_host = cpp_host();
+    let cpp_version = quoted_literal_after(&cpp_host, "kExpectedVersion = \"");
+
+    assert!(
+        !rust_version.is_empty() && rust_version.chars().all(|c| c.is_ascii_digit() || c == '.'),
+        "parsed a non-version Rust literal: {rust_version:?}"
+    );
+    assert_eq!(
+        rust_version, cpp_version,
+        "tangent_gpui_version's literal (lib.rs) and kExpectedVersion \
+         (tangent_browser_view_mac.mm) have drifted; bump them together"
     );
 }
 
@@ -463,19 +532,17 @@ macro_rules! assert_layout {
 #[test]
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
-        ArchivedTabInfo, DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo,
-        PaletteSuggestionInfo, PeekInfo, ProfileInfo, ReadingListEntryInfo, SavedTabInfo,
-        SpaceInfo, TabInfo,
+        DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo, PeekInfo,
+        ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, TabInfo,
     };
 
     // header: TangentTabInfo
     assert_layout!(TabInfo {
-        size: 96, align: 8,
+        size: 88, align: 8,
         offsets: {
-            id: 0, title: 16, url: 24, favicon_url: 32, favicon_png: 40,
-            favicon_png_len: 48, is_pinned: 56, is_loading: 57, is_audible: 58,
-            is_muted: 59, split_group: 60, is_reader: 64, space_id: 65,
-            profile_key: 88,
+            id: 0, title: 16, url: 24, favicon_png: 32, favicon_png_len: 40,
+            is_pinned: 48, is_loading: 49, is_audible: 50, is_muted: 51,
+            split_group: 52, is_reader: 56, space_id: 57, profile_key: 80,
         }
     });
 
@@ -508,19 +575,18 @@ fn repr_c_struct_layouts_are_frozen() {
 
     // header: TangentPeekInfo
     assert_layout!(PeekInfo {
-        size: 88, align: 8,
+        size: 128, align: 8,
         offsets: {
             generation: 0, anchor_tab_id: 8, peek_tab_id: 24,
             profile_key: 40, title: 48, url: 56, favicon_png: 64,
             favicon_png_len: 72, is_loading: 80,
             is_audible: 81, is_muted: 82,
+            can_go_back: 83, can_go_forward: 84, has_origin: 85,
+            origin_x: 88, origin_y: 92,
+            origin_width: 96, origin_height: 100,
+            is_opening: 104, strip_color_rgba: 108,
+            origin_snapshot_png: 112, origin_snapshot_png_len: 120,
         }
-    });
-
-    // header: TangentArchivedTabInfo
-    assert_layout!(ArchivedTabInfo {
-        size: 32, align: 8,
-        offsets: { title: 0, url: 8, favicon_png: 16, favicon_png_len: 24 }
     });
 
     // header: TangentReadingListEntryInfo
@@ -577,7 +643,10 @@ fn repr_c_struct_names(src: &str) -> BTreeSet<String> {
             }
             if let Some(rest) = ahead.split("pub struct ").nth(1) {
                 let name: String = rest.chars().take_while(|c| is_ident_char(*c)).collect();
-                assert!(!name.is_empty(), "unparsed #[repr(C)] struct near {ahead:?}");
+                assert!(
+                    !name.is_empty(),
+                    "unparsed #[repr(C)] struct near {ahead:?}"
+                );
                 names.insert(name);
                 break;
             }
@@ -586,7 +655,7 @@ fn repr_c_struct_names(src: &str) -> BTreeSet<String> {
     names
 }
 
-/// A twelfth `#[repr(C)]` struct must not be able to cross the FFI unfrozen.
+/// An additional `#[repr(C)]` struct must not be able to cross the FFI unfrozen.
 ///
 /// Every other assertion in this file is keyed BY NAME off a hand-maintained
 /// list -- `rust_struct_schema`'s `names`, and the `assert_layout!` calls in
@@ -598,7 +667,6 @@ fn repr_c_struct_names(src: &str) -> BTreeSet<String> {
 #[test]
 fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
     let frozen: BTreeSet<String> = [
-        "ArchivedTabInfo",
         "DownloadRowInfo",
         "ExtensionActionInfo",
         "HistoryEntryInfo",
@@ -621,5 +689,52 @@ fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
          to `rust_struct_schema`'s name list, to `header_struct_schema`'s header \
          counterpart, and to an `assert_layout!` in \
          `repr_c_struct_layouts_are_frozen` -- then regenerate the golden hashes."
+    );
+}
+
+/// Reaching the dylib through `g_api` requires first establishing that the
+/// bridge LOADED.
+///
+/// After a successful handshake the dylib matched an exact version string AND
+/// an exact ABI fingerprint, so every symbol is present. A dylib that FAILS the
+/// handshake zeroes `g_api` and closes the image while the browser carries on
+/// with the stock BrowserView, so a call through `g_api` then is a null
+/// function-pointer call, not a silent no-op.
+///
+/// Per-WINDOW entry points are safe implicitly: a non-zero window handle can
+/// only exist after a successful load. Process-global ones have no handle, so
+/// they must ask `GpuiBridgeReady()`. No runtime test covers a rejected load;
+/// this gate does.
+#[test]
+fn every_process_global_ffi_call_guards_on_bridge_readiness() {
+    let src = strip_c_comments(&cpp_host());
+    let mut offenders: BTreeSet<String> = BTreeSet::new();
+    let mut cursor = 0usize;
+    while let Some(found) = src[cursor..].find("g_api.") {
+        let at = cursor + found;
+        cursor = at + "g_api.".len();
+        // Everything since the previous top-level definition closed: this
+        // call's enclosing function header plus the body preceding the call.
+        let start = src[..at].rfind("\n}").map(|index| index + 1).unwrap_or(0);
+        let preceding = &src[start..at];
+        // The loader itself performs the handshake it would otherwise be
+        // asked to have already passed.
+        if preceding.contains("dlsym") || preceding.contains("kApiSymbols") {
+            continue;
+        }
+        // A window handle stands in for a successful load.
+        if preceding.contains("handle") || preceding.contains("GpuiBridgeReady") {
+            continue;
+        }
+        let call: String = src[at + "g_api.".len()..]
+            .chars()
+            .take_while(|c| is_ident_char(*c))
+            .collect();
+        offenders.insert(call);
+    }
+    assert!(
+        offenders.is_empty(),
+        "these g_api calls have neither a window handle nor a GpuiBridgeReady() \
+         guard, so a rejected dylib makes them null function-pointer calls: {offenders:?}"
     );
 }

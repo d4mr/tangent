@@ -117,6 +117,12 @@ struct FavoriteItem {
     has_peek: bool,
     peek_is_loading: bool,
     peek_favicon_png: Option<std::sync::Arc<Vec<u8>>>,
+    /// The live instance a cmd-click demotes: the row's bound tab, present
+    /// only on the `Saved` stratum. A LOADED favourite is always a `Saved`
+    /// tile (`today_tabs` filters row-bound tabs out of the `Live` stratum),
+    /// so this is where the demotion gesture lives — a handler on the `Live`
+    /// arm is unreachable for exactly the tiles that can demote.
+    demote_target: Option<crate::state::TabKey>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +131,42 @@ enum PeekBadgeVisual {
     Loading,
     Favicon,
     Placeholder,
+}
+
+/// The durable row behind a favourite tile.
+///
+/// Only the `Saved` stratum HAS one. A `Live` tile is a pinned tab from
+/// `today_tabs`, and the Today rule (`WindowState::today_tabs`) excludes
+/// every row-bound tab from that list — so a `Live` tile's key appears in no
+/// row's `tab_key` by construction. A LOADED favourite therefore renders as
+/// a `Saved` tile carrying its row (and its Peek badge facts) directly; the
+/// old `Live`-arm row lookup here answered a question whose premise the
+/// stratum rule forbids, and always found nothing.
+fn favorite_row<'a>(
+    rows: &'a [crate::state::SavedTab],
+    tile: &crate::state::FavoriteTile,
+) -> Option<&'a crate::state::SavedTab> {
+    match tile {
+        crate::state::FavoriteTile::Live(_) => None,
+        crate::state::FavoriteTile::Saved(key) => rows.iter().find(|row| &row.key == key),
+    }
+}
+
+/// The favourite-demotion gesture: cmd-click on a favourite tile
+/// whose row is BOUND to a live instance — necessarily a `Saved` tile —
+/// demotes that instance to an ordinary tab. Returns the demote target when
+/// THIS mouse-down is that gesture; `None` means the click proceeds as a
+/// plain click (select for `Live`, drag-machine activate for `Saved`), which
+/// is also what cmd-click on an UNLOADED favourite falls back to.
+fn favorite_demote_target(
+    favorite: &FavoriteItem,
+    platform_modifier: bool,
+) -> Option<crate::state::TabKey> {
+    if platform_modifier {
+        favorite.demote_target.clone()
+    } else {
+        None
+    }
 }
 
 fn peek_badge_visual(favorite: &FavoriteItem) -> PeekBadgeVisual {
@@ -362,7 +404,13 @@ impl BrowserFrame {
 
     pub(super) fn update_sidebar_resize(&mut self, x: gpui::Pixels, cx: &mut Context<Self>) {
         let x: f32 = x.into();
-        let width = px(x.clamp(160.0, 420.0));
+        // Whole logical pixels, by rule: the island's left edge is
+        // `sidebar_width + EDGE_PADDING` for the overlay's strip (painted at
+        // the exact value) AND for the reported page rect (`content_hole_rect`
+        // floors it). A fractional width from a sub-pixel mouse position would
+        // put the strip up to a pixel RIGHT of the page's edge at rest; an
+        // integer width makes the two one edge.
+        let width = px(x.round().clamp(160.0, 420.0));
         let changed = {
             let mut state = self.state.borrow_mut();
             if !state.sidebar_resizing || state.sidebar_width == width {
@@ -1823,7 +1871,25 @@ impl SidebarView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    // Cmd-click DEMOTES a loaded favourite: the instance
+                    // becomes an ordinary tab in the space with its page
+                    // state intact, and the tile stays put, unbound. Only a
+                    // BOUND row can demote (`favorite_demote_target`), and a
+                    // loaded favourite is always a Saved tile — the gesture
+                    // must therefore return BEFORE the drag machine arms:
+                    // its click-up completes SavedFavorite clicks as
+                    // activate with no modifier check (frame/drag.rs), which
+                    // would reopen the instance this event just moved.
+                    if let Some(target) =
+                        favorite_demote_target(&favorite_for_drag, event.modifiers.platform)
+                    {
+                        this.bridge.emit(HostEvent::FavoriteDemoted { target });
+                        cx.notify();
+                        return;
+                    }
                     if let FavoriteIdentity::Live(tab_key) = &click_identity {
+                        // Plain click (cmd or not — a Live tile has nothing
+                        // to demote): select the pinned tab.
                         this.bridge.emit(HostEvent::TabSelected {
                             target: tab_key.clone(),
                         });
@@ -2149,45 +2215,57 @@ impl SidebarView {
             };
             tiles
                 .into_iter()
-                .filter_map(|tile| match tile {
-                    crate::state::FavoriteTile::Live(key) => {
-                        let tab = pinned.iter().find(|tab| tab.key == key)?;
-                        Some(FavoriteItem {
-                            is_active: Some(&tab.key) == active_tab_id.as_ref(),
-                            identity: FavoriteIdentity::Live(key),
-                            title: tab.title.clone(),
-                            url: tab.url.clone(),
-                            favicon_png: tab.favicon_png.clone(),
-                            is_loading: tab.is_loading,
-                            has_peek: false,
-                            peek_is_loading: false,
-                            peek_favicon_png: None,
-                        })
-                    }
-                    crate::state::FavoriteTile::Saved(key) => {
-                        let saved = saved_favorites.iter().find(|saved| saved.key == key)?;
-                        Some(FavoriteItem {
-                            identity: FavoriteIdentity::Saved(saved.target()),
-                            title: saved.title.clone(),
-                            url: saved.url.clone(),
-                            // Same derivation as the Saved rows: a favourite
-                            // promoted while its page was still loading has no
-                            // cached bytes for its URL, and the icon that
-                            // arrives afterwards arrives on the LIVE instance.
-                            favicon_png: state.saved_favicon(saved),
-                            is_loading: false,
-                            // A tile is lit when THIS window displays the
-                            // instance its row binds. Derived from the same two
-                            // facts the Saved rows use; the host no longer
-                            // computes a per-tile `is_active`.
-                            is_active: crate::state::saved_row_is_active(
-                                saved,
-                                active_tab_id.as_ref(),
-                            ),
-                            has_peek: saved.has_peek,
-                            peek_is_loading: saved.peek_is_loading,
-                            peek_favicon_png: saved.peek_favicon_png.clone(),
-                        })
+                .filter_map(|tile| {
+                    // One row lookup for both strata: the Peek badge lives on
+                    // the row domain regardless of whether the instance is
+                    // loaded.
+                    let row = favorite_row(&saved_favorites, &tile);
+                    match tile {
+                        crate::state::FavoriteTile::Live(key) => {
+                            let tab = pinned.iter().find(|tab| tab.key == key)?;
+                            Some(FavoriteItem {
+                                is_active: Some(&tab.key) == active_tab_id.as_ref(),
+                                identity: FavoriteIdentity::Live(key),
+                                title: tab.title.clone(),
+                                url: tab.url.clone(),
+                                favicon_png: tab.favicon_png.clone(),
+                                is_loading: tab.is_loading,
+                                has_peek: row.is_some_and(|row| row.has_peek),
+                                peek_is_loading: row.is_some_and(|row| row.peek_is_loading),
+                                peek_favicon_png: row.and_then(|row| row.peek_favicon_png.clone()),
+                                // A Live tile is row-unbound by the Today
+                                // rule: nothing to demote.
+                                demote_target: None,
+                            })
+                        }
+                        crate::state::FavoriteTile::Saved(_) => {
+                            let saved = row?;
+                            Some(FavoriteItem {
+                                identity: FavoriteIdentity::Saved(saved.target()),
+                                title: saved.title.clone(),
+                                url: saved.url.clone(),
+                                // Bound row ⇒ cmd-click demotes this exact
+                                // live instance.
+                                demote_target: saved.tab_key.clone(),
+                                // Same derivation as the Saved rows: a favourite
+                                // promoted while its page was still loading has no
+                                // cached bytes for its URL, and the icon that
+                                // arrives afterwards arrives on the LIVE instance.
+                                favicon_png: state.saved_favicon(saved),
+                                is_loading: false,
+                                // A tile is lit when THIS window displays the
+                                // instance its row binds. Derived from the same two
+                                // facts the Saved rows use; the host no longer
+                                // computes a per-tile `is_active`.
+                                is_active: crate::state::saved_row_is_active(
+                                    saved,
+                                    active_tab_id.as_ref(),
+                                ),
+                                has_peek: saved.has_peek,
+                                peek_is_loading: saved.peek_is_loading,
+                                peek_favicon_png: saved.peek_favicon_png.clone(),
+                            })
+                        }
                     }
                 })
                 .collect()
@@ -2990,16 +3068,18 @@ impl Render for SidebarView {
             .id("sidebar-view")
             .relative()
             .size_full()
-            // Gradient + grain backdrop, behind everything. During a swipe
-            // this already paints the BLENDED theme (the root morphs the
-            // frame theme in |progress| and writes the shared cell), so the
-            // sheet's columns ride over a continuously-correct fill.
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .child(components::space_backdrop(&theme)),
-            )
+            // Grain backdrop, behind everything. The frame GRADIENT under
+            // the sidebar is the underlay's full-window fill
+            // — painting it here too would double its alpha — so the
+            // sidebar column adds only its own material over it: the grain
+            // overlay, the one thing the sidebar paints that the frame
+            // elsewhere does not. During a swipe the underlay already paints
+            // the BLENDED theme (the root morphs the frame theme in
+            // |progress| and writes the shared cell both surfaces read), so
+            // the sheet's columns ride over a continuously-correct fill.
+            .child(div().absolute().inset_0().when(theme.grain > 0.0, |el| {
+                el.child(components::grain_overlay(&theme))
+            }))
             .when_some(library, |el, lib| el.child(self.render_library(&lib, cx)))
             // Chrome layer, above the backdrop: the swipe sheet (the
             // space column(s)) over a FIXED spaces rail. The library
@@ -3353,7 +3433,7 @@ impl Render for SidebarView {
 mod row_title_role_tests {
     use super::{
         FavoriteIdentity, FavoriteItem, InkRole, PeekBadgeVisual, favorite_palette_png,
-        peek_badge_visual, row_title_role,
+        favorite_row, peek_badge_visual, row_title_role,
     };
     use std::sync::Arc;
 
@@ -3382,6 +3462,148 @@ mod row_title_role_tests {
         );
     }
 
+    /// A LOADED favourite renders as a `Saved` tile — through the REAL
+    /// tile-building path (`WindowState::favorite_tiles`) — and its Peek
+    /// badge facts and demote target flow on that stratum.
+    ///
+    /// This replaces a test that fed `favorite_row` a hand-built
+    /// `FavoriteTile::Live(bound_key)`, a tile the production path can never
+    /// yield: `today_tabs` excludes every row-bound tab, so a loaded
+    /// favourite's `Live` stratum does not exist.
+    #[test]
+    fn a_loaded_favourite_is_a_saved_tile_whose_badge_and_demote_facts_flow() {
+        let profile = crate::state::ProfileKey::new("Default");
+        let space = uuid::Uuid::from_u128(10);
+        let live_tab = crate::state::TabKey::new(profile.clone(), uuid::Uuid::from_u128(1));
+        let mut state =
+            crate::state::WindowState::new(1280.0, 800.0, std::ptr::null_mut(), None, None);
+        // The favourite's live instance lives in the profile's favourites
+        // host; the host pushes those tabs under the NIL space id.
+        state.tabs.push(crate::state::Tab {
+            key: live_tab.clone(),
+            title: "Anchor".into(),
+            url: "https://anchor.example".into(),
+            favicon_png: None,
+            is_pinned: false,
+            is_loading: false,
+            is_audible: false,
+            is_muted: false,
+            split_group: 0,
+            is_reader: false,
+            space_id: uuid::Uuid::nil(),
+        });
+        let loaded = crate::state::SavedTab {
+            key: crate::state::SavedKey::new(profile.clone(), uuid::Uuid::from_u128(100)),
+            title: "Anchor".into(),
+            url: "https://anchor.example".into(),
+            favicon_png: None,
+            space_id: space,
+            tab_key: Some(live_tab.clone()),
+            is_favorite: true,
+            favorite_index: 0,
+            icon: String::new(),
+            is_folder: false,
+            depth: 0,
+            has_peek: true,
+            peek_is_loading: false,
+            peek_favicon_png: None,
+        };
+        let mut unloaded = loaded.clone();
+        unloaded.key = crate::state::SavedKey::new(profile, uuid::Uuid::from_u128(200));
+        unloaded.tab_key = None;
+        unloaded.has_peek = false;
+        unloaded.favorite_index = 1;
+        state.saved_tabs.push(loaded.clone());
+        state.saved_tabs.push(unloaded.clone());
+
+        // THE stratum rule, at the production gateway: both favourites are
+        // Saved tiles, and no Live tile exists for the bound instance.
+        let tiles = state.favorite_tiles(space);
+        assert_eq!(tiles.len(), 2);
+        assert!(
+            tiles
+                .iter()
+                .all(|tile| !matches!(tile, crate::state::FavoriteTile::Live(_))),
+            "a loaded favourite must never surface on the Live stratum: {tiles:?}"
+        );
+        assert!(matches!(&tiles[0], crate::state::FavoriteTile::Saved(key) if key == &loaded.key));
+
+        // Badge facts flow on the row the tile resolves...
+        let row = favorite_row(&state.saved_tabs, &tiles[0])
+            .expect("a loaded favourite resolves its durable row");
+        assert!(
+            row.has_peek,
+            "the badge fact must survive the anchor being loaded"
+        );
+        // ...and the demotion gesture targets exactly the bound instance.
+        assert_eq!(row.tab_key.as_ref(), Some(&live_tab));
+        let row = favorite_row(&state.saved_tabs, &tiles[1])
+            .expect("an unloaded favourite resolves by row key");
+        assert!(row.tab_key.is_none() && !row.has_peek);
+
+        // And the Live arm is dead BY RULE, not by luck: even handed the
+        // bound key directly, there is no row lookup on that stratum.
+        assert!(
+            favorite_row(
+                &state.saved_tabs,
+                &crate::state::FavoriteTile::Live(live_tab)
+            )
+            .is_none()
+        );
+    }
+
+    /// The demotion gesture's whole decision table: cmd-click on
+    /// a BOUND favourite demotes its instance; everything else — plain
+    /// click, unloaded row, Live stratum — falls through to the ordinary
+    /// click path (select / drag-machine activate).
+    #[test]
+    fn cmd_click_demotes_exactly_the_bound_saved_favourite() {
+        let profile = crate::state::ProfileKey::new("Default");
+        let bound_key = crate::state::TabKey::new(profile.clone(), uuid::Uuid::from_u128(7));
+        let mut favorite = FavoriteItem {
+            identity: FavoriteIdentity::Saved(crate::state::SavedTarget::new(
+                profile.clone(),
+                uuid::Uuid::from_u128(1),
+                uuid::Uuid::from_u128(2),
+            )),
+            title: "Anchor".into(),
+            url: "https://anchor.example".into(),
+            favicon_png: None,
+            is_loading: false,
+            is_active: false,
+            has_peek: false,
+            peek_is_loading: false,
+            peek_favicon_png: None,
+            demote_target: Some(bound_key.clone()),
+        };
+
+        assert_eq!(
+            super::favorite_demote_target(&favorite, true),
+            Some(bound_key),
+            "cmd-click on a bound Saved tile is the demote gesture"
+        );
+        assert_eq!(
+            super::favorite_demote_target(&favorite, false),
+            None,
+            "a plain click must never demote"
+        );
+
+        favorite.demote_target = None; // unloaded: no instance to move
+        assert_eq!(
+            super::favorite_demote_target(&favorite, true),
+            None,
+            "cmd-click on an unloaded favourite behaves as a plain click"
+        );
+
+        favorite.identity =
+            FavoriteIdentity::Live(crate::state::TabKey::new(profile, uuid::Uuid::from_u128(9)));
+        assert_eq!(
+            super::favorite_demote_target(&favorite, true),
+            None,
+            "the Live stratum carries no demote target by construction"
+        );
+    }
+
     #[test]
     fn peek_badge_is_distinct_and_never_supplies_the_tile_palette() {
         let anchor_png = Arc::new(vec![1, 2, 3]);
@@ -3400,6 +3622,7 @@ mod row_title_role_tests {
             has_peek: true,
             peek_is_loading: false,
             peek_favicon_png: Some(peek_png),
+            demote_target: None,
         };
         assert_eq!(peek_badge_visual(&favorite), PeekBadgeVisual::Favicon);
         assert_eq!(favorite_palette_png(&favorite), Some(&anchor_png));

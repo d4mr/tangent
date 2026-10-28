@@ -254,11 +254,11 @@ public:
                                        const std::string &target_space_id,
                                        const std::string &tab_id,
                                        std::optional<size_t> target_index);
-  void ReconcileExternalFavoriteRemoval(const std::string &profile_key,
+  void DemoteFavoriteInstance(const std::string &profile_key,
                                         const std::string &tab_id,
                                         FavoriteMutationCallback callback = {});
   void
-  ReconcileExternalFavoriteRemovals(const std::string &profile_key,
+  DemoteFavoriteInstances(const std::string &profile_key,
                                     std::vector<std::string> tab_ids,
                                     FavoriteMutationCallback callback = {});
 
@@ -305,6 +305,10 @@ public:
            workspace::WorkspaceCoordinator::PeekOpenCallback callback = {});
   bool TryOpenPeekNow(workspace::PeekOpenIntent intent);
   bool TryNavigatePeekNow(workspace::PeekNavigationRequest request);
+  // Route a non-trigger new-window navigation from the favourites host into
+  // the viewport's committed space as a real tab (enqueued, never dropped).
+  void OpenFavoriteFallthroughTab(const workspace::ViewportId &viewport_id,
+                                  const GURL &destination, bool foreground);
   void CompletePeekOpening(workspace::PeekTarget target,
                            PeekResponseDecision decision);
   void DismissPeek(

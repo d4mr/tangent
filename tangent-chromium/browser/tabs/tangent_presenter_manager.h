@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/callback_list.h"
@@ -16,6 +18,8 @@
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/sequence_checker.h"
+#include "base/time/time.h"
+#include "base/uuid.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/workspace/workspace_state.h"
 
@@ -71,9 +75,13 @@ class TangentPresenterManager {
     raw_ptr<Browser> browser = nullptr;
   };
 
+  // A complete Peek host: the hidden kPeek Browser and its ONE tab (the
+  // contents the Peek navigates). Created together so a pre-armed spare and an
+  // on-demand host have the same shape.
   struct RegisteredPeekHost {
     workspace::PeekHostHandle handle{0};
     raw_ptr<Browser> browser = nullptr;
+    base::Uuid peek_tab_id;
   };
 
   // The complete creation-time binding of one live kPeek Browser. This is a
@@ -150,16 +158,42 @@ class TangentPresenterManager {
   // job; this is only the physical effect.
   void RetireHost(workspace::HostHandle handle);
 
-  // Peek hosts. Creation stamps role, anchor, and
-  // generation into CreateParams before Browser::Create, exactly like a space
-  // host, and always sets omit_from_session_restore. Like every other entry
-  // here this is an incidental physical index: it cannot answer whether a Peek
-  // exists (WorkspaceState::peeks does) or where it renders (the ordinary
-  // display map does).
+  // Peek hosts. Returns a complete host bound to {anchor, generation}: the
+  // hidden kPeek Browser with its one fresh tab. The host is the profile's
+  // pre-armed SPARE when one is live (its binding lands through the registry's
+  // one-way BindPeekHost gateway; the spare was never anything else's host),
+  // otherwise a fresh Browser::Create with the binding stamped into
+  // CreateParams exactly as before. Either way the result is verified the same
+  // way (role, binding, profile, exactly one tab) before it is registered, and
+  // a re-arm is scheduled. Always sets omit_from_session_restore. Like every
+  // other entry here this is an incidental physical index: it cannot answer
+  // whether a Peek exists (WorkspaceState::peeks does) or where it renders (the
+  // ordinary display map does).
   std::optional<RegisteredPeekHost> CreatePeekBrowser(
       Profile* profile,
       const workspace::ProfileScopedAnchor& anchor,
       uint64_t generation);
+  // The spare kPeek host: the whole 60–75ms of Browser::Create (toolbar,
+  // frame, features) paid off the click, at idle. Arms one unbound kPeek
+  // Browser with one blank tab per regular profile, a short delay after the
+  // profile's favorites host appears and after every adoption; never while
+  // one is already live or scheduled. ArmSparePeekHost is the synchronous
+  // effect (tests call it directly); SparePeekHostFor reads the slot (the
+  // invariant checker and tests). DropSparePeekHost closes it (profile
+  // retirement).
+  void ScheduleSparePeekHost(Profile* profile);
+  // Pushes the profile's next spare arm to at least kSpareArmDelay from now.
+  // Called on every Peek retirement/close so the Browser::Create never lands
+  // inside the close melt or the recede-back that follows it.
+  void DeferSparePeekArm(const std::string& profile_key);
+  Browser* ArmSparePeekHost(Profile* profile);
+  Browser* SparePeekHostFor(Profile* profile) const;
+  void DropSparePeekHost(const std::string& profile_key);
+  // A retired Peek host whose physical window close is scheduled but has not
+  // run yet (the close is deferred past the dismissal's recede-back so its
+  // teardown cost never drops melt/recede frames). The invariant checker
+  // accepts exactly this shape for a bound kPeek Browser with no entry.
+  bool IsPeekHostClosePending(const Browser* browser) const;
   Browser* ResolvePeekHost(workspace::PeekHostHandle handle) const;
   std::optional<PeekHostBinding> PeekHostFor(Browser* browser) const;
   std::vector<PeekHostBinding> PeekHostBindings() const;
@@ -187,6 +221,14 @@ class TangentPresenterManager {
     base::WeakPtr<BrowserWindowInterface> browser;
   };
 
+  // One armed, UNBOUND kPeek host (Browser + one blank tab) per profile key.
+  struct SparePeekHost {
+    base::WeakPtr<Profile> profile;
+    base::WeakPtr<BrowserWindowInterface> browser;
+    base::CallbackListSubscription close_subscription;
+    base::Uuid tab_id;
+  };
+
   TangentPresenterManager();
   ~TangentPresenterManager();
 
@@ -202,6 +244,18 @@ class TangentPresenterManager {
                            BrowserWindowInterface* closed_browser);
   void OnPeekHostDidClose(workspace::PeekHostHandle expected_handle,
                           BrowserWindowInterface* closed_browser);
+  void OnSparePeekHostDidClose(const std::string& profile_key,
+                               BrowserWindowInterface* closed_browser);
+  void ArmSparePeekHostIfStillWanted(const std::string& profile_key,
+                                     base::WeakPtr<Profile> profile);
+  void ClosePendingPeekHost(int32_t session_id);
+  // Creates one unbound (spare) or bound kPeek Browser with its one blank
+  // tab. Returns the Browser and the tab's id, or nothing (and nothing
+  // left behind) when any step fails verification.
+  std::optional<std::pair<Browser*, base::Uuid>> BuildPeekHost(
+      Profile* profile,
+      const std::string& anchor_tab_id,
+      uint64_t generation);
   void PruneStaleFavoritesEntries();
   // The one handle allocator. Space and Peek handles are distinct STRONG
   // TYPES over the same process-global integer space, so a Peek incarnation
@@ -219,6 +273,16 @@ class TangentPresenterManager {
   // are per-profile presentation infrastructure, resolved directly by the
   // production backends.
   std::map<std::string, FavoritesHostEntry> favorites_hosts_;
+  // profile_key -> the profile's armed spare kPeek host, and the keys with a
+  // delayed arm in flight (so a burst of triggers arms once).
+  std::map<std::string, SparePeekHost> spare_peek_hosts_;
+  std::set<std::string> spare_arms_pending_;
+  // profile_key -> earliest time the next arm may run (bumped by every
+  // retirement/close and by every schedule).
+  std::map<std::string, base::TimeTicks> spare_arm_not_before_;
+  // session id -> the retired host awaiting its deferred physical close.
+  std::map<int32_t, base::WeakPtr<BrowserWindowInterface>>
+      pending_peek_closes_;
   uint64_t next_host_handle_ = 0;
 
   SEQUENCE_CHECKER(sequence_checker_);

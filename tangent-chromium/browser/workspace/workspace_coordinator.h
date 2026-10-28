@@ -398,6 +398,13 @@ struct PeekOpenIntent {
   SavedId anchor_saved_id;
   TabId anchor_tab_id;
   PeekTriggerEvidence trigger;
+  // Where the click that opened this Peek landed, in SCREEN coordinates: the
+  // clicked link element's rect when known, else the click point as a
+  // zero-size rect. Screen space is the only frame the input
+  // event and every viewport agree on; the presenting view converts to its
+  // own window coordinates when it projects. Empty when no click was
+  // recorded, in which case GPUI grows the Peek from its own settled rect.
+  std::optional<gfx::Rect> origin_in_screen;
 };
 
 struct PeekCommandTarget {
@@ -507,6 +514,16 @@ public:
   virtual void Retire(const PeekCreationReceipt &receipt);
   virtual bool Retire(const PeekRecord &record);
   virtual bool Navigate(const PeekNavigationRequest &request);
+  // Opens `destination` as a real tab in the identified space host. Shared by
+  // in-Peek routed navigation and the favourites-host fallthrough (a
+  // non-trigger new-window navigation must land somewhere visible, never in
+  // the headless favourites host).
+  virtual bool OpenTabInSpaceHost(const HostHandle &host,
+                                  const ProfileKey &profile_key,
+                                  const GURL &destination, bool foreground);
+  // The URL a failed Opening/Live Peek was carrying, for rerouting the
+  // consumed original navigation instead of discarding the user's click.
+  virtual GURL PeekRecoveryURL(const PeekRecord &record);
 
   // Applies all placement differences as one checked native transaction.
   // Failure must leave/replay the complete old placement before returning.
@@ -792,17 +809,26 @@ public:
   TryMoveTabBetweenSpacesSynchronously(SpaceId source_space_id,
                                        SpaceId target_space_id, TabId tab_id,
                                        std::optional<size_t> target_index);
-  // Reconciles a hostile writer that removed a favorite row. A live favorite
-  // demotes to the displayed/focused/first same-profile space before the
-  // bridge exposes the deletion; failure tells the bridge to restore its
-  // exact BookmarkModel receipt.
-  void ReconcileExternalFavoriteRemoval(ProfileKey profile_key, TabId tab_id,
-                                        FavoriteMutationCallback callback = {});
-  // One external BookmarkModel subtree deletion is one authority
-  // transaction. All live favorite instances demote, or every checked move
+  // DEMOTION: a live favorite instance leaves the profile's favorites host and
+  // becomes an ordinary tab in a same-profile space, keeping its WebContents,
+  // history, scroll and form state. The durable row stays exactly where it is
+  // and keeps its place in the favorites grid; what changes is its BINDING --
+  // the bridge mints a fresh `tangent.tab_uuid` on the row, so the tile is no
+  // longer bound to the tab that just left and clicking it opens a fresh
+  // instance.
+  //
+  // Two callers, one transaction. A hostile writer removing a favorite row
+  // reaches it so the live instance survives the deletion; the deliberate
+  // gesture (cmd-click a favorite tile, or a Peek's open-in-split demoting its
+  // anchor) reaches it because it is the same transition. It was named for the
+  // first caller alone until 2026-08-04, which is why the deliberate gesture
+  // had nowhere to go.
+  void DemoteFavoriteInstance(ProfileKey profile_key, TabId tab_id,
+                              FavoriteMutationCallback callback = {});
+  // One transaction for many instances: all demote, or every checked move
   // replays its exact receipt before the callback rejects the durable write.
   void
-  ReconcileExternalFavoriteRemovals(ProfileKey profile_key,
+  DemoteFavoriteInstances(ProfileKey profile_key,
                                     std::vector<TabId> tab_ids,
                                     FavoriteMutationCallback callback = {});
 
@@ -812,6 +838,12 @@ public:
   // reducer/barrier owns the FIFO; otherwise enters the same OpenPeek reducer.
   bool TryOpenPeekNow(PeekOpenIntent intent);
   bool TryNavigatePeekNow(PeekNavigationRequest request);
+  // A non-trigger new-window navigation out of the favourites host: route it
+  // into the viewport's committed space as a real tab. Enqueued, never
+  // dropped — the original navigation was already consumed by the gateway,
+  // so a busy coordinator must not lose the click.
+  void OpenFavoriteFallthroughTab(ViewportId viewport_id, GURL destination,
+                                  bool foreground);
   void CompletePeekOpening(PeekTarget target, PeekResponseDecision decision);
   void DismissPeek(PeekCommandTarget target, PeekCommandCallback callback = {});
   void PromotePeek(PeekCommandTarget target, PeekCommandCallback callback = {});
@@ -906,15 +938,25 @@ private:
                                   std::optional<size_t> target_index,
                                   ExternalSavedRowMoveCallback callback);
   void
-  ReduceReconcileExternalFavoriteRemoval(ProfileKey profile_key, TabId tab_id,
+  ReduceDemoteFavoriteInstance(ProfileKey profile_key, TabId tab_id,
                                          FavoriteMutationCallback callback);
   void
-  ReduceReconcileExternalFavoriteRemovals(ProfileKey profile_key,
+  ReduceDemoteFavoriteInstances(ProfileKey profile_key,
                                           std::vector<TabId> tab_ids,
                                           FavoriteMutationCallback callback);
   void ReduceOpenPeek(PeekOpenIntent intent, PeekOpenCallback callback);
   void ReduceNavigatePeek(PeekNavigationRequest request,
                           base::OnceCallback<void(bool)> callback);
+  void ReduceOpenFavoriteFallthroughTab(ViewportId viewport_id,
+                                        GURL destination, bool foreground);
+  // Resolve the committed space's host, lazily preparing one for a hostless
+  // space (same contract as promotion's step 7.1.2). Returns nullopt on any
+  // preparation/validation failure, after retiring a half-prepared host.
+  std::optional<HostHandle> ResolveOrPrepareSpaceHost(const SpaceRecord &space);
+  // A Peek whose original navigation was consumed (CANCEL_AND_IGNORE) is
+  // about to be retired without ever showing: reroute its URL into the
+  // claimant viewport's committed space so the click is not lost.
+  void RecoverConsumedPeekNavigation(const PeekRecord &record);
   void ReduceCompletePeekOpening(PeekTarget target,
                                  PeekResponseDecision decision);
   void ReduceDismissPeek(PeekCommandTarget target,

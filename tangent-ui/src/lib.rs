@@ -31,9 +31,9 @@ pub(crate) mod transient;
 use ffi::{bytes_to_uuid, c_str_to_string};
 use frame::WindowEntry;
 use state::{
-    ArchivedTab, BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, ExtensionAction,
-    PaletteMode, PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, SpaceSlide,
-    SpaceSlideSurface, Tab, WindowState,
+    BROWSER, ContentBoundsCallback, DownloadStatus, EventCallback, ExtensionAction, PaletteMode,
+    PaletteSuggestion, PaletteSuggestionKind, SavedTab, Space, SpaceSlide, SpaceSlideSurface, Tab,
+    WindowState,
 };
 use theme::{Appearance, SpaceTheme, hsla_from_rgba_u32};
 
@@ -283,8 +283,6 @@ pub struct TabInfo {
     pub title: *const c_char,
     /// Tab URL (null-terminated UTF-8)
     pub url: *const c_char,
-    /// Favicon URL (null-terminated UTF-8, may be null)
-    pub favicon_url: *const c_char,
     /// Favicon PNG bytes (may be null). Owned by the host only for the
     /// duration of the call — Rust copies before returning.
     pub favicon_png: *const u8,
@@ -411,14 +409,29 @@ pub struct PeekInfo {
     pub is_loading: bool,
     pub is_audible: bool,
     pub is_muted: bool,
-}
-
-#[repr(C)]
-pub struct ArchivedTabInfo {
-    pub title: *const c_char,
-    pub url: *const c_char,
-    pub favicon_png: *const u8,
-    pub favicon_png_len: usize,
+    /// Navigation facts for the Peek's OWN history. Appended LAST
+    /// (append-only ABI).
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// Where the Peek grows from: the click that opened it, in window-logical
+    /// px. `has_origin` false means the host had no click to report.
+    /// Appended LAST (append-only ABI).
+    pub has_origin: bool,
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub origin_width: i32,
+    pub origin_height: i32,
+    /// The Peek is still OPENING: no native page is attached below the card's
+    /// page area yet, so the chrome paints an opaque placeholder there.
+    /// Appended LAST (append-only ABI).
+    pub is_opening: bool,
+    /// 0xRRGGBBAA strip colour of the Peek PAGE (0 = unknown); see the header.
+    pub strip_color_rgba: u32,
+    /// PNG of the clicked link element's pixels at mouse-down, the card's first
+    /// frame; NULL/0 when the host has none. Painted only while `is_opening`.
+    /// Appended LAST (append-only ABI).
+    pub origin_snapshot_png: *const u8,
+    pub origin_snapshot_png_len: usize,
 }
 
 /// A Reading List entry from the host. Matches `TangentReadingListEntryInfo`:
@@ -566,7 +579,6 @@ ffi_window_list_setter! {
             ),
             title: c_str_to_string(tab.title),
             url: c_str_to_string(tab.url),
-            favicon_url: (!tab.favicon_url.is_null()).then(|| c_str_to_string(tab.favicon_url)),
             favicon_png: copy_png(tab.favicon_png, tab.favicon_png_len),
             is_pinned: tab.is_pinned,
             is_loading: tab.is_loading,
@@ -707,6 +719,28 @@ pub unsafe extern "C" fn tangent_gpui_window_set_peek(window: *mut c_void, info:
                         is_loading: info.is_loading,
                         is_audible: info.is_audible,
                         is_muted: info.is_muted,
+                        can_go_back: info.can_go_back,
+                        can_go_forward: info.can_go_forward,
+                        // `has_origin` is the ONE "no reported element"
+                        // signal; absent, the card appears settled with no
+                        // growth. A zero-AREA rect with has_origin=true is
+                        // still an origin — the host reports the click as a
+                        // point (`gfx::Rect(x, y, 0, 0)`) and the card grows
+                        // out of it; negative sizes clamp to zero rather
+                        // than inverting the growth lerp.
+                        origin: info.has_origin.then_some((
+                            info.origin_x,
+                            info.origin_y,
+                            info.origin_width.max(0),
+                            info.origin_height.max(0),
+                            0,
+                        )),
+                        is_opening: info.is_opening,
+                        strip_color: crate::theme::hsla_from_rgba_u32(info.strip_color_rgba),
+                        origin_snapshot: copy_png(
+                            info.origin_snapshot_png,
+                            info.origin_snapshot_png_len,
+                        ),
                     })
                 };
                 let changed = {
@@ -741,6 +775,51 @@ pub unsafe extern "C" fn tangent_gpui_window_set_peek_bounds_callback(
             };
             handle.state.borrow_mut().peek_bounds_callback = callback;
             WindowState::report_peek_bounds(&handle.state);
+        },
+    )
+}
+
+/// Install or clear the live Peek presentation reporter.
+/// Storing it repaints the window so the next frame reports the current
+/// facts; nothing is computed here (the frame owns the clocks).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_set_peek_presentation_callback(
+    window: *mut c_void,
+    callback: Option<crate::state::PeekPresentationCallback>,
+) {
+    ffi_guard(
+        "tangent_gpui_window_set_peek_presentation_callback",
+        || (),
+        || {
+            let Some(handle) = window_from(window) else {
+                return;
+            };
+            handle.state.borrow_mut().peek_presentation_callback = callback;
+            frame::notify_window(&handle);
+        },
+    )
+}
+
+/// Attach this window's paint-only UNDERLAY surface: a second surface rendered
+/// into `parent_view`, sharing this window's state, painting only what sits
+/// behind web content. No input, no listeners; at most one per window;
+/// destroyed with the window.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_attach_underlay(
+    window: *mut c_void,
+    parent_view: *mut c_void,
+) {
+    ffi_guard(
+        "tangent_gpui_window_attach_underlay",
+        || (),
+        || {
+            let Some(handle) = window_from(window) else {
+                return;
+            };
+            if parent_view.is_null() {
+                return;
+            }
+            frame::attach_underlay(&handle, parent_view);
         },
     )
 }
@@ -782,21 +861,6 @@ ffi_window_list_setter! {
             state
                 .collapsed_saved_folders
                 .retain(|id| folder_ids.contains(id));
-            true
-        }
-}
-
-ffi_window_list_setter! {
-    /// Replace ONE window's archived-tabs list (host-pushed for the active space).
-    /// Storage + copy only; the palette renders reopen rows.
-    fn tangent_gpui_window_set_archived_tabs(tabs: *const ArchivedTabInfo, count: usize)
-        => convert |tab| ArchivedTab {
-            title: c_str_to_string(tab.title),
-            url: c_str_to_string(tab.url),
-            favicon_png: copy_png(tab.favicon_png, tab.favicon_png_len),
-        },
-        assign |state, list| {
-            state.archived_tabs = list;
             true
         }
 }
@@ -1247,8 +1311,9 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
-    /// Toggle HTML5 fullscreen for a window: GPUI hides all chrome and the
-    /// content hole fills the window; clearing restores the normal frame.
+    /// Toggle HTML5 fullscreen for a window: the chrome hides (both surfaces)
+    /// and the reported content rect fills the window; clearing restores the
+    /// normal frame.
     fn tangent_gpui_window_set_fullscreen(fullscreen: bool) => |state| {
         if state.fullscreen == fullscreen {
             return;
@@ -1277,7 +1342,9 @@ ffi_window_setter! {
     /// Restore a window's sidebar width (logical px) — used by the space-switch
     /// handoff so the target window keeps the source's layout.
     fn tangent_gpui_window_set_sidebar_width(width: f64) => |state| {
-        state.sidebar_width = gpui::px((width as f32).clamp(160.0, 420.0));
+        // Whole logical pixels (frame/sidebar.rs update_sidebar_resize): the
+        // strip and the reported page edge must be one edge.
+        state.sidebar_width = gpui::px((width as f32).round().clamp(160.0, 420.0));
         // Reflow web content to the new island after the setter releases the
         // state borrow, like `tangent_gpui_window_resized`.
         state.content_bounds_report_pending = true;
@@ -1399,7 +1466,9 @@ pub unsafe extern "C" fn tangent_gpui_window_on_frame(handle: *mut c_void) -> bo
             if !frame::prepare_window_frame(&handle) {
                 return true;
             }
-            handle.window.fire_frame()
+            // Overlay first, then the underlay if one is attached and dirty
+            //; the return is the overlay's liveness.
+            frame::fire_window_frame(&handle)
         },
     )
 }
@@ -1421,9 +1490,7 @@ pub unsafe extern "C" fn tangent_gpui_window_resized(handle: *mut c_void, width:
             }
             WindowState::report_viewport_geometry(&handle.state);
             let scale_factor = handle.window.scale_factor();
-            handle
-                .window
-                .set_size_and_scale(width, height, scale_factor);
+            frame::set_window_size_and_scale(&handle, width, height, scale_factor);
             frame::notify_window(&handle);
         },
     )
@@ -1443,9 +1510,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_scale(handle: *mut c_void, scal
                 let state = handle.state.borrow();
                 (state.width, state.height)
             };
-            handle
-                .window
-                .set_size_and_scale(width, height, scale_factor as f32);
+            frame::set_window_size_and_scale(&handle, width, height, scale_factor as f32);
         },
     )
 }
@@ -1472,7 +1537,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void,
         || (),
         || {
             if let Some(handle) = window_from(handle) {
-                handle.window.set_appearance(dark);
+                frame::set_window_appearance(&handle, dark);
             }
         },
     )
@@ -2059,37 +2124,6 @@ ffi_window_setter! {
 }
 
 ffi_window_setter! {
-    /// Show the ghost viewport: another window took this window's last tab.
-    /// `tab_uuid` is the tab's UUID string; `title` its last known title.
-    fn tangent_gpui_window_set_ghost(
-        profile_key: *const c_char,
-        tab_uuid: *const c_char,
-        title: *const c_char
-    ) => |state| {
-        if profile_key.is_null() || tab_uuid.is_null() {
-            return;
-        }
-        let Ok(tab_id) = c_str_to_string(tab_uuid).parse::<uuid::Uuid>() else {
-            return;
-        };
-        let title = if title.is_null() {
-            String::new()
-        } else {
-            c_str_to_string(title)
-        };
-        state.ghost = Some(crate::state::RemoteActiveOverlay {
-            target: crate::state::TabTarget::new(
-                crate::state::ProfileKey::new(c_str_to_string(profile_key)),
-                tab_id,
-            ),
-            title,
-            favicon_png: None,
-        });
-        true
-    }
-}
-
-ffi_window_setter! {
     /// Project DisplayedPresentation::RemoteActive, including the bitmap used
     /// by the chrome-drawn overlay card.
     fn tangent_gpui_window_set_remote_active(
@@ -2187,7 +2221,7 @@ pub unsafe extern "C" fn tangent_gpui_window_toggle_sidebar(handle: *mut c_void)
 #[unsafe(no_mangle)]
 pub extern "C" fn tangent_gpui_version() -> *const c_char {
     ffi_guard("tangent_gpui_version", ptr::null, || {
-        static VERSION: &[u8] = b"0.2.0\0";
+        static VERSION: &[u8] = b"0.11.0\0";
         VERSION.as_ptr() as *const c_char
     })
 }
@@ -2196,10 +2230,10 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0xde41_ee99_7457_87a0,
-    0xff49_981e_1efd_703f,
-    0x7b21_5857_20c8_c8c9,
-    0x6bcd_8b36_3371_3f23,
+    0x707e_dbd3_5235_ecbd,
+    0x6d0c_08c0_468e_d5bd,
+    0xf5d0_b7b2_6753_7da5,
+    0xbed3_1d55_8c80_1b44,
 ];
 
 #[cfg(test)]
@@ -2326,7 +2360,6 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 id,
                 title,
                 url,
-                favicon_url,
                 favicon_png,
                 favicon_png_len,
                 is_pinned,
@@ -2380,12 +2413,17 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 is_loading,
                 is_audible,
                 is_muted,
-            });
-            abi_struct!(ArchivedTabInfo {
-                title,
-                url,
-                favicon_png,
-                favicon_png_len,
+                can_go_back,
+                can_go_forward,
+                has_origin,
+                origin_x,
+                origin_y,
+                origin_width,
+                origin_height,
+                is_opening,
+                strip_color_rgba,
+                origin_snapshot_png,
+                origin_snapshot_png_len,
             });
             abi_struct!(ReadingListEntryInfo {
                 url,

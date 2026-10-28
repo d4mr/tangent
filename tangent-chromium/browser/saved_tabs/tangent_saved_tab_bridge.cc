@@ -368,6 +368,79 @@ std::optional<base::Uuid> TangentSavedTabBridge::AddRow(
   return node ? std::optional<base::Uuid>(node->uuid()) : std::nullopt;
 }
 
+bool TangentSavedTabBridge::DemoteFavoriteInstance(const base::Uuid& tab_id) {
+  if (!model_ || !ready() || projection_invalid_ || !tab_id.is_valid()) {
+    return false;
+  }
+  const FolderLookup root = LookupRoot();
+  const FolderLookup favorites = LookupFavoritesFolder();
+  if (root.state != LookupState::kFound ||
+      favorites.state != LookupState::kFound) {
+    return false;
+  }
+  // Fail closed on an incomplete scan or a duplicate binding across the WHOLE
+  // subtree, exactly as RowForTabId does: a stale space row claiming the same
+  // identity would also show as active, and demotion rewrites a binding. The
+  // sole match must also actually be a favourite.
+  std::vector<std::pair<const bookmarks::BookmarkNode*, bool>> matches;
+  if (!CollectTabIdMatches(root.node, tab_id, /*is_favorite=*/false,
+                           &matches) ||
+      matches.size() != 1) {
+    return false;
+  }
+  const bookmarks::BookmarkNode* node = matches.front().first;
+  if (!node->HasAncestor(favorites.node)) {
+    return false;
+  }
+  // Mint-then-demote is a transaction: the mint is only durable if the
+  // workspace demotion commits. Same suppression + completion + rollback
+  // contract as the external-identity ingress path below — the previous
+  // fire-and-forget left the row permanently unbound on any non-committed
+  // outcome.
+  if (pending_external_identity_count_++ == 0) {
+    BeginProjectionSuppression();
+  }
+  projection_invalid_ = true;
+  const std::string old_tab_uuid = tab_id.AsLowercaseString();
+  const std::string replacement =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  {
+    base::AutoReset<bool> internal_meta(&bookmark_mutation_in_progress_, true);
+    model_->SetNodeMetaInfo(node, kTabUuidKey, replacement);
+  }
+  std::string rebound;
+  if (!node->GetMetaInfo(kTabUuidKey, &rebound) || rebound != replacement) {
+    --pending_external_identity_count_;
+    projection_invalid_ = !root_was_valid_ ||
+                          pending_external_move_count_ > 0 ||
+                          pending_external_removal_count_ > 0 ||
+                          pending_external_identity_count_ > 0;
+    NotifyChanged();
+    if (pending_external_identity_count_ == 0) {
+      EndProjectionSuppression();
+    }
+    return false;
+  }
+  TangentWorkspaceService::GetInstance()->DemoteFavoriteInstances(
+      profile_key_, {old_tab_uuid},
+      base::BindOnce(
+          [](base::WeakPtr<TangentSavedTabBridge> bridge, base::Uuid node_id,
+             std::string old_tab_uuid, std::string replacement,
+             workspace::FavoriteMutationOutcome outcome) {
+            base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+                FROM_HERE,
+                base::BindOnce(
+                    &TangentSavedTabBridge::
+                        CompleteExternalFavoriteIdentityChange,
+                    bridge, node_id, std::move(old_tab_uuid),
+                    std::optional<std::string>(std::move(replacement)),
+                    outcome == workspace::FavoriteMutationOutcome::kCommitted));
+          },
+          weak_factory_.GetWeakPtr(), node->uuid(), old_tab_uuid,
+          replacement));
+  return true;
+}
+
 bool TangentSavedTabBridge::SetFavorite(const base::Uuid& space_id,
                                         const std::string& space_name,
                                         const base::Uuid& saved_id,
@@ -894,7 +967,7 @@ void TangentSavedTabBridge::BookmarkNodeRemoved(
     // barrier, but do not let the usual early return skip descendant live
     // reconciliation.
     RefreshRootValidityAndNotify();
-    TangentWorkspaceService::GetInstance()->ReconcileExternalFavoriteRemovals(
+    TangentWorkspaceService::GetInstance()->DemoteFavoriteInstances(
         profile_key_, std::move(preflight->favorite_tab_ids),
         base::BindOnce(
             [](base::WeakPtr<TangentSavedTabBridge> bridge,
@@ -1015,7 +1088,7 @@ void TangentSavedTabBridge::BookmarkNodeMoved(
       return;
     }
     if (leaves_favorites_for_ordinary_bookmarks) {
-      TangentWorkspaceService::GetInstance()->ReconcileExternalFavoriteRemovals(
+      TangentWorkspaceService::GetInstance()->DemoteFavoriteInstances(
           profile_key_, {tab_id->AsLowercaseString()},
           base::BindOnce(
               [](base::WeakPtr<TangentSavedTabBridge> bridge,
@@ -1405,7 +1478,7 @@ void TangentSavedTabBridge::BookmarkMetaInfoChanged(
     base::AutoReset<bool> internal_meta(&bookmark_mutation_in_progress_, true);
     model_->SetNodeMetaInfo(node, kTabUuidKey, *expected_tab_uuid);
   }
-  TangentWorkspaceService::GetInstance()->ReconcileExternalFavoriteRemovals(
+  TangentWorkspaceService::GetInstance()->DemoteFavoriteInstances(
       profile_key_, {old_tab_id.AsLowercaseString()},
       base::BindOnce(
           [](base::WeakPtr<TangentSavedTabBridge> bridge, base::Uuid node_id,

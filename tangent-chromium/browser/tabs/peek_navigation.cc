@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 
+#include "base/logging.h"
 #include "base/uuid.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser.h"
@@ -15,7 +16,26 @@
 #include "content/public/browser/navigation_throttle.h"
 #include "content/public/browser/navigation_throttle_registry.h"
 #include "content/public/browser/render_frame_host.h"
+#include <cmath>
+
+#include "base/memory/weak_ptr.h"
+#include "base/strings/stringprintf.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
+#include "base/values.h"
+#include "components/viz/common/frame_sinks/copy_output_result.h"
+#include "content/public/browser/host_zoom_map.h"
+#include "content/public/browser/render_widget_host_view.h"
+#include "content/public/common/isolated_world_ids.h"
+#include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "third_party/blink/public/common/page/page_zoom.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/geometry/rect_conversions.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_user_data.h"
+#include "third_party/blink/public/common/input/web_input_event.h"
+#include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/tabs/peek_trigger.h"
 #include "tangent/browser/tabs/tangent_presenter_manager.h"
@@ -32,6 +52,205 @@ namespace {
 struct QualifiedAnchor {
   workspace::PeekOpenIntent intent;
 };
+
+} // namespace
+
+// Where the last click landed inside one WebContents, in screen coordinates,
+// and what it landed ON.
+//
+// A Peek grows out of the LINK the user clicked (peek.md: the origin is the
+// link element, not the cursor). The navigation gateway cannot answer where
+// that was: a throttle sees a URL and a disposition, never an element or a
+// cursor. This observer records the facts the browser process can measure
+// around the mouse-down that precedes the navigation:
+//
+//  1. the mouse-down POINT (synchronously, from the input event);
+//  2. the clicked anchor element's RECT -- asked of the page in an isolated
+//     world (`elementFromPoint(...).closest('a[href]')`), which is the
+//     renderer's own measurement, not a size invented here; the point stays
+//     a zero-size rect until/unless the answer arrives;
+//  3. a SNAPSHOT of that rect's pixels (`RenderWidgetHostView::
+//     CopyFromSurface`, PNG) -- the link itself, which GPUI paints as the
+//     card's first frame.
+//
+// Each mouse-down starts a new serial; a late answer for an older click is
+// dropped. Screen coordinates because that is the only frame the input event
+// and every viewport agree on. The presenting view converts to its own window
+// space.
+class PeekClickOrigin
+    : public content::WebContentsUserData<PeekClickOrigin> {
+public:
+  ~PeekClickOrigin() override = default;
+
+  static void RecordMouseDown(content::WebContents *contents,
+                              const blink::WebMouseEvent &mouse) {
+    if (!contents) {
+      return;
+    }
+    CreateForWebContents(contents);
+    FromWebContents(contents)->OnMouseDown(mouse);
+  }
+
+  static std::optional<gfx::Rect> For(content::WebContents *contents) {
+    PeekClickOrigin *origin =
+        contents ? FromWebContents(contents) : nullptr;
+    return origin ? origin->last_click_in_screen_ : std::nullopt;
+  }
+
+  static const std::vector<uint8_t> *
+  SnapshotFor(content::WebContents *contents, const gfx::Rect &origin) {
+    PeekClickOrigin *click =
+        contents ? FromWebContents(contents) : nullptr;
+    if (!click || click->snapshot_png_.empty() ||
+        click->snapshot_rect_in_screen_ != origin) {
+      return nullptr;
+    }
+    return &click->snapshot_png_;
+  }
+
+private:
+  friend class content::WebContentsUserData<PeekClickOrigin>;
+  explicit PeekClickOrigin(content::WebContents *contents)
+      : content::WebContentsUserData<PeekClickOrigin>(*contents),
+        contents_(contents) {}
+
+  void OnMouseDown(const blink::WebMouseEvent &mouse) {
+    ++serial_;
+    // The held snapshot is NOT cleared here: it is keyed by its rect, so a
+    // Peek still Opening from the previous click keeps its first-frame pixels
+    // through the next mouse-down (a dismiss click, a double click) instead
+    // of losing them mid-fade. A new snapshot replaces it when one lands.
+    const gfx::Point screen_point = gfx::ToRoundedPoint(mouse.PositionInScreen());
+    last_click_in_screen_ = gfx::Rect(screen_point, gfx::Size());
+    content::RenderFrameHost *frame = contents_->GetPrimaryMainFrame();
+    content::RenderWidgetHostView *view =
+        contents_->GetRenderWidgetHostView();
+    if (!frame || !view || !frame->IsRenderFrameLive()) {
+      return;
+    }
+    // The event position is in the widget's DIP space; the page answers in
+    // CSS px of the main frame's viewport. DIP = CSS * zoom factor.
+    const double zoom = blink::ZoomLevelToZoomFactor(
+        content::HostZoomMap::GetZoomLevel(contents_));
+    if (!(zoom > 0.0)) {
+      return;
+    }
+    const gfx::PointF in_widget = mouse.PositionInWidget();
+    const double css_x = in_widget.x() / zoom;
+    const double css_y = in_widget.y() / zoom;
+    const std::u16string script = base::UTF8ToUTF16(base::StringPrintf(
+        "(function(x,y){var e=document.elementFromPoint(x,y);"
+        "var a=e&&e.closest?e.closest('a[href],area[href]'):null;"
+        "if(!a)return null;var r=a.getBoundingClientRect();"
+        "if(!(r.width>0&&r.height>0))return null;"
+        "return [r.left,r.top,r.width,r.height];})(%f,%f)",
+        css_x, css_y));
+    frame->ExecuteJavaScriptInIsolatedWorld(
+        script,
+        base::BindOnce(&PeekClickOrigin::OnAnchorRect,
+                       weak_factory_.GetWeakPtr(), serial_, zoom),
+        kIsolatedWorldId);
+  }
+
+  void OnAnchorRect(uint64_t serial, double zoom, base::Value result) {
+    if (serial != serial_ || !result.is_list() ||
+        result.GetList().size() != 4) {
+      return;
+    }
+    const auto &list = result.GetList();
+    for (const base::Value &v : list) {
+      if (!v.is_double() && !v.is_int()) {
+        return;
+      }
+    }
+    content::RenderWidgetHostView *view =
+        contents_ ? contents_->GetRenderWidgetHostView() : nullptr;
+    if (!view) {
+      return;
+    }
+    // CSS px -> DIP (widget space) -> screen.
+    const gfx::RectF css(list[0].GetDouble(), list[1].GetDouble(),
+                         list[2].GetDouble(), list[3].GetDouble());
+    gfx::RectF dip = css;
+    dip.Scale(static_cast<float>(zoom));
+    const gfx::Rect view_bounds = view->GetViewBounds();
+    // Clamp to the view: an anchor that runs off-screen snapshots what is
+    // visible, and the Peek grows from the visible part.
+    gfx::Rect in_view = gfx::ToEnclosingRect(dip);
+    in_view.Intersect(gfx::Rect(view_bounds.size()));
+    if (in_view.IsEmpty()) {
+      return;
+    }
+    gfx::Rect in_screen = in_view;
+    in_screen.Offset(view_bounds.OffsetFromOrigin());
+    last_click_in_screen_ = in_screen;
+    // The snapshot at device pixels so the first frame is crisp when GPUI
+    // scales it into the card's minimum width.
+    const float dsf = std::max(1.0f, view->GetDeviceScaleFactor());
+    const gfx::Size output(static_cast<int>(std::lround(in_view.width() * dsf)),
+                           static_cast<int>(std::lround(in_view.height() * dsf)));
+    view->CopyFromSurface(
+        in_view, output, base::Milliseconds(120),
+        base::BindOnce(&PeekClickOrigin::OnSnapshot, weak_factory_.GetWeakPtr(),
+                       serial, in_screen));
+  }
+
+  void OnSnapshot(uint64_t serial, gfx::Rect in_screen,
+                  const content::CopyFromSurfaceResult &result) {
+    if (serial != serial_) {
+      return;
+    }
+    if (!result.has_value() || result->bitmap.drawsNothing()) {
+      VLOG(1) << "tangent-diag: peek link snapshot copy failed for "
+              << in_screen.ToString();
+      return;
+    }
+    std::optional<std::vector<uint8_t>> png =
+        gfx::PNGCodec::FastEncodeBGRASkBitmap(result->bitmap,
+                                              /*discard_transparency=*/true);
+    if (!png || png->empty()) {
+      return;
+    }
+    snapshot_png_ = std::move(*png);
+    snapshot_rect_in_screen_ = in_screen;
+    // The Peek may already be Opening for this click: re-project so the
+    // first card frame can use the link's pixels.
+    TangentBrowserView::SyncPeekProjectionsToAllWindows();
+  }
+
+  // Isolated world for the one read-only hit-test; content scripts' worlds
+  // start at ISOLATED_WORLD_ID_CONTENT_END, this sits above them.
+  static constexpr int32_t kIsolatedWorldId =
+      content::ISOLATED_WORLD_ID_CONTENT_END + 7;
+
+  raw_ptr<content::WebContents> contents_;
+  uint64_t serial_ = 0;
+  std::optional<gfx::Rect> last_click_in_screen_;
+  std::vector<uint8_t> snapshot_png_;
+  gfx::Rect snapshot_rect_in_screen_;
+  base::WeakPtrFactory<PeekClickOrigin> weak_factory_{this};
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(PeekClickOrigin);
+
+void RecordPeekClickOrigin(content::WebContents *contents,
+                           const blink::WebInputEvent &event) {
+  if (event.GetType() != blink::WebInputEvent::Type::kMouseDown) {
+    return;
+  }
+  const blink::WebMouseEvent &mouse =
+      static_cast<const blink::WebMouseEvent &>(event);
+  PeekClickOrigin::RecordMouseDown(contents, mouse);
+}
+
+const std::vector<uint8_t> *
+PeekClickSnapshotFor(content::WebContents *contents,
+                     const gfx::Rect &origin_in_screen) {
+  return PeekClickOrigin::SnapshotFor(contents, origin_in_screen);
+}
+
+namespace {
 
 bool HandleNavigationFromPeek(content::WebContents *source,
                               const GURL &destination,
@@ -56,6 +275,7 @@ bool HandleNavigationFromPeek(content::WebContents *source,
   const std::optional<TangentPresenterManager::PeekHostBinding> binding =
       TangentPresenterManager::GetInstance()->PeekHostFor(browser);
   if (!binding || !source || source->IsBeingDestroyed()) {
+    VLOG(1) << "tangent-diag: navigation from unbound peek host consumed";
     return true;
   }
   TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
@@ -69,6 +289,7 @@ bool HandleNavigationFromPeek(content::WebContents *source,
       record->peek_host_incarnation != binding->handle || !peek_id ||
       !peek_id->is_valid() ||
       record->peek_tab_id.value() != peek_id->AsLowercaseString()) {
+    VLOG(1) << "tangent-diag: navigation from stale peek binding consumed";
     return true;
   }
   const workspace::ViewportRecord *viewport =
@@ -87,9 +308,10 @@ bool HandleNavigationFromPeek(content::WebContents *source,
   request.destination = destination;
   request.route_to_committed_space = !ordinary_primary_target_blank;
   request.foreground = disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB;
-  if (request.route_to_committed_space && space && space->host) {
+  // The coordinator resolves (or lazily prepares) the space's host itself;
+  // shipping a host snapshot here only recreated the hostless drop.
+  if (request.route_to_committed_space && space) {
     request.destination_space_id = space->id;
-    request.destination_host = space->host;
   }
   service->TryNavigatePeekNow(std::move(request));
   return true;
@@ -170,7 +392,8 @@ QualifyAnchor(content::WebContents *source, const GURL &destination,
   return QualifiedAnchor{workspace::PeekOpenIntent{
       placement->viewport_id, profile_key,
       workspace::SavedId(exact_row->saved_id.AsLowercaseString()),
-      anchor_tab_id, std::move(evidence)}};
+      anchor_tab_id, std::move(evidence),
+      PeekClickOrigin::For(source)}};
 }
 
 class PeekNavigationThrottle final : public content::NavigationThrottle {
@@ -192,9 +415,16 @@ public:
         handle->StartedWithTransientActivation(),
         handle->WasStartedFromContextMenu(), handle->IsFormSubmission(),
         /*declarative_target_blank=*/false, PeekTriggerDecision::kOpenPeek);
-    if (qualified && TangentWorkspaceService::GetInstance()->TryOpenPeekNow(
-                         std::move(qualified->intent))) {
-      return CANCEL_AND_IGNORE;
+    if (qualified) {
+      if (TangentWorkspaceService::GetInstance()->TryOpenPeekNow(
+              std::move(qualified->intent))) {
+        return CANCEL_AND_IGNORE;
+      }
+      // Busy coordinator: the navigation proceeds normally in the favourite
+      // itself — visible, but it moves the favourite off its row's site and
+      // disables the trigger until it returns. Loud so the drop is traceable.
+      VLOG(1) << "tangent-diag: peek trigger declined (coordinator busy); "
+                 "navigation proceeds in the favourite";
     }
 
     // Same-site renderer link clicks install an immutable redirect guard.
@@ -251,6 +481,44 @@ void MaybeAddPeekNavigationThrottle(
   registry.AddThrottle(std::make_unique<PeekNavigationThrottle>(registry));
 }
 
+namespace {
+
+// The viewport currently displaying `source` as its favourite, when `source`
+// is a favourites-host tab. Structural only — no trigger classification —
+// so it answers for every navigation the trigger declines.
+std::optional<workspace::ViewportId>
+DisplayedFavoriteViewport(content::WebContents *source) {
+  if (!source || source->IsBeingDestroyed()) {
+    return std::nullopt;
+  }
+  const base::Uuid *anchor_uuid = TangentTabId::Get(source);
+  tabs::TabInterface *tab = tabs::TabInterface::MaybeGetFromContents(source);
+  BrowserWindowInterface *owner =
+      tab ? tab->GetBrowserWindowInterface() : nullptr;
+  Browser *host = owner ? owner->GetBrowserForMigrationOnly() : nullptr;
+  const InternalBrowserInfo *host_info =
+      host ? GetInternalBrowserInfo(host->session_id().id()) : nullptr;
+  Profile *profile = Profile::FromBrowserContext(source->GetBrowserContext());
+  if (!profile || !profile->IsRegularProfile() || !anchor_uuid ||
+      !anchor_uuid->is_valid() || !host_info ||
+      host_info->role != InternalBrowserRole::kFavoritesHost) {
+    return std::nullopt;
+  }
+  TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
+  const workspace::ProfileScopedAnchor anchor{
+      workspace::ProfileKey(ProfileRuntimeKey(profile)),
+      workspace::TabId(anchor_uuid->AsLowercaseString())};
+  const std::optional<workspace::PeekPlacement> placement =
+      service->state().PlacementForPeek(anchor);
+  if (!placement ||
+      service->DisplayedContents(placement->viewport_id.value()) != source) {
+    return std::nullopt;
+  }
+  return placement->viewport_id;
+}
+
+} // namespace
+
 bool MaybeOpenPeekForNewWindow(content::RenderFrameHost *opener,
                                const GURL &destination,
                                WindowOpenDisposition disposition,
@@ -271,8 +539,26 @@ bool MaybeOpenPeekForNewWindow(content::RenderFrameHost *opener,
                     has_transient_user_activation, /*from_context_menu=*/false,
                     is_form_submission, /*declarative_target_blank=*/true,
                     PeekTriggerDecision::kOpenPeek);
-  return qualified && TangentWorkspaceService::GetInstance()->TryOpenPeekNow(
-                          std::move(qualified->intent));
+  if (qualified && TangentWorkspaceService::GetInstance()->TryOpenPeekNow(
+                       std::move(qualified->intent))) {
+    return true;
+  }
+  // Non-trigger (or busy-declined) new-window navigation from a displayed
+  // favourite. Letting Chromium proceed "normally" creates the tab inside the
+  // headless favourites host, where it is hidden and the click vanishes: route
+  // it into the viewport's committed space instead.
+  if (const std::optional<workspace::ViewportId> viewport =
+          DisplayedFavoriteViewport(source)) {
+    if (destination.is_valid()) {
+      VLOG(1) << "tangent-diag: favourites new-window fallthrough routed to "
+                 "committed space";
+      TangentWorkspaceService::GetInstance()->OpenFavoriteFallthroughTab(
+          *viewport, destination,
+          disposition != WindowOpenDisposition::NEW_BACKGROUND_TAB);
+      return true;
+    }
+  }
+  return false;
 }
 
 } // namespace tangent

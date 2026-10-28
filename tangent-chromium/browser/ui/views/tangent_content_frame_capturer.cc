@@ -65,6 +65,7 @@ void TangentContentFrameCapturer::Start(content::WebContents* contents) {
     capturer_.reset();
     return;
   }
+  capture_size_ = size_in_pixels;
   capturer_->SetResolutionConstraints(size_in_pixels, size_in_pixels,
                                       /*use_fixed_aspect_ratio=*/false);
   capturer_->SetAutoThrottlingEnabled(false);
@@ -82,6 +83,28 @@ void TangentContentFrameCapturer::Start(content::WebContents* contents) {
                    viz::mojom::BufferFormatPreference::kPreferMappableSharedImage);
   VLOG(1) << "Tangent content-frame capture started at "
           << size_in_pixels.ToString();
+}
+
+void TangentContentFrameCapturer::UpdateCaptureSize(
+    content::WebContents* contents) {
+  if (!capturer_ || !contents) {
+    return;
+  }
+  content::RenderWidgetHostView* view = contents->GetRenderWidgetHostView();
+  if (!view) {
+    return;
+  }
+  const gfx::Size size_in_pixels = gfx::ScaleToCeiledSize(
+      view->GetViewBounds().size(), view->GetDeviceScaleFactor());
+  if (size_in_pixels.IsEmpty() || size_in_pixels == capture_size_) {
+    return;
+  }
+  // Re-pin the LIVE capturer: Stop()/Start() would drop the current frame and
+  // flicker the overlay, while a buffer pinned only at Start() would letterbox
+  // every frame after a resize.
+  capture_size_ = size_in_pixels;
+  capturer_->SetResolutionConstraints(size_in_pixels, size_in_pixels,
+                                      /*use_fixed_aspect_ratio=*/false);
 }
 
 void TangentContentFrameCapturer::Stop() {

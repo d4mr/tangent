@@ -224,12 +224,26 @@ pub type PeekBoundsCallback = extern "C" fn(
     corner_radius: i32,
 );
 
+/// Matches `TangentPeekPresentationCallback`: the Peek's LIVE presentation
+/// facts for the host's native layer effects. The chrome owns the clocks and
+/// reports; the host applies and never interprets.
+pub type PeekPresentationCallback = extern "C" fn(
+    user_data: *mut c_void,
+    recede: f32,
+    scrim_argb: u32,
+    reveal_x: i32,
+    reveal_y: i32,
+    reveal_width: i32,
+    reveal_height: i32,
+    snapshot_alpha: f32,
+    plate_argb: u32,
+);
+
 #[derive(Clone, Debug)]
 pub struct Tab {
     pub key: TabKey,
     pub title: String,
     pub url: String,
-    pub favicon_url: Option<String>,
     /// Favicon PNG bytes, pushed as a bitmap over FFI: the chrome never fetches
     /// one itself. None when the host has no favicon yet.
     pub favicon_png: Option<Arc<Vec<u8>>>,
@@ -337,6 +351,28 @@ pub struct PeekSnapshot {
     pub is_loading: bool,
     pub is_audible: bool,
     pub is_muted: bool,
+    /// The Peek's OWN navigation history, for its bar.
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    /// The clicked element's rect in window-logical px: where this Peek grows
+    /// from. `None` when the host had no element to report, in which case the
+    /// Peek grows from its own settled rect.
+    pub origin: Option<ViewportRect>,
+    /// Still OPENING: no native page is attached below the card's page area
+    /// yet, so the frame paints an opaque placeholder there.
+    pub is_opening: bool,
+    /// The Peek PAGE's strip colour (host-derived exactly like
+    /// [`WindowState::url_bar_color`]; `None` = unknown -> neutral
+    /// viewport-top tone). The Peek bar is the page card's cap.
+    pub strip_color: Option<gpui::Hsla>,
+    /// PNG of the clicked LINK element's pixels at mouse-down: the card's first
+    /// frame, painted darkened and scaled to the card's width, then faded out,
+    /// by the frame only while [`Self::is_opening`] (no native Peek page exists
+    /// yet), and by the host's Peek page LAYER at the frame's reported alpha
+    /// from the attach on. `None` when the host had none (no link under the
+    /// click, or the capture had not landed for this projection yet). When
+    /// present, [`Self::origin`] is that element's rect.
+    pub origin_snapshot: Option<Arc<Vec<u8>>>,
 }
 
 /// One visible row of a space's Saved section after applying the per-window
@@ -418,13 +454,6 @@ pub struct ExtensionAction {
     /// Chromium ToolbarActionsModel pin state. Pinned actions also render in
     /// the URL strip; the extensions menu remains the complete action list.
     pub pinned: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct ArchivedTab {
-    pub title: String,
-    pub url: String,
-    pub favicon_png: Option<Arc<Vec<u8>>>,
 }
 
 /// An entry in the profile's Reading List (Chromium's synced ReadingListModel,
@@ -709,9 +738,6 @@ pub struct WindowState {
     /// Saved tabs for this window's profile (all its spaces; the sidebar
     /// filters to `active_space_id`).
     pub saved_tabs: Vec<SavedTab>,
-    /// Archived tabs for this window's active space (host-pushed), reopenable
-    /// from the command palette.
-    pub archived_tabs: Vec<ArchivedTab>,
     /// Extension toolbar actions for this window's active tab (host-pushed).
     pub extension_actions: Vec<ExtensionAction>,
     /// Active tab's zoom percent (host-pushed). 100 = default (no indicator).
@@ -851,12 +877,19 @@ pub struct WindowState {
     /// Attached Peek detail for this viewport. Parked and Opening Peeks are
     /// absent while their row badges remain.
     pub peek: Option<PeekSnapshot>,
+    /// How far the content island has receded to sit a Peek above it: 0.0 is
+    /// flush with the frame gutters, 1.0 is fully receded. The frame's Peek
+    /// clock writes it; `content_island_rect` is the only reader. It is
+    /// presentation state in the same sense as `sidebar_transition_width` —
+    /// an in-flight animation value, not a host-pushed fact.
+    pub peek_recede: f32,
     /// True when this window has zero tabs under the no-NTP model (host pushes
     /// it via `tangent_gpui_window_set_empty`). The Landing page reads it;
     /// the modal palette remains an independent transient surface.
     pub empty_state: bool,
     /// HTML5 fullscreen on the active/transplanted tab: the chrome hides
-    /// and the content hole fills the whole window.
+    /// (overlay and underlay) and the reported content rect fills the whole
+    /// window.
     pub fullscreen: bool,
     pub download: Option<DownloadStatus>,
     /// Mini-player directly above the fixed spaces rail.
@@ -872,6 +905,9 @@ pub struct WindowState {
     pub event_callback: Option<EventCallback>,
     pub content_bounds_callback: Option<ContentBoundsCallback>,
     pub peek_bounds_callback: Option<PeekBoundsCallback>,
+    /// Live Peek presentation reporter (recede / scrim / reveal). Installed by
+    /// the host; fired from the frame's animation ticks.
+    pub peek_presentation_callback: Option<PeekPresentationCallback>,
     pub content_bounds_report_pending: bool,
 }
 
@@ -888,7 +924,6 @@ impl WindowState {
             sealed_space: None,
             tabs: Vec::new(),
             saved_tabs: Vec::new(),
-            archived_tabs: Vec::new(),
             extension_actions: Vec::new(),
             zoom_percent: 100,
             local_hour: 255,
@@ -930,6 +965,7 @@ impl WindowState {
             scroll_is_momentum: false,
             ghost: None,
             peek: None,
+            peek_recede: 0.0,
             empty_state: false,
             fullscreen: false,
             download: None,
@@ -942,6 +978,7 @@ impl WindowState {
             event_callback,
             content_bounds_callback,
             peek_bounds_callback: None,
+            peek_presentation_callback: None,
             content_bounds_report_pending: false,
         }
     }
@@ -1275,6 +1312,10 @@ impl WindowState {
             let bounds = if state.fullscreen_hides_chrome() {
                 (0, 0, state.width as i32, state.height as i32, 0)
             } else {
+                // ALWAYS the flush island: a Peek never
+                // moves this report — the host shrinks the page by a native
+                // layer transform from the per-tick presentation report, so
+                // the placement stays one rect per viewport geometry.
                 let (x, y, width, height) = content_hole_rect(
                     state.width as f32,
                     state.height as f32,
@@ -1286,6 +1327,48 @@ impl WindowState {
         };
         let (callback, user_data, (x, y, width, height, corner_radius)) = payload;
         callback(user_data, x, y, width, height, corner_radius);
+    }
+
+    /// Emit the Peek's live presentation facts to the host
+    /// without retaining a RefCell borrow across the host callback. The
+    /// CALLER (the frame's render path, which owns the recede and growth
+    /// clocks — `BrowserFrame::render`, the one report site) decides the
+    /// values; this is only the borrow-safe gateway. `reveal` is the Peek
+    /// page's currently presented rect, or `None` for none (no Peek page);
+    /// `snapshot_alpha` the link snapshot's opacity over it (0 = none);
+    /// `plate_argb` the opaque plate under the page / snapshot this tick
+    /// (`frame::peek_plate_color`, packed `0xAARRGGBB`).
+    /// Returns whether a callback was installed and called, so the caller's
+    /// change detector only advances on a real delivery.
+    pub fn report_peek_presentation(
+        state: &Rc<RefCell<Self>>,
+        recede: f32,
+        scrim_argb: u32,
+        reveal: Option<(i32, i32, i32, i32)>,
+        snapshot_alpha: f32,
+        plate_argb: u32,
+    ) -> bool {
+        let payload = {
+            let state = state.borrow();
+            let Some(callback) = state.peek_presentation_callback else {
+                return false;
+            };
+            (callback, state.user_data)
+        };
+        let (callback, user_data) = payload;
+        let (x, y, w, h) = reveal.unwrap_or((0, 0, 0, 0));
+        callback(
+            user_data,
+            recede.clamp(0.0, 1.0),
+            scrim_argb,
+            x,
+            y,
+            w,
+            h,
+            snapshot_alpha.clamp(0.0, 1.0),
+            plate_argb,
+        );
+        true
     }
 
     /// Report the unconditional chrome-owned viewport Peek rectangle without
@@ -1302,36 +1385,74 @@ impl WindowState {
         callback(user_data, x, y, width, height, corner_radius);
     }
 
-    /// One geometry source for both GPUI paint and the native attachment.
-    pub fn peek_overlay_rect(&self) -> ViewportRect {
-        let (content_x, content_y, content_width, content_height) =
-            if self.fullscreen_hides_chrome() {
-                (0, 0, self.width as i32, self.height as i32)
-            } else {
-                content_hole_rect(
-                    self.width as f32,
-                    self.height as f32,
-                    self.effective_sidebar_width().into(),
-                )
-            };
-        let inset = 18;
-        let max_width = (content_width - inset * 2).max(0);
-        let width = (max_width as f32 * 0.72).round() as i32;
-        let height = ((content_height - inset * 2).max(0) as f32 * 0.72).round() as i32;
+    /// The Peek CARD: its chrome strip and its page, the rect the chrome paints
+    /// and hit-tests. [`WindowState::peek_overlay_rect`] is the page part
+    /// alone, the same chrome/page split the island already has, and for the
+    /// same reason. A single rect serving both would put the native web view
+    /// under the Peek's own chrome bar, hiding the top of every previewed page.
+    ///
+    /// A Peek spans the UNSHRUNK (flush) island, the frame's top gutter to its
+    /// bottom gutter, at [`PEEK_WIDTH_FRACTION`] of the island's width, centred
+    /// ([`island_edges`] at recede 0.0). That is the whole point of the recede:
+    /// the ORIGINAL window shrinks so the Peek can stand at the original
+    /// height, visibly a different thing from the window behind it. The
+    /// window's receded strip passes under the card's bar and page; nothing of
+    /// it shows because the Peek page is a native layer ABOVE the overlay and
+    /// the card's bar is opaque overlay paint above the strip.
+    ///
+    /// This is always the SETTLED rect, never the in-flight one: reporting the
+    /// growing rect would resize a live `WebContents` view on every frame of
+    /// the open animation. The growth is the chrome's paint of the card plus
+    /// the host's layer transform of the page (the presentation report).
+    pub fn peek_card_rect(&self) -> ViewportRect {
+        if self.fullscreen_hides_chrome() {
+            let width = (self.width as f32 * PEEK_WIDTH_FRACTION).round() as i32;
+            return (
+                ((self.width as i32 - width) / 2).max(0),
+                0,
+                width,
+                self.height as i32,
+                14,
+            );
+        }
+        let (left, top, right, bottom) = island_edges(
+            self.width as f32,
+            self.height as f32,
+            self.effective_sidebar_width().into(),
+            0.0,
+        );
+        let island_width = (right - left).max(0.0);
+        let width = (island_width * PEEK_WIDTH_FRACTION).round();
         (
-            content_x + (content_width - width) / 2,
-            content_y + (content_height - height) / 2,
-            width,
-            height,
+            (left + (island_width - width) / 2.0).round() as i32,
+            top.round() as i32,
+            width as i32,
+            (bottom - top).max(0.0).round() as i32,
             14,
         )
+    }
+
+    /// One geometry source for both the chrome's paint and the native
+    /// attachment: the Peek's PAGE rect, which is its card minus the bar
+    /// painted across the top, [`PEEK_BAR_HEIGHT`]: the bare [`TOP_BAR_HEIGHT`]
+    /// strip with NO frame gutter (the card's top edge IS its nav bar). A
+    /// shorter inset here attaches the native view under the bar's bottom rows.
+    ///
+    /// This is always the SETTLED rect, never the in-flight one. An attached
+    /// Peek is fully receded by definition, and reporting the growing rect
+    /// would resize a live `WebContents` view on every frame of the open
+    /// animation. The growth is paint over this rect instead.
+    pub fn peek_overlay_rect(&self) -> ViewportRect {
+        let bar_box = PEEK_BAR_HEIGHT as i32;
+        let (x, y, width, height, radius) = self.peek_card_rect();
+        (x, y + bar_box, width, (height - bar_box).max(0), radius)
     }
 
     /// True when a window-space point falls inside this viewport's Peek
     /// rectangle. Clicking an INERT AREA OUTSIDE a Peek dismisses it; a click
     /// inside is the Peek's own surface and must never dismiss it.
     pub fn point_is_inside_peek_overlay(&self, x: f32, y: f32) -> bool {
-        let (left, top, width, height, _) = self.peek_overlay_rect();
+        let (left, top, width, height, _) = self.peek_card_rect();
         x >= left as f32
             && x < (left + width) as f32
             && y >= top as f32
@@ -1343,6 +1464,7 @@ impl WindowState {
         self.event_callback = None;
         self.content_bounds_callback = None;
         self.peek_bounds_callback = None;
+        self.peek_presentation_callback = None;
         self.peek = None;
         self.user_data = std::ptr::null_mut();
     }
@@ -1364,7 +1486,6 @@ mod sealed_window_tests {
             key: TabKey::new(foreign.clone(), Uuid::from_u128(0xA1)),
             title: "foreign live tab".into(),
             url: "https://foreign.test".into(),
-            favicon_url: None,
             favicon_png: None,
             is_pinned: false,
             is_loading: false,
@@ -1754,37 +1875,92 @@ mod space_draft_layout_tests {
     }
 }
 
+/// A Peek never moves this rect. The recede is a presentation fact the host
+/// applies as a native layer transform on the placed page, driven per tick by
+/// `WindowState::report_peek_presentation`; threading it through here would
+/// resize the native page view on every frame. One rect per viewport geometry.
+///
 /// Rounding rule: FLOOR the origin, CEIL the far edges, so the integer rect
-/// always COVERS the frame's real (fractional) island rect. The web view
-/// sits BEHIND the GPUI layer and every frame region around the island is
-/// painted opaque, so overhang is invisible — but a gap is not: the hole is
-/// transparent, and any sliver of it the web view doesn't cover shows the
-/// bare window background as a hard-edged dark band. Plain `as i32`
-/// truncation did exactly that whenever the sidebar width was fractional
-/// (drag/animation set it from raw mouse x): e.g. sidebar 220.5 in a 1440
-/// window truncated x to 220 AND width to 1211, parking the web view's right
-/// edge at 1431 while the frame's right gutter starts at 1432 — a 1px
-/// uncovered transparent column reading as a black vertical line between
-/// page and frame.
+/// always COVERS the frame's real (fractional) island rect. The page sits
+/// between the underlay's frame fill and this overlay's chrome; the top edge's
+/// floor is what tucks the page UNDER the opaque URL strip the overlay paints
+/// above it, so no seam of underlay plate shows between strip and page on
+/// fractional sidebar/window geometry. The same outward rounding on the other
+/// three edges keeps the page flush to the plate's edges rather than a
+/// sub-pixel inside them.
 pub(crate) fn content_hole_rect(
     window_width: f32,
     window_height: f32,
     sidebar_width: f32,
 ) -> (i32, i32, i32, i32) {
-    let top_bar_height = 36.0_f32;
-    let edge_padding = 8.0_f32;
+    let (left, top, right, bottom) = island_edges(window_width, window_height, sidebar_width, 0.0);
     // The strip is the island's top section: content starts below frame
-    // gutter + strip (integer by construction, so floor is exact).
-    let content_top = edge_padding + top_bar_height;
+    // gutter + strip.
+    let content_top = (top + TOP_BAR_HEIGHT).floor();
 
-    let x = sidebar_width.floor();
-    let right = (window_width - edge_padding).ceil().max(x);
-    let bottom = (window_height - edge_padding).ceil().max(content_top);
+    let x = left.floor();
+    let right = right.ceil().max(x);
+    let bottom = bottom.ceil().max(content_top);
     (
         x as i32,
         content_top as i32,
         (right - x) as i32,
         (bottom - content_top) as i32,
+    )
+}
+
+/// The top bar strip's height, in logical px.
+///
+/// One source of truth for every consumer: `FrameMetrics::top_bar_height`
+/// (the overlay's window bar and the Peek card's bar), [`content_hole_rect`]
+/// (the reported page placement's top), and [`PEEK_BAR_HEIGHT`].
+pub(crate) const TOP_BAR_HEIGHT: f32 = 36.0;
+
+/// The Peek card's bar height: the bare strip, NO frame gutter, exactly the
+/// window strip's height; the card's top edge IS its nav bar. Every Peek-page
+/// consumer subtracts exactly this from the card:
+/// [`WindowState::peek_overlay_rect`] (the attached Peek page),
+/// `frame::peek_presented_rect` (its presented rect) and the painted bar. A
+/// drift here skews the Peek's page placement, presentation and paint together.
+pub(crate) const PEEK_BAR_HEIGHT: f32 = TOP_BAR_HEIGHT;
+
+pub(crate) const EDGE_PADDING: f32 = 8.0;
+
+/// How far each island edge moves in at full Peek recede, in logical px.
+///
+/// The chrome (the overlay's strip, the underlay's plate) INSETS by this value
+/// at the live recede; the host applies the matching scale, uniform about the
+/// card's centre, as a layer transform on the placed page, so the three
+/// coincide at every tick.
+pub(crate) const PEEK_RECEDE_INSET: f32 = 9.0;
+
+/// The share of the island's width a Peek occupies.
+const PEEK_WIDTH_FRACTION: f32 = 0.813;
+
+/// The island's own float rect as `(left, top, right, bottom)` at a given
+/// recede (0.0 flush, 1.0 fully receded).
+///
+/// Every consumer derives from this one function, and the recede splits by
+/// consumer, by rule: the CHROME (the overlay's URL strip and the underlay's
+/// island plate) follows the LIVE recede; the REPORTED placement
+/// ([`content_hole_rect`]) is pinned at recede 0 (the host transforms the
+/// placed page by the live value from the per-tick presentation report, so the
+/// page and the chrome coincide without a geometry republish); and the Peek
+/// card is pinned at recede 0 too (it spans the UNSHRUNK island,
+/// [`WindowState::peek_card_rect`]). The strip the page vacates while receded
+/// is simply the underlay's frame fill showing.
+pub(crate) fn island_edges(
+    window_width: f32,
+    window_height: f32,
+    sidebar_width: f32,
+    recede: f32,
+) -> (f32, f32, f32, f32) {
+    let inset = PEEK_RECEDE_INSET * recede.clamp(0.0, 1.0);
+    (
+        sidebar_width + inset,
+        EDGE_PADDING + inset,
+        window_width - EDGE_PADDING - inset,
+        window_height - EDGE_PADDING - inset,
     )
 }
 
@@ -1799,13 +1975,13 @@ mod content_hole_rect_tests {
         assert_eq!((x, y, w, h), (240, 44, 1192, 848));
     }
 
-    /// Regression: a fractional
-    /// sidebar width must never leave the reported rect short of the frame's
-    /// island edges — the uncovered transparent sliver shows the window
-    /// background as a hard black line. The rect may overhang (covered by
-    /// opaque frame paint); it must never undershoot.
+    /// A fractional sidebar width must never leave the reported rect short
+    /// of the frame's island edges: the page tucks under the overlay's strip
+    /// and meets the underlay plate's edges flush, never a sub-pixel inside
+    /// them (a seam of plate between page and frame). The rect may overhang
+    /// outward; it must never undershoot.
     #[test]
-    fn fractional_sidebar_never_uncovers_the_hole() {
+    fn fractional_sidebar_never_undershoots_the_island() {
         let (w_win, h_win) = (1440.0_f32, 900.0_f32);
         for sidebar in [160.25, 220.5, 239.75, 300.9] {
             let (x, y, w, h) = content_hole_rect(w_win, h_win, sidebar);
@@ -1842,6 +2018,90 @@ mod content_hole_rect_tests {
         let (_, _, w, h) = content_hole_rect(10.0, 10.0, 240.0);
         assert!(w >= 0);
         assert!(h >= 0);
+    }
+
+    /// The recede moves all four island edges inward by the same amount, and
+    /// nothing at all at rest. The left edge counts: it is the seam against the
+    /// sidebar.
+    #[test]
+    fn recede_insets_every_island_edge_and_rest_insets_none() {
+        use super::{PEEK_RECEDE_INSET, island_edges};
+        let flush = island_edges(1440.0, 900.0, 240.0, 0.0);
+        assert_eq!(flush, (240.0, 8.0, 1432.0, 892.0));
+
+        let receded = island_edges(1440.0, 900.0, 240.0, 1.0);
+        assert_eq!(
+            receded,
+            (
+                240.0 + PEEK_RECEDE_INSET,
+                8.0 + PEEK_RECEDE_INSET,
+                1432.0 - PEEK_RECEDE_INSET,
+                892.0 - PEEK_RECEDE_INSET,
+            )
+        );
+
+        // Partway is partway, on every edge — otherwise the animation would
+        // slide one edge while another jumped at the end.
+        let half = island_edges(1440.0, 900.0, 240.0, 0.5);
+        assert_eq!(half.0 - flush.0, PEEK_RECEDE_INSET / 2.0);
+        assert_eq!(half.1 - flush.1, PEEK_RECEDE_INSET / 2.0);
+        assert_eq!(flush.2 - half.2, PEEK_RECEDE_INSET / 2.0);
+        assert_eq!(flush.3 - half.3, PEEK_RECEDE_INSET / 2.0);
+    }
+
+    /// The reported placement is recede-INVARIANT by rule (the recede is a
+    /// native transform of the placed page), and because a receding island only
+    /// moves INWARD, the pinned flush rect contains the underlay's plate (the
+    /// chrome at the live recede) at every recede: the transformed page never
+    /// has to reach outside its placement.
+    #[test]
+    fn the_reported_placement_contains_the_plate_at_every_recede() {
+        use super::{TOP_BAR_HEIGHT, island_edges};
+        let (w_win, h_win) = (1440.0_f32, 900.0_f32);
+        for sidebar in [160.25_f32, 220.5, 239.75, 300.9] {
+            let (x, y, w, h) = content_hole_rect(w_win, h_win, sidebar);
+            for recede in [0.0_f32, 0.1, 0.37, 0.5, 0.9, 1.0] {
+                let (left, top, right, bottom) = island_edges(w_win, h_win, sidebar, recede);
+                assert!(
+                    x as f32 <= left,
+                    "sidebar {sidebar} recede {recede}: x {x} uncovers left {left}"
+                );
+                assert!(
+                    y as f32 <= top + TOP_BAR_HEIGHT,
+                    "sidebar {sidebar} recede {recede}: y {y} uncovers the strip seam"
+                );
+                assert!(
+                    (x + w) as f32 >= right,
+                    "sidebar {sidebar} recede {recede}: right {} short of {right}",
+                    x + w
+                );
+                assert!(
+                    (y + h) as f32 >= bottom,
+                    "sidebar {sidebar} recede {recede}: bottom {} short of {bottom}",
+                    y + h
+                );
+            }
+        }
+    }
+
+    /// A recede out of range cannot inflate the island past its gutters or
+    /// invert it — the clock that writes it may overshoot (the open animation
+    /// is a spring, and springs overshoot).
+    #[test]
+    fn out_of_range_recede_clamps_instead_of_inverting() {
+        use super::{PEEK_RECEDE_INSET, island_edges};
+        assert_eq!(
+            island_edges(1440.0, 900.0, 240.0, -0.4),
+            island_edges(1440.0, 900.0, 240.0, 0.0)
+        );
+        assert_eq!(
+            island_edges(1440.0, 900.0, 240.0, 1.6),
+            island_edges(1440.0, 900.0, 240.0, 1.0)
+        );
+        // And the clamp is the only thing holding that: an unclamped 1.6 would
+        // push each edge half again as far as the design allows.
+        let over = 1.6_f32 * PEEK_RECEDE_INSET;
+        assert!(over > PEEK_RECEDE_INSET);
     }
 }
 
@@ -1887,7 +2147,6 @@ mod today_section_tests {
             key: TabKey::new(profile, Uuid::from_u128(id)),
             title: String::new(),
             url: String::new(),
-            favicon_url: None,
             favicon_png: None,
             is_pinned: false,
             is_loading: false,
@@ -2342,7 +2601,6 @@ mod incognito_seal_tests {
             key: TabKey::new(ProfileKey::new("sealed-profile"), Uuid::from_u128(id)),
             title: "secret".into(),
             url: "https://private.example/".into(),
-            favicon_url: None,
             favicon_png: Some(Arc::new(vec![1, 2, 3])),
             is_pinned: false,
             is_loading: false,
@@ -2436,9 +2694,102 @@ mod peek_geometry_tests {
 
         WindowState::report_peek_bounds(&state);
 
+        // The FLUSH island of a 900x700 window with the default sidebar is
+        // (200, 8)-(892, 692); 81.3% of its 692px width is 563, centred at
+        // 265. The card spans that island top-to-bottom, and what is REPORTED
+        //      is the page rect below the card's own bar ([`PEEK_BAR_HEIGHT`] =
+        //      the bare 36px strip, no gutter): top 8 + 36 = 44, height 684 -
+        //      36 = 648.
         REPORTS.with(|reports| {
-            assert_eq!(*reports.borrow(), vec![(310, 147, 472, 441, 14)]);
+            assert_eq!(*reports.borrow(), vec![(265, 44, 563, 648, 14)]);
         });
+    }
+
+    #[test]
+    fn the_reported_page_starts_below_the_chrome_the_card_paints() {
+        let state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
+        let (card_x, card_y, card_w, card_h, card_r) = state.peek_card_rect();
+        let (page_x, page_y, page_w, page_h, page_r) = state.peek_overlay_rect();
+
+        assert_eq!((page_x, page_w, page_r), (card_x, card_w, card_r));
+        assert_eq!(page_y - card_y, PEEK_BAR_HEIGHT as i32);
+        assert_eq!(page_y + page_h, card_y + card_h);
+        assert!(page_h < card_h);
+
+        // And the dismiss hit test follows the CARD, not the page: a click on
+        // the Peek's chrome strip is a click on the Peek.
+        assert!(state.point_is_inside_peek_overlay(card_x as f32 + 1.0, card_y as f32 + 1.0));
+    }
+
+    /// The card spans the FLUSH (unshrunk) island, its top on the frame's top
+    /// gutter and its bottom on the bottom gutter: the ORIGINAL window shrinks
+    /// so the Peek can stand at the original height. The receded strip and the
+    /// receded gutter both pass under the card; the Peek page is a native layer
+    /// above the overlay, so nothing of them shows inside the card. The frame's
+    /// own gutter (0..flush top) stays clear of the card: the loading pill
+    /// lives there, fixed.
+    #[test]
+    fn the_card_spans_the_flush_island() {
+        let state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
+        let (_, flush_top, _, flush_bottom) =
+            island_edges(900.0, 700.0, state.effective_sidebar_width().into(), 0.0);
+        let (_, receded_top, _, _) =
+            island_edges(900.0, 700.0, state.effective_sidebar_width().into(), 1.0);
+        let (_, card_y, _, card_h, _) = state.peek_card_rect();
+        let (_, page_y, _, _, _) = state.peek_overlay_rect();
+
+        assert_eq!(card_y as f32, flush_top);
+        assert_eq!((card_y + card_h) as f32, flush_bottom);
+        assert_eq!(page_y as f32, flush_top + TOP_BAR_HEIGHT);
+        // The card stands ABOVE the receded strip's top: the window visibly
+        // shrank under it (and the card's top never enters the frame gutter,
+        // where the loading pill is).
+        assert!((card_y as f32) < receded_top);
+        assert!((card_y as f32) >= EDGE_PADDING);
+    }
+
+    /// Neither reported rect follows the recede, animated or snapped. The
+    /// placement is the flush island and the Peek rect is pinned to the
+    /// unshrunk island: the host transforms the placed page by the live value
+    /// from the presentation report, so threading the recede through either
+    /// report would resize a live `WebContents` view.
+    #[test]
+    fn neither_reported_rect_follows_the_in_flight_recede() {
+        REPORTS.with(|reports| reports.borrow_mut().clear());
+        let state = Rc::new(RefCell::new(WindowState::new(
+            900.0,
+            700.0,
+            std::ptr::null_mut(),
+            None,
+            Some(capture),
+        )));
+        let settled = state.borrow().peek_overlay_rect();
+
+        for recede in [0.0_f32, 0.25, 0.5, 1.0] {
+            state.borrow_mut().peek_recede = recede;
+            assert_eq!(
+                state.borrow().peek_overlay_rect(),
+                settled,
+                "recede {recede} moved the settled Peek rect"
+            );
+            WindowState::report_content_bounds(&state);
+        }
+        REPORTS.with(|reports| {
+            let reports = reports.borrow();
+            assert_eq!(reports.len(), 4);
+            assert!(
+                reports.iter().all(|report| report == &reports[0]),
+                "the reported content placement moved with the recede: {reports:?}"
+            );
+        });
+
+        // The recede proved inert for the REPORTS is NOT inert for the chrome
+        // (the underlay plate, the overlay strip), so a recede that silently
+        // stopped being read anywhere would not pass here.
+        assert_ne!(
+            island_edges(900.0, 700.0, 200.0, 1.0),
+            island_edges(900.0, 700.0, 200.0, 0.0)
+        );
     }
 
     // Clicking an inert area outside a Peek explicitly dismisses it; a click on
@@ -2446,7 +2797,9 @@ mod peek_geometry_tests {
     #[test]
     fn only_points_outside_the_overlay_are_dismiss_clicks() {
         let state = WindowState::new(900.0, 700.0, std::ptr::null_mut(), None, None);
-        let (left, top, width, height, _) = state.peek_overlay_rect();
+        // The CARD, not the reported page rect: the Peek's chrome strip is
+        // part of the Peek, so a click there is not an outside click.
+        let (left, top, width, height, _) = state.peek_card_rect();
 
         assert!(state.point_is_inside_peek_overlay(left as f32, top as f32));
         assert!(

@@ -237,6 +237,39 @@ TRANSITIONS = [
 
 EDITS = [
     # (file, anchor, insertion, marker-that-means-already-applied)
+    # Sandwich compositing (tangent/docs/sandwich-compositing-eval.md,
+    # peek.md 13.12): the GPUI UNDERLAY host view must sort BELOW the views
+    # compositor. Stock SubviewSorter sorts every unaffiliated NSView above it
+    # on each native-view attach; a selector marker opts the underlay out.
+    (
+        "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
+        'bool IsBackgroundEffectView(NSView* view) {\n  if ([view isKindOfClass:[NSVisualEffectView class]]) {\n    return true;\n  }\n\n  Class glass_effect_view_class = NSClassFromString(@"NSGlassEffectView");\n  return glass_effect_view_class &&\n         [view isKindOfClass:glass_effect_view_class];\n}\n',
+        'bool IsBackgroundEffectView(NSView* view) {\n  if ([view isKindOfClass:[NSVisualEffectView class]]) {\n    return true;\n  }\n\n  Class glass_effect_view_class = NSClassFromString(@"NSGlassEffectView");\n  return glass_effect_view_class &&\n         [view isKindOfClass:glass_effect_view_class];\n}\n\n// Tangent: a host view answering -tangentBelowCompositor is the GPUI\n// UNDERLAY (tangent/docs/peek.md 13.12, the sandwich model). It sorts BELOW\n// the views compositor (web content composites over it) and ABOVE background\n// effect views (the desktop backdrop stays behind it). Without this the\n// generic rule in SubviewSorter sorts every unaffiliated view above the\n// compositor, which is what keeps the GPUI OVERLAY frontmost.\nbool IsTangentUnderlayView(NSView* view) {\n  return [view respondsToSelector:NSSelectorFromString(@"tangentBelowCompositor")];\n}\n',
+        "IsTangentUnderlayView(NSView* view)",
+    ),
+    (
+        "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
+        'NSComparisonResult SubviewSorter(__kindof NSView* lhs,\n                                 __kindof NSView* rhs,\n                                 void* rank_as_void) {\n  DCHECK_NE(lhs, rhs);\n\n  // Put background effect views before `ViewsCompositorSuperview`, otherwise\n  // they can cover content displayed by the compositor.\n  if (IsBackgroundEffectView(lhs)) {\n    return NSOrderedAscending;\n  }\n  if ([lhs isKindOfClass:[ViewsCompositorSuperview class]]) {\n    if (IsBackgroundEffectView(rhs)) {\n      return NSOrderedDescending;\n    }\n    return NSOrderedAscending;\n  }\n',
+        "NSComparisonResult SubviewSorter(__kindof NSView* lhs,\n                                 __kindof NSView* rhs,\n                                 void* rank_as_void) {\n  DCHECK_NE(lhs, rhs);\n\n  // Put background effect views before `ViewsCompositorSuperview`, otherwise\n  // they can cover content displayed by the compositor. Tangent's GPUI\n  // underlay sits between the two (IsTangentUnderlayView); the comparator is\n  // kept symmetric so AppKit's sort is well-defined whichever side it asks.\n  const bool lhs_background = IsBackgroundEffectView(lhs);\n  const bool rhs_background = IsBackgroundEffectView(rhs);\n  const bool lhs_underlay = IsTangentUnderlayView(lhs);\n  const bool rhs_underlay = IsTangentUnderlayView(rhs);\n  if (lhs_background || lhs_underlay) {\n    if (lhs_background && rhs_underlay) {\n      return NSOrderedAscending;\n    }\n    if (lhs_underlay && rhs_background) {\n      return NSOrderedDescending;\n    }\n    return NSOrderedAscending;\n  }\n  if (rhs_background || rhs_underlay) {\n    return NSOrderedDescending;\n  }\n  if ([lhs isKindOfClass:[ViewsCompositorSuperview class]]) {\n    return NSOrderedAscending;\n  }\n  if ([rhs isKindOfClass:[ViewsCompositorSuperview class]]) {\n    return NSOrderedDescending;\n  }\n",
+        "lhs_underlay",
+    ),
+    # The Peek page LAYER (tangent/docs/peek.md 13.14) sorts ABOVE everything,
+    # the GPUI overlay included: the overlay is frontmost only by the stock
+    # "unassociated views sort last" rule, and two unassociated views compare
+    # NSOrderedSame, so without this marker the Peek layer's place above the
+    # overlay would depend on the sort's stability.
+    (
+        "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
+        'bool IsTangentUnderlayView(NSView* view) {\n  return [view respondsToSelector:NSSelectorFromString(@"tangentBelowCompositor")];\n}\n',
+        'bool IsTangentUnderlayView(NSView* view) {\n  return [view respondsToSelector:NSSelectorFromString(@"tangentBelowCompositor")];\n}\n\n// Tangent: a view answering -tangentAboveOverlay is the Peek page LAYER\n// (tangent/docs/peek.md 13.14). It sorts ABOVE every other content subview,\n// the GPUI overlay included.\nbool IsTangentPeekLayerView(NSView* view) {\n  return [view respondsToSelector:NSSelectorFromString(@"tangentAboveOverlay")];\n}\n',
+        "IsTangentPeekLayerView(NSView* view)",
+    ),
+    (
+        "components/remote_cocoa/app_shim/native_widget_ns_window_bridge.mm",
+        "  const RankMap* rank = static_cast<const RankMap*>(rank_as_void);\n",
+        "  // Tangent: the Peek page layer is frontmost, above the GPUI overlay.\n  if (IsTangentPeekLayerView(lhs)) {\n    return NSOrderedDescending;\n  }\n  if (IsTangentPeekLayerView(rhs)) {\n    return NSOrderedAscending;\n  }\n\n  const RankMap* rank = static_cast<const RankMap*>(rank_as_void);\n",
+        "IsTangentPeekLayerView(lhs)",
+    ),
     # Peek target=_blank needs renderer-owned link/form facts before Chromium
     # creates a normal tab. Carry them through the existing window-creation
     # permission seam; user activation alone cannot distinguish window.open().
@@ -1830,6 +1863,87 @@ EDITS = [
         '      "//tangent/browser/ui/views/tangent_favicon_controller.cc",\n'
         '      "//tangent/browser/ui/views/tangent_favicon_controller.h",\n',
         "tangent_favicon_controller.cc",
+    ),
+    # Native Peek scrim layer (sandwich compositing). Own marker so
+    # already-wired trees pick it up idempotently.
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/ui/views/'
+        'tangent_palette_autocomplete_controller.h",\n',
+        '      "//tangent/browser/ui/views/'
+        'tangent_palette_autocomplete_controller.h",\n'
+        '      "//tangent/browser/ui/views/tangent_peek_scrim_view.cc",\n'
+        '      "//tangent/browser/ui/views/tangent_peek_scrim_view.h",\n',
+        "tangent_peek_scrim_view.cc",
+    ),
+    # Transform-free NativeViewHost. Own marker so already-wired
+    # trees pick it up idempotently.
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/ui/views/tangent_peek_scrim_view.h",\n',
+        '      "//tangent/browser/ui/views/tangent_peek_scrim_view.h",\n'
+        '      "//tangent/browser/ui/views/tangent_native_view_host.cc",\n'
+        '      "//tangent/browser/ui/views/tangent_native_view_host.h",\n',
+        "tangent_native_view_host.cc",
+    ),
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/ui/views/tangent_native_view_host.h",\n',
+        '      "//tangent/browser/ui/views/tangent_native_view_host.h",\n'
+        '      "//tangent/browser/ui/views/tangent_peek_layer_view.h",\n'
+        '      "//tangent/browser/ui/views/tangent_peek_layer_view.mm",\n',
+        "tangent_peek_layer_view.mm",
+    ),
+    # Tangent: bound the macOS device-permission refresh rate. Upstream defers
+    # the OS permission query (tccd/pasteboard XPC, measured 15-17 ms on the
+    # UI thread) off the navigation hot path, but the deferred task still
+    # blocks the UI thread on EVERY navigation, per permission context. The
+    # value is already cached in last_has_device_permission_result_; a refresh
+    # more than once per 10 s per context only re-buys the same answer. OS
+    # permission toggles are observed at most 10 s late, which only delays the
+    # wildcard observer notification, never a prompt decision.
+    (
+        "components/permissions/permission_context_base.h",
+        "  mutable std::optional<bool> last_has_device_permission_result_ ="
+        " std::nullopt;\n",
+        "  mutable std::optional<bool> last_has_device_permission_result_ ="
+        " std::nullopt;\n"
+        "  // Tangent: when the cached result above was last refreshed from"
+        " the OS.\n"
+        "  mutable base::TimeTicks last_device_permission_refresh_;\n",
+        "last_device_permission_refresh_",
+    ),
+    (
+        "components/permissions/permission_context_base.cc",
+        "void PermissionContextBase::MaybeUpdateCachedHasDevicePermission(\n"
+        "    content::WebContents* web_contents) {\n",
+        "void PermissionContextBase::MaybeUpdateCachedHasDevicePermission(\n"
+        "    content::WebContents* web_contents) {\n"
+        "  // Tangent: the OS query below is a synchronous XPC (15-17 ms on"
+        " the UI\n"
+        "  // thread, macOS 27) and this refresh runs per navigation per"
+        " context.\n"
+        "  // The cached value is authoritative between refreshes; bound the"
+        " rate.\n"
+        "  const base::TimeTicks refresh_now = base::TimeTicks::Now();\n"
+        "  if (last_has_device_permission_result_.has_value() &&\n"
+        "      !has_device_permission_for_test_.has_value() &&\n"
+        "      refresh_now - last_device_permission_refresh_ <"
+        " base::Seconds(10)) {\n"
+        "    return;\n"
+        "  }\n"
+        "  last_device_permission_refresh_ = refresh_now;\n",
+        "last_device_permission_refresh_ = refresh_now;",
+    ),
+    # Slow UI-thread task receipts (TANGENT_FRAME_STATS), the attribution half
+    # of GPUI's dropped-tick receipts. Own marker for idempotence.
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/ui/tangent_event_names.h",\n',
+        '      "//tangent/browser/ui/tangent_event_names.h",\n'
+        '      "//tangent/browser/ui/tangent_ui_thread_watch.cc",\n'
+        '      "//tangent/browser/ui/tangent_ui_thread_watch.h",\n',
+        "tangent_ui_thread_watch.cc",
     ),
     (
         "chrome/browser/ui/BUILD.gn",

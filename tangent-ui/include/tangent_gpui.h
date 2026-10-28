@@ -54,12 +54,11 @@ extern "C" {
 
 /* One tab row (Rust: TabInfo). Whether a tab is active is per-window
  * (tangent_gpui_window_set_active_tab), not part of the tab.
- * Layout (64-bit): size 96, align 8. */
+ * Layout (64-bit): size 88, align 8. */
 typedef struct {
     uint8_t id[16];             /* tab UUID bytes */
     const char* title;          /* null-terminated UTF-8 */
     const char* url;            /* null-terminated UTF-8 */
-    const char* favicon_url;    /* null-terminated UTF-8, may be NULL */
     const uint8_t* favicon_png; /* favicon PNG bytes, may be NULL; owned by
                                  * the host only for the duration of the
                                  * call — Rust copies before returning */
@@ -155,7 +154,7 @@ typedef struct {
     size_t peek_favicon_png_len;     /* 0 may coexist with has_peek=true */
 } TangentSavedTabInfo;
 
-/* Attached Peek overlay detail for one viewport. Layout (64-bit): size 88,
+/* Projected Peek overlay detail for one viewport. Layout (64-bit): size 136,
  * align 8. Strings and PNG bytes are copied during the setter call. */
 typedef struct {
     uint64_t generation;
@@ -169,15 +168,45 @@ typedef struct {
     bool is_loading;
     bool is_audible;
     bool is_muted;
+    /* Navigation facts for the Peek's OWN history, for its bar. */
+    bool can_go_back;
+    bool can_go_forward;
+    /* Where the Peek grows from: the click that opened it, in window-logical
+     * px. `has_origin` is false when the host had no click to report, in
+     * which case the Peek grows from its own settled rect. A dedicated flag
+     * rather than a zero-area sentinel: (0,0,0,0) is a legal rect. Width
+     * and height are the clicked LINK element's size when the renderer
+     * reported it and 0 when the host knows only the point. Rust owns the
+     * animation. */
+    bool has_origin;
+    int32_t origin_x;
+    int32_t origin_y;
+    int32_t origin_width;
+    int32_t origin_height;
+    /* The Peek is still OPENING: its contents are not
+     * attached to this viewport yet, so the card's page area has NO native
+     * view behind its hole and the chrome must paint an opaque placeholder there.
+     * Appended after the origin (append-only ABI). */
+    bool is_opening;
+    /* The Peek PAGE's strip colour, 0xRRGGBBAA (alpha forced 0xFF), derived
+     * by the same rule as tangent_gpui_window_set_url_bar_color's: the
+     * renderer's opaque document background, else <meta theme-color>, else
+     * the last confident colour for this Peek tab; 0 = unknown (the
+     * chrome paints the neutral viewport-top tone). The Peek bar is the page
+     * card's cap exactly like the window bar. */
+    uint32_t strip_color_rgba;
+    /* PNG of the clicked LINK element's pixels at mouse-down, in device px,
+     * the card's first frame (the Peek opens from within the link). The
+     * chrome paints it only while is_opening (no native Peek page exists
+     * yet); from the attach on, the host's Peek page LAYER carries its own
+     * copy at the alpha the chrome reports.
+     * NULL/0 when the host has none (no link rect under the click, or the
+     * capture had not landed yet; a later projection may carry it). When
+     * present, origin_* is that element's rect. Copied during the setter
+     * call. Appended LAST. */
+    const uint8_t* origin_snapshot_png;
+    size_t origin_snapshot_png_len;
 } TangentPeekInfo;
-
-
-typedef struct {
-    const char* title;          /* null-terminated UTF-8 */
-    const char* url;            /* null-terminated UTF-8 */
-    const uint8_t* favicon_png; /* PNG bytes, may be NULL; copied during call */
-    size_t favicon_png_len;     /* 0 when NULL */
-} TangentArchivedTabInfo;
 
 /* A Reading List entry (Rust: ReadingListEntryInfo). Strings are only valid
  * for the duration of the call. Layout (64-bit): size 32, align 8. */
@@ -250,6 +279,44 @@ typedef void (*TangentPeekBoundsCallback)(void* user_data,
                                           int32_t x, int32_t y,
                                           int32_t width, int32_t height,
                                           int32_t corner_radius);
+/* Reports the Peek's LIVE presentation facts for the host's native layer
+ * effects. The chrome owns the animation clocks; the host applies and never interprets:
+ *   recede      0..1 — where the island recede is THIS frame; the host
+ *               scales the island's content layers in by PEEK_RECEDE_INSET
+ *               * recede on every edge (a layer transform, never a relayout).
+ *   scrim_argb  the colour of the scrim the host lays between the anchor
+ *               page and the Peek page, alpha already scaled by the recede
+ *               (0 alpha = no scrim).
+ *   present_*   the Peek PAGE's PRESENTED rect in window-logical px: the
+ *               host shows the full settled page scaled-to-fill (uniform,
+ *               cover, anchored at the page's top-left) into this rect and
+ *               clipped to it — the open growth and the close melt; equals the reported Peek page
+ *               rect once settled; all-zero = identity (no Peek page).
+ *               Behind the page the host keeps an opaque plate (the page
+ *               colour when known, else black) under the same transform, so
+ *               the page never reads transparent.
+ *   snapshot_alpha  opacity 0..1 of the link snapshot over the page (the
+ *               open's first frames fading into the plate / the page);
+ *               0 = none. The chrome computes it from its growth clock; the
+ *               host's Peek page LAYER applies it to its own copy of the
+ *               snapshot.
+ *   plate_argb  the OPAQUE plate under the page and under the fading
+ *               snapshot this tick, 0xAARRGGBB (alpha always 0xFF): the
+ *               page colour when known, else black, and during the open
+ *               growth a blend from the clicked link's own background.
+ *               The chrome derives it (it holds the snapshot and the page
+ *               colour); the host's page layer paints it and nothing else
+ *               decides a plate.
+ * Fired on every animation tick and at the lifecycle edges. */
+typedef void (*TangentPeekPresentationCallback)(void* user_data,
+                                                float recede,
+                                                uint32_t scrim_argb,
+                                                int32_t present_x,
+                                                int32_t present_y,
+                                                int32_t present_width,
+                                                int32_t present_height,
+                                                float snapshot_alpha,
+                                                uint32_t plate_argb);
 
 /* ===== Global ===== */
 
@@ -387,12 +454,20 @@ void tangent_gpui_window_set_peek(void* window,
 void tangent_gpui_window_set_peek_bounds_callback(
     void* window,
     TangentPeekBoundsCallback callback);
-
-/* Replace ONE window's archived-tabs list (host-pushed for the active
- * space). */
-void tangent_gpui_window_set_archived_tabs(void* window,
-                                           const TangentArchivedTabInfo* tabs,
-                                           size_t count);
+/* Install/clear the live Peek presentation reporter (recede / scrim /
+ * presented rect — see TangentPeekPresentationCallback). Appended LAST. */
+void tangent_gpui_window_set_peek_presentation_callback(
+    void* window,
+    TangentPeekPresentationCallback callback);
+/* Attach this window's UNDERLAY: a second, paint-only surface rendered
+ * into `parent_view` (an NSView the host has sorted BELOW the views
+ * compositor). It shares the window's state and paints
+ * only what must sit behind web content — the frame fill, the island plate
+ * and its shadow. It registers no listeners and takes no input; the window
+ * created by tangent_gpui_create_window remains the only input target.
+ * At most one underlay per window; destroyed with the window. Appended
+ * LAST. */
+void tangent_gpui_window_attach_underlay(void* window, void* parent_view);
 
 /* Replace ONE window's Reading List (host-pushed newest-first from the
  * profile's ReadingListModel). Strings are only valid for this call. */
@@ -546,13 +621,6 @@ void tangent_gpui_window_set_empty(void* window, bool empty);
  * the frame when capture stops. Streamed per captured frame while a glass
  * overlay is open. */
 void tangent_gpui_window_set_content_frame(void* window, void* io_surface);
-
-/* Show the ghost viewport: another window took this window's last tab.
- * tab_uuid is the tab's UUID string; title its last known title. */
-void tangent_gpui_window_set_ghost(void* window,
-                                   const char* profile_key,
-                                   const char* tab_uuid,
-                                   const char* title);
 
 /* Project DisplayedPresentation::RemoteActive on the empty island. The
  * favicon bytes are copied during the call. */

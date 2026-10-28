@@ -141,6 +141,28 @@ pub enum HostEvent {
         anchor_tab_id: String,
         peek_tab_id: String,
     },
+    /// The Peek's own bar navigated its own history. These carry the complete
+    /// Peek identity for the same reason dismiss and promote do: a command
+    /// emitted by a viewport that has since parked or lost the claim is stale
+    /// and must be rejected, not applied to whatever is displayed now.
+    PeekNavBack {
+        generation: u64,
+        profile_key: String,
+        anchor_tab_id: String,
+        peek_tab_id: String,
+    },
+    PeekNavForward {
+        generation: u64,
+        profile_key: String,
+        anchor_tab_id: String,
+        peek_tab_id: String,
+    },
+    PeekNavReload {
+        generation: u64,
+        profile_key: String,
+        anchor_tab_id: String,
+        peek_tab_id: String,
+    },
 
     // --- Reading list ---
     ReadingListAdd,
@@ -321,6 +343,14 @@ pub enum HostEvent {
         target: TabTarget,
     },
     SplitCreate {
+        target: TabTarget,
+    },
+    /// Cmd-click on a LOADED favourite tile: the instance leaves the
+    /// favourites host and becomes an ordinary tab in the space, keeping its
+    /// page state. The tile stays in the grid, unbound, so the next click on
+    /// it opens a fresh instance. Not removal and not unfavouriting — the
+    /// durable row does not move.
+    FavoriteDemoted {
         target: TabTarget,
     },
 
@@ -519,6 +549,50 @@ mod tests {
             .to_json()
             .unwrap(),
             r#"{"type":"site_menu_glass","visible":true,"x":400.0,"y":96.0,"w":560.0,"h":320.0,"corner_radius":16.0}"#
+        );
+        // The Peek and demotion events, exactly as C++ reads them: the peek
+        // commands are FLAT top-level fields (ParsePeekCommandTarget),
+        // favorite_demoted is a NESTED tab target (ParseTabTarget).
+        assert_eq!(
+            HostEvent::PeekNavBack {
+                generation: 9,
+                profile_key: "Profile 1".into(),
+                anchor_tab_id: "11111111-1111-4111-8111-111111111111".into(),
+                peek_tab_id: "44444444-4444-4444-8444-444444444444".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"peek_nav_back","generation":9,"profile_key":"Profile 1","anchor_tab_id":"11111111-1111-4111-8111-111111111111","peek_tab_id":"44444444-4444-4444-8444-444444444444"}"#
+        );
+        assert_eq!(
+            HostEvent::PeekNavForward {
+                generation: 9,
+                profile_key: "Profile 1".into(),
+                anchor_tab_id: "11111111-1111-4111-8111-111111111111".into(),
+                peek_tab_id: "44444444-4444-4444-8444-444444444444".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"peek_nav_forward","generation":9,"profile_key":"Profile 1","anchor_tab_id":"11111111-1111-4111-8111-111111111111","peek_tab_id":"44444444-4444-4444-8444-444444444444"}"#
+        );
+        assert_eq!(
+            HostEvent::PeekNavReload {
+                generation: 9,
+                profile_key: "Profile 1".into(),
+                anchor_tab_id: "11111111-1111-4111-8111-111111111111".into(),
+                peek_tab_id: "44444444-4444-4444-8444-444444444444".into(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"peek_nav_reload","generation":9,"profile_key":"Profile 1","anchor_tab_id":"11111111-1111-4111-8111-111111111111","peek_tab_id":"44444444-4444-4444-8444-444444444444"}"#
+        );
+        assert_eq!(
+            HostEvent::FavoriteDemoted {
+                target: tab_target(),
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"favorite_demoted","target":{"profile_key":"Profile 1","tab_id":"11111111-1111-4111-8111-111111111111"}}"#
         );
         assert_eq!(
             HostEvent::SpaceThemeChanged {

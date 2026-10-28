@@ -4,6 +4,9 @@
 #ifndef TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_LAYOUT_H_
 #define TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_LAYOUT_H_
 
+#include <string>
+#include <vector>
+
 #include "base/memory/raw_ptr.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/layout/layout_manager.h"
@@ -23,8 +26,21 @@ class TangentBrowserView;
 //    SetVisible(false) here: that re-enters layout and crashes.
 // 4. Infobar container — pinned to the top of the content rect so infobars
 //    keep functioning until replaced with GPUI UI.
+//
+// Island recede: the reported island rect is ALWAYS the flush island.
+// While a Peek recedes the anchor page, GPUI reports the live recede value
+// per tick (TangentBrowserView::SetGpuiPeekPresentation) and this layout
+// applies it as ONE Core Animation transform on the views compositor
+// superview (SetIslandRecedeGpuiMac) — never a relayout, never a WebContents
+// resize, never a cc commit. GPUI paints its island chrome at the same
+// receded edges, so the transformed page edges coincide with the chrome.
 class TangentBrowserViewLayout : public views::LayoutManager {
  public:
+  // The recede inset at recede == 1, logical px per edge (tangent-ui
+  // state.rs PEEK_RECEDE_INSET). The transform insets by
+  // kPeekRecedeInset * recede on EVERY edge.
+  static constexpr float kPeekRecedeInset = 9.0f;
+
   explicit TangentBrowserViewLayout(TangentBrowserView* browser_view);
   TangentBrowserViewLayout(const TangentBrowserViewLayout&) = delete;
   TangentBrowserViewLayout& operator=(const TangentBrowserViewLayout&) =
@@ -33,6 +49,23 @@ class TangentBrowserViewLayout : public views::LayoutManager {
 
   void SetContentBounds(const gfx::Rect& bounds);
   void SetContentCornerRadius(int radius);
+
+  // The island recede for THIS frame, in [0, 1]. Applies the layer transform
+  // to every island content view immediately (no relayout); Layout re-applies
+  // it whenever bounds settle. Identity is set explicitly at 0.
+  void SetContentRecede(float recede);
+  float content_recede() const { return content_recede_; }
+
+  // Read back the compositor superview's actual Core Animation transform
+  // against the one `expected_recede` implies for the island rect this
+  // layout last laid (VerifyIslandRecedeGpuiMac). Used by the edge receipt
+  // (SetContentRecede at exactly 0/1) and the invariant checker; never at
+  // interaction rate.
+  bool VerifyContentRecede(float expected_recede, std::string* mismatch) const;
+
+  // The island rect the last Layout actually laid (the GPUI report, or the
+  // pre-GPUI fallback).
+  const gfx::Rect& laid_island_rect() const { return island_rect_; }
 
   // views::LayoutManager:
   void Layout(views::View* host) override;
@@ -44,10 +77,13 @@ class TangentBrowserViewLayout : public views::LayoutManager {
 
  private:
   void ApplyContentCornerRadius();
+  void ApplyContentRecede();
 
   raw_ptr<TangentBrowserView> browser_view_;
   gfx::Rect content_bounds_;
+  gfx::Rect island_rect_;
   int content_corner_radius_ = 8;
+  float content_recede_ = 0.0f;
 };
 
 }  // namespace tangent

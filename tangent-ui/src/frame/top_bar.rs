@@ -1,4 +1,6 @@
 //! The top bar: frame gutter (loading pill) + page-coloured URL strip.
+//! In Peek source the gutter is omitted: the Peek card's top edge IS its nav
+//! bar, coloured by the Peek page.
 //!
 //! The bar is its own child entity ([`TopBar`], E4 of the entity split): it
 //! owns the loading-pill clock/fade state that used to live on
@@ -35,6 +37,18 @@ pub(super) enum TopBarEvent {
 }
 
 impl gpui::EventEmitter<TopBarEvent> for TopBar {}
+
+/// Which page's chrome this bar is.
+///
+/// A Peek gets this same component, so its URL bar and the window's cannot
+/// drift apart.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TopBarSource {
+    /// The viewport's ordinary displayed tab.
+    Window,
+    /// The attached Peek's own page and its own navigation history.
+    Peek,
+}
 
 /// The top bar: the frame gutter with the floating loading pill, and the URL
 /// row that caps the page-coloured content card.
@@ -87,6 +101,9 @@ pub(super) struct TopBar {
     drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
     /// Shared content-keyed decode cache for host-pushed extension icons.
     favicon_cache: FaviconCache,
+    /// Whose page this bar shows. Set once at construction; the root builds
+    /// one bar per source.
+    source: TopBarSource,
 }
 
 struct TopBarProjection {
@@ -145,7 +162,50 @@ fn reload_tail_angle(from: f32, elapsed_s: f32) -> f32 {
 /// Produce only the chrome facts that the currently presented viewport may
 /// expose. While a draft is open none of the committed page's URL, history,
 /// load/reload, reader, zoom, extension, or collapse state crosses this seam.
-fn project_top_bar(state: &WindowState, draft_open: bool) -> TopBarProjection {
+fn project_top_bar(
+    state: &WindowState,
+    draft_open: bool,
+    source: TopBarSource,
+) -> TopBarProjection {
+    if source == TopBarSource::Peek {
+        // A Peek's bar shows the Peek's OWN facts and offers only the verbs
+        // that make sense against its own history. Page actions, zoom, reader
+        // and the extension row belong to the viewport's displayed tab; a
+        // Peek is not that tab, and projecting them here would let a click in
+        // the preview act on the page behind it.
+        let Some(peek) = state.peek.as_ref() else {
+            return TopBarProjection {
+                url_text: String::new(),
+                can_go_back: false,
+                can_go_forward: false,
+                zoom: 100,
+                active_is_loading: false,
+                loading_generation: 0,
+                reload_generation: 0,
+                reader_active: false,
+                sidebar_collapsed: false,
+                pinned_actions: Vec::new(),
+                page_actions_visible: false,
+                url_interactive: false,
+                reload_enabled: false,
+            };
+        };
+        return TopBarProjection {
+            url_text: format_url(&peek.url),
+            can_go_back: peek.can_go_back,
+            can_go_forward: peek.can_go_forward,
+            zoom: 100,
+            active_is_loading: peek.is_loading,
+            loading_generation: 0,
+            reload_generation: 0,
+            reader_active: false,
+            sidebar_collapsed: false,
+            pinned_actions: Vec::new(),
+            page_actions_visible: false,
+            url_interactive: false,
+            reload_enabled: true,
+        };
+    }
     if draft_open {
         return TopBarProjection {
             url_text: String::new(),
@@ -177,7 +237,12 @@ fn project_top_bar(state: &WindowState, draft_open: bool) -> TopBarProjection {
         can_go_back: state.can_go_back,
         can_go_forward: state.can_go_forward,
         zoom: state.zoom_percent,
-        active_is_loading: state.displayed_is_loading,
+        // The frame-gutter loading pill is the VIEWPORT's "something here is
+        // loading": the displayed page, or the attached Peek the user is
+        // looking at. The strip below stays
+        // the window page's own (URL, nav, colour).
+        active_is_loading: state.displayed_is_loading
+            || state.peek.as_ref().is_some_and(|peek| peek.is_loading),
         loading_generation: state.displayed_loading_generation,
         reload_generation: state.displayed_reload_generation,
         reader_active: active_tab.map(|tab| tab.is_reader).unwrap_or(false),
@@ -194,7 +259,99 @@ fn project_top_bar(state: &WindowState, draft_open: bool) -> TopBarProjection {
     }
 }
 
+/// The strip surface a bar of `source` may paint.
+fn strip_surface_for(
+    source: TopBarSource,
+    draft_open: bool,
+    empty_state: bool,
+    url_bar_color: Option<gpui::Hsla>,
+    peek_strip_color: Option<gpui::Hsla>,
+) -> PageCardSurface {
+    match source {
+        TopBarSource::Peek => PageCardSurface::Web(peek_strip_color),
+        TopBarSource::Window if draft_open || empty_state => PageCardSurface::Glass,
+        TopBarSource::Window => PageCardSurface::Web(url_bar_color),
+    }
+}
+
+/// The host load/reload epochs a bar of `source` may CONSUME into its
+/// `seen_*` counters.
+///
+/// They are the window's page facts, so the Peek bar gets zeros — matching
+/// the zeros its projection carries. Reading the window's stream from the
+/// Peek bar (the draft branch assigns these wholesale) left its counters
+/// ahead of its own projection, and the wrap-around difference on the next
+/// frame read as a phantom load.
+fn host_epochs_for(source: TopBarSource, loading: u64, reload: u64) -> (u64, u64) {
+    match source {
+        TopBarSource::Window => (loading, reload),
+        TopBarSource::Peek => (0, 0),
+    }
+}
+
+/// The three verbs the bar's nav cluster can send.
+#[derive(Clone, Copy)]
+enum NavVerb {
+    Back,
+    Forward,
+    Reload,
+}
+
 impl TopBar {
+    /// Send a nav verb to the page THIS bar belongs to.
+    ///
+    /// The window's verbs act on whatever the viewport displays and need no
+    /// target. A Peek's do: it is an additional presentation over a favourite,
+    /// so an untargeted `NavBack` from a Peek's bar would walk the favourite's
+    /// history instead — the preview's back button silently navigating the
+    /// page behind it. Each Peek command therefore carries its complete
+    /// identity and generation, and a stale one is rejected rather than
+    /// applied to whatever is displayed now.
+    fn emit_nav(&self, verb: NavVerb) {
+        let peek = match self.source {
+            TopBarSource::Window => None,
+            TopBarSource::Peek => self.state.borrow().peek.clone(),
+        };
+        let event = match (self.source, peek) {
+            (TopBarSource::Window, _) => match verb {
+                NavVerb::Back => HostEvent::NavBack,
+                NavVerb::Forward => HostEvent::NavForward,
+                NavVerb::Reload => HostEvent::NavReload,
+            },
+            // A Peek bar with no attached Peek has nothing to command. It can
+            // render for a frame during teardown; it must not fall back to the
+            // window's verbs.
+            (TopBarSource::Peek, None) => return,
+            (TopBarSource::Peek, Some(peek)) => {
+                let generation = peek.generation;
+                let profile_key = peek.anchor.profile_key().to_string();
+                let anchor_tab_id = peek.anchor.uuid().to_string();
+                let peek_tab_id = peek.peek_tab_id.to_string();
+                match verb {
+                    NavVerb::Back => HostEvent::PeekNavBack {
+                        generation,
+                        profile_key,
+                        anchor_tab_id,
+                        peek_tab_id,
+                    },
+                    NavVerb::Forward => HostEvent::PeekNavForward {
+                        generation,
+                        profile_key,
+                        anchor_tab_id,
+                        peek_tab_id,
+                    },
+                    NavVerb::Reload => HostEvent::PeekNavReload {
+                        generation,
+                        profile_key,
+                        anchor_tab_id,
+                        peek_tab_id,
+                    },
+                }
+            }
+        };
+        self.bridge.emit(event);
+    }
+
     pub(super) fn new(
         state: Rc<RefCell<WindowState>>,
         space_draft: Rc<RefCell<space_ftux::SpaceDraftController>>,
@@ -202,8 +359,10 @@ impl TopBar {
         bridge: HostBridge,
         drag_regions: Rc<RefCell<drag_regions::DragRegionUi>>,
         favicon_cache: FaviconCache,
+        source: TopBarSource,
     ) -> Self {
         TopBar {
+            source,
             state,
             space_draft,
             theme,
@@ -379,26 +538,32 @@ impl TopBar {
 }
 
 impl Render for TopBar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Scoped borrows, cloned out: no RefCell borrow may live across the
         // listeners built below.
         let theme = self.theme.borrow().clone();
-        // For slicing the window-space frame gradient (the gutter is the
-        // gradient's top band).
-        let viewport_height = window.viewport_size().height;
         let draft_open = self.space_draft.borrow().is_presented();
         let (projection, strip_surface, host_loading_generation, host_reload_generation) = {
             let state = self.state.borrow();
-            let surface = if draft_open || state.empty_state {
-                PageCardSurface::Glass
-            } else {
-                PageCardSurface::Web(state.url_bar_color)
-            };
-            (
-                project_top_bar(&state, draft_open),
-                page_card_surface(&theme, surface),
+            let (loading_epoch, reload_epoch) = host_epochs_for(
+                self.source,
                 state.displayed_loading_generation,
                 state.displayed_reload_generation,
+            );
+            (
+                project_top_bar(&state, draft_open, self.source),
+                page_card_surface(
+                    &theme,
+                    strip_surface_for(
+                        self.source,
+                        draft_open,
+                        state.empty_state,
+                        state.url_bar_color,
+                        state.peek.as_ref().and_then(|peek| peek.strip_color),
+                    ),
+                ),
+                loading_epoch,
+                reload_epoch,
             )
         };
         let TopBarProjection {
@@ -465,21 +630,31 @@ impl Render for TopBar {
 
         let edge = theme.metrics.edge_padding;
         let bar_height = theme.metrics.top_bar_height;
+        // The WINDOW strip rides the island's live Peek recede; the gutter and
+        // its loading pill above it stay put. The
+        // recede is tick-written into the shared state by the frame's clock;
+        // read here, never computed. The Peek bar has no recede (it IS the
+        // card's top edge).
+        let strip_recede = match self.source {
+            TopBarSource::Window => {
+                px(crate::state::PEEK_RECEDE_INSET * self.state.borrow().peek_recede)
+            }
+            TopBarSource::Peek => px(0.0),
+        };
         // The gutter remains frame. The strip is the opaque page surface or
         // the exact Landing/draft glass material, and that resolved surface
         // alone selects the ink pole.
         let ink = theme.strip_ink(strip_surface);
 
         // Top frame gutter above the strip; the loading pill floats inside
-        // it. Full width inside the parent's right-frame-edge inset.
-        // Its fill is the window-space gradient's TOP band (the parent
-        // positions the bar at the window top), so it meets the sidebar
-        // column at the identical color instead of painting the gradient's
-        // bottom color along the top of the window.
+        // it. Full width inside the parent's right-frame-edge inset. No fill
+        //: the frame material behind the gutter is the
+        // underlay's full-window fill for the window bar, and the Peek
+        // card's glass bar box for the Peek bar — a translucent band painted
+        // here as well would double that material's alpha.
         let mut gutter = div()
             .w_full()
             .h(edge)
-            .bg(theme.frame_fill_band(px(0.0), edge, viewport_height))
             .flex()
             .items_center()
             .justify_center()
@@ -504,6 +679,7 @@ impl Render for TopBar {
         // The URL row is the page card's cap. Only its outer top corners round;
         // its bottom edge meets content as one square, gapless seam.
         let strip = div()
+            .mt(strip_recede)
             .h(bar_height)
             .bg(strip_surface)
             .rounded_tl(theme.metrics.island_radius)
@@ -555,7 +731,7 @@ impl Render for TopBar {
                 if can_go_back {
                     back = back.on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.bridge.emit(HostEvent::NavBack)),
+                        cx.listener(|this, _, _, _| this.emit_nav(NavVerb::Back)),
                     );
                 }
                 let mut forward = components::icon_button_ink(
@@ -568,7 +744,7 @@ impl Render for TopBar {
                 if can_go_forward {
                     forward = forward.on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, _, _, _| this.bridge.emit(HostEvent::NavForward)),
+                        cx.listener(|this, _, _, _| this.emit_nav(NavVerb::Forward)),
                     );
                 }
                 // Reload: X (stop) while the page loads, except while a
@@ -629,7 +805,7 @@ impl Render for TopBar {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
-                                this.bridge.emit(HostEvent::NavReload);
+                                this.emit_nav(NavVerb::Reload);
                                 // The twirl is the GESTURE's, not the
                                 // navigation's: it winds while held and
                                 // releases on the way up, so the
@@ -684,6 +860,11 @@ impl Render for TopBar {
                             .h(px(26.0))
                             .pl(px(6.0))
                             .pr(px(12.0))
+                            // One line always: in a narrow strip (the Peek
+                            // card at its 1/3 start size) the host would
+                            // otherwise wrap onto a second line inside the
+                            // 26px pill; it truncates.
+                            .whitespace_nowrap()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -814,6 +995,18 @@ impl Render for TopBar {
                         url_bar
                     }),
             )
+            // With no right cluster (the Peek bar: no page actions), an
+            // invisible mirror of the nav cluster keeps the URL centred in
+            // the strip — the flex centre is between the clusters, so an
+            // empty right side shifted the URL right.
+            .children((!page_actions_visible).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.xs)
+                    .invisible()
+                    .children((0..3).map(|_| div().size(px(28.0))))
+            }))
             // Page controls are absent while the viewport presents a draft:
             // no zoom, reader, extension, or site-menu affordance may imply
             // that the committed page is still live underneath.
@@ -978,7 +1171,7 @@ impl Render for TopBar {
         // label, MENU_ROW_HEIGHT pill) — the toast is a focal confirmation,
         // not chrome furniture.
         //
-        // Glass: the pill sits over the transparent content hole but is not a
+        // Glass: the pill sits over the native page layer but is not a
         // registered native overlay-glass surface. A dedicated AppKit panel
         // for a 1.9s toast costs more than it shows, so its GPUI blur samples
         // only GPUI pixels and otherwise lands on the luma-clamped scrim
@@ -1008,11 +1201,19 @@ impl Render for TopBar {
                 )
         });
 
+        // The Peek bar has NO gutter: the Peek card's top edge IS its nav
+        // bar. The window
+        // bar keeps the frame gutter (loading pill) above its strip, and
+        // that ONE pill is the viewport's loading indicator for the Peek too
+        // (`project_top_bar`: the window bar's `active_is_loading` includes
+        // an attached Peek's) — same place, same clock, same fade, in the
+        // frame above the card, which no scrim dims.
+        let has_gutter = self.source == TopBarSource::Window;
         div()
             .size_full()
             .flex()
             .flex_col()
-            .child(gutter)
+            .children(has_gutter.then_some(gutter))
             .child(strip)
             .children(toast)
     }
@@ -1020,7 +1221,7 @@ impl Render for TopBar {
 
 #[cfg(test)]
 mod tests {
-    use super::project_top_bar;
+    use super::{TopBarSource, project_top_bar};
     use crate::frame::{PageCardSurface, page_card_surface};
     use crate::state::{ExtensionAction, Tab, WindowState};
     use crate::theme::Theme;
@@ -1035,7 +1236,6 @@ mod tests {
             key,
             title: "Previous page".into(),
             url: "https://tangent.place/private/path".into(),
-            favicon_url: None,
             favicon_png: None,
             is_pinned: false,
             is_loading: true,
@@ -1062,7 +1262,7 @@ mod tests {
             pinned: true,
         });
 
-        let page = project_top_bar(&state, false);
+        let page = project_top_bar(&state, false, TopBarSource::Window);
         assert_eq!(page.url_text, "tangent.place");
         assert!(page.can_go_back && page.can_go_forward);
         assert_eq!(page.zoom, 175);
@@ -1070,7 +1270,7 @@ mod tests {
         assert!(page.reader_active);
         assert_eq!(page.pinned_actions.len(), 1);
 
-        let draft = project_top_bar(&state, true);
+        let draft = project_top_bar(&state, true, TopBarSource::Window);
         assert!(draft.url_text.is_empty());
         assert!(!draft.can_go_back);
         assert!(!draft.can_go_forward);
@@ -1084,6 +1284,56 @@ mod tests {
         assert!(!draft.page_actions_visible);
         assert!(!draft.url_interactive);
         assert!(!draft.reload_enabled);
+    }
+
+    /// The Peek bar never wears window facts (ledger B): not the displayed
+    /// page's strip colour, not the empty-state Glass override, and not the
+    /// window's load/reload epoch streams. Each of these is a fact about the
+    /// page BEHIND the preview. It wears its OWN page's colour (the Peek
+    /// page's strip colour), neutral when unknown — never Glass.
+    #[test]
+    fn the_peek_bar_paints_its_own_page_colour_and_consumes_no_window_epochs() {
+        use super::{TopBarSource, host_epochs_for, strip_surface_for};
+        let page_colour = gpui::hsla(0.61, 0.84, 0.42, 1.0);
+        let peek_colour = gpui::hsla(0.12, 0.40, 0.70, 1.0);
+        let page = Some(page_colour);
+        let peek_page = Some(peek_colour);
+
+        // Window bar: page colour when a page shows, Glass on empty/draft;
+        // the Peek's colour never reaches it.
+        assert!(matches!(
+            strip_surface_for(TopBarSource::Window, false, false, page, peek_page),
+            PageCardSurface::Web(Some(c)) if c == page_colour
+        ));
+        assert!(matches!(
+            strip_surface_for(TopBarSource::Window, false, true, page, peek_page),
+            PageCardSurface::Glass
+        ));
+
+        // Peek bar: its own page colour regardless of the window's page or
+        // empty state; neutral (Web(None), never Glass) when unknown.
+        for empty_state in [false, true] {
+            assert!(
+                matches!(
+                    strip_surface_for(TopBarSource::Peek, false, empty_state, page, peek_page),
+                    PageCardSurface::Web(Some(c)) if c == peek_colour
+                ),
+                "empty_state {empty_state}: the Peek bar wears the Peek page's colour"
+            );
+            assert!(
+                matches!(
+                    strip_surface_for(TopBarSource::Peek, false, empty_state, page, None),
+                    PageCardSurface::Web(None)
+                ),
+                "empty_state {empty_state}: unknown Peek colour is neutral, not Glass"
+            );
+        }
+
+        // Epoch streams: the window bar consumes the host's, the Peek bar
+        // consumes zeros — the values its own projection carries, so its
+        // counters can never run ahead and wrap into a phantom load.
+        assert_eq!(host_epochs_for(TopBarSource::Window, 41, 17), (41, 17));
+        assert_eq!(host_epochs_for(TopBarSource::Peek, 41, 17), (0, 0));
     }
 
     #[test]

@@ -133,6 +133,11 @@ void PeekBackend::Retire(const PeekCreationReceipt &) {}
 bool PeekBackend::Retire(const PeekRecord &) { return false; }
 
 bool PeekBackend::Navigate(const PeekNavigationRequest &) { return false; }
+bool PeekBackend::OpenTabInSpaceHost(const HostHandle &, const ProfileKey &,
+                                     const GURL &, bool) {
+  return false;
+}
+GURL PeekBackend::PeekRecoveryURL(const PeekRecord &) { return GURL(); }
 
 bool RunPeekPromotionRollbackStages(
     base::OnceCallback<bool()> restore_ordinary,
@@ -507,24 +512,24 @@ WorkspaceCoordinator::TryMoveTabBetweenSpacesSynchronously(
   return outcome;
 }
 
-void WorkspaceCoordinator::ReconcileExternalFavoriteRemoval(
+void WorkspaceCoordinator::DemoteFavoriteInstance(
     ProfileKey profile_key, TabId tab_id, FavoriteMutationCallback callback) {
   const ProfileKey profile_scope = profile_key;
   EnqueueProfileScoped(
       base::BindOnce(
-          &WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemoval,
+          &WorkspaceCoordinator::ReduceDemoteFavoriteInstance,
           weak_factory_.GetWeakPtr(), std::move(profile_key), std::move(tab_id),
           std::move(callback)),
       profile_scope);
 }
 
-void WorkspaceCoordinator::ReconcileExternalFavoriteRemovals(
+void WorkspaceCoordinator::DemoteFavoriteInstances(
     ProfileKey profile_key, std::vector<TabId> tab_ids,
     FavoriteMutationCallback callback) {
   const ProfileKey profile_scope = profile_key;
   EnqueueProfileScoped(
       base::BindOnce(
-          &WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemovals,
+          &WorkspaceCoordinator::ReduceDemoteFavoriteInstances,
           weak_factory_.GetWeakPtr(), std::move(profile_key),
           std::move(tab_ids), std::move(callback)),
       profile_scope);
@@ -1643,7 +1648,8 @@ void WorkspaceCoordinator::ReduceUnregisterViewport(ViewportId viewport_id,
         CHECK_EQ(state_.InstallOpeningPeek(
                      PeekRecord{peek.anchor, PeekPhase::kOpening,
                                 peek.generation, peek.anchor_saved_id,
-                                peek.peek_tab_id, peek.peek_host_incarnation}),
+                                peek.peek_tab_id, peek.peek_host_incarnation,
+                                peek.origin_in_screen}),
                  Status::kOk);
         if (peek.phase == PeekPhase::kLive) {
           CHECK_EQ(state_.CommitPeekLive(peek.target()),
@@ -2780,15 +2786,15 @@ void WorkspaceCoordinator::ReduceReconcileExternalSavedRowMove(
   finish(ExternalSavedRowMoveOutcome::kCommitted);
 }
 
-void WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemoval(
+void WorkspaceCoordinator::ReduceDemoteFavoriteInstance(
     ProfileKey profile_key, TabId tab_id, FavoriteMutationCallback callback) {
   std::vector<TabId> tab_ids;
   tab_ids.push_back(std::move(tab_id));
-  ReduceReconcileExternalFavoriteRemovals(
+  ReduceDemoteFavoriteInstances(
       std::move(profile_key), std::move(tab_ids), std::move(callback));
 }
 
-void WorkspaceCoordinator::ReduceReconcileExternalFavoriteRemovals(
+void WorkspaceCoordinator::ReduceDemoteFavoriteInstances(
     ProfileKey profile_key, std::vector<TabId> tab_ids,
     FavoriteMutationCallback callback) {
   const auto finish = [&callback](FavoriteMutationOutcome outcome) {
@@ -3195,6 +3201,39 @@ void WorkspaceCoordinator::ReduceRemoveSavedRow(
   finish(FavoriteMutationOutcome::kCommitted);
 }
 
+std::optional<HostHandle>
+WorkspaceCoordinator::ResolveOrPrepareSpaceHost(const SpaceRecord &space) {
+  if (space.host) {
+    return *space.host;
+  }
+  const FavoriteTargetPreparation prepared = favorite_backend_->PrepareTargetHost(
+      space.id, space.profile_key, /*favorite=*/false);
+  if (!prepared.success || !prepared.space_host ||
+      prepared.space_host->space_id != space.id ||
+      prepared.space_host->profile_key != space.profile_key) {
+    if (prepared.space_host) {
+      host_backend_->RetireHost(prepared.space_host->handle);
+    }
+    return std::nullopt;
+  }
+  return prepared.space_host->handle;
+}
+
+void WorkspaceCoordinator::RecoverConsumedPeekNavigation(
+    const PeekRecord &record) {
+  const GURL url = peek_backend_->PeekRecoveryURL(record);
+  const std::optional<PeekPlacement> placement =
+      state_.PlacementForPeek(record.anchor);
+  if (!url.is_valid() || !placement) {
+    VLOG(1) << "tangent-diag: consumed peek navigation lost, no recovery "
+               "route (url valid=" << url.is_valid() << ")";
+    return;
+  }
+  VLOG(1) << "tangent-diag: peek completion failed; rerouting consumed "
+             "navigation to the committed space";
+  OpenFavoriteFallthroughTab(placement->viewport_id, url, /*foreground=*/true);
+}
+
 void WorkspaceCoordinator::ReduceNavigatePeek(
     PeekNavigationRequest request, base::OnceCallback<void(bool)> callback) {
   const PeekTarget target = request.target.resource_target();
@@ -3208,15 +3247,64 @@ void WorkspaceCoordinator::ReduceNavigatePeek(
     const SpaceRecord *space =
         state_.CommittedSpace(request.target.source_viewport_id);
     valid = space && space->profile_key == request.target.profile_key &&
-            space->id == request.destination_space_id && space->host &&
-            request.destination_host == space->host;
+            space->id == request.destination_space_id;
+    if (valid) {
+      // A viewport displaying a favourite is exactly the hostless case
+      // promotion prepares lazily; routed navigation gets the same treatment —
+      // the alternative dropped a link the gateway had already consumed.
+      const std::optional<HostHandle> host = ResolveOrPrepareSpaceHost(*space);
+      valid = host.has_value();
+      if (valid) {
+        request.destination_host = *host;
+      }
+    }
+    if (!valid) {
+      // The click must stay visible: degrade to navigating the Peek's own
+      // page rather than discarding the consumed navigation.
+      VLOG(1) << "tangent-diag: peek routed navigation degraded to in-peek "
+                 "load, space routing unavailable";
+      request.route_to_committed_space = false;
+      request.destination_space_id = SpaceId(std::string());
+      request.destination_host.reset();
+      valid = current && current->phase == PeekPhase::kLive && placement;
+    }
   } else if (valid) {
     valid = request.destination_space_id.value().empty() &&
             !request.destination_host;
   }
   const bool handled = valid && peek_backend_->Navigate(request);
+  if (!handled) {
+    VLOG(1) << "tangent-diag: peek navigation dropped valid=" << valid;
+  }
   if (callback) {
     std::move(callback).Run(handled);
+  }
+}
+
+void WorkspaceCoordinator::OpenFavoriteFallthroughTab(ViewportId viewport_id,
+                                                      GURL destination,
+                                                      bool foreground) {
+  const ViewportId scope = viewport_id;
+  Enqueue(base::BindOnce(
+              &WorkspaceCoordinator::ReduceOpenFavoriteFallthroughTab,
+              weak_factory_.GetWeakPtr(), std::move(viewport_id),
+              std::move(destination), foreground),
+          std::nullopt, scope);
+}
+
+void WorkspaceCoordinator::ReduceOpenFavoriteFallthroughTab(
+    ViewportId viewport_id, GURL destination, bool foreground) {
+  const SpaceRecord *space = state_.CommittedSpace(viewport_id);
+  if (!state_.FindViewport(viewport_id) || !space || !destination.is_valid()) {
+    VLOG(1) << "tangent-diag: favourite fallthrough dropped, no committed "
+               "space for viewport";
+    return;
+  }
+  const std::optional<HostHandle> host = ResolveOrPrepareSpaceHost(*space);
+  if (!host || !peek_backend_->OpenTabInSpaceHost(*host, space->profile_key,
+                                                  destination, foreground)) {
+    VLOG(1) << "tangent-diag: favourite fallthrough failed to open tab in "
+               "space host";
   }
 }
 
@@ -3277,7 +3365,8 @@ void WorkspaceCoordinator::ReduceOpenPeek(PeekOpenIntent intent,
                      generation,
                      intent.anchor_saved_id,
                      created->peek_tab_id,
-                     created->host};
+                     created->host,
+                     intent.origin_in_screen};
   if (state_.InstallOpeningPeek(opening) != Status::kOk) {
     if (superseded) {
       CHECK_EQ(state_.InstallOpeningPeek(*superseded), Status::kOk);
@@ -3327,13 +3416,22 @@ void WorkspaceCoordinator::ReduceCompletePeekOpening(
   std::optional<std::vector<PeekPlacementEffectReceipt>> receipts =
       peek_backend_->ApplyPlacements({effect});
   if (!receipts || receipts->size() != 1 || !receipts->front().new_verified) {
+    // The original navigation is already consumed; reroute it before the retire
+    // destroys the only copy of the destination.
+    RecoverConsumedPeekNavigation(record);
     CHECK_EQ(state_.ErasePeek(target), Status::kOk);
     PublishIfChanged();
     peek_backend_->Retire(record);
     return;
   }
   if (state_.CommitPeekLive(target) != Status::kOk) {
-    CHECK(peek_backend_->RestorePlacements(*receipts));
+    // An unrestorable placement fails the viewport closed to Landing; nothing
+    // CHECKs.
+    if (!peek_backend_->RestorePlacements(*receipts) && placement) {
+      DegradeViewportToLanding(placement->viewport_id,
+                               "peek open commit rollback failed");
+    }
+    RecoverConsumedPeekNavigation(record);
     CHECK_EQ(state_.ErasePeek(target), Status::kOk);
     PublishIfChanged();
     peek_backend_->Retire(record);
@@ -3353,26 +3451,69 @@ void WorkspaceCoordinator::ReduceDismissPeek(PeekCommandTarget command,
   const PeekRecord *current = state_.FindPeek(target);
   const std::optional<PeekPlacement> placement =
       current ? state_.PlacementForPeek(current->anchor) : std::nullopt;
-  if (!current || current->phase != PeekPhase::kLive || !placement ||
-      placement->viewport_id != command.source_viewport_id) {
+  // An ATTACHED Peek's UI command must come from the claimant viewport; a
+  // PARKED Peek (no placement) uses the same gateway without a native detach —
+  // requiring a placement made a Parked Peek unreleasable.
+  if (!current ||
+      (placement && placement->viewport_id != command.source_viewport_id)) {
+    VLOG(1) << "tangent-diag: peek dismiss invalid: "
+            << (current ? "claimant viewport mismatch" : "no such record")
+            << " generation=" << target.generation;
     PublishIfChanged();
     finish(PeekCommandOutcome::kInvalidRequest);
     return;
   }
   const PeekRecord record = *current;
-  std::optional<std::vector<PeekPlacementEffectReceipt>> receipts =
-      peek_backend_->ApplyPlacements({{target, placement, std::nullopt}});
-  if (!receipts || receipts->size() != 1 || !receipts->front().new_verified) {
-    finish(PeekCommandOutcome::kNativeEffectFailed);
+  if (record.phase == PeekPhase::kOpening) {
+    // An explicit dismiss while OPENING cancels the open. Nothing is attached
+    // yet (attachment is the Live commit's effect), so there is no native
+    // detach; the record is erased and the exact generation retired (tab + host
+    // destroyed). The in-flight navigation is NOT rerouted to a tab: the user
+    // asked for nothing. A response completion that lands later finds no
+    // Opening record and is a no-op.
+    if (state_.ErasePeek(target) != Status::kOk) {
+      PublishIfChanged();
+      finish(PeekCommandOutcome::kInvalidRequest);
+      return;
+    }
+    PublishIfChanged();
+    if (!peek_backend_->Retire(record)) {
+      VLOG(1) << "tangent-diag: dismissed opening peek host retirement failed";
+    }
+    finish(PeekCommandOutcome::kCommitted);
     return;
   }
+  std::optional<std::vector<PeekPlacementEffectReceipt>> receipts;
+  if (placement) {
+    receipts = peek_backend_->ApplyPlacements({{target, placement, std::nullopt}});
+    if (!receipts || receipts->size() != 1 ||
+        !receipts->front().new_verified) {
+      // Loud by design (docs/engineering-rules.md rule 8): the record stays
+      // Live and attached, GPUI keeps its held close; a silent reject here
+      // would leave the window unreachable.
+      LOG(ERROR) << "tangent: peek dismiss REJECTED -- native detach "
+                    "unverified for generation "
+                 << target.generation << " in viewport "
+                 << placement->viewport_id.value()
+                 << " (receipts=" << (receipts ? "present" : "none") << ")";
+      finish(PeekCommandOutcome::kNativeEffectFailed);
+      return;
+    }
+  }
   if (state_.ErasePeek(target) != Status::kOk) {
-    CHECK(peek_backend_->RestorePlacements(*receipts));
+    if (receipts && !peek_backend_->RestorePlacements(*receipts) &&
+        placement) {
+      DegradeViewportToLanding(placement->viewport_id,
+                               "peek dismissal rollback failed");
+    }
+    PublishIfChanged();
     finish(PeekCommandOutcome::kInvalidRequest);
     return;
   }
   PublishIfChanged();
-  CHECK(peek_backend_->Retire(record));
+  if (!peek_backend_->Retire(record)) {
+    VLOG(1) << "tangent-diag: dismissed peek host retirement failed";
+  }
   finish(PeekCommandOutcome::kCommitted);
 }
 
@@ -3453,6 +3594,16 @@ void WorkspaceCoordinator::ReducePromotePeek(PeekCommandTarget command,
   }
   const HostHandle destination_host =
       space->host ? *space->host : prepared.space_host->handle;
+  // The kPeek→space-host detach/insert below must not fan out through the
+  // saved-tab projection mid-transaction; observers see one coherent revision
+  // at the end.
+  if (!favorite_backend_->BeginProjectionSuppression(command.profile_key)) {
+    if (!space->host && prepared.space_host) {
+      host_backend_->RetireHost(prepared.space_host->handle);
+    }
+    finish(PeekCommandOutcome::kPromotionFailed);
+    return;
+  }
   const PeekPromotionRequest request{
       command, space->id, destination_host,
       !space->host && prepared.space_host.has_value(), viewport->displayed};
@@ -3466,6 +3617,7 @@ void WorkspaceCoordinator::ReducePromotePeek(PeekCommandTarget command,
     if (receipt) {
       if (!peek_backend_->UndoPromotion(*receipt) &&
           RecoverFailedPeekPromotion(command, target, record, *receipt)) {
+        favorite_backend_->EndProjectionSuppression(command.profile_key);
         finish(PeekCommandOutcome::kCommitted);
         return;
       }
@@ -3473,6 +3625,7 @@ void WorkspaceCoordinator::ReducePromotePeek(PeekCommandTarget command,
     if (!space->host && prepared.space_host) {
       host_backend_->RetireHost(prepared.space_host->handle);
     }
+    favorite_backend_->EndProjectionSuppression(command.profile_key);
     finish(PeekCommandOutcome::kPromotionFailed);
     return;
   }
@@ -3483,17 +3636,20 @@ void WorkspaceCoordinator::ReducePromotePeek(PeekCommandTarget command,
               : std::nullopt) != Status::kOk) {
     if (!peek_backend_->UndoPromotion(*receipt) &&
         RecoverFailedPeekPromotion(command, target, record, *receipt)) {
+      favorite_backend_->EndProjectionSuppression(command.profile_key);
       finish(PeekCommandOutcome::kCommitted);
       return;
     }
     if (!space->host && prepared.space_host) {
       host_backend_->RetireHost(prepared.space_host->handle);
     }
+    favorite_backend_->EndProjectionSuppression(command.profile_key);
     finish(PeekCommandOutcome::kPromotionFailed);
     return;
   }
   PublishIfChanged();
   peek_backend_->RetirePromotedHost(*receipt);
+  favorite_backend_->EndProjectionSuppression(command.profile_key);
   ActivateDisplayedTabIfFocused(command.source_viewport_id);
   finish(PeekCommandOutcome::kCommitted);
 }

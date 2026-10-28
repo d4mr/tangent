@@ -161,6 +161,22 @@ class TangentSavedTabBridge final
                                    std::optional<size_t> position,
                                    const base::Uuid& tab_id);
 
+  // DEMOTE a loaded favorite: mint a fresh `tangent.tab_uuid` on the row so it
+  // stops naming the live instance, then run the workspace demotion
+  // transaction that moves that instance out of the favorites host and into a
+  // space as an ordinary tab. The row keeps its place in the favorites grid;
+  // the tab keeps its WebContents, history and scroll. Clicking the tile
+  // afterwards opens a fresh instance, because the row now names a different
+  // (unloaded) identity.
+  //
+  // This is NOT removal and NOT unfavoriting: `SetFavorite(false)` moves the
+  // durable row out of Favorites, which is the opposite of what a demotion
+  // wants. The transaction it enters is the same one a hostile external row
+  // deletion enters, because it is the same transition.
+  // Takes only the tab identity: favorites are profile-wide, so the caller
+  // has no space to name and the row lookup belongs here.
+  bool DemoteFavoriteInstance(const base::Uuid& tab_id);
+
   // Favorite = the row lives in the Favorites folder. Favoriting MOVES the node
   // into Favorites (profile-wide promotion); unfavoriting moves it into the
   // CURRENT space's folder (`space_id`, created lazily). Both are single

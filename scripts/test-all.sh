@@ -41,6 +41,16 @@ run_test_binary() {
     "$binary" "$@"
 }
 
+run_signin_surfaces_gate() {
+    # --out-dir pins the checker to the directory this pyramid just built;
+    # --assume-fresh is honest here and only here, because the `chrome` build
+    # completed immediately above. Standalone runs of the checker instead get
+    # its bundle-vs-patch staleness check.
+    python3 "$TANGENT_PROJECT_ROOT/scripts/check-signin-surfaces-absent.py" \
+        --out-dir "$TANGENT_OUT_DIR" \
+        --assume-fresh
+}
+
 run_full_pyramid() {
     cd "$TANGENT_PROJECT_ROOT"
 
@@ -69,6 +79,10 @@ run_full_pyramid() {
         tangent_image_ingest_fuzzer; do
         build_chromium_target "$target" || return $?
     done
+
+    # A build-time source patch removes the Google sign-in and Sync surfaces,
+    # so the check reads the built artifact: that proves the code does not ship.
+    run_signin_surfaces_gate || return $?
 
     run_test_binary "$TANGENT_OUT_DIR/unit_tests" \
         --gtest_filter='Workspace*:ExtensionTopology*:*TangentSavedTab*:*Tangent*:ProfileRestoreGate*:SpaceRegistry*:SpaceSelectionRequestReceipt*:Peek*' \
@@ -118,6 +132,9 @@ run_self_test() {
     run_test_binary() {
         record_event "run:${1##*/}"
     }
+    run_signin_surfaces_gate() {
+        record_event "signin-surfaces-gate"
+    }
 
     run_full_pyramid
     local -a expected=(
@@ -133,6 +150,7 @@ run_self_test() {
         "build:tangent_workspace_state_fuzzer"
         "build:tangent_gpui_event_router_fuzzer"
         "build:tangent_image_ingest_fuzzer"
+        "signin-surfaces-gate"
         "run:unit_tests"
         "run:tangent_browser_tests"
         "run:tangent_workspace_state_fuzzer"
@@ -149,6 +167,7 @@ run_self_test() {
     local mutation
     for mutation in \
         "npm:release/crash-worker:test" \
+        "signin-surfaces-gate" \
         "run:tangent_gpui_event_router_fuzzer"; do
         events=()
         fail_event="$mutation"
@@ -157,7 +176,7 @@ run_self_test() {
             return 1
         fi
     done
-    echo "PASS: full pyramid includes both Worker suites and all fuzz smokes, and propagates their failures"
+    echo "PASS: full pyramid includes both Worker suites, the signin-surfaces gate, and all fuzz smokes, and propagates their failures"
 }
 
 if [ "${1:-}" = "--self-test" ]; then

@@ -6,6 +6,7 @@
 #import <AppKit/AppKit.h>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <utility>
 
@@ -31,8 +32,10 @@
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_native_view_host.h"
+#include "tangent/browser/ui/views/tangent_peek_layer_view.h"
 #include "ui/base/page_transition_types.h"
-#include "ui/gfx/geometry/rounded_corners_f.h"
+#include "ui/compositor/layer.h"
 #include "ui/views/controls/native/native_view_host.h"
 
 namespace tangent {
@@ -47,10 +50,14 @@ std::string TabUuidForLog(content::WebContents *contents) {
   return uuid ? uuid->AsLowercaseString() : std::string("none");
 }
 
+// `host` is the views::NativeViewHost that will carry the contents' NSView, or
+// null for the Peek's BARE attachment (PeekNativeLayer hosts the NSView itself,
+// peek.md): everything else — the home unbinding, visibility, the window's
+// dialog routing — is the same contract either way.
 bool AttachNativeContents(views::NativeViewHost *host,
                           content::WebContents *contents, Browser *home_browser,
                           Browser *visible_browser) {
-  if (!host || !contents || !home_browser || !visible_browser ||
+  if (!contents || !home_browser || !visible_browser ||
       !contents->GetNativeView()) {
     return false;
   }
@@ -66,7 +73,9 @@ bool AttachNativeContents(views::NativeViewHost *host,
     home_view->contents_web_view()->SetWebContents(nullptr);
   }
 
-  host->Attach(contents->GetNativeView());
+  if (host) {
+    host->Attach(contents->GetNativeView());
+  }
   contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
   if (contents->WasDiscarded() &&
       !contents->GetPrimaryMainFrame()->IsRenderFrameLive()) {
@@ -129,16 +138,26 @@ public:
     presenter_->OnContentsDestroyed(contents);
   }
 
+  // The page surface is shown only once there is something to show: the first
+  // visually-non-empty paint, or — for a document that never reports one (a
+  // blank page, a download) — the load completing. Never hidden again on later
+  // in-Peek navigations: Chromium keeps the old frame up until the new one
+  // paints, which is the same rule.
+  void DidFirstVisuallyNonEmptyPaint() override {
+    presenter_->OnContentsPainted(web_contents());
+  }
+  void DocumentOnLoadCompletedInPrimaryMainFrame() override {
+    presenter_->OnContentsPainted(web_contents());
+  }
+
 private:
   raw_ptr<PeekOverlayPresenter> presenter_;
 };
 
 PeekOverlayPresenter::PeekOverlayPresenter(TangentBrowserView *host_view)
     : tangent_view_(host_view),
-      observer_(std::make_unique<ContentsObserver>(this)) {
-  auto native_host = std::make_unique<views::NativeViewHost>();
-  native_host_ = tangent_view_->AddChildView(std::move(native_host));
-}
+      layer_(std::make_unique<PeekNativeLayer>()),
+      observer_(std::make_unique<ContentsObserver>(this)) {}
 
 PeekOverlayPresenter::~PeekOverlayPresenter() {
   if (observer_) {
@@ -148,11 +167,9 @@ PeekOverlayPresenter::~PeekOverlayPresenter() {
   // so its exact attachment cannot remain visible. Logical Peek lifetime is
   // owned by WorkspaceState/coordinator and is not changed here.
   DetachWithoutReceipt();
-  native_host_ = nullptr;
+  layer_.reset();
   tangent_view_ = nullptr;
 }
-
-views::View *PeekOverlayPresenter::host_view() const { return native_host_; }
 
 bool PeekOverlayPresenter::Matches(const PeekAttachmentTarget &target) const {
   return target_.generation != 0 && target.generation == target_.generation &&
@@ -161,13 +178,24 @@ bool PeekOverlayPresenter::Matches(const PeekAttachmentTarget &target) const {
          target.contents == target_.contents && target.home == target_.home;
 }
 
+int PeekOverlayPresenter::SuperviewHeight() const {
+  // The widget's root view IS the content NSView in views' own DIP; its
+  // height is the flip constant for every frame handed to the layer (the
+  // NSView's bounds can be stale inside a setFrameSize update).
+  if (!tangent_view_ || !tangent_view_->GetWidget() ||
+      !tangent_view_->GetWidget()->GetRootView()) {
+    return 0;
+  }
+  return tangent_view_->GetWidget()->GetRootView()->height();
+}
+
 PeekAttachmentReceipt PeekOverlayPresenter::Receipt() const {
   PeekAttachmentReceipt receipt;
   receipt.target = target_;
   receipt.bounds = bounds_;
   receipt.corner_radius = corner_radius_;
   receipt.attached = attached_;
-  if (!attached_ || !target_.contents || !native_host_ || !tangent_view_ ||
+  if (!attached_ || !target_.contents || !layer_ || !tangent_view_ ||
       !tangent_view_->GetWidget()) {
     return receipt;
   }
@@ -175,18 +203,35 @@ PeekAttachmentReceipt PeekOverlayPresenter::Receipt() const {
   NSView *contents_view = native_view.GetNativeNSView();
   NSWindow *expected_window =
       tangent_view_->GetWidget()->GetNativeWindow().GetNativeNSWindow();
-  receipt.parent_verified = native_view && contents_view && expected_window &&
-                            native_host_->native_view() == native_view &&
-                            [contents_view window] == expected_window;
+  // Parentage is the layer's: the page NSView is hosted by the layer view, the
+  // layer view is in this widget's window, and it is the FRONTMOST content
+  // subview — above the GPUI overlay, which is the whole point of the layer. A
+  // layer that slipped below the overlay is an unverified attachment, loudly,
+  // never a silently covered page.
+  receipt.parent_verified =
+      native_view && contents_view && expected_window &&
+      layer_->page_view() == native_view && layer_->PageViewIsHosted() &&
+      [contents_view window] == expected_window && layer_->IsFrontmost();
   receipt.visibility_verified =
       target_.contents->GetVisibility() == content::Visibility::VISIBLE;
+  if (receipt.parent_verified) {
+    // Rule 8: bounds_ is the claim; the layer view's frame is the effect,
+    // read back in widget top-down DIP. The melt is a transform on the layer
+    // and never moves the frame, so this holds at every point of the motion.
+    receipt.frame_verified =
+        layer_->FrameInWidget(SuperviewHeight()) == bounds_;
+  }
   return receipt;
+}
+
+PeekAttachmentReceipt PeekOverlayPresenter::VerifyAttached() const {
+  return Receipt();
 }
 
 PeekAttachmentReceipt
 PeekOverlayPresenter::Attach(const PeekAttachmentTarget &target,
                              const gfx::Rect &bounds, int corner_radius) {
-  if (!target.generation || !target.contents || !target.home || !native_host_ ||
+  if (!target.generation || !target.contents || !target.home || !layer_ ||
       !tangent_view_ || !tangent_view_->GetWidget() || bounds.IsEmpty()) {
     return {};
   }
@@ -199,7 +244,7 @@ PeekOverlayPresenter::Attach(const PeekAttachmentTarget &target,
 }
 
 bool PeekOverlayPresenter::Prepare(const PeekAttachmentTarget &target) {
-  if (!target.generation || !target.contents || !target.home || !native_host_ ||
+  if (!target.generation || !target.contents || !target.home || !layer_ ||
       !tangent_view_ || !tangent_view_->GetWidget()) {
     return false;
   }
@@ -231,20 +276,36 @@ bool PeekOverlayPresenter::Prepare(const PeekAttachmentTarget &target) {
 }
 
 PeekAttachmentReceipt PeekOverlayPresenter::AttachPrepared() {
-  if (!target_.contents || !native_host_ || bounds_.IsEmpty()) {
+  if (!target_.contents || !layer_ || bounds_.IsEmpty() || !tangent_view_ ||
+      !tangent_view_->GetWidget()) {
     return Receipt();
   }
   if (!attached_) {
-    if (!AttachNativeContents(native_host_, target_.contents, target_.home,
-                              tangent_view_->browser())) {
+    // The page is unbound from its home (and the window's dialog routing
+    // follows it) exactly as for a views-hosted attach — but it is hosted BARE:
+    // no NativeViewHost, so the WebContents' RenderWidgetHostView never gets a
+    // parent ui::Layer and keeps drawing through its own CALayer, which the
+    // layer view carries above the GPUI overlay. The layer is inserted first so
+    // the page NSView moves into a window in one step.
+    if (!layer_->Insert(tangent_view_->GetWidget()->GetNativeView())) {
       return Receipt();
     }
+    if (!AttachNativeContents(/*host=*/nullptr, target_.contents,
+                              target_.home, tangent_view_->browser())) {
+      layer_->Remove();
+      return Receipt();
+    }
+    layer_->SetPageView(target_.contents->GetNativeView());
     attached_ = true;
+    // A page that painted before this attach (a warm page, a reattach) is shown
+    // at once; a cold one stays behind the plate until the observer reports its
+    // first paint.
+    page_painted_ = target_.contents->CompletedFirstVisuallyNonEmptyPaint();
+    layer_->SetPageVisible(page_painted_);
   }
-  native_host_->SetBoundsRect(bounds_);
-  native_host_->SetCornerRadii(
-      gfx::RoundedCornersF(static_cast<float>(corner_radius_)));
+  ApplyLayout();
   target_.contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+  tangent_view_->UpdatePeekInputClaim();
   tangent_view_->InvalidateLayout();
   return Receipt();
 }
@@ -264,14 +325,31 @@ void PeekOverlayPresenter::DetachWithoutReceipt() {
   if (observer_) {
     observer_->Observe(nullptr);
   }
-  DetachNativeContents(native_host_, contents);
+  // The page leaves the layer first (so its NSView leaves the window through
+  // the layer's removal exactly once), then its home gets it back; then the
+  // layer itself leaves the content view. Plate colour and snapshot are
+  // per-Peek facts and reset with the attachment; the reported presented
+  // rect is kept (GPUI's fact about the next frame — the next attach applies
+  // whatever was last reported).
+  if (layer_) {
+    layer_->ClearPageView();
+  }
+  DetachNativeContents(/*host=*/nullptr, contents);
   target_ = {};
   bounds_ = {};
   corner_radius_ = 0;
   attached_ = false;
-  if (native_host_) {
-    native_host_->SetBounds(0, 0, 0, 0);
-    native_host_->SetCornerRadii(gfx::RoundedCornersF(0));
+  plate_color_ = SK_ColorBLACK;
+  snapshot_png_.clear();
+  page_painted_ = false;
+  if (layer_) {
+    layer_->Remove();
+    layer_->SetPlateColor(plate_color_);
+    layer_->SetSnapshot(snapshot_png_);
+    layer_->SetPageVisible(false);
+  }
+  if (tangent_view_) {
+    tangent_view_->UpdatePeekInputClaim();
   }
 }
 
@@ -307,29 +385,82 @@ PeekOverlayPresenter::SetBounds(const PeekAttachmentTarget &target,
   }
   bounds_ = bounds;
   corner_radius_ = std::max(0, corner_radius);
-  native_host_->SetBoundsRect(bounds_);
-  native_host_->SetCornerRadii(
-      gfx::RoundedCornersF(static_cast<float>(corner_radius_)));
+  ApplyLayout();
   return Receipt();
+}
+
+void PeekOverlayPresenter::OnContentsPainted(content::WebContents *contents) {
+  if (target_.contents != contents || page_painted_) {
+    return;
+  }
+  page_painted_ = true;
+  if (layer_ && attached_) {
+    layer_->SetPageVisible(true);
+  }
 }
 
 void PeekOverlayPresenter::OnContentsDestroyed(content::WebContents *contents) {
   if (target_.contents != contents) {
     return;
   }
-  if (native_host_ && native_host_->native_view()) {
-    native_host_->Detach();
+  if (layer_) {
+    layer_->ClearPageView();
+    layer_->Remove();
   }
   target_ = {};
   bounds_ = {};
   corner_radius_ = 0;
   attached_ = false;
-  if (native_host_) {
-    native_host_->SetBounds(0, 0, 0, 0);
+  plate_color_ = SK_ColorBLACK;
+  snapshot_png_.clear();
+  page_painted_ = false;
+  if (layer_) {
+    layer_->SetPageVisible(false);
   }
   if (tangent_view_) {
+    tangent_view_->UpdatePeekInputClaim();
     tangent_view_->InvalidateLayout();
   }
+}
+
+void PeekOverlayPresenter::SetPresentation(const gfx::Rect &presented,
+                                           float snapshot_alpha,
+                                           SkColor plate) {
+  presented_ = presented;
+  snapshot_alpha_ = snapshot_alpha;
+  plate_color_ = SkColorSetA(plate, 0xFF);
+  if (layer_ && attached_) {
+    layer_->SetPlateColor(plate_color_);
+    layer_->SetPresentation(presented_, snapshot_alpha_);
+  }
+}
+
+void PeekOverlayPresenter::SetSnapshot(const std::vector<uint8_t> &png) {
+  if (snapshot_png_ == png) {
+    return;
+  }
+  snapshot_png_ = png;
+  if (layer_) {
+    layer_->SetSnapshot(snapshot_png_);
+  }
+}
+
+// Re-pin every layer fact to the presenter's: frame (the settled page rect,
+// flipped into the content view), bottom corners, plate, snapshot, and the
+// last reported presentation. The attach calls it, SetBounds calls it, and
+// the layout calls it once bounds settle (a window resize moves the island,
+// and with it the page; the content view's height — the flip constant —
+// changes too).
+void PeekOverlayPresenter::ApplyLayout() {
+  if (!layer_ || !attached_) {
+    return;
+  }
+  layer_->SetCornerRadius(corner_radius_);
+  layer_->SetPlateColor(plate_color_);
+  layer_->SetSnapshot(snapshot_png_);
+  layer_->SetPageVisible(page_painted_);
+  layer_->SetFrame(bounds_, SuperviewHeight());
+  layer_->SetPresentation(presented_, snapshot_alpha_);
 }
 
 // Per-pane destruction watch: each attached contents is observed so the pane
@@ -359,7 +490,9 @@ TransplantController::TransplantController(TangentBrowserView *host_view)
   // window's own ContentsWebView). The layout (TangentBrowserViewLayout)
   // positions them at the GPUI island rect and whitelists them from the
   // zeroing sweep. Pane 1's host is created lazily on the first split attach.
-  auto host = std::make_unique<views::NativeViewHost>();
+  // TangentNativeViewHost: the panes carry the island recede as a layer
+  // transform; their NSView geometry must stay the untransformed bounds.
+  auto host = std::make_unique<TangentNativeViewHost>();
   panes_[0].host = host_view_->AddChildView(std::move(host));
   panes_[0].observer = std::make_unique<PaneObserver>(this);
   peek_ = std::make_unique<PeekOverlayPresenter>(host_view_);
@@ -444,7 +577,7 @@ void TransplantController::EnsureSecondaryHost() {
   if (panes_[1].host || !host_view_) {
     return;
   }
-  auto host = std::make_unique<views::NativeViewHost>();
+  auto host = std::make_unique<TangentNativeViewHost>();
   panes_[1].host = host_view_->AddChildView(std::move(host));
 }
 

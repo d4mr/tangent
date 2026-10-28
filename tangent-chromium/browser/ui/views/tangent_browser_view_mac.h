@@ -48,7 +48,6 @@ struct GpuiTabInfo {
   std::array<uint8_t, 16> id{};  // UUID bytes
   std::string title;
   std::string url;
-  std::string favicon_url;
   // Favicon PNG bytes (empty when the host has none yet). Passed as a bitmap
   // because the embedded GPUI app has a NullHttpClient and can't fetch URLs.
   std::vector<uint8_t> favicon_png;
@@ -74,10 +73,12 @@ struct GpuiTabInfo {
   std::string profile_key;
 };
 
-// Loads libtangent_ui.dylib (once per process) and creates the GPUI chrome
-// for one browser window, rendering into an NSView at the BACK of the
-// window's content view. Callbacks route to `browser_view` via user_data.
-// Returns an opaque window handle, or 0 on failure.
+// Loads libtangent_ui.dylib (once per process) and creates the GPUI chrome for
+// one browser window: the OVERLAY host NSView at the FRONT of the window's
+// content view (all input claims) and the paint-only UNDERLAY host NSView
+// sorted below Chromium's views compositor, both attached to one GPUI window.
+// Callbacks route to `browser_view` via user_data. Returns an opaque window
+// handle, or 0 on failure.
 uintptr_t InitGpuiBridgeMac(TangentBrowserView* browser_view,
                             views::View* gpui_host);
 
@@ -153,12 +154,49 @@ void SetGpuiMouseInterceptMac(uintptr_t handle, bool intercept);
 void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
                                  const gfx::Rect& zone_top_down);
 
-// Legacy title-only overlay push plus the RemoteActive projection with its
-// favicon bitmap. GPUI renders the card in the empty content island.
-void WindowSetGhostGpuiMac(uintptr_t handle,
-                           const std::string& profile_key,
-                           const std::string& tab_uuid,
-                           const std::string& title);
+// Peek input claim (top-down view coords): while a Peek page is attached, the
+// GPUI host NSView claims every island press, so the scrim, the Peek bar, and
+// the margin promote/dismiss controls receive their clicks instead of the web
+// views underneath. The Peek PAGE itself needs no hole: its native layer sits
+// above the GPUI host view and AppKit hit-tests it first. Pass an empty rect to
+// clear (no Peek attached).
+void SetPeekInputClaimGpuiMac(uintptr_t handle,
+                              const gfx::Rect& outer_top_down);
+
+// The island recede as ONE Core Animation transform on Chromium's views
+// compositor superview (the NSView whose CALayer tree carries every page the
+// views compositor draws — the window's panes, the dock, the native Peek scrim;
+// peek.md): the island content rect `island_top_down` (widget top-down DIP) is
+// inset by `inset` px on every edge — uniform with the overlay's strip and the
+// underlay's plate, which inset by the same value — with no cc commit, no viz
+// round-trip and no WebContents resize, so the page recedes in the SAME CA
+// transaction as the GPUI overlay's frame (the overlay's CAMetalLayer presents
+// with the transaction) and the Peek page layer's motion. Inset 0 = identity.
+// Cheap per tick.
+void SetIslandRecedeGpuiMac(uintptr_t handle,
+                            const gfx::Rect& island_top_down,
+                            float inset);
+// Receipt for the edge (recede exactly 0 / 1): the superview layer's actual
+// transform equals the one `inset` implies for `island_top_down`. Names the
+// difference in `mismatch` when it does not.
+bool VerifyIslandRecedeGpuiMac(uintptr_t handle,
+                               const gfx::Rect& island_top_down,
+                               float inset,
+                               std::string* mismatch);
+// Commit Core Animation's implicit transaction NOW. The per-tick Peek
+// presentation (recede transform, Peek page layer geometry, plate) is written
+// into the implicit transaction, which CA commits only when the run loop is
+// about to wait; on a busy UI thread mid-open (navigation, layout) that can be
+// many frames later. Called ONCE at the end of every host frame tick
+// (TangentBrowserView::OnFrameTick), AFTER GPUI rendered and — its Metal layers
+// present with the transaction — queued its drawable into the same transaction,
+// so page, recede and overlay reach the render server as one commit. Never from
+// inside the presentation report: that runs before GPUI paints and would commit
+// the page a vsync ahead of the bar.
+void FlushCoreAnimationGpuiMac();
+
+// RemoteActive projection with its favicon bitmap. GPUI renders the card in
+// the empty content island.
 void WindowSetRemoteActiveGpuiMac(uintptr_t handle,
                                   const std::string& profile_key,
                                   const std::string& tab_uuid,
@@ -294,19 +332,25 @@ struct GpuiPeekInfo {
   bool is_loading = false;
   bool is_audible = false;
   bool is_muted = false;
-};
-
-struct GpuiArchivedTabInfo {
-  GpuiArchivedTabInfo();
-  ~GpuiArchivedTabInfo();
-  GpuiArchivedTabInfo(const GpuiArchivedTabInfo&);
-  GpuiArchivedTabInfo& operator=(const GpuiArchivedTabInfo&);
-  GpuiArchivedTabInfo(GpuiArchivedTabInfo&&);
-  GpuiArchivedTabInfo& operator=(GpuiArchivedTabInfo&&);
-
-  std::string title;
-  std::string url;
-  std::vector<uint8_t> favicon_png;  // empty when none
+  bool can_go_back = false;
+  bool can_go_forward = false;
+  // The click this Peek grew from, already converted to THIS window's
+  // coordinates. Empty when no click was recorded.
+  std::optional<gfx::Rect> origin;
+  // Still OPENING: contents not attached yet, so GPUI paints an opaque
+  // placeholder over the card's page area.
+  bool is_opening = false;
+  // The Peek PAGE's strip colour, 0xRRGGBBAA with alpha forced 0xFF, derived by
+  // the same rule as the window bar's (TangentBrowserView:: ResolveStripColor):
+  // renderer's opaque document background, else <meta theme-color>, else the
+  // last confident colour for this Peek tab. 0 = unknown -> GPUI paints the
+  // neutral viewport-top tone. The Peek bar is the page card's cap exactly like
+  // the window bar.
+  uint32_t strip_color_rgba = 0;
+  // PNG of the clicked link element's pixels at mouse-down, the card's first
+  // frame. Empty when the host had no snapshot (no link rect, or the capture
+  // had not landed when this projection was built).
+  std::vector<uint8_t> origin_snapshot_png;
 };
 
 // One reading-list entry (Chromium's per-profile synced ReadingListModel) for
@@ -382,10 +426,8 @@ void SetPeekGpuiMac(uintptr_t handle,
 void SetExtensionActionsGpuiMac(
     uintptr_t handle,
     const std::vector<GpuiExtensionActionInfo>& actions);
-void SetArchivedTabsGpuiMac(uintptr_t handle,
-                            const std::vector<GpuiArchivedTabInfo>& tabs);
 // Push this window's profile reading list (Chromium ReadingListModel) to GPUI.
-// Mirrors SetArchivedTabsGpuiMac.
+// Strings and rows are copied synchronously by Rust.
 void SetReadingListGpuiMac(
     uintptr_t handle,
     const std::vector<GpuiReadingListEntryInfo>& entries);

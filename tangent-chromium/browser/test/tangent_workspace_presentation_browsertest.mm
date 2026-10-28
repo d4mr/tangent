@@ -3419,31 +3419,22 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       browser()->profile()));
 }
 
-IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
-                       HistorySyncPromoIsNotRegistered) {
-  base::RunLoop().RunUntilIdle();
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(),
-                                           GURL(chrome::kChromeUIHistoryURL)));
-  content::WebContents *contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
-  ASSERT_NE(contents, nullptr);
-  EXPECT_EQ(content::EvalJs(contents,
-                            R"JS(
-                  (() => {
-                    if (customElements.get('history-sync-promo') !==
-                        undefined) {
-                      return false;
-                    }
-                    const manager =
-                        customElements.get('history-synced-device-manager');
-                    return manager !== undefined &&
-                        manager.prototype.onTurnOnSyncClick_ === undefined &&
-                        manager.prototype.onTurnOnHistorySyncClick_ ===
-                            undefined;
-                  })()
-                )JS"),
-            true);
-}
+// HistorySyncPromoIsNotRegistered lived here until 2026-08-03. It booted a
+// browser, navigated to chrome://history, and asked the page whether
+// `history-sync-promo` had registered.
+//
+// The promo is removed by a build-time source patch
+// (patches/remove-profile-signin-sync-surfaces.py), so nothing imports the
+// module and rollup drops it. That makes its absence a property of a BUILT
+// ARTIFACT, and scripts/check-signin-surfaces-absent.py now reads the shipped
+// bundle directly -- which is both stronger (it proves the code does not ship,
+// where a runtime query only proved it did not register on one page load) and
+// deterministic.
+//
+// The navigation was also the single most load-sensitive operation in this
+// suite: ~0 ms uncontended, ~15 s under the launcher's six-way parallelism,
+// which parked a build-time fact on the timeout. Measured, not assumed --
+// standalone this test and its two non-navigating neighbours all ran 5.76-5.80 s.
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        SyncRequiresAnExplicitNonGoogleTransport) {
@@ -4219,6 +4210,91 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
       }));
 
   TangentPresenterManager::GetInstance()->RetirePeekHost(orphan->handle);
+  base::RunLoop().RunUntilIdle();
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       SparePeekHostIsAdoptedExactlyOnceThenBuiltFresh) {
+  Profile *profile = browser()->profile();
+  ASSERT_NE(profile, nullptr);
+  TangentPresenterManager *manager = TangentPresenterManager::GetInstance();
+
+  // Arming is idempotent and produces a complete, UNBOUND kPeek host: one
+  // blank tab, no registry entry, no binding. The
+  // invariant checker accepts exactly that shape.
+  Browser *spare = manager->ArmSparePeekHost(profile);
+  ASSERT_NE(spare, nullptr);
+  EXPECT_EQ(manager->SparePeekHostFor(profile), spare);
+  EXPECT_EQ(manager->ArmSparePeekHost(profile), spare)
+      << "a second arm must not build a second spare";
+  const InternalBrowserInfo *unbound =
+      GetInternalBrowserInfo(spare->session_id().id());
+  ASSERT_NE(unbound, nullptr);
+  EXPECT_EQ(unbound->role, InternalBrowserRole::kPeek);
+  EXPECT_FALSE(unbound->peek_bound());
+  EXPECT_EQ(spare->tab_strip_model()->count(), 1);
+  EXPECT_EQ(manager->PeekHostFor(spare), std::nullopt)
+      << "a spare is nobody's Peek host";
+  ExpectSystemInvariants();
+
+  // The first creation adopts the spare: same Browser, bound through the
+  // registry's one-way gateway, slot emptied, tab resolvable.
+  const workspace::ProfileScopedAnchor anchor{
+      workspace::ProfileKey(ProfileRuntimeKey(profile)),
+      workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString())};
+  const std::optional<TangentPresenterManager::RegisteredPeekHost> first =
+      manager->CreatePeekBrowser(profile, anchor, /*generation=*/41);
+  ASSERT_TRUE(first);
+  EXPECT_EQ(first->browser, spare) << "the click must adopt the spare";
+  const InternalBrowserInfo *bound =
+      GetInternalBrowserInfo(spare->session_id().id());
+  ASSERT_NE(bound, nullptr);
+  EXPECT_EQ(bound->peek_anchor_tab_id, anchor.anchor_tab_id.value());
+  EXPECT_EQ(bound->peek_generation, 41u);
+  EXPECT_EQ(manager->SparePeekHostFor(profile), nullptr)
+      << "an adopted spare leaves the slot empty";
+  EXPECT_NE(TangentTabId::FindInModel(spare->tab_strip_model(),
+                                      first->peek_tab_id),
+            nullptr);
+  EXPECT_EQ(spare->tab_strip_model()->count(), 1);
+  const std::optional<TangentPresenterManager::PeekHostBinding> binding =
+      manager->PeekHostFor(spare);
+  ASSERT_TRUE(binding);
+  EXPECT_EQ(binding->handle, first->handle);
+  EXPECT_EQ(binding->anchor, anchor);
+  EXPECT_EQ(binding->generation, 41u);
+
+  // No spare in the slot: the next host is built on the spot and is never
+  // the adopted one.
+  const workspace::ProfileScopedAnchor other{
+      workspace::ProfileKey(ProfileRuntimeKey(profile)),
+      workspace::TabId(base::Uuid::GenerateRandomV4().AsLowercaseString())};
+  const std::optional<TangentPresenterManager::RegisteredPeekHost> second =
+      manager->CreatePeekBrowser(profile, other, /*generation=*/42);
+  ASSERT_TRUE(second);
+  EXPECT_NE(second->browser, first->browser);
+  const InternalBrowserInfo *fresh =
+      GetInternalBrowserInfo(second->browser->session_id().id());
+  ASSERT_NE(fresh, nullptr);
+  EXPECT_EQ(fresh->peek_generation, 42u);
+  EXPECT_EQ(second->browser->tab_strip_model()->count(), 1);
+
+  // A spare that dies externally leaves the slot empty, so nothing can adopt
+  // a dead host; DropSparePeekHost closes a live one on purpose.
+  Browser *doomed = manager->ArmSparePeekHost(profile);
+  ASSERT_NE(doomed, nullptr);
+  doomed->window()->Close();
+  ui_test_utils::WaitForBrowserToClose(doomed);
+  EXPECT_EQ(manager->SparePeekHostFor(profile), nullptr);
+  Browser *dropped = manager->ArmSparePeekHost(profile);
+  ASSERT_NE(dropped, nullptr);
+  manager->DropSparePeekHost(ProfileRuntimeKey(profile));
+  EXPECT_EQ(manager->SparePeekHostFor(profile), nullptr);
+  ui_test_utils::WaitForBrowserToClose(dropped);
+
+  manager->RetirePeekHost(first->handle);
+  manager->RetirePeekHost(second->handle);
   base::RunLoop().RunUntilIdle();
   ExpectSystemInvariants();
 }

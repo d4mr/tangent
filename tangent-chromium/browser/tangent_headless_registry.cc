@@ -31,12 +31,27 @@ void RegisterInternalBrowser(int32_t window_session_id,
     return;
   }
   CHECK_EQ(role == InternalBrowserRole::kSpace, !space_id.empty());
-  CHECK_EQ(role == InternalBrowserRole::kPeek,
-           !peek_anchor_tab_id.empty() && peek_generation != 0);
+  // A Peek binding is complete or absent, never half; only kPeek carries
+  // one (absent = an unbound spare, bound later through BindPeekHost).
+  CHECK_EQ(peek_anchor_tab_id.empty(), peek_generation == 0);
+  CHECK(role == InternalBrowserRole::kPeek || peek_anchor_tab_id.empty());
   InternalBrowsers().insert_or_assign(
       window_session_id,
       InternalBrowserInfo{role, std::move(space_id),
                           std::move(peek_anchor_tab_id), peek_generation});
+}
+
+void BindPeekHost(int32_t window_session_id,
+                  std::string peek_anchor_tab_id,
+                  uint64_t peek_generation) {
+  CHECK(!peek_anchor_tab_id.empty());
+  CHECK_NE(peek_generation, 0u);
+  auto it = InternalBrowsers().find(window_session_id);
+  CHECK(it != InternalBrowsers().end());
+  CHECK_EQ(it->second.role, InternalBrowserRole::kPeek);
+  CHECK(!it->second.peek_bound());
+  it->second.peek_anchor_tab_id = std::move(peek_anchor_tab_id);
+  it->second.peek_generation = peek_generation;
 }
 
 void UnregisterInternalBrowser(int32_t window_session_id) {

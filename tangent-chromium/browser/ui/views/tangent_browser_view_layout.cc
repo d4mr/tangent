@@ -5,13 +5,18 @@
 
 #include <algorithm>
 #include <functional>
+#include <string>
+#include <vector>
 
+#include "base/logging.h"
 #include "base/numerics/safe_conversions.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "chrome/browser/ui/views/infobars/infobar_container_view.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
+#include "tangent/browser/ui/views/tangent_peek_scrim_view.h"
 #include "ui/compositor/layer.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/views/controls/native/native_view_host.h"
@@ -40,6 +45,59 @@ void TangentBrowserViewLayout::SetContentCornerRadius(int radius) {
   }
 }
 
+// static The recede is ONE Core Animation transform on Chromium's views
+// compositor superview (SetIslandRecedeGpuiMac, peek.md): every page the views
+// compositor draws — panes, dock, the native Peek scrim — recedes together,
+// with no cc commit, no viz round-trip and no WebContents resize, in the same
+// CA transaction as the GPUI overlay's frame. The views tree is untouched: no
+// layer is created or transformed here, and the NSView frames stay at the flush
+// island (TangentNativeViewHost keeps them there by construction).
+void TangentBrowserViewLayout::ApplyContentRecede() {
+  if (!browser_view_ || !browser_view_->gpui_handle()) {
+    return;
+  }
+  SetIslandRecedeGpuiMac(browser_view_->gpui_handle(), island_rect_,
+                         kPeekRecedeInset * content_recede_);
+}
+
+void TangentBrowserViewLayout::SetContentRecede(float recede) {
+  recede = std::clamp(recede, 0.0f, 1.0f);
+  const float previous = content_recede_;
+  content_recede_ = recede;
+  ApplyContentRecede();
+  // Receipt at the transaction edges only (docs/engineering-rules.md rule 8;
+  // never at interaction rate): when the report ARRIVES at exactly 0 or 1, read
+  // the layers back. A loud log, never a CHECK and never a rollback — the value
+  // is GPUI's fact; a mismatch is a presentation bug to fix, not a state to
+  // repair.
+  if (previous != recede && (recede == 0.0f || recede == 1.0f)) {
+    std::string mismatch;
+    if (VerifyContentRecede(recede, &mismatch)) {
+      VLOG(1) << "tangent-diag: content recede receipt verified recede="
+              << recede << " island=" << island_rect_.ToString();
+    } else {
+      VLOG(1) << "tangent-diag: content recede receipt MISMATCH recede="
+              << recede << " view=" << mismatch
+              << " island=" << island_rect_.ToString();
+    }
+  }
+}
+
+bool TangentBrowserViewLayout::VerifyContentRecede(
+    float expected_recede,
+    std::string* mismatch) const {
+  expected_recede = std::clamp(expected_recede, 0.0f, 1.0f);
+  if (!browser_view_ || !browser_view_->gpui_handle()) {
+    if (mismatch) {
+      *mismatch = "no GPUI handle";
+    }
+    return false;
+  }
+  return VerifyIslandRecedeGpuiMac(browser_view_->gpui_handle(), island_rect_,
+                                   kPeekRecedeInset * expected_recede,
+                                   mismatch);
+}
+
 void TangentBrowserViewLayout::Layout(views::View* host) {
   if (!browser_view_) {
     return;
@@ -53,6 +111,8 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   }
 
   // 2. Contents container: the rect GPUI reports (fallback until it does).
+  //    The report is ALWAYS the flush island; the Peek recede is a layer
+  //    transform applied below, never a different rect.
   gfx::Rect content_rect = content_bounds_;
   if (content_rect.IsEmpty()) {
     constexpr int kSidebarWidth = 200;
@@ -63,6 +123,7 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
                   host_bounds.width() - kSidebarWidth - kEdgePadding,
                   host_bounds.height() - kUrlBarHeight - kEdgePadding);
   }
+  island_rect_ = content_rect;
 
   if (views::View* contents_container = browser_view_->contents_container()) {
     contents_container->SetBoundsRect(content_rect);
@@ -83,8 +144,12 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
       transplant ? transplant->peek_presenter() : nullptr;
   TangentDevToolsDockPresenter* devtools =
       browser_view_->devtools_dock_presenter();
-  if (peek && peek->host_view()) {
-    peek->host_view()->SetBoundsRect(peek->bounds());
+  TangentPeekScrimView* peek_scrim = browser_view_->peek_scrim();
+  if (peek) {
+    // Bounds settled: re-pin the Peek page LAYER (its frame in the content
+    // view, and the presentation it carries) to the presenter's facts. The
+    // layer is not a child of this tree, so this is its one layout hook.
+    peek->ApplyLayout();
   }
   if (pane0) {
     if (transplant->is_split() && pane1) {
@@ -118,11 +183,20 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
       }
     }
   }
+  // The native Peek scrim covers the island content rect exactly (same rect
+  // as contents_container); it sits between the anchor page and the Peek
+  // page in z (EnsureIslandLayerOrder) and rides the same recede transform.
+  if (peek_scrim) {
+    peek_scrim->SetBoundsRect(content_rect);
+  }
   // Corner ownership follows the composite page card, not whichever native
   // child happens to host the page. Apply after pane topology is known so a
   // Single gets both outer bottom corners and a Split gives only the left
   // pane's outer-left and right pane's outer-right corner.
   ApplyContentCornerRadius();
+  // Bounds are settled: (re)apply the island recede transform in each
+  // child's new layer-local coordinates. Identity at 0.
+  ApplyContentRecede();
 
   // 3. Whitelist sweep: every direct child we do not explicitly place gets zero
   //    bounds. Chrome keeps growing new UI children (150 added a vertical tab
@@ -150,7 +224,7 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
   for (views::View* child : host->children()) {
     if (child == gpui_host_view || child == extension_popup_anchor ||
         child == contents_container_view || child == pane0 ||
-        child == pane1 || (peek && child == peek->host_view()) ||
+        child == pane1 || child == peek_scrim ||
         (devtools && devtools->IsManagedView(child))) {
       continue;
     }
@@ -159,6 +233,12 @@ void TangentBrowserViewLayout::Layout(views::View* host) {
     // through its own chrome.
     zero_subtree(child);
   }
+
+  // 4. Z-order inside the island: [island content] < Peek scrim < Peek page.
+  //    Re-asserted here (after the children loop above — ReorderChildView
+  //    rotates the child list) because the dock presenter and the lazy
+  //    second pane host append children out of that order.
+  browser_view_->EnsureIslandLayerOrder();
 }
 
 gfx::Size TangentBrowserViewLayout::GetPreferredSize(
@@ -203,12 +283,20 @@ void TangentBrowserViewLayout::ApplyContentCornerRadius() {
       layer->SetRoundedCornerRadius(corners);
       layer->SetIsFastRoundedCorner(true);
       layer->SetMasksToBounds(true);
-      layer->SetFillsBoundsOpaquely(false);
+      // A solid-colour layer (the Peek scrim) CHECKs on
+      // SetFillsBoundsOpaquely; its opaqueness follows its colour's alpha.
+      if (layer->type() != ui::LAYER_SOLID_COLOR) {
+        layer->SetFillsBoundsOpaquely(false);
+      }
       view->SetBackground(nullptr);
     }
   };
 
   apply_layer(contents_container, both_bottom);
+  // The native Peek scrim covers the page card exactly, so it shares the
+  // card's bottom corners — a square scrim corner would tint the frame in
+  // the page's corner notch.
+  apply_layer(browser_view_->peek_scrim(), both_bottom);
 
   TransplantController* transplant = browser_view_->transplant_controller();
   views::View* pane0 = transplant ? transplant->pane_host_view(0) : nullptr;

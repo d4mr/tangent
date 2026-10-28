@@ -8,9 +8,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
 
@@ -28,6 +30,7 @@ class View;
 
 namespace tangent {
 
+class PeekNativeLayer;
 class TangentBrowserView;
 
 // One pane of a requested transplant presentation: the contents and the
@@ -65,14 +68,30 @@ struct PeekAttachmentReceipt {
   bool attached = false;
   bool parent_verified = false;
   bool visibility_verified = false;
+  // The NSView's actual widget-space frame equals `bounds`. `bounds` alone is
+  // the presenter's own claim copied back out (a tautology); the AppKit frame
+  // is the observable effect. Only meaningful while attached — NativeViewHost
+  // positions the NSView during layout, so callers must force layout before
+  // reading a receipt they intend to verify.
+  bool frame_verified = false;
 
-  bool verified() const { return parent_verified && visibility_verified; }
+  bool verified() const {
+    return parent_verified && visibility_verified &&
+           (!attached || frame_verified);
+  }
 };
 
 // Per-viewport checked-effect adapter for Peek's native overlay. It owns
 // no logical Peek fact: WorkspaceState remains the authority for existence
 // and placement. TransplantController owns exactly one alongside its bounded
 // ordinary one/two-pane presenter.
+//
+// The Peek page is NOT a views-hosted pane: it is hosted bare by a
+// PeekNativeLayer — one AppKit view sorted ABOVE the GPUI overlay — that
+// carries the page, its plate, the link snapshot, its corners and its
+// open/close motion. The card's bar, the scrim and the controls stay GPUI paint
+// in the overlay below; the window's receded strip can never paint over the
+// Peek page because nothing in the overlay can.
 class PeekOverlayPresenter {
 public:
   explicit PeekOverlayPresenter(TangentBrowserView *host_view);
@@ -88,8 +107,27 @@ public:
   PeekAttachmentReceipt Park(const PeekAttachmentTarget &target);
   PeekAttachmentReceipt SetBounds(const PeekAttachmentTarget &target,
                                   const gfx::Rect &bounds, int corner_radius);
+  // Re-take the receipt for the current attachment without mutating it —
+  // for post-layout verification (frame_verified reads the layer's frame).
+  PeekAttachmentReceipt VerifyAttached() const;
 
-  views::View *host_view() const;
+  // GPUI's per-tick presentation (docs/peek.md): the Peek PAGE's PRESENTED rect
+  // in the same window-logical coordinates as `bounds()` (empty or equal =
+  // identity), the link snapshot's opacity, and the opaque plate under the page
+  // / snapshot. Applied as the layer's scale-to-fill transform, the snapshot
+  // layer's opacity, and the layer's background. Stored so an attach applies it
+  // immediately.
+  void SetPresentation(const gfx::Rect &presented, float snapshot_alpha,
+                       SkColor plate);
+  // The clicked link's PNG for the open's first frames (empty = none),
+  // pushed by TangentBrowserView::SyncPeeksToGpui with each projection.
+  // Reset on detach.
+  void SetSnapshot(const std::vector<uint8_t> &png);
+  // Re-pin the layer's frame and every layer fact after bounds settle
+  // (TangentBrowserViewLayout::Layout).
+  void ApplyLayout();
+  const gfx::Rect &presented_rect() const { return presented_; }
+
   content::WebContents *attached_contents() const { return target_.contents; }
   bool is_attached() const { return attached_; }
   const PeekAttachmentTarget &target() const { return target_; }
@@ -103,13 +141,24 @@ private:
   PeekAttachmentReceipt Receipt() const;
   void DetachWithoutReceipt();
   void OnContentsDestroyed(content::WebContents *contents);
+  // The attached Peek page has something to show (first visually-non-empty
+  // paint, or the load completed): the layer may show it. Idempotent.
+  void OnContentsPainted(content::WebContents *contents);
+  // The content NSView's height in DIP: the flip constant for layer frames.
+  int SuperviewHeight() const;
 
   raw_ptr<TangentBrowserView> tangent_view_;
-  raw_ptr<views::NativeViewHost> native_host_ = nullptr;
+  std::unique_ptr<PeekNativeLayer> layer_;
   PeekAttachmentTarget target_;
   gfx::Rect bounds_;
   int corner_radius_ = 0;
   bool attached_ = false;
+  gfx::Rect presented_;
+  float snapshot_alpha_ = 0.0f;
+  SkColor plate_color_ = SK_ColorBLACK;
+  std::vector<uint8_t> snapshot_png_;
+  // Whether the attached page has painted (shown) — reset with the attachment.
+  bool page_painted_ = false;
   std::unique_ptr<ContentsObserver> observer_;
 };
 

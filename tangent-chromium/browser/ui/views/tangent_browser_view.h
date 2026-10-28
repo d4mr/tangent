@@ -22,6 +22,10 @@
 #include "base/uuid.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#if BUILDFLAG(IS_MAC)
+#include "ui/display/mac/display_link_mac.h"
+#endif
+#include "ui/display/display.h"
 #include "chrome/browser/ui/toolbar/toolbar_actions_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/web_modal/web_contents_modal_dialog_host.h"
@@ -31,6 +35,7 @@
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 #include "tangent/browser/workspace/workspace_state.h"
 #include "ui/gfx/geometry/rect.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/view_tracker.h"
@@ -71,6 +76,7 @@ class TangentFaviconController;
 class TangentHistoryController;
 class TangentMediaController;
 class TangentPaletteAutocompleteController;
+class TangentPeekScrimView;
 class TransplantController;
 class ReadingListBridge;
 #if BUILDFLAG(IS_MAC)
@@ -121,6 +127,22 @@ class TangentBrowserView : public BrowserView,
   const TangentDevToolsDockPresenter* devtools_dock_presenter() const {
     return devtools_dock_presenter_.get();
   }
+  // The native Peek scrim (sandwich compositing): a solid-colour layer the
+  // layout lays at the island content rect, ordered between the island
+  // content views and the Peek page host. Null until AddedToWidget.
+  TangentPeekScrimView* peek_scrim() { return peek_scrim_; }
+  const TangentPeekScrimView* peek_scrim() const { return peek_scrim_; }
+  // The opaque BLACK plate directly under the Peek page host (same bounds,
+  // corners, transform and clip — PeekOverlayPresenter::ApplyPresentation):
+  // whatever the renderer has not painted yet reads black, never the dimmed
+  // anchor through a transparent surface (docs/peek.md, "Presentation"). Visible
+  // only while a Peek page is attached.
+  // Re-assert the island's child z-order: [island content views] < Peek
+  // scrim < Peek page host, preserving the relative order of everything
+  // else (the dock presenter's inspected/devtools stacking in particular).
+  // Single recompute point, same rationale as UpdatePeekInputClaim: called
+  // from the layout and by PeekOverlayPresenter on attach/detach.
+  void EnsureIslandLayerOrder();
 
   // Stable process-lifetime identity of this physical viewport (empty for
   // internal space-host Browsers).
@@ -186,6 +208,35 @@ class TangentBrowserView : public BrowserView,
   const std::optional<PeekGeometryReceipt>& GetGpuiPeekBounds() const {
     return gpui_peek_geometry_;
   }
+  // The Peek's LIVE presentation facts as last reported by GPUI
+  //: where the island recede is this frame (0..1), the
+  // scrim colour laid between the anchor page and the Peek page (alpha
+  // already recede-scaled; 0 = none), and the Peek page's PRESENTED rect in
+  // window-logical px (the settled page scaled-to-fill into it, anchored
+  // top-left; empty = identity) and the link snapshot's opacity. GPUI owns
+  // the clocks; this side applies them as native layer effects.
+  struct PeekPresentationReceipt {
+    float recede = 0.0f;
+    SkColor scrim = SK_ColorTRANSPARENT;
+    gfx::Rect presented;
+    float snapshot_alpha = 0.0f;
+    SkColor plate = SK_ColorBLACK;
+  };
+  void SetGpuiPeekPresentation(float recede,
+                               SkColor scrim,
+                               const gfx::Rect& presented,
+                               float snapshot_alpha,
+                               SkColor plate);
+  const std::optional<PeekPresentationReceipt>& GetGpuiPeekPresentation()
+      const {
+    return gpui_peek_presentation_;
+  }
+  // Recompute the AppKit-level Peek input claim (the island, while a Peek
+  // page is attached; the page itself sits above the overlay and takes its
+  // own events) from the current presenter attachment and geometry. Single
+  // recompute point, same rationale as UpdateGpuiMouseIntercept; called on
+  // every geometry report and by PeekOverlayPresenter on attach/park.
+  void UpdatePeekInputClaim();
 
   // Called when GPUI sends an event (tab click, navigate, palette state).
   void OnGpuiEvent(const std::string& event_json);
@@ -485,6 +536,12 @@ class TangentBrowserView : public BrowserView,
   // "off" path can never clobber another's intercept state.
   void UpdateGpuiMouseIntercept();
 
+  // True while a Peek overlay is attached and `point` (view-local) lies over
+  // GPUI-owned Peek chrome: inside the island but outside the Peek's page
+  // rect. Those presses route to GPUI (scrim dismiss, Peek bar, margin
+  // controls); page-rect presses stay with the Peek's native web view.
+  bool PeekChromeClaimsPoint(const gfx::Point& point) const;
+
   // Routes keyboard input to GPUI while one of its text/panel surfaces is
   // open (palette, inline rename, history / downloads
   // library): key events only reach the views tree (and OnKeyEvent's GPUI
@@ -494,7 +551,8 @@ class TangentBrowserView : public BrowserView,
   void GrabKeyboardForGpui();
   void ReleaseKeyboardFromGpui();
 
-  // Drives one GPUI frame; called by frame_timer_ at display cadence.
+  // Drives one GPUI frame; called at display cadence (the display link, or
+  // frame_timer_ as the fallback).
   void OnFrameTick();
 
   // Rebinds loading observation to the workspace service's DISPLAYED
@@ -707,7 +765,17 @@ class TangentBrowserView : public BrowserView,
   void OnEventNavForward(const base::DictValue& event);
   void OnEventNavReload(const base::DictValue& event);
   void OnEventPeekDismissed(const base::DictValue& event);
+  void OnEventFavoriteDemoted(const base::DictValue& event);
   void OnEventPeekPromoted(const base::DictValue& event);
+  void OnEventPeekNavBack(const base::DictValue& event);
+  void OnEventPeekNavForward(const base::DictValue& event);
+  void OnEventPeekNavReload(const base::DictValue& event);
+  // The attached Peek's controller, or null when `event` names a Peek
+  // this viewport is not currently presenting. Staleness is the point:
+  // a command from a viewport that has since parked or lost the claim
+  // must be rejected, never applied to whatever is displayed now.
+  content::NavigationController* AttachedPeekController(
+      const base::DictValue& event);
   void OnEventZoomReset(const base::DictValue& event);
   void OnEventReaderToggle(const base::DictValue& event);
   void OnEventHaptic(const base::DictValue& event);
@@ -810,6 +878,10 @@ class TangentBrowserView : public BrowserView,
   // whole-window-anchored bubble and moving it afterward.
   raw_ptr<views::View> extension_popup_anchor_ = nullptr;
 
+  // The native Peek scrim layer (owned by the view tree; see peek_scrim()).
+  // Created in AddedToWidget after the transplant and dock endpoints.
+  raw_ptr<TangentPeekScrimView> peek_scrim_ = nullptr;
+
   // The open extension action popup (ExtensionPopup is a View). ViewTracker
   // auto-nulls when the popup Widget/View is destroyed, so the raw handle can
   // never dangle. `extension_popup_action_id_` is the action whose popup is
@@ -819,6 +891,7 @@ class TangentBrowserView : public BrowserView,
   base::TimeTicks extension_popup_started_;
   gfx::Rect gpui_content_bounds_;
   std::optional<PeekGeometryReceipt> gpui_peek_geometry_;
+  std::optional<PeekPresentationReceipt> gpui_peek_presentation_;
   std::optional<PeekProjectionReceipt> gpui_peek_projection_;
 
   // GPUI-computed window-drag dead zones in BrowserView coordinates
@@ -898,16 +971,45 @@ class TangentBrowserView : public BrowserView,
   // and its release — drops never fired and pressed states stuck.
   bool gpui_mouse_captured_ = false;
 
-  // GPUI redraws only when ticked; Chromium owns the cadence.
+  // GPUI redraws only when ticked; Chromium owns the cadence. The cadence is
+  // the DISPLAY's: a CVDisplayLink callback on this thread at vsync phase
+  // — a free-running 120Hz timer beat
+  // against the panel's refresh and delivered two ticks to one refresh and
+  // none to the next. The timer remains only as the fallback when no display
+  // link can be had for the window's display.
   base::RepeatingTimer frame_timer_;
+#if BUILDFLAG(IS_MAC)
+  scoped_refptr<ui::DisplayLinkMac> display_link_;
+  std::unique_ptr<ui::VSyncCallbackMac> vsync_callback_;
+  int64_t display_link_display_id_ = display::kInvalidDisplayId;
+  // Ticks since the display link's display was last re-checked against the
+  // window's (a window dragged to another monitor must follow ITS vsync).
+  uint32_t ticks_since_display_check_ = 0;
+  base::TimeTicks last_vsync_frame_;
+  void OnVSync(ui::VSyncParamsMac params);
+  // (Re)arm the frame clock for the window's current display: the display
+  // link when available, else the 120Hz timer.
+  void StartFrameClock();
+#endif
   // Last CONFIDENT URL-strip color pushed (packed RGBA) and the tab it was
   // sampled from. Mid-load — between navigation start and the new document's
-  // first paint — neither the renderer background nor a theme-color is
+  // first paint — neither the document background nor a theme-color is
   // available; re-pushing this instead of 0 keeps the strip from flashing
-  // neutral on every same-tab navigation/reload. Only ever read for the
-  // matching session id (ids are never reused), so no pruning is needed.
-  int32_t url_strip_color_session_id_ = -1;
-  uint32_t url_strip_color_packed_ = 0;
+  // neutral on every same-tab navigation/reload. Keyed by the TANGENT TAB
+  // ID. Only ever
+  // read for the matching tab, so no pruning is needed.
+  struct StripColorHold {
+    base::Uuid tab_id;
+    uint32_t packed = 0;
+  };
+  // ONE derivation for every strip the frame paints as a page card's cap:
+  // the window bar (SyncTabsToGpui) and the Peek bar (SyncPeeksToGpui).
+  // Returns 0xRRGGBBAA (alpha forced 0xFF) or 0 = unknown; `hold` is the
+  // per-surface "last confident colour" memory described above.
+  static uint32_t ResolveStripColor(content::WebContents* contents,
+                                    StripColorHold* hold);
+  StripColorHold url_strip_color_hold_;
+  StripColorHold peek_strip_color_hold_;
 
   // Loading observation is re-pointed to DisplayedContents on every coherent
   // presentation/tab sync. The frame tick remains a cheap fallback sampler,

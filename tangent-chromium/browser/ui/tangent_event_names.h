@@ -25,6 +25,7 @@ inline constexpr std::string_view kExtensionActionClicked = "extension_action_cl
 inline constexpr std::string_view kExtensionContextRequested = "extension_context_requested";
 inline constexpr std::string_view kExtensionPinToggled = "extension_pin_toggled";
 inline constexpr std::string_view kExtensionsManage = "extensions_manage";
+inline constexpr std::string_view kFavoriteDemoted = "favorite_demoted";
 inline constexpr std::string_view kFavoriteReordered = "favorite_reordered";
 inline constexpr std::string_view kGeneralCommand = "general_command";
 inline constexpr std::string_view kHaptic = "haptic";
@@ -44,6 +45,9 @@ inline constexpr std::string_view kPaletteOpened = "palette_opened";
 inline constexpr std::string_view kPaletteQuery = "palette_query";
 inline constexpr std::string_view kPaletteSuggestionChosen = "palette_suggestion_chosen";
 inline constexpr std::string_view kPeekDismissed = "peek_dismissed";
+inline constexpr std::string_view kPeekNavBack = "peek_nav_back";
+inline constexpr std::string_view kPeekNavForward = "peek_nav_forward";
+inline constexpr std::string_view kPeekNavReload = "peek_nav_reload";
 inline constexpr std::string_view kPeekPromoted = "peek_promoted";
 inline constexpr std::string_view kPipToggle = "pip_toggle";
 inline constexpr std::string_view kProfileCreateRequested = "profile_create_requested";
@@ -96,7 +100,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 79> kAll = {
+inline constexpr std::array<std::string_view, 83> kAll = {
     kDownloadsClosed,
     kDownloadsOpen,
     kDownloadsOpened,
@@ -106,6 +110,7 @@ inline constexpr std::array<std::string_view, 79> kAll = {
     kExtensionContextRequested,
     kExtensionPinToggled,
     kExtensionsManage,
+    kFavoriteDemoted,
     kFavoriteReordered,
     kGeneralCommand,
     kHaptic,
@@ -125,6 +130,9 @@ inline constexpr std::array<std::string_view, 79> kAll = {
     kPaletteQuery,
     kPaletteSuggestionChosen,
     kPeekDismissed,
+    kPeekNavBack,
+    kPeekNavForward,
+    kPeekNavReload,
     kPeekPromoted,
     kPipToggle,
     kProfileCreateRequested,

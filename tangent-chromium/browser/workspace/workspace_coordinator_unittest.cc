@@ -2740,7 +2740,7 @@ TEST_F(WorkspaceCoordinatorTest,
   ASSERT_EQ(profile_loader.requests.size(), 1u);
 
   std::optional<FavoriteMutationOutcome> removed;
-  coordinator.ReconcileExternalFavoriteRemovals(
+  coordinator.DemoteFavoriteInstances(
       Profile(1), {Tab(1)},
       base::BindOnce([](std::optional<FavoriteMutationOutcome> *out,
                         FavoriteMutationOutcome value) { *out = value; },

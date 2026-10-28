@@ -21,6 +21,7 @@
 #include "base/path_service.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
 #include "base/uuid.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
@@ -1903,18 +1904,18 @@ public:
     Profile *profile = LoadedProfileForKey(intent.profile_key.value());
     const workspace::ProfileScopedAnchor anchor{intent.profile_key,
                                                 intent.anchor_tab_id};
+    const base::TimeTicks create_started = base::TimeTicks::Now();
     std::optional<TangentPresenterManager::RegisteredPeekHost> created =
         TangentPresenterManager::GetInstance()->CreatePeekBrowser(profile, anchor,
                                                     generation);
     if (!created) {
       return std::nullopt;
     }
-    std::unique_ptr<content::WebContents> contents =
-        content::WebContents::Create(
-            content::WebContents::CreateParams(profile));
-    const base::Uuid peek_uuid = TangentTabId::GetOrCreate(contents.get());
-    created->browser->tab_strip_model()->AppendWebContents(std::move(contents),
-                                                           true);
+    VLOG(1) << "tangent-diag: peek host ready in "
+            << (base::TimeTicks::Now() - create_started).InMillisecondsF()
+            << "ms (generation " << generation << ")";
+    // The registry built the complete host; the backend only verifies the tab resolves.
+    const base::Uuid peek_uuid = created->peek_tab_id;
     content::WebContents *inserted = TangentTabId::FindInModel(
         created->browser->tab_strip_model(), peek_uuid);
     if (!inserted || created->browser->tab_strip_model()->count() != 1) {
@@ -1939,7 +1940,18 @@ public:
     }
     content::NavigationController::LoadURLParams params(destination);
     params.transition_type = ui::PAGE_TRANSITION_LINK;
+    const base::TimeTicks load_started = base::TimeTicks::Now();
     contents->GetController().LoadURLWithParams(params);
+    const base::TimeTicks loaded = base::TimeTicks::Now();
+    // Early visibility: a HIDDEN contents
+    // loads in a background-priority renderer that submits no frames, which
+    // made every first paint start cold at attach. Visible-but-unattached is
+    // legal during Opening;
+    // PlaceExact re-hides on a Parked completion.
+    contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+    VLOG(1) << "tangent-diag: peek navigation began: LoadURL "
+            << (loaded - load_started).InMillisecondsF() << "ms, visible "
+            << (base::TimeTicks::Now() - loaded).InMillisecondsF() << "ms";
     return true;
   }
 
@@ -2014,19 +2026,47 @@ public:
         role->space_id != request.destination_space_id.value()) {
       return false;
     }
+    return OpenTabInSpaceHost(*request.destination_host,
+                              request.target.profile_key, request.destination,
+                              request.foreground);
+  }
+
+  bool OpenTabInSpaceHost(const workspace::HostHandle &host_handle,
+                          const workspace::ProfileKey &profile_key,
+                          const GURL &destination, bool foreground) override {
+    Profile *profile = LoadedProfileForKey(profile_key.value());
+    Browser *destination_browser =
+        TangentPresenterManager::GetInstance()->ResolveHostBrowser(host_handle);
+    const InternalBrowserInfo *role =
+        destination_browser
+            ? GetInternalBrowserInfo(destination_browser->session_id().id())
+            : nullptr;
+    if (!profile || !destination_browser ||
+        destination_browser->profile() != profile || !role ||
+        role->role != InternalBrowserRole::kSpace || !destination.is_valid()) {
+      return false;
+    }
     std::unique_ptr<content::WebContents> contents =
         content::WebContents::Create(
             content::WebContents::CreateParams(profile));
     content::WebContents *inserted = contents.get();
     const base::Uuid tab_id = TangentTabId::GetOrCreate(inserted);
-    content::NavigationController::LoadURLParams params(request.destination);
+    content::NavigationController::LoadURLParams params(destination);
     params.transition_type = ui::PAGE_TRANSITION_LINK;
     inserted->GetController().LoadURLWithParams(params);
-    TabStripModel *model = destination->tab_strip_model();
+    TabStripModel *model = destination_browser->tab_strip_model();
     const int old_count = model->count();
-    model->AppendWebContents(std::move(contents), request.foreground);
+    model->AppendWebContents(std::move(contents), foreground);
     return model->count() == old_count + 1 &&
            TangentTabId::FindInModel(model, tab_id) == inserted;
+  }
+
+  GURL PeekRecoveryURL(const workspace::PeekRecord &record) override {
+    Browser *host = TangentPresenterManager::GetInstance()->ResolvePeekHost(
+        record.peek_host_incarnation);
+    content::WebContents *contents =
+        host ? ResolveTabInHost(host, record.peek_tab_id) : nullptr;
+    return contents ? contents->GetVisibleURL() : GURL();
   }
 
   void Retire(const workspace::PeekCreationReceipt &receipt) override {
@@ -2044,6 +2084,9 @@ public:
     receipts.reserve(effects.size());
     for (const auto &effect : effects) {
       if (!ValidateOldPlacement(effect.target, effect.old_placement)) {
+        LOG(ERROR) << "tangent: peek placement effect refused -- old "
+                      "placement unverified for generation "
+                   << effect.target.generation;
         return std::nullopt;
       }
       workspace::PeekPlacementEffectReceipt receipt;
@@ -2306,7 +2349,22 @@ private:
   public:
     ContentsObserver(content::WebContents *contents,
                      workspace::PeekTarget target)
-        : content::WebContentsObserver(contents), target_(std::move(target)) {}
+        : content::WebContentsObserver(contents), target_(std::move(target)) {
+      // An Opening whose navigation is cancelled before commit never posts a
+      // completion; without a deadline it leaked a hidden kPeek Browser and a
+      // permanent loading badge. The reducer's kOpening phase
+      // guard makes a late deadline a no-op for a Peek that went Live.
+      base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+          FROM_HERE,
+          base::BindOnce(
+              [](workspace::PeekTarget target) {
+                TangentWorkspaceService::GetInstance()->CompletePeekOpening(
+                    std::move(target),
+                    PeekResponseDecision::kRetireOpeningForNoContent);
+              },
+              target_),
+          base::Seconds(30));
+    }
 
     void Stop() { Observe(nullptr); }
 
@@ -2418,6 +2476,37 @@ private:
     return record && *host && *contents;
   }
 
+  static bool PresenterHoldsTargetSomewhere(
+      const workspace::PeekTarget &target) {
+    const std::array<uint8_t, 16> anchor_bytes = TangentTabId::ToBytes(
+        base::Uuid::ParseLowercase(target.anchor_tab_id.value()));
+    const std::array<uint8_t, 16> peek_bytes = TangentTabId::ToBytes(
+        base::Uuid::ParseLowercase(target.peek_tab_id.value()));
+    for (BrowserWindowInterface *window : GetAllBrowserWindowInterfaces()) {
+      Browser *browser =
+          window ? window->GetBrowserForMigrationOnly() : nullptr;
+      BrowserView *browser_view =
+          browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
+      TangentBrowserView *view =
+          browser_view ? views::AsViewClass<TangentBrowserView>(browser_view)
+                       : nullptr;
+      TransplantController *transplant =
+          view ? view->transplant_controller() : nullptr;
+      PeekOverlayPresenter *presenter =
+          transplant ? transplant->peek_presenter() : nullptr;
+      if (!presenter || !presenter->is_attached()) {
+        continue;
+      }
+      const PeekAttachmentTarget &attached = presenter->target();
+      if (attached.generation == target.generation &&
+          attached.anchor_tab_id == anchor_bytes &&
+          attached.peek_tab_id == peek_bytes) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   bool ValidateOldPlacement(
       const workspace::PeekTarget &target,
       const std::optional<workspace::PeekPlacement> &placement) const {
@@ -2427,7 +2516,12 @@ private:
       return false;
     }
     if (!placement) {
-      return contents->GetVisibility() == content::Visibility::HIDDEN;
+      // The fact being validated is attachment absence, and its authority is
+      // the presenters, not visibility: an Opening contents runs VISIBLE for
+      // renderer priority, and even a hidden one always has a
+      // top-level window (the kPeek host's own), so neither visibility nor
+      // window-parentage can prove the negative.
+      return !PresenterHoldsTargetSomewhere(target);
     }
     TangentBrowserView *view =
         ResolveViewportView(placement->viewport_id.value());
@@ -2479,13 +2573,23 @@ private:
             attached.peek_tab_id ==
                 TangentTabId::ToBytes(
                     base::Uuid::ParseLowercase(target.peek_tab_id.value()))) {
-          if (!presenter->Park(attached).verified()) {
+          const PeekAttachmentReceipt parked = presenter->Park(attached);
+          if (!parked.verified()) {
+            LOG(ERROR) << "tangent: peek park unverified for generation "
+                       << attached.generation
+                       << " parent_verified=" << parked.parent_verified
+                       << " visibility_verified="
+                       << parked.visibility_verified;
             return false;
           }
         }
       }
     }
     if (!placement) {
+      // Parked is HIDDEN by invariant. Opening ran the contents
+      // visible for renderer priority (early visibility), so a Parked
+      // completion APPLIES the hidden state rather than merely verifying it.
+      contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
       return contents->GetVisibility() == content::Visibility::HIDDEN;
     }
     TangentBrowserView *view =
@@ -2505,8 +2609,17 @@ private:
     const gfx::Rect bounds = forced_bounds ? *forced_bounds : geometry->bounds;
     const int corner_radius =
         forced_bounds ? forced_corner_radius : geometry->corner_radius;
-    const PeekAttachmentReceipt receipt = presenter->Attach(
+    PeekAttachmentReceipt receipt = presenter->Attach(
         AttachmentTarget(target, host, contents), bounds, corner_radius);
+    if (!receipt.attached) {
+      return false;
+    }
+    // NativeViewHost positions the NSView during layout, which Attach only
+    // schedules; force it and re-take the receipt so frame verification
+    // reads the settled frame (the old check compared the presenter's claim
+    // to itself and could not fail).
+    view->GetWidget()->LayoutRootViewIfNecessary();
+    receipt = presenter->VerifyAttached();
     return receipt.attached && receipt.verified() && receipt.bounds == bounds;
   }
 
@@ -3248,15 +3361,15 @@ TangentWorkspaceService::TryMoveTabBetweenSpacesSynchronously(
       target_index);
 }
 
-void TangentWorkspaceService::ReconcileExternalFavoriteRemoval(
+void TangentWorkspaceService::DemoteFavoriteInstance(
     const std::string &profile_key, const std::string &tab_id,
     FavoriteMutationCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  coordinator_->ReconcileExternalFavoriteRemoval(
+  coordinator_->DemoteFavoriteInstance(
       ProfileKey(profile_key), TabId(tab_id), std::move(callback));
 }
 
-void TangentWorkspaceService::ReconcileExternalFavoriteRemovals(
+void TangentWorkspaceService::DemoteFavoriteInstances(
     const std::string &profile_key, std::vector<std::string> tab_ids,
     FavoriteMutationCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -3265,7 +3378,7 @@ void TangentWorkspaceService::ReconcileExternalFavoriteRemovals(
   for (std::string &tab_id : tab_ids) {
     typed_tab_ids.emplace_back(std::move(tab_id));
   }
-  coordinator_->ReconcileExternalFavoriteRemovals(
+  coordinator_->DemoteFavoriteInstances(
       ProfileKey(profile_key), std::move(typed_tab_ids), std::move(callback));
 }
 
@@ -3531,6 +3644,14 @@ bool TangentWorkspaceService::TryNavigatePeekNow(
   return coordinator_->TryNavigatePeekNow(std::move(request));
 }
 
+void TangentWorkspaceService::OpenFavoriteFallthroughTab(
+    const workspace::ViewportId &viewport_id, const GURL &destination,
+    bool foreground) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  coordinator_->OpenFavoriteFallthroughTab(viewport_id, destination,
+                                           foreground);
+}
+
 void TangentWorkspaceService::CompletePeekOpening(
     workspace::PeekTarget target, PeekResponseDecision decision) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -3563,6 +3684,9 @@ void TangentWorkspaceService::RetirePeeksForProfile(
     return;
   }
   coordinator_->RetirePeeksForProfile(workspace::ProfileKey(profile_key));
+  // The profile's spare kPeek host is physical only (no record anywhere);
+  // close it with the profile's Peeks.
+  TangentPresenterManager::GetInstance()->DropSparePeekHost(profile_key);
 }
 
 const workspace::WorkspaceState &TangentWorkspaceService::state() const {

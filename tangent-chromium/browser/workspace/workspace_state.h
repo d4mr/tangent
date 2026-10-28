@@ -14,6 +14,8 @@
 #include <vector>
 
 #include "base/types/strong_alias.h"
+#include "ui/gfx/geometry/point.h"
+#include "ui/gfx/geometry/rect.h"
 #include "tangent/browser/workspace/profile_key.h"
 
 namespace tangent::workspace {
@@ -91,6 +93,12 @@ struct PeekRecord {
   SavedId anchor_saved_id;
   TabId peek_tab_id;
   PeekHostHandle peek_host_incarnation{0};
+  // Carried from the opening intent, in SCREEN coordinates: the clicked LINK
+  // element's rect when the renderer reported it, else the click point as a
+  // zero-size rect. The Peek's growth animation replays from
+  // here on every reattach, so it survives parking instead of being a
+  // one-shot consumed at open.
+  std::optional<gfx::Rect> origin_in_screen;
 
   // The complete resource target this record names. Every caller that needs
   // one derives it here rather than re-listing the four fields in order --

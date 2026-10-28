@@ -428,9 +428,11 @@ impl Default for TypeScale {
     }
 }
 
-/// Fixed chrome metrics shared by rendering and content-bounds reporting
-/// (frame.rs draws with these; state.rs `report_content_bounds` mirrors them
-/// — keep the two in sync).
+/// Fixed chrome metrics shared by rendering and content-bounds reporting.
+/// The strip and gutter values are px views of the state.rs geometry
+/// constants ([`crate::state::TOP_BAR_HEIGHT`] /
+/// [`crate::state::EDGE_PADDING`]) — one source, so the paint and the
+/// reported page placement cannot drift.
 #[derive(Clone, Copy, Debug)]
 pub struct FrameMetrics {
     /// The top bar over the viewport: nav cluster / centered URL / site
@@ -444,8 +446,8 @@ pub struct FrameMetrics {
 impl Default for FrameMetrics {
     fn default() -> Self {
         Self {
-            top_bar_height: px(36.0),
-            edge_padding: px(8.0),
+            top_bar_height: px(crate::state::TOP_BAR_HEIGHT),
+            edge_padding: px(crate::state::EDGE_PADDING),
             island_radius: px(10.0),
             sidebar_row_height: px(28.0),
         }
@@ -1079,12 +1081,12 @@ impl Theme {
 
     // --- Window-space frame fill (seamless region slicing) -------------------
     //
-    // The web-content island is a transparent HOLE in the GPUI layer, so the
-    // frame cannot be one full-window gradient div — it is painted as
-    // separate regions (sidebar column, top gutter, edge strips, island
-    // corners). Each region therefore slices the SAME window-space vertical
-    // gradient to its own bounds: the color any region paints at a window-y
-    // is identical, so shared boundaries have no seams.
+    // The frame IS one full-window gradient: the UNDERLAY paints it once behind
+    // every page (frame/underlay.rs). The slicing below is for a region that
+    // must match that fill's colour at its own window-y without being the fill.
+    // Each such region slices the SAME window-space vertical gradient to its
+    // own bounds: the color it paints at a window-y is identical to the
+    // underlay's, so its boundary has no seam.
     //
     // The window-space gradient: `frame_stops` laid vertically with the first
     // stop at the window top and the last at the bottom
@@ -1244,6 +1246,9 @@ impl Theme {
         vertical_gradient((color0, p0), (color1, p1))
     }
 
+    /// Elevation for the complete page card: black at 0.25, 3pt radius, (0,
+    /// 1pt) offset, zero spread. Painted by the underlay's island plate and by
+    /// miniature island previews.
     pub fn island_shadow(&self) -> Vec<BoxShadow> {
         vec![BoxShadow {
             color: black().alpha(0.25),
@@ -1254,7 +1259,9 @@ impl Theme {
         }]
     }
 
-    /// The visible boundary between the sidebar and the page card.
+    /// The visible boundary between the sidebar and the page card: the frame's
+    /// colour with 10% white in display sRGB, so its perceptual step shrinks as
+    /// the theme gets lighter.
     pub fn page_plate(&self) -> Hsla {
         let (r, g, b) = hsl_to_rgb(self.frame_base.h, self.frame_base.s, self.frame_base.l);
         let (h, s, l) = rgb_to_hsl(r * 0.90 + 0.10, g * 0.90 + 0.10, b * 0.90 + 0.10);

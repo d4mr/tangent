@@ -288,7 +288,7 @@ pub(super) struct ThemePickerView {
     target: Option<ThemePickerTarget>,
     /// Which picker control is being dragged, if any. `Some` renders the
     /// view's full-window capture layer so the drag can travel over the
-    /// web-content hole.
+    /// web-content island.
     drag: Option<PickerDrag>,
     /// Paint-probe-written control bounds (see [`PickerBounds`]).
     bounds: Rc<RefCell<PickerBounds>>,
@@ -1000,7 +1000,7 @@ impl ThemePickerView {
 
     /// While a picker drag is live, a full-window transparent layer owned by
     /// THIS view tracks the pointer (the drag can travel over the web-content
-    /// hole; the host forwards the full stream while a GPUI press is
+    /// island; the host forwards the full stream while a GPUI press is
     /// captured) and maps absolute positions through the probed control
     /// bounds. Replaces the root frame's old `.when(picker_dragging, …)`
     /// window-level listener block.

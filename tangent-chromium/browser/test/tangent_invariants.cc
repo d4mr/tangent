@@ -35,6 +35,7 @@
 #include "tangent/browser/tabs/tangent_tab_id.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/ui/views/tangent_browser_view_layout.h"
 #include "tangent/browser/ui/views/tangent_content_transplant.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/workspace/tangent_workspace_service.h"
@@ -492,9 +493,14 @@ TangentInvariantResult TangentInvariants::Check() {
     }
     const size_t expected_visible =
         peek.phase == workspace::PeekPhase::kLive && placement ? 1u : 0u;
+    // The hidden requirement binds Live-Parked only: an OPENING contents runs
+    // visible-but-unattached so its renderer loads at foreground priority;
+    // attachment-absence above is what Opening must prove.
+    const bool must_be_hidden =
+        peek.phase == workspace::PeekPhase::kLive && !placement;
     if (attachments != expected_visible || projections != expected_visible ||
         !exact_placement ||
-        (!placement && contents &&
+        (must_be_hidden && contents &&
          contents->GetVisibility() != content::Visibility::HIDDEN)) {
       AddError(
           &result,
@@ -512,6 +518,27 @@ TangentInvariantResult TangentInvariants::Check() {
         std::ranges::count_if(peek_hosts, [role_host](const auto &entry) {
           return entry.browser == role_host;
         });
+    if (role && !role->peek_bound()) {
+      // An UNBOUND kPeek Browser is legal in exactly one shape: its profile's
+      // armed spare — one blank tab, no registry entry, no logical record.
+      // Anything else is a leaked or half-built host.
+      const bool is_spare =
+          TangentPresenterManager::GetInstance()->SparePeekHostFor(
+              role_host->profile()) == role_host;
+      if (!is_spare || registry_entries != 0u ||
+          role_host->tab_strip_model()->count() != 1) {
+        AddError(&result,
+                 base::StrCat({"unbound kPeek Browser session ",
+                               base::NumberToString(role_host->session_id().id()),
+                               is_spare ? " (the spare)" : " (not a spare)",
+                               " has ", base::NumberToString(registry_entries),
+                               " registry entries and ",
+                               base::NumberToString(
+                                   role_host->tab_strip_model()->count()),
+                               " tabs"}));
+      }
+      continue;
+    }
     const size_t logical_records = std::ranges::count_if(
         snapshot.peeks, [&](const workspace::PeekRecord &peek) {
           return role &&
@@ -521,6 +548,14 @@ TangentInvariantResult TangentInvariants::Check() {
                  TangentPresenterManager::GetInstance()->ResolvePeekHost(
                      peek.peek_host_incarnation) == role_host;
         });
+    if (registry_entries == 0u && logical_records == 0u &&
+        TangentPresenterManager::GetInstance()->IsPeekHostClosePending(
+            role_host)) {
+      // Retired: logically gone everywhere, physical close scheduled
+      // (deferred past the dismissal's recede-back). The only legal shape
+      // for a bound kPeek Browser with no entry.
+      continue;
+    }
     if (registry_entries != 1u || logical_records != 1u) {
       AddError(&result,
                base::StrCat({"live kPeek Browser session ",
@@ -544,6 +579,46 @@ TangentInvariantResult TangentInvariants::Check() {
                              base::NumberToString(entry.handle.value())}));
     }
   }
+  // Island recede presentation (sandwich compositing stage 1): the reported
+  // island is always flush and the Peek recede is a layer transform. At the
+  // two settled edges the transform must be exactly what the last reported
+  // recede implies: a viewport with a Live attached Peek whose last receipt
+  // is recede 1.0 carries the receded transform on EVERY island content
+  // layer; a viewport with no attached Peek and a last receipt of 0.0 (or no
+  // receipt) carries identity. Mid-animation values are GPUI's clock and are
+  // not judged here.
+  for (const ViewportRecord &viewport : snapshot.viewports) {
+    TangentBrowserView *view = ViewForViewport(viewport.id.value());
+    TangentBrowserViewLayout *layout = view ? view->GetTangentLayout() : nullptr;
+    if (!layout) {
+      continue;
+    }
+    TransplantController *transplant = view->transplant_controller();
+    PeekOverlayPresenter *presenter =
+        transplant ? transplant->peek_presenter() : nullptr;
+    const bool attached = presenter && presenter->is_attached();
+    const std::optional<TangentBrowserView::PeekPresentationReceipt>
+        &presentation = view->GetGpuiPeekPresentation();
+    const float recede = presentation ? presentation->recede : 0.0f;
+    std::optional<float> expected_recede;
+    if (attached && recede == 1.0f) {
+      expected_recede = 1.0f;
+    } else if (!attached && recede == 0.0f) {
+      expected_recede = 0.0f;
+    }
+    if (!expected_recede) {
+      continue;
+    }
+    std::string mismatch;
+    if (!layout->VerifyContentRecede(*expected_recede, &mismatch)) {
+      AddError(&result,
+               base::StrCat({"viewport ", viewport.id.value(),
+                             " island recede transform mismatch at recede=",
+                             base::NumberToString(*expected_recede), ": ",
+                             mismatch}));
+    }
+  }
+
   for (const auto &[profile_key, counts] : peek_id_counts) {
     Profile *profile = profiles[profile_key];
     for (const auto &[id, peek_count] : counts) {

@@ -41,6 +41,12 @@ class TangentContentFrameCapturer : public viz::mojom::FrameSinkVideoConsumer {
   void Start(content::WebContents* contents);
   void Stop();
   bool IsCapturing() const { return capturer_ != nullptr; }
+  // Re-pin the live capturer's resolution to the view's current size. Called
+  // post-layout: a buffer pinned only at Start() is a stale second copy of
+  // the view's size, and viz letterboxes every frame after a resize while an
+  // overlay is open. Never stops/restarts (that drops the frame and flickers
+  // the overlay). No-op while not capturing or when the size is unchanged.
+  void UpdateCaptureSize(content::WebContents* contents);
 
   // viz::mojom::FrameSinkVideoConsumer:
   void OnFrameCaptured(
@@ -70,6 +76,9 @@ class TangentContentFrameCapturer : public viz::mojom::FrameSinkVideoConsumer {
 
   FrameCallback frame_callback_;
   std::unique_ptr<viz::ClientFrameSinkVideoCapturer> capturer_;
+  // The pixel size the live capturer is pinned to; UpdateCaptureSize re-pins
+  // only on change.
+  gfx::Size capture_size_;
   // Keeps the tab compositing while captured (and at full size if occluded).
   base::ScopedClosureRunner capture_handle_;
   // Newest frame last. See kMaxInFlightFrames in the .cc for why more than

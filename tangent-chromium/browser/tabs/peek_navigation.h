@@ -4,12 +4,20 @@
 #ifndef TANGENT_BROWSER_TABS_PEEK_NAVIGATION_H_
 #define TANGENT_BROWSER_TABS_PEEK_NAVIGATION_H_
 
+#include <vector>
+
 #include "ui/base/window_open_disposition.h"
+#include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
+
+namespace blink {
+class WebInputEvent;
+} // namespace blink
 
 namespace content {
 class NavigationThrottleRegistry;
 class RenderFrameHost;
+class WebContents;
 } // namespace content
 
 namespace tangent {
@@ -29,6 +37,21 @@ bool MaybeOpenPeekForNewWindow(content::RenderFrameHost *opener,
                                bool has_transient_user_activation,
                                bool is_form_submission,
                                bool was_initiated_by_link_click);
+
+// Records where a click landed inside `contents`, so a Peek opened by that
+// click can grow out of it. Non-mouse-down events are ignored. Called from
+// Chromium's user-interaction hook; a throttle sees a URL, never a cursor. The
+// link SNAPSHOT captured for the last click in `contents`: PNG pixels of the
+// clicked anchor element's rect, taken on the mouse-down that preceded the
+// Peek. Non-null only while `origin_in_screen` is exactly the rect the snapshot
+// was taken for; a Peek that opened from a different click gets nothing rather
+// than a stale picture.
+const std::vector<uint8_t> *
+PeekClickSnapshotFor(content::WebContents *contents,
+                     const gfx::Rect &origin_in_screen);
+
+void RecordPeekClickOrigin(content::WebContents *contents,
+                           const blink::WebInputEvent &event);
 
 } // namespace tangent
 

@@ -52,7 +52,11 @@ source_set("tangent_browser_ui") {
     "browser/ui/views/tangent_history_controller.cc",
     "browser/ui/views/tangent_history_controller.h",
     "browser/ui/views/tangent_palette_autocomplete_controller.cc",
+    "browser/ui/views/tangent_native_view_host.cc",
+    "browser/ui/views/tangent_native_view_host.h",
     "browser/ui/views/tangent_palette_autocomplete_controller.h",
+    "browser/ui/views/tangent_peek_scrim_view.cc",
+    "browser/ui/views/tangent_peek_scrim_view.h",
     "browser/workspace/tangent_workspace_service.cc",
     "browser/workspace/tangent_workspace_service.h",
   ]
