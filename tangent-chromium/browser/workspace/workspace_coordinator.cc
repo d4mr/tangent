@@ -445,36 +445,46 @@ void WorkspaceCoordinator::RefreshPresentation(ViewportId viewport_id,
           std::nullopt, scope);
 }
 
+// Favorite commands are scoped by their profile as well as their space: the
+// demotion target is the space of whichever viewport displays the instance
+// (DemotionTargetSpace), which may be a same-profile space mid-rebind whose
+// host is about to retire.
 void WorkspaceCoordinator::SetFavorite(SavedTarget target, TabId tab_id,
                                        bool favorite,
                                        FavoriteMutationCallback callback) {
   const SpaceId scope = target.space_id;
+  const ProfileKey profile_scope = target.profile_key;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceSetFavorite,
                          weak_factory_.GetWeakPtr(), std::move(target),
                          std::move(tab_id), favorite, std::nullopt,
                          std::nullopt, std::move(callback)),
-          scope);
+          scope, std::nullopt, /*serialize_rebind=*/false, std::nullopt,
+          profile_scope);
 }
 
 void WorkspaceCoordinator::MoveFavoriteToFolder(
     SavedTarget target, TabId tab_id, std::string folder_id,
     std::optional<size_t> index, FavoriteMutationCallback callback) {
   const SpaceId scope = target.space_id;
+  const ProfileKey profile_scope = target.profile_key;
   Enqueue(base::BindOnce(
               &WorkspaceCoordinator::ReduceSetFavorite,
               weak_factory_.GetWeakPtr(), std::move(target), std::move(tab_id),
               /*favorite=*/false, std::make_optional(std::move(folder_id)),
               index, std::move(callback)),
-          scope);
+          scope, std::nullopt, /*serialize_rebind=*/false, std::nullopt,
+          profile_scope);
 }
 
 void WorkspaceCoordinator::RemoveSavedRow(SavedTarget target, TabId tab_id,
                                           FavoriteMutationCallback callback) {
   const SpaceId scope = target.space_id;
+  const ProfileKey profile_scope = target.profile_key;
   Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceRemoveSavedRow,
                          weak_factory_.GetWeakPtr(), std::move(target),
                          std::move(tab_id), std::move(callback)),
-          scope);
+          scope, std::nullopt, /*serialize_rebind=*/false, std::nullopt,
+          profile_scope);
 }
 
 void WorkspaceCoordinator::ReconcileExternalSavedRowMove(
@@ -618,10 +628,11 @@ void WorkspaceCoordinator::Enqueue(base::OnceClosure operation,
                                    std::optional<SpaceId> space_id,
                                    std::optional<ViewportId> viewport_id,
                                    bool serialize_rebind,
-                                   std::optional<SpaceId> secondary_space_id) {
+                                   std::optional<SpaceId> secondary_space_id,
+                                   std::optional<ProfileKey> profile_key) {
   QueuedOperation queued{std::move(operation),          std::move(space_id),
                          std::move(viewport_id),        serialize_rebind,
-                         std::move(secondary_space_id), std::nullopt};
+                         std::move(secondary_space_id), std::move(profile_key)};
   if (pending_rebind_ && (serialize_rebind ||
                           IsBlockedByPendingRebind(
                               queued.space_id, queued.viewport_id,

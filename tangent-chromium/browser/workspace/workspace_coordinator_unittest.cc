@@ -2825,6 +2825,49 @@ TEST_F(WorkspaceCoordinatorTest,
   ExpectValid();
 }
 
+// An unfavorite issued from another same-profile space still demotes into the
+// space of the viewport that displays the instance. While that space is
+// rebinding, its old host is about to retire, so the command must wait for the
+// rebind instead of demoting the tab into a doomed host.
+TEST_F(WorkspaceCoordinatorTest, FavoriteDemotionWaitsForARebindItCouldTarget) {
+  Add(Space(1), Profile(1));
+  Add(Space(2), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.favorites_tabs[Profile(1)] = {Tab(7)};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(6));
+  coordinator.SelectTab(Viewport(1), TabTarget{Profile(1), Tab(7)});
+  ASSERT_EQ(coordinator.state().DisplayingViewport(Profile(1), Tab(7)),
+            coordinator.state().FindViewport(Viewport(1)));
+  favorites.row_favorite = true;
+  favorites.live_favorite = true;
+  favorites.ResetCalls();
+
+  std::optional<RebindSpaceProfileResult> rebound;
+  coordinator.RebindSpaceProfile(
+      Space(1), Profile(2),
+      base::BindOnce(
+          [](std::optional<RebindSpaceProfileResult> *out,
+             RebindSpaceProfileResult value) { *out = std::move(value); },
+          &rebound));
+
+  std::optional<FavoriteMutationOutcome> demoted;
+  coordinator.SetFavorite(
+      Saved(2), Tab(7), false,
+      base::BindOnce([](std::optional<FavoriteMutationOutcome> *out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &demoted));
+  EXPECT_FALSE(demoted) << "a demotion ran into a space mid-rebind";
+  EXPECT_TRUE(favorites.calls.empty());
+
+  profile_loader.CompleteNext(true);
+  hosts.CompleteNext(hosts.MatchingHost(HostHandle(7)));
+  ASSERT_TRUE(rebound);
+  EXPECT_EQ(rebound->outcome, RebindOutcome::kCommitted);
+  EXPECT_TRUE(demoted);
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest,
        FavoriteFolderDropWaitsForRebindAsOneAtomicPlacement) {
   Add(Space(1), Profile(1));

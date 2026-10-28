@@ -280,6 +280,12 @@ class TangentBrowserView : public BrowserView,
   static void SyncProfilesToGpui();
   void SyncSpaceWindowStateToGpui();
   std::vector<std::string> VisibleProfileKeysForTesting() const;
+  // The profile this window's per-profile services are bound to (the reading
+  // list stands in for the set rebound together in
+  // RebindExtensionActionsToDisplayedProfile).
+  const std::string& BoundProfileKeyForTesting() const {
+    return reading_list_profile_key_;
+  }
   static uint64_t profile_projection_revision_for_testing();
   void InvokeDraftProfileCreationCallbackForTesting(uint64_t sheet_generation,
                                                     uint64_t draft_generation,

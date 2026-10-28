@@ -2632,6 +2632,11 @@ IN_PROC_BROWSER_TEST_F(
   Profile *new_profile = profile_created.Get();
   ASSERT_NE(new_profile, nullptr);
   const std::string new_profile_key = new_profile->GetBaseName().AsUTF8Unsafe();
+  const std::string old_profile_key =
+      browser()->GetProfile()->GetBaseName().AsUTF8Unsafe();
+  for (TangentBrowserView *viewport : {view_.get(), second_view}) {
+    ASSERT_EQ(viewport->BoundProfileKeyForTesting(), old_profile_key);
+  }
 
   base::test::TestFuture<RebindSpaceProfileResult> rebound;
   service_->RebindSpaceProfile(space_id, new_profile_key,
@@ -2640,6 +2645,11 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_EQ(result.status, Status::kOk);
   ASSERT_EQ(result.outcome, RebindOutcome::kCommitted);
   ASSERT_TRUE(result.profile_binding_committed);
+  // the committed space kept its id and changed its profile, so every
+  // window showing it re-binds its per-profile services to the new profile.
+  for (TangentBrowserView *viewport : {view_.get(), second_view}) {
+    EXPECT_EQ(viewport->BoundProfileKeyForTesting(), new_profile_key);
+  }
   ASSERT_EQ(result.affected_viewports.size(), 2u);
   const std::set<ViewportId> affected = {
       result.affected_viewports[0].viewport_id,

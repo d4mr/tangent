@@ -868,7 +868,8 @@ private:
                std::optional<SpaceId> space_id = std::nullopt,
                std::optional<ViewportId> viewport_id = std::nullopt,
                bool serialize_rebind = false,
-               std::optional<SpaceId> secondary_space_id = std::nullopt);
+               std::optional<SpaceId> secondary_space_id = std::nullopt,
+               std::optional<ProfileKey> profile_key = std::nullopt);
   void ReduceInitializeCatalog(std::vector<SpaceSeed> seeds,
                                StatusCallback callback);
   void ReduceAddSpaceForTesting(SpaceSeed seed, StatusCallback callback);

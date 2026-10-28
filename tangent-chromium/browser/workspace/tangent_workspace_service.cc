@@ -2710,7 +2710,27 @@ public:
         return it == from.remote_active.end() ? std::nullopt
                                               : std::make_optional(it->second);
       };
-      if (old_committed != viewport.committed_space_id) {
+      // The viewport's profile is derived from its committed space. A rebind
+      // keeps the space and changes its profile, which must re-run the
+      // profile-bound projections exactly as a space switch does: otherwise
+      // the window's downloads, history, palette, keybindings, reading list
+      // and extension actions stay bound to a profile the catalog may no
+      // longer keep alive.
+      const auto committed_profile_of = [&viewport](
+                                            const WorkspaceSnapshot &from)
+          -> std::optional<workspace::ProfileKey> {
+        if (!viewport.committed_space_id) {
+          return std::nullopt;
+        }
+        const auto it =
+            std::ranges::find(from.spaces, *viewport.committed_space_id,
+                              &SpaceRecord::id);
+        return it == from.spaces.end() ? std::nullopt
+                                       : std::make_optional(it->profile_key);
+      };
+      if (old_committed != viewport.committed_space_id ||
+          committed_profile_of(last_snapshot_) !=
+              committed_profile_of(snapshot)) {
         ProjectCommittedChange(viewport);
       } else if (old_displayed != viewport.displayed ||
                  remote_of(last_snapshot_) != remote_of(snapshot)) {
