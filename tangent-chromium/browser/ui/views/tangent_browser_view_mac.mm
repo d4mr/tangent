@@ -532,6 +532,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_begin_saved_tab_rename);
   TANGENT_GPUI_API_MEMBER(window_open_palette);
   TANGENT_GPUI_API_MEMBER(window_close_palette);
+  TANGENT_GPUI_API_MEMBER(window_select_visible_tab);
   TANGENT_GPUI_API_MEMBER(window_close_transient_ui);
   TANGENT_GPUI_API_MEMBER(window_set_remote_active);
   TANGENT_GPUI_API_MEMBER(window_clear_ghost);
@@ -774,6 +775,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_begin_saved_tab_rename),
       TANGENT_GPUI_SYMBOL(window_open_palette),
       TANGENT_GPUI_SYMBOL(window_close_palette),
+      TANGENT_GPUI_SYMBOL(window_select_visible_tab),
       TANGENT_GPUI_SYMBOL(window_close_transient_ui),
       TANGENT_GPUI_SYMBOL(window_set_remote_active),
       TANGENT_GPUI_SYMBOL(window_clear_ghost),
@@ -2481,6 +2483,13 @@ void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode) {
 void WindowClosePaletteGpuiMac(uintptr_t handle) {
   if (handle) {
     g_api.window_close_palette(reinterpret_cast<void*>(handle));
+  }
+}
+
+void WindowSelectVisibleTabGpuiMac(uintptr_t handle, int index) {
+  if (handle) {
+    g_api.window_select_visible_tab(reinterpret_cast<void*>(handle),
+                                    static_cast<int32_t>(index));
   }
 }
 

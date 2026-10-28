@@ -742,6 +742,12 @@ void tangent_gpui_window_clear_ghost(void* window);
 void tangent_gpui_window_open_palette(void* window, uint8_t mode);
 void tangent_gpui_window_close_palette(void* window);
 
+/* Cmd+1..9: select the window's `index`th visible tab as the sidebar lays it
+ * out (0-based; negative = the last). GPUI resolves the ordinal and answers
+ * with the same event a click on that entry sends; the host never indexes a
+ * model. Past the end is a no-op. */
+void tangent_gpui_window_select_visible_tab(void* window, int32_t index);
+
 /* Close any GPUI-owned transient surface. Extension popups use this only
  * after Chromium's native popup has actually become visible, preserving the
  * originating tile as a stable visual anchor while the document loads. */

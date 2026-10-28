@@ -1406,6 +1406,14 @@ impl BrowserFrame {
         self.bridge.emit(event);
     }
 
+    /// Cmd+1..9 (`tangent_gpui_window_select_visible_tab`).
+    pub fn select_visible_tab(&self, index: i32) {
+        let event = self.state.borrow().visible_tab_selection(index);
+        if let Some(event) = event {
+            self.emit(event);
+        }
+    }
+
     #[allow(dead_code)]
     fn send_event(&self, event_json: &str) {
         self.bridge.send_event(event_json);

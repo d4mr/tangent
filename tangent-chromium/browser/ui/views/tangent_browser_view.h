@@ -598,10 +598,6 @@ class TangentBrowserView : public BrowserView,
 
   // GPUI event handlers.
   void HandleTabSelected(workspace::TabTarget target);
-  // Selects the tab at `visible_index` in GPUI's display order (pinned
-  // favorites grid first, then the regular list, from the committed space
-  // host); -1 selects the last. Backs Cmd+1..9.
-  void SelectVisibleTabAtIndex(int visible_index);
   void HandleTabClosed(workspace::TabTarget target);
   void HandleTabPinToggled(workspace::TabTarget target);
   void HandleTabMuteToggled(workspace::TabTarget target);

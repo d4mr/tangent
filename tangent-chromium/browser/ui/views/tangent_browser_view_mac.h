@@ -572,6 +572,8 @@ void BeginSavedTabRenameGpuiMac(uintptr_t handle,
                                 const std::string& space_id);
 void WindowOpenPaletteGpuiMac(uintptr_t handle, int mode);
 void WindowClosePaletteGpuiMac(uintptr_t handle);
+// Cmd+1..9: forwards the bare ordinal (negative = last); GPUI resolves it.
+void WindowSelectVisibleTabGpuiMac(uintptr_t handle, int index);
 void WindowCloseTransientUiGpuiMac(uintptr_t handle);
 void BeginSpaceIconPickerGpuiMac(uintptr_t handle, const std::string& space_id);
 void BeginSavedFolderIconPickerGpuiMac(uintptr_t handle,

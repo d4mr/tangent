@@ -2241,14 +2241,15 @@ bool TangentBrowserView::HandleBrowserCommand(int command_id) {
     case IDC_SELECT_TAB_5:
     case IDC_SELECT_TAB_6:
     case IDC_SELECT_TAB_7:
-      // Cmd+1..8: select the Nth tab as GPUI lays them out (pinned favorites
-      // grid first, then the regular list), NOT this window's raw model order
-      // — the two diverge once the shared pool spans multiple windows.
-      SelectVisibleTabAtIndex(command_id - IDC_SELECT_TAB_0);
+      // Cmd+1..8: the Nth tab as the sidebar lays it out. The order is a
+      // GPUI fact (favourites grid, then Today), so only the ordinal crosses;
+      // GPUI answers with the selection event a click would send.
+      WindowSelectVisibleTabGpuiMac(gpui_handle_,
+                                    command_id - IDC_SELECT_TAB_0);
       return true;
     case IDC_SELECT_LAST_TAB:
-      // Cmd+9: the last tab in GPUI's display order.
-      SelectVisibleTabAtIndex(-1);
+      // Cmd+9: the last tab in the sidebar's order.
+      WindowSelectVisibleTabGpuiMac(gpui_handle_, -1);
       return true;
     case IDC_OPEN_FILE:
       // Cmd+O while a Peek is attached promotes it to a real tab (the same
@@ -4033,26 +4034,6 @@ void TangentBrowserView::OnEventMediaTabSelected(const base::DictValue& event) {
             }
           },
           weak_factory_.GetWeakPtr(), std::move(*target)));
-}
-
-void TangentBrowserView::SelectVisibleTabAtIndex(int visible_index) {
-  const DisplayContext display = CommittedDisplayContext(
-      BrowserForInterface(browser()), viewport_id_, ActiveSpaceIdString());
-  if (!display.owner_browser) {
-    return;
-  }
-  TabStripModel* model = display.owner_browser->tab_strip_model();
-  if (model->empty()) {
-    return;
-  }
-  const int index = visible_index < 0 ? model->count() - 1 : visible_index;
-  if (!model->ContainsIndex(index)) {
-    return;
-  }
-  content::WebContents* contents = model->GetWebContentsAt(index);
-  if (contents) {
-    HandleTabSelected(TabTargetForContents(contents));
-  }
 }
 
 void TangentBrowserView::HandleTabSelected(workspace::TabTarget target) {

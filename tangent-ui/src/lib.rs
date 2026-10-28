@@ -2094,6 +2094,31 @@ pub unsafe extern "C" fn tangent_gpui_window_open_palette(handle: *mut c_void, m
     )
 }
 
+/// Cmd+1..9: select the window's `index`th visible tab (0-based; negative =
+/// the last). The host forwards the bare ordinal; Rust resolves it against the
+/// sidebar's own order and answers with the same event a click on that entry
+/// sends. Past the end is a no-op.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tangent_gpui_window_select_visible_tab(handle: *mut c_void, index: i32) {
+    ffi_guard(
+        "tangent_gpui_window_select_visible_tab",
+        || (),
+        || {
+            let Some(handle) = window_from(handle) else {
+                return;
+            };
+            let gpui_window = handle.gpui_window;
+            frame::run_or_defer(move || {
+                frame::with_app(|cx| {
+                    gpui_window
+                        .update(cx, |frame, _, _| frame.select_visible_tab(index))
+                        .ok();
+                });
+            });
+        },
+    )
+}
+
 /// Close the command palette.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tangent_gpui_window_close_palette(handle: *mut c_void) {

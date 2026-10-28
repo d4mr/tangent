@@ -1169,12 +1169,10 @@ impl WindowState {
     /// lays it out: the favourites grid first ([`Self::favorite_tiles`]), then
     /// Today's non-pinned rows. Cmd+1..9 addresses THIS list.
     ///
-    /// The host cannot compute it. `SelectVisibleTabAtIndex` indexed the space
-    /// host's raw `TabStripModel` while its own comment promised "the Nth tab
-    /// as GPUI lays them out"; the two diverge the moment a favourite exists or
-    /// any tab is saved-bound — the ordinary case — so Cmd+N selected the wrong
-    /// tab. That is the same mistake [`Self::today_tabs`] documents, made a
-    /// third time: a rule that lives in this crate, recomputed in C++.
+    /// The host cannot compute it: its raw `TabStripModel` diverges the moment
+    /// a favourite exists or any tab is saved-bound, the ordinary case. It
+    /// forwards the bare ordinal and [`Self::visible_tab_selection`] answers
+    /// it.
     pub fn visible_tabs(&self, id: Uuid) -> Vec<VisibleTab> {
         let mut visible: Vec<VisibleTab> = self
             .favorite_tiles(id)
@@ -1200,6 +1198,18 @@ impl WindowState {
             Ok(index) => visible.into_iter().nth(index),
             Err(_) => visible.into_iter().next_back(),
         }
+    }
+
+    /// The host event Cmd+N sends for the window's active space: the same
+    /// event a click on that sidebar entry sends (select a live tab, activate
+    /// a saved favourite). The host forwards the bare ordinal
+    /// (`tangent_gpui_window_select_visible_tab`) and never indexes a model.
+    pub fn visible_tab_selection(&self, index: i32) -> Option<crate::host_event::HostEvent> {
+        let space_id = self.active_space_id?;
+        Some(match self.visible_tab_at(space_id, index)? {
+            VisibleTab::Live(target) => crate::host_event::HostEvent::TabSelected { target },
+            VisibleTab::Saved(target) => crate::host_event::HostEvent::SavedTabActivated { target },
+        })
     }
 
     /// Width the CONTENT reserves for the sidebar. Cmd+S collapse = the 8px
@@ -2267,10 +2277,8 @@ mod today_section_tests {
 
     #[test]
     fn visible_order_is_grid_then_today_never_the_hosts_raw_model_order() {
-        // Live bug until 2026-08-03: `SelectVisibleTabAtIndex` indexed the
-        // space host's raw TabStripModel while its own comment promised "the
-        // Nth tab as GPUI lays them out". Cmd+N therefore selected the wrong
-        // tab whenever a favourite existed or any tab was saved-bound.
+        // Cmd+N follows the displayed order, not the space host's raw
+        // TabStripModel.
         //
         // Host model order here is 1, 2, 3, 4. Tab 1 is saved-bound so Today
         // drops it; tab 2 is pinned so the grid takes it; two unloaded
@@ -2284,7 +2292,7 @@ mod today_section_tests {
         let mut second_favorite = row(12, space(), None, true);
         second_favorite.favorite_index = 1;
 
-        let state = window(
+        let mut state = window(
             vec![tab(1, space()), pinned, tab(3, space()), tab(4, space())],
             vec![bound_row, first_favorite, second_favorite],
         );
@@ -2311,6 +2319,32 @@ mod today_section_tests {
         // Cmd+9 is the LAST visible tab, not the ninth; past the end is a no-op.
         assert_eq!(state.visible_tab_at(space(), -1), Some(live(4)));
         assert_eq!(state.visible_tab_at(space(), 5), None);
+
+        // The host forwards the ordinal and Rust answers with the event a click
+        // on that entry sends. Nothing else resolves Cmd+N.
+        state.active_space_id = Some(space());
+        let wire = |index: i32| {
+            state
+                .visible_tab_selection(index)
+                .and_then(|event| event.to_json())
+        };
+        assert_eq!(
+            wire(0),
+            crate::host_event::HostEvent::SavedTabActivated {
+                target: SavedKey::new(profile_a(), Uuid::from_u128(11)),
+            }
+            .to_json()
+        );
+        assert_eq!(
+            wire(2),
+            crate::host_event::HostEvent::TabSelected {
+                target: TabKey::new(profile_a(), Uuid::from_u128(2)),
+            }
+            .to_json()
+        );
+        assert_eq!(wire(5), None);
+        state.active_space_id = None;
+        assert!(state.visible_tab_selection(0).is_none());
     }
 
     #[test]
