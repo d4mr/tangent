@@ -3405,6 +3405,60 @@ EDITS = [
         "  return new_contents;\n",
         "TangentExtensionApi::PresentCreatedTab(new_contents,",
     ),
+    # Extension code that mutated a resolved Browser's TabStripModel directly
+    # (the inventory in scripts/check-extension-contract-wiring.py). Both now
+    # reach a Tangent host only through its tab-list gateway.
+    (
+        "chrome/browser/extensions/api/developer_private/developer_private_functions.cc",
+        '#include "chrome/browser/ui/tabs/tab_strip_model.h"\n',
+        '#include "chrome/browser/ui/tabs/tab_strip_model.h"\n'
+        '#include "chrome/browser/tab_list/tab_list_interface.h"\n'
+        '#include "components/tabs/public/tab_interface.h"\n',
+        '#include "chrome/browser/tab_list/tab_list_interface.h"\n'
+        '#include "components/tabs/public/tab_interface.h"\n',
+    ),
+    (
+        "chrome/browser/extensions/api/developer_private/developer_private_functions.cc",
+        "  TabStripModel* tab_strip = browser->GetTabStripModel();\n"
+        "  tab_strip->ActivateTabAt(tab_strip->GetIndexOfWebContents(\n"
+        "      web_contents));  // Not through direct user gesture.\n",
+        "  // Tangent: activate through the tab list; on a Tangent host that is\n"
+        "  // the workspace's activation gateway, not the hidden host model.\n"
+        "  TabListInterface* tab_list = TabListInterface::From(browser);\n"
+        "  tabs::TabInterface* tab =\n"
+        "      tabs::TabInterface::MaybeGetFromContents(web_contents);\n"
+        "  if (tab_list && tab) {\n"
+        "    tab_list->ActivateTab(tab->GetHandle());\n"
+        "  }\n",
+        "    tab_list->ActivateTab(tab->GetHandle());\n",
+    ),
+    (
+        "chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.cc",
+        '#include "chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.h"\n',
+        '#include "chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.h"\n'
+        "\n"
+        '#include "tangent/browser/extensions/extension_api_adapter.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        "tangent/browser/extensions/extension_api_adapter.h",
+    ),
+    (
+        "chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.cc",
+        "  base::expected<content::WebContents*, std::string> result =\n"
+        "      OpenTabHelper::OpenTab(validated_url, *maybe_browser.value(), *this,\n"
+        "                             options);\n",
+        "  // Tangent: the split below edits the TabStripModel directly. A Tangent\n"
+        "  // host refuses splits, so fail before any tab is created.\n"
+        "  if (params->params && params->params->split &&\n"
+        "      tangent::IsTangentLogicalBrowser(maybe_browser.value()) &&\n"
+        "      tangent::TangentExtensionApi::ShouldRejectTabCreation(\n"
+        "          *maybe_browser.value(), /*split=*/true, &error)) {\n"
+        "    return RespondNow(Error(std::move(error)));\n"
+        "  }\n"
+        "  base::expected<content::WebContents*, std::string> result =\n"
+        "      OpenTabHelper::OpenTab(validated_url, *maybe_browser.value(), *this,\n"
+        "                             options);\n",
+        "*maybe_browser.value(), /*split=*/true, &error)) {",
+    ),
     # Gate 3/3 — chrome.tabs/windows calls targeting a windowId must never
     # resolve a hidden home browser: tabs.create into the pool is a space-
     # partition corruption vector (Reconcile would sweep the injected tab
