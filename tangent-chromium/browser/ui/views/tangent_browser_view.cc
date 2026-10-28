@@ -1684,8 +1684,7 @@ void TangentBrowserView::SurfaceCatalogAuthorityFailureIfNeeded() {
 }
 
 std::string TangentBrowserView::StartupDefaultSpaceId() {
-  return TangentWorkspaceService::GetInstance()->InitialSpaceId(
-      browser()->GetProfile()->GetBaseName().AsUTF8Unsafe());
+  return TangentWorkspaceService::GetInstance()->InitialSpaceId();
 }
 
 void TangentBrowserView::OnMouseEvent(ui::MouseEvent* event) {

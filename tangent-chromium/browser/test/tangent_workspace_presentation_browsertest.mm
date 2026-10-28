@@ -3061,6 +3061,50 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   view_->OnGpuiEvent(TypedEvent("space_draft_closed"));
 }
 
+// one startup-space fact. It used to be two: the focused viewport's
+// space at runtime, and a default frozen at catalog init that a window opened
+// with nothing focused (the Dock) fell back to. Any focused viewport counted,
+// so a focused Incognito window offered its ephemeral SpaceId.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       StartupSpaceIsTheLastFocusedDurableSpace) {
+  const std::string first = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const std::string second = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  ASSERT_NE(AddBoundSpace(first), nullptr);
+  ASSERT_NE(AddBoundSpace(second), nullptr);
+  base::test::TestFuture<Status> focused;
+  service_->SetFocusedViewport(view_->viewport_id(), focused.GetCallback());
+  ASSERT_EQ(focused.Get(), Status::kOk);
+  SelectSpace(first);
+  EXPECT_EQ(service_->InitialSpaceId(), first);
+  SelectSpace(second);
+  EXPECT_EQ(service_->InitialSpaceId(), second);
+
+  // Every window loses focus, as when the last window closes and the Dock
+  // opens a new one: the last focused space stands.
+  base::test::TestFuture<Status> cleared;
+  service_->ClearFocusedViewport(view_->viewport_id(), cleared.GetCallback());
+  ASSERT_EQ(cleared.Get(), Status::kOk);
+  EXPECT_EQ(service_->InitialSpaceId(), second);
+
+  Browser *incognito =
+      BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
+  ASSERT_NE(incognito, nullptr);
+  auto *incognito_view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(incognito));
+  ASSERT_NE(incognito_view, nullptr);
+  incognito_view->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+  const std::string ephemeral =
+      service_->CommittedSpaceId(incognito_view->viewport_id());
+  ASSERT_FALSE(ephemeral.empty());
+  base::test::TestFuture<Status> incognito_focused;
+  service_->SetFocusedViewport(incognito_view->viewport_id(),
+                               incognito_focused.GetCallback());
+  ASSERT_EQ(incognito_focused.Get(), Status::kOk);
+  EXPECT_EQ(service_->InitialSpaceId(), second);
+  ExpectSystemInvariants();
+}
+
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        OnlyAnIncognitoWindowIsSealed) {
   std::vector<uintptr_t> sealed_handles;

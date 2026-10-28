@@ -270,10 +270,10 @@ public:
   std::optional<workspace::SpaceRecord>
   FindSpace(const std::string &space_id) const;
   workspace::WorkspaceSnapshot CatalogSnapshot() const;
-  // Initial selection for a newly registered viewport: the currently focused
-  // committed space when available, otherwise the process-start persisted
-  // default, then a same-profile/first-row fallback.
-  std::string InitialSpaceId(const std::string &profile_key) const;
+  // Initial selection for a newly registered viewport: the startup-space fact
+  // the catalog persists (the focused durable viewport's space, else the last
+  // one). Empty without a durable space.
+  std::string InitialSpaceId() const;
   std::string CommittedSpaceId(const std::string &viewport_id) const;
   std::string PendingTargetSpaceId(const std::string &viewport_id) const;
   bool HasPendingSelection(const std::string &viewport_id) const;
@@ -356,7 +356,6 @@ private:
   std::unique_ptr<workspace::WorkspaceCoordinator> coordinator_;
   CatalogInitializationState catalog_initialization_state_ =
       CatalogInitializationState::kNotStarted;
-  std::string startup_default_space_id_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 };

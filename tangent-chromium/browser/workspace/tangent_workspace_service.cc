@@ -2907,13 +2907,25 @@ private:
 // RebindExtensionActionsToDisplayedProfile.
 class ProductionProjectionSink : public workspace::WorkspaceProjectionSink {
 public:
-  ProductionProjectionSink() {
-    const std::string &persisted_active =
-        SpaceRegistry::GetInstance()->persisted_startup_active_space_id();
-    if (!persisted_active.empty()) {
-      last_durable_snapshot_.contents.startup_active_space_id =
-          SpaceId(persisted_active);
-    }
+  ProductionProjectionSink() = default;
+
+  // The one startup-space fact: the space a new window opens on, and
+  // the space persisted for the next launch. The focused durable viewport's
+  // space; with none focused (every window closed, or only an Incognito
+  // window), the last such space. Sealed viewports and ephemeral spaces never
+  // reach it.
+  std::optional<SpaceId>
+  StartupSpaceId(const WorkspaceSnapshot &snapshot) const {
+    return workspace::ProjectDurableCatalogSnapshot(
+               snapshot,
+               last_durable_snapshot_.contents.startup_active_space_id)
+        .contents.startup_active_space_id;
+  }
+
+  // Catalog initialization's validated hint, before the first publication.
+  void SeedStartupSpaceId(std::optional<SpaceId> space_id) {
+    last_durable_snapshot_.contents.startup_active_space_id =
+        std::move(space_id);
   }
 
   workspace::CatalogPersistOutcome
@@ -3104,6 +3116,14 @@ void CloseDiscardedRestoredHost(Browser *browser) {
                      browser->GetWeakPtr()));
 }
 
+
+// The service constructs exactly a ProductionProjectionSink (see its
+// constructor), so this cast is total.
+ProductionProjectionSink &
+AsProductionSink(workspace::WorkspaceProjectionSink &sink) {
+  return static_cast<ProductionProjectionSink &>(sink);
+}
+
 } // namespace
 
 void AdoptRestoredSpaceHost(const std::string &space_id, Browser *browser) {
@@ -3275,7 +3295,6 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
       persistence->TakeLoadedCatalogForHydration(), default_profile_key);
   if (plan.load_outcome ==
       SpaceRegistry::LoadOutcome::kAuthorityUnestablished) {
-    startup_default_space_id_.clear();
     catalog_initialization_state_ =
         CatalogInitializationState::kAuthorityUnestablished;
     LOG(ERROR) << "tangent-diag: workspace catalog authority could not be "
@@ -3283,8 +3302,12 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
                   "surfacing TANGENT-CATALOG-UNREADABLE in every viewport";
     return;
   }
-  startup_default_space_id_ = std::move(plan.startup_active_space_id);
-  const std::string preferred_startup_id = startup_default_space_id_;
+  // Seeded before the init transaction so a minted catalog's first write
+  // already carries its startup space.
+  AsProductionSink(*projection_sink_).SeedStartupSpaceId(
+      plan.startup_active_space_id.empty()
+          ? std::nullopt
+          : std::make_optional(SpaceId(plan.startup_active_space_id)));
   const workspace::CatalogOrigin origin =
       plan.load_outcome == SpaceRegistry::LoadOutcome::kAbsent
           ? workspace::CatalogOrigin::kMinted
@@ -3292,8 +3315,7 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
   coordinator_->InitializeCatalog(
       std::move(plan.seeds), origin,
       base::BindOnce(
-          [](TangentWorkspaceService *service, std::string preferred_startup_id,
-             Status status) {
+          [](TangentWorkspaceService *service, Status status) {
             // A first-run catalog that could not be written committed
             // nothing. Running on an unsaved catalog would mint a different
             // Personal space next launch, so no authority is established.
@@ -3301,7 +3323,6 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
               LOG(ERROR) << "tangent-diag: the first-run workspace catalog "
                             "could not be written; leaving the workspace "
                             "uninitialized";
-              service->startup_default_space_id_.clear();
               service->catalog_initialization_state_ =
                   CatalogInitializationState::kAuthorityUnestablished;
               return;
@@ -3311,12 +3332,10 @@ void TangentWorkspaceService::EnsureCatalogInitialized(
             // not an external-data recovery opportunity, and must never mint a
             // replacement catalog.
             CHECK_EQ(status, Status::kOk);
-            service->startup_default_space_id_ =
-                std::move(preferred_startup_id);
             service->catalog_initialization_state_ =
                 CatalogInitializationState::kInitialized;
           },
-          base::Unretained(this), preferred_startup_id));
+          base::Unretained(this)));
 }
 
 void TangentWorkspaceService::AddSpaceForTesting(
@@ -3577,29 +3596,12 @@ WorkspaceSnapshot TangentWorkspaceService::CatalogSnapshot() const {
   return coordinator_->state().Snapshot();
 }
 
-std::string
-TangentWorkspaceService::InitialSpaceId(const std::string &profile_key) const {
+std::string TangentWorkspaceService::InitialSpaceId() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  const WorkspaceSnapshot snapshot = coordinator_->state().Snapshot();
-  for (const ViewportRecord &viewport : snapshot.viewports) {
-    if (viewport.focused && viewport.committed_space_id) {
-      return viewport.committed_space_id->value();
-    }
-  }
-  if (std::ranges::any_of(snapshot.spaces, [&](const SpaceRecord &space) {
-        return space.id.value() == startup_default_space_id_;
-      })) {
-    return startup_default_space_id_;
-  }
-  auto same_profile =
-      std::ranges::find_if(snapshot.spaces, [&](const SpaceRecord &space) {
-        return space.profile_key.value() == profile_key;
-      });
-  if (same_profile != snapshot.spaces.end()) {
-    return same_profile->id.value();
-  }
-  return snapshot.spaces.empty() ? std::string()
-                                 : snapshot.spaces.front().id.value();
+  const std::optional<SpaceId> startup =
+      AsProductionSink(*projection_sink_).StartupSpaceId(
+          coordinator_->state().Snapshot());
+  return startup ? startup->value() : std::string();
 }
 
 void TangentWorkspaceService::SelectTab(const std::string &viewport_id,

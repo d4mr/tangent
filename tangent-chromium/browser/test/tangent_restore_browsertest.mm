@@ -308,7 +308,7 @@ class TangentRestoreBrowserTest : public TangentBrowserTestBase {
   }
 
   void WaitForInitialProfileRestore() {
-    const std::string initial = service_->InitialSpaceId(profile_key_);
+    const std::string initial = service_->InitialSpaceId();
     ASSERT_FALSE(initial.empty());
     SelectSpace(initial);
     base::RunLoop().RunUntilIdle();
@@ -425,7 +425,7 @@ IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
   ASSERT_TRUE(base::test::RunUntil([&] {
     return service_->CommittedSpaceId(view_->viewport_id()) == kPathSpaceId;
   }));
-  EXPECT_EQ(service_->InitialSpaceId(profile_key_), kPathSpaceId);
+  EXPECT_EQ(service_->InitialSpaceId(), kPathSpaceId);
 }
 
 IN_PROC_BROWSER_TEST_F(TangentRestoreBrowserTest,
