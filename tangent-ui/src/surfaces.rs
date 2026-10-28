@@ -1,0 +1,292 @@
+//! Owned surfaces: the facts Chromium publishes about prompts, bars and
+//! dialogs on the tabs a window displays.
+//!
+//! This module is the model only. The host pushes the complete list for the
+//! window on every change (`tangent_gpui_window_set_surfaces`), so nothing here
+//! is ever patched incrementally; `frame::surfaces` renders it and answers with
+//! [`crate::host_event::HostEvent::SurfaceAction`].
+
+use serde::Serialize;
+
+/// Process-unique surface id minted by the host. Echoed back verbatim; never
+/// interpreted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SurfaceId(pub u64);
+
+/// Which pane of the window's presentation the surface's tab occupies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    /// The only pane, or the leading pane of a split.
+    Leading,
+    /// The trailing pane of a split.
+    Trailing,
+}
+
+impl Pane {
+    pub fn from_wire(pane: u32) -> Self {
+        if pane == 0 { Pane::Leading } else { Pane::Trailing }
+    }
+}
+
+/// `tangent::surfaces::PermissionKind` on the wire. Values are append-only on
+/// both sides; an unknown value is `Other` so a newer host never breaks an
+/// older chrome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionKind {
+    Other,
+    Camera,
+    Microphone,
+    CameraPanTiltZoom,
+    Geolocation,
+    Notifications,
+    Clipboard,
+    MidiSysex,
+    StorageAccess,
+    WindowManagement,
+    LocalFonts,
+    IdleDetection,
+    MultipleDownloads,
+    ProtocolHandler,
+    LocalNetwork,
+    KeyboardLock,
+    PointerLock,
+    Vr,
+    Ar,
+    HandTracking,
+    FileSystemAccess,
+    Sensors,
+    WebAppInstallation,
+    CapturedSurfaceControl,
+    IdentityProvider,
+}
+
+impl PermissionKind {
+    /// Every kind in wire order: index = the C++ enum's value
+    /// (tangent_surface.h). tests/surface_kinds.rs proves the two agree.
+    pub const WIRE_ORDER: [PermissionKind; 25] = {
+        use PermissionKind::*;
+        [
+            Other,
+            Camera,
+            Microphone,
+            CameraPanTiltZoom,
+            Geolocation,
+            Notifications,
+            Clipboard,
+            MidiSysex,
+            StorageAccess,
+            WindowManagement,
+            LocalFonts,
+            IdleDetection,
+            MultipleDownloads,
+            ProtocolHandler,
+            LocalNetwork,
+            KeyboardLock,
+            PointerLock,
+            Vr,
+            Ar,
+            HandTracking,
+            FileSystemAccess,
+            Sensors,
+            WebAppInstallation,
+            CapturedSurfaceControl,
+            IdentityProvider,
+        ]
+    };
+
+    pub fn from_wire(value: u32) -> Self {
+        Self::WIRE_ORDER
+            .get(value as usize)
+            .copied()
+            .unwrap_or(PermissionKind::Other)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermissionRequest {
+    pub kind: PermissionKind,
+    /// Chromium's localized name, used only when `kind` is `Other`.
+    pub chromium_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermissionPrompt {
+    /// Security-formatted by Chromium. Rendered verbatim, never truncated from
+    /// the left (the registrable domain is at the end).
+    pub origin: String,
+    /// Set only when the request is embedded under a different top-level site.
+    pub embedding_origin: Option<String>,
+    pub requests: Vec<PermissionRequest>,
+    pub allow_once_available: bool,
+    pub quiet: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtensionPermission {
+    /// Chromium's permission message, verbatim.
+    pub message: String,
+    /// Chromium's detail lines under it (e.g. the hosts it covers).
+    pub details: Vec<String>,
+}
+
+/// An extension install / re-enable / permissions-increase prompt. Every
+/// string is Chromium's: it alone computes permission messages and the
+/// per-prompt-type title and button labels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExtensionInstall {
+    pub name: String,
+    pub title: String,
+    pub permissions: Vec<ExtensionPermission>,
+    /// `None` when the prompt offers no accept (it can only be closed).
+    pub accept_label: Option<String>,
+    pub abort_label: String,
+    pub icon_png: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+impl ExtensionInstall {
+    /// The answers this prompt offers, primary first.
+    pub fn actions(&self) -> Vec<SurfaceAction> {
+        match self.accept_label {
+            Some(_) => vec![SurfaceAction::Allow, SurfaceAction::Deny],
+            None => vec![SurfaceAction::Deny],
+        }
+    }
+}
+
+/// One device a chooser lists.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChooserOption {
+    /// The host's stable key for this option, echoed back in
+    /// [`SurfaceAction::Choose`]. A key that has vanished is rejected there,
+    /// so a list that changes under the pointer never picks the wrong device.
+    pub key: u64,
+    pub label: String,
+    pub connected: bool,
+    pub paired: bool,
+    /// 0..=4 bars, for choosers that show signal (Web Bluetooth).
+    pub signal: Option<u8>,
+}
+
+/// Chromium's explanation of why nothing can be listed, and the label of the
+/// action that fixes it ([`SurfaceAction::OpenSettings`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AdapterNote {
+    pub message: String,
+    pub link: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChooserAdapter {
+    Ready,
+    /// The radio is off (Bluetooth).
+    Off(AdapterNote),
+    /// macOS has not granted Tangent the radio (Bluetooth).
+    Unauthorized(AdapterNote),
+}
+
+/// A WebUSB / Web Bluetooth / WebHID / Web Serial chooser. The strings are
+/// Chromium's; the title embeds the security-formatted requesting origin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeviceChooser {
+    pub title: String,
+    pub options: Vec<ChooserOption>,
+    pub empty_text: String,
+    pub ok_label: String,
+    pub cancel_label: String,
+    pub multiple: bool,
+    /// False for a list that only informs (nothing in it can be chosen).
+    pub choosable: bool,
+    /// The OK answer ([`SurfaceAction::Allow`]) needs no choice.
+    pub ok_without_choice: bool,
+    pub rescan: bool,
+    /// Enumeration is still running: an empty list reads "looking", not
+    /// "none found". Display only.
+    pub searching: bool,
+    pub adapter: ChooserAdapter,
+}
+
+impl DeviceChooser {
+    /// Whether the options can be chosen right now. Mirrors the host's own
+    /// acceptance rule (a running scan does not close it); the host still
+    /// decides.
+    pub fn can_choose(&self) -> bool {
+        self.choosable && self.adapter == ChooserAdapter::Ready
+    }
+
+    /// Whether a rescan would be accepted right now.
+    pub fn can_rescan(&self) -> bool {
+        self.rescan && !self.searching && self.adapter == ChooserAdapter::Ready
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SurfaceFacts {
+    Permission(PermissionPrompt),
+    ExtensionInstall(ExtensionInstall),
+    DeviceChooser(DeviceChooser),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Surface {
+    pub id: SurfaceId,
+    pub pane: Pane,
+    pub facts: SurfaceFacts,
+}
+
+/// The closed set of answers (`tangent::surfaces::SurfaceAction`). Each kind
+/// offers a subset; the host rejects anything else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceAction {
+    Allow,
+    AllowOnce,
+    Deny,
+    Dismiss,
+    /// Carries the chosen items' keys (the only action that does).
+    Choose,
+    Rescan,
+    OpenSettings,
+}
+
+impl PermissionPrompt {
+    /// The answers this prompt offers, primary first.
+    pub fn actions(&self) -> Vec<SurfaceAction> {
+        let mut actions = vec![SurfaceAction::Allow];
+        if self.allow_once_available {
+            actions.push(SurfaceAction::AllowOnce);
+        }
+        actions.push(SurfaceAction::Deny);
+        actions
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_permission_kind_is_other() {
+        assert_eq!(PermissionKind::from_wire(0), PermissionKind::Other);
+        assert_eq!(PermissionKind::from_wire(1), PermissionKind::Camera);
+        assert_eq!(PermissionKind::from_wire(24), PermissionKind::IdentityProvider);
+        assert_eq!(PermissionKind::from_wire(25), PermissionKind::Other);
+        assert_eq!(PermissionKind::from_wire(u32::MAX), PermissionKind::Other);
+    }
+
+    #[test]
+    fn allow_once_is_offered_only_when_supported() {
+        let mut prompt = PermissionPrompt {
+            origin: "meet.example.com".into(),
+            embedding_origin: None,
+            requests: vec![],
+            allow_once_available: false,
+            quiet: false,
+        };
+        assert_eq!(prompt.actions(), [SurfaceAction::Allow, SurfaceAction::Deny]);
+        prompt.allow_once_available = true;
+        assert_eq!(
+            prompt.actions(),
+            [SurfaceAction::Allow, SurfaceAction::AllowOnce, SurfaceAction::Deny]
+        );
+    }
+}

@@ -1,0 +1,37 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/surfaces/tangent_surface.h"
+
+#include <utility>
+
+namespace tangent::surfaces {
+
+SurfaceAnswer::SurfaceAnswer(SurfaceAction action) : action(action) {}
+SurfaceAnswer::SurfaceAnswer(SurfaceAction action,
+                             std::vector<uint64_t> choices)
+    : action(action), choices(std::move(choices)) {}
+SurfaceAnswer::SurfaceAnswer(const SurfaceAnswer&) = default;
+SurfaceAnswer& SurfaceAnswer::operator=(const SurfaceAnswer&) = default;
+SurfaceAnswer::~SurfaceAnswer() = default;
+
+ExtensionInstallFacts::ExtensionInstallFacts() = default;
+ExtensionInstallFacts::ExtensionInstallFacts(const ExtensionInstallFacts&) =
+    default;
+ExtensionInstallFacts& ExtensionInstallFacts::operator=(
+    const ExtensionInstallFacts&) = default;
+ExtensionInstallFacts::ExtensionInstallFacts(ExtensionInstallFacts&&) = default;
+ExtensionInstallFacts& ExtensionInstallFacts::operator=(
+    ExtensionInstallFacts&&) = default;
+ExtensionInstallFacts::~ExtensionInstallFacts() = default;
+
+DeviceChooserFacts::DeviceChooserFacts() = default;
+DeviceChooserFacts::DeviceChooserFacts(const DeviceChooserFacts&) = default;
+DeviceChooserFacts& DeviceChooserFacts::operator=(const DeviceChooserFacts&) =
+    default;
+DeviceChooserFacts::DeviceChooserFacts(DeviceChooserFacts&&) = default;
+DeviceChooserFacts& DeviceChooserFacts::operator=(DeviceChooserFacts&&) =
+    default;
+DeviceChooserFacts::~DeviceChooserFacts() = default;
+
+}  // namespace tangent::surfaces

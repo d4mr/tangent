@@ -34,6 +34,7 @@ inline constexpr std::string_view kHistoryDelete = "history_delete";
 inline constexpr std::string_view kHistoryOpen = "history_open";
 inline constexpr std::string_view kHistoryOpened = "history_opened";
 inline constexpr std::string_view kHistoryQuery = "history_query";
+inline constexpr std::string_view kInputClaims = "input_claims";
 inline constexpr std::string_view kMediaControl = "media_control";
 inline constexpr std::string_view kMediaTabSelected = "media_tab_selected";
 inline constexpr std::string_view kNavBack = "nav_back";
@@ -86,6 +87,7 @@ inline constexpr std::string_view kSpaceSelected = "space_selected";
 inline constexpr std::string_view kSpaceThemeChanged = "space_theme_changed";
 inline constexpr std::string_view kSplitClose = "split_close";
 inline constexpr std::string_view kSplitCreate = "split_create";
+inline constexpr std::string_view kSurfaceAction = "surface_action";
 inline constexpr std::string_view kTabClosed = "tab_closed";
 inline constexpr std::string_view kTabContextRequested = "tab_context_requested";
 inline constexpr std::string_view kTabMuteToggled = "tab_mute_toggled";
@@ -100,7 +102,7 @@ inline constexpr std::string_view kTransientUiOpened = "transient_ui_opened";
 inline constexpr std::string_view kWindowDragZones = "window_drag_zones";
 inline constexpr std::string_view kZoomReset = "zoom_reset";
 
-inline constexpr std::array<std::string_view, 83> kAll = {
+inline constexpr std::array<std::string_view, 85> kAll = {
     kDownloadsClosed,
     kDownloadsOpen,
     kDownloadsOpened,
@@ -119,6 +121,7 @@ inline constexpr std::array<std::string_view, 83> kAll = {
     kHistoryOpen,
     kHistoryOpened,
     kHistoryQuery,
+    kInputClaims,
     kMediaControl,
     kMediaTabSelected,
     kNavBack,
@@ -171,6 +174,7 @@ inline constexpr std::array<std::string_view, 83> kAll = {
     kSpaceThemeChanged,
     kSplitClose,
     kSplitCreate,
+    kSurfaceAction,
     kTabClosed,
     kTabContextRequested,
     kTabMuteToggled,

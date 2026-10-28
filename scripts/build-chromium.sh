@@ -201,11 +201,29 @@ fi
 
 gn gen "$BUILD_DIR"
 
-echo "Building ${BUILD_TARGETS[*]} (start: $(date))..."
+# Leave the machine usable while it builds. Two full builds at once, at full
+# priority, exhaust it:
+# - at most ONE Chromium build per machine, across every checkout and
+#   worktree: a second one fails fast instead of piling on (a person may
+#   deliberately run a second, smaller one with its own TANGENT_BUILD_LOCK);
+# - a capped job count (TANGENT_BUILD_JOBS, default 8), which also
+#   bounds clang's memory;
+# - lowered priority: nice plus the macOS utility QoS clamp, so the UI and
+#   everything interactive always win the CPU.
+BUILD_LOCK="${TANGENT_BUILD_LOCK:-/tmp/tangent-chromium-build.lock}"
+BUILD_JOBS="${TANGENT_BUILD_JOBS:-8}"
+echo "Building ${BUILD_TARGETS[*]} with -j $BUILD_JOBS at low priority (start: $(date))..."
 set +e
-autoninja -C "$BUILD_DIR" "${BUILD_TARGETS[@]}" 2>&1 | tee "$BUILD_LOG"
+lockf -t 0 "$BUILD_LOCK" \
+    nice -n 10 taskpolicy -c utility \
+    autoninja -j "$BUILD_JOBS" -C "$BUILD_DIR" "${BUILD_TARGETS[@]}" 2>&1 | tee "$BUILD_LOG"
 build_status=${PIPESTATUS[0]}
 set -e
+if [ "$build_status" -eq 75 ]; then
+    echo "ERROR: another Chromium build holds $BUILD_LOCK (one per machine)." >&2
+    echo "Wait for it to finish; find it with: pgrep -fl '[s]iso ninja'" >&2
+    exit 1
+fi
 
 # Siso has occasionally printed a terminal failure while its wrapper returned
 # success. Preserve the real command status and independently reject those

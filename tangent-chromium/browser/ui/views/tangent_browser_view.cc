@@ -139,6 +139,8 @@
 #include "tangent/browser/ui/views/tangent_devtools_dock_coordinator.h"
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/ui/views/tangent_downloads_controller.h"
+#include "tangent/browser/ui/views/tangent_surfaces_controller.h"
+#include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
 #include "tangent/browser/ui/views/tangent_history_controller.h"
@@ -3902,6 +3904,68 @@ void TangentBrowserView::OnEventWindowDragZones(const base::DictValue& event) {
   }
 }
 
+void TangentBrowserView::OnEventSurfaceAction(const base::DictValue& event) {
+  // {"type":"surface_action","id":"<u64 decimal>","action":"allow"|...,
+  //  "choices":["<u64 decimal>",...]?}. Ids and keys travel as strings so
+  // they round-trip exactly; anything malformed is hostile input and dropped.
+  const std::string* id_text = event.FindString("id");
+  const std::string* action = event.FindString("action");
+  uint64_t id = 0;
+  if (!id_text || !action || !base::StringToUint64(*id_text, &id) ||
+      !surfaces_controller_) {
+    VLOG(1) << "surface_action: malformed event dropped";
+    return;
+  }
+  std::vector<uint64_t> choices;
+  if (const base::Value* raw = event.Find("choices")) {
+    const base::ListValue* list = raw->GetIfList();
+    if (!list) {
+      VLOG(1) << "surface_action: malformed choices dropped";
+      return;
+    }
+    for (const base::Value& entry : *list) {
+      uint64_t key = 0;
+      if (!entry.is_string() || !base::StringToUint64(entry.GetString(), &key)) {
+        VLOG(1) << "surface_action: malformed choice dropped";
+        return;
+      }
+      choices.push_back(key);
+    }
+  }
+  surfaces_controller_->HandleSurfaceAction(id, *action, std::move(choices));
+}
+
+void TangentBrowserView::OnEventInputClaims(const base::DictValue& event) {
+  // {"type":"input_claims","zones":[{x,y,w,h},...]} in top-down logical
+  // points over the whole window — the host NSView's hit-test space. Unlike
+  // window drag zones (a views-layer HTCAPTION answer), these must be claimed
+  // in the NSView hitTest: over the island the web-content NSView would
+  // otherwise take the press before the views tree is consulted.
+#if BUILDFLAG(IS_MAC)
+  std::vector<gfx::RectF> claims;
+  if (const base::ListValue* list = event.FindList("zones")) {
+    claims.reserve(list->size());
+    for (const base::Value& value : *list) {
+      const base::DictValue* zone = value.GetIfDict();
+      if (!zone) {
+        continue;
+      }
+      std::optional<double> x = zone->FindDouble("x");
+      std::optional<double> y = zone->FindDouble("y");
+      std::optional<double> w = zone->FindDouble("w");
+      std::optional<double> h = zone->FindDouble("h");
+      if (!x || !y || !w || !h || *w <= 0 || *h <= 0) {
+        continue;
+      }
+      claims.emplace_back(*x, *y, *w, *h);
+    }
+  }
+  if (gpui_handle_) {
+    SetInputClaimsGpuiMac(gpui_handle_, claims);
+  }
+#endif
+}
+
 int TangentBrowserView::NonClientHitTest(const gfx::Point& point) {
   // `point` arrives in BrowserView coordinates (top-down DIP) — the same
   // space GPUI's zone rects are expressed in (the GPUI layer fills this
@@ -5130,6 +5194,12 @@ void TangentBrowserView::SyncTabsToGpui() {
   // since activation changes route through SyncTabsToGpui).
   if (!viewport_id_.empty()) {
     TangentExtensionApi::Present(viewport_id_);
+  }
+
+  // Owned surfaces follow the displayed tabs: the same coherent sync that
+  // moves the presentation re-derives which prompts this window shows.
+  if (surfaces_controller_) {
+    surfaces_controller_->Refresh();
   }
 
   // Live order, selection, and pinned state come directly from each permanent
@@ -7833,6 +7903,10 @@ bool TangentBrowserView::InitGpuiBridge() {
     // DownloadManager and warms DownloadHistory. History / palette controllers
     // are passive until their GPUI events arrive.
     downloads_controller_ = std::make_unique<TangentDownloadsController>(this);
+    surfaces_controller_ = std::make_unique<TangentSurfacesController>(this);
+    // Process-wide, idempotent: classify every widget Chromium shows from the
+    // first Tangent window on.
+    surfaces::SurfaceAudit::EnsureStarted();
     history_controller_ = std::make_unique<TangentHistoryController>(this);
     palette_controller_ =
         std::make_unique<TangentPaletteAutocompleteController>(this);

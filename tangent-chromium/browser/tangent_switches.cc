@@ -10,5 +10,7 @@ const char kTangentTestInput[] = "tangent-test-input";
 
 const char kTangentDylib[] = "tangent-dylib";
 
+const char kTangentStrictSurfaces[] = "tangent-strict-surfaces";
+
 }  // namespace switches
 }  // namespace tangent

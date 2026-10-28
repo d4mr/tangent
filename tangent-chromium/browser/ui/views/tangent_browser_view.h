@@ -71,6 +71,7 @@ enum class TabSelectionOutcome;
 
 class TangentBrowserViewLayout;
 class TangentDownloadsController;
+class TangentSurfacesController;
 class TangentDevToolsDockPresenter;
 class TangentFaviconController;
 class TangentHistoryController;
@@ -810,6 +811,11 @@ class TangentBrowserView : public BrowserView,
   // resize zone's publish/claim shape.
   void OnEventWindowDragZones(const base::DictValue& event);
 
+  // Owned surfaces (docs/surfaces.md): the user answered a surface, and the
+  // rects over web content GPUI needs presses for.
+  void OnEventSurfaceAction(const base::DictValue& event);
+  void OnEventInputClaims(const base::DictValue& event);
+
   // Runs an extension action clicked in the GPUI strip: ExtensionActionRunner::
   // RunAction on the active tab, then (if it returns kShowPopup or the action
   // HasPopup) shows the extension popup as a native Views bubble. `event` is
@@ -1065,6 +1071,9 @@ class TangentBrowserView : public BrowserView,
   // the bridge is live. Each owns its feature's observers/state and pushes
   // its own GPUI state; the OnEvent* dispatch methods forward to them.
   std::unique_ptr<TangentDownloadsController> downloads_controller_;
+  // Projects the displayed tabs' owned surfaces (permission prompts, …) to
+  // GPUI and routes the answers back to their tabs.
+  std::unique_ptr<TangentSurfacesController> surfaces_controller_;
   // Hi-res favicon supply for the tab/saved-tab pushes: per-host async
   // FaviconService lookup + page icon download, cached; created just before
   // the first syncs so they schedule lookups immediately.

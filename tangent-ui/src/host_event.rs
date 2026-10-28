@@ -48,6 +48,24 @@ fn appearance_code<S: serde::Serializer>(
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum HostEvent {
+    // --- Owned surfaces ---
+    /// The user answered a surface. `id` is the host's u64 surface id as a
+    /// decimal string: the host's JSON reader holds numbers as int/double,
+    /// and an id must round-trip exactly.
+    SurfaceAction {
+        id: String,
+        action: crate::surfaces::SurfaceAction,
+        /// The chosen items' keys, decimal like `id`; non-empty exactly for
+        /// [`crate::surfaces::SurfaceAction::Choose`].
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        choices: Vec<String>,
+    },
+    /// Rects over web content that the chrome paints interactive controls in
+    /// and must receive presses for (a surface card). Same coordinate space as
+    /// [`DragZone`]. Emitted only on change; empty clears.
+    InputClaims {
+        zones: Vec<DragZone>,
+    },
     // --- Downloads ---
     DownloadsClosed,
     DownloadsOpen {
@@ -444,6 +462,44 @@ mod tests {
         assert_eq!(
             HostEvent::PaletteClosed.to_json().unwrap(),
             r#"{"type":"palette_closed"}"#
+        );
+        assert_eq!(
+            HostEvent::SurfaceAction {
+                id: "18446744073709551615".into(),
+                action: crate::surfaces::SurfaceAction::AllowOnce,
+                choices: vec![],
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"surface_action","id":"18446744073709551615","action":"allow_once"}"#
+        );
+        assert_eq!(
+            HostEvent::SurfaceAction {
+                id: "9".into(),
+                action: crate::surfaces::SurfaceAction::Choose,
+                choices: vec!["18446744073709551615".into(), "2".into()],
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"surface_action","id":"9","action":"choose","choices":["18446744073709551615","2"]}"#
+        );
+        assert_eq!(
+            HostEvent::SurfaceAction {
+                id: "9".into(),
+                action: crate::surfaces::SurfaceAction::OpenSettings,
+                choices: vec![],
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"surface_action","id":"9","action":"open_settings"}"#
+        );
+        assert_eq!(
+            HostEvent::InputClaims {
+                zones: vec![DragZone { x: 1.0, y: 2.0, w: 3.0, h: 4.0 }],
+            }
+            .to_json()
+            .unwrap(),
+            r#"{"type":"input_claims","zones":[{"x":1.0,"y":2.0,"w":3.0,"h":4.0}]}"#
         );
         assert_eq!(
             HostEvent::SavedTabActivated {

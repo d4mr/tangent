@@ -1,0 +1,220 @@
+// Copyright 2026 The Tangent Authors
+// Use of this source code is governed by the MIT license in the LICENSE file.
+
+#include "tangent/browser/ui/views/tangent_surfaces_controller.h"
+
+#include <algorithm>
+#include <optional>
+#include <variant>
+
+#include "base/check.h"
+#include "base/logging.h"
+#include "build/build_config.h"
+#include "tangent/browser/ui/views/tangent_browser_view.h"
+#include "tangent/browser/workspace/tangent_workspace_service.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "tangent/browser/ui/views/tangent_browser_view_mac.h"
+#endif
+
+namespace tangent {
+
+namespace {
+
+#if BUILDFLAG(IS_MAC)
+// One projection per fact kind onto the generic FFI row (tangent_gpui.h
+// documents how each kind reads the row).
+void Project(const surfaces::PermissionPromptFacts& facts,
+             GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kPermission;
+  row.origin = facts.origin;
+  row.secondary_origin = facts.embedding_origin;
+  for (const surfaces::PermissionRequestFacts& request : facts.requests) {
+    row.items.push_back({.kind = static_cast<uint32_t>(request.kind),
+                         .text = request.chromium_name});
+  }
+  row.flags =
+      (facts.allow_once_available ? kGpuiSurfacePermissionAllowOnce : 0u) |
+      (facts.quiet ? kGpuiSurfacePermissionQuiet : 0u);
+}
+
+void Project(const surfaces::ExtensionInstallFacts& facts,
+             GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kExtensionInstall;
+  row.origin = facts.extension_name;
+  row.title = facts.title;
+  row.primary_label = facts.accept_label;
+  row.secondary_label = facts.abort_label;
+  for (const surfaces::ExtensionInstallFacts::Permission& permission :
+       facts.permissions) {
+    row.items.push_back({.kind = kGpuiSurfaceItemExtensionPermission,
+                         .text = permission.message});
+    for (const std::string& detail : permission.details) {
+      row.items.push_back({.kind = kGpuiSurfaceItemExtensionPermissionDetail,
+                           .text = detail});
+    }
+  }
+  row.icon_png = facts.icon_png;
+}
+
+void Project(const surfaces::DeviceChooserFacts& facts, GpuiSurfaceInfo& row) {
+  using Adapter = surfaces::DeviceChooserFacts::Adapter;
+  row.kind = GpuiSurfaceKind::kDeviceChooser;
+  row.title = facts.title;
+  row.primary_label = facts.ok_label;
+  row.secondary_label = facts.cancel_label;
+  for (const surfaces::DeviceChooserFacts::Option& option : facts.options) {
+    uint32_t flags = (option.connected ? kGpuiSurfaceItemConnected : 0u) |
+                     (option.paired ? kGpuiSurfaceItemPaired : 0u);
+    if (option.signal_level >= 0 && option.signal_level <= 4) {
+      flags |= static_cast<uint32_t>(option.signal_level + 1)
+               << kGpuiSurfaceItemSignalShift;
+    }
+    row.items.push_back({.kind = kGpuiSurfaceItemChooserOption,
+                         .flags = flags,
+                         .key = option.key,
+                         .text = option.label});
+  }
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemChooserEmptyText, .text = facts.no_options_text});
+  if (!facts.adapter_message.empty()) {
+    row.items.push_back({.kind = kGpuiSurfaceItemChooserAdapterMessage,
+                         .text = facts.adapter_message});
+  }
+  if (!facts.adapter_link_label.empty()) {
+    row.items.push_back({.kind = kGpuiSurfaceItemChooserAdapterLink,
+                         .text = facts.adapter_link_label});
+  }
+  row.flags =
+      (facts.multiple ? kGpuiSurfaceChooserMultiple : 0u) |
+      (facts.choosable ? kGpuiSurfaceChooserChoosable : 0u) |
+      (facts.ok_without_choice ? kGpuiSurfaceChooserOkWithoutChoice : 0u) |
+      (facts.rescan_available ? kGpuiSurfaceChooserRescan : 0u) |
+      (facts.searching ? kGpuiSurfaceChooserSearching : 0u) |
+      (facts.adapter == Adapter::kOff ? kGpuiSurfaceChooserAdapterOff : 0u) |
+      (facts.adapter == Adapter::kUnauthorized
+           ? kGpuiSurfaceChooserAdapterUnauthorized
+           : 0u);
+}
+#endif  // BUILDFLAG(IS_MAC)
+
+std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
+    std::string_view wire) {
+  if (wire == "allow") {
+    return surfaces::SurfaceAction::kAllow;
+  }
+  if (wire == "allow_once") {
+    return surfaces::SurfaceAction::kAllowOnce;
+  }
+  if (wire == "deny") {
+    return surfaces::SurfaceAction::kDeny;
+  }
+  if (wire == "dismiss") {
+    return surfaces::SurfaceAction::kDismiss;
+  }
+  if (wire == "choose") {
+    return surfaces::SurfaceAction::kChoose;
+  }
+  if (wire == "rescan") {
+    return surfaces::SurfaceAction::kRescan;
+  }
+  if (wire == "open_settings") {
+    return surfaces::SurfaceAction::kOpenSettings;
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
+TangentSurfacesController::TangentSurfacesController(TangentBrowserView* view)
+    : view_(view) {
+  CHECK(view_);
+  surfaces::TangentTabSurfaces::AddObserver(this);
+}
+
+TangentSurfacesController::~TangentSurfacesController() {
+  surfaces::TangentTabSurfaces::RemoveObserver(this);
+}
+
+std::vector<content::WebContents*>
+TangentSurfacesController::DisplayedContents() const {
+  std::vector<content::WebContents*> panes;
+  if (view_->viewport_id().empty()) {
+    return panes;
+  }
+  TangentWorkspaceService* service = TangentWorkspaceService::GetInstance();
+  if (const auto split = service->DisplayedSplitContents(view_->viewport_id())) {
+    panes.assign(split->begin(), split->end());
+    return panes;
+  }
+  if (content::WebContents* single =
+          service->DisplayedContents(view_->viewport_id())) {
+    panes.push_back(single);
+  }
+  return panes;
+}
+
+void TangentSurfacesController::Refresh() {
+#if BUILDFLAG(IS_MAC)
+  if (!view_->gpui_handle()) {
+    return;
+  }
+  std::vector<GpuiSurfaceInfo> rows;
+  const std::vector<content::WebContents*> panes = DisplayedContents();
+  for (size_t pane = 0; pane < panes.size(); ++pane) {
+    for (const surfaces::Surface& surface :
+         surfaces::TangentTabSurfaces::SurfacesOf(panes[pane])) {
+      GpuiSurfaceInfo row;
+      row.id = surface.id.value();
+      row.pane = static_cast<uint32_t>(pane);
+      std::visit([&row](const auto& facts) { Project(facts, row); },
+                 surface.facts);
+      rows.push_back(std::move(row));
+    }
+  }
+  SetSurfacesGpuiMac(view_->gpui_handle(), rows);
+#endif
+}
+
+void TangentSurfacesController::HandleSurfaceAction(
+    uint64_t surface_id,
+    std::string_view action,
+    std::vector<uint64_t> choices) {
+  const std::optional<surfaces::SurfaceAction> parsed =
+      SurfaceActionFromWire(action);
+  if (!parsed) {
+    VLOG(1) << "tangent-surfaces: unknown action '" << action << "'";
+    return;
+  }
+  if ((*parsed == surfaces::SurfaceAction::kChoose) == choices.empty()) {
+    VLOG(1) << "tangent-surfaces: '" << action << "' with "
+            << choices.size() << " choices dropped";
+    return;
+  }
+  const surfaces::SurfaceAnswer answer(*parsed, std::move(choices));
+  const surfaces::SurfaceId id(surface_id);
+  for (content::WebContents* contents : DisplayedContents()) {
+    const std::vector<surfaces::Surface> live =
+        surfaces::TangentTabSurfaces::SurfacesOf(contents);
+    const bool owns = std::ranges::any_of(
+        live, [&id](const surfaces::Surface& s) { return s.id == id; });
+    if (owns) {
+      if (!surfaces::TangentTabSurfaces::Dispatch(contents, id, answer)) {
+        VLOG(1) << "tangent-surfaces: surface " << surface_id
+                << " rejected action '" << action << "'";
+      }
+      return;
+    }
+  }
+  VLOG(1) << "tangent-surfaces: action for surface " << surface_id
+          << " not displayed in this window";
+}
+
+void TangentSurfacesController::OnTabSurfacesChanged(
+    content::WebContents* contents) {
+  if (std::ranges::contains(DisplayedContents(), contents)) {
+    Refresh();
+  }
+}
+
+}  // namespace tangent

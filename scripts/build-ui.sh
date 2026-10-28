@@ -53,4 +53,6 @@ fi
 
 echo "Using Xcode at: $DEVELOPER_DIR"
 echo "Using Rust at: $RUSTC"
-exec "$CARGO_BIN" build "$@"
+# Lowered priority, like build-chromium.sh; tangent-ui/.cargo/config.toml caps
+# the job count for every cargo command run in this crate.
+exec nice -n 10 taskpolicy -c utility "$CARGO_BIN" build "$@"

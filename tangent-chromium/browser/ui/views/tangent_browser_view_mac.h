@@ -163,6 +163,12 @@ void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
 void SetPeekInputClaimGpuiMac(uintptr_t handle,
                               const gfx::Rect& outer_top_down);
 
+// GPUI's input claims over web content (HostEvent::InputClaims): presses
+// inside any rect go to GPUI instead of the page underneath. Rects are
+// top-down view coordinates; an empty list clears every claim.
+void SetInputClaimsGpuiMac(uintptr_t handle,
+                           const std::vector<gfx::RectF>& claims_top_down);
+
 // The island recede as ONE Core Animation transform on Chromium's views
 // compositor superview (the NSView whose CALayer tree carries every page the
 // views compositor draws — the window's panes, the dock, the native Peek scrim;
@@ -411,6 +417,64 @@ struct GpuiDownloadRowInfo {
   std::vector<uint8_t> icon_png;
 };
 
+// One owned surface for the window projection (TangentSurfacesController),
+// marshalled to TangentSurfaceInfo in SetSurfacesGpuiMac.
+// One owned-surface row (TangentSurfaceInfo): one shape for every kind; the
+// header documents how each kind reads the generic fields.
+// The constants below mirror tangent_gpui.h (static_asserted equal in the
+// .mm), so the projection need not include the FFI header.
+enum class GpuiSurfaceKind : uint32_t {
+  kPermission = 1,        // TANGENT_SURFACE_KIND_PERMISSION
+  kExtensionInstall = 2,  // TANGENT_SURFACE_KIND_EXTENSION_INSTALL
+  kDeviceChooser = 3,     // TANGENT_SURFACE_KIND_DEVICE_CHOOSER
+};
+// GpuiSurfaceItem::kind (TANGENT_SURFACE_ITEM_*).
+inline constexpr uint32_t kGpuiSurfaceItemExtensionPermission = 0;
+inline constexpr uint32_t kGpuiSurfaceItemExtensionPermissionDetail = 1;
+inline constexpr uint32_t kGpuiSurfaceItemChooserOption = 2;
+inline constexpr uint32_t kGpuiSurfaceItemChooserEmptyText = 3;
+inline constexpr uint32_t kGpuiSurfaceItemChooserAdapterMessage = 4;
+inline constexpr uint32_t kGpuiSurfaceItemChooserAdapterLink = 5;
+// GpuiSurfaceItem::flags (TANGENT_SURFACE_ITEM_FLAG_* / _SIGNAL_SHIFT).
+inline constexpr uint32_t kGpuiSurfaceItemConnected = 1u << 0;
+inline constexpr uint32_t kGpuiSurfaceItemPaired = 1u << 1;
+inline constexpr uint32_t kGpuiSurfaceItemSignalShift = 8;
+// GpuiSurfaceInfo::flags for kPermission (TANGENT_SURFACE_FLAG_PERMISSION_*).
+inline constexpr uint32_t kGpuiSurfacePermissionAllowOnce = 1u << 0;
+inline constexpr uint32_t kGpuiSurfacePermissionQuiet = 1u << 1;
+// GpuiSurfaceInfo::flags for kDeviceChooser (TANGENT_SURFACE_FLAG_CHOOSER_*).
+inline constexpr uint32_t kGpuiSurfaceChooserMultiple = 1u << 0;
+inline constexpr uint32_t kGpuiSurfaceChooserChoosable = 1u << 1;
+inline constexpr uint32_t kGpuiSurfaceChooserOkWithoutChoice = 1u << 2;
+inline constexpr uint32_t kGpuiSurfaceChooserRescan = 1u << 3;
+inline constexpr uint32_t kGpuiSurfaceChooserSearching = 1u << 4;
+inline constexpr uint32_t kGpuiSurfaceChooserAdapterOff = 1u << 5;
+inline constexpr uint32_t kGpuiSurfaceChooserAdapterUnauthorized = 1u << 6;
+struct GpuiSurfaceItem {
+  uint32_t kind = 0;
+  uint32_t flags = 0;
+  uint64_t key = 0;  // 0 = not choosable
+  std::string text;
+};
+struct GpuiSurfaceInfo {
+  GpuiSurfaceInfo();
+  GpuiSurfaceInfo(GpuiSurfaceInfo&&);
+  GpuiSurfaceInfo& operator=(GpuiSurfaceInfo&&);
+  ~GpuiSurfaceInfo();
+
+  uint64_t id = 0;
+  uint32_t pane = 0;
+  GpuiSurfaceKind kind = GpuiSurfaceKind::kPermission;
+  uint32_t flags = 0;  // TANGENT_SURFACE_FLAG_* for `kind`
+  std::string origin;
+  std::string secondary_origin;
+  std::string title;
+  std::string primary_label;
+  std::string secondary_label;
+  std::vector<GpuiSurfaceItem> items;
+  std::vector<uint8_t> icon_png;
+};
+
 // Global state push (fans out to every window): the space list only.
 void SetSpacesGpuiMac(const std::vector<GpuiSpaceInfo>& spaces);
 
@@ -535,6 +599,10 @@ void SetHistoryGpuiMac(uintptr_t handle,
 // vs the singular `..._set_download` (WindowSetDownloadGpuiMac, the pill).
 void SetDownloadsListGpuiMac(uintptr_t handle,
                              const std::vector<GpuiDownloadRowInfo>& rows);
+
+// Push the window's live surfaces (TangentSurfacesController::Refresh).
+void SetSurfacesGpuiMac(uintptr_t handle,
+                        const std::vector<GpuiSurfaceInfo>& surfaces);
 }  // namespace tangent
 
 #endif  // TANGENT_BROWSER_UI_VIEWS_TANGENT_BROWSER_VIEW_MAC_H_

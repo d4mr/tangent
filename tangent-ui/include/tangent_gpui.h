@@ -255,6 +255,102 @@ typedef struct {
     bool pinned;                /* pinned in Chromium ToolbarActionsModel */
 } TangentExtensionActionInfo;
 
+/* Owned surfaces (docs/owned-surfaces.md). Surface kinds; append-only. */
+#define TANGENT_SURFACE_KIND_PERMISSION 1u
+#define TANGENT_SURFACE_KIND_EXTENSION_INSTALL 2u
+#define TANGENT_SURFACE_KIND_DEVICE_CHOOSER 3u
+
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
+#define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION 0u
+#define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL 1u
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_DEVICE_CHOOSER. */
+#define TANGENT_SURFACE_ITEM_CHOOSER_OPTION 2u         /* key = option key */
+#define TANGENT_SURFACE_ITEM_CHOOSER_EMPTY_TEXT 3u     /* "no devices found" */
+#define TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE 4u /* why nothing can be
+                                                        * listed */
+#define TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_LINK 5u   /* label of the action
+                                                        * that fixes it */
+
+/* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_CHOOSER_OPTION. */
+#define TANGENT_SURFACE_ITEM_FLAG_CONNECTED (1u << 0)
+#define TANGENT_SURFACE_ITEM_FLAG_PAIRED (1u << 1)
+/* Bits 8..11: signal strength + 1 (0 = this chooser shows no signal; 1..5 =
+ * 0..4 bars). */
+#define TANGENT_SURFACE_ITEM_SIGNAL_SHIFT 8u
+#define TANGENT_SURFACE_ITEM_SIGNAL_MASK 0xFu
+
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_PERMISSION. */
+#define TANGENT_SURFACE_FLAG_PERMISSION_ALLOW_ONCE (1u << 0) /* every request
+                                                              * supports a
+                                                              * temporary grant */
+#define TANGENT_SURFACE_FLAG_PERMISSION_QUIET (1u << 1) /* Chromium selected its
+                                                         * quiet UI */
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_DEVICE_CHOOSER. */
+#define TANGENT_SURFACE_FLAG_CHOOSER_MULTIPLE (1u << 0)  /* choose several */
+#define TANGENT_SURFACE_FLAG_CHOOSER_CHOOSABLE (1u << 1) /* options can be
+                                                          * chosen at all */
+#define TANGENT_SURFACE_FLAG_CHOOSER_OK_WITHOUT_CHOICE (1u << 2) /* "allow"
+                                                                  * needs no
+                                                                  * choice */
+#define TANGENT_SURFACE_FLAG_CHOOSER_RESCAN (1u << 3)    /* offers "rescan" */
+#define TANGENT_SURFACE_FLAG_CHOOSER_SEARCHING (1u << 4) /* enumeration still
+                                                          * running */
+#define TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_OFF (1u << 5)
+#define TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED (1u << 6)
+
+/* One per-kind entry of a surface row (Rust: SurfaceItemInfo).
+ * Layout (64-bit): size 24, align 8. Fields are append-only. */
+typedef struct {
+    uint32_t kind;     /* per-kind TANGENT_SURFACE_ITEM_* (or PermissionKind) */
+    uint32_t flags;    /* per-item TANGENT_SURFACE_ITEM_FLAG_* bits */
+    uint64_t key;      /* stable per-item key echoed back in surface_action
+                        * choices; 0 when the item cannot be chosen */
+    const char* text;  /* never null */
+} TangentSurfaceItem;
+
+/* One live surface on a tab this window displays (Rust: SurfaceInfo). ONE row
+ * shape for every surface kind: `kind` says how Rust reads the generic fields,
+ * and Rust parses each kind into typed facts at the boundary (rows that do not
+ * parse are dropped). Facts only: Rust derives all copy, icons and layout.
+ * Strings are null-terminated UTF-8 ("" when absent, never null).
+ *
+ * Per kind:
+ *   PERMISSION  origin = requesting origin; secondary_origin = embedding origin
+ *               when cross-origin; items = one per request: kind =
+ *               tangent::surfaces::PermissionKind, text = Chromium's localized
+ *               permission name; flags = TANGENT_SURFACE_FLAG_PERMISSION_*.
+ *   EXTENSION_INSTALL
+ *               origin = the extension's name; title = Chromium's dialog
+ *               title; primary_label / secondary_label = Chromium's accept /
+ *               abort labels (primary "" = no accept offered); items =
+ *               permission messages (ITEM_EXTENSION_PERMISSION) each followed
+ *               by its detail lines (ITEM_EXTENSION_PERMISSION_DETAIL);
+ *               icon_png = the extension icon.
+ *   DEVICE_CHOOSER
+ *               title = Chromium's title (it embeds the requesting origin);
+ *               primary_label / secondary_label = Chromium's OK / cancel
+ *               labels; items = ITEM_CHOOSER_* (options in Chromium's order);
+ *               flags = TANGENT_SURFACE_FLAG_CHOOSER_*.
+ *
+ * Layout (64-bit): size 96, align 8. Fields are append-only. */
+typedef struct {
+    uint64_t id;                  /* process-unique surface id; echoed back in
+                                   * the surface_action event */
+    uint32_t pane;                /* 0 = single/left pane, 1 = right split pane */
+    uint32_t kind;                /* TANGENT_SURFACE_KIND_* */
+    uint32_t flags;               /* per-kind TANGENT_SURFACE_FLAG_* bits */
+    const char* origin;           /* security-formatted origin or authority;
+                                   * shown verbatim */
+    const char* secondary_origin; /* per kind (see above) */
+    const char* title;            /* Chromium-authored heading, per kind */
+    const char* primary_label;    /* Chromium-authored button labels, for kinds */
+    const char* secondary_label;  /* whose answers Chromium names */
+    const TangentSurfaceItem* items; /* item_count per-kind entries */
+    size_t item_count;
+    const uint8_t* icon_png;      /* PNG bytes, or null */
+    size_t icon_png_len;
+} TangentSurfaceInfo;
+
 /* One command-palette omnibox autocomplete row (Rust: PaletteSuggestionInfo):
  * history / search-suggestion / URL-completion match.
  * Layout (64-bit): two pointers then a uint8_t; size 24, align 8. */
@@ -498,6 +594,12 @@ void tangent_gpui_window_set_extension_actions(
     void* window,
     const TangentExtensionActionInfo* actions,
     size_t count);
+
+/* Replace ONE window's live surfaces: every surface of every tab the window
+ * displays, in registration order per pane (count 0 clears them). */
+void tangent_gpui_window_set_surfaces(void* window,
+                                      const TangentSurfaceInfo* surfaces,
+                                      size_t count);
 
 /* Omnibox autocomplete rows for the open palette (count 0 clears them).
  * Pushed by the host on each `palette_query` event. */

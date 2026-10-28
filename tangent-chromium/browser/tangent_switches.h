@@ -18,6 +18,11 @@ extern const char kTangentTestInput[];
 // install falls through to the bundle-adjacent copies.
 extern const char kTangentDylib[];
 
+// Surface audit strictness: a stock Chromium surface Tangent does not own
+// CHECKs instead of logging. Browser tests pass it so a test that wanders into
+// an unreplaced surface fails.
+extern const char kTangentStrictSurfaces[];
+
 }  // namespace switches
 }  // namespace tangent
 

@@ -1617,6 +1617,155 @@ EDITS = [
         '    "//tangent/browser/ui/tangent_toasts.h",\n',
         "tangent_toasts.cc",
     ),
+    # Tangent: owned surfaces (docs/owned-surfaces.md). Every permission prompt
+    # Chromium decides to show is drawn by Tangent: the one factory the
+    # PermissionRequestManager uses returns TangentPermissionPrompt, which
+    # publishes the request as a fact of its tab and never builds a view.
+    (
+        "chrome/browser/permissions/chrome_permissions_client.cc",
+        '#include "chrome/browser/permissions/chrome_permissions_client.h"\n',
+        '#include "chrome/browser/permissions/chrome_permissions_client.h"\n'
+        "\n"
+        '#include "tangent/browser/surfaces/tangent_permission_prompt.h"\n',
+        "tangent_permission_prompt.h",
+    ),
+    (
+        "chrome/browser/permissions/chrome_permissions_client.cc",
+        "    permissions::PermissionPrompt::Delegate* delegate) {\n"
+        "  return CreatePermissionPrompt(web_contents, delegate);\n"
+        "}\n",
+        "    permissions::PermissionPrompt::Delegate* delegate) {\n"
+        "  // Tangent: no stock permission UI (bubble, chip, quiet icon, PEPC).\n"
+        "  return tangent::surfaces::TangentPermissionPrompt::Create(web_contents,\n"
+        "                                                           delegate);\n"
+        "}\n",
+        "TangentPermissionPrompt::Create",
+    ),
+    # The surface audit observes every shown Widget through the production
+    # AnyWidgetObserver (the breadcrumb logger's mechanism), which is gated by
+    # a passkey friend list.
+    (
+        "ui/views/widget/any_widget_observer.h",
+        "namespace breadcrumbs {\n"
+        "class ApplicationBreadcrumbsLogger;\n"
+        "}\n",
+        "namespace breadcrumbs {\n"
+        "class ApplicationBreadcrumbsLogger;\n"
+        "}\n"
+        "\n"
+        "namespace tangent::surfaces {\n"
+        "class SurfaceAudit;\n"
+        "}\n",
+        "class SurfaceAudit;",
+    ),
+    (
+        "ui/views/widget/any_widget_observer.h",
+        "  friend class breadcrumbs::ApplicationBreadcrumbsLogger;\n",
+        "  friend class breadcrumbs::ApplicationBreadcrumbsLogger;\n"
+        "  // Tangent: the owned-surface audit (docs/owned-surfaces.md §4).\n"
+        "  friend class tangent::surfaces::SurfaceAudit;\n",
+        "friend class tangent::surfaces::SurfaceAudit;",
+    ),
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/workspace/tangent_workspace_service.h",\n',
+        '      "//tangent/browser/workspace/tangent_workspace_service.h",\n'
+        '      "//tangent/browser/surfaces/tangent_permission_prompt.cc",\n'
+        '      "//tangent/browser/surfaces/tangent_permission_prompt.h",\n'
+        '      "//tangent/browser/surfaces/tangent_surface.h",\n'
+        '      "//tangent/browser/surfaces/tangent_surface_audit.cc",\n'
+        '      "//tangent/browser/surfaces/tangent_surface_audit.h",\n'
+        '      "//tangent/browser/surfaces/tangent_tab_surfaces.cc",\n'
+        '      "//tangent/browser/surfaces/tangent_tab_surfaces.h",\n'
+        '      "//tangent/browser/ui/views/tangent_surfaces_controller.cc",\n'
+        '      "//tangent/browser/ui/views/tangent_surfaces_controller.h",\n',
+        "tangent_tab_surfaces.cc",
+    ),
+    # Extension install / re-enable / permissions prompts become owned
+    # surfaces. The stock dialog stays reachable as the adapter's fallback for
+    # prompts with no tab or that need input the card does not collect.
+    (
+        "chrome/browser/ui/views/extensions/extension_install_dialog_view.cc",
+        "ExtensionInstallPrompt::GetDefaultShowDialogCallback() {\n"
+        "  return base::BindRepeating(&ShowExtensionInstallDialogImpl);\n"
+        "}\n",
+        "ExtensionInstallPrompt::GetDefaultShowDialogCallback() {\n"
+        "  // Tangent: an owned surface; the stock dialog is only the fallback.\n"
+        "  return base::BindRepeating(\n"
+        "      &tangent::surfaces::ShowExtensionInstallPrompt,\n"
+        "      base::BindRepeating(&ShowExtensionInstallDialogImpl));\n"
+        "}\n",
+        "tangent::surfaces::ShowExtensionInstallPrompt",
+    ),
+    (
+        "chrome/browser/ui/views/extensions/extension_install_dialog_view.cc",
+        '#include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"\n',
+        '#include "chrome/browser/ui/views/extensions/extension_install_dialog_view.h"\n'
+        "\n"
+        '#include "tangent/browser/surfaces/tangent_extension_install_prompt.h"\n',
+        "tangent_extension_install_prompt.h",
+    ),
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/surfaces/tangent_permission_prompt.h",\n',
+        '      "//tangent/browser/surfaces/tangent_permission_prompt.h",\n'
+        '      "//tangent/browser/surfaces/tangent_extension_install_prompt.cc",\n'
+        '      "//tangent/browser/surfaces/tangent_extension_install_prompt.h",\n'
+        '      "//tangent/browser/surfaces/tangent_surface.cc",\n',
+        "tangent_extension_install_prompt.cc",
+    ),
+    # Tangent: device choosers (WebUSB, Web Bluetooth, WebHID, Web Serial)
+    # are owned surfaces. The stock bubble
+    # resolves its window through the hidden host and bails when the tab is
+    # not that host's active tab, so it often never appeared; it stays
+    # reachable only for Chrome App windows.
+    (
+        "chrome/browser/ui/views/permissions/chooser_bubble_ui.cc",
+        "base::OnceClosure ShowDeviceChooserDialog(\n"
+        "    content::RenderFrameHost* owner,\n"
+        "    std::unique_ptr<permissions::ChooserController> controller) {\n"
+        "  auto* contents = content::WebContents::FromRenderFrameHost(owner);\n",
+        "static base::OnceClosure ShowStockDeviceChooserDialog(\n"
+        "    content::RenderFrameHost* owner,\n"
+        "    std::unique_ptr<permissions::ChooserController> controller);\n"
+        "\n"
+        "base::OnceClosure ShowDeviceChooserDialog(\n"
+        "    content::RenderFrameHost* owner,\n"
+        "    std::unique_ptr<permissions::ChooserController> controller) {\n"
+        "  // Tangent: an owned surface; the stock bubble is only the fallback.\n"
+        "  return tangent::surfaces::ShowDeviceChooser(\n"
+        "      base::BindOnce(&ShowStockDeviceChooserDialog), owner,\n"
+        "      std::move(controller));\n"
+        "}\n"
+        "\n"
+        "static base::OnceClosure ShowStockDeviceChooserDialog(\n"
+        "    content::RenderFrameHost* owner,\n"
+        "    std::unique_ptr<permissions::ChooserController> controller) {\n"
+        "  auto* contents = content::WebContents::FromRenderFrameHost(owner);\n",
+        "tangent::surfaces::ShowDeviceChooser",
+    ),
+    (
+        "chrome/browser/ui/views/permissions/chooser_bubble_ui.cc",
+        '#include "base/functional/callback_helpers.h"\n',
+        '#include "base/functional/callback_helpers.h"\n'
+        '#include "tangent/browser/surfaces/tangent_device_chooser.h"\n',
+        "tangent_device_chooser.h",
+    ),
+    (
+        "chrome/browser/ui/BUILD.gn",
+        '      "//tangent/browser/surfaces/tangent_surface.cc",\n',
+        '      "//tangent/browser/surfaces/tangent_surface.cc",\n'
+        '      "//tangent/browser/surfaces/tangent_device_chooser.cc",\n'
+        '      "//tangent/browser/surfaces/tangent_device_chooser.h",\n',
+        "tangent_device_chooser.cc",
+    ),
+    (
+        "chrome/test/BUILD.gn",
+        '    "//tangent/browser/spaces:unit_tests",\n',
+        '    "//tangent/browser/spaces:unit_tests",\n'
+        '    "//tangent/browser/surfaces:unit_tests",\n',
+        "//tangent/browser/surfaces:unit_tests",
+    ),
     # Tangent: startup window policy (docs/tab-model.md: internal hosts are
     # never visible startup windows; startup opens exactly one visible window).
     # Chromium's StartupBrowserCreator restores a visible window PER entry in

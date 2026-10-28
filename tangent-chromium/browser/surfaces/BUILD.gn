@@ -1,0 +1,26 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+# The surface sources are compiled into //chrome/browser/ui's sources list
+# (see tangent/patches/apply-wiring.py), matching every other Tangent browser
+# source. This target carries only the focused unit suite, registered
+# directly in chrome/test/BUILD.gn.
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [
+    "tangent_device_chooser_unittest.cc",
+    "tangent_tab_surfaces_unittest.cc",
+  ]
+
+  deps = [
+    "//base",
+    "//chrome/browser/ui",
+    "//chrome/test:test_support",
+    "//components/permissions",
+    "//components/strings",
+    "//content/public/browser",
+    "//testing/gtest",
+  ]
+}

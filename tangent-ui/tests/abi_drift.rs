@@ -22,10 +22,10 @@ use std::time::SystemTime;
 const LIB_RS: &str = include_str!("../src/lib.rs");
 const HEADER: &str = include_str!("../include/tangent_gpui.h");
 
-const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0x707e_dbd3_5235_ecbd;
-const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x6d0c_08c0_468e_d5bd;
-const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0xf5d0_b7b2_6753_7da5;
-const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xbed3_1d55_8c80_1b44;
+const EXPECTED_HEADER_STRUCT_SCHEMA_HASH: u64 = 0xc1e6_0dcf_1aa8_9760;
+const EXPECTED_RUST_STRUCT_SCHEMA_HASH: u64 = 0x4530_2f2b_f088_9a4d;
+const EXPECTED_HEADER_FUNCTION_SCHEMA_HASH: u64 = 0x69f6_387b_9f05_16e7;
+const EXPECTED_RUST_FUNCTION_SCHEMA_HASH: u64 = 0xc7f9_169e_f58e_fb9a;
 
 fn fnv1a(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
@@ -119,6 +119,8 @@ fn rust_struct_schema(src: &str) -> String {
         "DownloadRowInfo",
         "ExtensionActionInfo",
         "PaletteSuggestionInfo",
+        "SurfaceItemInfo",
+        "SurfaceInfo",
     ];
     names
         .iter()
@@ -533,7 +535,8 @@ macro_rules! assert_layout {
 fn repr_c_struct_layouts_are_frozen() {
     use tangent_ui::{
         DownloadRowInfo, ExtensionActionInfo, HistoryEntryInfo, PaletteSuggestionInfo, PeekInfo,
-        ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, TabInfo,
+        ProfileInfo, ReadingListEntryInfo, SavedTabInfo, SpaceInfo, SurfaceInfo, SurfaceItemInfo,
+        TabInfo,
     };
 
     // header: TangentTabInfo
@@ -624,6 +627,23 @@ fn repr_c_struct_layouts_are_frozen() {
         size: 24, align: 8,
         offsets: { title: 0, url: 8, kind: 16 }
     });
+
+    // header: TangentSurfaceItem
+    assert_layout!(SurfaceItemInfo {
+        size: 24, align: 8,
+        offsets: { kind: 0, flags: 4, key: 8, text: 16 }
+    });
+
+    // header: TangentSurfaceInfo
+    assert_layout!(SurfaceInfo {
+        size: 96, align: 8,
+        offsets: {
+            id: 0, pane: 8, kind: 12, flags: 16, origin: 24,
+            secondary_origin: 32, title: 40, primary_label: 48,
+            secondary_label: 56, items: 64, item_count: 72,
+            icon_png: 80, icon_png_len: 88,
+        }
+    });
 }
 
 /// Every `#[repr(C)]` struct in lib.rs, discovered from the source rather than
@@ -676,6 +696,8 @@ fn every_repr_c_struct_is_layout_frozen_and_schema_hashed() {
         "ReadingListEntryInfo",
         "SavedTabInfo",
         "SpaceInfo",
+        "SurfaceInfo",
+        "SurfaceItemInfo",
         "TabInfo",
     ]
     .into_iter()

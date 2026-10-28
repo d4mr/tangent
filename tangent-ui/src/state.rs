@@ -740,6 +740,9 @@ pub struct WindowState {
     pub saved_tabs: Vec<SavedTab>,
     /// Extension toolbar actions for this window's active tab (host-pushed).
     pub extension_actions: Vec<ExtensionAction>,
+    /// Live owned surfaces on the tabs this window displays (host-pushed as a
+    /// complete list).
+    pub surfaces: Vec<crate::surfaces::Surface>,
     /// Active tab's zoom percent (host-pushed). 100 = default (no indicator).
     pub zoom_percent: i32,
     /// Local hour (0–23) for the empty-state greeting, pushed by the host on
@@ -925,6 +928,7 @@ impl WindowState {
             tabs: Vec::new(),
             saved_tabs: Vec::new(),
             extension_actions: Vec::new(),
+            surfaces: Vec::new(),
             zoom_percent: 100,
             local_hour: 255,
             reading_list: Vec::new(),
@@ -1293,6 +1297,25 @@ impl WindowState {
         self.fullscreen && !self.space_draft_layout_active()
     }
 
+    /// THE page placement in window space (logical px): the whole window in
+    /// chrome-hiding fullscreen, else ALWAYS the flush island
+    /// — a Peek never moves it; the host shrinks the page by a native
+    /// layer transform from the per-tick presentation report, so the
+    /// placement stays one rect per viewport geometry. The host placement
+    /// report and every chrome element anchored to the page (owned surfaces)
+    /// read this one function.
+    pub fn page_rect(&self) -> (i32, i32, i32, i32) {
+        if self.fullscreen_hides_chrome() {
+            (0, 0, self.width as i32, self.height as i32)
+        } else {
+            content_hole_rect(
+                self.width as f32,
+                self.height as f32,
+                self.effective_sidebar_width().into(),
+            )
+        }
+    }
+
     /// THE geometry-report gateway. Both rectangles are functions of the same
     /// viewport inputs (size, sidebar width, fullscreen), so they are reported
     /// together: one without the other would leave the native Peek overlay
@@ -1309,20 +1332,9 @@ impl WindowState {
             let Some(callback) = state.content_bounds_callback else {
                 return;
             };
-            let bounds = if state.fullscreen_hides_chrome() {
-                (0, 0, state.width as i32, state.height as i32, 0)
-            } else {
-                // ALWAYS the flush island: a Peek never
-                // moves this report — the host shrinks the page by a native
-                // layer transform from the per-tick presentation report, so
-                // the placement stays one rect per viewport geometry.
-                let (x, y, width, height) = content_hole_rect(
-                    state.width as f32,
-                    state.height as f32,
-                    state.effective_sidebar_width().into(),
-                );
-                (x, y, width, height, 10)
-            };
+            let (x, y, width, height) = state.page_rect();
+            let corner_radius = if state.fullscreen_hides_chrome() { 0 } else { 10 };
+            let bounds = (x, y, width, height, corner_radius);
             (callback, state.user_data, bounds)
         };
         let (callback, user_data, (x, y, width, height, corner_radius)) = payload;

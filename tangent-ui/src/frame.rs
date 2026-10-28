@@ -59,6 +59,7 @@ mod sections;
 mod sidebar;
 mod space_ftux;
 mod spaces;
+mod surfaces;
 mod swipe;
 mod theme_picker;
 mod top_bar;
@@ -1008,6 +1009,7 @@ pub fn create_window(
                             drag_ui,
                             drag_regions,
                             overlay_glass,
+                            surfaces_ui: Rc::new(RefCell::new(surfaces::SurfacesUi::default())),
                             bridge,
                             focus_handle,
                             theme: initial_theme,
@@ -1216,6 +1218,9 @@ pub struct BrowserFrame {
     /// Paint-probed geometry of the frontmost supported floating surface.
     /// The root's last child emits the native backdrop event only on change.
     overlay_glass: Rc<RefCell<overlay_glass::OverlayGlassUi>>,
+    /// Owned-surface presentation (frame/surfaces.rs): activation-guard
+    /// clocks, expanded quiet cards, and the card rects claimed from the host.
+    surfaces_ui: Rc<RefCell<surfaces::SurfacesUi>>,
     /// Cloneable chrome→host event pipe; [`BrowserFrame::emit`] delegates
     /// here, and child entities split out of this view get their own clone.
     bridge: HostBridge,
@@ -3374,6 +3379,10 @@ impl Render for BrowserFrame {
         } else {
             self.landing_clock.stop();
         }
+
+        // Owned surfaces (permission prompts and the like) belong to the
+        // page: over it, under every chrome overlay.
+        root = root.child(self.render_surfaces(cx));
 
         // Command palette: a child entity that renders Empty while closed,
         // unconditionally mounted at the palette's z-position (over the

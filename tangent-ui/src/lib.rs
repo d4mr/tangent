@@ -25,6 +25,7 @@ pub mod oklch;
 pub mod space_icon;
 pub mod squircle;
 pub mod state;
+pub mod surfaces;
 pub mod theme;
 pub(crate) mod transient;
 
@@ -483,6 +484,239 @@ pub struct ExtensionActionInfo {
     pub badge: *const c_char,
     pub has_popup: bool,
     pub pinned: bool,
+}
+
+/// One per-kind entry of a [`SurfaceInfo`] row. Matches `TangentSurfaceItem`:
+/// two u32, a u64, a pointer -- natural alignment, NOT packed.
+#[repr(C)]
+pub struct SurfaceItemInfo {
+    pub kind: u32,
+    pub flags: u32,
+    pub key: u64,
+    pub text: *const c_char,
+}
+
+/// One live owned surface from the host. Matches
+/// `TangentSurfaceInfo`: one row shape for every surface kind; `kind` says how
+/// the generic fields read, and [`surface_from_ffi`] parses each kind into
+/// typed facts. u64, three u32, six pointers, a usize, a pointer, a usize --
+/// natural alignment, NOT packed.
+#[repr(C)]
+pub struct SurfaceInfo {
+    pub id: u64,
+    pub pane: u32,
+    pub kind: u32,
+    pub flags: u32,
+    pub origin: *const c_char,
+    pub secondary_origin: *const c_char,
+    pub title: *const c_char,
+    pub primary_label: *const c_char,
+    pub secondary_label: *const c_char,
+    pub items: *const SurfaceItemInfo,
+    pub item_count: usize,
+    pub icon_png: *const u8,
+    pub icon_png_len: usize,
+}
+
+/// `TANGENT_SURFACE_KIND_PERMISSION`.
+const SURFACE_KIND_PERMISSION: u32 = 1;
+/// `TANGENT_SURFACE_KIND_EXTENSION_INSTALL`.
+const SURFACE_KIND_EXTENSION_INSTALL: u32 = 2;
+/// `TANGENT_SURFACE_KIND_DEVICE_CHOOSER`.
+const SURFACE_KIND_DEVICE_CHOOSER: u32 = 3;
+/// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION`.
+const SURFACE_ITEM_EXTENSION_PERMISSION: u32 = 0;
+/// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL`.
+const SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL: u32 = 1;
+/// `TANGENT_SURFACE_ITEM_CHOOSER_OPTION`.
+const SURFACE_ITEM_CHOOSER_OPTION: u32 = 2;
+/// `TANGENT_SURFACE_ITEM_CHOOSER_EMPTY_TEXT`.
+const SURFACE_ITEM_CHOOSER_EMPTY_TEXT: u32 = 3;
+/// `TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE`.
+const SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE: u32 = 4;
+/// `TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_LINK`.
+const SURFACE_ITEM_CHOOSER_ADAPTER_LINK: u32 = 5;
+/// `TANGENT_SURFACE_ITEM_FLAG_CONNECTED`.
+const SURFACE_ITEM_FLAG_CONNECTED: u32 = 1 << 0;
+/// `TANGENT_SURFACE_ITEM_FLAG_PAIRED`.
+const SURFACE_ITEM_FLAG_PAIRED: u32 = 1 << 1;
+/// `TANGENT_SURFACE_ITEM_SIGNAL_SHIFT` / `_MASK`.
+const SURFACE_ITEM_SIGNAL_SHIFT: u32 = 8;
+const SURFACE_ITEM_SIGNAL_MASK: u32 = 0xF;
+/// `TANGENT_SURFACE_FLAG_PERMISSION_ALLOW_ONCE`.
+const SURFACE_FLAG_PERMISSION_ALLOW_ONCE: u32 = 1 << 0;
+/// `TANGENT_SURFACE_FLAG_PERMISSION_QUIET`.
+const SURFACE_FLAG_PERMISSION_QUIET: u32 = 1 << 1;
+/// `TANGENT_SURFACE_FLAG_CHOOSER_*`.
+const SURFACE_FLAG_CHOOSER_MULTIPLE: u32 = 1 << 0;
+const SURFACE_FLAG_CHOOSER_CHOOSABLE: u32 = 1 << 1;
+const SURFACE_FLAG_CHOOSER_OK_WITHOUT_CHOICE: u32 = 1 << 2;
+const SURFACE_FLAG_CHOOSER_RESCAN: u32 = 1 << 3;
+const SURFACE_FLAG_CHOOSER_SEARCHING: u32 = 1 << 4;
+const SURFACE_FLAG_CHOOSER_ADAPTER_OFF: u32 = 1 << 5;
+const SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED: u32 = 1 << 6;
+
+/// One owned copy of a [`SurfaceItemInfo`].
+struct SurfaceItem {
+    kind: u32,
+    flags: u32,
+    key: u64,
+    text: String,
+}
+
+/// The row's items. A non-zero count with a null array is malformed: `None`,
+/// and the row is dropped.
+///
+/// # Safety
+/// `info.items` holds `item_count` valid entries (host contract).
+unsafe fn surface_items(info: &SurfaceInfo) -> Option<Vec<SurfaceItem>> {
+    let count = info.item_count;
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    if info.items.is_null() {
+        return None;
+    }
+    let items = unsafe { std::slice::from_raw_parts(info.items, count) };
+    Some(
+        items
+            .iter()
+            .map(|item| SurfaceItem {
+                kind: item.kind,
+                flags: item.flags,
+                key: item.key,
+                text: unsafe { c_str_to_string(item.text) },
+            })
+            .collect(),
+    )
+}
+
+/// A device-chooser row's facts, or `None` when malformed (an unknown item,
+/// an unchoosable key, a repeated key, or two adapter states at once).
+///
+/// # Safety
+/// As [`surface_from_ffi`].
+unsafe fn device_chooser_from_ffi(info: &SurfaceInfo) -> Option<surfaces::DeviceChooser> {
+    use surfaces::{AdapterNote, ChooserAdapter, ChooserOption, DeviceChooser};
+    let mut options: Vec<ChooserOption> = Vec::new();
+    let mut empty_text = String::new();
+    let mut note = AdapterNote::default();
+    for item in unsafe { surface_items(info) }? {
+        match item.kind {
+            SURFACE_ITEM_CHOOSER_OPTION => {
+                if item.key == 0 || options.iter().any(|o| o.key == item.key) {
+                    return None;
+                }
+                let signal = (item.flags >> SURFACE_ITEM_SIGNAL_SHIFT) & SURFACE_ITEM_SIGNAL_MASK;
+                options.push(ChooserOption {
+                    key: item.key,
+                    label: item.text,
+                    connected: item.flags & SURFACE_ITEM_FLAG_CONNECTED != 0,
+                    paired: item.flags & SURFACE_ITEM_FLAG_PAIRED != 0,
+                    signal: match signal {
+                        0 => None,
+                        1..=5 => Some((signal - 1) as u8),
+                        _ => return None,
+                    },
+                });
+            }
+            SURFACE_ITEM_CHOOSER_EMPTY_TEXT => empty_text = item.text,
+            SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE => note.message = item.text,
+            SURFACE_ITEM_CHOOSER_ADAPTER_LINK => note.link = item.text,
+            _ => return None,
+        }
+    }
+    let adapter = match (
+        info.flags & SURFACE_FLAG_CHOOSER_ADAPTER_OFF != 0,
+        info.flags & SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED != 0,
+    ) {
+        (false, false) => ChooserAdapter::Ready,
+        (true, false) => ChooserAdapter::Off(note),
+        (false, true) => ChooserAdapter::Unauthorized(note),
+        (true, true) => return None,
+    };
+    Some(DeviceChooser {
+        title: unsafe { c_str_to_string(info.title) },
+        options,
+        empty_text,
+        ok_label: unsafe { c_str_to_string(info.primary_label) },
+        cancel_label: unsafe { c_str_to_string(info.secondary_label) },
+        multiple: info.flags & SURFACE_FLAG_CHOOSER_MULTIPLE != 0,
+        choosable: info.flags & SURFACE_FLAG_CHOOSER_CHOOSABLE != 0,
+        ok_without_choice: info.flags & SURFACE_FLAG_CHOOSER_OK_WITHOUT_CHOICE != 0,
+        rescan: info.flags & SURFACE_FLAG_CHOOSER_RESCAN != 0,
+        searching: info.flags & SURFACE_FLAG_CHOOSER_SEARCHING != 0,
+        adapter,
+    })
+}
+
+/// Parse one host row into typed facts. Unknown kinds and malformed rows are
+/// dropped (`None`): a newer host never breaks an older chrome.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
+    use surfaces::{ExtensionInstall, ExtensionPermission, Pane, PermissionKind,
+                   PermissionPrompt, PermissionRequest, Surface, SurfaceFacts, SurfaceId};
+    let facts = match info.kind {
+        SURFACE_KIND_PERMISSION => {
+            let requests = unsafe { surface_items(info) }?
+                .into_iter()
+                .map(|item| PermissionRequest {
+                    kind: PermissionKind::from_wire(item.kind),
+                    chromium_name: item.text,
+                })
+                .collect();
+            let embedding_origin = unsafe { c_str_to_string(info.secondary_origin) };
+            SurfaceFacts::Permission(PermissionPrompt {
+                origin: unsafe { c_str_to_string(info.origin) },
+                embedding_origin: (!embedding_origin.is_empty()).then_some(embedding_origin),
+                requests,
+                allow_once_available: info.flags & SURFACE_FLAG_PERMISSION_ALLOW_ONCE != 0,
+                quiet: info.flags & SURFACE_FLAG_PERMISSION_QUIET != 0,
+            })
+        }
+        SURFACE_KIND_EXTENSION_INSTALL => {
+            let mut permissions: Vec<ExtensionPermission> = Vec::new();
+            for item in unsafe { surface_items(info) }? {
+                match item.kind {
+                    SURFACE_ITEM_EXTENSION_PERMISSION => permissions.push(ExtensionPermission {
+                        message: item.text,
+                        details: Vec::new(),
+                    }),
+                    // A detail with no message before it is malformed.
+                    SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL => {
+                        permissions.last_mut()?.details.push(item.text)
+                    }
+                    _ => return None,
+                }
+            }
+            let accept_label = unsafe { c_str_to_string(info.primary_label) };
+            let icon_png = (!info.icon_png.is_null() && info.icon_png_len > 0).then(|| {
+                std::sync::Arc::new(
+                    unsafe { std::slice::from_raw_parts(info.icon_png, info.icon_png_len) }
+                        .to_vec(),
+                )
+            });
+            SurfaceFacts::ExtensionInstall(ExtensionInstall {
+                name: unsafe { c_str_to_string(info.origin) },
+                title: unsafe { c_str_to_string(info.title) },
+                permissions,
+                accept_label: (!accept_label.is_empty()).then_some(accept_label),
+                abort_label: unsafe { c_str_to_string(info.secondary_label) },
+                icon_png,
+            })
+        }
+        SURFACE_KIND_DEVICE_CHOOSER => {
+            SurfaceFacts::DeviceChooser(unsafe { device_chooser_from_ffi(info) }?)
+        }
+        _ => return None,
+    };
+    Some(Surface {
+        id: SurfaceId(info.id),
+        pane: Pane::from_wire(info.pane),
+        facts,
+    })
 }
 
 /// One command-palette omnibox autocomplete row from the host. Field order and
@@ -950,6 +1184,20 @@ ffi_window_list_setter! {
         assign |state, list| {
             state.extension_actions = list;
             true
+        }
+}
+
+ffi_window_list_setter! {
+    /// Replace ONE window's live owned surfaces: every surface on every tab the
+    /// window displays. The host pushes the whole list
+    /// on every change; rows of unknown kind are dropped.
+    fn tangent_gpui_window_set_surfaces(surfaces: *const SurfaceInfo, count: usize)
+        => convert |s| surface_from_ffi(s),
+        assign |state, list| {
+            let next: Vec<surfaces::Surface> = list.into_iter().flatten().collect();
+            let changed = state.surfaces != next;
+            state.surfaces = next;
+            changed
         }
 }
 
@@ -2230,11 +2478,191 @@ pub extern "C" fn tangent_gpui_version() -> *const c_char {
 // Any field/type/signature edit changes at least one value,
 // which in turn changes the runtime fingerprint and rejects a stale peer.
 pub const ABI_SOURCE_SCHEMA_HASHES: [u64; 4] = [
-    0x707e_dbd3_5235_ecbd,
-    0x6d0c_08c0_468e_d5bd,
-    0xf5d0_b7b2_6753_7da5,
-    0xbed3_1d55_8c80_1b44,
+    0xc1e6_0dcf_1aa8_9760,
+    0x4530_2f2b_f088_9a4d,
+    0x69f6_387b_9f05_16e7,
+    0xc7f9_169e_f58e_fb9a,
 ];
+
+#[cfg(test)]
+mod surface_ingress_tests {
+    use super::*;
+    use crate::surfaces::{ChooserAdapter, PermissionKind, SurfaceFacts};
+
+    fn item(kind: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
+        SurfaceItemInfo { kind, flags: 0, key: 0, text: text.as_ptr() }
+    }
+
+    fn option(key: u64, flags: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
+        SurfaceItemInfo { kind: SURFACE_ITEM_CHOOSER_OPTION, flags, key, text: text.as_ptr() }
+    }
+
+    fn row(items: &[SurfaceItemInfo], count: usize, flags: u32) -> SurfaceInfo {
+        SurfaceInfo {
+            id: 42,
+            pane: 1,
+            kind: SURFACE_KIND_PERMISSION,
+            flags,
+            origin: c"meet.example.com".as_ptr(),
+            secondary_origin: c"".as_ptr(),
+            title: c"".as_ptr(),
+            primary_label: c"".as_ptr(),
+            secondary_label: c"".as_ptr(),
+            items: if items.is_empty() { std::ptr::null() } else { items.as_ptr() },
+            item_count: count,
+            icon_png: std::ptr::null(),
+            icon_png_len: 0,
+        }
+    }
+
+    fn chooser_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
+        let mut info = row(items, items.len(), flags);
+        info.kind = SURFACE_KIND_DEVICE_CHOOSER;
+        info.title = c"example.com wants to connect".as_ptr();
+        info.primary_label = c"Connect".as_ptr();
+        info.secondary_label = c"Cancel".as_ptr();
+        info
+    }
+
+    fn parse_chooser(info: &SurfaceInfo) -> Option<surfaces::DeviceChooser> {
+        match unsafe { surface_from_ffi(info) }?.facts {
+            SurfaceFacts::DeviceChooser(chooser) => Some(chooser),
+            other => panic!("expected a device chooser, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_permission_row_parses_into_typed_facts() {
+        let items = [item(1, c"Use your camera"), item(2, c"Use your microphone")];
+        let info = row(&items, 2, SURFACE_FLAG_PERMISSION_ALLOW_ONCE);
+        let surface = unsafe { surface_from_ffi(&info) }.expect("valid row");
+        assert_eq!(surface.id.0, 42);
+        assert_eq!(surface.pane, surfaces::Pane::Trailing);
+        let SurfaceFacts::Permission(prompt) = surface.facts else {
+            panic!("expected a permission prompt");
+        };
+        assert_eq!(prompt.origin, "meet.example.com");
+        assert_eq!(prompt.embedding_origin, None);
+        assert_eq!(prompt.requests[0].kind, PermissionKind::Camera);
+        assert_eq!(prompt.requests[1].kind, PermissionKind::Microphone);
+        assert!(prompt.allow_once_available);
+        assert!(!prompt.quiet);
+    }
+
+    #[test]
+    fn malformed_and_unknown_rows_are_dropped() {
+        // A count with no array behind it.
+        let info = row(&[], 3, 0);
+        assert!(unsafe { surface_from_ffi(&info) }.is_none());
+        // A kind this chrome does not know.
+        let mut info = row(&[], 0, 0);
+        info.kind = 999;
+        assert!(unsafe { surface_from_ffi(&info) }.is_none());
+    }
+
+    #[test]
+    fn an_extension_row_groups_details_under_their_message() {
+        let items = [
+            item(SURFACE_ITEM_EXTENSION_PERMISSION, c"Read and change your data on some sites"),
+            item(SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL, c"a.test"),
+            item(SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL, c"b.test"),
+            item(SURFACE_ITEM_EXTENSION_PERMISSION, c"Manage your downloads"),
+        ];
+        let mut info = row(&items, 4, 0);
+        info.kind = SURFACE_KIND_EXTENSION_INSTALL;
+        info.origin = c"uBlock".as_ptr();
+        info.primary_label = c"Add extension".as_ptr();
+        info.secondary_label = c"Cancel".as_ptr();
+        let SurfaceFacts::ExtensionInstall(prompt) =
+            unsafe { surface_from_ffi(&info) }.expect("valid row").facts
+        else {
+            panic!("expected an extension prompt");
+        };
+        assert_eq!(prompt.name, "uBlock");
+        assert_eq!(prompt.permissions.len(), 2);
+        assert_eq!(prompt.permissions[0].details, ["a.test", "b.test"]);
+        assert!(prompt.permissions[1].details.is_empty());
+        assert_eq!(prompt.accept_label.as_deref(), Some("Add extension"));
+        assert_eq!(prompt.icon_png, None);
+    }
+
+    #[test]
+    fn an_orphan_extension_detail_is_malformed() {
+        let items = [item(SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL, c"a.test")];
+        let mut info = row(&items, 1, 0);
+        info.kind = SURFACE_KIND_EXTENSION_INSTALL;
+        assert!(unsafe { surface_from_ffi(&info) }.is_none());
+    }
+
+    #[test]
+    fn the_quiet_flag_is_its_own_bit() {
+        let info = row(&[], 0, SURFACE_FLAG_PERMISSION_QUIET);
+        let SurfaceFacts::Permission(prompt) =
+            unsafe { surface_from_ffi(&info) }.expect("valid row").facts
+        else {
+            panic!("expected a permission prompt");
+        };
+        assert!(prompt.quiet);
+        assert!(!prompt.allow_once_available);
+    }
+
+    #[test]
+    fn a_chooser_row_parses_options_with_keys_status_and_signal() {
+        let signal_3_bars = (3 + 1) << SURFACE_ITEM_SIGNAL_SHIFT;
+        let items = [
+            option(u64::MAX, SURFACE_ITEM_FLAG_PAIRED | signal_3_bars, c"Keyboard"),
+            option(7, SURFACE_ITEM_FLAG_CONNECTED, c"Headphones"),
+            item(SURFACE_ITEM_CHOOSER_EMPTY_TEXT, c"No compatible devices found"),
+        ];
+        let chooser = parse_chooser(&chooser_row(
+            &items,
+            SURFACE_FLAG_CHOOSER_CHOOSABLE | SURFACE_FLAG_CHOOSER_RESCAN,
+        ))
+        .expect("valid row");
+        assert_eq!(chooser.title, "example.com wants to connect");
+        assert_eq!(chooser.options.len(), 2);
+        assert_eq!(chooser.options[0].key, u64::MAX);
+        assert!(chooser.options[0].paired && !chooser.options[0].connected);
+        assert_eq!(chooser.options[0].signal, Some(3));
+        assert_eq!(chooser.options[1].signal, None);
+        assert!(chooser.options[1].connected);
+        assert_eq!(chooser.empty_text, "No compatible devices found");
+        assert!(chooser.can_choose() && chooser.can_rescan() && !chooser.multiple);
+        assert_eq!(chooser.adapter, ChooserAdapter::Ready);
+    }
+
+    #[test]
+    fn unchoosable_or_repeated_keys_and_impossible_states_are_malformed() {
+        let flags = SURFACE_FLAG_CHOOSER_CHOOSABLE;
+        assert!(parse_chooser(&chooser_row(&[option(0, 0, c"a")], flags)).is_none());
+        assert!(
+            parse_chooser(&chooser_row(&[option(5, 0, c"a"), option(5, 0, c"b")], flags))
+                .is_none()
+        );
+        let bad_signal = 6 << SURFACE_ITEM_SIGNAL_SHIFT;
+        assert!(parse_chooser(&chooser_row(&[option(5, bad_signal, c"a")], flags)).is_none());
+        let both = SURFACE_FLAG_CHOOSER_ADAPTER_OFF | SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED;
+        assert!(parse_chooser(&chooser_row(&[], both)).is_none());
+    }
+
+    #[test]
+    fn an_adapter_problem_carries_chromiums_note_and_blocks_choosing() {
+        let items = [
+            item(SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE, c"Bluetooth is off. Turn it on."),
+            item(SURFACE_ITEM_CHOOSER_ADAPTER_LINK, c"Turn it on"),
+        ];
+        let chooser = parse_chooser(&chooser_row(
+            &items,
+            SURFACE_FLAG_CHOOSER_CHOOSABLE | SURFACE_FLAG_CHOOSER_ADAPTER_OFF,
+        ))
+        .expect("valid row");
+        let ChooserAdapter::Off(note) = &chooser.adapter else {
+            panic!("expected the adapter-off state");
+        };
+        assert_eq!(note.link, "Turn it on");
+        assert!(!chooser.can_choose() && !chooser.can_rescan());
+    }
+}
 
 #[cfg(test)]
 mod scoped_identity_ingress_tests {
@@ -2320,6 +2748,7 @@ abi_type_tag!(9, i64);
 abi_type_tag!(10, [u32; 3]);
 abi_type_tag!(11, u64);
 abi_type_tag!(12, i32);
+abi_type_tag!(13, *const SurfaceItemInfo);
 
 fn abi_field_type_tag<Struct, Field: AbiFingerprintType>(_field: fn(&Struct) -> &Field) -> u64 {
     Field::TAG
@@ -2458,6 +2887,22 @@ pub extern "C" fn tangent_gpui_abi_fingerprint() -> u64 {
                 icon_png_len,
             });
             abi_struct!(ProfileInfo { key, name });
+            abi_struct!(SurfaceItemInfo { kind, flags, key, text });
+            abi_struct!(SurfaceInfo {
+                id,
+                pane,
+                kind,
+                flags,
+                origin,
+                secondary_origin,
+                title,
+                primary_label,
+                secondary_label,
+                items,
+                item_count,
+                icon_png,
+                icon_png_len,
+            });
             hash
         },
     )

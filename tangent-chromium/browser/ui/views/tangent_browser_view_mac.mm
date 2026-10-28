@@ -215,6 +215,11 @@ API_AVAILABLE(macos(26.0))
 // of this view, so AppKit hit-tests it before this one.
 // Empty while no Peek is attached. Set via SetPeekInputClaimGpuiMac.
 @property(nonatomic, assign) NSRect peekClaimOuterTopDown;
+// Input claims GPUI publishes for interactive paint over web content, TOP-DOWN view coordinates.
+// GPUI derives them from what it laid out and pushes them only on change
+// (HostEvent::InputClaims), so a control GPUI paints over the page can never
+// be dead the way the Peek controls once were. Empty array: no claims.
+@property(nonatomic, copy) NSArray<NSValue*>* inputClaimsTopDown;
 // Colorless blur backdrop for Landing and whole-frame space glass. Lives at
 // the BACK of the same content view (below this host view and web content), so
 // it only ever shows through GPUI transparency (and Landing's transparent
@@ -247,6 +252,7 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
 @synthesize interceptEvents = _interceptEvents;
 @synthesize resizeZoneTopDown = _resizeZoneTopDown;
 @synthesize peekClaimOuterTopDown = _peekClaimOuterTopDown;
+@synthesize inputClaimsTopDown = _inputClaimsTopDown;
 @synthesize backdropView = _backdropView;
 @synthesize overlayGlassPanel = _overlayGlassPanel;
 @synthesize overlayUsesGlassEffect = _overlayUsesGlassEffect;
@@ -277,6 +283,17 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
   return NSPointInRect(top_down, outer);
 }
 
+- (BOOL)tangentHitsInputClaim:(NSPoint)local {
+  const NSPoint top_down =
+      NSMakePoint(local.x, NSHeight(self.bounds) - local.y);
+  for (NSValue* claim in self.inputClaimsTopDown) {
+    if (NSPointInRect(top_down, claim.rectValue)) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
 - (NSView*)hitTest:(NSPoint)point {
   if (self.interceptEvents) {
     return [super hitTest:point];
@@ -295,6 +312,9 @@ uint32_t GpuiScrollKindFromNSEvent(NSEvent* event);
   // otherwise be swallowed by the anchor's web view and the controls could
   // never fire.
   if ([self tangentHitsPeekClaim:local]) {
+    return [super hitTest:point];
+  }
+  if ([self tangentHitsInputClaim:local]) {
     return [super hitTest:point];
   }
   return nil;
@@ -456,6 +476,7 @@ TANGENT_ABI_TYPE_TAG(int64_t, 9);
 TANGENT_ABI_TYPE_TAG(uint32_t[3], 10);
 TANGENT_ABI_TYPE_TAG(uint64_t, 11);
 TANGENT_ABI_TYPE_TAG(int32_t, 12);
+TANGENT_ABI_TYPE_TAG(const TangentSurfaceItem*, 13);
 #undef TANGENT_ABI_TYPE_TAG
 
 // The dylib's resolved function-pointer surface: one member per exported
@@ -522,6 +543,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_set_media);
   TANGENT_GPUI_API_MEMBER(window_set_history);
   TANGENT_GPUI_API_MEMBER(window_set_downloads);
+  TANGENT_GPUI_API_MEMBER(window_set_surfaces);
 #undef TANGENT_GPUI_API_MEMBER
 };
 
@@ -763,6 +785,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_set_media),
       TANGENT_GPUI_SYMBOL(window_set_history),
       TANGENT_GPUI_SYMBOL(window_set_downloads),
+      TANGENT_GPUI_SYMBOL(window_set_surfaces),
   };
 #undef TANGENT_GPUI_SYMBOL
 
@@ -806,8 +829,8 @@ bool LoadGpuiBridgeDylib() {
   // A mismatched pair refuses to bridge before its first state push.
   {
     constexpr uint64_t kAbiSourceSchemaHashes[] = {
-        0x707edbd35235ecbdull, 0x6d0c08c0468ed5bdull,
-        0xf5d0b7b267537da5ull, 0xbed31d558c801b44ull,
+        0xc1e60dcf1aa89760ull, 0x45302f2bf0889a4dull,
+        0x69f6387b9f0516e7ull, 0xc7f9169ef58efb9aull,
     };
     uint64_t expected = 0xcbf29ce484222325ull;
     const auto fold = [&expected](uint64_t value) {
@@ -923,6 +946,25 @@ bool LoadGpuiBridgeDylib() {
     TANGENT_ABI_STRUCT(TangentProfileInfo);
     TANGENT_ABI_FIELD(TangentProfileInfo, key);
     TANGENT_ABI_FIELD(TangentProfileInfo, name);
+    TANGENT_ABI_STRUCT(TangentSurfaceItem);
+    TANGENT_ABI_FIELD(TangentSurfaceItem, kind);
+    TANGENT_ABI_FIELD(TangentSurfaceItem, flags);
+    TANGENT_ABI_FIELD(TangentSurfaceItem, key);
+    TANGENT_ABI_FIELD(TangentSurfaceItem, text);
+    TANGENT_ABI_STRUCT(TangentSurfaceInfo);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, id);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, pane);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, kind);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, flags);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, origin);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, secondary_origin);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, title);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, primary_label);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, secondary_label);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, items);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, item_count);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, icon_png);
+    TANGENT_ABI_FIELD(TangentSurfaceInfo, icon_png_len);
 #undef TANGENT_ABI_FIELD
 #undef TANGENT_ABI_STRUCT
     const uint64_t actual = g_api.abi_fingerprint();
@@ -1674,6 +1716,23 @@ void SetSidebarResizeZoneGpuiMac(uintptr_t handle,
                  zone_top_down.height());
   // Re-evaluate cursor rects so the resize arrows track the new edge.
   [host_view.window invalidateCursorRectsForView:host_view];
+}
+
+void SetInputClaimsGpuiMac(uintptr_t handle,
+                          const std::vector<gfx::RectF>& claims_top_down) {
+  TangentGpuiHostView* host_view =
+      g_host_views[[NSValue valueWithPointer:reinterpret_cast<void*>(handle)]];
+  if (!host_view) {
+    return;
+  }
+  NSMutableArray<NSValue*>* claims =
+      [NSMutableArray arrayWithCapacity:claims_top_down.size()];
+  for (const gfx::RectF& rect : claims_top_down) {
+    [claims addObject:[NSValue valueWithRect:NSMakeRect(rect.x(), rect.y(),
+                                                        rect.width(),
+                                                        rect.height())]];
+  }
+  host_view.inputClaimsTopDown = claims;
 }
 
 void SetPeekInputClaimGpuiMac(uintptr_t handle,
@@ -2576,6 +2635,89 @@ void SetDownloadsListGpuiMac(uintptr_t handle,
   g_api.window_set_downloads(reinterpret_cast<void*>(handle),
                              ffi_rows.empty() ? nullptr : ffi_rows.data(),
                              ffi_rows.size());
+}
+
+static_assert(kGpuiSurfacePermissionAllowOnce ==
+              TANGENT_SURFACE_FLAG_PERMISSION_ALLOW_ONCE);
+static_assert(kGpuiSurfacePermissionQuiet ==
+              TANGENT_SURFACE_FLAG_PERMISSION_QUIET);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kPermission) ==
+              TANGENT_SURFACE_KIND_PERMISSION);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kExtensionInstall) ==
+              TANGENT_SURFACE_KIND_EXTENSION_INSTALL);
+static_assert(kGpuiSurfaceItemExtensionPermission ==
+              TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION);
+static_assert(kGpuiSurfaceItemExtensionPermissionDetail ==
+              TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kDeviceChooser) ==
+              TANGENT_SURFACE_KIND_DEVICE_CHOOSER);
+static_assert(kGpuiSurfaceItemChooserOption ==
+              TANGENT_SURFACE_ITEM_CHOOSER_OPTION);
+static_assert(kGpuiSurfaceItemChooserEmptyText ==
+              TANGENT_SURFACE_ITEM_CHOOSER_EMPTY_TEXT);
+static_assert(kGpuiSurfaceItemChooserAdapterMessage ==
+              TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE);
+static_assert(kGpuiSurfaceItemChooserAdapterLink ==
+              TANGENT_SURFACE_ITEM_CHOOSER_ADAPTER_LINK);
+static_assert(kGpuiSurfaceItemConnected == TANGENT_SURFACE_ITEM_FLAG_CONNECTED);
+static_assert(kGpuiSurfaceItemPaired == TANGENT_SURFACE_ITEM_FLAG_PAIRED);
+static_assert(kGpuiSurfaceItemSignalShift ==
+              TANGENT_SURFACE_ITEM_SIGNAL_SHIFT);
+static_assert(kGpuiSurfaceChooserMultiple ==
+              TANGENT_SURFACE_FLAG_CHOOSER_MULTIPLE);
+static_assert(kGpuiSurfaceChooserChoosable ==
+              TANGENT_SURFACE_FLAG_CHOOSER_CHOOSABLE);
+static_assert(kGpuiSurfaceChooserOkWithoutChoice ==
+              TANGENT_SURFACE_FLAG_CHOOSER_OK_WITHOUT_CHOICE);
+static_assert(kGpuiSurfaceChooserRescan == TANGENT_SURFACE_FLAG_CHOOSER_RESCAN);
+static_assert(kGpuiSurfaceChooserSearching ==
+              TANGENT_SURFACE_FLAG_CHOOSER_SEARCHING);
+static_assert(kGpuiSurfaceChooserAdapterOff ==
+              TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_OFF);
+static_assert(kGpuiSurfaceChooserAdapterUnauthorized ==
+              TANGENT_SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED);
+
+GpuiSurfaceInfo::GpuiSurfaceInfo() = default;
+GpuiSurfaceInfo::GpuiSurfaceInfo(GpuiSurfaceInfo&&) = default;
+GpuiSurfaceInfo& GpuiSurfaceInfo::operator=(GpuiSurfaceInfo&&) = default;
+GpuiSurfaceInfo::~GpuiSurfaceInfo() = default;
+
+void SetSurfacesGpuiMac(uintptr_t handle,
+                        const std::vector<GpuiSurfaceInfo>& surfaces) {
+  if (!handle) {
+    return;
+  }
+  // `surfaces` outlives the call and Rust copies during it, so the FFI rows
+  // point straight into it; only the item arrays need building.
+  std::vector<std::vector<TangentSurfaceItem>> items(surfaces.size());
+  std::vector<TangentSurfaceInfo> rows;
+  rows.reserve(surfaces.size());
+  for (size_t i = 0; i < surfaces.size(); ++i) {
+    const GpuiSurfaceInfo& surface = surfaces[i];
+    for (const GpuiSurfaceItem& item : surface.items) {
+      items[i].push_back({.kind = item.kind,
+                          .flags = item.flags,
+                          .key = item.key,
+                          .text = item.text.c_str()});
+    }
+    TangentSurfaceInfo row = {};
+    row.id = surface.id;
+    row.pane = surface.pane;
+    row.kind = static_cast<uint32_t>(surface.kind);
+    row.flags = surface.flags;
+    row.origin = surface.origin.c_str();
+    row.secondary_origin = surface.secondary_origin.c_str();
+    row.title = surface.title.c_str();
+    row.primary_label = surface.primary_label.c_str();
+    row.secondary_label = surface.secondary_label.c_str();
+    row.items = items[i].empty() ? nullptr : items[i].data();
+    row.item_count = items[i].size();
+    row.icon_png = surface.icon_png.empty() ? nullptr : surface.icon_png.data();
+    row.icon_png_len = surface.icon_png.size();
+    rows.push_back(row);
+  }
+  g_api.window_set_surfaces(reinterpret_cast<void*>(handle),
+                            rows.empty() ? nullptr : rows.data(), rows.size());
 }
 
 void SetExtensionActionsGpuiMac(

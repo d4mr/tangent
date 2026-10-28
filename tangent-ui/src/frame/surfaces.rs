@@ -1,0 +1,896 @@
+//! Owned surfaces on the page: the cards Tangent draws for prompts Chromium
+//! would otherwise show as stock bubbles.
+//!
+//! A pure projection of `WindowState::surfaces` (the host's complete list for
+//! this window) over `WindowState::page_rect`. The only state kept here is
+//! presentation: when each card first appeared (the activation guard), which
+//! quiet cards the user expanded, and the card bounds last claimed from the
+//! host. Answers go back as [`HostEvent::SurfaceAction`]; the host routes them
+//! to the owning tab and ignores any id it no longer displays.
+//!
+//! Input: the host NSView is click-through over the page, so a card is
+//! clickable only where it is claimed. The shown cards' bounds go out as
+//! [`HostEvent::InputClaims`] on change ([`publish_claims`]).
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{Bounds, Div, Pixels, SharedString, Stateful};
+
+use super::*;
+use crate::host_event::{DragZone, HostEvent};
+use crate::surfaces::{
+    ChooserAdapter, ChooserOption, DeviceChooser, ExtensionInstall, Pane, PermissionKind,
+    PermissionPrompt, PermissionRequest, Surface, SurfaceAction, SurfaceFacts, SurfaceId,
+};
+
+/// Card width (logical px); narrower pages shrink it to fit.
+const CARD_W: f32 = 320.0;
+/// Inset from the page edges.
+const CARD_INSET: f32 = 12.0;
+/// A card ignores activations until it has been on screen this long, so a
+/// page cannot spawn a prompt under a click already in flight (clickjacking).
+/// Expanding a quiet card restarts it: its buttons are new under the cursor.
+const ARM_DELAY: Duration = Duration::from_millis(500);
+const BUTTON_H: f32 = 30.0;
+const TEXT: f32 = 13.0;
+const TEXT_SMALL: f32 = 12.0;
+const ICON: f32 = 14.0;
+const EXTENSION_ICON: f32 = 28.0;
+const OPTION_H: f32 = 30.0;
+/// Tallest the device list grows before it scrolls.
+const OPTION_LIST_MAX_H: f32 = 5.5 * OPTION_H;
+
+#[derive(Default)]
+pub(super) struct SurfacesUi {
+    /// When each displayed surface first rendered. Pruned to the live set
+    /// every render, so a surface that leaves and returns re-arms.
+    shown_at: HashMap<SurfaceId, Instant>,
+    /// Quiet surfaces the user opened into full cards.
+    expanded: HashSet<SurfaceId>,
+    /// Each device chooser's selected option keys, pruned every render to
+    /// the options still listed: what looks selected is what gets sent.
+    selected: HashMap<SurfaceId, Vec<u64>>,
+    /// Card bounds painted this frame (window space), by the card probes.
+    painted: Vec<Bounds<Pixels>>,
+    last_sent: Option<Vec<DragZone>>,
+}
+
+impl SurfacesUi {
+    fn reconcile(&mut self, live: &[Surface], now: Instant) {
+        self.shown_at.retain(|id, _| live.iter().any(|s| s.id == *id));
+        self.expanded.retain(|id| live.iter().any(|s| s.id == *id));
+        self.selected.retain(|id, keys| {
+            let Some(SurfaceFacts::DeviceChooser(chooser)) =
+                live.iter().find(|s| s.id == *id).map(|s| &s.facts)
+            else {
+                return false;
+            };
+            if !chooser.can_choose() {
+                return false;
+            }
+            keys.retain(|key| chooser.options.iter().any(|o| o.key == *key));
+            !keys.is_empty()
+        });
+        for surface in live {
+            self.shown_at.entry(surface.id).or_insert(now);
+        }
+    }
+
+    /// A click on an option: toggles it in a multi-choice, replaces the
+    /// choice otherwise.
+    fn toggle_option(&mut self, id: SurfaceId, key: u64, multiple: bool) {
+        let keys = self.selected.entry(id).or_default();
+        if let Some(at) = keys.iter().position(|k| *k == key) {
+            keys.remove(at);
+        } else if multiple {
+            keys.push(key);
+        } else {
+            *keys = vec![key];
+        }
+        if keys.is_empty() {
+            self.selected.remove(&id);
+        }
+    }
+
+    fn selection(&self, id: SurfaceId) -> &[u64] {
+        self.selected.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    fn armed(&self, id: SurfaceId, now: Instant) -> bool {
+        self.shown_at
+            .get(&id)
+            .is_some_and(|shown| now.saturating_duration_since(*shown) >= ARM_DELAY)
+    }
+}
+
+/// Tangent's copy and glyph for a permission. `None` for kinds without copy
+/// yet: those render Chromium's localized name under the generic glyph.
+fn permission_copy(kind: PermissionKind) -> Option<(&'static str, &'static str)> {
+    use PermissionKind::*;
+    use crate::icons::{BELL, CAMERA, CLIPBOARD, MAP_PIN, MIC, SHIELD};
+    Some(match kind {
+        Camera => (CAMERA, "Use your camera"),
+        Microphone => (MIC, "Use your microphone"),
+        CameraPanTiltZoom => (CAMERA, "Move your camera"),
+        Geolocation => (MAP_PIN, "Know your location"),
+        Notifications => (BELL, "Show notifications"),
+        Clipboard => (CLIPBOARD, "See text and images you copy"),
+        MidiSysex => (SHIELD, "Control and reprogram your MIDI devices"),
+        StorageAccess => (SHIELD, "Use its cookies and site data here"),
+        WindowManagement => (SHIELD, "Manage windows on all your displays"),
+        LocalFonts => (SHIELD, "Use the fonts on your computer"),
+        IdleDetection => (SHIELD, "Know when you're using this device"),
+        MultipleDownloads => (SHIELD, "Download multiple files"),
+        LocalNetwork => (SHIELD, "Find and connect to devices on your network"),
+        KeyboardLock => (SHIELD, "Take over your keyboard"),
+        PointerLock => (SHIELD, "Lock and hide your pointer"),
+        Vr => (SHIELD, "Use your virtual reality devices"),
+        Ar => (SHIELD, "Map your surroundings in 3D"),
+        HandTracking => (SHIELD, "Track your hands"),
+        Sensors => (SHIELD, "Use your motion sensors"),
+        CapturedSurfaceControl => (SHIELD, "Scroll and zoom the tab you share"),
+        // Chromium's text names the specifics (the protocol, the file, the
+        // app, the provider); generic copy would hide what is being granted.
+        Other | ProtocolHandler | FileSystemAccess | WebAppInstallation | IdentityProvider => {
+            return None;
+        }
+    })
+}
+
+fn request_line(request: &PermissionRequest) -> (&'static str, String) {
+    match permission_copy(request.kind) {
+        Some((icon, label)) => (icon, label.to_string()),
+        None if request.chromium_name.is_empty() => {
+            (crate::icons::SHIELD, String::from("Use a permission"))
+        }
+        None => (crate::icons::SHIELD, request.chromium_name.clone()),
+    }
+}
+
+fn action_label(action: SurfaceAction) -> &'static str {
+    match action {
+        SurfaceAction::Allow => "Allow",
+        SurfaceAction::AllowOnce => "Allow this time",
+        SurfaceAction::Deny => "Don't allow",
+        SurfaceAction::Dismiss => "Not now",
+        SurfaceAction::Choose => "Choose",
+        SurfaceAction::Rescan => "Search again",
+        SurfaceAction::OpenSettings => "Open settings",
+    }
+}
+
+/// What the chooser's primary button sends, or `None` while it is disabled.
+fn chooser_answer(chooser: &DeviceChooser, selected: &[u64]) -> Option<(SurfaceAction, Vec<u64>)> {
+    if !selected.is_empty() && chooser.can_choose() {
+        Some((SurfaceAction::Choose, selected.to_vec()))
+    } else if chooser.ok_without_choice {
+        Some((SurfaceAction::Allow, Vec::new()))
+    } else {
+        None
+    }
+}
+
+fn card_probe(cell: Rc<RefCell<SurfacesUi>>) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, _window, _cx| {
+            if let Ok(mut ui) = cell.try_borrow_mut() {
+                ui.painted.push(bounds);
+            }
+        },
+        |_bounds, _prepaint, _window, _cx| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+/// The layer's LAST child: runs after every card probe of the frame, pushes
+/// the claimed rects on change, and resets the probe list for the next
+/// frame. Rc cells + a bridge clone only (the paint-probe idiom).
+fn claims_assembler(cell: Rc<RefCell<SurfacesUi>>, bridge: HostBridge) -> impl IntoElement {
+    gpui::canvas(
+        |_bounds, _window, _cx| {},
+        move |_bounds, _prepaint, _window, _cx| {
+            let changed = {
+                let mut ui = cell.borrow_mut();
+                let zones: Vec<DragZone> = std::mem::take(&mut ui.painted)
+                    .into_iter()
+                    .map(|b| DragZone {
+                        x: b.origin.x.into(),
+                        y: b.origin.y.into(),
+                        w: b.size.width.into(),
+                        h: b.size.height.into(),
+                    })
+                    .collect();
+                if ui.last_sent.as_ref() == Some(&zones) {
+                    None
+                } else {
+                    ui.last_sent = Some(zones.clone());
+                    Some(zones)
+                }
+            };
+            if let Some(zones) = changed {
+                bridge.emit(HostEvent::InputClaims { zones });
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+impl BrowserFrame {
+    /// The owned-surface layer: one column of cards per pane, anchored to the
+    /// pane's top edge inside the page. Always mounted, so the claims drop to
+    /// empty the frame the last card goes away.
+    pub(super) fn render_surfaces(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = &self.theme;
+        let (surfaces, page) = {
+            let state = self.state.borrow();
+            (state.surfaces.clone(), state.page_rect())
+        };
+        let now = Instant::now();
+        self.surfaces_ui.borrow_mut().reconcile(&surfaces, now);
+
+        let (page_x, page_y, page_w, _page_h) =
+            (page.0 as f32, page.1 as f32, page.2 as f32, page.3 as f32);
+        let card_w = CARD_W.min(page_w - 2.0 * CARD_INSET).max(0.0);
+
+        let mut layer = div().absolute().inset_0();
+        for pane in [Pane::Leading, Pane::Trailing] {
+            let cards: Vec<gpui::AnyElement> = surfaces
+                .iter()
+                .filter(|s| s.pane == pane)
+                .map(|surface| self.render_surface_card(surface, cx).into_any_element())
+                .collect();
+            if cards.is_empty() || card_w <= 0.0 {
+                continue;
+            }
+            // Split geometry is the host's; the trailing pane's cards hug the
+            // page's trailing edge, which is that pane's edge in every split.
+            let left = match pane {
+                Pane::Leading => page_x + CARD_INSET,
+                Pane::Trailing => page_x + page_w - CARD_INSET - card_w,
+            };
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .left(px(left))
+                    .top(px(page_y + CARD_INSET))
+                    .w(px(card_w))
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space.sm)
+                    .children(cards),
+            );
+        }
+        layer.child(claims_assembler(self.surfaces_ui.clone(), self.bridge.clone()))
+    }
+
+    fn render_surface_card(&self, surface: &Surface, cx: &mut Context<Self>) -> Stateful<Div> {
+        match &surface.facts {
+            SurfaceFacts::Permission(prompt) => {
+                let expanded = self.surfaces_ui.borrow().expanded.contains(&surface.id);
+                if prompt.quiet && !expanded {
+                    self.render_quiet_permission(surface.id, prompt, cx)
+                } else {
+                    self.render_permission_card(surface.id, prompt, cx)
+                }
+            }
+            SurfaceFacts::ExtensionInstall(prompt) => {
+                self.render_extension_install_card(surface.id, prompt, cx)
+            }
+            SurfaceFacts::DeviceChooser(chooser) => {
+                self.render_device_chooser_card(surface.id, chooser, cx)
+            }
+        }
+    }
+
+    fn surface_card_shell(&self, id: SurfaceId, name: &str) -> Stateful<Div> {
+        let theme = &self.theme;
+        components::menu_surface(theme)
+            // Opaque: the page is a native layer under GPUI, so backdrop blur
+            // has nothing to sample here and a tint would let page content
+            // bleed through the copy.
+            .bg(theme.palette_bg)
+            .id(ElementId::Name(format!("surface-{name}-{}", id.0).into()))
+            .relative()
+            .w_full()
+            .p(theme.space.md)
+            .flex()
+            .flex_col()
+            .gap(theme.space.sm)
+            .text_size(px(TEXT))
+            .text_color(theme.text_primary)
+            .child(card_probe(self.surfaces_ui.clone()))
+    }
+
+    /// An answer from a card. Dropped (silently: the user just clicks again)
+    /// until the card is armed and the window is active.
+    fn answer_surface(
+        &mut self,
+        id: SurfaceId,
+        action: SurfaceAction,
+        choices: Vec<u64>,
+        window: &Window,
+    ) {
+        if !window.is_window_active() || !self.surfaces_ui.borrow().armed(id, Instant::now()) {
+            return;
+        }
+        self.emit(HostEvent::SurfaceAction {
+            id: id.0.to_string(),
+            action,
+            choices: choices.iter().map(u64::to_string).collect(),
+        });
+    }
+
+    fn render_permission_card(
+        &self,
+        id: SurfaceId,
+        prompt: &PermissionPrompt,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        // The origin leads and wraps whole: Chromium formatted it for
+        // security display, and the registrable domain is at its end.
+        let mut card = self.surface_card_shell(id, "permission").child(
+            div()
+                .pr(px(20.0))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(format!("{} wants to", prompt.origin)),
+                )
+                .when_some(prompt.embedding_origin.clone(), |column, embedding| {
+                    column.child(
+                        div()
+                            .text_size(px(TEXT_SMALL))
+                            .text_color(theme.text_muted)
+                            .child(format!("Embedded in {embedding}")),
+                    )
+                }),
+        );
+
+        for request in &prompt.requests {
+            let (glyph, label) = request_line(request);
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .text_color(theme.text_secondary)
+                    .child(crate::icons::icon(glyph, px(ICON), theme.text_secondary))
+                    .child(label),
+            );
+        }
+
+        card.child(self.surface_buttons(id, &prompt.actions(), |action| {
+            action_label(action).into()
+        }, cx))
+        .child(self.surface_dismiss(id, cx))
+    }
+
+    /// The answer stack, primary (filled) first. `label` names each action;
+    /// kinds whose labels Chromium authors pass those through.
+    fn surface_buttons(
+        &self,
+        id: SurfaceId,
+        actions: &[SurfaceAction],
+        label: impl Fn(SurfaceAction) -> SharedString,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = &self.theme;
+        let mut buttons = div().pt(theme.space.xs).flex().flex_col().gap(theme.space.xs);
+        for (index, &action) in actions.iter().enumerate() {
+            let button_id = ElementId::Name(format!("surface-{}-{action:?}", id.0).into());
+            let button = if index == 0 && action != SurfaceAction::Deny {
+                components::primary_button(button_id, theme, true)
+            } else {
+                div()
+                    .id(button_id)
+                    .rounded(theme.radius.sm)
+                    .bg(theme.surface_hover)
+                    .hover(|style| style.bg(theme.surface_active))
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+            };
+            buttons = buttons.child(
+                button.h(px(BUTTON_H)).child(label(action)).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.answer_surface(id, action, Vec::new(), window);
+                    }),
+                ),
+            );
+        }
+        buttons
+    }
+
+    /// The card's corner X: [`SurfaceAction::Dismiss`], which every kind
+    /// accepts (no decision recorded).
+    fn surface_dismiss(&self, id: SurfaceId, cx: &mut Context<Self>) -> Div {
+        let theme = &self.theme;
+        div().absolute().top(theme.space.sm).right(theme.space.sm).child(
+            components::icon_button_small(
+                ElementId::Name(format!("surface-{}-dismiss", id.0).into()),
+                crate::icons::X,
+                theme,
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.answer_surface(id, SurfaceAction::Dismiss, Vec::new(), window);
+                }),
+            ),
+        )
+    }
+
+    fn render_extension_install_card(
+        &self,
+        id: SurfaceId,
+        prompt: &ExtensionInstall,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let icon: gpui::AnyElement = match &prompt.icon_png {
+            Some(png) => img(self.cached_image(png))
+                .size(px(EXTENSION_ICON))
+                .flex_none()
+                .into_any_element(),
+            None => crate::icons::icon(crate::icons::PUZZLE, px(EXTENSION_ICON), theme.text_muted)
+                .into_any_element(),
+        };
+        let mut card = self.surface_card_shell(id, "extension-install").child(
+            div()
+                .pr(px(20.0))
+                .flex()
+                .items_center()
+                .gap(theme.space.sm)
+                .child(icon)
+                .child(
+                    div()
+                        .flex_1()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(prompt.title.clone()),
+                ),
+        );
+        if !prompt.permissions.is_empty() {
+            card = card.child(
+                div()
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child("It can:"),
+            );
+            for permission in &prompt.permissions {
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .text_color(theme.text_secondary)
+                        .child(permission.message.clone())
+                        .children(permission.details.iter().map(|detail| {
+                            div()
+                                .pl(theme.space.md)
+                                .text_size(px(TEXT_SMALL))
+                                .text_color(theme.text_muted)
+                                .child(detail.clone())
+                        })),
+                );
+            }
+        }
+        let accept = prompt.accept_label.clone().unwrap_or_default();
+        let abort = prompt.abort_label.clone();
+        card.child(self.surface_buttons(id, &prompt.actions(), move |action| {
+            match action {
+                SurfaceAction::Allow => accept.clone().into(),
+                _ => abort.clone().into(),
+            }
+        }, cx))
+        .child(self.surface_dismiss(id, cx))
+    }
+
+    /// A device chooser: Chromium's title, the live device list (selection is
+    /// local until the primary button sends it), and Chromium's labels.
+    fn render_device_chooser_card(
+        &self,
+        id: SurfaceId,
+        chooser: &DeviceChooser,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let selected: Vec<u64> = self.surfaces_ui.borrow().selection(id).to_vec();
+        let mut card = self.surface_card_shell(id, "device-chooser").child(
+            div()
+                .pr(px(20.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(chooser.title.clone()),
+        );
+
+        let muted_line = |text: String| {
+            div()
+                .text_size(px(TEXT_SMALL))
+                .text_color(theme.text_muted)
+                .child(text)
+        };
+        card = match &chooser.adapter {
+            ChooserAdapter::Off(note) | ChooserAdapter::Unauthorized(note) => {
+                let mut body = div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme.space.xs)
+                    .text_color(theme.text_secondary)
+                    .child(note.message.clone());
+                if !note.link.is_empty() {
+                    body = body.child(
+                        div()
+                            .id(ElementId::Name(format!("surface-{}-settings", id.0).into()))
+                            .text_color(theme.accent)
+                            .cursor_pointer()
+                            .child(note.link.clone())
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.answer_surface(
+                                        id,
+                                        SurfaceAction::OpenSettings,
+                                        Vec::new(),
+                                        window,
+                                    );
+                                }),
+                            ),
+                    );
+                }
+                card.child(body)
+            }
+            ChooserAdapter::Ready if chooser.options.is_empty() => card.child(muted_line(
+                if chooser.searching {
+                    String::from("Looking for devices…")
+                } else {
+                    chooser.empty_text.clone()
+                },
+            )),
+            ChooserAdapter::Ready => {
+                let choosable = chooser.can_choose();
+                let rows = chooser.options.iter().map(|option| {
+                    self.render_chooser_option(id, option, chooser.multiple, choosable,
+                                               selected.contains(&option.key), cx)
+                });
+                let list = div()
+                    .id(ElementId::Name(format!("surface-{}-options", id.0).into()))
+                    .max_h(px(OPTION_LIST_MAX_H))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .children(rows);
+                let card = card.child(list);
+                if chooser.searching {
+                    card.child(muted_line(String::from("Looking for more devices…")))
+                } else {
+                    card
+                }
+            }
+        };
+
+        let answer = chooser_answer(chooser, &selected);
+        let primary = components::primary_button(
+            ElementId::Name(format!("surface-{}-choose", id.0).into()),
+            theme,
+            answer.is_some(),
+        )
+        .h(px(BUTTON_H))
+        .child(chooser.ok_label.clone())
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                if let Some((action, choices)) = answer.clone() {
+                    this.answer_surface(id, action, choices, window);
+                }
+            }),
+        );
+        let mut buttons = div()
+            .pt(theme.space.xs)
+            .flex()
+            .flex_col()
+            .gap(theme.space.xs)
+            .child(primary)
+            .child(self.surface_buttons(id, &[SurfaceAction::Deny], {
+                let cancel = chooser.cancel_label.clone();
+                move |_| cancel.clone().into()
+            }, cx).pt(px(0.0)));
+        if chooser.rescan {
+            let enabled = chooser.can_rescan();
+            buttons = buttons.child(
+                div()
+                    .id(ElementId::Name(format!("surface-{}-rescan", id.0).into()))
+                    .h(px(BUTTON_H))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(theme.space.xs)
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(if enabled { theme.text_secondary } else { theme.text_muted })
+                    .when(enabled, |row| row.cursor_pointer())
+                    .child(crate::icons::icon(crate::icons::ROTATE_CW, px(ICON), theme.text_muted))
+                    .child("Search again")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            if enabled {
+                                this.answer_surface(id, SurfaceAction::Rescan, Vec::new(), window);
+                            }
+                        }),
+                    ),
+            );
+        }
+        card.child(buttons).child(self.surface_dismiss(id, cx))
+    }
+
+    fn render_chooser_option(
+        &self,
+        id: SurfaceId,
+        option: &ChooserOption,
+        multiple: bool,
+        choosable: bool,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let key = option.key;
+        let status = if option.connected {
+            Some("Connected")
+        } else if option.paired {
+            Some("Paired")
+        } else {
+            None
+        };
+        let mut row = div()
+            .id(ElementId::Name(format!("surface-{}-option-{key}", id.0).into()))
+            .h(px(OPTION_H))
+            .flex_none()
+            .px(theme.space.sm)
+            .rounded(theme.radius.sm)
+            .flex()
+            .items_center()
+            .gap(theme.space.sm)
+            .when(selected, |row| row.bg(theme.surface_active))
+            .when(choosable && !selected, |row| {
+                row.hover(|style| style.bg(theme.surface_hover))
+            })
+            .when(!choosable, |row| row.text_color(theme.text_muted));
+        if let Some(level) = option.signal {
+            row = row.child(signal_bars(level, theme));
+        }
+        row = row
+            .child(div().flex_1().truncate().child(option.label.clone()))
+            .when_some(status, |row, status| {
+                row.child(
+                    div()
+                        .text_size(px(TEXT_SMALL))
+                        .text_color(theme.text_muted)
+                        .child(status),
+                )
+            })
+            .when(selected, |row| {
+                row.child(crate::icons::icon(crate::icons::CHECK, px(ICON), theme.text_secondary))
+            });
+        if choosable {
+            row = row.cursor_pointer().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.surfaces_ui.borrow_mut().toggle_option(id, key, multiple);
+                    cx.notify();
+                }),
+            );
+        }
+        row
+    }
+
+    /// Chromium decided this request should not interrupt (abusive or
+    /// unwanted-by-signal origins): a one-line card that opens into the full
+    /// card on click.
+    fn render_quiet_permission(
+        &self,
+        id: SurfaceId,
+        prompt: &PermissionPrompt,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let (glyph, label) = prompt
+            .requests
+            .first()
+            .map(request_line)
+            .unwrap_or((crate::icons::SHIELD, String::from("Use a permission")));
+        self.surface_card_shell(id, "quiet-permission")
+            .cursor_pointer()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .text_color(theme.text_secondary)
+                    .child(crate::icons::icon(glyph, px(ICON), theme.text_secondary))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(format!("{} asked to {}", prompt.origin, label.to_lowercase())),
+                    )
+                    .child(crate::icons::icon(
+                        crate::icons::CHEVRON_DOWN,
+                        px(ICON),
+                        theme.text_muted,
+                    )),
+            )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let mut ui = this.surfaces_ui.borrow_mut();
+                    if ui.expanded.insert(id) {
+                        ui.shown_at.insert(id, Instant::now());
+                    }
+                    drop(ui);
+                    cx.notify();
+                }),
+            )
+    }
+}
+
+/// Web Bluetooth's signal strength: four bars, `level` (0..=4) of them lit.
+fn signal_bars(level: u8, theme: &Theme) -> Div {
+    let mut bars = div().flex_none().flex().items_end().gap(px(1.5)).h(px(ICON));
+    for bar in 0..4u8 {
+        bars = bars.child(
+            div()
+                .w(px(2.5))
+                .h(px(4.0 + 3.0 * f32::from(bar)))
+                .rounded(px(1.0))
+                .bg(if bar < level { theme.text_secondary } else { theme.surface_active }),
+        );
+    }
+    bars
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surfaces::PermissionPrompt;
+
+    fn surface(id: u64) -> Surface {
+        Surface {
+            id: SurfaceId(id),
+            pane: Pane::Leading,
+            facts: SurfaceFacts::Permission(PermissionPrompt {
+                origin: "meet.example.com".into(),
+                embedding_origin: None,
+                requests: vec![],
+                allow_once_available: true,
+                quiet: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_card_arms_only_after_the_delay() {
+        let mut ui = SurfacesUi::default();
+        let t0 = Instant::now();
+        ui.reconcile(&[surface(7)], t0);
+        assert!(!ui.armed(SurfaceId(7), t0));
+        assert!(!ui.armed(SurfaceId(7), t0 + ARM_DELAY - Duration::from_millis(1)));
+        assert!(ui.armed(SurfaceId(7), t0 + ARM_DELAY));
+        assert!(!ui.armed(SurfaceId(8), t0 + ARM_DELAY), "unknown ids never arm");
+    }
+
+    #[test]
+    fn a_surface_that_leaves_and_returns_rearms() {
+        let mut ui = SurfacesUi::default();
+        let t0 = Instant::now();
+        ui.reconcile(&[surface(7)], t0);
+        ui.expanded.insert(SurfaceId(7));
+        let later = t0 + ARM_DELAY * 4;
+        ui.reconcile(&[], later);
+        assert!(ui.expanded.is_empty());
+        ui.reconcile(&[surface(7)], later);
+        assert!(!ui.armed(SurfaceId(7), later));
+    }
+
+    fn chooser(keys: &[u64]) -> DeviceChooser {
+        DeviceChooser {
+            title: "example.com wants to connect".into(),
+            options: keys
+                .iter()
+                .map(|&key| ChooserOption {
+                    key,
+                    label: format!("device {key}"),
+                    connected: false,
+                    paired: false,
+                    signal: None,
+                })
+                .collect(),
+            empty_text: "No devices found".into(),
+            ok_label: "Connect".into(),
+            cancel_label: "Cancel".into(),
+            multiple: false,
+            choosable: true,
+            ok_without_choice: false,
+            rescan: true,
+            searching: false,
+            adapter: ChooserAdapter::Ready,
+        }
+    }
+
+    fn chooser_surface(id: u64, chooser: DeviceChooser) -> Surface {
+        Surface { id: SurfaceId(id), pane: Pane::Leading, facts: SurfaceFacts::DeviceChooser(chooser) }
+    }
+
+    #[test]
+    fn a_vanished_device_leaves_the_selection() {
+        let mut ui = SurfacesUi::default();
+        let t0 = Instant::now();
+        let id = SurfaceId(3);
+        ui.reconcile(&[chooser_surface(3, chooser(&[10, 11]))], t0);
+        ui.toggle_option(id, 11, false);
+        assert_eq!(ui.selection(id), [11]);
+        ui.reconcile(&[chooser_surface(3, chooser(&[10, 12]))], t0);
+        assert!(ui.selection(id).is_empty(), "a selection never outlives its device");
+        assert_eq!(chooser_answer(&chooser(&[10, 12]), ui.selection(id)), None);
+    }
+
+    #[test]
+    fn single_choice_replaces_and_multiple_toggles() {
+        let mut ui = SurfacesUi::default();
+        let id = SurfaceId(3);
+        ui.toggle_option(id, 1, false);
+        ui.toggle_option(id, 2, false);
+        assert_eq!(ui.selection(id), [2]);
+        ui.toggle_option(id, 2, false);
+        assert!(ui.selection(id).is_empty());
+        ui.toggle_option(id, 1, true);
+        ui.toggle_option(id, 2, true);
+        assert_eq!(ui.selection(id), [1, 2]);
+    }
+
+    #[test]
+    fn the_primary_answer_follows_what_the_host_accepts() {
+        let mut picker = chooser(&[1, 2]);
+        assert_eq!(chooser_answer(&picker, &[]), None);
+        assert_eq!(chooser_answer(&picker, &[2]), Some((SurfaceAction::Choose, vec![2])));
+        picker.searching = true;
+        assert_eq!(
+            chooser_answer(&picker, &[2]),
+            Some((SurfaceAction::Choose, vec![2])),
+            "a running scan does not close the choice (as stock)"
+        );
+        picker.searching = false;
+        picker.adapter = ChooserAdapter::Off(Default::default());
+        assert_eq!(chooser_answer(&picker, &[2]), None);
+        let mut scan = chooser(&[1]);
+        scan.choosable = false;
+        scan.ok_without_choice = true;
+        assert_eq!(chooser_answer(&scan, &[1]), Some((SurfaceAction::Allow, vec![])));
+    }
+
+    #[test]
+    fn kinds_without_copy_show_chromiums_name() {
+        let request = PermissionRequest {
+            kind: PermissionKind::ProtocolHandler,
+            chromium_name: "Open mailto links".into(),
+        };
+        assert_eq!(request_line(&request).1, "Open mailto links");
+        let camera = PermissionRequest {
+            kind: PermissionKind::Camera,
+            chromium_name: "ignored".into(),
+        };
+        assert_eq!(request_line(&camera).1, "Use your camera");
+    }
+}

@@ -1,0 +1,4 @@
+# Leave cores free for whoever is using the machine. Override per run with
+# --jobs or CARGO_BUILD_JOBS.
+[build]
+jobs = 6
