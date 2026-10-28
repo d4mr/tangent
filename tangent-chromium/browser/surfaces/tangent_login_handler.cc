@@ -87,6 +87,9 @@ class TangentLoginHandler : public LoginHandler,
       case SurfaceAction::kAllow:
       case SurfaceAction::kAllowOnce:
       case SurfaceAction::kRescan:
+      case SurfaceAction::kFind:
+      case SurfaceAction::kFindNext:
+      case SurfaceAction::kFindPrevious:
       case SurfaceAction::kOpenSettings:
         return false;
     }

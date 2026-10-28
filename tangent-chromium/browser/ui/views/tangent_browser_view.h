@@ -514,10 +514,10 @@ class TangentBrowserView : public BrowserView,
   web_modal::WebContentsModalDialogHost* GetWebContentsModalDialogHost()
       override;
 
-  // Tangent zeroes the native toolbar/location bar, so BrowserView's default
-  // (which anchors the find bar to the location bar) has nothing to anchor to.
-  // Anchor the find pill to the GPUI content island's top-right corner instead.
-  gfx::Rect GetFindBarBoundingBox() const override;
+  // Find in page is an owned surface (docs/surfaces.md): the Browser's
+  // FindBarController drives Tangent's FindBar, which publishes the find as a
+  // card on the searched tab. No stock FindBarHost widget is ever created.
+  std::unique_ptr<FindBar> CreateFindBar() override;
 
   // Keep sidebar titles live (BrowserView only syncs on strip mutations).
   void OnTabChangedAt(tabs::TabInterface* tab,

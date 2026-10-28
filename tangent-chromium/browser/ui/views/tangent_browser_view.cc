@@ -145,6 +145,7 @@
 #include "tangent/browser/ui/views/tangent_devtools_dock_presenter.h"
 #include "tangent/browser/ui/views/tangent_downloads_controller.h"
 #include "tangent/browser/ui/views/tangent_surfaces_controller.h"
+#include "tangent/browser/surfaces/tangent_find_bar.h"
 #include "tangent/browser/surfaces/tangent_surface_audit.h"
 #include "tangent/browser/ui/views/tangent_favicon_controller.h"
 #include "tangent/browser/ui/views/tangent_gpui_event_router.h"
@@ -3900,9 +3901,10 @@ void TangentBrowserView::OnEventWindowDragZones(const base::DictValue& event) {
 void TangentBrowserView::OnEventSurfaceAction(const base::DictValue& event) {
   // {"type":"surface_action","id":"<u64 decimal>","action":"allow"|...,
   //  "choices":["<u64 decimal>",...]?,
-  //  "credentials":{"username":"...","password":"..."}?}. Ids and keys travel
-  // as strings so they round-trip exactly; anything malformed is hostile
-  // input and dropped. Credentials are never logged.
+  //  "credentials":{"username":"...","password":"..."}?, "query":"..."?}.
+  // Ids and keys travel as strings so they round-trip exactly; anything
+  // malformed is hostile input and dropped. Credentials and find queries are
+  // never logged.
   const std::string* id_text = event.FindString("id");
   const std::string* action = event.FindString("action");
   uint64_t id = 0;
@@ -3939,8 +3941,17 @@ void TangentBrowserView::OnEventSurfaceAction(const base::DictValue& event) {
     credentials = surfaces::Credentials{base::UTF8ToUTF16(*username),
                                         base::UTF8ToUTF16(*password)};
   }
+  std::optional<surfaces::FindQuery> query;
+  if (const base::Value* raw = event.Find("query")) {
+    if (!raw->is_string()) {
+      VLOG(1) << "surface_action: malformed query dropped";
+      return;
+    }
+    query = surfaces::FindQuery{base::UTF8ToUTF16(raw->GetString())};
+  }
   surfaces_controller_->HandleSurfaceAction(id, *action, std::move(choices),
-                                            std::move(credentials));
+                                            std::move(credentials),
+                                            std::move(query));
 }
 
 void TangentBrowserView::OnEventInputClaims(const base::DictValue& event) {
@@ -4433,21 +4444,8 @@ TangentBrowserView::GetWebContentsModalDialogHost() {
   return modal_dialog_host_.get();
 }
 
-gfx::Rect TangentBrowserView::GetFindBarBoundingBox() const {
-  // gpui_content_bounds_ is in this view's local coordinates (it is used
-  // verbatim as the contents_container bounds); FindBarOwner expects the box in
-  // the owner widget's coordinates, so convert. If GPUI has not reported bounds
-  // yet, fall back to the base implementation.
-  if (gpui_content_bounds_.IsEmpty()) {
-    return BrowserView::GetFindBarBoundingBox();
-  }
-  gfx::Rect box = gpui_content_bounds_;
-  // Float the pill slightly inside the island's rounded top-right corner rather
-  // than flush against the edge.
-  constexpr int kFindBarTopInset = 8;
-  constexpr int kFindBarRightInset = 12;
-  box.Inset(gfx::Insets::TLBR(kFindBarTopInset, 0, 0, kFindBarRightInset));
-  return ConvertRectToWidget(box);
+std::unique_ptr<FindBar> TangentBrowserView::CreateFindBar() {
+  return std::make_unique<surfaces::TangentFindBar>();
 }
 
 void TangentBrowserView::OnTabChangedAt(tabs::TabInterface* tab,

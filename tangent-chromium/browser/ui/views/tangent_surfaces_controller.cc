@@ -108,6 +108,22 @@ void Project(const surfaces::HttpAuthFacts& facts, GpuiSurfaceInfo& row) {
   row.flags = (facts.proxy ? kGpuiSurfaceAuthProxy : 0u) |
               (facts.not_private ? kGpuiSurfaceAuthNotPrivate : 0u);
 }
+
+void Project(const surfaces::FindFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kFind;
+  row.items.push_back({.kind = kGpuiSurfaceItemFindText,
+                       .key = facts.text_serial,
+                       .text = facts.text});
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemFindFocus, .key = facts.focus_serial});
+  if (facts.match_count >= 0 && facts.active_ordinal >= 0) {
+    row.items.push_back({.kind = kGpuiSurfaceItemFindMatches,
+                         .key = static_cast<uint64_t>(facts.match_count)});
+    row.items.push_back({.kind = kGpuiSurfaceItemFindActive,
+                         .key = static_cast<uint64_t>(facts.active_ordinal)});
+  }
+  row.flags = facts.final_update ? kGpuiSurfaceFindFinal : 0u;
+}
 #endif  // BUILDFLAG(IS_MAC)
 
 std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
@@ -135,6 +151,15 @@ std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
   }
   if (wire == "sign_in") {
     return surfaces::SurfaceAction::kSignIn;
+  }
+  if (wire == "find") {
+    return surfaces::SurfaceAction::kFind;
+  }
+  if (wire == "find_next") {
+    return surfaces::SurfaceAction::kFindNext;
+  }
+  if (wire == "find_previous") {
+    return surfaces::SurfaceAction::kFindPrevious;
   }
   return std::nullopt;
 }
@@ -195,7 +220,8 @@ void TangentSurfacesController::HandleSurfaceAction(
     uint64_t surface_id,
     std::string_view action,
     std::vector<uint64_t> choices,
-    std::optional<surfaces::Credentials> credentials) {
+    std::optional<surfaces::Credentials> credentials,
+    std::optional<surfaces::FindQuery> query) {
   const std::optional<surfaces::SurfaceAction> parsed =
       SurfaceActionFromWire(action);
   if (!parsed) {
@@ -212,8 +238,14 @@ void TangentSurfacesController::HandleSurfaceAction(
             << (credentials ? "" : "out") << " credentials dropped";
     return;
   }
+  if ((*parsed == surfaces::SurfaceAction::kFind) != query.has_value()) {
+    VLOG(1) << "tangent-surfaces: '" << action << "' with"
+            << (query ? "" : "out") << " a query dropped";
+    return;
+  }
   const surfaces::SurfaceAnswer answer =
       credentials ? surfaces::SurfaceAnswer(std::move(*credentials))
+      : query     ? surfaces::SurfaceAnswer(std::move(*query))
                   : surfaces::SurfaceAnswer(*parsed, std::move(choices));
   const surfaces::SurfaceId id(surface_id);
   for (content::WebContents* contents : DisplayedContents()) {

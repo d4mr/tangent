@@ -1936,11 +1936,12 @@ impl BrowserFrame {
             self.handle_icon_picker_key(event, window, cx);
             return;
         }
-        // An auth card's field owns keys while focused (text editing is the
-        // input's); Escape gives the keyboard back to the page.
+        // An auth or find card's field owns keys while focused (text editing
+        // is the input's); Escape gives the keyboard back to the page, and
+        // ends a find.
         if self.surface_keyboard_claimed() {
             if event.keystroke.key.as_str() == "escape" {
-                self.release_surface_keyboard(window, cx);
+                self.surface_escape(window, cx);
             }
             return;
         }

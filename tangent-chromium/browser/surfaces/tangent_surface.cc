@@ -13,6 +13,8 @@ SurfaceAnswer::SurfaceAnswer(SurfaceAction action,
     : action(action), choices(std::move(choices)) {}
 SurfaceAnswer::SurfaceAnswer(Credentials credentials)
     : action(SurfaceAction::kSignIn), credentials(std::move(credentials)) {}
+SurfaceAnswer::SurfaceAnswer(FindQuery query)
+    : action(SurfaceAction::kFind), query(std::move(query)) {}
 SurfaceAnswer::SurfaceAnswer(const SurfaceAnswer&) = default;
 SurfaceAnswer& SurfaceAnswer::operator=(const SurfaceAnswer&) = default;
 SurfaceAnswer::~SurfaceAnswer() = default;
@@ -42,5 +44,12 @@ HttpAuthFacts& HttpAuthFacts::operator=(const HttpAuthFacts&) = default;
 HttpAuthFacts::HttpAuthFacts(HttpAuthFacts&&) = default;
 HttpAuthFacts& HttpAuthFacts::operator=(HttpAuthFacts&&) = default;
 HttpAuthFacts::~HttpAuthFacts() = default;
+
+FindFacts::FindFacts() = default;
+FindFacts::FindFacts(const FindFacts&) = default;
+FindFacts& FindFacts::operator=(const FindFacts&) = default;
+FindFacts::FindFacts(FindFacts&&) = default;
+FindFacts& FindFacts::operator=(FindFacts&&) = default;
+FindFacts::~FindFacts() = default;
 
 }  // namespace tangent::surfaces

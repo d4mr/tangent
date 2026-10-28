@@ -550,6 +550,8 @@ const SURFACE_KIND_EXTENSION_INSTALL: u32 = 2;
 const SURFACE_KIND_DEVICE_CHOOSER: u32 = 3;
 /// `TANGENT_SURFACE_KIND_HTTP_AUTH`.
 const SURFACE_KIND_HTTP_AUTH: u32 = 4;
+/// `TANGENT_SURFACE_KIND_FIND`.
+const SURFACE_KIND_FIND: u32 = 7;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION`.
 const SURFACE_ITEM_EXTENSION_PERMISSION: u32 = 0;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION_DETAIL`.
@@ -564,6 +566,11 @@ const SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE: u32 = 4;
 const SURFACE_ITEM_CHOOSER_ADAPTER_LINK: u32 = 5;
 /// `TANGENT_SURFACE_ITEM_AUTH_SAVED_CREDENTIAL`.
 const SURFACE_ITEM_AUTH_SAVED_CREDENTIAL: u32 = 6;
+/// `TANGENT_SURFACE_ITEM_FIND_*`.
+const SURFACE_ITEM_FIND_TEXT: u32 = 12;
+const SURFACE_ITEM_FIND_FOCUS: u32 = 13;
+const SURFACE_ITEM_FIND_MATCHES: u32 = 14;
+const SURFACE_ITEM_FIND_ACTIVE: u32 = 15;
 /// `TANGENT_SURFACE_ITEM_FLAG_CONNECTED`.
 const SURFACE_ITEM_FLAG_CONNECTED: u32 = 1 << 0;
 /// `TANGENT_SURFACE_ITEM_FLAG_PAIRED`.
@@ -586,6 +593,8 @@ const SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED: u32 = 1 << 6;
 /// `TANGENT_SURFACE_FLAG_AUTH_*`.
 const SURFACE_FLAG_AUTH_PROXY: u32 = 1 << 0;
 const SURFACE_FLAG_AUTH_NOT_PRIVATE: u32 = 1 << 1;
+/// `TANGENT_SURFACE_FLAG_FIND_FINAL`.
+const SURFACE_FLAG_FIND_FINAL: u32 = 1 << 0;
 
 /// One owned copy of a [`SurfaceItemInfo`].
 struct SurfaceItem {
@@ -702,6 +711,43 @@ unsafe fn http_auth_from_ffi(info: &SurfaceInfo) -> Option<surfaces::HttpAuth> {
     })
 }
 
+/// A find row: the text, the focus count, then the match count and the active
+/// match together or not at all. Anything else is malformed.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn find_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Find> {
+    let mut items = unsafe { surface_items(info) }?.into_iter();
+    let (text, text_serial) = match items.next() {
+        Some(item) if item.kind == SURFACE_ITEM_FIND_TEXT => (item.text, item.key),
+        _ => return None,
+    };
+    let focus_serial = match items.next() {
+        Some(item) if item.kind == SURFACE_ITEM_FIND_FOCUS => item.key,
+        _ => return None,
+    };
+    let result = match (items.next(), items.next()) {
+        (None, None) => None,
+        (Some(matches), Some(active))
+            if matches.kind == SURFACE_ITEM_FIND_MATCHES
+                && active.kind == SURFACE_ITEM_FIND_ACTIVE =>
+        {
+            Some(surfaces::FindResult { matches: matches.key, active: active.key })
+        }
+        _ => return None,
+    };
+    if items.next().is_some() {
+        return None;
+    }
+    Some(surfaces::Find {
+        text,
+        text_serial,
+        focus_serial,
+        result,
+        final_update: info.flags & SURFACE_FLAG_FIND_FINAL != 0,
+    })
+}
+
 /// Parse one host row into typed facts. Unknown kinds and malformed rows are
 /// dropped (`None`): a newer host never breaks an older chrome.
 ///
@@ -763,6 +809,7 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
             SurfaceFacts::DeviceChooser(unsafe { device_chooser_from_ffi(info) }?)
         }
         SURFACE_KIND_HTTP_AUTH => SurfaceFacts::HttpAuth(unsafe { http_auth_from_ffi(info) }?),
+        SURFACE_KIND_FIND => SurfaceFacts::Find(unsafe { find_from_ffi(info) }?),
         _ => return None,
     };
     Some(Surface {
@@ -2703,6 +2750,66 @@ mod surface_ingress_tests {
             vec![item(SURFACE_ITEM_CHOOSER_OPTION, c"device")],
         ] {
             assert!(unsafe { surface_from_ffi(&auth_row(&items, 0)) }.is_none());
+        }
+    }
+
+    fn keyed(kind: u32, key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {
+        SurfaceItemInfo { kind, flags: 0, key, text: text.as_ptr() }
+    }
+
+    fn find_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
+        let mut info = row(items, items.len(), flags);
+        info.kind = SURFACE_KIND_FIND;
+        info
+    }
+
+    #[test]
+    fn a_find_row_parses_with_and_without_a_result() {
+        let items = [
+            keyed(SURFACE_ITEM_FIND_TEXT, 4, c"apple"),
+            keyed(SURFACE_ITEM_FIND_FOCUS, 2, c""),
+            keyed(SURFACE_ITEM_FIND_MATCHES, 12, c""),
+            keyed(SURFACE_ITEM_FIND_ACTIVE, 3, c""),
+        ];
+        let SurfaceFacts::Find(find) =
+            unsafe { surface_from_ffi(&find_row(&items, SURFACE_FLAG_FIND_FINAL)) }
+                .expect("valid row")
+                .facts
+        else {
+            panic!("expected a find");
+        };
+        assert_eq!(find.text, "apple");
+        assert_eq!(find.text_serial, 4);
+        assert_eq!(find.focus_serial, 2);
+        assert_eq!(find.result, Some(crate::surfaces::FindResult { matches: 12, active: 3 }));
+        assert!(find.final_update);
+
+        let items = [keyed(SURFACE_ITEM_FIND_TEXT, 0, c""), keyed(SURFACE_ITEM_FIND_FOCUS, 0, c"")];
+        let SurfaceFacts::Find(find) =
+            unsafe { surface_from_ffi(&find_row(&items, 0)) }.expect("valid row").facts
+        else {
+            panic!("expected a find");
+        };
+        assert_eq!(find.result, None);
+        assert!(!find.final_update);
+    }
+
+    #[test]
+    fn a_malformed_find_row_is_dropped() {
+        let text = || keyed(SURFACE_ITEM_FIND_TEXT, 1, c"a");
+        let focus = || keyed(SURFACE_ITEM_FIND_FOCUS, 1, c"");
+        let matches = || keyed(SURFACE_ITEM_FIND_MATCHES, 3, c"");
+        let active = || keyed(SURFACE_ITEM_FIND_ACTIVE, 1, c"");
+        for items in [
+            vec![],
+            vec![text()],
+            vec![focus(), text()],
+            vec![text(), focus(), matches()],
+            vec![text(), focus(), active(), matches()],
+            vec![text(), focus(), matches(), active(), active()],
+            vec![text(), focus(), item(SURFACE_ITEM_AUTH_SAVED_CREDENTIAL, c"x")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&find_row(&items, 0)) }.is_none());
         }
     }
 

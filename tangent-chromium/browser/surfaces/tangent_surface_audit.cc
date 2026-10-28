@@ -31,10 +31,7 @@ struct Rule {
 
 // Seeded from what Tangent knowingly still shows. Everything not listed is
 // kUnowned: the point of the audit is that an unknown surface is loud.
-constexpr std::array<Rule, 3> kRules = {{
-    {"FindBarView", SurfaceDisposition::kTolerated,
-     "stock find bar, positioned over the island; replace (owned-surfaces "
-     "§7.4)"},
+constexpr std::array<Rule, 2> kRules = {{
     {"PageInfoBubbleView", SurfaceDisposition::kTolerated,
      "stock site-info bubble anchored under the GPUI site button; replace "
      "(owned-surfaces)"},

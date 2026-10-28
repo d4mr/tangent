@@ -35,6 +35,12 @@ enum class SurfaceAction {
   // Answers with credentials the user typed (HTTP auth). The only action that
   // carries them.
   kSignIn,
+  // The user changed the find text (find in page). The only action that
+  // carries text.
+  kFind,
+  // Moves to the next / previous match of the current find text.
+  kFindNext,
+  kFindPrevious,
 };
 
 // What the user typed into an auth card. Never logged, never published.
@@ -43,16 +49,23 @@ struct Credentials {
   std::u16string password;
 };
 
-// One answer from GPUI. `choices` is non-empty exactly for kChoose and
-// `credentials` is set exactly for kSignIn: the wire parser drops anything
-// else, and an adapter that accepts kChoose rejects an empty or unknown choice
-// itself (hostile input, never a crash).
+// What the user typed into a find card. Its own type, not a bare string, so
+// it can never be mistaken for a choice list.
+struct FindQuery {
+  std::u16string text;
+};
+
+// One answer from GPUI. `choices` is non-empty exactly for kChoose,
+// `credentials` is set exactly for kSignIn and `query` exactly for kFind: the
+// wire parser drops anything else, and an adapter that accepts kChoose rejects
+// an empty or unknown choice itself (hostile input, never a crash).
 struct SurfaceAnswer {
-  // Implicit: every action but kChoose and kSignIn is a complete answer on
-  // its own.
+  // Implicit: every action but kChoose, kSignIn and kFind is a complete answer
+  // on its own.
   SurfaceAnswer(SurfaceAction action);  // NOLINT(google-explicit-constructor)
   SurfaceAnswer(SurfaceAction action, std::vector<uint64_t> choices);
   explicit SurfaceAnswer(Credentials credentials);
+  explicit SurfaceAnswer(FindQuery query);
   SurfaceAnswer(const SurfaceAnswer&);
   SurfaceAnswer& operator=(const SurfaceAnswer&);
   ~SurfaceAnswer();
@@ -60,6 +73,7 @@ struct SurfaceAnswer {
   SurfaceAction action;
   std::vector<uint64_t> choices;
   std::optional<Credentials> credentials;
+  std::optional<FindQuery> query;
 };
 
 // The permission a prompt asks for, as a fact. Rust derives copy and icons
@@ -213,10 +227,45 @@ struct HttpAuthFacts {
   std::string saved_username;
 };
 
+// Facts of a tab's find-in-page session, as Chromium's FindBarController
+// drives its FindBar. The controller and FindTabHelper keep every decision
+// (prepopulation, the global find pasteboard, when the session ends); these
+// are what the stock find bar would show.
+struct FindFacts {
+  FindFacts();
+  FindFacts(const FindFacts&);
+  FindFacts& operator=(const FindFacts&);
+  FindFacts(FindFacts&&);
+  FindFacts& operator=(FindFacts&&);
+  ~FindFacts();
+
+  // The find text as Chromium last set it. While the card is open the field
+  // is the user's own: Rust adopts `text` when the surface appears and then
+  // only when `text_serial` changes,
+  // which happens only when Chromium replaces the text (the selection, the
+  // global find pasteboard, a result for other text), never by echoing what
+  // the user typed (kFind).
+  std::string text;
+  uint64_t text_serial = 0;
+  // How many times Chromium has asked the find field to take focus and
+  // select its text since this surface appeared: only on a user's command
+  // (Cmd+F, Cmd+G, Cmd+E); a page cannot open the find bar. Rust focuses the
+  // field when it rises, including from 0 on a new surface.
+  uint64_t focus_serial = 0;
+  // Chromium's result for the find text, when it has one to show (the stock
+  // bar's "3/12"); -1 otherwise. The active ordinal is 1-based, 0 when no
+  // match is active.
+  int match_count = -1;
+  int active_ordinal = -1;
+  // The result is final (the scoping finished), so 0 matches means none.
+  bool final_update = false;
+};
+
 using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   ExtensionInstallFacts,
                                   DeviceChooserFacts,
-                                  HttpAuthFacts>;
+                                  HttpAuthFacts,
+                                  FindFacts>;
 
 // One live surface as the window projection sees it.
 struct Surface {

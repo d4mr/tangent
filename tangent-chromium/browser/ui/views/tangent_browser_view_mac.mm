@@ -2733,6 +2733,13 @@ static_assert(kGpuiSurfaceItemAuthSavedCredential ==
 static_assert(kGpuiSurfaceAuthProxy == TANGENT_SURFACE_FLAG_AUTH_PROXY);
 static_assert(kGpuiSurfaceAuthNotPrivate ==
               TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kFind) ==
+              TANGENT_SURFACE_KIND_FIND);
+static_assert(kGpuiSurfaceItemFindText == TANGENT_SURFACE_ITEM_FIND_TEXT);
+static_assert(kGpuiSurfaceItemFindFocus == TANGENT_SURFACE_ITEM_FIND_FOCUS);
+static_assert(kGpuiSurfaceItemFindMatches == TANGENT_SURFACE_ITEM_FIND_MATCHES);
+static_assert(kGpuiSurfaceItemFindActive == TANGENT_SURFACE_ITEM_FIND_ACTIVE);
+static_assert(kGpuiSurfaceFindFinal == TANGENT_SURFACE_FLAG_FIND_FINAL);
 
 GpuiSurfaceInfo::GpuiSurfaceInfo() = default;
 GpuiSurfaceInfo::GpuiSurfaceInfo(GpuiSurfaceInfo&&) = default;

@@ -240,12 +240,45 @@ pub struct HttpAuth {
     pub saved: Option<SavedCredential>,
 }
 
+/// Chromium's result for the find text: the stock bar's "3/12".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindResult {
+    pub matches: u64,
+    /// 1-based; 0 when no match is active.
+    pub active: u64,
+}
+
+/// The tab's find in page, as Chromium's `FindBarController` drives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Find {
+    /// The find text as Chromium last set it. The field is the user's: it
+    /// takes this only when the card appears or `text_serial` changes.
+    pub text: String,
+    pub text_serial: u64,
+    /// Focus requests since the card appeared (only ever the user's own
+    /// command): the field takes focus when this rises.
+    pub focus_serial: u64,
+    /// `None` when Chromium has no result to show.
+    pub result: Option<FindResult>,
+    /// The result is final, so 0 matches means none.
+    pub final_update: bool,
+}
+
+impl Find {
+    /// Whether the result says there is nothing to step through (the stock
+    /// bar disables its arrows then).
+    pub fn no_match(&self) -> bool {
+        self.final_update && self.result.is_some_and(|result| result.matches == 0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SurfaceFacts {
     Permission(PermissionPrompt),
     ExtensionInstall(ExtensionInstall),
     DeviceChooser(DeviceChooser),
     HttpAuth(HttpAuth),
+    Find(Find),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -270,6 +303,10 @@ pub enum SurfaceAction {
     OpenSettings,
     /// Carries [`Credentials`] the user typed (the only action that does).
     SignIn,
+    /// Carries the find text the user typed (the only action that does).
+    Find,
+    FindNext,
+    FindPrevious,
 }
 
 /// What the user typed into an auth card, on its way to the host. Never
@@ -330,6 +367,24 @@ mod tests {
         let printed = format!("{credentials:?}");
         assert!(printed.contains("ada"));
         assert!(!printed.contains("hunter2"), "{printed}");
+    }
+
+    #[test]
+    fn only_a_final_empty_result_is_no_match() {
+        let mut find = Find {
+            text: "apple".into(),
+            text_serial: 1,
+            focus_serial: 1,
+            result: None,
+            final_update: false,
+        };
+        assert!(!find.no_match());
+        find.result = Some(FindResult { matches: 0, active: 0 });
+        assert!(!find.no_match(), "still scoping");
+        find.final_update = true;
+        assert!(find.no_match());
+        find.result = Some(FindResult { matches: 3, active: 1 });
+        assert!(!find.no_match());
     }
 
     #[test]

@@ -128,6 +128,9 @@ class TangentExtensionInstallPrompt : public SurfaceClient,
       case SurfaceAction::kRescan:
       case SurfaceAction::kOpenSettings:
       case SurfaceAction::kSignIn:
+      case SurfaceAction::kFind:
+      case SurfaceAction::kFindNext:
+      case SurfaceAction::kFindPrevious:
         return false;
     }
     return false;

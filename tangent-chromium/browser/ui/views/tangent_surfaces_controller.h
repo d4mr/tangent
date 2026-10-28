@@ -43,11 +43,13 @@ class TangentSurfacesController
   // surface on contents this window displays right now: a prompt nobody can
   // see cannot be answered.
   // `choices` are the chosen items' keys; non-empty exactly for "choose".
-  // `credentials` are set exactly for "sign_in"; never logged.
+  // `credentials` are set exactly for "sign_in", and `query` exactly for
+  // "find"; neither is ever logged.
   void HandleSurfaceAction(uint64_t surface_id,
                            std::string_view action,
                            std::vector<uint64_t> choices,
-                           std::optional<surfaces::Credentials> credentials);
+                           std::optional<surfaces::Credentials> credentials,
+                           std::optional<surfaces::FindQuery> query);
 
   // surfaces::TangentTabSurfaces::Observer:
   void OnTabSurfacesChanged(content::WebContents* contents) override;

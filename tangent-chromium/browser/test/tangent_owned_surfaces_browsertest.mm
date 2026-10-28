@@ -14,6 +14,7 @@
 //     failing on purpose) and stays quiet for a tolerated one.
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -22,11 +23,16 @@
 #include "base/test/run_until.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/ui/find_bar/find_bar.h"
+#include "chrome/browser/ui/find_bar/find_bar_controller.h"
 #include "chrome/browser/ui/login/login_handler.h"
+#include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/find_in_page/find_tab_helper.h"
 #include "components/permissions/fake_usb_chooser_controller.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
@@ -58,6 +64,7 @@ using permissions::MockPermissionRequest;
 using permissions::RequestType;
 using surfaces::Credentials;
 using surfaces::DeviceChooserFacts;
+using surfaces::FindFacts;
 using surfaces::HttpAuthFacts;
 using surfaces::PermissionKind;
 using surfaces::PermissionPromptFacts;
@@ -308,6 +315,63 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
 }
 
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       FindInPageIsASurfaceDrivenByChromiumsController) {
+  surfaces::SurfaceAudit::EnsureStarted();
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(),
+      GURL("data:text/html,<p>apple banana apple cherry apple</p>")));
+  auto find_facts = [this]() -> std::optional<FindFacts> {
+    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
+    if (live.size() != 1u) {
+      return std::nullopt;
+    }
+    const auto* facts = std::get_if<FindFacts>(&live[0].facts);
+    return facts ? std::optional<FindFacts>(*facts) : std::nullopt;
+  };
+  auto answer = [this](SurfaceAnswer answer) {
+    const std::vector<Surface> live = TangentTabSurfaces::SurfacesOf(contents());
+    return live.size() == 1u &&
+           TangentTabSurfaces::Dispatch(contents(), live[0].id, answer);
+  };
+
+  // Cmd+F: Chromium's own command, through the Browser's FindBarController.
+  SurfaceWaiter waiter(contents());
+  chrome::ExecuteCommand(browser(), IDC_FIND);
+  waiter.Wait();
+  ASSERT_TRUE(find_facts());
+  EXPECT_GT(find_facts()->focus_serial, 0u);
+  find_in_page::FindTabHelper* helper =
+      find_in_page::FindTabHelper::FromWebContents(contents());
+  EXPECT_TRUE(helper->find_ui_active());
+
+  // Typing searches the page; Chromium's final count comes back as facts.
+  ASSERT_TRUE(answer(SurfaceAnswer(surfaces::FindQuery{u"apple"})));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<FindFacts> facts = find_facts();
+    return facts && facts->final_update && facts->match_count == 3;
+  }));
+  EXPECT_EQ(find_facts()->text, "apple");
+  const int first = find_facts()->active_ordinal;
+  EXPECT_GE(first, 1);
+
+  ASSERT_TRUE(answer(SurfaceAction::kFindNext));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::optional<FindFacts> facts = find_facts();
+    return facts && facts->active_ordinal == first % 3 + 1;
+  }));
+
+  // The bar Chromium drives is Tangent's: the stock FindBarHost lives in a
+  // widget of its own, Tangent's has none.
+  EXPECT_EQ(FindBarController::From(browser())->find_bar()->GetHostWidget(),
+            nullptr);
+
+  // Close (and Escape) end Chromium's session; the card goes with it.
+  ASSERT_TRUE(answer(SurfaceAction::kDismiss));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+  EXPECT_FALSE(helper->find_ui_active());
+}
+
 // A views class nobody in Tangent owns or tolerates.
 class UnownedTestSurfaceView : public views::View {
   METADATA_HEADER(UnownedTestSurfaceView, views::View)
@@ -337,8 +401,12 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
             before + 1);
   EXPECT_EQ(surfaces::SurfaceAudit::Classify(widget.get(), name),
             surfaces::SurfaceDisposition::kUnowned);
+  EXPECT_EQ(
+      surfaces::SurfaceAudit::Classify(widget.get(), "PageInfoBubbleView"),
+      surfaces::SurfaceDisposition::kTolerated);
+  // Find in page is owned (TangentFindBar): a stock find bar is a bug.
   EXPECT_EQ(surfaces::SurfaceAudit::Classify(widget.get(), "FindBarView"),
-            surfaces::SurfaceDisposition::kTolerated);
+            surfaces::SurfaceDisposition::kUnowned);
   widget->CloseNow();
 }
 

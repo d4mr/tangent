@@ -123,6 +123,9 @@ class TangentDeviceChooser : public SurfaceClient,
         return false;
       case SurfaceAction::kAllowOnce:
       case SurfaceAction::kSignIn:
+      case SurfaceAction::kFind:
+      case SurfaceAction::kFindNext:
+      case SurfaceAction::kFindPrevious:
         return false;
     }
     return false;

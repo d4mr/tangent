@@ -36,6 +36,8 @@ tangent_ui_sources = [
   "//tangent/browser/surfaces/tangent_device_chooser.h",
   "//tangent/browser/surfaces/tangent_extension_install_prompt.cc",
   "//tangent/browser/surfaces/tangent_extension_install_prompt.h",
+  "//tangent/browser/surfaces/tangent_find_bar.cc",
+  "//tangent/browser/surfaces/tangent_find_bar.h",
   "//tangent/browser/surfaces/tangent_login_handler.cc",
   "//tangent/browser/surfaces/tangent_login_handler.h",
   "//tangent/browser/surfaces/tangent_permission_prompt.cc",

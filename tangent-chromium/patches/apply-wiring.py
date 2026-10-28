@@ -320,6 +320,12 @@ EDITS = [
         "  tangent::MaybeAddPeekNavigationThrottle(registry);\n}",
         "MaybeAddPeekNavigationThrottle",
     ),
+    # Retired: TangentBrowserView no longer overrides GetFindBarBoundingBox
+    # (find in page is an owned surface, TangentFindBar, so no FindBarHost is
+    # created). Drop this tuple at the next pin bump, which re-pins from a
+    # pristine tree; until then it stays so the wired tree needs no
+    # transition, which would recompile everything that includes
+    # browser_view.h.
     (
         "chrome/browser/ui/views/frame/browser_view.h",
         "  gfx::Rect GetFindBarBoundingBox() const;\n",

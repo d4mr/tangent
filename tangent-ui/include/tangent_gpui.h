@@ -260,6 +260,7 @@ typedef struct {
 #define TANGENT_SURFACE_KIND_EXTENSION_INSTALL 2u
 #define TANGENT_SURFACE_KIND_DEVICE_CHOOSER 3u
 #define TANGENT_SURFACE_KIND_HTTP_AUTH 4u
+#define TANGENT_SURFACE_KIND_FIND 7u
 
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
 #define TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION 0u
@@ -276,6 +277,14 @@ typedef struct {
                                                        * key; text = its
                                                        * username */
 
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_FIND. Their keys are
+ * numbers, not choices. */
+#define TANGENT_SURFACE_ITEM_FIND_TEXT 12u    /* text = the find text; key =
+                                               * its serial (adopt on change) */
+#define TANGENT_SURFACE_ITEM_FIND_FOCUS 13u   /* key = focus requests since
+                                               * the surface appeared */
+#define TANGENT_SURFACE_ITEM_FIND_MATCHES 14u /* key = match count */
+#define TANGENT_SURFACE_ITEM_FIND_ACTIVE 15u  /* key = active match, 1-based */
 /* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_CHOOSER_OPTION. */
 #define TANGENT_SURFACE_ITEM_FLAG_CONNECTED (1u << 0)
 #define TANGENT_SURFACE_ITEM_FLAG_PAIRED (1u << 1)
@@ -307,6 +316,9 @@ typedef struct {
 #define TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE (1u << 1) /* credentials would
                                                          * travel in the
                                                          * clear */
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_FIND. */
+#define TANGENT_SURFACE_FLAG_FIND_FINAL (1u << 0) /* the result is final: 0
+                                                   * matches means none */
 
 /* One per-kind entry of a surface row (Rust: SurfaceItemInfo).
  * Layout (64-bit): size 24, align 8. Fields are append-only. */
@@ -346,6 +358,14 @@ typedef struct {
  *               password manager's match, by username: choosing its key signs
  *               in with it, and the password never crosses);
  *               flags = TANGENT_SURFACE_FLAG_AUTH_*.
+ *   FIND        the tab's find in page. items = one ITEM_FIND_TEXT, one
+ *               ITEM_FIND_FOCUS, then, when Chromium has a result to show,
+ *               ITEM_FIND_MATCHES and ITEM_FIND_ACTIVE. The field is the
+ *               user's: Rust replaces its text with ITEM_FIND_TEXT only when
+ *               the surface appears or the item's key (Chromium's serial)
+ *               changes, and focuses it when ITEM_FIND_FOCUS's key rises.
+ *               Answers: "find" (with the typed text), "find_next",
+ *               "find_previous", "dismiss". flags = TANGENT_SURFACE_FLAG_FIND_*.
  *
  * Layout (64-bit): size 96, align 8. Fields are append-only. */
 typedef struct {
