@@ -502,7 +502,7 @@ struct TangentGpuiApi {
   TANGENT_GPUI_API_MEMBER(window_attach_underlay);
   TANGENT_GPUI_API_MEMBER(window_set_reading_list);
   TANGENT_GPUI_API_MEMBER(window_set_active_space);
-  TANGENT_GPUI_API_MEMBER(window_set_sealed_space);
+  TANGENT_GPUI_API_MEMBER(window_seal_to_space);
   TANGENT_GPUI_API_MEMBER(window_set_space_selection_request_result);
   TANGENT_GPUI_API_MEMBER(window_set_space_draft_result);
   TANGENT_GPUI_API_MEMBER(window_open_profile_creation);
@@ -577,6 +577,8 @@ base::NoDestructor<base::RepeatingCallback<void(size_t)>>
     g_spaces_push_callback_for_testing;
 base::NoDestructor<base::RepeatingCallback<void(size_t)>>
     g_profiles_push_callback_for_testing;
+base::NoDestructor<base::RepeatingCallback<void(uintptr_t)>>
+    g_seal_push_callback_for_testing;
 
 // GPUI window handle -> host NSView, for palette-time mouse interception.
 NSMutableDictionary<NSValue*, TangentGpuiHostView*>* g_host_views = nil;
@@ -745,7 +747,7 @@ bool LoadGpuiBridgeDylib() {
       TANGENT_GPUI_SYMBOL(window_attach_underlay),
       TANGENT_GPUI_SYMBOL(window_set_reading_list),
       TANGENT_GPUI_SYMBOL(window_set_active_space),
-      TANGENT_GPUI_SYMBOL(window_set_sealed_space),
+      TANGENT_GPUI_SYMBOL(window_seal_to_space),
       TANGENT_GPUI_SYMBOL(window_set_space_selection_request_result),
       TANGENT_GPUI_SYMBOL(window_set_space_draft_result),
       TANGENT_GPUI_SYMBOL(window_open_profile_creation),
@@ -2041,6 +2043,12 @@ void SetProfilesPushCallbackForTesting(
   *g_profiles_push_callback_for_testing = std::move(callback);
 }
 
+void SetSealPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t)> callback) {
+  CHECK_IS_TEST();
+  *g_seal_push_callback_for_testing = std::move(callback);
+}
+
 void SetTabsGpuiMac(uintptr_t handle, const std::vector<GpuiTabInfo>& tabs) {
   if (!handle) {
     return;
@@ -2289,14 +2297,14 @@ void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
   }
 }
 
-void WindowSetSealedSpaceGpuiMac(uintptr_t handle,
-                                 const uint8_t* space_id,
-                                 bool sealed) {
-  if (!handle || (sealed && !space_id)) {
+void WindowSealToSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id) {
+  if (!handle || !space_id) {
     return;
   }
-  g_api.window_set_sealed_space(reinterpret_cast<void*>(handle), space_id,
-                                sealed);
+  g_api.window_seal_to_space(reinterpret_cast<void*>(handle), space_id);
+  if (*g_seal_push_callback_for_testing) {
+    g_seal_push_callback_for_testing->Run(handle);
+  }
 }
 
 void WindowSetSpaceSelectionRequestResultGpuiMac(

@@ -1016,6 +1016,25 @@ impl WindowState {
         self.active_space_id = Some(id);
     }
 
+    /// The host's seal: commit a window created sealed to its ephemeral
+    /// space. The boundary is a creation-time fact (`prepare_incognito_boundary`
+    /// runs in `frame::create_window`), so a window created open refuses the
+    /// seal, a sealed window keeps its one space, and nothing unseals a
+    /// window. Re-sealing to the same space is a no-op, so the host may repeat
+    /// it on every space-state sync without clearing the window's own tabs.
+    pub(crate) fn seal_to_space(&mut self, id: Uuid) -> bool {
+        if !self.durable_surfaces_refused {
+            return false;
+        }
+        match &self.sealed_space {
+            Some(sealed) => sealed.id == id,
+            None => {
+                self.install_incognito_seal(id);
+                true
+            }
+        }
+    }
+
     /// The single ingress policy for host-pushed rows backed by Tangent's
     /// durable authorities. A sealed window cannot acquire such a projection
     /// after startup races or delayed observer callbacks.
@@ -2662,6 +2681,43 @@ mod incognito_seal_tests {
         let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
         state.install_incognito_seal(Uuid::from_u128(0xACE));
         state
+    }
+
+    /// A window as `frame::create_window` builds it for an Incognito profile.
+    fn window_created_sealed() -> WindowState {
+        let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
+        state.prepare_incognito_boundary();
+        state
+    }
+
+    #[test]
+    fn a_window_created_open_refuses_a_seal() {
+        let mut state = WindowState::new(0.0, 0.0, std::ptr::null_mut(), None, None);
+        assert!(!state.seal_to_space(Uuid::from_u128(0xACE)));
+        assert!(state.sealed_space.is_none());
+        assert!(!state.durable_surfaces_refused);
+    }
+
+    #[test]
+    fn a_seal_is_one_way_and_fixed_to_its_space() {
+        let mut state = window_created_sealed();
+        // Before its space commits, the window already refuses durable rows.
+        assert!(state.durable_surfaces_refused);
+        assert!(state.sealed_space.is_none());
+
+        assert!(state.seal_to_space(Uuid::from_u128(0xACE)));
+        state.tabs = vec![tab(1, Uuid::from_u128(0xACE))];
+        // The host repeats the seal on every sync; that must not clear the
+        // window's own tabs.
+        assert!(state.seal_to_space(Uuid::from_u128(0xACE)));
+        assert_eq!(state.tabs.len(), 1);
+        // The sealed space is fixed for the window's lifetime.
+        assert!(!state.seal_to_space(Uuid::from_u128(0xB0B)));
+        assert_eq!(
+            state.sealed_space.as_ref().map(|space| space.id),
+            Some(Uuid::from_u128(0xACE))
+        );
+        assert!(state.durable_surfaces_refused);
     }
 
     #[test]

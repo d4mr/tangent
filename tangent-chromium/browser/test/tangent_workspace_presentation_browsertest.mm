@@ -3062,6 +3062,47 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       OnlyAnIncognitoWindowIsSealed) {
+  std::vector<uintptr_t> sealed_handles;
+  SetSealPushCallbackForTesting(base::BindRepeating(
+      [](std::vector<uintptr_t> *handles, uintptr_t handle) {
+        handles->push_back(handle);
+      },
+      &sealed_handles));
+
+  // A durable window never seals, whatever it displays.
+  view_->SyncSpaceWindowStateToGpui();
+  EXPECT_TRUE(sealed_handles.empty());
+
+  // GPUI creates an Incognito window sealed. Its viewport init used to sync
+  // space state before the ephemeral space committed, and that sync sent an
+  // unseal that reopened every durable surface. The seal is now
+  // one-way: the only seal pushes name this window, after its space commits.
+  Browser *incognito =
+      BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
+  ASSERT_NE(incognito, nullptr);
+  auto *incognito_view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(incognito));
+  ASSERT_NE(incognito_view, nullptr);
+  incognito_view->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+  const std::string space_id =
+      service_->CommittedSpaceId(incognito_view->viewport_id());
+  ASSERT_FALSE(space_id.empty());
+  sealed_handles.clear();
+  incognito_view->SyncSpaceWindowStateToGpui();
+  ASSERT_EQ(sealed_handles.size(), 1u);
+  const uintptr_t incognito_handle = sealed_handles.front();
+  EXPECT_NE(incognito_handle, 0u);
+
+  sealed_handles.clear();
+  view_->SyncSpaceWindowStateToGpui();
+  EXPECT_TRUE(sealed_handles.empty());
+  SetSealPushCallbackForTesting({});
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        IncognitoViewportCreatesAndClosesASplit) {
   Browser *incognito =
       BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));

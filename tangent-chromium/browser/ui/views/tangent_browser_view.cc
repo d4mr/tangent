@@ -5042,14 +5042,18 @@ void TangentBrowserView::SyncSpaceWindowStateToGpui() {
   if (displayed_space) {
     const std::array<uint8_t, 16> id =
         UuidBytesFromString(displayed_space->id.value());
-    WindowSetSealedSpaceGpuiMac(
-        gpui_handle_, id.data(),
-        displayed_space->lifetime == workspace::SpaceLifetime::kEphemeral);
+    // The seal is the window's creation-time identity: GPUI created this
+    // window sealed iff its profile is off the record, and only such a
+    // window is committed to its ephemeral space. It is one-way, so a sync
+    // before the space commits sends nothing rather than an unseal.
+    if (browser()->GetProfile()->IsOffTheRecord() &&
+        displayed_space->lifetime == workspace::SpaceLifetime::kEphemeral) {
+      WindowSealToSpaceGpuiMac(gpui_handle_, id.data());
+    }
     SetActiveSpaceGpuiMac(gpui_handle_, id.data());
     WindowSetThemeTranslucencyGpuiMac(gpui_handle_,
                                       displayed_space->theme_translucency);
   } else {
-    WindowSetSealedSpaceGpuiMac(gpui_handle_, nullptr, false);
     SetActiveSpaceGpuiMac(gpui_handle_, nullptr);
     WindowSetThemeTranslucencyGpuiMac(gpui_handle_, 0.0);
   }

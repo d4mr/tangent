@@ -141,6 +141,9 @@ void SetSpacesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
 void SetProfilesPushCallbackForTesting(
     base::RepeatingCallback<void(size_t)> callback);
+// Runs with the window handle after each seal reaches GPUI.
+void SetSealPushCallbackForTesting(
+    base::RepeatingCallback<void(uintptr_t)> callback);
 
 // While the palette overlay is open, the GPUI host NSView captures mouse
 // events itself (the web-content NSView underneath would swallow clicks on
@@ -496,9 +499,9 @@ void SetReadingListGpuiMac(
     uintptr_t handle,
     const std::vector<GpuiReadingListEntryInfo>& entries);
 void SetActiveSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
-void WindowSetSealedSpaceGpuiMac(uintptr_t handle,
-                                 const uint8_t* space_id,
-                                 bool sealed);
+// One-way: commits a window created sealed (an off-the-record viewport) to
+// its ephemeral space. Nothing unseals a window.
+void WindowSealToSpaceGpuiMac(uintptr_t handle, const uint8_t* space_id);
 void WindowSetSpaceSelectionRequestResultGpuiMac(
     uintptr_t handle,
     const std::string& space_id,

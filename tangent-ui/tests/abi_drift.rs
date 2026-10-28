@@ -266,7 +266,7 @@ fn browser_loader_requires_and_enforces_the_abi_handshake() {
     assert!(
         cpp_host.contains("TANGENT_GPUI_SYMBOL(version)")
             && cpp_host.contains("TANGENT_GPUI_SYMBOL(abi_fingerprint)")
-            && cpp_host.contains("TANGENT_GPUI_SYMBOL(window_set_sealed_space)"),
+            && cpp_host.contains("TANGENT_GPUI_SYMBOL(window_seal_to_space)"),
         "the exact-version loader must resolve both handshake symbols and every state push"
     );
     assert!(

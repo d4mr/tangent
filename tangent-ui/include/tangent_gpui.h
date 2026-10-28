@@ -437,7 +437,7 @@ uint64_t tangent_gpui_abi_fingerprint(void);
  * Create browser chrome rendering into parent_view (NSView*).
  * width/height in logical points; scale_factor = backingScaleFactor.
  * sealed_ephemeral refuses every durable projection from the first frame;
- * the committed ephemeral SpaceId arrives through window_set_sealed_space.
+ * the committed ephemeral SpaceId arrives through window_seal_to_space.
  * Returns an opaque window handle, or NULL on failure.
  */
 void* tangent_gpui_create_window(
@@ -625,11 +625,10 @@ void tangent_gpui_window_set_active_tab(void* window,
 /* Set the space ONE window is showing (16 UUID bytes); NULL clears it. */
 void tangent_gpui_window_set_active_space(void* window,
                                           const uint8_t* space_id);
-/* Commit/clear the sole ephemeral space projection for this window.
- * `space_id` is 16 UUID bytes and is required when sealed is true. */
-void tangent_gpui_window_set_sealed_space(void* window,
-                                          const uint8_t* space_id,
-                                          bool sealed);
+/* Commit a window created with sealed_ephemeral to its sole ephemeral space
+ * (16 UUID bytes). One-way: nothing unseals a window, a window created open
+ * refuses it, and a sealed window keeps its first space. */
+void tangent_gpui_window_seal_to_space(void* window, const uint8_t* space_id);
 /* Terminal receipt for one `space_selected` command. `space_id` correlates
  * the request; outcome mirrors the append-only SpaceSelectionRequestOutcome
  * enums on both sides:

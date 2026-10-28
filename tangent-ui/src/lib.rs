@@ -1335,37 +1335,33 @@ pub unsafe extern "C" fn tangent_gpui_window_set_active_space(
     )
 }
 
-/// Install or clear the one-space sealed incognito projection for one window.
-/// Enabling it also removes durable-only UI state; subsequent host pushes
-/// cannot make those surfaces reachable because render/event gates consult
-/// `sealed_space`.
+/// Commit one window created sealed (`sealed_ephemeral`) to its ephemeral
+/// space. One-way: there is no unseal, a window created open refuses it, and
+/// a sealed window keeps its first space (`WindowState::seal_to_space`).
+/// Render and event gates consult `sealed_space`, so later host pushes cannot
+/// reach durable-only surfaces.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tangent_gpui_window_set_sealed_space(
+pub unsafe extern "C" fn tangent_gpui_window_seal_to_space(
     handle: *mut c_void,
     space_id: *const u8,
-    sealed: bool,
 ) {
     ffi_guard(
-        "tangent_gpui_window_set_sealed_space",
+        "tangent_gpui_window_seal_to_space",
         || (),
         || {
             let Some(handle) = window_from(handle) else {
                 return;
             };
-            if sealed && space_id.is_null() {
+            if space_id.is_null() {
                 return;
             }
-            let mut state = handle.state.borrow_mut();
-            if sealed {
-                let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
-                let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
-                let id = bytes_to_uuid(id);
-                state.install_incognito_seal(id);
-            } else {
-                state.sealed_space = None;
-                state.durable_surfaces_refused = false;
+            let id_bytes = unsafe { std::slice::from_raw_parts(space_id, 16) };
+            let id: [u8; 16] = id_bytes.try_into().unwrap_or([0; 16]);
+            let sealed = handle.state.borrow_mut().seal_to_space(bytes_to_uuid(id));
+            if !sealed {
+                log::error!("tangent_gpui_window_seal_to_space: refused");
+                return;
             }
-            drop(state);
             frame::notify_window(&handle);
         },
     )
