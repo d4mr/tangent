@@ -90,8 +90,8 @@ inline constexpr std::string_view kSplitCreate = "split_create";
 inline constexpr std::string_view kSurfaceAction = "surface_action";
 inline constexpr std::string_view kTabClosed = "tab_closed";
 inline constexpr std::string_view kTabContextRequested = "tab_context_requested";
-inline constexpr std::string_view kTabMuteToggled = "tab_mute_toggled";
 inline constexpr std::string_view kTabFavoriteSet = "tab_favorite_set";
+inline constexpr std::string_view kTabMuteToggled = "tab_mute_toggled";
 inline constexpr std::string_view kTabRenameRequested = "tab_rename_requested";
 inline constexpr std::string_view kTabRenamed = "tab_renamed";
 inline constexpr std::string_view kTabReordered = "tab_reordered";
@@ -177,8 +177,8 @@ inline constexpr std::array<std::string_view, 85> kAll = {
     kSurfaceAction,
     kTabClosed,
     kTabContextRequested,
-    kTabMuteToggled,
     kTabFavoriteSet,
+    kTabMuteToggled,
     kTabRenameRequested,
     kTabRenamed,
     kTabReordered,

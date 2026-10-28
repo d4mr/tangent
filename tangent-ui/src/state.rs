@@ -1277,7 +1277,11 @@ impl WindowState {
         let space_id = self.active_space_id?;
         Some(match self.visible_tab_at(space_id, index)? {
             VisibleTab::Live(target) => crate::host_event::HostEvent::TabSelected { target },
-            VisibleTab::Saved(target) => crate::host_event::HostEvent::SavedTabActivated { target },
+            // `visible_tabs` lists only rows whose space is `space_id`, so this
+            // is the row's own captured space, not the window's.
+            VisibleTab::Saved(key) => crate::host_event::HostEvent::SavedTabActivated {
+                target: key.target(space_id),
+            },
         })
     }
 
@@ -2450,7 +2454,7 @@ mod today_section_tests {
         assert_eq!(
             wire(0),
             crate::host_event::HostEvent::SavedTabActivated {
-                target: SavedKey::new(profile_a(), Uuid::from_u128(11)),
+                target: SavedKey::new(profile_a(), Uuid::from_u128(11)).target(space()),
             }
             .to_json()
         );
