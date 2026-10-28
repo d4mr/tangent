@@ -198,6 +198,27 @@ class TangentSavedTabBridge final
   bool CanRemoveSpaceFolder(const base::Uuid& space_id) const;
   bool RemoveSpaceFolder(const base::Uuid& space_id);
 
+  // A profile rebind moves the space's folder to the rebound profile's
+  // bridge (docs/tab-model.md, "Profile binding and lifetime"). The
+  // preflight is true when both bridges are Ready, this folder is absent or
+  // unique (so the later RemoveSpaceFolder is infallible), `target`'s root is
+  // not conflicted, `target` holds no folder for the space, and no node of
+  // this folder's subtree has a UUID `target`'s model already holds.
+  bool CanCopySpaceFolderTo(const TangentSavedTabBridge& target,
+                            const base::Uuid& space_id) const;
+  // Copies the folder subtree under `target`'s root, keeping titles, URLs,
+  // order, creation times, node UUIDs and meta_info (so rows keep their
+  // TabIds). Both counts are read back from the two models; an absent folder
+  // copies nothing and counts zero. Nullopt when the preflight fails. The
+  // source is untouched; `target.RemoveSpaceFolder` undoes the copy.
+  struct SpaceFolderCopyCounts {
+    size_t source_nodes = 0;
+    size_t copied_nodes = 0;
+  };
+  std::optional<SpaceFolderCopyCounts> CopySpaceFolderTo(
+      TangentSavedTabBridge& target,
+      const base::Uuid& space_id) const;
+
   // Reorder within the profile's Favorites folder — the ONE favorites-order
   // authority. `to_index` is the row's FINAL 0-based position among the
   // folder's children after the move (this adjusts for BookmarkModel::Move's

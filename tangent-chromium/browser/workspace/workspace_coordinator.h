@@ -30,6 +30,32 @@ struct HostPreparationResult {
   std::optional<PreparedHost> host;
 };
 
+// A profile rebind moves the space (docs/tab-model.md, "Profile binding and
+// lifetime"): every tab of the old host is re-created from its navigation
+// history in the candidate host with the same TabId. Both orders are read
+// back from the two host models after the copy; the coordinator commits only
+// when they agree, tab for tab and split for split.
+struct RebindTabCarryReceipt {
+  HostHandle source_host;
+  HostHandle target_host;
+  std::vector<TabId> source_tabs;
+  std::vector<TabId> carried_tabs;
+  std::vector<std::vector<TabId>> source_splits;
+  std::vector<std::vector<TabId>> carried_splits;
+};
+
+// The space's saved folder copied into the rebound profile's BookmarkModel
+// with the same node UUIDs. Node counts are read back from both models. The
+// source folder is removed only after the catalog commit, by the preflighted
+// RemoveSpaceFolder; until then this copy is the only effect to undo.
+struct SpaceFolderCopyReceipt {
+  SpaceId space_id;
+  ProfileKey source_profile_key;
+  ProfileKey target_profile_key;
+  size_t source_nodes = 0;
+  size_t copied_nodes = 0;
+};
+
 // Browser-free result of resolving the BookmarkModel row and enforcing live
 // identity across its two permitted host classes. `live_is_favorite` is set
 // only when exactly one live instance exists; simultaneous matches fail the
@@ -173,6 +199,13 @@ public:
   virtual void PrepareSpaceForRebind(const SpaceId &space_id,
                                      const ProfileKey &profile_key,
                                      Callback callback);
+  // Re-creates every tab of `source_host` in the empty candidate
+  // `target_host` (same TabIds, order and splits; navigation history only,
+  // so cookies and logins stay with the old profile). Returns nullopt when
+  // either host is unresolvable or the target is not empty. A receipt whose
+  // orders disagree is a failed carry; retiring the candidate undoes it.
+  virtual std::optional<RebindTabCarryReceipt>
+  CarryTabsForRebind(HostHandle source_host, HostHandle target_host) = 0;
   virtual void OnProfileRestoreComplete(const ProfileKey &profile_key,
                                         bool success) = 0;
   // Read-only browser-test receipt for the production restore gate. Fakes may
@@ -283,6 +316,19 @@ public:
                                     const ProfileKey &profile_key) = 0;
   virtual bool RemoveSpaceFolder(const SpaceId &space_id,
                                  const ProfileKey &profile_key) = 0;
+  // Profile rebind moves the space's saved folder. The preflight answers in
+  // the same task as the copy and the later source removal: both bridges are
+  // Ready, the source folder is absent or unique, and the target profile has
+  // no folder for the space and no node with any of the source's UUIDs.
+  virtual bool CanMoveSpaceFolder(const SpaceId &space_id,
+                                  const ProfileKey &source_profile_key,
+                                  const ProfileKey &target_profile_key) = 0;
+  virtual std::optional<SpaceFolderCopyReceipt>
+  CopySpaceFolderToProfile(const SpaceId &space_id,
+                           const ProfileKey &source_profile_key,
+                           const ProfileKey &target_profile_key) = 0;
+  // Removes the copy from the target profile; the source is untouched.
+  virtual bool UndoSpaceFolderCopy(const SpaceFolderCopyReceipt &receipt) = 0;
 };
 
 // Result of a presentation replace. `displayed_tab` reports the tab the
@@ -709,7 +755,11 @@ public:
   // viewport's checked native receipt. Any unverified detach leaves explicit
   // fail-closed state and quarantines the host until checked recovery.
   void RemoveSpace(SpaceId space_id, StatusCallback callback = {});
-  // Rebinding represents every affected viewport and commits the new binding
+  // Rebinding moves the space: its tabs are re-created in the new profile's
+  // host and its saved folder is copied there before the one catalog commit,
+  // which then removes the old folder and retires the old host. Any failure
+  // before the commit leaves the space on the old profile intact. Rebinding
+  // represents every affected viewport and commits the new binding
   // once. A native detach that cannot be verified produces
   // kCommittedWithDegradation and quarantines the old host; it never invites
   // the caller to create another profile and retry.
@@ -888,6 +938,8 @@ private:
                                   bool profile_loaded);
   void ReduceRebindSpaceProfile(SpaceId space_id, ProfileKey profile_key,
                                 RebindCallback callback);
+  void OnRebindSourceProfileLoaded(uint64_t generation, bool success);
+  void LoadRebindTargetProfile(uint64_t generation);
   void OnRebindProfileLoaded(uint64_t generation, bool success);
   void OnRebindHostPrepared(uint64_t generation, HostPreparationResult result);
   void FinishRebind(uint64_t generation, RebindSpaceProfileResult result);
@@ -1139,6 +1191,8 @@ private:
     ProfileKey old_profile_key;
     ProfileKey new_profile_key;
     std::optional<HostHandle> old_host;
+    // False only when the old profile can neither load nor exists on disk.
+    bool move_saved_folder = true;
     std::vector<ViewportId> affected_viewports;
     std::vector<SelectionToken> superseded_selections;
     RebindCallback callback;

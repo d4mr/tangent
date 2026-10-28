@@ -213,6 +213,16 @@ class ControlledHostBackend final : public SpaceHostBackend {
   }
 
   void RetireHost(HostHandle host) override {}
+  // No interleaving schedule rebinds a profile; the carry mirrors the model.
+  std::optional<RebindTabCarryReceipt> CarryTabsForRebind(
+      HostHandle source_host,
+      HostHandle target_host) override {
+    RebindTabCarryReceipt receipt{source_host, target_host};
+    receipt.source_tabs = presentation_->host_tabs[source_host];
+    presentation_->host_tabs[target_host] = receipt.source_tabs;
+    receipt.carried_tabs = presentation_->host_tabs[target_host];
+    return receipt;
+  }
   void ActivateTab(HostHandle host, const TabId& tab_id) override {}
   void ActivateFavorite(const ViewportId& viewport_id,
                         const TabId& tab_id) override {}
@@ -382,6 +392,21 @@ class ControlledFavoriteBackend final : public FavoriteBackend {
     return true;
   }
   bool RemoveSpaceFolder(const SpaceId&, const ProfileKey&) override {
+    return true;
+  }
+  bool CanMoveSpaceFolder(const SpaceId&,
+                          const ProfileKey&,
+                          const ProfileKey&) override {
+    return true;
+  }
+  std::optional<SpaceFolderCopyReceipt> CopySpaceFolderToProfile(
+      const SpaceId& space_id,
+      const ProfileKey& source_profile_key,
+      const ProfileKey& target_profile_key) override {
+    return SpaceFolderCopyReceipt{space_id, source_profile_key,
+                                  target_profile_key};
+  }
+  bool UndoSpaceFolderCopy(const SpaceFolderCopyReceipt&) override {
     return true;
   }
 

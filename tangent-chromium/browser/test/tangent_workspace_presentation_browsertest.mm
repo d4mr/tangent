@@ -82,6 +82,8 @@
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/base/sync_util.h"
 #include "components/version_info/channel.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/webui_config_map.h"
 #include "content/public/test/browser_test.h"
@@ -2674,6 +2676,78 @@ IN_PROC_BROWSER_TEST_F(
     EXPECT_FALSE(record->displayed);
     EXPECT_EQ(viewport->transplant_controller()->pane_count(), 0u);
   }
+  ExpectSystemInvariants();
+}
+
+// a rebind moves the space. The tab is re-created in the new profile's
+// host with its id and history, and the saved folder moves with the same
+// node ids. The new profile is rebound to the moment it exists, as the
+// profile sheet does, before its BookmarkModel has loaded.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       RebindMovesTheSpacesTabsAndSavedFolder) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const base::Uuid space_uuid = base::Uuid::ParseLowercase(space_id);
+  Browser *old_host = AddBoundSpace(space_id);
+  ASSERT_NE(old_host, nullptr);
+  const std::string tab_id =
+      AddTab(old_host, /*foreground=*/true, GURL("data:text/html,first"));
+  const base::Uuid tab_uuid = base::Uuid::ParseLowercase(tab_id);
+  content::WebContents *old_contents =
+      TangentTabId::FindInModel(old_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(old_contents, nullptr);
+  ASSERT_TRUE(content::WaitForLoadStop(old_contents));
+  ASSERT_TRUE(
+      content::NavigateToURL(old_contents, GURL("data:text/html,second")));
+  ASSERT_EQ(old_contents->GetController().GetEntryCount(), 2);
+
+  TangentSavedTabBridge *old_bridge =
+      TangentSavedTabBridge::GetForProfile(browser()->GetProfile());
+  ASSERT_NE(old_bridge, nullptr);
+  ASSERT_TRUE(base::test::RunUntil([&] { return old_bridge->ready(); }));
+  const std::optional<base::Uuid> saved =
+      old_bridge->AddRow(space_uuid, "Test space", GURL("data:text/html,second"),
+                         u"Saved", std::nullopt, tab_uuid);
+  ASSERT_TRUE(saved);
+  SelectSpace(space_id);
+
+  base::test::TestFuture<Profile *> profile_created;
+  ProfileManager::CreateMultiProfileAsync(u"Rebind Move", /*icon_index=*/0,
+                                          /*is_hidden=*/false,
+                                          profile_created.GetCallback());
+  Profile *new_profile = profile_created.Get();
+  ASSERT_NE(new_profile, nullptr);
+
+  base::test::TestFuture<RebindSpaceProfileResult> rebound;
+  service_->RebindSpaceProfile(space_id,
+                               new_profile->GetBaseName().AsUTF8Unsafe(),
+                               rebound.GetCallback());
+  const RebindSpaceProfileResult result = rebound.Get();
+  ASSERT_EQ(result.status, Status::kOk);
+  ASSERT_EQ(result.outcome, RebindOutcome::kCommitted);
+
+  Browser *new_host = service_->SpaceHostBrowser(space_id);
+  ASSERT_NE(new_host, nullptr);
+  ASSERT_EQ(new_host->GetProfile(), new_profile);
+  content::WebContents *carried =
+      TangentTabId::FindInModel(new_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(carried, nullptr);
+  EXPECT_EQ(carried->GetBrowserContext(), new_profile);
+  ASSERT_EQ(carried->GetController().GetEntryCount(), 2);
+  EXPECT_EQ(carried->GetController().GetEntryAtIndex(0)->GetURL(),
+            GURL("data:text/html,first"));
+  EXPECT_EQ(carried->GetController().GetEntryAtIndex(1)->GetURL(),
+            GURL("data:text/html,second"));
+
+  TangentSavedTabBridge *new_bridge =
+      TangentSavedTabBridge::GetForProfile(new_profile);
+  ASSERT_NE(new_bridge, nullptr);
+  const std::optional<TangentSavedTabBridge::Row> row =
+      new_bridge->RowForSavedId(space_uuid, *saved);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->tab_id, tab_uuid);
+  EXPECT_FALSE(old_bridge->RowForSavedId(space_uuid, *saved));
+  EXPECT_FALSE(old_bridge->SpaceFolderUuid(space_uuid));
   ExpectSystemInvariants();
 }
 

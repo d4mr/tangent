@@ -1383,3 +1383,110 @@ TEST_F(TangentSavedTabBridgeTest,
 
 }  // namespace
 }  // namespace tangent
+
+// A profile rebind moves the space's folder into the rebound profile's
+// BookmarkModel. Two profiles, one bridge each.
+class TangentSavedTabBridgeFolderMoveTest : public TangentSavedTabBridgeTest {
+ protected:
+  void SetUp() override {
+    TangentSavedTabBridgeTest::SetUp();
+    TestingProfile::Builder builder;
+    builder.SetPath(base::CreateUniqueTempDirectoryScopedToTest());
+    builder.AddTestingFactory(BookmarkModelFactory::GetInstance(),
+                              BookmarkModelFactory::GetDefaultFactory());
+    target_profile_ = builder.Build();
+  }
+
+  TangentSavedTabBridge* target_bridge() {
+    return TangentSavedTabBridge::GetForProfile(target_profile_.get());
+  }
+
+  bookmarks::BookmarkModel* target_model() {
+    return BookmarkModelFactory::GetForBrowserContext(target_profile_.get());
+  }
+
+  void WaitForBothModels() {
+    WaitForModelLoad();
+    bookmarks::test::WaitForBookmarkModelToLoad(target_model());
+    ASSERT_TRUE(target_bridge());
+  }
+
+  std::unique_ptr<TestingProfile> target_profile_;
+};
+
+TEST_F(TangentSavedTabBridgeFolderMoveTest,
+       CopyKeepsEveryNodesIdentityOrderAndTabId) {
+  WaitForBothModels();
+  const base::Uuid first_tab = NewUuid();
+  const base::Uuid second_tab = NewUuid();
+  const std::optional<base::Uuid> first =
+      AddRow(first_tab, "https://first.example/");
+  ASSERT_TRUE(first);
+  ASSERT_TRUE(bridge()->CreateFolder(space_id_, "Work", u"nested"));
+  const std::optional<base::Uuid> second =
+      AddRow(second_tab, "https://second.example/");
+  ASSERT_TRUE(second);
+  const bookmarks::BookmarkNode* source = FindSpaceFolder(space_id_);
+  ASSERT_NE(source, nullptr);
+  ASSERT_EQ(source->children().size(), 3u);
+
+  ASSERT_TRUE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_));
+  const std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts> counts =
+      bridge()->CopySpaceFolderTo(*target_bridge(), space_id_);
+  ASSERT_TRUE(counts);
+  EXPECT_EQ(counts->source_nodes, 4u);
+  EXPECT_EQ(counts->copied_nodes, 4u);
+
+  const bookmarks::BookmarkNode* copied = target_model()->GetNodeByUuid(
+      source->uuid(),
+      bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  ASSERT_NE(copied, nullptr);
+  ASSERT_EQ(copied->children().size(), source->children().size());
+  for (size_t i = 0; i < source->children().size(); ++i) {
+    EXPECT_EQ(copied->children()[i]->uuid(), source->children()[i]->uuid());
+    EXPECT_EQ(copied->children()[i]->GetTitle(),
+              source->children()[i]->GetTitle());
+    EXPECT_EQ(copied->children()[i]->url(), source->children()[i]->url());
+  }
+  const std::optional<TangentSavedTabBridge::Row> row =
+      target_bridge()->RowForSavedId(space_id_, *second);
+  ASSERT_TRUE(row);
+  EXPECT_EQ(row->tab_id, second_tab);
+  // The source is untouched until the rebind commits and removes it.
+  EXPECT_TRUE(bridge()->RowForSavedId(space_id_, *first));
+
+  // A second copy would make two folders for one space.
+  EXPECT_FALSE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_));
+  // Undo is the target's folder removal.
+  ASSERT_TRUE(target_bridge()->RemoveSpaceFolder(space_id_));
+  EXPECT_TRUE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_));
+}
+
+TEST_F(TangentSavedTabBridgeFolderMoveTest,
+       CopyRefusesANodeUuidTheTargetAlreadyHolds) {
+  WaitForBothModels();
+  const std::optional<base::Uuid> saved =
+      AddRow(NewUuid(), "https://collide.example/");
+  ASSERT_TRUE(saved);
+  target_model()->AddURL(target_model()->bookmark_bar_node(), 0, u"elsewhere",
+                         GURL("https://elsewhere.example/"),
+                         /*meta_info=*/nullptr, /*creation_time=*/std::nullopt,
+                         *saved);
+
+  EXPECT_FALSE(bridge()->CanCopySpaceFolderTo(*target_bridge(), space_id_));
+  EXPECT_FALSE(bridge()->CopySpaceFolderTo(*target_bridge(), space_id_));
+  EXPECT_EQ(target_bridge()->SpaceFolderUuid(space_id_), std::nullopt);
+}
+
+TEST_F(TangentSavedTabBridgeFolderMoveTest, AnAbsentFolderCopiesNothing) {
+  WaitForBothModels();
+  const size_t target_nodes = target_model()->other_node()->children().size();
+
+  const std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts> counts =
+      bridge()->CopySpaceFolderTo(*target_bridge(), space_id_);
+
+  ASSERT_TRUE(counts);
+  EXPECT_EQ(counts->source_nodes, 0u);
+  EXPECT_EQ(counts->copied_nodes, 0u);
+  EXPECT_EQ(target_model()->other_node()->children().size(), target_nodes);
+}

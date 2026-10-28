@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -73,7 +74,9 @@ DisplayedPresentation SplitDisplay(int split, int first, int second,
 
 class FakeProfileLoader final : public ProfileLoader {
 public:
-  bool Exists(const ProfileKey &) const override { return profile_exists; }
+  bool Exists(const ProfileKey &profile_key) const override {
+    return profile_exists && !missing_profiles.contains(profile_key);
+  }
 
   struct Request {
     ProfileKey profile_key;
@@ -93,6 +96,7 @@ public:
 
   std::deque<Request> requests;
   bool profile_exists = true;
+  std::set<ProfileKey> missing_profiles;
 };
 
 class FakePresentationBackend final : public PresentationBackend {
@@ -371,6 +375,32 @@ public:
 
   void RetireHost(HostHandle host) override { retired.push_back(host); }
 
+  // Models the production carry: the candidate must be empty, and both orders
+  // are read back from the modeled host models after the copy.
+  std::optional<RebindTabCarryReceipt>
+  CarryTabsForRebind(HostHandle source_host, HostHandle target_host) override {
+    carries.push_back({source_host, target_host});
+    if (!carry_success || !presentation ||
+        !presentation->host_tabs[target_host].empty()) {
+      return std::nullopt;
+    }
+    RebindTabCarryReceipt receipt{source_host, target_host};
+    receipt.source_tabs = presentation->host_tabs[source_host];
+    std::vector<TabId> copied = receipt.source_tabs;
+    if (drop_carried_tab && !copied.empty()) {
+      copied.pop_back();
+    }
+    presentation->host_tabs[target_host] = copied;
+    receipt.carried_tabs = presentation->host_tabs[target_host];
+    for (const FakePresentationBackend::HostSplit &split :
+         presentation->host_splits[source_host]) {
+      receipt.source_splits.push_back({split.tabs[0], split.tabs[1]});
+      presentation->host_splits[target_host].push_back(split);
+      receipt.carried_splits.push_back({split.tabs[0], split.tabs[1]});
+    }
+    return receipt;
+  }
+
   void ActivateTab(HostHandle host, const TabId &tab_id) override {
     activated.push_back({host, tab_id});
     // Model reality: host activation follows the coordinator's instruction,
@@ -403,6 +433,9 @@ public:
 
   std::deque<Request> requests;
   std::vector<HostHandle> retired;
+  std::vector<std::pair<HostHandle, HostHandle>> carries;
+  bool carry_success = true;
+  bool drop_carried_tab = false;
   std::vector<std::pair<HostHandle, TabId>> activated;
   std::vector<std::pair<ViewportId, TabId>> favorite_activated;
   raw_ptr<FakePresentationBackend> presentation = nullptr;
@@ -577,7 +610,47 @@ public:
                          const ProfileKey &profile_key) override {
     calls.push_back("remove_space_folder");
     removed_space_folders.push_back(space_id);
+    if (space_folder_removal_success) {
+      space_folders.erase({profile_key, space_id});
+    }
     return space_folder_removal_success;
+  }
+
+  bool CanMoveSpaceFolder(const SpaceId &space_id,
+                          const ProfileKey &source_profile_key,
+                          const ProfileKey &target_profile_key) override {
+    calls.push_back("can_move_space_folder");
+    return space_folder_move_success;
+  }
+
+  // Models one profile's BookmarkModel per key: `space_folders[{profile,
+  // space}]` is the folder's node count.
+  std::optional<SpaceFolderCopyReceipt>
+  CopySpaceFolderToProfile(const SpaceId &space_id,
+                           const ProfileKey &source_profile_key,
+                           const ProfileKey &target_profile_key) override {
+    calls.push_back("copy_space_folder");
+    if (!space_folder_copy_success) {
+      return std::nullopt;
+    }
+    const auto source = space_folders.find({source_profile_key, space_id});
+    const size_t source_nodes =
+        source == space_folders.end() ? 0 : source->second;
+    const size_t copied_nodes =
+        source_nodes > 0 && truncate_folder_copy ? source_nodes - 1
+                                                 : source_nodes;
+    if (copied_nodes > 0) {
+      space_folders[{target_profile_key, space_id}] = copied_nodes;
+    }
+    return SpaceFolderCopyReceipt{space_id, source_profile_key,
+                                  target_profile_key, source_nodes,
+                                  copied_nodes};
+  }
+
+  bool UndoSpaceFolderCopy(const SpaceFolderCopyReceipt &receipt) override {
+    calls.push_back("undo_space_folder_copy");
+    space_folders.erase({receipt.target_profile_key, receipt.space_id});
+    return true;
   }
 
   void ResetCalls() { calls.clear(); }
@@ -615,6 +688,10 @@ public:
   std::optional<SpaceId> last_row_space;
   std::vector<SpaceId> removed_space_folders;
   bool space_folder_removal_success = true;
+  std::map<std::pair<ProfileKey, SpaceId>, size_t> space_folders;
+  bool space_folder_move_success = true;
+  bool space_folder_copy_success = true;
+  bool truncate_folder_copy = false;
 };
 
 class FakeProjectionSink final : public WorkspaceProjectionSink {
@@ -854,6 +931,13 @@ protected:
     profile_loader.CompleteNext(true);
     PreparedHost host = hosts.MatchingHost(handle);
     hosts.CompleteNext(host);
+  }
+
+  // A rebind loads the old profile (its saved folder moves out of that
+  // BookmarkModel), then the target profile.
+  void CompleteRebindProfileLoads(bool target_success) {
+    profile_loader.CompleteNext(true);
+    profile_loader.CompleteNext(target_success);
   }
 
   // State self-consistency is not enough evidence: the fakes are the native
@@ -2732,6 +2816,11 @@ TEST_F(WorkspaceCoordinatorTest,
           &result));
 
   EXPECT_FALSE(result.has_value());
+  // The old profile loads first: the saved folder moves out of its
+  // BookmarkModel. Then the target loads.
+  ASSERT_EQ(profile_loader.requests.size(), 1u);
+  EXPECT_EQ(profile_loader.requests.front().profile_key, Profile(1));
+  profile_loader.CompleteNext(true);
   ASSERT_EQ(profile_loader.requests.size(), 1u);
   EXPECT_EQ(profile_loader.requests.front().profile_key, Profile(2));
   profile_loader.CompleteNext(true);
@@ -2816,7 +2905,7 @@ TEST_F(WorkspaceCoordinatorTest,
                                          &affected));
   EXPECT_FALSE(affected);
 
-  profile_loader.CompleteNext(true);
+  CompleteRebindProfileLoads(true);
   hosts.CompleteNext(hosts.MatchingHost(HostHandle(7)));
   ASSERT_TRUE(rebound);
   EXPECT_EQ(rebound->outcome, RebindOutcome::kCommitted);
@@ -2860,7 +2949,7 @@ TEST_F(WorkspaceCoordinatorTest, FavoriteDemotionWaitsForARebindItCouldTarget) {
   EXPECT_FALSE(demoted) << "a demotion ran into a space mid-rebind";
   EXPECT_TRUE(favorites.calls.empty());
 
-  profile_loader.CompleteNext(true);
+  CompleteRebindProfileLoads(true);
   hosts.CompleteNext(hosts.MatchingHost(HostHandle(7)));
   ASSERT_TRUE(rebound);
   EXPECT_EQ(rebound->outcome, RebindOutcome::kCommitted);
@@ -2896,7 +2985,7 @@ TEST_F(WorkspaceCoordinatorTest,
   // Environmental rebind failure keeps the old profile authority. The whole
   // drag intent then resumes: live demotion and exact folder/index durable
   // placement, never an unfavorite-only default-root commit.
-  profile_loader.CompleteNext(false);
+  CompleteRebindProfileLoads(false);
 
   ASSERT_TRUE(rebound);
   EXPECT_NE(rebound->outcome, RebindOutcome::kCommitted);
@@ -2936,7 +3025,7 @@ TEST_F(WorkspaceCoordinatorTest,
                      &dropped));
   ASSERT_FALSE(dropped);
 
-  profile_loader.CompleteNext(true);
+  CompleteRebindProfileLoads(true);
   ASSERT_EQ(hosts.requests.size(), 1u);
   // The requested row/folder identities belonged to the retired profile.
   // Once the rebind commits, resolution in the new authority must reject the
@@ -2951,7 +3040,10 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_TRUE(favorites.live_favorite);
   EXPECT_FALSE(favorites.last_target_folder);
   EXPECT_FALSE(favorites.last_target_index);
-  EXPECT_EQ(favorites.calls, (std::vector<std::string>{"sync_saved"}))
+  EXPECT_EQ(favorites.calls,
+            (std::vector<std::string>{"can_move_space_folder",
+                                      "copy_space_folder",
+                                      "remove_space_folder", "sync_saved"}))
       << "the captured SavedTarget must fail before consulting the rebound "
          "profile's saved authority";
   ExpectValid();
@@ -2988,7 +3080,7 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_EQ(favorites.saved_live_space, Space(1));
   EXPECT_EQ(std::ranges::count(favorites.calls, "move_saved_space_live"), 0);
 
-  profile_loader.CompleteNext(true);
+  CompleteRebindProfileLoads(true);
   hosts.CompleteNext(hosts.MatchingHost(HostHandle(3)));
 
   ASSERT_TRUE(rebound);
@@ -3031,7 +3123,7 @@ TEST_F(WorkspaceCoordinatorTest,
   EXPECT_TRUE(favorites.live_favorite);
   EXPECT_EQ(std::ranges::count(favorites.calls, "move_live_to_space"), 0);
 
-  profile_loader.CompleteNext(true);
+  CompleteRebindProfileLoads(true);
   hosts.CompleteNext(hosts.MatchingHost(HostHandle(2)));
 
   ASSERT_TRUE(rebound);
@@ -3106,6 +3198,170 @@ TEST_F(WorkspaceCoordinatorTest,
   ExpectValid();
 }
 
+// A rebind moves the space. The fixture shared by the tests below: Space(1) on
+// Profile(1), shown in Viewport(1), its host 6 holding two split tabs and its
+// saved folder three nodes.
+class WorkspaceCoordinatorRebindMoveTest : public WorkspaceCoordinatorTest {
+protected:
+  void SetUp() override {
+    WorkspaceCoordinatorTest::SetUp();
+    Add(Space(1), Profile(1));
+    AddViewport(Viewport(1));
+    presentation.host_tabs[HostHandle(6)] = {Tab(1), Tab(2)};
+    presentation.host_splits[HostHandle(6)] = {
+        {SplitIdOf(44), {Tab(1), Tab(2)}}};
+    coordinator.SelectSpace(Viewport(1), Space(1));
+    CompleteSelectionWithHost(HostHandle(6));
+    favorites.space_folders[{Profile(1), Space(1)}] = 3;
+    favorites.ResetCalls();
+  }
+
+  RebindSpaceProfileResult RebindToProfile2() {
+    std::optional<RebindSpaceProfileResult> result;
+    coordinator.RebindSpaceProfile(
+        Space(1), Profile(2),
+        base::BindOnce(
+            [](std::optional<RebindSpaceProfileResult> *out,
+               RebindSpaceProfileResult value) { *out = std::move(value); },
+            &result));
+    CompleteRebindProfileLoads(true);
+    hosts.CompleteNext(hosts.MatchingHost(HostHandle(7)));
+    CHECK(result.has_value());
+    return std::move(*result);
+  }
+
+  void ExpectSpaceStayedOnProfile1() {
+    EXPECT_EQ(coordinator.state().FindSpace(Space(1))->profile_key,
+              Profile(1));
+    EXPECT_EQ(coordinator.state().FindSpace(Space(1))->host, HostHandle(6));
+    EXPECT_EQ(presentation.host_tabs[HostHandle(6)],
+              (std::vector<TabId>{Tab(1), Tab(2)}));
+    EXPECT_EQ(hosts.retired, std::vector{HostHandle(7)});
+    EXPECT_EQ((favorites.space_folders[{Profile(1), Space(1)}]), 3u);
+    EXPECT_FALSE((favorites.space_folders.contains({Profile(2), Space(1)})));
+    EXPECT_EQ(std::ranges::count(favorites.calls, "remove_space_folder"), 0);
+  }
+};
+
+TEST_F(WorkspaceCoordinatorRebindMoveTest,
+       RebindCarriesEveryTabAndTheSavedFolder) {
+  const RebindSpaceProfileResult result = RebindToProfile2();
+
+  EXPECT_EQ(result.status, Status::kOk);
+  EXPECT_EQ(result.outcome, RebindOutcome::kCommitted);
+  EXPECT_EQ(hosts.carries, (std::vector<std::pair<HostHandle, HostHandle>>{
+                               {HostHandle(6), HostHandle(7)}}));
+  EXPECT_EQ(presentation.host_tabs[HostHandle(7)],
+            (std::vector<TabId>{Tab(1), Tab(2)}));
+  ASSERT_EQ(presentation.host_splits[HostHandle(7)].size(), 1u);
+  EXPECT_EQ(presentation.host_splits[HostHandle(7)][0].tabs,
+            (std::array<TabId, 2>{Tab(1), Tab(2)}));
+  EXPECT_EQ((favorites.space_folders[{Profile(2), Space(1)}]), 3u);
+  EXPECT_FALSE((favorites.space_folders.contains({Profile(1), Space(1)})));
+  EXPECT_EQ(hosts.retired, std::vector{HostHandle(6)});
+  EXPECT_EQ(coordinator.state().FindSpace(Space(1))->profile_key, Profile(2));
+  EXPECT_EQ(coordinator.state().FindSpace(Space(1))->host, HostHandle(7));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorRebindMoveTest,
+       RebindThatLosesATabKeepsTheSpaceOnItsOldProfile) {
+  hosts.drop_carried_tab = true;
+
+  const RebindSpaceProfileResult result = RebindToProfile2();
+
+  EXPECT_EQ(result.status, Status::kHostPreparationFailed);
+  EXPECT_FALSE(result.profile_binding_committed);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "copy_space_folder"), 0);
+  ExpectSpaceStayedOnProfile1();
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorRebindMoveTest,
+       RebindWithAShortFolderCopyUndoesItAndKeepsTheOldProfile) {
+  favorites.truncate_folder_copy = true;
+
+  const RebindSpaceProfileResult result = RebindToProfile2();
+
+  EXPECT_EQ(result.status, Status::kPersistenceFailed);
+  EXPECT_FALSE(result.profile_binding_committed);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "undo_space_folder_copy"), 1);
+  ExpectSpaceStayedOnProfile1();
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorRebindMoveTest,
+       RebindWhoseCatalogWriteFailsUndoesBothCopies) {
+  projections.persistence_success = false;
+
+  const RebindSpaceProfileResult result = RebindToProfile2();
+
+  EXPECT_EQ(result.status, Status::kPersistenceFailed);
+  EXPECT_FALSE(result.profile_binding_committed);
+  EXPECT_EQ(std::ranges::count(favorites.calls, "undo_space_folder_copy"), 1);
+  ExpectSpaceStayedOnProfile1();
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorRebindMoveTest,
+       RebindRefusedByTheFolderPreflightTouchesNothing) {
+  favorites.space_folder_move_success = false;
+
+  const RebindSpaceProfileResult result = RebindToProfile2();
+
+  EXPECT_EQ(result.status, Status::kPersistenceFailed);
+  EXPECT_TRUE(hosts.carries.empty());
+  EXPECT_EQ(favorites.calls,
+            (std::vector<std::string>{"can_move_space_folder"}));
+  ExpectSpaceStayedOnProfile1();
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorRebindMoveTest,
+       RebindFromAProfileThatFailsToLoadTouchesNothing) {
+  std::optional<RebindSpaceProfileResult> result;
+  coordinator.RebindSpaceProfile(
+      Space(1), Profile(2),
+      base::BindOnce(
+          [](std::optional<RebindSpaceProfileResult> *out,
+             RebindSpaceProfileResult value) { *out = std::move(value); },
+          &result));
+  ASSERT_EQ(profile_loader.requests.front().profile_key, Profile(1));
+  profile_loader.CompleteNext(false);
+
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->status, Status::kProfileLoadFailed);
+  EXPECT_TRUE(profile_loader.requests.empty());
+  EXPECT_TRUE(hosts.requests.empty());
+  EXPECT_TRUE(favorites.calls.empty());
+  EXPECT_EQ(coordinator.state().FindSpace(Space(1))->profile_key, Profile(1));
+  ExpectValid();
+}
+
+TEST_F(WorkspaceCoordinatorRebindMoveTest,
+       RebindFromAProfileGoneFromDiskMovesWithoutAFolder) {
+  profile_loader.missing_profiles.insert(Profile(1));
+  std::optional<RebindSpaceProfileResult> result;
+  coordinator.RebindSpaceProfile(
+      Space(1), Profile(2),
+      base::BindOnce(
+          [](std::optional<RebindSpaceProfileResult> *out,
+             RebindSpaceProfileResult value) { *out = std::move(value); },
+          &result));
+  profile_loader.CompleteNext(false);
+  profile_loader.CompleteNext(true);
+  hosts.CompleteNext(hosts.MatchingHost(HostHandle(7)));
+
+  ASSERT_TRUE(result);
+  EXPECT_EQ(result->outcome, RebindOutcome::kCommitted);
+  EXPECT_TRUE(favorites.calls.empty())
+      << "a profile gone from disk took its BookmarkModel with it";
+  EXPECT_EQ(presentation.host_tabs[HostHandle(7)],
+            (std::vector<TabId>{Tab(1), Tab(2)}));
+  EXPECT_EQ(coordinator.state().FindSpace(Space(1))->profile_key, Profile(2));
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest,
        RebindPresentationFailureCommitsDefinedLandingRecoveryWithReceipts) {
   Add(Space(1), Profile(1));
@@ -3125,7 +3381,7 @@ TEST_F(WorkspaceCoordinatorTest,
           [](std::optional<RebindSpaceProfileResult> *out,
              RebindSpaceProfileResult value) { *out = std::move(value); },
           &result));
-  profile_loader.CompleteNext(true);
+  CompleteRebindProfileLoads(true);
   hosts.CompleteNext(hosts.MatchingHost(HostHandle(7)));
 
   ASSERT_TRUE(result.has_value());
@@ -3165,7 +3421,7 @@ TEST_F(WorkspaceCoordinatorTest,
           [](std::optional<RebindSpaceProfileResult> *out,
              RebindSpaceProfileResult value) { *out = std::move(value); },
           &result));
-  profile_loader.CompleteNext(true);
+  CompleteRebindProfileLoads(true);
   hosts.CompleteNext(hosts.MatchingHost(HostHandle(7)));
 
   ASSERT_TRUE(result);

@@ -7,8 +7,10 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/path_service.h"
+#include "base/scoped_observation.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
@@ -31,6 +34,7 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/sessions/session_restore.h"
 #include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/browser_init_state.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -43,6 +47,9 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
+#include "components/sessions/content/content_serialized_navigation_builder.h"
+#include "components/sessions/core/serialized_navigation_entry.h"
+#include "components/sessions/core/serialized_user_agent_override.h"
 #include "components/split_tabs/split_tab_id.h"
 #include "components/split_tabs/split_tab_visual_data.h"
 #include "components/tabs/public/split_tab_data.h"
@@ -215,6 +222,42 @@ content::WebContents *ResolveTabInHost(Browser *host, const TabId &tab_id) {
   content::WebContents *contents = TangentTabId::FindInModel(
       host->tab_strip_model(), base::Uuid::ParseLowercase(tab_id.value()));
   return IsPresentableContents(contents) ? contents : nullptr;
+}
+
+// The host model's presentable tabs, by TabId, in model order.
+std::vector<TabId> HostTabIds(Browser *host) {
+  std::vector<TabId> tabs;
+  TabStripModel *model = host->tab_strip_model();
+  for (int index = 0; index < model->count(); ++index) {
+    content::WebContents *contents = model->GetWebContentsAt(index);
+    const base::Uuid *tab_uuid = TangentTabId::Get(contents);
+    if (IsPresentableContents(contents) && tab_uuid) {
+      tabs.push_back(TabId(tab_uuid->AsLowercaseString()));
+    }
+  }
+  return tabs;
+}
+
+// The host model's splits, each as its tabs' ids in visual order, in the
+// model order of their first tab.
+std::vector<std::vector<TabId>> HostSplits(Browser *host) {
+  std::vector<std::vector<TabId>> splits;
+  TabStripModel *model = host->tab_strip_model();
+  std::set<split_tabs::SplitTabId> seen;
+  for (int index = 0; index < model->count(); ++index) {
+    const std::optional<split_tabs::SplitTabId> split =
+        model->GetSplitForTab(index);
+    if (!split || !seen.insert(*split).second) {
+      continue;
+    }
+    std::vector<TabId> members;
+    for (tabs::TabInterface *tab : model->GetSplitData(*split)->ListTabs()) {
+      const base::Uuid *tab_uuid = TangentTabId::Get(tab->GetContents());
+      members.push_back(TabId(tab_uuid ? tab_uuid->AsLowercaseString() : ""));
+    }
+    splits.push_back(std::move(members));
+  }
+  return splits;
 }
 
 void SyncSavedTabsToViewportViews() {
@@ -506,6 +549,52 @@ std::optional<SavedSpaceLiveMoveReceipt> MoveTabModelBetweenSpaceHosts(
                                    attempt->receipt};
 }
 
+// A loaded profile is usable by the workspace once its saved-tab authority
+// is Ready. A profile rebind copies the space's folder between two bridges in
+// one task, and a profile created by the profile sheet is rebound to the
+// moment it exists, while its BookmarkModel is still loading. A Ready bridge
+// completes synchronously; teardown before Ready fails the load.
+class SavedTabsReadyWaiter : public TangentSavedTabBridge::Observer {
+public:
+  static void Run(Profile *profile, workspace::ProfileLoader::Callback callback) {
+    TangentSavedTabBridge *bridge =
+        TangentSavedTabBridge::GetForProfile(profile);
+    if (!bridge || bridge->ready()) {
+      std::move(callback).Run(bridge != nullptr);
+      return;
+    }
+    // Owns itself until the bridge becomes Ready or is destroyed.
+    new SavedTabsReadyWaiter(bridge, std::move(callback));
+  }
+
+  void OnTangentSavedTabsChanged(TangentSavedTabBridge *bridge) override {
+    if (bridge->ready()) {
+      Finish(true);
+    }
+  }
+  void OnTangentSavedTabsDestroyed(TangentSavedTabBridge *) override {
+    Finish(false);
+  }
+
+private:
+  SavedTabsReadyWaiter(TangentSavedTabBridge *bridge,
+                       workspace::ProfileLoader::Callback callback)
+      : callback_(std::move(callback)) {
+    observation_.Observe(bridge);
+  }
+
+  void Finish(bool ready) {
+    observation_.Reset();
+    workspace::ProfileLoader::Callback callback = std::move(callback_);
+    delete this;
+    std::move(callback).Run(ready);
+  }
+
+  workspace::ProfileLoader::Callback callback_;
+  base::ScopedObservation<TangentSavedTabBridge, TangentSavedTabBridge::Observer>
+      observation_{this};
+};
+
 // ProfileLoader over ProfileManager. The already-loaded fast path completes
 // synchronously (R7: a same-profile selection must not gain a task hop).
 class ProductionProfileLoader : public workspace::ProfileLoader {
@@ -539,8 +628,8 @@ public:
     }
     const base::FilePath path =
         user_data_dir.Append(durable_profile->basename().path());
-    if (manager->GetProfileByPath(path)) {
-      std::move(callback).Run(true);
+    if (Profile *loaded = manager->GetProfileByPath(path)) {
+      SavedTabsReadyWaiter::Run(loaded, std::move(callback));
       return;
     }
     // Loads from disk, never creates. With DestroyProfileOnBrowserClose this
@@ -551,8 +640,12 @@ public:
     manager->LoadProfileByPath(path, /*incognito=*/false,
                                base::BindOnce(
                                    [](Callback callback, Profile *profile) {
-                                     std::move(callback).Run(profile !=
-                                                             nullptr);
+                                     if (!profile) {
+                                       std::move(callback).Run(false);
+                                       return;
+                                     }
+                                     SavedTabsReadyWaiter::Run(
+                                         profile, std::move(callback));
                                    },
                                    std::move(callback)));
   }
@@ -658,6 +751,97 @@ public:
 
   void RetireHost(HostHandle host) override {
     TangentPresenterManager::GetInstance()->RetireHost(host);
+  }
+
+  // A rebind moves the space's tabs (docs/tab-model.md, "Profile binding and
+  // lifetime"). A WebContents cannot change BrowserContext, so each tab is
+  // re-created in the candidate host from its navigation history with the
+  // same TangentTabId (equal ids in different profiles are valid). Cookies,
+  // logins and page state stay with the old profile. Both orders and splits
+  // are read back from the two TabStripModels for the receipt.
+  std::optional<workspace::RebindTabCarryReceipt>
+  CarryTabsForRebind(HostHandle source_host, HostHandle target_host) override {
+    TangentPresenterManager *manager = TangentPresenterManager::GetInstance();
+    Browser *source = manager->ResolveHostBrowser(source_host);
+    Browser *target = manager->ResolveHostBrowser(target_host);
+    if (!source || !target || source == target ||
+        !HostTabIds(target).empty()) {
+      return std::nullopt;
+    }
+    TabStripModel *source_model = source->tab_strip_model();
+    TabStripModel *target_model = target->tab_strip_model();
+    for (int index = 0; index < source_model->count(); ++index) {
+      content::WebContents *contents = source_model->GetWebContentsAt(index);
+      const base::Uuid *tab_uuid = TangentTabId::Get(contents);
+      if (!IsPresentableContents(contents) || !tab_uuid) {
+        continue;
+      }
+      std::vector<sessions::SerializedNavigationEntry> navigations;
+      content::NavigationController &controller = contents->GetController();
+      for (int entry = 0; entry < controller.GetEntryCount(); ++entry) {
+        navigations.push_back(
+            sessions::ContentSerializedNavigationBuilder::FromNavigationEntry(
+                entry, controller.GetEntryAtIndex(entry)));
+      }
+      int selected = controller.GetLastCommittedEntryIndex();
+      if (navigations.empty()) {
+        // A tab that has not committed its first navigation still has a
+        // visible destination; carry that as a one-entry history.
+        sessions::SerializedNavigationEntry only;
+        only.set_index(0);
+        only.set_virtual_url(contents->GetVisibleURL());
+        only.set_original_request_url(contents->GetVisibleURL());
+        only.set_title(contents->GetTitle());
+        only.set_transition_type(ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
+        navigations.push_back(std::move(only));
+        selected = 0;
+      }
+      std::map<std::string, std::string> extra_data;
+      TangentTabId::PopulateExtraData(contents, &extra_data);
+      chrome::AddRestoredTab(
+          target, navigations, target_model->count(),
+          std::clamp(selected, 0, static_cast<int>(navigations.size()) - 1),
+          /*extension_app_id=*/std::string(), /*group=*/std::nullopt,
+          /*select=*/false, /*pin=*/false, contents->GetLastActiveTimeTicks(),
+          contents->GetLastActiveTime(), /*storage_namespace=*/nullptr,
+          sessions::SerializedUserAgentOverride(), extra_data,
+          /*from_session_restore=*/false, /*is_active_browser=*/false);
+    }
+    // Splits follow the tabs: each source split is re-formed from the same
+    // two tab ids in the target model.
+    for (const std::vector<TabId> &split : HostSplits(source)) {
+      content::WebContents *first = ResolveTabInHost(target, split.front());
+      content::WebContents *second = ResolveTabInHost(target, split.back());
+      if (split.size() != 2 || !first || !second) {
+        continue;
+      }
+      const std::optional<split_tabs::SplitTabId> source_split =
+          source_model->GetSplitForTab(source_model->GetIndexOfWebContents(
+              ResolveTabInHost(source, split.front())));
+      split_tabs::SplitTabData *source_data =
+          source_split ? source_model->GetSplitData(*source_split) : nullptr;
+      target_model->ActivateTabAt(target_model->GetIndexOfWebContents(first));
+      target_model->AddToNewSplit(
+          {target_model->GetIndexOfWebContents(second)},
+          source_data ? *source_data->visual_data()
+                      : split_tabs::SplitTabVisualData(),
+          split_tabs::SplitTabCreatedSource::kDuplicateSplit);
+    }
+    if (const base::Uuid *active_uuid =
+            source_model->GetActiveWebContents()
+                ? TangentTabId::Get(source_model->GetActiveWebContents())
+                : nullptr) {
+      if (content::WebContents *active = TangentTabId::FindInModel(
+              target_model, *active_uuid)) {
+        target_model->ActivateTabAt(target_model->GetIndexOfWebContents(active));
+      }
+    }
+    workspace::RebindTabCarryReceipt receipt{source_host, target_host};
+    receipt.source_tabs = HostTabIds(source);
+    receipt.carried_tabs = HostTabIds(target);
+    receipt.source_splits = HostSplits(source);
+    receipt.carried_splits = HostSplits(target);
+    return receipt;
   }
 
   // Host activation follows focus: the coordinator issues this only for the FOCUSED viewport's
@@ -1104,6 +1288,45 @@ public:
         LoadedProfileForKey(profile_key.value()));
     return bridge && bridge->RemoveSpaceFolder(
                          base::Uuid::ParseLowercase(space_id.value()));
+  }
+
+  bool CanMoveSpaceFolder(const SpaceId &space_id,
+                          const ProfileKey &source_profile_key,
+                          const ProfileKey &target_profile_key) override {
+    TangentSavedTabBridge *source = TangentSavedTabBridge::GetForProfile(
+        LoadedProfileForKey(source_profile_key.value()));
+    TangentSavedTabBridge *target = TangentSavedTabBridge::GetForProfile(
+        LoadedProfileForKey(target_profile_key.value()));
+    return source && target &&
+           source->CanCopySpaceFolderTo(
+               *target, base::Uuid::ParseLowercase(space_id.value()));
+  }
+
+  std::optional<workspace::SpaceFolderCopyReceipt>
+  CopySpaceFolderToProfile(const SpaceId &space_id,
+                           const ProfileKey &source_profile_key,
+                           const ProfileKey &target_profile_key) override {
+    TangentSavedTabBridge *source = TangentSavedTabBridge::GetForProfile(
+        LoadedProfileForKey(source_profile_key.value()));
+    TangentSavedTabBridge *target = TangentSavedTabBridge::GetForProfile(
+        LoadedProfileForKey(target_profile_key.value()));
+    if (!source || !target) {
+      return std::nullopt;
+    }
+    const std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts> counts =
+        source->CopySpaceFolderTo(
+            *target, base::Uuid::ParseLowercase(space_id.value()));
+    if (!counts) {
+      return std::nullopt;
+    }
+    return workspace::SpaceFolderCopyReceipt{
+        space_id, source_profile_key, target_profile_key,
+        counts->source_nodes, counts->copied_nodes};
+  }
+
+  bool UndoSpaceFolderCopy(
+      const workspace::SpaceFolderCopyReceipt &receipt) override {
+    return RemoveSpaceFolder(receipt.space_id, receipt.target_profile_key);
   }
 
   SavedSpaceLiveResolution ResolveSavedSpaceLiveInstance(

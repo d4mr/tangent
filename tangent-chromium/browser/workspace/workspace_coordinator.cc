@@ -1192,18 +1192,59 @@ void WorkspaceCoordinator::ReduceRebindSpaceProfile(SpaceId space_id,
     }
   }
   const uint64_t generation = request.generation;
+  const ProfileKey old_profile_key = request.old_profile_key;
   pending_rebind_ = std::move(request);
+  // A rebind moves the space, saved folder included, and that folder lives in
+  // the old profile's BookmarkModel: the old profile loads first. A deleted
+  // profile is still loaded here (the catalog's pin outlives its deletion
+  // until its spaces have moved), even though it no longer exists on disk.
   profile_loader_->Load(
-      profile_key, base::BindOnce(
-                       [](base::WeakPtr<WorkspaceCoordinator> coordinator,
-                          uint64_t generation, bool success) {
-                         if (coordinator) {
-                           coordinator->Enqueue(base::BindOnce(
-                               &WorkspaceCoordinator::OnRebindProfileLoaded,
-                               coordinator, generation, success));
-                         }
-                       },
-                       weak_factory_.GetWeakPtr(), generation));
+      old_profile_key,
+      base::BindOnce(
+          [](base::WeakPtr<WorkspaceCoordinator> coordinator,
+             uint64_t generation, bool success) {
+            if (coordinator) {
+              coordinator->Enqueue(base::BindOnce(
+                  &WorkspaceCoordinator::OnRebindSourceProfileLoaded,
+                  coordinator, generation, success));
+            }
+          },
+          weak_factory_.GetWeakPtr(), generation));
+}
+
+void WorkspaceCoordinator::OnRebindSourceProfileLoaded(uint64_t generation,
+                                                       bool success) {
+  if (!pending_rebind_ || pending_rebind_->generation != generation) {
+    return;
+  }
+  if (!success) {
+    // A profile that is neither loadable nor on disk took its BookmarkModel
+    // with it: there is no folder to move. One that exists but failed to
+    // load still holds the folder: refuse rather than orphan it.
+    if (profile_loader_->Exists(pending_rebind_->old_profile_key)) {
+      RebindSpaceProfileResult result;
+      result.status = Status::kProfileLoadFailed;
+      FinishRebind(generation, std::move(result));
+      return;
+    }
+    pending_rebind_->move_saved_folder = false;
+  }
+  LoadRebindTargetProfile(generation);
+}
+
+void WorkspaceCoordinator::LoadRebindTargetProfile(uint64_t generation) {
+  profile_loader_->Load(
+      pending_rebind_->new_profile_key,
+      base::BindOnce(
+          [](base::WeakPtr<WorkspaceCoordinator> coordinator,
+             uint64_t generation, bool success) {
+            if (coordinator) {
+              coordinator->Enqueue(base::BindOnce(
+                  &WorkspaceCoordinator::OnRebindProfileLoaded, coordinator,
+                  generation, success));
+            }
+          },
+          weak_factory_.GetWeakPtr(), generation));
 }
 
 void WorkspaceCoordinator::OnRebindProfileLoaded(uint64_t generation,
@@ -1265,10 +1306,75 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
     return;
   }
 
+  // The space moves with its binding (docs/tab-model.md, "Profile binding and
+  // lifetime"). Its tabs and saved folder are copied into the new profile
+  // before anything durable changes, so every failure until the catalog
+  // commit leaves the old binding, host and folder intact: the copies are the
+  // only effects, and abandoning the candidate undoes both. The preflight
+  // answers in this task, which makes the old folder's removal after the
+  // commit infallible.
+  if (request.move_saved_folder &&
+      !favorite_backend_->CanMoveSpaceFolder(request.space_id,
+                                             request.old_profile_key,
+                                             request.new_profile_key)) {
+    host_backend_->RetireHost(prepared.host->handle);
+    RebindSpaceProfileResult failed;
+    failed.status = Status::kPersistenceFailed;
+    FinishRebind(generation, std::move(failed));
+    return;
+  }
+  if (request.old_host) {
+    const std::optional<RebindTabCarryReceipt> carried =
+        host_backend_->CarryTabsForRebind(*request.old_host,
+                                          prepared.host->handle);
+    if (!carried || carried->source_host != *request.old_host ||
+        carried->target_host != prepared.host->handle ||
+        carried->carried_tabs != carried->source_tabs ||
+        carried->carried_splits != carried->source_splits) {
+      host_backend_->RetireHost(prepared.host->handle);
+      RebindSpaceProfileResult failed;
+      failed.status = Status::kHostPreparationFailed;
+      FinishRebind(generation, std::move(failed));
+      return;
+    }
+  }
+  std::optional<SpaceFolderCopyReceipt> folder_copy;
+  if (request.move_saved_folder) {
+    folder_copy = favorite_backend_->CopySpaceFolderToProfile(
+        request.space_id, request.old_profile_key, request.new_profile_key);
+    if (!folder_copy || folder_copy->space_id != request.space_id ||
+        folder_copy->source_profile_key != request.old_profile_key ||
+        folder_copy->target_profile_key != request.new_profile_key ||
+        folder_copy->copied_nodes != folder_copy->source_nodes) {
+      if (folder_copy &&
+          !favorite_backend_->UndoSpaceFolderCopy(*folder_copy)) {
+        LOG(ERROR) << "tangent-diag: rebind could not remove its partial "
+                      "saved-folder copy space="
+                   << request.space_id.value();
+      }
+      host_backend_->RetireHost(prepared.host->handle);
+      RebindSpaceProfileResult failed;
+      failed.status = Status::kPersistenceFailed;
+      FinishRebind(generation, std::move(failed));
+      return;
+    }
+  }
+  // Every exit below that keeps the old binding abandons the candidate.
+  auto abandon_candidate = [&] {
+    if (folder_copy && !favorite_backend_->UndoSpaceFolderCopy(*folder_copy)) {
+      // The copy sits in a profile the space is not bound to: inert data,
+      // never a second authority, and the next move's preflight refuses it.
+      LOG(ERROR) << "tangent-diag: rebind could not undo its saved-folder "
+                    "copy space="
+                 << request.space_id.value();
+    }
+    host_backend_->RetireHost(prepared.host->handle);
+  };
+
   std::optional<std::vector<PeekPlacementEffectReceipt>> parked =
       ParkPeekOverlays(request.affected_viewports);
   if (!parked) {
-    host_backend_->RetireHost(prepared.host->handle);
+    abandon_candidate();
     RebindSpaceProfileResult failed;
     failed.status = Status::kPresentationFailed;
     FinishRebind(generation, std::move(failed));
@@ -1286,7 +1392,7 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
       projection_sink_->PersistCatalogMutation(durable_candidate.Snapshot()) !=
           CatalogPersistOutcome::kCommitted) {
     RestoreParkedPeeksOrDegrade(*parked);
-    host_backend_->RetireHost(prepared.host->handle);
+    abandon_candidate();
     RebindSpaceProfileResult failed;
     failed.status = durable_status == Status::kOk ? Status::kPersistenceFailed
                                                   : durable_status;
@@ -1360,7 +1466,7 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
                                            /*landing_presented=*/true,
                                            /*native_verified=*/detached});
     }
-    host_backend_->RetireHost(prepared.host->handle);
+    abandon_candidate();
     FinishRebind(generation, std::move(failed));
     return;
   }
@@ -1376,6 +1482,16 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
     } else {
       QuarantineHostUntilVerified(*request.old_host, unverified);
     }
+  }
+  // Preflighted above in this same task, so this cannot fail; if it ever
+  // did, the old folder sits in a profile the space no longer binds: inert
+  // data, never a second authority.
+  if (request.move_saved_folder &&
+      !favorite_backend_->RemoveSpaceFolder(request.space_id,
+                                            request.old_profile_key)) {
+    LOG(ERROR) << "tangent-diag: preflighted saved-folder removal after a "
+                  "rebind failed space="
+               << request.space_id.value();
   }
   FinishRebind(generation, std::move(result));
 }

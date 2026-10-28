@@ -432,9 +432,14 @@ void SpaceRegistry::OnProfileMarkedForPermanentDeletion(Profile* profile) {
   // the keep-alive drops they may not be.
   TangentWorkspaceService::GetInstance()->RetirePeeksForProfile(deleted_key);
 
-  // The user deleted the profile from Chrome's own UI: release our pin so the
-  // deletion proceeds.
-  profile_keep_alives_.erase(deleted_key);
+  // The pin is NOT released here. A rebind moves each space out of the
+  // deleted profile, saved folder included, and that folder is read from this
+  // profile's BookmarkModel; the pin keeps the Profile alive until the last
+  // space bound to it has moved, when UpdateProfileKeepAlives drops it
+  // because no space references the key. Chromium's deletion does not wait on
+  // this pin: it only delays destroying the Profile object. The deletion flow
+  // has already closed this profile's windows, space hosts included, so the
+  // spaces move without their open tabs.
 
   // Profile-deletion rebind (docs/tab-model.md, "Profile binding and
   // lifetime"): spaces still bound to the deleted key re-bind to the default

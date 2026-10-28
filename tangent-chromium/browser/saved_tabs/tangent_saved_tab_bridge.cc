@@ -517,6 +517,86 @@ bool TangentSavedTabBridge::RemoveSpaceFolder(const base::Uuid& space_id) {
   return LookupSpaceFolder(space_id).state == LookupState::kAbsent;
 }
 
+bool TangentSavedTabBridge::CanCopySpaceFolderTo(
+    const TangentSavedTabBridge& target,
+    const base::Uuid& space_id) const {
+  if (&target == this || !CanRemoveSpaceFolder(space_id) || !target.ready() ||
+      !target.model_ || target.LookupRoot().state == LookupState::kConflict ||
+      target.LookupSpaceFolder(space_id).state != LookupState::kAbsent) {
+    return false;
+  }
+  const FolderLookup source = LookupSpaceFolder(space_id);
+  if (source.state == LookupState::kAbsent) {
+    return true;
+  }
+  std::vector<TraversedBookmarkNode> nodes;
+  if (!CollectSubtreeDepthFirst(source.node, /*include_root=*/true,
+                                /*first_depth=*/0, &nodes)) {
+    return false;
+  }
+  return std::ranges::none_of(nodes, [&](const TraversedBookmarkNode& node) {
+    return target.model_->GetNodeByUuid(
+        node.node->uuid(),
+        bookmarks::BookmarkModel::NodeTypeForUuidLookup::kLocalOrSyncableNodes);
+  });
+}
+
+std::optional<TangentSavedTabBridge::SpaceFolderCopyCounts>
+TangentSavedTabBridge::CopySpaceFolderTo(TangentSavedTabBridge& target,
+                                         const base::Uuid& space_id) const {
+  if (!CanCopySpaceFolderTo(target, space_id)) {
+    return std::nullopt;
+  }
+  const FolderLookup source = LookupSpaceFolder(space_id);
+  if (source.state == LookupState::kAbsent) {
+    return SpaceFolderCopyCounts{};
+  }
+  std::vector<TraversedBookmarkNode> nodes;
+  if (!CollectSubtreeDepthFirst(source.node, /*include_root=*/true,
+                                /*first_depth=*/0, &nodes)) {
+    return std::nullopt;
+  }
+  base::AutoReset<bool> internal_copy(&target.bookmark_mutation_in_progress_,
+                                      true);
+  const bookmarks::BookmarkNode* target_root = target.EnsureRoot();
+  if (!target_root) {
+    return std::nullopt;
+  }
+  // Depth-first pre-order: a node's copied parent is the last copy made one
+  // level up, and it appends after the siblings already copied.
+  std::vector<const bookmarks::BookmarkNode*> copied_parents;
+  for (const TraversedBookmarkNode& node : nodes) {
+    copied_parents.resize(static_cast<size_t>(node.depth));
+    const bookmarks::BookmarkNode* parent =
+        node.depth == 0 ? target_root : copied_parents.back();
+    const size_t index = parent->children().size();
+    const bookmarks::BookmarkNode* copy =
+        node.node->is_folder()
+            ? target.model_->AddFolder(parent, index, node.node->GetTitle(),
+                                       node.node->GetMetaInfoMap(),
+                                       node.node->date_added(),
+                                       node.node->uuid())
+            : target.model_->AddURL(parent, index, node.node->GetTitle(),
+                                    node.node->url(),
+                                    node.node->GetMetaInfoMap(),
+                                    node.node->date_added(),
+                                    node.node->uuid());
+    if (!copy) {
+      break;
+    }
+    copied_parents.push_back(copy);
+  }
+  SpaceFolderCopyCounts counts{nodes.size(), 0};
+  const FolderLookup copied = target.LookupSpaceFolder(space_id);
+  std::vector<TraversedBookmarkNode> copied_nodes;
+  if (copied.state == LookupState::kFound &&
+      CollectSubtreeDepthFirst(copied.node, /*include_root=*/true,
+                               /*first_depth=*/0, &copied_nodes)) {
+    counts.copied_nodes = copied_nodes.size();
+  }
+  return counts;
+}
+
 bool TangentSavedTabBridge::ReorderFavorite(const base::Uuid& saved_id,
                                             size_t to_index) {
   if (!ready() || !saved_id.is_valid() || !model_) {
