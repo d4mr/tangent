@@ -231,7 +231,9 @@ fn swipe_decision(inputs: SwipeDecisionInputs) -> SwipeAction {
                 SwipeAction::Arm
             }
         }
-        gpui::TouchPhase::Ended => {
+        // The host transport has no separate cancel (kind 6 is "ended or
+        // cancelled"), so a cancelled touch releases exactly like an ended one.
+        gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => {
             if inputs.dragging {
                 SwipeAction::Release { disarm: true }
             } else {
@@ -285,7 +287,7 @@ impl BrowserFrame {
     /// decide what it means.
     pub(super) fn handle_space_swipe_scroll(
         &mut self,
-        event: &gpui::ScrollWheelEvent,
+        event: &gpui::ScrollEvent,
         cx: &mut Context<Self>,
     ) {
         let (library_open, fullscreen, momentum) = {
@@ -648,10 +650,8 @@ impl BrowserFrame {
         let cancel = {
             let active = self.state.borrow().active_space_id;
             let cell = self.swipe_ui.borrow();
-            match cell.as_ref() {
-                Some(swipe) => active != Some(swipe.anchor) && active != swipe.committed,
-                None => return None,
-            }
+            let swipe = cell.as_ref()?;
+            active != Some(swipe.anchor) && active != swipe.committed
         };
         if cancel {
             self.clear_space_swipe();

@@ -8,7 +8,7 @@
 //! creating an NSWindow.
 
 use std::cell::{Cell, RefCell};
-use std::ffi::c_void;
+use std::ffi::{OsString, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -16,10 +16,10 @@ use std::sync::Arc;
 
 use futures::channel::oneshot;
 use gpui::{
-    Action, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle, ForegroundExecutor,
-    Keymap, Menu, MenuItem, PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Result, Task, ThermalState,
-    WindowAppearance, WindowParams,
+    Action, ActivityGuard, AnyWindowHandle, BackgroundExecutor, ClipboardItem, CursorStyle,
+    ForegroundExecutor, Keymap, Menu, MenuItem, PathPromptOptions, Platform, PlatformDisplay,
+    PlatformInfo, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
+    PlatformWindow, Result, Task, ThermalState, WindowAppearance, WindowParams,
 };
 use gpui_macos::MacPlatform;
 use gpui_wgpu::GpuContext;
@@ -58,6 +58,10 @@ impl TangentPlatform {
 }
 
 impl Platform for TangentPlatform {
+    fn platform_info(&self) -> PlatformInfo {
+        self.mac.platform_info()
+    }
+
     fn background_executor(&self) -> BackgroundExecutor {
         self.mac.background_executor()
     }
@@ -80,7 +84,7 @@ impl Platform for TangentPlatform {
         log::warn!("TangentPlatform::quit ignored; the host application owns process lifetime");
     }
 
-    fn restart(&self, _binary_path: Option<PathBuf>) {
+    fn restart(&self, _binary_path: Option<PathBuf>, _arguments: Vec<OsString>) {
         log::warn!("TangentPlatform::restart ignored; the host application owns process lifetime");
     }
 
@@ -98,6 +102,10 @@ impl Platform for TangentPlatform {
 
     fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>> {
         self.mac.primary_display()
+    }
+
+    fn on_displays_changed(&self, callback: Box<dyn FnMut()>) {
+        self.mac.on_displays_changed(callback)
     }
 
     fn active_window(&self) -> Option<AnyWindowHandle> {
@@ -171,7 +179,7 @@ impl Platform for TangentPlatform {
         self.mac.open_with_system(path)
     }
 
-    fn on_quit(&self, callback: Box<dyn FnMut()>) {
+    fn on_quit(&self, callback: Box<dyn FnMut() -> bool>) {
         self.mac.on_quit(callback)
     }
 
@@ -179,8 +187,16 @@ impl Platform for TangentPlatform {
         self.mac.on_reopen(callback)
     }
 
+    fn on_system_sleep(&self, callback: Box<dyn FnMut()>) {
+        self.mac.on_system_sleep(callback)
+    }
+
     fn on_system_wake(&self, callback: Box<dyn FnMut()>) {
         self.mac.on_system_wake(callback)
+    }
+
+    fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>> {
+        self.mac.prevent_idle_sleep(reason)
     }
 
     fn set_menus(&self, _menus: Vec<Menu>, _keymap: &Keymap) {

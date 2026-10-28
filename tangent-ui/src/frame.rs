@@ -2918,7 +2918,7 @@ impl Render for BrowserFrame {
                     .when(sidebar_autohide, |el| {
                         el.border_r_1().border_color(theme.border)
                     })
-                    .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
+                    .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                         this.handle_space_swipe_scroll(event, cx);
                     }))
                     // Slide, never squish: the outer div above

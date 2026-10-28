@@ -175,6 +175,30 @@ unsafe fn copy_png(ptr: *const u8, len: usize) -> Option<std::sync::Arc<Vec<u8>>
         .then(|| std::sync::Arc::new(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()))
 }
 
+/// Wrap a captured IOSurface in a CVPixelBuffer for gpui's surface element.
+/// The buffer retains the surface, so the host's borrow may end after this.
+fn pixel_buffer_over_io_surface(
+    surface: &objc2_io_surface::IOSurfaceRef,
+) -> Option<objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>> {
+    let mut buffer = std::ptr::null_mut();
+    // SAFETY: `surface` is live and `buffer` is a valid out-pointer.
+    let status = unsafe {
+        objc2_core_video::CVPixelBufferCreateWithIOSurface(
+            None,
+            surface,
+            None,
+            std::ptr::NonNull::from(&mut buffer),
+        )
+    };
+    if status != objc2_core_video::kCVReturnSuccess {
+        log::warn!("CVPixelBufferCreateWithIOSurface failed: {status}");
+        return None;
+    }
+    // SAFETY: a successful Create call hands over a +1 reference.
+    std::ptr::NonNull::new(buffer)
+        .map(|buffer| unsafe { objc2_core_foundation::CFRetained::from_raw(buffer) })
+}
+
 /// A per-window state setter: panic firewall, handle validation, the
 /// `borrow_mut` scope, and the trailing repaint are generated — none of them
 /// can be forgotten or misnamed. The body receives `&mut WindowState` and
@@ -1795,7 +1819,7 @@ pub unsafe extern "C" fn tangent_gpui_window_set_appearance(handle: *mut c_void,
 /// tick / fingers-down trackpad update), 4 = exited, 5 = scroll gesture began
 /// (fingers down), 6 = scroll gesture ended/cancelled (fingers lifted),
 /// 7 = momentum scroll update (system-generated fling tick). Kinds 5/6/7
-/// dispatch the same ScrollWheelEvent as 3 with touch_phase
+/// dispatch the same ScrollEvent as 3 with touch_phase
 /// Started/Ended/Moved; kind 7 additionally raises the
 /// `WindowState::scroll_is_momentum` side-channel for the dispatch.
 /// Modifier bits: 1 = control, 2 = alt, 4 = shift, 8 = command, 16 = function.
@@ -1859,7 +1883,7 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
                     // never spans the dispatch (see
                     // WindowState::scroll_is_momentum).
                     handle.state.borrow_mut().scroll_is_momentum = kind == 7;
-                    gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
                         position,
                         delta: gpui::ScrollDelta::Pixels(gpui::point(
                             gpui::px(delta_x as f32),
@@ -1867,6 +1891,7 @@ pub unsafe extern "C" fn tangent_gpui_window_handle_mouse(
                         )),
                         modifiers,
                         touch_phase,
+                        source: gpui::ScrollSource::Pointer,
                     })
                 }
                 4 => {
@@ -2039,26 +2064,11 @@ ffi_window_setter! {
     /// blur. `io_surface` is a borrowed IOSurfaceRef, retained here for as long as
     /// the frame is displayed; null clears the frame when capture stops.
     fn tangent_gpui_window_set_content_frame(io_surface: *mut c_void) => |state| {
-        use core_foundation::base::TCFType;
-
-        let frame = if io_surface.is_null() {
-            None
-        } else {
-            // core-video 0.5's from_io_surface takes the deprecated
-            // io-surface crate's wrapper type; wrap_under_get_rule also
-            // provides the retain the borrowed host reference needs.
-            #[allow(deprecated)]
-            let surface = unsafe {
-                io_surface::IOSurface::wrap_under_get_rule(io_surface as io_surface::IOSurfaceRef)
-            };
-            match core_video::pixel_buffer::CVPixelBuffer::from_io_surface(&surface, None) {
-                Ok(buffer) => Some(buffer),
-                Err(status) => {
-                    log::warn!("CVPixelBufferCreateWithIOSurface failed: {status}");
-                    None
-                }
-            }
-        };
+        let frame = std::ptr::NonNull::new(io_surface.cast::<objc2_io_surface::IOSurfaceRef>())
+            .and_then(|surface| {
+                // SAFETY: the host passes a live IOSurfaceRef borrowed for this call.
+                pixel_buffer_over_io_surface(unsafe { surface.as_ref() })
+            });
         // Dedup the idle case: repeated null pushes while nothing is shown.
         if frame.is_none() && state.content_frame.is_none() {
             return;

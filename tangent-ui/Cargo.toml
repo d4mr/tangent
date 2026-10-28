@@ -2,7 +2,7 @@
 name = "tangent-ui"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.95.0"
+rust-version = "1.98.1"
 publish = false
 license = "MIT"
 repository = "https://github.com/d4mr/tangent"
@@ -15,12 +15,9 @@ name = "tangent_ui"
 
 [dependencies]
 gpui = { path = "../gpui-fork/crates/gpui" }
-gpui-component = { path = "../gpui-component/crates/ui" }
+gpui-component = { path = "../gpui-component/crates/component" }
 gpui_macos = { path = "../gpui-fork/crates/gpui_macos", features = ["font-kit", "runtime_shaders"] }
 gpui_wgpu = { path = "../gpui-fork/crates/gpui_wgpu" }
-# Same version gpui_wgpu resolves; used to bootstrap a Metal-backed instance
-# (upstream only requests VULKAN|GL — it backs Linux/web there).
-wgpu = "29.0.4"
 raw-window-handle = "0.6"
 anyhow = "1"
 futures = "0.3"
@@ -35,9 +32,9 @@ uuid = { version = "1", features = ["v4"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 # Captured web-content frames arrive over FFI as IOSurfaceRefs and are wrapped
 # into CVPixelBuffers for gpui's surface element. Versions track gpui-fork.
-core-video = "0.5.2"
-io-surface = "0.16"
-core-foundation = "0.10"
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFBase"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["std", "CVBase", "CVBuffer", "CVImageBuffer", "CVPixelBuffer", "CVPixelBufferIOSurface", "CVReturn", "objc2-io-surface"] }
+objc2-io-surface = { version = "=0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "objc2-core-foundation"] }
 
 # macOS 26+/27 dyld rejects dylibs whose LC_SYMTAB string pool is not 8-byte
 # aligned ("mis-aligned LINKEDIT string pool"). Cargo's release default

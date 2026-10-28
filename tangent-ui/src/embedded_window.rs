@@ -16,9 +16,10 @@ use gpui::{
     AnyWindowHandle, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
     Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, point, px, size,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowParams, WindowVisibility,
+    point, px, size,
 };
-use gpui_wgpu::{GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_wgpu::{GpuContext, WgpuContext, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 use raw_window_handle as rwh;
 use raw_window_handle::HasWindowHandle;
 
@@ -163,6 +164,8 @@ impl EmbeddedWindowInner {
                 callback(RequestFrameOptions {
                     require_presentation: retry,
                     force_render: retry,
+                    signal_at: None,
+                    signal_source: gpui::FrameRequestSource::NativeCallback,
                 });
             }));
             match result {
@@ -513,6 +516,12 @@ impl PlatformWindow for TangentEmbeddedWindow {
         self.inner.state.borrow().is_active
     }
 
+    fn visibility(&self) -> WindowVisibility {
+        // The host owns occlusion and drives every frame through `fire_frame`,
+        // so from GPUI's side the embedded surface is always presentable.
+        WindowVisibility::Visible
+    }
+
     fn is_hovered(&self) -> bool {
         self.inner.state.borrow().is_hovered
     }
@@ -549,6 +558,10 @@ impl PlatformWindow for TangentEmbeddedWindow {
         self.inner.callbacks.borrow_mut().active_status_change = Some(callback);
     }
 
+    fn on_visibility_change(&self, _callback: Box<dyn FnMut(WindowVisibility)>) {
+        // `visibility` is constant; there is never a change to report.
+    }
+
     fn on_hover_status_change(&self, callback: Box<dyn FnMut(bool)>) {
         self.inner.callbacks.borrow_mut().hover_status_change = Some(callback);
     }
@@ -559,6 +572,10 @@ impl PlatformWindow for TangentEmbeddedWindow {
 
     fn on_moved(&self, callback: Box<dyn FnMut()>) {
         self.inner.callbacks.borrow_mut().moved = Some(callback);
+    }
+
+    fn on_display_changed(&self, _callback: Box<dyn FnMut()>) {
+        // `display` is fixed when the window opens; it never changes.
     }
 
     fn on_should_close(&self, callback: Box<dyn FnMut() -> bool>) {
@@ -620,7 +637,7 @@ impl PlatformWindow for TangentEmbeddedWindow {
     }
 
     fn gpu_specs(&self) -> Option<GpuSpecs> {
-        Some(self.inner.state.borrow().renderer.gpu_specs())
+        self.inner.state.borrow().renderer.gpu_specs()
     }
 
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}

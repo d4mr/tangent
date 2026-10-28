@@ -8,8 +8,9 @@ use std::ffi::{c_char, c_void};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use core_video::pixel_buffer::CVPixelBuffer;
 use gpui::{Pixels, Point, px};
+use objc2_core_foundation::CFRetained;
+use objc2_core_video::CVPixelBuffer;
 use serde::ser::{Serialize, SerializeStruct, Serializer};
 use uuid::Uuid;
 
@@ -903,7 +904,7 @@ pub struct WindowState {
     /// Latest captured web-content frame (IOSurface-backed CVPixelBuffer),
     /// streamed by the host while a glass overlay needs live page pixels to
     /// blur. `None` whenever capture is idle.
-    pub content_frame: Option<CVPixelBuffer>,
+    pub content_frame: Option<CFRetained<CVPixelBuffer>>,
     pub user_data: *mut c_void,
     pub event_callback: Option<EventCallback>,
     pub content_bounds_callback: Option<ContentBoundsCallback>,

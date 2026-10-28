@@ -1271,7 +1271,7 @@ impl BrowserFrame {
             // The picker is modal over the rail. In particular, consume
             // horizontal trackpad deltas here so they cannot bubble into the
             // sidebar's space-swipe listener underneath.
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(
                 components::menu_surface(theme)
                     .absolute()
