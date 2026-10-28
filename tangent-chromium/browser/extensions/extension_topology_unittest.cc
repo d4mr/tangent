@@ -4,6 +4,7 @@
 #include "tangent/browser/extensions/extension_topology.h"
 
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -21,6 +22,7 @@
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
+#include "tangent/browser/extensions/tab_list_mutation.h"
 #include "tangent/browser/tabs/tangent_tab_id.h"
 
 namespace tangent {
@@ -977,20 +979,24 @@ TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
   EXPECT_EQ(with_favorite->active_tab, favorite_tab->extension_tab_id);
   EXPECT_EQ(favorite_tab->index, 1u);
   EXPECT_TRUE(favorite_tab->active);
+  // The appended favorite's physical owner is the favorites host: every
+  // topology edit is refused, only activation, close and discard pass.
   std::string topology_error;
-  for (const std::string& operation :
-       {"duplicate", "move", "group", "ungroup", "pin", "highlight"}) {
+  for (const TabListMutation mutation :
+       {TabListMutation::kDuplicateTab, TabListMutation::kMoveTab,
+        TabListMutation::kAddTabsToGroup, TabListMutation::kUngroup,
+        TabListMutation::kPinTab, TabListMutation::kHighlightMany}) {
     topology_error.clear();
-    EXPECT_TRUE(
-        TangentExtensionApi::IsUnsupportedFavoriteTopologyMutation(
-            *favorite_tab, operation, &topology_error));
+    EXPECT_TRUE(TangentExtensionApi::IsRejectedTopologyMutation(
+        *favorite_tab, mutation, /*tab_is_displayed=*/true, &topology_error));
     EXPECT_FALSE(topology_error.empty());
   }
   const std::optional<LogicalTabSnapshot> space_tab =
       topology_->TabForContents(host_tab);
   ASSERT_TRUE(space_tab);
-  EXPECT_FALSE(TangentExtensionApi::IsUnsupportedFavoriteTopologyMutation(
-      *space_tab, "move", &topology_error));
+  EXPECT_FALSE(TangentExtensionApi::IsRejectedTopologyMutation(
+      *space_tab, TabListMutation::kMoveTab, /*tab_is_displayed=*/false,
+      &topology_error));
   EXPECT_GE(CountEvents(Kind::kTabCreated), 1u);
   EXPECT_GE(CountEvents(Kind::kTabActivated), 1u);
 
@@ -1008,63 +1014,82 @@ TEST_F(ExtensionTopologyTest, DisplayedFavoriteAppendsAsActiveTab) {
   EXPECT_GE(CountEvents(Kind::kTabRemoved), 1u);
 }
 
-TEST_F(ExtensionTopologyTest, AuditThreeOperationClassificationIsExhaustive) {
-  const SpaceUuid space = NewSpaceUuid();
-  content::WebContents* space_contents = CreateWebContents();
-  content::WebContents* favorite_contents = CreateWebContents();
-  DerivedWindowState& state = AddSpaceForTesting(space);
-  AddTab(state, space_contents);
-  AddTab(state, favorite_contents);
-  state.tabs.back().is_favorite = true;
-  state.active_index = 1;
-  topology_->EmitDiffs();
-
-  const std::optional<LogicalTabSnapshot> space_tab =
-      topology_->TabForContents(space_contents);
-  const std::optional<LogicalTabSnapshot> favorite_tab =
-      topology_->TabForContents(favorite_contents);
-  ASSERT_TRUE(space_tab);
-  ASSERT_TRUE(favorite_tab);
-
-  struct ClassificationCase {
-    ExtensionTabOperation operation;
-    ExtensionOperationDisposition space_disposition;
-    ExtensionOperationDisposition favorite_disposition;
+// The one classification every mutation of a Tangent logical Browser's tab list
+// passes through. The table lists every TabListMutation for every owner; a new
+// enum entry without a row here fails the size check.
+TEST(TabListMutationClassificationTest, EveryMutationHasOneVerdictPerOwner) {
+  using enum TabListMutation;
+  constexpr TabListDisposition D = TabListDisposition::kDelegate;
+  constexpr TabListDisposition T = TabListDisposition::kTranslate;
+  constexpr TabListDisposition R = TabListDisposition::kRefuse;
+  struct Row {
+    TabListMutation mutation;
+    TabListDisposition space;
+    TabListDisposition space_displayed;
+    TabListDisposition favorite;
   };
-  constexpr ClassificationCase kCases[] = {
-      {ExtensionTabOperation::kDuplicate,
-       ExtensionOperationDisposition::kDelegate,
-       ExtensionOperationDisposition::kExplicitFailure},
-      {ExtensionTabOperation::kMove,
-       ExtensionOperationDisposition::kTranslate,
-       ExtensionOperationDisposition::kExplicitFailure},
-      {ExtensionTabOperation::kGroup,
-       ExtensionOperationDisposition::kDelegate,
-       ExtensionOperationDisposition::kExplicitFailure},
-      {ExtensionTabOperation::kUngroup,
-       ExtensionOperationDisposition::kDelegate,
-       ExtensionOperationDisposition::kExplicitFailure},
-      {ExtensionTabOperation::kReload,
-       ExtensionOperationDisposition::kDelegate,
-       ExtensionOperationDisposition::kDelegate},
-      {ExtensionTabOperation::kExecuteScriptEligibility,
-       ExtensionOperationDisposition::kDelegate,
-       ExtensionOperationDisposition::kDelegate},
-      {ExtensionTabOperation::kPin,
-       ExtensionOperationDisposition::kDelegate,
-       ExtensionOperationDisposition::kExplicitFailure},
-      {ExtensionTabOperation::kHighlight,
-       ExtensionOperationDisposition::kDelegate,
-       ExtensionOperationDisposition::kExplicitFailure},
+  constexpr Row kRows[] = {
+      {kActivateTab, T, T, T},
+      {kOpenBackgroundTab, D, D, R},
+      {kOpenForegroundTab, T, T, R},
+      {kSetOpenerForTab, D, D, R},
+      {kInsertWebContents, R, R, R},
+      {kDiscardTab, D, R, D},
+      {kDuplicateTab, T, T, R},
+      {kHighlightActiveOnly, T, T, T},
+      {kHighlightMany, R, R, R},
+      {kMoveTab, D, D, R},
+      {kCloseTab, D, D, D},
+      {kDetachWebContents, R, R, R},
+      {kPinTab, D, D, R},
+      {kUnpinTab, D, D, R},
+      {kCreateTabGroup, R, R, R},
+      {kSetTabGroupVisualData, R, R, R},
+      {kAddTabsToGroup, R, R, R},
+      {kUngroup, R, R, R},
+      {kMoveGroupTo, R, R, R},
+      {kMoveTabGroupToWindow, R, R, R},
+      {kCreateSplit, R, R, R},
+      {kUnsplit, R, R, R},
+      {kMoveTabToWindow, T, T, R},
   };
-
-  for (const ClassificationCase& test : kCases) {
-    EXPECT_EQ(TangentExtensionApi::ClassifyTabOperation(*space_tab,
-                                                        test.operation),
-              test.space_disposition);
-    EXPECT_EQ(TangentExtensionApi::ClassifyTabOperation(*favorite_tab,
-                                                        test.operation),
-              test.favorite_disposition);
+  static_assert(std::size(kRows) ==
+                static_cast<size_t>(TabListMutation::kMoveTabToWindow) + 1);
+  for (size_t i = 0; i < std::size(kRows); ++i) {
+    const Row& row = kRows[i];
+    ASSERT_EQ(static_cast<size_t>(row.mutation), i) << "rows out of order";
+    EXPECT_EQ(ClassifyTabListMutation(TabListOwner::kSpaceHost, row.mutation,
+                                      /*tab_is_displayed=*/false)
+                  .disposition,
+              row.space)
+        << i;
+    EXPECT_EQ(ClassifyTabListMutation(TabListOwner::kSpaceHost, row.mutation,
+                                      /*tab_is_displayed=*/true)
+                  .disposition,
+              row.space_displayed)
+        << i;
+    // A favorite is only extension-visible while displayed, except that a
+    // discard of an undisplayed instance is a plain page-lifecycle edit.
+    const bool favorite_displayed = row.mutation != kDiscardTab;
+    EXPECT_EQ(ClassifyTabListMutation(TabListOwner::kFavoritesHost,
+                                      row.mutation, favorite_displayed)
+                  .disposition,
+              row.favorite)
+        << i;
+    // A Peek belongs to the workspace Peek transaction: nothing passes.
+    const TabListVerdict peek = ClassifyTabListMutation(
+        TabListOwner::kPeekHost, row.mutation, /*tab_is_displayed=*/false);
+    EXPECT_EQ(peek.disposition, R) << i;
+    EXPECT_FALSE(peek.refusal.empty()) << i;
+    for (const TabListOwner owner :
+         {TabListOwner::kSpaceHost, TabListOwner::kFavoritesHost}) {
+      for (const bool displayed : {false, true}) {
+        const TabListVerdict verdict =
+            ClassifyTabListMutation(owner, row.mutation, displayed);
+        // A refusal always explains itself; nothing else carries one.
+        EXPECT_EQ(verdict.disposition == R, !verdict.refusal.empty()) << i;
+      }
+    }
   }
 }
 

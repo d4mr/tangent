@@ -18,28 +18,28 @@ REQUIRED = {
     "hostless-space enumeration": ("CreateAllWindowValues(", None),
     "hostless tabs.create materialization": ("MaterializeLogicalWindow(", None),
     "favorite duplicate rejection": (
-        "ShouldRejectFavoriteTopologyMutation(",
-        '"duplicate"',
+        "ShouldRejectTopologyMutation(",
+        "TabListMutation::kDuplicateTab",
     ),
     "favorite pin rejection": (
-        "ShouldRejectFavoriteTopologyMutation(",
-        '"pin"',
+        "ShouldRejectTopologyMutation(",
+        "TabListMutation::kPinTab",
     ),
     "favorite highlight rejection": (
-        "ShouldRejectFavoriteTopologyMutation(",
-        '"highlight"',
+        "ShouldRejectTopologyMutation(",
+        "TabListMutation::kHighlightActiveOnly",
     ),
     "favorite move rejection": (
-        "ShouldRejectFavoriteTopologyMutation(",
-        '"move"',
+        "ShouldRejectTopologyMutation(",
+        "TabListMutation::kMoveTab",
     ),
     "favorite group rejection": (
-        "ShouldRejectFavoriteTopologyMutation(",
-        '"group"',
+        "ShouldRejectTopologyMutation(",
+        "TabListMutation::kAddTabsToGroup",
     ),
     "favorite ungroup rejection": (
-        "ShouldRejectFavoriteTopologyMutation(",
-        '"ungroup"',
+        "ShouldRejectTopologyMutation(",
+        "TabListMutation::kUngroup",
     ),
 }
 
@@ -97,7 +97,7 @@ def self_test():
     without_favorite_guards = [
         replacement
         for replacement in passing
-        if "ShouldRejectFavoriteTopologyMutation" not in replacement
+        if "ShouldRejectTopologyMutation" not in replacement
     ]
     missing = missing_gateways(without_favorite_guards)
     favorite_labels = sorted(

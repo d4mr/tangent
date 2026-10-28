@@ -63,6 +63,7 @@
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
@@ -102,6 +103,7 @@
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "tangent/browser/extensions/extension_api_adapter.h"
+#include "tangent/browser/extensions/tab_list_mutation.h"
 #include "tangent/browser/extensions/extension_topology.h"
 #include "tangent/browser/saved_tabs/tangent_saved_tab_bridge.h"
 #include "tangent/browser/spaces/space_registry.h"
@@ -1384,9 +1386,8 @@ IN_PROC_BROWSER_TEST_F(
                         displayed_tab, host),
             nullptr);
 
-  // This is the exact tabs.highlight/tabs.update(highlighted) mutation
-  // gateway for an ordinary Tangent logical tab. It always makes the active
-  // tab the anchor, even while constructing a nontrivial multi-selection.
+  // Extensions cannot build a multi-selection on a host: the tab-list
+  // gateway (tabs.highlight's mutation path) refuses it and changes nothing.
   TabStripModel *model = host->tab_strip_model();
   TabListInterface *tab_list = TabListInterface::From(host);
   ASSERT_NE(tab_list, nullptr);
@@ -1396,8 +1397,21 @@ IN_PROC_BROWSER_TEST_F(
   for (tabs::TabInterface *tab : tab_list->GetAllTabs()) {
     highlighted.insert(tab->GetHandle());
   }
+  const ui::ListSelectionModel before_refusal =
+      model->selection_model().GetListSelectionModel();
   tab_list->HighlightTabs(model->GetTabAtIndex(active_index)->GetHandle(),
                           highlighted);
+  ASSERT_EQ(model->selection_model().GetListSelectionModel(), before_refusal);
+
+  // The rollback must still restore any host selection exactly, so build a
+  // nontrivial one directly on the model.
+  ui::ListSelectionModel multi_selection;
+  for (int index = 0; index < model->count(); ++index) {
+    multi_selection.AddIndexToSelection(static_cast<size_t>(index));
+  }
+  multi_selection.set_active(static_cast<size_t>(active_index));
+  multi_selection.set_anchor(static_cast<size_t>(active_index));
+  model->SetSelectionFromModel(multi_selection);
   const ui::ListSelectionModel selection_receipt =
       model->selection_model().GetListSelectionModel();
   ASSERT_EQ(selection_receipt.size(), 3u);
@@ -1967,13 +1981,21 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   const int extension_tab_id =
       TangentExtensionApi::LogicalTabId(favorite_contents);
   ASSERT_GT(extension_tab_id, 0);
-  for (const std::string &operation : {"pin", "highlight"}) {
+  for (const TabListMutation mutation :
+       {TabListMutation::kPinTab, TabListMutation::kDuplicateTab,
+        TabListMutation::kMoveTab, TabListMutation::kAddTabsToGroup}) {
     std::string error;
-    EXPECT_TRUE(TangentExtensionApi::ShouldRejectFavoriteTopologyMutation(
+    EXPECT_TRUE(TangentExtensionApi::ShouldRejectTopologyMutation(
         extension_tab_id, browser()->GetProfile(),
-        /*include_incognito=*/false, operation, &error));
+        /*include_incognito=*/false, mutation, &error));
     EXPECT_FALSE(error.empty());
   }
+  // Highlighting only the favorite is its activation, which favorites allow.
+  std::string highlight_error;
+  EXPECT_FALSE(TangentExtensionApi::ShouldRejectTopologyMutation(
+      extension_tab_id, browser()->GetProfile(),
+      /*include_incognito=*/false, TabListMutation::kHighlightActiveOnly,
+      &highlight_error));
   EXPECT_FALSE(favorites_host->tab_strip_model()->IsTabPinned(0));
   ExpectSystemInvariants();
 }
@@ -5162,6 +5184,193 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   // An explicit null appends.
   reorder(e, base::Value());
   EXPECT_EQ(order(), (std::vector<std::string>{d, b, a, e}));
+  ExpectSystemInvariants();
+}
+
+// every mutation an extension makes through a hidden host's tab list
+// reaches TangentTabListGateway, which delegates, translates to the
+// workspace, or refuses with an extension error. Each test below fails on a
+// tree that registers the stock TabListBridge on Tangent hosts.
+
+namespace {
+
+int LogicalIdOfHostTab(Browser *host, const std::string &tab_id) {
+  content::WebContents *contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(tab_id));
+  return contents ? TangentExtensionApi::LogicalTabId(contents) : 0;
+}
+
+std::string TangentIdOfLogicalTab(Browser *host, int logical_id) {
+  TabStripModel *model = host->tab_strip_model();
+  for (int index = 0; index < model->count(); ++index) {
+    content::WebContents *contents = model->GetWebContentsAt(index);
+    if (TangentExtensionApi::LogicalTabId(contents) == logical_id) {
+      return TangentTabId::GetOrCreate(contents).AsLowercaseString();
+    }
+  }
+  return std::string();
+}
+
+std::string GatewayRefusal(TabListMutation mutation) {
+  return std::string(ClassifyTabListMutation(TabListOwner::kSpaceHost,
+                                             mutation,
+                                             /*tab_is_displayed=*/false)
+                         .refusal);
+}
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsGroupOnSpaceHostIsRefusedWithoutGroup) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  const std::string second = AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(first);
+
+  scoped_refptr<extensions::TabsGroupFunction> group =
+      base::MakeRefCounted<extensions::TabsGroupFunction>();
+  const std::string error =
+      extensions::api_test_utils::RunFunctionAndReturnError(
+          group.get(),
+          base::StringPrintf("[{\"tabIds\":[%d,%d]}]",
+                             LogicalIdOfHostTab(host, first),
+                             LogicalIdOfHostTab(host, second)),
+          browser()->GetProfile());
+  EXPECT_EQ(error, GatewayRefusal(TabListMutation::kAddTabsToGroup));
+  EXPECT_TRUE(host->tab_strip_model()->group_model()->ListTabGroups().empty());
+  ExpectSingle(space_id, first, host);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionMultiHighlightIsRefusedThroughTheFunction) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  AddTab(host, /*foreground=*/false);
+  SelectSpace(space_id);
+  SelectTab(first);
+  content::WebContents *first_contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(first));
+  ASSERT_NE(first_contents, nullptr);
+  const ui::ListSelectionModel before =
+      host->tab_strip_model()->selection_model().GetListSelectionModel();
+
+  // tabs.highlight has no Tangent preflight: stock code calls
+  // TabListInterface::HighlightTabs and would respond with the window. The
+  // gateway's refusal must replace that response.
+  scoped_refptr<extensions::TabsHighlightFunction> highlight =
+      base::MakeRefCounted<extensions::TabsHighlightFunction>();
+  const std::string error =
+      extensions::api_test_utils::RunFunctionAndReturnError(
+          highlight.get(),
+          base::StringPrintf("[{\"windowId\":%d,\"tabs\":[0,1]}]",
+                             TangentExtensionApi::LogicalWindowId(
+                                 first_contents)),
+          browser()->GetProfile());
+  EXPECT_EQ(error, GatewayRefusal(TabListMutation::kHighlightMany));
+  EXPECT_EQ(host->tab_strip_model()->selection_model().GetListSelectionModel(),
+            before);
+  ExpectSingle(space_id, first, host);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionActiveTabsCreateIsPresentedByTheWorkspace) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(first);
+  content::WebContents *first_contents = TangentTabId::FindInModel(
+      host->tab_strip_model(), base::Uuid::ParseLowercase(first));
+  ASSERT_NE(first_contents, nullptr);
+
+  scoped_refptr<extensions::TabsCreateFunction> create =
+      base::MakeRefCounted<extensions::TabsCreateFunction>();
+  std::optional<base::Value> created =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          create.get(),
+          base::StringPrintf(
+              "[{\"windowId\":%d,\"url\":\"about:blank\",\"active\":true}]",
+              TangentExtensionApi::LogicalWindowId(first_contents)),
+          browser()->GetProfile());
+  ASSERT_TRUE(created && created->is_dict());
+  const std::optional<int> created_id = created->GetDict().FindInt("id");
+  ASSERT_TRUE(created_id);
+  const std::string created_tab = TangentIdOfLogicalTab(host, *created_id);
+  ASSERT_FALSE(created_tab.empty());
+
+  // The tab the extension was told is active is the tab the user sees.
+  base::RunLoop().RunUntilIdle();
+  ExpectSingle(space_id, created_tab, host);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionTabsDuplicateIsPresentedByTheWorkspace) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string first = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(first);
+
+  scoped_refptr<extensions::TabsDuplicateFunction> duplicate =
+      base::MakeRefCounted<extensions::TabsDuplicateFunction>();
+  std::optional<base::Value> duplicated =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          duplicate.get(),
+          base::StringPrintf("[%d]", LogicalIdOfHostTab(host, first)),
+          browser()->GetProfile());
+  ASSERT_TRUE(duplicated && duplicated->is_dict());
+  const std::optional<int> duplicate_id = duplicated->GetDict().FindInt("id");
+  ASSERT_TRUE(duplicate_id);
+  const std::string duplicate_tab = TangentIdOfLogicalTab(host, *duplicate_id);
+  ASSERT_FALSE(duplicate_tab.empty());
+  ASSERT_NE(duplicate_tab, first);
+
+  base::RunLoop().RunUntilIdle();
+  ExpectSingle(space_id, duplicate_tab, host);
+  EXPECT_EQ(host->tab_strip_model()->count(), 2);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       StockCrossWindowMoveIntoSpaceHostIsRefused) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+
+  // A non-Tangent Browser keeps the stock TabListBridge, whose cross-window
+  // move downcast the destination's tab list to TabListBridge. Into a
+  // Tangent host it must refuse before that cast and move nothing.
+  Browser *popup = BrowserForInterface(
+      CreateBrowserForPopup(browser()->GetProfile()));
+  ASSERT_NE(popup, nullptr);
+  ASSERT_FALSE(IsTangentLogicalBrowser(popup));
+  chrome::AddTabAt(popup, GURL(url::kAboutBlankURL), -1, /*foreground=*/true);
+  TabListInterface *popup_list = TabListInterface::From(popup);
+  ASSERT_NE(popup_list, nullptr);
+  const int popup_count = popup->tab_strip_model()->count();
+  const int host_count = host->tab_strip_model()->count();
+  popup_list->MoveTabToWindow(
+      popup_list->GetTab(popup_count - 1)->GetHandle(), host->GetSessionID(),
+      /*destination_index=*/0);
+  EXPECT_EQ(popup->tab_strip_model()->count(), popup_count);
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
   ExpectSystemInvariants();
 }
 

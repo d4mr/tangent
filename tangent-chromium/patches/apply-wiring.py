@@ -3077,14 +3077,13 @@ EDITS = [
         "  content::WebContents* web_contents = nullptr;\n"
         "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
         "  content::WebContents* web_contents = nullptr;\n"
-        "  if (tangent::TangentExtensionApi::"
-        "ShouldRejectFavoriteTopologyMutation(\n"
+        "  if (tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
         "          tab_id, browser_context(), include_incognito_information(),\n"
-        '          "duplicate", &error)) {\n'
+        "          tangent::TabListMutation::kDuplicateTab, &error)) {\n"
         "    return RespondNow(Error(std::move(error)));\n"
         "  }\n"
         "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
-        '"duplicate", &error',
+        "tangent::TabListMutation::kDuplicateTab, &error",
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
@@ -3099,25 +3098,27 @@ EDITS = [
         "    tab_id = *params->tab_id;\n"
         "  }\n"
         "\n"
+        "  // Tangent: refuse before tabs.update applies its first property.\n"
         "  if (params->update_properties.pinned &&\n"
-        "      tangent::TangentExtensionApi::"
-        "ShouldRejectFavoriteTopologyMutation(\n"
+        "      tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
         "          tab_id, browser_context(), include_incognito_information(),\n"
-        '          "pin", &error)) {\n'
+        "          *params->update_properties.pinned\n"
+        "              ? tangent::TabListMutation::kPinTab\n"
+        "              : tangent::TabListMutation::kUnpinTab,\n"
+        "          &error)) {\n"
         "    return RespondNow(Error(std::move(error)));\n"
         "  }\n"
         "  if (params->update_properties.highlighted &&\n"
-        "      tangent::TangentExtensionApi::"
-        "ShouldRejectFavoriteTopologyMutation(\n"
+        "      tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
         "          tab_id, browser_context(), include_incognito_information(),\n"
-        '          "highlight", &error)) {\n'
+        "          tangent::TabListMutation::kHighlightActiveOnly, &error)) {\n"
         "    return RespondNow(Error(std::move(error)));\n"
         "  }\n"
         "\n"
         "  int tab_index = -1;\n"
         "  WindowController* window = nullptr;\n"
         "  if (!tabs_internal::GetTabById(tab_id, browser_context(),\n",
-        '"highlight", &error',
+        "tangent::TabListMutation::kHighlightActiveOnly, &error",
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
@@ -3125,44 +3126,284 @@ EDITS = [
         "  if (std::optional<bool> moved =\n"
         "          tangent::TangentExtensionApi::MoveWithinLogicalWindow(\n",
         "                               std::string* error) {\n"
-        "  if (tangent::TangentExtensionApi::"
-        "ShouldRejectFavoriteTopologyMutation(\n"
-        "          tab_id, browser_context(), include_incognito_information(),"
-        ' "move",\n'
-        "          error)) {\n"
+        "  if (tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
+        "          tab_id, browser_context(), include_incognito_information(),\n"
+        "          tangent::TabListMutation::kMoveTab, error)) {\n"
         "    return false;\n"
         "  }\n"
         "  if (std::optional<bool> moved =\n"
         "          tangent::TangentExtensionApi::MoveWithinLogicalWindow(\n",
-        '"move",\n          error',
+        "tangent::TabListMutation::kMoveTab, error",
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
         "  for (int tab_id : tab_ids) {\n"
         "    WindowController* tab_window = nullptr;\n",
         "  for (int tab_id : tab_ids) {\n"
-        "    if (tangent::TangentExtensionApi::"
-        "ShouldRejectFavoriteTopologyMutation(\n"
+        "    if (tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
         "            tab_id, browser_context(), include_incognito_information(),\n"
-        '            "group", &error)) {\n'
+        "            tangent::TabListMutation::kAddTabsToGroup, &error)) {\n"
         "      return RespondNow(Error(std::move(error)));\n"
         "    }\n"
         "    WindowController* tab_window = nullptr;\n",
-        '"group", &error',
+        "tangent::TabListMutation::kAddTabsToGroup, &error",
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
         "bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {\n"
         "  WindowController* window = nullptr;\n",
         "bool TabsUngroupFunction::UngroupTab(int tab_id, std::string* error) {\n"
-        "  if (tangent::TangentExtensionApi::"
-        "ShouldRejectFavoriteTopologyMutation(\n"
+        "  if (tangent::TangentExtensionApi::ShouldRejectTopologyMutation(\n"
         "          tab_id, browser_context(), include_incognito_information(),\n"
-        '          "ungroup", error)) {\n'
+        "          tangent::TabListMutation::kUngroup, error)) {\n"
         "    return false;\n"
         "  }\n"
         "  WindowController* window = nullptr;\n",
-        '"ungroup", error',
+        "tangent::TabListMutation::kUngroup, error",
+    ),
+    # interception where extension code resolves a tab list. Every
+    # Tangent logical Browser registers TangentTabListGateway as its
+    # TabListInterface instead of the stock TabListBridge, so each mutation
+    # any tabs.*/windows.* function (current or future) makes through
+    # TabListInterface::From(host) is classified: delegated to the host
+    # model, translated to the workspace gateway, or refused with an
+    # extension error. scripts/check-extension-contract-wiring.py holds the
+    # inventory of extension call sites that reach a host another way.
+    (
+        "chrome/browser/ui/browser_window/public/browser_window_features.h",
+        "class TabListBridge;\n",
+        "class TabListBridge;\n"
+        "class TabListInterface;\n",
+        "class TabListInterface;\n",
+    ),
+    (
+        "chrome/browser/ui/browser_window/public/browser_window_features.h",
+        "  std::unique_ptr<TabListBridge> tab_list_bridge_;\n",
+        "  // Tangent: a TangentTabListGateway on Tangent logical Browsers, the\n"
+        "  // stock TabListBridge otherwise. Either registers itself as the\n"
+        "  // Browser's TabListInterface.\n"
+        "  std::unique_ptr<TabListInterface> tab_list_bridge_;\n",
+        "std::unique_ptr<TabListInterface> tab_list_bridge_;",
+    ),
+    (
+        "chrome/browser/ui/browser_window/internal/browser_window_features.cc",
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        '#include "tangent/browser/extensions/tangent_tab_list_gateway.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        "tangent/browser/extensions/tangent_tab_list_gateway.h",
+    ),
+    (
+        "chrome/browser/ui/browser_window/internal/browser_window_features.cc",
+        "  tab_list_bridge_ = std::make_unique<TabListBridge>(\n"
+        "      *tab_strip_model_, browser->GetUnownedUserDataHost());\n",
+        "  // Tangent: hidden space, favorites, Incognito-viewport and Peek hosts\n"
+        "  // expose their tab list only through the gateway.\n"
+        "  if (tangent::IsTangentLogicalBrowser(browser)) {\n"
+        "    tab_list_bridge_ = std::make_unique<tangent::TangentTabListGateway>(\n"
+        "        *browser, *tab_strip_model_, browser->GetUnownedUserDataHost());\n"
+        "  } else {\n"
+        "    tab_list_bridge_ = std::make_unique<TabListBridge>(\n"
+        "        *tab_strip_model_, browser->GetUnownedUserDataHost());\n"
+        "  }\n",
+        "std::make_unique<tangent::TangentTabListGateway>(",
+    ),
+    # The stock bridge's cross-window moves downcast the destination's tab
+    # list to TabListBridge ("the only implementation on these platforms").
+    # A Tangent destination is a TangentTabListGateway: refuse before the
+    # cast instead of inserting into a hidden host behind the workspace.
+    (
+        "chrome/browser/ui/tabs/tab_list_bridge.cc",
+        '#include "content/public/browser/web_contents.h"\n',
+        '#include "content/public/browser/web_contents.h"\n'
+        '#include "tangent/browser/extensions/tangent_tab_list_gateway.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        "tangent/browser/extensions/tangent_tab_list_gateway.h",
+    ),
+    (
+        "chrome/browser/ui/tabs/tab_list_bridge.cc",
+        "  int source_index = GetIndexOfTab(tab);\n"
+        "  CHECK_NE(source_index, tab_list::kNoTabIndex);\n"
+        "\n"
+        "  BrowserWindowInterface* target_window =\n"
+        "      GetBrowserWithSessionId(destination_window_id, tab_strip_->profile());\n"
+        "  CHECK(target_window);\n",
+        "  int source_index = GetIndexOfTab(tab);\n"
+        "  CHECK_NE(source_index, tab_list::kNoTabIndex);\n"
+        "\n"
+        "  BrowserWindowInterface* target_window =\n"
+        "      GetBrowserWithSessionId(destination_window_id, tab_strip_->profile());\n"
+        "  CHECK(target_window);\n"
+        "  if (tangent::IsTangentLogicalBrowser(target_window)) {\n"
+        "    tangent::TangentTabListGateway::RefuseForeignInsertion();\n"
+        "    return;\n"
+        "  }\n",
+        "    tangent::TangentTabListGateway::RefuseForeignInsertion();\n"
+        "    return;\n",
+    ),
+    (
+        "chrome/browser/ui/tabs/tab_list_bridge.cc",
+        "                                         int destination_index) {\n"
+        "  BrowserWindowInterface* target_window =\n"
+        "      GetBrowserWithSessionId(destination_window_id, tab_strip_->profile());\n"
+        "  CHECK(target_window);\n",
+        "                                         int destination_index) {\n"
+        "  BrowserWindowInterface* target_window =\n"
+        "      GetBrowserWithSessionId(destination_window_id, tab_strip_->profile());\n"
+        "  CHECK(target_window);\n"
+        "  if (tangent::IsTangentLogicalBrowser(target_window)) {\n"
+        "    tangent::TangentTabListGateway::RefuseForeignInsertion();\n"
+        "    return false;\n"
+        "  }\n",
+        "    tangent::TangentTabListGateway::RefuseForeignInsertion();\n"
+        "    return false;\n",
+    ),
+    # A gateway refusal is a void/nullopt return to stock code that may still
+    # report success. The refusal attaches to the extension function whose
+    # Run() is on the stack and replaces whatever that function responds, so
+    # the extension always sees Tangent's error and never a false success.
+    (
+        "extensions/browser/extension_function.h",
+        "  // Whether this function has responded.\n"
+        "  bool did_respond() const {\n",
+        "  // Tangent: records `error` as the response of the function whose Run()\n"
+        "  // is on the stack (the first refusal wins). Returns false when no\n"
+        "  // function is running, so the caller can log the refusal instead.\n"
+        "  static bool RecordEmbedderRefusal(std::string error);\n"
+        "\n"
+        "  // Whether this function has responded.\n"
+        "  bool did_respond() const {\n",
+        "static bool RecordEmbedderRefusal(std::string error);",
+    ),
+    (
+        "extensions/browser/extension_function.h",
+        "  bool did_run_ = false;\n",
+        "  bool did_run_ = false;\n"
+        "\n"
+        "  // Tangent: see RecordEmbedderRefusal().\n"
+        "  std::optional<std::string> embedder_refusal_;\n",
+        "std::optional<std::string> embedder_refusal_;",
+    ),
+    (
+        "extensions/browser/extension_function.cc",
+        '#include "base/dcheck_is_on.h"\n',
+        '#include "base/auto_reset.h"\n'
+        '#include "base/dcheck_is_on.h"\n',
+        '#include "base/auto_reset.h"\n',
+    ),
+    (
+        "extensions/browser/extension_function.cc",
+        "ExtensionFunction::ResponseAction ExtensionFunction::RunWithValidation() {\n",
+        "namespace {\n"
+        "\n"
+        "// Tangent: the function whose Run() is on the stack (UI thread only).\n"
+        "ExtensionFunction*& RunningFunctionForEmbedderRefusal() {\n"
+        "  static ExtensionFunction* running = nullptr;\n"
+        "  return running;\n"
+        "}\n"
+        "\n"
+        "}  // namespace\n"
+        "\n"
+        "// static\n"
+        "bool ExtensionFunction::RecordEmbedderRefusal(std::string error) {\n"
+        "  ExtensionFunction* const running = RunningFunctionForEmbedderRefusal();\n"
+        "  if (!running) {\n"
+        "    return false;\n"
+        "  }\n"
+        "  if (!running->embedder_refusal_) {\n"
+        "    running->embedder_refusal_ = std::move(error);\n"
+        "  }\n"
+        "  return true;\n"
+        "}\n"
+        "\n"
+        "ExtensionFunction::ResponseAction ExtensionFunction::RunWithValidation() {\n",
+        "bool ExtensionFunction::RecordEmbedderRefusal(std::string error) {\n",
+    ),
+    (
+        "extensions/browser/extension_function.cc",
+        "  return Run();\n"
+        "}\n"
+        "\n"
+        "bool ExtensionFunction::ShouldSkipQuotaLimiting() const {\n",
+        "  base::AutoReset<ExtensionFunction*> running(\n"
+        "      &RunningFunctionForEmbedderRefusal(), this);\n"
+        "  return Run();\n"
+        "}\n"
+        "\n"
+        "bool ExtensionFunction::ShouldSkipQuotaLimiting() const {\n",
+        "      &RunningFunctionForEmbedderRefusal(), this);\n",
+    ),
+    (
+        "extensions/browser/extension_function.cc",
+        "void ExtensionFunction::Respond(ResponseValue result) {\n"
+        "  SendResponseImpl(result.success());\n"
+        "}\n",
+        "void ExtensionFunction::Respond(ResponseValue result) {\n"
+        "  // Tangent: an embedder refusal replaces the function's own response.\n"
+        "  if (embedder_refusal_) {\n"
+        "    results_.reset();\n"
+        "    error_ = std::move(*embedder_refusal_);\n"
+        "    embedder_refusal_.reset();\n"
+        "    SendResponseImpl(false);\n"
+        "    return;\n"
+        "  }\n"
+        "  SendResponseImpl(result.success());\n"
+        "}\n",
+        "  // Tangent: an embedder refusal replaces the function's own response.\n",
+    ),
+    # tabs.create does not reach TabListInterface: OpenTabHelper calls
+    # Navigate() with NEW_FOREGROUND_TAB, which would activate a tab in the
+    # hidden host behind the workspace. Into a Tangent host the tab is
+    # inserted in the background and presented through the activation
+    # gateway; a refused creation (favorites/Peek, splits) creates nothing.
+    (
+        "chrome/browser/extensions/open_tab_helper.cc",
+        '#include "url/gurl.h"\n',
+        '#include "url/gurl.h"\n'
+        "\n"
+        '#include "tangent/browser/extensions/extension_api_adapter.h"\n'
+        '#include "tangent/browser/tangent_headless_registry.h"\n',
+        "tangent/browser/extensions/extension_api_adapter.h",
+    ),
+    (
+        "chrome/browser/extensions/open_tab_helper.cc",
+        "  base::WeakPtr<content::NavigationHandle> handle = Navigate(&navigate_params);\n",
+        "  const bool tangent_host = tangent::IsTangentLogicalBrowser(&browser);\n"
+        "  if (tangent_host) {\n"
+        "    std::string error;\n"
+        "    if (tangent::TangentExtensionApi::ShouldRejectTabCreation(\n"
+        "            browser, split_tab != nullptr, &error)) {\n"
+        "      return base::unexpected(std::move(error));\n"
+        "    }\n"
+        "    navigate_params.disposition = WindowOpenDisposition::NEW_BACKGROUND_TAB;\n"
+        "    navigate_params.tabstrip_add_types &= ~AddTabTypes::ADD_ACTIVE;\n"
+        "  }\n"
+        "\n"
+        "  base::WeakPtr<content::NavigationHandle> handle = Navigate(&navigate_params);\n",
+        "TangentExtensionApi::ShouldRejectTabCreation(",
+    ),
+    (
+        "chrome/browser/extensions/open_tab_helper.cc",
+        "  if (active) {\n"
+        "    new_contents->SetInitialFocus();\n"
+        "  }\n"
+        "\n"
+        "  return new_contents;\n",
+        "  if (tangent_host && active) {\n"
+        "    std::string error;\n"
+        "    if (!tangent::TangentExtensionApi::PresentCreatedTab(new_contents,\n"
+        "                                                         &error)) {\n"
+        "      tab_list->CloseTab(\n"
+        "          tabs::TabInterface::GetFromContents(new_contents)->GetHandle());\n"
+        "      return base::unexpected(std::move(error));\n"
+        "    }\n"
+        "  }\n"
+        "\n"
+        "  if (active) {\n"
+        "    new_contents->SetInitialFocus();\n"
+        "  }\n"
+        "\n"
+        "  return new_contents;\n",
+        "TangentExtensionApi::PresentCreatedTab(new_contents,",
     ),
     # Gate 3/3 — chrome.tabs/windows calls targeting a windowId must never
     # resolve a hidden home browser: tabs.create into the pool is a space-
