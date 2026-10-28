@@ -1182,7 +1182,7 @@ TEST_F(WorkspaceCoordinatorTest,
   within.target = PeekCommandTarget{Viewport(1), Profile(1), Tab(7),
                                     target.generation, target.peek_tab_id};
   within.destination = GURL("https://next.example.net/");
-  EXPECT_TRUE(coordinator.TryNavigatePeekNow(within));
+  coordinator.NavigatePeek(within);
   ASSERT_TRUE(peek.last_navigation_request);
   EXPECT_FALSE(peek.last_navigation_request->route_to_committed_space);
 
@@ -1190,16 +1190,85 @@ TEST_F(WorkspaceCoordinatorTest,
   routed.route_to_committed_space = true;
   routed.destination_space_id = Space(1);
   routed.destination_host = HostHandle(1);
-  EXPECT_TRUE(coordinator.TryNavigatePeekNow(routed));
+  coordinator.NavigatePeek(routed);
   EXPECT_TRUE(peek.last_navigation_request->route_to_committed_space);
   EXPECT_EQ(peek.last_navigation_request->destination_host, HostHandle(1));
 
   // The host is the coordinator's to resolve (the caller ships no host
   // snapshot), so a caller-named host is never trusted.
   routed.destination_host = HostHandle(99);
-  EXPECT_TRUE(coordinator.TryNavigatePeekNow(routed));
+  coordinator.NavigatePeek(routed);
   EXPECT_EQ(peek.last_navigation_request->destination_host, HostHandle(1));
   EXPECT_EQ(peek.navigate_existing_calls, 3);
+  ExpectValid();
+}
+
+// Fixture: viewport 1 shows favourite tab 7 of Profile(1) with a live Peek over
+// it; Space(1) is its committed space on host 1.
+class PeekNavigationLandsTest : public WorkspaceCoordinatorTest {
+protected:
+  void SetUp() override {
+    Add(Space(1), Profile(1));
+    AddViewport(Viewport(1));
+    presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+    presentation.host_active[HostHandle(1)] = Tab(1);
+    presentation.favorites_tabs[Profile(1)] = {Tab(7)};
+    coordinator.SelectSpace(Viewport(1), Space(1));
+    CompleteSelectionWithHost(HostHandle(1));
+    coordinator.SelectTab(Viewport(1), TabTarget{Profile(1), Tab(7)});
+    coordinator.OpenPeek(EligiblePeekIntent());
+    ASSERT_TRUE(peek.last_creation);
+    target_ = peek.last_creation->target();
+    coordinator.CompletePeekOpening(target_,
+                                    PeekResponseDecision::kCommitLive);
+  }
+
+  PeekNavigationRequest Request() const {
+    PeekNavigationRequest request;
+    request.target = PeekCommandTarget{Viewport(1), Profile(1), Tab(7),
+                                       target_.generation,
+                                       target_.peek_tab_id};
+    request.destination = GURL("https://next.example.net/");
+    return request;
+  }
+
+  PeekTarget target_;
+};
+
+TEST_F(PeekNavigationLandsTest, AnUnrelatedRebindDoesNotDropTheLink) {
+  // A rebind of another space holds the coordinator across an async profile
+  // load. The old synchronous gateway refused every Peek navigation while
+  // any rebind was pending, and its caller had already consumed the click.
+  Add(Space(2), Profile(1));
+  coordinator.RebindSpaceProfile(Space(2), Profile(2));
+  ASSERT_FALSE(profile_loader.requests.empty());
+  const int before = peek.navigate_existing_calls;
+
+  coordinator.NavigatePeek(Request());
+
+  EXPECT_EQ(peek.navigate_existing_calls, before + 1);
+  ASSERT_TRUE(peek.last_navigation_request);
+  EXPECT_EQ(peek.last_navigation_request->destination,
+            GURL("https://next.example.net/"));
+  ExpectValid();
+}
+
+TEST_F(PeekNavigationLandsTest, ALoadThePeekRefusesOpensAsASpaceTab) {
+  peek.navigate_existing_success = false;
+
+  coordinator.NavigatePeek(Request());
+
+  EXPECT_EQ(peek.opened_in_space_host, std::vector{HostHandle(1)});
+  ExpectValid();
+}
+
+TEST_F(PeekNavigationLandsTest, ALinkFromADismissedPeekOpensAsASpaceTab) {
+  PeekNavigationRequest stale = Request();
+  stale.target.generation = target_.generation + 1;
+
+  coordinator.NavigatePeek(stale);
+
+  EXPECT_EQ(peek.opened_in_space_host, std::vector{HostHandle(1)});
   ExpectValid();
 }
 

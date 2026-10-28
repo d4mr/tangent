@@ -898,7 +898,13 @@ public:
   // original navigation proceeds. Refuses (without enqueueing) while another
   // reducer/barrier owns the FIFO; otherwise enters the same OpenPeek reducer.
   bool TryOpenPeekNow(PeekOpenIntent intent);
-  bool TryNavigatePeekNow(PeekNavigationRequest request);
+  // A navigation out of a live Peek. The gateway has already consumed
+  // Chromium's navigation (the Peek host may hold no second tab), so this needs
+  // no synchronous answer: it is enqueued, scoped to the source viewport, and
+  // never refused for a busy FIFO. The reducer lands the URL in the Peek, as a
+  // tab in the committed space, or, when the Peek is gone or refuses the load,
+  // as a fallthrough tab in the viewport's committed space.
+  void NavigatePeek(PeekNavigationRequest request);
   // A non-trigger new-window navigation out of the favourites host: route it
   // into the viewport's committed space as a real tab. Enqueued, never
   // dropped — the original navigation was already consumed by the gateway,
@@ -1015,8 +1021,7 @@ private:
                                           std::vector<TabId> tab_ids,
                                           FavoriteMutationCallback callback);
   void ReduceOpenPeek(PeekOpenIntent intent, PeekOpenCallback callback);
-  void ReduceNavigatePeek(PeekNavigationRequest request,
-                          base::OnceCallback<void(bool)> callback);
+  void ReduceNavigatePeek(PeekNavigationRequest request);
   void ReduceOpenFavoriteFallthroughTab(ViewportId viewport_id,
                                         GURL destination, bool foreground);
   // Resolve the committed space's host, lazily preparing one for a hostless

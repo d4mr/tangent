@@ -304,7 +304,7 @@ public:
   OpenPeek(workspace::PeekOpenIntent intent,
            workspace::WorkspaceCoordinator::PeekOpenCallback callback = {});
   bool TryOpenPeekNow(workspace::PeekOpenIntent intent);
-  bool TryNavigatePeekNow(workspace::PeekNavigationRequest request);
+  void NavigatePeek(workspace::PeekNavigationRequest request);
   // Route a non-trigger new-window navigation from the favourites host into
   // the viewport's committed space as a real tab (enqueued, never dropped).
   void OpenFavoriteFallthroughTab(const workspace::ViewportId &viewport_id,

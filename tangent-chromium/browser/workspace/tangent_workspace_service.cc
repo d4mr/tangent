@@ -3881,10 +3881,10 @@ bool TangentWorkspaceService::TryOpenPeekNow(workspace::PeekOpenIntent intent) {
   return coordinator_->TryOpenPeekNow(std::move(intent));
 }
 
-bool TangentWorkspaceService::TryNavigatePeekNow(
+void TangentWorkspaceService::NavigatePeek(
     workspace::PeekNavigationRequest request) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return coordinator_->TryNavigatePeekNow(std::move(request));
+  coordinator_->NavigatePeek(std::move(request));
 }
 
 void TangentWorkspaceService::OpenFavoriteFallthroughTab(

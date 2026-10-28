@@ -567,18 +567,11 @@ bool WorkspaceCoordinator::TryOpenPeekNow(PeekOpenIntent intent) {
   return *outcome == PeekOpenOutcome::kOpened;
 }
 
-bool WorkspaceCoordinator::TryNavigatePeekNow(PeekNavigationRequest request) {
-  if (dispatching_ || !queue_.empty() || pending_rebind_) {
-    return false;
-  }
-  std::optional<bool> outcome;
-  Enqueue(base::BindOnce(
-      &WorkspaceCoordinator::ReduceNavigatePeek, weak_factory_.GetWeakPtr(),
-      std::move(request),
-      base::BindOnce([](std::optional<bool> *out, bool value) { *out = value; },
-                     &outcome)));
-  CHECK(outcome.has_value());
-  return *outcome;
+void WorkspaceCoordinator::NavigatePeek(PeekNavigationRequest request) {
+  const ViewportId viewport_scope = request.target.source_viewport_id;
+  Enqueue(base::BindOnce(&WorkspaceCoordinator::ReduceNavigatePeek,
+                         weak_factory_.GetWeakPtr(), std::move(request)),
+          std::nullopt, viewport_scope);
 }
 
 void WorkspaceCoordinator::CompletePeekOpening(PeekTarget target,
@@ -3199,8 +3192,7 @@ void WorkspaceCoordinator::RecoverConsumedPeekNavigation(
   OpenFavoriteFallthroughTab(placement->viewport_id, url, /*foreground=*/true);
 }
 
-void WorkspaceCoordinator::ReduceNavigatePeek(
-    PeekNavigationRequest request, base::OnceCallback<void(bool)> callback) {
+void WorkspaceCoordinator::ReduceNavigatePeek(PeekNavigationRequest request) {
   const PeekTarget target = request.target.resource_target();
   const PeekRecord *current = state_.FindPeek(target);
   const std::optional<PeekPlacement> placement =
@@ -3237,13 +3229,21 @@ void WorkspaceCoordinator::ReduceNavigatePeek(
     valid = request.destination_space_id.value().empty() &&
             !request.destination_host;
   }
-  const bool handled = valid && peek_backend_->Navigate(request);
-  if (!handled) {
-    VLOG(1) << "tangent-diag: peek navigation dropped valid=" << valid;
+  if (valid && peek_backend_->Navigate(request)) {
+    return;
   }
-  if (callback) {
-    std::move(callback).Run(handled);
+  // The renderer gateway consumed Chromium's navigation, so the URL must land
+  // somewhere. The Peek is gone, moved, or refused the load: open it as a tab
+  // in the source viewport's committed space instead.
+  if (!request.destination.is_valid()) {
+    VLOG(1) << "tangent-diag: peek navigation without a valid destination";
+    return;
   }
+  VLOG(1) << "tangent-diag: peek navigation falls through to a space tab "
+             "valid="
+          << valid;
+  OpenFavoriteFallthroughTab(request.target.source_viewport_id,
+                             request.destination, request.foreground);
 }
 
 void WorkspaceCoordinator::OpenFavoriteFallthroughTab(ViewportId viewport_id,
