@@ -264,6 +264,32 @@ pub struct DownloadWarning {
     pub scanning: bool,
 }
 
+/// A confirm infobar: Chromium's message, link and button labels. A missing
+/// label means that answer is not offered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InfoBar {
+    pub title: Option<String>,
+    pub message: String,
+    /// [`SurfaceAction::FollowLink`].
+    pub link: Option<String>,
+    /// [`SurfaceAction::Allow`].
+    pub ok_label: Option<String>,
+    /// [`SurfaceAction::Deny`].
+    pub cancel_label: Option<String>,
+    /// [`SurfaceAction::Dismiss`].
+    pub closeable: bool,
+}
+
+impl InfoBar {
+    /// The buttons this infobar offers, OK first, with Chromium's labels.
+    pub fn buttons(&self) -> Vec<(SurfaceAction, String)> {
+        [(SurfaceAction::Allow, &self.ok_label), (SurfaceAction::Deny, &self.cancel_label)]
+            .into_iter()
+            .filter_map(|(action, label)| label.clone().map(|label| (action, label)))
+            .collect()
+    }
+}
+
 /// Chromium's result for the find text: the stock bar's "3/12".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FindResult {
@@ -303,6 +329,7 @@ pub enum SurfaceFacts {
     DeviceChooser(DeviceChooser),
     HttpAuth(HttpAuth),
     DownloadWarning(DownloadWarning),
+    InfoBar(InfoBar),
     Find(Find),
 }
 
@@ -328,6 +355,8 @@ pub enum SurfaceAction {
     OpenSettings,
     /// Carries [`Credentials`] the user typed (the only action that does).
     SignIn,
+    /// Follows the link the facts name (an infobar's).
+    FollowLink,
     /// Carries the find text the user typed (the only action that does).
     Find,
     FindNext,
@@ -392,6 +421,30 @@ mod tests {
         let printed = format!("{credentials:?}");
         assert!(printed.contains("ada"));
         assert!(!printed.contains("hunter2"), "{printed}");
+    }
+
+    #[test]
+    fn an_infobar_offers_only_the_buttons_chromium_labels() {
+        let mut infobar = InfoBar {
+            title: None,
+            message: "Restore pages?".into(),
+            link: None,
+            ok_label: Some("Restore".into()),
+            cancel_label: None,
+            closeable: true,
+        };
+        assert_eq!(infobar.buttons(), [(SurfaceAction::Allow, "Restore".to_string())]);
+        infobar.cancel_label = Some("Not now".into());
+        assert_eq!(
+            infobar.buttons(),
+            [
+                (SurfaceAction::Allow, "Restore".to_string()),
+                (SurfaceAction::Deny, "Not now".to_string()),
+            ]
+        );
+        infobar.ok_label = None;
+        infobar.cancel_label = None;
+        assert!(infobar.buttons().is_empty());
     }
 
     #[test]

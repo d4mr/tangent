@@ -13,6 +13,9 @@
 //   - a dangerous download (the profile's watcher, wired where Chromium
 //     creates the DownloadManager) becomes a surface on the tab that started
 //     it; discard removes the download and keep completes it;
+//   - an infobar raised through Chromium's own factory (the tab's watcher,
+//     wired where TabHelpers creates the ContentInfoBarManager) becomes a
+//     surface, and its close button removes it;
 //   - the surface audit reports a widget nobody owns (a check proven by
 //     failing on purpose) and stays quiet for a tolerated one.
 
@@ -24,6 +27,7 @@
 
 #include "base/run_loop.h"
 #include "base/test/run_until.h"
+#include "chrome/browser/infobars/simple_alert_infobar_creator.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/find_bar/find_bar.h"
@@ -38,6 +42,8 @@
 #include "components/download/public/common/download_danger_type.h"
 #include "components/download/public/common/download_item.h"
 #include "components/find_in_page/find_tab_helper.h"
+#include "components/infobars/content/content_infobar_manager.h"
+#include "components/infobars/core/infobar_delegate.h"
 #include "components/permissions/fake_usb_chooser_controller.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/permissions/request_type.h"
@@ -77,6 +83,7 @@ using surfaces::DeviceChooserFacts;
 using surfaces::DownloadWarningFacts;
 using surfaces::FindFacts;
 using surfaces::HttpAuthFacts;
+using surfaces::InfoBarFacts;
 using surfaces::PermissionKind;
 using surfaces::PermissionPromptFacts;
 using surfaces::Surface;
@@ -387,6 +394,33 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
   }));
   EXPECT_EQ(Downloads(browser()->GetProfile())[0]->GetDangerType(),
             download::DOWNLOAD_DANGER_TYPE_USER_VALIDATED);
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       InfoBarIsASurfaceAndCloseRemovesIt) {
+  infobars::ContentInfoBarManager* manager =
+      infobars::ContentInfoBarManager::FromWebContents(contents());
+  SurfaceWaiter waiter(contents());
+  CreateSimpleAlertInfoBar(manager, infobars::InfoBarDelegate::TEST_INFOBAR,
+                           nullptr, u"Tangent test infobar",
+                           /*auto_expire=*/false, /*should_animate=*/false);
+  const std::vector<Surface> live = waiter.Wait();
+  ASSERT_EQ(live.size(), 1u);
+  const auto* facts = std::get_if<InfoBarFacts>(&live[0].facts);
+  ASSERT_NE(facts, nullptr);
+  EXPECT_EQ(facts->message, "Tangent test infobar");
+  // A simple alert offers no buttons and no link, only close.
+  EXPECT_TRUE(facts->ok_label.empty());
+  EXPECT_TRUE(facts->cancel_label.empty());
+  EXPECT_TRUE(facts->link_text.empty());
+  EXPECT_TRUE(facts->closeable);
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), live[0].id,
+                                            SurfaceAction::kAllow));
+
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(contents(), live[0].id,
+                                           SurfaceAction::kDismiss));
+  EXPECT_TRUE(manager->infobars().empty());
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
 }
 

@@ -129,6 +129,20 @@ void Project(const surfaces::DownloadWarningFacts& facts,
   row.flags = facts.scanning ? kGpuiSurfaceDownloadScanning : 0u;
 }
 
+void Project(const surfaces::InfoBarFacts& facts, GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kInfoBar;
+  row.title = facts.title;
+  row.primary_label = facts.ok_label;
+  row.secondary_label = facts.cancel_label;
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemInfoBarMessage, .text = facts.message});
+  if (!facts.link_text.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemInfoBarLink, .text = facts.link_text});
+  }
+  row.flags = facts.closeable ? kGpuiSurfaceInfoBarCloseable : 0u;
+}
+
 void Project(const surfaces::FindFacts& facts, GpuiSurfaceInfo& row) {
   row.kind = GpuiSurfaceKind::kFind;
   row.items.push_back({.kind = kGpuiSurfaceItemFindText,
@@ -171,6 +185,9 @@ std::optional<surfaces::SurfaceAction> SurfaceActionFromWire(
   }
   if (wire == "sign_in") {
     return surfaces::SurfaceAction::kSignIn;
+  }
+  if (wire == "follow_link") {
+    return surfaces::SurfaceAction::kFollowLink;
   }
   if (wire == "find") {
     return surfaces::SurfaceAction::kFind;

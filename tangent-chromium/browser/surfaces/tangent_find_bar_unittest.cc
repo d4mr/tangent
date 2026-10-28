@@ -186,7 +186,8 @@ TEST_F(TangentFindBarTest, RejectsAnswersAFindDoesNotTake) {
   controller()->Show();
   for (SurfaceAction action :
        {SurfaceAction::kAllow, SurfaceAction::kAllowOnce, SurfaceAction::kDeny,
-        SurfaceAction::kRescan, SurfaceAction::kOpenSettings}) {
+        SurfaceAction::kRescan, SurfaceAction::kOpenSettings,
+        SurfaceAction::kFollowLink}) {
     EXPECT_FALSE(Answer(action));
   }
   EXPECT_FALSE(Answer({SurfaceAction::kChoose, {1}}));

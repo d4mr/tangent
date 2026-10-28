@@ -30,8 +30,9 @@ use super::*;
 use crate::host_event::{DragZone, HostEvent};
 use crate::surfaces::{
     ChooserAdapter, ChooserOption, Credentials, DeviceChooser, DownloadWarning, ExtensionInstall,
-    Find, HttpAuth, Pane, PermissionKind, PermissionPrompt, PermissionRequest, Surface,
-    SurfaceAction, SurfaceFacts, SurfaceId,
+    Find, HttpAuth, InfoBar, Pane,
+    PermissionKind, PermissionPrompt, PermissionRequest, Surface, SurfaceAction, SurfaceFacts,
+    SurfaceId,
 };
 
 /// Card width (logical px); narrower pages shrink it to fit.
@@ -250,6 +251,7 @@ fn action_label(action: SurfaceAction) -> &'static str {
         SurfaceAction::Rescan => "Search again",
         SurfaceAction::OpenSettings => "Open settings",
         SurfaceAction::SignIn => "Sign in",
+        SurfaceAction::FollowLink => "Learn more",
         SurfaceAction::Find => "Find",
         SurfaceAction::FindNext => "Next match",
         SurfaceAction::FindPrevious => "Previous match",
@@ -409,6 +411,7 @@ impl BrowserFrame {
             SurfaceFacts::DownloadWarning(warning) => {
                 self.render_download_warning_card(surface.id, warning, cx)
             }
+            SurfaceFacts::InfoBar(infobar) => self.render_infobar_card(surface.id, infobar, cx),
             SurfaceFacts::Find(find) => self.render_find_card(surface.id, find, cx),
         }
     }
@@ -569,8 +572,9 @@ impl BrowserFrame {
         buttons
     }
 
-    /// The card's corner X: [`SurfaceAction::Dismiss`], which every kind but
-    /// a download warning accepts (no decision recorded).
+    /// The card's corner X: [`SurfaceAction::Dismiss`], which every kind
+    /// accepts but a download warning and an infobar Chromium marks not
+    /// closeable (no decision recorded).
     fn surface_dismiss(&self, id: SurfaceId, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
         div().absolute().top(theme.space.sm).right(theme.space.sm).child(
@@ -1249,6 +1253,66 @@ impl BrowserFrame {
             ));
         }
         card.child(buttons)
+    }
+
+    /// An infobar: Chromium's message, its link, and the buttons it labels.
+    /// A compact card in the pane's column (the doc's full-width bar waits on
+    /// per-pane geometry from the host).
+    fn render_infobar_card(
+        &self,
+        id: SurfaceId,
+        infobar: &InfoBar,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let mut card = self.surface_card_shell(id, "infobar");
+        let mut text = div()
+            .when(infobar.closeable, |text| text.pr(px(20.0)))
+            .flex()
+            .flex_col()
+            .gap(theme.space.xs)
+            .text_color(theme.text_secondary);
+        if let Some(title) = &infobar.title {
+            text = text.child(
+                div()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_primary)
+                    .child(title.clone()),
+            );
+        }
+        text = text.child(infobar.message.clone());
+        if let Some(link) = &infobar.link {
+            text = text.child(
+                div()
+                    .id(ElementId::Name(format!("surface-{}-link", id.0).into()))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .child(link.clone())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.answer_surface(id, SurfaceAction::FollowLink, Vec::new(), window);
+                        }),
+                    ),
+            );
+        }
+        card = card.child(text);
+        let buttons = infobar.buttons();
+        if !buttons.is_empty() {
+            let actions: Vec<SurfaceAction> = buttons.iter().map(|(action, _)| *action).collect();
+            card = card.child(self.surface_buttons(id, &actions, move |action| {
+                buttons
+                    .iter()
+                    .find(|(offered, _)| *offered == action)
+                    .map(|(_, label)| SharedString::from(label.clone()))
+                    .unwrap_or_default()
+            }, cx));
+        }
+        if infobar.closeable {
+            card = card.child(self.surface_dismiss(id, cx));
+        }
+        card
     }
 
     /// Chromium decided this request should not interrupt (abusive or

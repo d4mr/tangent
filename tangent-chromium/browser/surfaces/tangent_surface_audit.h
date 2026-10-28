@@ -45,9 +45,9 @@ class SurfaceAudit {
   static SurfaceDisposition Classify(views::Widget* widget,
                                      std::string_view surface_name);
 
-  // Reports a surface Chromium raised outside any widget (a download warning
-  // the card cannot answer) that no adapter draws: kUnowned, with the widget
-  // audit's log and strict CHECK.
+  // Reports a surface Chromium raised outside any widget (an infobar kind, a
+  // download warning the card cannot answer) that no adapter draws: kUnowned,
+  // with the widget audit's log and strict CHECK.
   static void ReportUnowned(std::string_view surface_name);
 
   // Number of times each surface name was seen as kUnowned in this process.

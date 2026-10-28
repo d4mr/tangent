@@ -55,6 +55,13 @@ DownloadWarningFacts& DownloadWarningFacts::operator=(DownloadWarningFacts&&) =
     default;
 DownloadWarningFacts::~DownloadWarningFacts() = default;
 
+InfoBarFacts::InfoBarFacts() = default;
+InfoBarFacts::InfoBarFacts(const InfoBarFacts&) = default;
+InfoBarFacts& InfoBarFacts::operator=(const InfoBarFacts&) = default;
+InfoBarFacts::InfoBarFacts(InfoBarFacts&&) = default;
+InfoBarFacts& InfoBarFacts::operator=(InfoBarFacts&&) = default;
+InfoBarFacts::~InfoBarFacts() = default;
+
 FindFacts::FindFacts() = default;
 FindFacts::FindFacts(const FindFacts&) = default;
 FindFacts& FindFacts::operator=(const FindFacts&) = default;

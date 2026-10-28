@@ -238,6 +238,7 @@ bool TangentFindBar::OnSurfaceAction(const SurfaceAnswer& answer) {
     case SurfaceAction::kRescan:
     case SurfaceAction::kOpenSettings:
     case SurfaceAction::kSignIn:
+    case SurfaceAction::kFollowLink:
       return false;
   }
   return false;

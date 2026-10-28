@@ -13,6 +13,7 @@ source_set("unit_tests") {
     "tangent_device_chooser_unittest.cc",
     "tangent_download_warning_unittest.cc",
     "tangent_find_bar_unittest.cc",
+    "tangent_infobars_unittest.cc",
     "tangent_login_handler_unittest.cc",
     "tangent_tab_surfaces_unittest.cc",
   ]
@@ -25,6 +26,8 @@ source_set("unit_tests") {
     "//components/download/public/common:public",
     "//components/download/public/common:test_support",
     "//components/find_in_page",
+    "//components/infobars/content",
+    "//components/infobars/core",
     "//components/permissions",
     "//components/strings",
     "//content/public/browser",

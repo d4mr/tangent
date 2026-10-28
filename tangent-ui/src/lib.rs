@@ -552,6 +552,8 @@ const SURFACE_KIND_DEVICE_CHOOSER: u32 = 3;
 const SURFACE_KIND_HTTP_AUTH: u32 = 4;
 /// `TANGENT_SURFACE_KIND_DOWNLOAD_WARNING`.
 const SURFACE_KIND_DOWNLOAD_WARNING: u32 = 5;
+/// `TANGENT_SURFACE_KIND_INFOBAR`.
+const SURFACE_KIND_INFOBAR: u32 = 6;
 /// `TANGENT_SURFACE_KIND_FIND`.
 const SURFACE_KIND_FIND: u32 = 7;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION`.
@@ -572,6 +574,9 @@ const SURFACE_ITEM_AUTH_SAVED_CREDENTIAL: u32 = 6;
 const SURFACE_ITEM_DOWNLOAD_SUMMARY: u32 = 7;
 const SURFACE_ITEM_DOWNLOAD_DETAIL: u32 = 8;
 const SURFACE_ITEM_DOWNLOAD_ACTION: u32 = 9;
+/// `TANGENT_SURFACE_ITEM_INFOBAR_*`.
+const SURFACE_ITEM_INFOBAR_MESSAGE: u32 = 10;
+const SURFACE_ITEM_INFOBAR_LINK: u32 = 11;
 /// `TANGENT_SURFACE_ITEM_FIND_*`.
 const SURFACE_ITEM_FIND_TEXT: u32 = 12;
 const SURFACE_ITEM_FIND_FOCUS: u32 = 13;
@@ -603,6 +608,8 @@ const SURFACE_FLAG_AUTH_PROXY: u32 = 1 << 0;
 const SURFACE_FLAG_AUTH_NOT_PRIVATE: u32 = 1 << 1;
 /// `TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING`.
 const SURFACE_FLAG_DOWNLOAD_SCANNING: u32 = 1 << 0;
+/// `TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE`.
+const SURFACE_FLAG_INFOBAR_CLOSEABLE: u32 = 1 << 0;
 /// `TANGENT_SURFACE_FLAG_FIND_FINAL`.
 const SURFACE_FLAG_FIND_FINAL: u32 = 1 << 0;
 
@@ -765,6 +772,39 @@ unsafe fn download_warning_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Down
     })
 }
 
+/// An infobar row: one message, then at most one link. Anything else is
+/// malformed.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn infobar_from_ffi(info: &SurfaceInfo) -> Option<surfaces::InfoBar> {
+    let mut items = unsafe { surface_items(info) }?.into_iter();
+    let message = match items.next() {
+        Some(item) if item.kind == SURFACE_ITEM_INFOBAR_MESSAGE => item.text,
+        _ => return None,
+    };
+    let link = match items.next() {
+        None => None,
+        Some(item) if item.kind == SURFACE_ITEM_INFOBAR_LINK => Some(item.text),
+        Some(_) => return None,
+    };
+    if items.next().is_some() {
+        return None;
+    }
+    let label = |text: *const c_char| {
+        let text = unsafe { c_str_to_string(text) };
+        (!text.is_empty()).then_some(text)
+    };
+    Some(surfaces::InfoBar {
+        title: label(info.title),
+        message,
+        link,
+        ok_label: label(info.primary_label),
+        cancel_label: label(info.secondary_label),
+        closeable: info.flags & SURFACE_FLAG_INFOBAR_CLOSEABLE != 0,
+    })
+}
+
 /// A find row: the text, the focus count, then the match count and the active
 /// match together or not at all. Anything else is malformed.
 ///
@@ -866,6 +906,7 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
         SURFACE_KIND_DOWNLOAD_WARNING => {
             SurfaceFacts::DownloadWarning(unsafe { download_warning_from_ffi(info) }?)
         }
+        SURFACE_KIND_INFOBAR => SurfaceFacts::InfoBar(unsafe { infobar_from_ffi(info) }?),
         SURFACE_KIND_FIND => SurfaceFacts::Find(unsafe { find_from_ffi(info) }?),
         _ => return None,
     };
@@ -2882,6 +2923,59 @@ mod surface_ingress_tests {
         }
     }
 
+    fn infobar_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
+        let mut info = row(items, items.len(), flags);
+        info.kind = SURFACE_KIND_INFOBAR;
+        info.primary_label = c"Restore".as_ptr();
+        info
+    }
+
+    #[test]
+    fn an_infobar_row_parses_with_and_without_its_link() {
+        let items = [
+            item(SURFACE_ITEM_INFOBAR_MESSAGE, c"Chromium didn't shut down correctly."),
+            item(SURFACE_ITEM_INFOBAR_LINK, c"Learn more"),
+        ];
+        let SurfaceFacts::InfoBar(infobar) =
+            unsafe { surface_from_ffi(&infobar_row(&items, SURFACE_FLAG_INFOBAR_CLOSEABLE)) }
+                .expect("valid row")
+                .facts
+        else {
+            panic!("expected an infobar");
+        };
+        assert_eq!(infobar.message, "Chromium didn't shut down correctly.");
+        assert_eq!(infobar.link.as_deref(), Some("Learn more"));
+        assert_eq!(infobar.title, None);
+        assert_eq!(infobar.ok_label.as_deref(), Some("Restore"));
+        assert_eq!(infobar.cancel_label, None);
+        assert!(infobar.closeable);
+
+        let items = [item(SURFACE_ITEM_INFOBAR_MESSAGE, c"Pages may be slow")];
+        let SurfaceFacts::InfoBar(infobar) =
+            unsafe { surface_from_ffi(&infobar_row(&items, 0)) }.expect("valid row").facts
+        else {
+            panic!("expected an infobar");
+        };
+        assert_eq!(infobar.link, None);
+        assert!(!infobar.closeable);
+    }
+
+    #[test]
+    fn a_malformed_infobar_row_is_dropped() {
+        let message = || item(SURFACE_ITEM_INFOBAR_MESSAGE, c"m");
+        let link = || item(SURFACE_ITEM_INFOBAR_LINK, c"l");
+        for items in [
+            vec![],
+            vec![link()],
+            vec![link(), message()],
+            vec![message(), message()],
+            vec![message(), link(), link()],
+            vec![message(), item(SURFACE_ITEM_CHOOSER_OPTION, c"x")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&infobar_row(&items, 0)) }.is_none());
+        }
+    }
+
     fn keyed(kind: u32, key: u64, text: &std::ffi::CStr) -> SurfaceItemInfo {
         SurfaceItemInfo { kind, flags: 0, key, text: text.as_ptr() }
     }
@@ -2936,7 +3030,7 @@ mod surface_ingress_tests {
             vec![text(), focus(), matches()],
             vec![text(), focus(), active(), matches()],
             vec![text(), focus(), matches(), active(), active()],
-            vec![text(), focus(), item(SURFACE_ITEM_AUTH_SAVED_CREDENTIAL, c"x")],
+            vec![text(), focus(), item(SURFACE_ITEM_INFOBAR_MESSAGE, c"x")],
         ] {
             assert!(unsafe { surface_from_ffi(&find_row(&items, 0)) }.is_none());
         }

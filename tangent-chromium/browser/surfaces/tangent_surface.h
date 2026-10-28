@@ -36,6 +36,8 @@ enum class SurfaceAction {
   // Answers with credentials the user typed (HTTP auth). The only action that
   // carries them.
   kSignIn,
+  // Follows the link the surface's facts name (an infobar's "Learn more").
+  kFollowLink,
   // The user changed the find text (find in page). The only action that
   // carries text.
   kFind,
@@ -258,6 +260,29 @@ struct DownloadWarningFacts {
   bool scanning = false;
 };
 
+// Facts of one confirm infobar (ConfirmInfoBarDelegate): Chromium's message,
+// its optional link, and the buttons it offers, by Chromium's labels. An empty
+// label means that button is not offered.
+struct InfoBarFacts {
+  InfoBarFacts();
+  InfoBarFacts(const InfoBarFacts&);
+  InfoBarFacts& operator=(const InfoBarFacts&);
+  InfoBarFacts(InfoBarFacts&&);
+  InfoBarFacts& operator=(InfoBarFacts&&);
+  ~InfoBarFacts();
+
+  std::string title;
+  std::string message;
+  // SurfaceAction::kFollowLink.
+  std::string link_text;
+  // SurfaceAction::kAllow.
+  std::string ok_label;
+  // SurfaceAction::kDeny.
+  std::string cancel_label;
+  // SurfaceAction::kDismiss.
+  bool closeable = true;
+};
+
 // Facts of a tab's find-in-page session, as Chromium's FindBarController
 // drives its FindBar. The controller and FindTabHelper keep every decision
 // (prepopulation, the global find pasteboard, when the session ends); these
@@ -297,6 +322,7 @@ using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   DeviceChooserFacts,
                                   HttpAuthFacts,
                                   DownloadWarningFacts,
+                                  InfoBarFacts,
                                   FindFacts>;
 
 // One live surface as the window projection sees it.

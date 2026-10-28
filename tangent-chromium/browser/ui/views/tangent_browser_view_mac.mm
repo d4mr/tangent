@@ -2744,6 +2744,13 @@ static_assert(kGpuiSurfaceItemDownloadAction ==
 static_assert(kGpuiSurfaceItemProminent == TANGENT_SURFACE_ITEM_FLAG_PROMINENT);
 static_assert(kGpuiSurfaceDownloadScanning ==
               TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kInfoBar) ==
+              TANGENT_SURFACE_KIND_INFOBAR);
+static_assert(kGpuiSurfaceItemInfoBarMessage ==
+              TANGENT_SURFACE_ITEM_INFOBAR_MESSAGE);
+static_assert(kGpuiSurfaceItemInfoBarLink == TANGENT_SURFACE_ITEM_INFOBAR_LINK);
+static_assert(kGpuiSurfaceInfoBarCloseable ==
+              TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE);
 static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kFind) ==
               TANGENT_SURFACE_KIND_FIND);
 static_assert(kGpuiSurfaceItemFindText == TANGENT_SURFACE_ITEM_FIND_TEXT);

@@ -34,6 +34,8 @@ source_set("browser_tests") {
     "//components/bookmarks/browser",
     "//components/download/public/common:public",
     "//components/find_in_page",
+    "//components/infobars/content",
+    "//components/infobars/core",
     "//components/keyed_service/core",
     "//components/password_manager/core/browser",
     "//components/password_manager/core/browser/password_store:password_store_interface",

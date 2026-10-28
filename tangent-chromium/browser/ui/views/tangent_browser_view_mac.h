@@ -442,6 +442,7 @@ enum class GpuiSurfaceKind : uint32_t {
   kDeviceChooser = 3,     // TANGENT_SURFACE_KIND_DEVICE_CHOOSER
   kHttpAuth = 4,          // TANGENT_SURFACE_KIND_HTTP_AUTH
   kDownloadWarning = 5,   // TANGENT_SURFACE_KIND_DOWNLOAD_WARNING
+  kInfoBar = 6,           // TANGENT_SURFACE_KIND_INFOBAR
   kFind = 7,              // TANGENT_SURFACE_KIND_FIND
 };
 // GpuiSurfaceItem::kind (TANGENT_SURFACE_ITEM_*).
@@ -455,6 +456,8 @@ inline constexpr uint32_t kGpuiSurfaceItemAuthSavedCredential = 6;
 inline constexpr uint32_t kGpuiSurfaceItemDownloadSummary = 7;
 inline constexpr uint32_t kGpuiSurfaceItemDownloadDetail = 8;
 inline constexpr uint32_t kGpuiSurfaceItemDownloadAction = 9;
+inline constexpr uint32_t kGpuiSurfaceItemInfoBarMessage = 10;
+inline constexpr uint32_t kGpuiSurfaceItemInfoBarLink = 11;
 inline constexpr uint32_t kGpuiSurfaceItemFindText = 12;
 inline constexpr uint32_t kGpuiSurfaceItemFindFocus = 13;
 inline constexpr uint32_t kGpuiSurfaceItemFindMatches = 14;
@@ -481,6 +484,8 @@ inline constexpr uint32_t kGpuiSurfaceAuthNotPrivate = 1u << 1;
 // GpuiSurfaceInfo::flags for kDownloadWarning
 // (TANGENT_SURFACE_FLAG_DOWNLOAD_*).
 inline constexpr uint32_t kGpuiSurfaceDownloadScanning = 1u << 0;
+// GpuiSurfaceInfo::flags for kInfoBar (TANGENT_SURFACE_FLAG_INFOBAR_*).
+inline constexpr uint32_t kGpuiSurfaceInfoBarCloseable = 1u << 0;
 // GpuiSurfaceInfo::flags for kFind (TANGENT_SURFACE_FLAG_FIND_*).
 inline constexpr uint32_t kGpuiSurfaceFindFinal = 1u << 0;
 struct GpuiSurfaceItem {

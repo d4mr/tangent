@@ -1726,6 +1726,24 @@ EDITS = [
         '#include "tangent/browser/surfaces/tangent_download_warning.h"\n',
         "tangent_download_warning.h",
     ),
+    # Tangent: infobars are owned surfaces; the
+    # layout zeroes InfoBarContainerView. There is no global infobar
+    # observer, so each tab's watcher starts right after its manager.
+    (
+        "chrome/browser/ui/tab_helpers.cc",
+        "  infobars::ContentInfoBarManager::CreateForWebContents(web_contents);\n",
+        "  infobars::ContentInfoBarManager::CreateForWebContents(web_contents);\n"
+        "  tangent::surfaces::WatchInfoBars(web_contents);\n",
+        "tangent::surfaces::WatchInfoBars",
+    ),
+    (
+        "chrome/browser/ui/tab_helpers.cc",
+        '#include "chrome/browser/ui/tab_helpers.h"\n',
+        '#include "chrome/browser/ui/tab_helpers.h"\n'
+        "\n"
+        '#include "tangent/browser/surfaces/tangent_infobars.h"\n',
+        "tangent_infobars.h",
+    ),
     # Tangent: startup window policy (docs/tab-model.md: internal hosts are
     # never visible startup windows; startup opens exactly one visible window).
     # Chromium's StartupBrowserCreator restores a visible window PER entry in

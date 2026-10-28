@@ -261,6 +261,7 @@ typedef struct {
 #define TANGENT_SURFACE_KIND_DEVICE_CHOOSER 3u
 #define TANGENT_SURFACE_KIND_HTTP_AUTH 4u
 #define TANGENT_SURFACE_KIND_DOWNLOAD_WARNING 5u
+#define TANGENT_SURFACE_KIND_INFOBAR 6u
 #define TANGENT_SURFACE_KIND_FIND 7u
 
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
@@ -284,6 +285,9 @@ typedef struct {
 #define TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION 9u  /* a button: key = the
                                                   * command it runs, text =
                                                   * its label */
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_INFOBAR. */
+#define TANGENT_SURFACE_ITEM_INFOBAR_MESSAGE 10u
+#define TANGENT_SURFACE_ITEM_INFOBAR_LINK 11u /* "follow_link" follows it */
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_FIND. Their keys are
  * numbers, not choices. */
 #define TANGENT_SURFACE_ITEM_FIND_TEXT 12u    /* text = the find text; key =
@@ -328,6 +332,8 @@ typedef struct {
                                                          * clear */
 /* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_DOWNLOAD_WARNING. */
 #define TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING (1u << 0) /* a deep scan runs */
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_INFOBAR. */
+#define TANGENT_SURFACE_FLAG_INFOBAR_CLOSEABLE (1u << 0) /* "dismiss" closes */
 /* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_FIND. */
 #define TANGENT_SURFACE_FLAG_FIND_FINAL (1u << 0) /* the result is final: 0
                                                    * matches means none */
@@ -375,6 +381,11 @@ typedef struct {
  *               most one ITEM_DOWNLOAD_DETAIL, then Chromium's buttons
  *               (ITEM_DOWNLOAD_ACTION, primary first: choosing a key runs that
  *               command); flags = TANGENT_SURFACE_FLAG_DOWNLOAD_*.
+ *   INFOBAR     title = Chromium's title ("" when none); primary_label /
+ *               secondary_label = Chromium's OK / Cancel labels ("" = that
+ *               button is not offered: "allow" / "deny"); items = one
+ *               ITEM_INFOBAR_MESSAGE, then at most one ITEM_INFOBAR_LINK;
+ *               flags = TANGENT_SURFACE_FLAG_INFOBAR_*.
  *   FIND        the tab's find in page. items = one ITEM_FIND_TEXT, one
  *               ITEM_FIND_FOCUS, then, when Chromium has a result to show,
  *               ITEM_FIND_MATCHES and ITEM_FIND_ACTIVE. The field is the
