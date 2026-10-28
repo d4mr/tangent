@@ -1291,10 +1291,32 @@ const DisplayedTab* WorkspaceState::RemoteActiveTab(
   if (!committed || remembered == viewport->last_displayed_by_space.end()) {
     return nullptr;
   }
-  const ViewportRecord* displaying =
-      DisplayingViewport(committed->profile_key, remembered->second.tab_id);
-  return displaying && displaying->id != viewport_id ? &remembered->second
-                                                     : nullptr;
+  return ClaimTransferSource(viewport_id, committed->profile_key,
+                             remembered->second.tab_id)
+             ? &remembered->second
+             : nullptr;
+}
+
+const ViewportRecord* WorkspaceState::ClaimTransferSource(
+    const ViewportId& viewport_id,
+    const ProfileKey& profile_key,
+    const TabId& tab_id) const {
+  const ViewportRecord* viewport = FindViewport(viewport_id);
+  const ViewportRecord* claimant = DisplayingViewport(profile_key, tab_id);
+  if (!viewport || !viewport->committed_space_id || !claimant ||
+      claimant->id == viewport_id) {
+    return nullptr;
+  }
+  // A favorite lives in the profile's favorites host, which every space of
+  // the profile presents from; any other tab lives in its space's host.
+  const bool favorite = std::ranges::any_of(
+      claimant->all_displayed_tabs(), [&tab_id](const DisplayedTab* displayed) {
+        return displayed->tab_id == tab_id && displayed->is_favorite;
+      });
+  return favorite ||
+                 claimant->committed_space_id == viewport->committed_space_id
+             ? claimant
+             : nullptr;
 }
 
 bool WorkspaceState::CheckInvariants(std::string* error) const {

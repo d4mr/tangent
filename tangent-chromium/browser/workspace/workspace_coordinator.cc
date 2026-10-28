@@ -2125,6 +2125,15 @@ void WorkspaceCoordinator::ReduceSelectTab(ViewportId viewport_id,
   const TabId &tab_id = target.tab_id;
   const ViewportRecord *claimant =
       state_.DisplayingViewport(target.profile_key, tab_id);
+  if (claimant && claimant->id != viewport_id &&
+      claimant != state_.ClaimTransferSource(viewport_id, target.profile_key,
+                                             tab_id)) {
+    // Displayed by a viewport in another space: that host holds the tab, so no
+    // presentation of this viewport's host can show it. Refused before the
+    // loser is detached.
+    finish(TabSelectionOutcome::kInvalidRequest);
+    return;
+  }
   if (claimant && claimant->id != viewport_id) {
     // Claim transfer: resolve/copy every loser fact before effects, detach the
     // loser, attach the winner while ignoring the loser's claims, then write

@@ -3875,6 +3875,43 @@ TEST_F(WorkspaceCoordinatorTest, FocusedRefreshKeepsDisplayedFavorite) {
   ExpectValid();
 }
 
+// A space tab displayed by a viewport in another space sits in that space's
+// host, which this viewport cannot present from. The transfer is refused before
+// any effect.
+TEST_F(WorkspaceCoordinatorTest, SpaceTabOfAnotherSpaceIsNotTakenAcrossSpaces) {
+  Add(Space(1), Profile(1));
+  Add(Space(2), Profile(1));
+  AddViewport(Viewport(1));
+  AddViewport(Viewport(2));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.host_tabs[HostHandle(2)] = {Tab(5)};
+  presentation.host_active[HostHandle(2)] = Tab(5);
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SelectSpace(Viewport(2), Space(2));
+  CompleteSelectionWithHost(HostHandle(2));
+  ASSERT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  const size_t detaches_before = presentation.detach_calls.size();
+  const uint64_t revision_before = coordinator.state().revision();
+
+  std::optional<TabSelectionOutcome> outcome;
+  coordinator.SelectTab(
+      Viewport(2), Target(1),
+      base::BindOnce([](std::optional<TabSelectionOutcome> *out,
+                        TabSelectionOutcome result) { *out = result; },
+                     &outcome));
+  EXPECT_EQ(outcome, TabSelectionOutcome::kInvalidRequest);
+  EXPECT_EQ(presentation.detach_calls.size(), detaches_before);
+  EXPECT_EQ(coordinator.state().revision(), revision_before);
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(1))->displayed,
+            SpaceDisplay(1));
+  EXPECT_EQ(coordinator.state().FindViewport(Viewport(2))->displayed,
+            SpaceDisplay(5));
+  ExpectValid();
+}
+
 TEST_F(WorkspaceCoordinatorTest, FavoriteClaimTransfersAcrossViewports) {
   // Two windows on same-profile spaces: the shared favorite instance can be
   // displayed by only one of them (a native contents view has one parent).

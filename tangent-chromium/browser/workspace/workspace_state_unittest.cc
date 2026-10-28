@@ -688,6 +688,49 @@ TEST(WorkspaceStateTest, InvariantsHoldUnderSplitsAndSpaceTeardown) {
   ExpectValid(state);
 }
 
+// The overlay never offers a tab another viewport displays from another space's
+// host, which this viewport's host cannot present. The overlay and the transfer
+// share ClaimTransferSource.
+TEST(WorkspaceStateTest, RemoteActiveNeedsAClaimantThisViewportCanTakeFrom) {
+  for (const DisplayedTab& remembered : {SpaceTab("tab-1"), Favorite("fav-1")}) {
+    WorkspaceState state;
+    ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+    ASSERT_EQ(state.AddSpaceForTesting(Space(2), Profile(1)), Status::kOk);
+    ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+    ASSERT_EQ(state.RegisterViewport(Viewport(2)), Status::kOk);
+    ASSERT_EQ(state.CommitSelectionWithPresentation(
+                  BeginAndReady(state, Viewport(1), Space(1)), remembered),
+              Status::kOk);
+    ASSERT_EQ(state.CommitSelectionWithPresentation(
+                  BeginAndReady(state, Viewport(2), Space(1)), std::nullopt),
+              Status::kOk);
+    // Viewport 2 takes the tab; viewport 1 keeps it as its space's memory.
+    ASSERT_EQ(state.TransferDisplayedPresentation(Viewport(2), Viewport(1),
+                                                  remembered, remembered),
+              Status::kOk);
+    ASSERT_NE(state.RemoteActiveTab(Viewport(1)), nullptr);
+
+    // Viewport 2 moves to another space, still showing the tab.
+    ASSERT_EQ(state.CommitSelectionWithPresentation(
+                  BeginAndReady(state, Viewport(2), Space(2)), remembered),
+              Status::kOk);
+    const ViewportRecord* source =
+        state.ClaimTransferSource(Viewport(1), Profile(1), remembered.tab_id);
+    if (remembered.is_favorite) {
+      // A favorite lives in the profile's favorites host, which both spaces
+      // present from, so it can still be taken back.
+      EXPECT_NE(source, nullptr);
+      EXPECT_NE(state.RemoteActiveTab(Viewport(1)), nullptr);
+    } else {
+      // A space tab now sits in a host viewport 1 cannot present from.
+      EXPECT_EQ(source, nullptr);
+      EXPECT_EQ(state.RemoteActiveTab(Viewport(1)), nullptr);
+      EXPECT_FALSE(state.Snapshot().remote_active.contains(Viewport(1)));
+    }
+    ExpectValid(state);
+  }
+}
+
 TEST(WorkspaceStateTest,
      RemoteActiveIsDerivedAndTransferPreservesLoserMemory) {
   WorkspaceState state;

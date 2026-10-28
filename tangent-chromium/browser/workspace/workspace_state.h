@@ -508,10 +508,19 @@ class WorkspaceState {
   // the same space.
   const ViewportRecord* DisplayingViewport(const ProfileKey& profile_key,
                                            const TabId& tab_id) const;
+  // The other viewport `viewport_id` can take `tab_id` from by a claim
+  // transfer: it displays the tab from a host `viewport_id` also presents from
+  // (the same space's host, or the profile's favorites host). Null when no
+  // viewport displays it, `viewport_id` itself does, or the claimant shows a
+  // space tab of another space. The one predicate for both the transfer and the
+  // overlay that offers it.
+  const ViewportRecord* ClaimTransferSource(const ViewportId& viewport_id,
+                                            const ProfileKey& profile_key,
+                                            const TabId& tab_id) const;
   // "Active in another window": the tab a Landing viewport last displayed
-  // for its committed space, while another viewport displays it. Derived on
-  // every read from DisplayingViewport and the per-space memory, so no
-  // reducer has to clear it when the claimant moves on. Null otherwise.
+  // for its committed space, while ClaimTransferSource names a viewport it
+  // could be taken from. Derived on every read, so no reducer has to clear
+  // it when the claimant moves on. Null otherwise.
   const DisplayedTab* RemoteActiveTab(const ViewportId& viewport_id) const;
 
   // Peek's sole logical mutation gateway. Physical host/native effects are

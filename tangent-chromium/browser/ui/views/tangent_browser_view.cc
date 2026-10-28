@@ -5387,16 +5387,20 @@ void TangentBrowserView::SyncTabsToGpui() {
     // leaving a phantom active row while Landing is shown.
     WindowSetActiveTabGpuiMac(gpui_handle_, nullptr, std::string());
   }
-  if (empty_state_) {
-    // Empty-state space: the shared strip's active tab belongs to ANOTHER
-    // space (detached from the view but still model-active). Pushing its
-    // URL/nav/color here would dress this space's Landing in the previous
-    // space's identity — reset all three instead.
+  // The bar projects only a committed content surface. Landing, RemoteActive
+  // and an unverified attachment show no page of this window's, so a window
+  // that lost its tab to another window clears the URL, nav state and colour
+  // instead of keeping the lost tab's. empty_state_ was false for
+  // RemoteActive, and with no effective contents nothing was pushed at all.
+  content::WebContents* active =
+      ProjectCommittedSurface() == CommittedSurface::kContent
+          ? EffectiveActiveWebContents()
+          : nullptr;
+  if (!active || active->IsBeingDestroyed()) {
     WindowSetUrlTextGpuiMac(gpui_handle_, std::string());
     SetNavStateGpuiMac(gpui_handle_, false, false);
     WindowSetUrlBarColorGpuiMac(gpui_handle_, 0);
-  } else if (content::WebContents* active = EffectiveActiveWebContents();
-             active && !active->IsBeingDestroyed()) {
+  } else {
     // The WINDOW bar projects the window's own page (the anchor while a Peek
     // is open) -- URL, nav state, strip colour. The Peek has its own bar
     // EffectivePageWebContents (attached Peek first) is the COMMAND routing
