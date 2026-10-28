@@ -1216,14 +1216,18 @@ bool TangentExtensionApi::ShouldRejectWindowRemove(Profile* profile,
 
 // static
 bool TangentExtensionApi::ShouldRejectWindowCreate(Profile* profile,
+                                                   bool popup,
+                                                   bool moves_tab,
                                                    std::string* error) {
-  if (!profile) {
+  if (!profile || (popup && !moves_tab)) {
     return false;
   }
   if (error) {
-    *error =
-        "Tangent extensions cannot create physical windows; logical windows "
-        "are spaces.";
+    *error = moves_tab
+                 ? "Tangent tabs stay in their space; windows.create cannot "
+                   "move a tab into a new window."
+                 : "Tangent windows are spaces; extensions can create popup "
+                   "windows but not normal browser windows.";
   }
   return true;
 }

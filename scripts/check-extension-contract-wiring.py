@@ -102,7 +102,11 @@ CONTRACTS = {
         "chrome/browser/extensions/chrome_extension_function_details.cc",
         {API + "ResolveCurrentWindow(": 1},
     ),
-    "windows.create rejection": (TABS_API, {API + "ShouldRejectWindowCreate(": 1}),
+    "windows.create rejection": (
+        TABS_API,
+        {API + "ShouldRejectWindowCreate(": 1,
+         "tangent_popup, tangent_moves_tab, &tangent_error)) {": 1},
+    ),
     "windows.update rejection": (TABS_API, {API + "ShouldRejectWindowUpdate(": 1}),
     "windows.remove rejection": (TABS_API, {API + "ShouldRejectWindowRemove(": 1}),
     "tabs.move destination routing": (TABS_API, {API + "MoveWithinLogicalWindow(": 1}),

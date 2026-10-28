@@ -5439,4 +5439,56 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   ExpectSystemInvariants();
 }
 
+// password-manager pop-outs and wallet prompts open popup windows.
+// A popup is a stock popup Browser (its own small window), never a space; a
+// normal window or a tab moved out of its space is refused.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       ExtensionWindowsCreateOpensPopupsAndRefusesSpaces) {
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *host = AddBoundSpace(space_id);
+  ASSERT_NE(host, nullptr);
+  const std::string tab = AddTab(host, /*foreground=*/true);
+  SelectSpace(space_id);
+  SelectTab(tab);
+  scoped_refptr<const extensions::Extension> extension =
+      extensions::ExtensionBuilder("Popup opener").Build();
+
+  scoped_refptr<extensions::WindowsCreateFunction> popup =
+      base::MakeRefCounted<extensions::WindowsCreateFunction>();
+  popup->set_extension(extension);
+  std::optional<base::Value> created =
+      extensions::api_test_utils::RunFunctionAndReturnSingleResult(
+          popup.get(),
+          "[{\"type\":\"popup\",\"url\":\"about:blank\",\"width\":360,"
+          "\"height\":600}]",
+          browser()->GetProfile());
+  ASSERT_TRUE(created && created->is_dict());
+  const std::string *type = created->GetDict().FindString("type");
+  ASSERT_NE(type, nullptr);
+  EXPECT_EQ(*type, "popup");
+
+  scoped_refptr<extensions::WindowsCreateFunction> normal =
+      base::MakeRefCounted<extensions::WindowsCreateFunction>();
+  normal->set_extension(extension);
+  EXPECT_FALSE(extensions::api_test_utils::RunFunctionAndReturnError(
+                   normal.get(), "[{\"url\":\"about:blank\"}]",
+                   browser()->GetProfile())
+                   .empty());
+
+  const int host_count = host->tab_strip_model()->count();
+  scoped_refptr<extensions::WindowsCreateFunction> move =
+      base::MakeRefCounted<extensions::WindowsCreateFunction>();
+  move->set_extension(extension);
+  EXPECT_FALSE(extensions::api_test_utils::RunFunctionAndReturnError(
+                   move.get(),
+                   base::StringPrintf("[{\"type\":\"popup\",\"tabId\":%d}]",
+                                      LogicalIdOfHostTab(host, tab)),
+                   browser()->GetProfile())
+                   .empty());
+  EXPECT_EQ(host->tab_strip_model()->count(), host_count);
+  ExpectSingle(space_id, tab, host);
+  ExpectSystemInvariants();
+}
+
 } // namespace tangent

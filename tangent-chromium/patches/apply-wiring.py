@@ -4354,24 +4354,33 @@ EDITS = [
         "}\n",
         "void DevToolsWindowTesting::SetIsDocked(bool is_docked)",
     ),
-    # Logical windows are spaces. Physical creation and bounds/focus mutation
-    # have no defined Tangent transition, so reject before stock code creates
-    # or commands a Browser window.
+    # Logical windows are spaces. windows.create may make a popup/panel
+    # window (a stock popup Browser with a stock frame, the same home as a
+    # page's window.open popup: password-manager pop-outs, wallet prompts).
+    # A normal window, or moving a tab out of its space, is refused before
+    # stock code creates a Browser. Bounds/focus mutation of a space window
+    # has no defined Tangent transition and is refused below.
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",
         "  EXTENSION_FUNCTION_VALIDATE(params);\n\n"
         "  DCHECK(extension() || source_context_type() == mojom::ContextType::kWebUi ||\n",
         "  EXTENSION_FUNCTION_VALIDATE(params);\n\n"
         "  if (extension()) {\n"
+        "    const bool tangent_popup =\n"
+        "        params->create_data &&\n"
+        "        (params->create_data->type == windows::CreateType::kPopup ||\n"
+        "         params->create_data->type == windows::CreateType::kPanel);\n"
+        "    const bool tangent_moves_tab =\n"
+        "        params->create_data && params->create_data->tab_id.has_value();\n"
         "    std::string tangent_error;\n"
         "    if (tangent::TangentExtensionApi::ShouldRejectWindowCreate(\n"
         "            Profile::FromBrowserContext(browser_context()),\n"
-        "            &tangent_error)) {\n"
+        "            tangent_popup, tangent_moves_tab, &tangent_error)) {\n"
         "      return RespondNow(Error(std::move(tangent_error)));\n"
         "    }\n"
         "  }\n\n"
         "  DCHECK(extension() || source_context_type() == mojom::ContextType::kWebUi ||\n",
-        "ShouldRejectWindowCreate",
+        "tangent_popup, tangent_moves_tab, &tangent_error)) {",
     ),
     (
         "chrome/browser/extensions/api/tabs/tabs_api.cc",

@@ -163,7 +163,15 @@ class TangentExtensionApi {
                                        int window_id,
                                        bool include_incognito,
                                        std::string* error);
-  static bool ShouldRejectWindowCreate(Profile* profile, std::string* error);
+  // windows.create: a popup or panel window is a stock popup Browser (its
+  // own small window, like a page's window.open popup) and is allowed. A
+  // normal window would be a second kind of tabbed window beside spaces,
+  // and moving a tab (`tabId`) would take it out of its space; both are
+  // refused.
+  static bool ShouldRejectWindowCreate(Profile* profile,
+                                       bool popup,
+                                       bool moves_tab,
+                                       std::string* error);
   static bool ShouldRejectWindowUpdate(Profile* profile,
                                        int window_id,
                                        bool include_incognito,
