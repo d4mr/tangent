@@ -1,0 +1,18 @@
+# Copyright 2026 The Tangent Authors
+# Use of this source code is governed by the MIT license in the LICENSE file.
+
+# The session sources are compiled into //chrome/browser/ui's sources list
+# (sources.gni). This target carries only the focused unit suite, registered
+# directly in chrome/test/BUILD.gn.
+
+source_set("unit_tests") {
+  testonly = true
+
+  sources = [ "tangent_window_tag_controller_unittest.cc" ]
+
+  deps = [
+    "//base",
+    "//chrome/browser/ui",
+    "//testing/gtest",
+  ]
+}

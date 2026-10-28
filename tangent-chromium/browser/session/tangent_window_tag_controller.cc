@@ -4,6 +4,7 @@
 #include "tangent/browser/session/tangent_window_tag_controller.h"
 
 #include "base/logging.h"
+#include "base/uuid.h"
 #include "chrome/browser/sessions/session_service.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -12,29 +13,30 @@
 
 namespace tangent {
 
-bool IsSpaceSessionWindow(
+RestoredWindowIdentity ParseRestoredWindowIdentity(
     const std::map<std::string, std::string>& extra_data) {
-  auto it = extra_data.find(kSessionWindowRoleKey);
-  return it != extra_data.end() && it->second == kSessionWindowRoleSpaceValue;
-}
-
-bool IsFavoritesSessionWindow(
-    const std::map<std::string, std::string>& extra_data) {
-  auto it = extra_data.find(kSessionWindowRoleKey);
-  return it != extra_data.end() &&
-         it->second == kSessionWindowRoleFavoritesValue;
+  using Kind = RestoredWindowIdentity::Kind;
+  const auto role = extra_data.find(kSessionWindowRoleKey);
+  const auto space = extra_data.find(kSessionWindowSpaceUuidKey);
+  if (role == extra_data.end()) {
+    return {space == extra_data.end() ? Kind::kOrdinary : Kind::kMalformed};
+  }
+  if (role->second == kSessionWindowRoleFavoritesValue) {
+    return {space == extra_data.end() ? Kind::kFavoritesHost
+                                      : Kind::kMalformed};
+  }
+  if (role->second == kSessionWindowRoleSpaceValue &&
+      space != extra_data.end() &&
+      base::Uuid::ParseLowercase(space->second).is_valid()) {
+    return {Kind::kSpaceHost, space->second};
+  }
+  return {Kind::kMalformed};
 }
 
 bool IsTangentInternalSessionWindow(
     const std::map<std::string, std::string>& extra_data) {
-  return IsSpaceSessionWindow(extra_data) ||
-         IsFavoritesSessionWindow(extra_data);
-}
-
-std::string SpaceUuidForSessionWindow(
-    const std::map<std::string, std::string>& extra_data) {
-  auto it = extra_data.find(kSessionWindowSpaceUuidKey);
-  return it != extra_data.end() ? it->second : std::string();
+  return ParseRestoredWindowIdentity(extra_data).kind !=
+         RestoredWindowIdentity::Kind::kOrdinary;
 }
 
 void MaybeAdoptRestoredSpaceHost(
@@ -43,9 +45,11 @@ void MaybeAdoptRestoredSpaceHost(
   if (!browser) {
     return;
   }
-  if (IsSpaceSessionWindow(extra_data)) {
-    AdoptRestoredSpaceHost(SpaceUuidForSessionWindow(extra_data), browser);
-  } else if (IsFavoritesSessionWindow(extra_data)) {
+  const RestoredWindowIdentity identity =
+      ParseRestoredWindowIdentity(extra_data);
+  if (identity.kind == RestoredWindowIdentity::Kind::kSpaceHost) {
+    AdoptRestoredSpaceHost(identity.space_id, browser);
+  } else if (identity.kind == RestoredWindowIdentity::Kind::kFavoritesHost) {
     // The favorites host: same hidden-restore path, per-profile identity
     // (catalog validation = the profile exists and is regular).
     AdoptRestoredFavoritesHost(browser);

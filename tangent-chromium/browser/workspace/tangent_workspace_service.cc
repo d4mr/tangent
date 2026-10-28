@@ -2845,6 +2845,16 @@ void AdoptRestoredSpaceHost(const std::string &space_id, Browser *browser) {
   if (valid) {
     TangentWorkspaceService *service = TangentWorkspaceService::GetInstance();
     service->EnsureCatalogInitialized(profile->GetBaseName().AsUTF8Unsafe());
+    if (service->catalog_authority_unestablished()) {
+      // No authority exists to judge the record, so it is neither adopted nor
+      // discarded. Discarding it would close the space's tabs and remove the
+      // host from the session, and repairing the catalog file would then
+      // bring the spaces back empty. Kept hidden and unadopted, the host
+      // stays in this run's session and is judged by the next launch.
+      LOG(WARNING) << "tangent-diag: keeping restored space host " << space_id
+                   << " unjudged: the catalog authority is unestablished";
+      return;
+    }
     // Catalog check: the restored host's {SpaceId, profile} must match the
     // account-global catalog binding. A deleted, rebound, duplicate, or
     // malformed record fails here.

@@ -9,6 +9,7 @@
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_live_tab_context.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/sessions/core/tab_restore_service.h"
 #include "components/sessions/core/tab_restore_types.h"
 #include "components/tabs/public/tab_interface.h"
@@ -41,6 +42,22 @@ const sessions::tab_restore::Tab* FindScopedTab(
 }
 
 }  // namespace
+
+bool BrowserRecordsClosedTabs(Browser* browser) {
+  if (!browser) {
+    return false;
+  }
+  switch (GetInternalBrowserRole(browser->GetSessionID().id())) {
+    case InternalBrowserRole::kNone:
+      return true;
+    case InternalBrowserRole::kSpace:
+      // CloseAllTabs is how a closing window empties its strip; a user close
+      // removes one tab and never sets it.
+      return !browser->tab_strip_model()->closing_all();
+    default:
+      return false;
+  }
+}
 
 void PopulateClosedTabSpace(content::WebContents* contents,
                             std::map<std::string, std::string>* extra_data) {

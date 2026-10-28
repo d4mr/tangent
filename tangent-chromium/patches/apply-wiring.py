@@ -3339,6 +3339,24 @@ EDITS = [
         "    }\n",
         "never participate in visible-window bookkeeping.",
     ),
+    # a2. A malformed Tangent record (a truncated session file, a role with no
+    #     SpaceId) is skipped before anything is created: it can be neither
+    #     adopted nor shown, and creating it would reach the identity CHECKs
+    #     in RegisterInternalBrowser on every launch (a crash loop).
+    (
+        "chrome/browser/sessions/session_restore.cc",
+        "    for (const std::unique_ptr<sessions::SessionWindow>& window : *windows) {\n"
+        "      ++(*window_count);\n",
+        "    for (const std::unique_ptr<sessions::SessionWindow>& window : *windows) {\n"
+        "      if (tangent::ParseRestoredWindowIdentity(window->extra_data).kind ==\n"
+        "          tangent::RestoredWindowIdentity::Kind::kMalformed) {\n"
+        "        LOG(WARNING) << \"Tangent: skipping a malformed internal session \"\n"
+        "                        \"window record\";\n"
+        "        continue;\n"
+        "      }\n"
+        "      ++(*window_count);\n",
+        "Tangent: skipping a malformed internal session",
+    ),
     # b. Never merge an internal host's tabs into the pre-existing visible
     #    browser.
     (
@@ -3372,12 +3390,15 @@ EDITS = [
         "    base::TimeTicks now = base::TimeTicks::Now();\n"
         "    BrowserWindowInterface* browser_window =\n"
         "        CreateBrowserWindow(std::move(params));\n",
-        "    if (tangent::IsSpaceSessionWindow(extra_data)) {\n"
+        "    if (const tangent::RestoredWindowIdentity tangent_identity =\n"
+        "            tangent::ParseRestoredWindowIdentity(extra_data);\n"
+        "        tangent_identity.kind ==\n"
+        "        tangent::RestoredWindowIdentity::Kind::kSpaceHost) {\n"
         "      params.tangent_internal_browser_role =\n"
         "          static_cast<int32_t>(tangent::InternalBrowserRole::kSpace);\n"
-        "      params.tangent_space_id =\n"
-        "          tangent::SpaceUuidForSessionWindow(extra_data);\n"
-        "    } else if (tangent::IsFavoritesSessionWindow(extra_data)) {\n"
+        "      params.tangent_space_id = tangent_identity.space_id;\n"
+        "    } else if (tangent_identity.kind ==\n"
+        "               tangent::RestoredWindowIdentity::Kind::kFavoritesHost) {\n"
         "      params.tangent_internal_browser_role = static_cast<int32_t>(\n"
         "          tangent::InternalBrowserRole::kFavoritesHost);\n"
         "    }\n"
@@ -3385,7 +3406,7 @@ EDITS = [
         "    base::TimeTicks now = base::TimeTicks::Now();\n"
         "    BrowserWindowInterface* browser_window =\n"
         "        CreateBrowserWindow(std::move(params));\n",
-        "tangent::InternalBrowserRole::kFavoritesHost);",
+        "tangent::ParseRestoredWindowIdentity(extra_data);",
     ),
     # e. A hidden host is never the restore's \"normal browser\" result: it
     #    must not receive startup URLs, must not be the browser returned to
@@ -3508,6 +3529,7 @@ EDITS = [
         '    "//components/saved_tab_groups:unit_tests",\n'
         '    "//tangent/browser/extensions:unit_tests",\n'
         '    "//tangent/browser/saved_tabs:unit_tests",\n'
+        '    "//tangent/browser/session:unit_tests",\n'
         '    "//tangent/browser/spaces:unit_tests",\n'
         '    "//tangent/browser/surfaces:unit_tests",\n'
         '    "//tangent/browser/ui/views:unit_tests",\n'
@@ -4028,23 +4050,17 @@ EDITS = [
         "chrome/browser/ui/browser_tab_strip_model_delegate.cc",
         '#include "chrome/browser/ui/browser_tab_strip_model_delegate.h"\n',
         '#include "chrome/browser/ui/browser_tab_strip_model_delegate.h"\n'
-        '#include "tangent/browser/tangent_headless_registry.h"\n',
-        "tangent/browser/tangent_headless_registry.h",
+        '#include "tangent/browser/session/tangent_tab_restore_scope.h"\n',
+        "tangent/browser/session/tangent_tab_restore_scope.h",
     ),
     (
         "chrome/browser/ui/browser_tab_strip_model_delegate.cc",
         "  return browser_->GetProfile() && !browser_->GetProfile()->IsOffTheRecord();\n",
-        "  // Tangent: permanent space hosts DO record closed tabs — stock\n"
-        "  // TabRestoreService is the closed-tab journal after the SessionService\n"
-        "  // cutover (docs/tab-model.md). Parking/legacy internal containers stay\n"
-        "  // excluded.\n"
-        "  const tangent::InternalBrowserRole tangent_role =\n"
-        "      tangent::GetInternalBrowserRole(browser_->GetSessionID().id());\n"
+        "  // Tangent: which Tangent containers record closed tabs, and when, is\n"
+        "  // one policy (tangent_tab_restore_scope.h).\n"
         "  return browser_->GetProfile() && !browser_->GetProfile()->IsOffTheRecord() &&\n"
-        "         (tangent_role == tangent::InternalBrowserRole::kNone ||\n"
-        "          tangent_role == tangent::InternalBrowserRole::kSpace);\n",
-        "stock\n"
-        "  // TabRestoreService is the closed-tab journal",
+        "         tangent::BrowserRecordsClosedTabs(browser_);\n",
+        "tangent::BrowserRecordsClosedTabs(browser_);",
     ),
     (
         "chrome/browser/ui/unload_controller.cc",
