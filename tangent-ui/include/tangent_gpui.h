@@ -260,6 +260,7 @@ typedef struct {
 #define TANGENT_SURFACE_KIND_EXTENSION_INSTALL 2u
 #define TANGENT_SURFACE_KIND_DEVICE_CHOOSER 3u
 #define TANGENT_SURFACE_KIND_HTTP_AUTH 4u
+#define TANGENT_SURFACE_KIND_DOWNLOAD_WARNING 5u
 #define TANGENT_SURFACE_KIND_FIND 7u
 
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_EXTENSION_INSTALL. */
@@ -277,6 +278,12 @@ typedef struct {
                                                        * key; text = its
                                                        * username */
 
+/* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_DOWNLOAD_WARNING. */
+#define TANGENT_SURFACE_ITEM_DOWNLOAD_SUMMARY 7u /* the verdict sentence */
+#define TANGENT_SURFACE_ITEM_DOWNLOAD_DETAIL 8u  /* Chromium's second line */
+#define TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION 9u  /* a button: key = the
+                                                  * command it runs, text =
+                                                  * its label */
 /* TangentSurfaceItem.kind for TANGENT_SURFACE_KIND_FIND. Their keys are
  * numbers, not choices. */
 #define TANGENT_SURFACE_ITEM_FIND_TEXT 12u    /* text = the find text; key =
@@ -288,6 +295,9 @@ typedef struct {
 /* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_CHOOSER_OPTION. */
 #define TANGENT_SURFACE_ITEM_FLAG_CONNECTED (1u << 0)
 #define TANGENT_SURFACE_ITEM_FLAG_PAIRED (1u << 1)
+/* TangentSurfaceItem.flags for TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION. */
+#define TANGENT_SURFACE_ITEM_FLAG_PROMINENT (1u << 2) /* Chromium's emphasised
+                                                       * button */
 /* Bits 8..11: signal strength + 1 (0 = this chooser shows no signal; 1..5 =
  * 0..4 bars). */
 #define TANGENT_SURFACE_ITEM_SIGNAL_SHIFT 8u
@@ -316,6 +326,8 @@ typedef struct {
 #define TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE (1u << 1) /* credentials would
                                                          * travel in the
                                                          * clear */
+/* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_DOWNLOAD_WARNING. */
+#define TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING (1u << 0) /* a deep scan runs */
 /* TangentSurfaceInfo.flags for TANGENT_SURFACE_KIND_FIND. */
 #define TANGENT_SURFACE_FLAG_FIND_FINAL (1u << 0) /* the result is final: 0
                                                    * matches means none */
@@ -358,6 +370,11 @@ typedef struct {
  *               password manager's match, by username: choosing its key signs
  *               in with it, and the password never crosses);
  *               flags = TANGENT_SURFACE_FLAG_AUTH_*.
+ *   DOWNLOAD_WARNING
+ *               title = the file name; items = one ITEM_DOWNLOAD_SUMMARY, at
+ *               most one ITEM_DOWNLOAD_DETAIL, then Chromium's buttons
+ *               (ITEM_DOWNLOAD_ACTION, primary first: choosing a key runs that
+ *               command); flags = TANGENT_SURFACE_FLAG_DOWNLOAD_*.
  *   FIND        the tab's find in page. items = one ITEM_FIND_TEXT, one
  *               ITEM_FIND_FOCUS, then, when Chromium has a result to show,
  *               ITEM_FIND_MATCHES and ITEM_FIND_ACTIVE. The field is the

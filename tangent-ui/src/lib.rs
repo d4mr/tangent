@@ -550,6 +550,8 @@ const SURFACE_KIND_EXTENSION_INSTALL: u32 = 2;
 const SURFACE_KIND_DEVICE_CHOOSER: u32 = 3;
 /// `TANGENT_SURFACE_KIND_HTTP_AUTH`.
 const SURFACE_KIND_HTTP_AUTH: u32 = 4;
+/// `TANGENT_SURFACE_KIND_DOWNLOAD_WARNING`.
+const SURFACE_KIND_DOWNLOAD_WARNING: u32 = 5;
 /// `TANGENT_SURFACE_KIND_FIND`.
 const SURFACE_KIND_FIND: u32 = 7;
 /// `TANGENT_SURFACE_ITEM_EXTENSION_PERMISSION`.
@@ -566,6 +568,10 @@ const SURFACE_ITEM_CHOOSER_ADAPTER_MESSAGE: u32 = 4;
 const SURFACE_ITEM_CHOOSER_ADAPTER_LINK: u32 = 5;
 /// `TANGENT_SURFACE_ITEM_AUTH_SAVED_CREDENTIAL`.
 const SURFACE_ITEM_AUTH_SAVED_CREDENTIAL: u32 = 6;
+/// `TANGENT_SURFACE_ITEM_DOWNLOAD_*`.
+const SURFACE_ITEM_DOWNLOAD_SUMMARY: u32 = 7;
+const SURFACE_ITEM_DOWNLOAD_DETAIL: u32 = 8;
+const SURFACE_ITEM_DOWNLOAD_ACTION: u32 = 9;
 /// `TANGENT_SURFACE_ITEM_FIND_*`.
 const SURFACE_ITEM_FIND_TEXT: u32 = 12;
 const SURFACE_ITEM_FIND_FOCUS: u32 = 13;
@@ -575,6 +581,8 @@ const SURFACE_ITEM_FIND_ACTIVE: u32 = 15;
 const SURFACE_ITEM_FLAG_CONNECTED: u32 = 1 << 0;
 /// `TANGENT_SURFACE_ITEM_FLAG_PAIRED`.
 const SURFACE_ITEM_FLAG_PAIRED: u32 = 1 << 1;
+/// `TANGENT_SURFACE_ITEM_FLAG_PROMINENT`.
+const SURFACE_ITEM_FLAG_PROMINENT: u32 = 1 << 2;
 /// `TANGENT_SURFACE_ITEM_SIGNAL_SHIFT` / `_MASK`.
 const SURFACE_ITEM_SIGNAL_SHIFT: u32 = 8;
 const SURFACE_ITEM_SIGNAL_MASK: u32 = 0xF;
@@ -593,6 +601,8 @@ const SURFACE_FLAG_CHOOSER_ADAPTER_UNAUTHORIZED: u32 = 1 << 6;
 /// `TANGENT_SURFACE_FLAG_AUTH_*`.
 const SURFACE_FLAG_AUTH_PROXY: u32 = 1 << 0;
 const SURFACE_FLAG_AUTH_NOT_PRIVATE: u32 = 1 << 1;
+/// `TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING`.
+const SURFACE_FLAG_DOWNLOAD_SCANNING: u32 = 1 << 0;
 /// `TANGENT_SURFACE_FLAG_FIND_FINAL`.
 const SURFACE_FLAG_FIND_FINAL: u32 = 1 << 0;
 
@@ -711,6 +721,50 @@ unsafe fn http_auth_from_ffi(info: &SurfaceInfo) -> Option<surfaces::HttpAuth> {
     })
 }
 
+/// A download warning row: one summary, at most one detail, then Chromium's
+/// buttons, in that order. A row with no button, a repeated or unchoosable
+/// key, or a foreign item is malformed.
+///
+/// # Safety
+/// `info`'s pointers are valid for the duration of the call (host contract).
+unsafe fn download_warning_from_ffi(info: &SurfaceInfo) -> Option<surfaces::DownloadWarning> {
+    let mut summary = None;
+    let mut detail = None;
+    let mut actions: Vec<surfaces::DownloadAction> = Vec::new();
+    for item in unsafe { surface_items(info) }? {
+        match item.kind {
+            SURFACE_ITEM_DOWNLOAD_SUMMARY if summary.is_none() => summary = Some(item.text),
+            SURFACE_ITEM_DOWNLOAD_DETAIL
+                if summary.is_some() && detail.is_none() && actions.is_empty() =>
+            {
+                detail = Some(item.text)
+            }
+            SURFACE_ITEM_DOWNLOAD_ACTION
+                if summary.is_some()
+                    && item.key != 0
+                    && !actions.iter().any(|action| action.key == item.key) =>
+            {
+                actions.push(surfaces::DownloadAction {
+                    key: item.key,
+                    label: item.text,
+                    prominent: item.flags & SURFACE_ITEM_FLAG_PROMINENT != 0,
+                })
+            }
+            _ => return None,
+        }
+    }
+    if actions.is_empty() {
+        return None;
+    }
+    Some(surfaces::DownloadWarning {
+        file_name: unsafe { c_str_to_string(info.title) },
+        summary: summary?,
+        detail,
+        actions,
+        scanning: info.flags & SURFACE_FLAG_DOWNLOAD_SCANNING != 0,
+    })
+}
+
 /// A find row: the text, the focus count, then the match count and the active
 /// match together or not at all. Anything else is malformed.
 ///
@@ -809,6 +863,9 @@ unsafe fn surface_from_ffi(info: &SurfaceInfo) -> Option<surfaces::Surface> {
             SurfaceFacts::DeviceChooser(unsafe { device_chooser_from_ffi(info) }?)
         }
         SURFACE_KIND_HTTP_AUTH => SurfaceFacts::HttpAuth(unsafe { http_auth_from_ffi(info) }?),
+        SURFACE_KIND_DOWNLOAD_WARNING => {
+            SurfaceFacts::DownloadWarning(unsafe { download_warning_from_ffi(info) }?)
+        }
         SURFACE_KIND_FIND => SurfaceFacts::Find(unsafe { find_from_ffi(info) }?),
         _ => return None,
     };
@@ -2750,6 +2807,78 @@ mod surface_ingress_tests {
             vec![item(SURFACE_ITEM_CHOOSER_OPTION, c"device")],
         ] {
             assert!(unsafe { surface_from_ffi(&auth_row(&items, 0)) }.is_none());
+        }
+    }
+
+    fn download_row(items: &[SurfaceItemInfo], flags: u32) -> SurfaceInfo {
+        let mut info = row(items, items.len(), flags);
+        info.kind = SURFACE_KIND_DOWNLOAD_WARNING;
+        info.title = c"setup.pkg".as_ptr();
+        info
+    }
+
+    fn download_action(key: u64, flags: u32, text: &std::ffi::CStr) -> SurfaceItemInfo {
+        SurfaceItemInfo { kind: SURFACE_ITEM_DOWNLOAD_ACTION, flags, key, text: text.as_ptr() }
+    }
+
+    #[test]
+    fn a_download_warning_row_keeps_chromiums_words_and_order() {
+        let items = [
+            item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"This file may be dangerous"),
+            item(SURFACE_ITEM_DOWNLOAD_DETAIL, c"Chrome blocks some downloads"),
+            download_action(1, SURFACE_ITEM_FLAG_PROMINENT, c"Delete from history"),
+            download_action(2, 0, c"Download dangerous file"),
+        ];
+        let SurfaceFacts::DownloadWarning(warning) =
+            unsafe { surface_from_ffi(&download_row(&items, SURFACE_FLAG_DOWNLOAD_SCANNING)) }
+                .expect("valid row")
+                .facts
+        else {
+            panic!("expected a download warning");
+        };
+        assert_eq!(warning.file_name, "setup.pkg");
+        assert_eq!(warning.summary, "This file may be dangerous");
+        assert_eq!(warning.detail.as_deref(), Some("Chrome blocks some downloads"));
+        assert_eq!(
+            warning.actions,
+            [
+                surfaces::DownloadAction { key: 1, label: "Delete from history".into(), prominent: true },
+                surfaces::DownloadAction { key: 2, label: "Download dangerous file".into(), prominent: false },
+            ]
+        );
+        assert!(warning.scanning);
+
+        // The detail line is optional.
+        let items = [
+            item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"Insecure download blocked"),
+            download_action(1, 0, c"Delete"),
+        ];
+        let SurfaceFacts::DownloadWarning(warning) =
+            unsafe { surface_from_ffi(&download_row(&items, 0)) }.expect("valid row").facts
+        else {
+            panic!("expected a download warning");
+        };
+        assert_eq!(warning.detail, None);
+        assert!(!warning.scanning);
+    }
+
+    #[test]
+    fn a_malformed_download_warning_row_is_dropped() {
+        let summary = || item(SURFACE_ITEM_DOWNLOAD_SUMMARY, c"Dangerous");
+        for items in [
+            // Nothing to choose.
+            vec![summary()],
+            // No summary.
+            vec![download_action(1, 0, c"Delete")],
+            // An unchoosable and a repeated key.
+            vec![summary(), download_action(0, 0, c"Delete")],
+            vec![summary(), download_action(1, 0, c"Delete"), download_action(1, 0, c"Keep")],
+            // Out of order, doubled, or foreign.
+            vec![summary(), download_action(1, 0, c"Delete"), item(SURFACE_ITEM_DOWNLOAD_DETAIL, c"x")],
+            vec![summary(), summary(), download_action(1, 0, c"Delete")],
+            vec![summary(), item(SURFACE_ITEM_CHOOSER_OPTION, c"x"), download_action(1, 0, c"Delete")],
+        ] {
+            assert!(unsafe { surface_from_ffi(&download_row(&items, 0)) }.is_none());
         }
     }
 

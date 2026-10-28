@@ -109,6 +109,26 @@ void Project(const surfaces::HttpAuthFacts& facts, GpuiSurfaceInfo& row) {
               (facts.not_private ? kGpuiSurfaceAuthNotPrivate : 0u);
 }
 
+void Project(const surfaces::DownloadWarningFacts& facts,
+             GpuiSurfaceInfo& row) {
+  row.kind = GpuiSurfaceKind::kDownloadWarning;
+  row.title = facts.file_name;
+  row.items.push_back(
+      {.kind = kGpuiSurfaceItemDownloadSummary, .text = facts.summary});
+  if (!facts.detail.empty()) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemDownloadDetail, .text = facts.detail});
+  }
+  for (const auto& action : facts.actions) {
+    row.items.push_back(
+        {.kind = kGpuiSurfaceItemDownloadAction,
+         .flags = action.prominent ? kGpuiSurfaceItemProminent : 0u,
+         .key = action.key,
+         .text = action.label});
+  }
+  row.flags = facts.scanning ? kGpuiSurfaceDownloadScanning : 0u;
+}
+
 void Project(const surfaces::FindFacts& facts, GpuiSurfaceInfo& row) {
   row.kind = GpuiSurfaceKind::kFind;
   row.items.push_back({.kind = kGpuiSurfaceItemFindText,

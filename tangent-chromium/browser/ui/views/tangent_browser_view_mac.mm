@@ -2733,6 +2733,17 @@ static_assert(kGpuiSurfaceItemAuthSavedCredential ==
 static_assert(kGpuiSurfaceAuthProxy == TANGENT_SURFACE_FLAG_AUTH_PROXY);
 static_assert(kGpuiSurfaceAuthNotPrivate ==
               TANGENT_SURFACE_FLAG_AUTH_NOT_PRIVATE);
+static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kDownloadWarning) ==
+              TANGENT_SURFACE_KIND_DOWNLOAD_WARNING);
+static_assert(kGpuiSurfaceItemDownloadSummary ==
+              TANGENT_SURFACE_ITEM_DOWNLOAD_SUMMARY);
+static_assert(kGpuiSurfaceItemDownloadDetail ==
+              TANGENT_SURFACE_ITEM_DOWNLOAD_DETAIL);
+static_assert(kGpuiSurfaceItemDownloadAction ==
+              TANGENT_SURFACE_ITEM_DOWNLOAD_ACTION);
+static_assert(kGpuiSurfaceItemProminent == TANGENT_SURFACE_ITEM_FLAG_PROMINENT);
+static_assert(kGpuiSurfaceDownloadScanning ==
+              TANGENT_SURFACE_FLAG_DOWNLOAD_SCANNING);
 static_assert(static_cast<uint32_t>(GpuiSurfaceKind::kFind) ==
               TANGENT_SURFACE_KIND_FIND);
 static_assert(kGpuiSurfaceItemFindText == TANGENT_SURFACE_ITEM_FIND_TEXT);

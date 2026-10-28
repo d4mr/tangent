@@ -45,6 +45,16 @@ HttpAuthFacts::HttpAuthFacts(HttpAuthFacts&&) = default;
 HttpAuthFacts& HttpAuthFacts::operator=(HttpAuthFacts&&) = default;
 HttpAuthFacts::~HttpAuthFacts() = default;
 
+DownloadWarningFacts::DownloadWarningFacts() = default;
+DownloadWarningFacts::DownloadWarningFacts(const DownloadWarningFacts&) =
+    default;
+DownloadWarningFacts& DownloadWarningFacts::operator=(
+    const DownloadWarningFacts&) = default;
+DownloadWarningFacts::DownloadWarningFacts(DownloadWarningFacts&&) = default;
+DownloadWarningFacts& DownloadWarningFacts::operator=(DownloadWarningFacts&&) =
+    default;
+DownloadWarningFacts::~DownloadWarningFacts() = default;
+
 FindFacts::FindFacts() = default;
 FindFacts::FindFacts(const FindFacts&) = default;
 FindFacts& FindFacts::operator=(const FindFacts&) = default;

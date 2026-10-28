@@ -1705,6 +1705,27 @@ EDITS = [
         '#include "tangent/browser/surfaces/tangent_login_handler.h"\n',
         "tangent_login_handler.h",
     ),
+    # Tangent: download warnings (dangerous, suspicious, insecure) are owned
+    # surfaces; the stock bubble's toolbar button
+    # is zeroed. One watcher per profile, started where Chromium creates the
+    # profile's DownloadManager, so no window has to be showing the profile.
+    (
+        "chrome/browser/download/download_core_service_impl.cc",
+        "  download_ui_ = std::make_unique<DownloadUIController>(\n"
+        "      manager, std::unique_ptr<DownloadUIController::Delegate>());\n",
+        "  download_ui_ = std::make_unique<DownloadUIController>(\n"
+        "      manager, std::unique_ptr<DownloadUIController::Delegate>());\n"
+        "  tangent::surfaces::WatchDownloadWarnings(manager);\n",
+        "tangent::surfaces::WatchDownloadWarnings",
+    ),
+    (
+        "chrome/browser/download/download_core_service_impl.cc",
+        '#include "chrome/browser/download/download_core_service_impl.h"\n',
+        '#include "chrome/browser/download/download_core_service_impl.h"\n'
+        "\n"
+        '#include "tangent/browser/surfaces/tangent_download_warning.h"\n',
+        "tangent_download_warning.h",
+    ),
     # Tangent: startup window policy (docs/tab-model.md: internal hosts are
     # never visible startup windows; startup opens exactly one visible window).
     # Chromium's StartupBrowserCreator restores a visible window PER entry in

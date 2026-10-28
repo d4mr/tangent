@@ -240,6 +240,30 @@ pub struct HttpAuth {
     pub saved: Option<SavedCredential>,
 }
 
+/// One of Chromium's buttons on a download warning: choosing `key`
+/// ([`SurfaceAction::Choose`]) runs the command behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DownloadAction {
+    pub key: u64,
+    pub label: String,
+    /// Chromium's emphasised button.
+    pub prominent: bool,
+}
+
+/// A download held for the user's decision: dangerous, suspicious or
+/// insecure. Every word is Chromium's; it alone knows the verdict.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DownloadWarning {
+    pub file_name: String,
+    pub summary: String,
+    pub detail: Option<String>,
+    /// Chromium's order, primary first. Never empty: a warning nobody can
+    /// answer does not parse.
+    pub actions: Vec<DownloadAction>,
+    /// A deep scan is running.
+    pub scanning: bool,
+}
+
 /// Chromium's result for the find text: the stock bar's "3/12".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FindResult {
@@ -278,6 +302,7 @@ pub enum SurfaceFacts {
     ExtensionInstall(ExtensionInstall),
     DeviceChooser(DeviceChooser),
     HttpAuth(HttpAuth),
+    DownloadWarning(DownloadWarning),
     Find(Find),
 }
 

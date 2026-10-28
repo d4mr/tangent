@@ -29,9 +29,9 @@ use gpui_component::input::Input;
 use super::*;
 use crate::host_event::{DragZone, HostEvent};
 use crate::surfaces::{
-    ChooserAdapter, ChooserOption, Credentials, DeviceChooser, ExtensionInstall, Find, HttpAuth,
-    Pane, PermissionKind, PermissionPrompt, PermissionRequest, Surface, SurfaceAction,
-    SurfaceFacts, SurfaceId,
+    ChooserAdapter, ChooserOption, Credentials, DeviceChooser, DownloadWarning, ExtensionInstall,
+    Find, HttpAuth, Pane, PermissionKind, PermissionPrompt, PermissionRequest, Surface,
+    SurfaceAction, SurfaceFacts, SurfaceId,
 };
 
 /// Card width (logical px); narrower pages shrink it to fit.
@@ -406,6 +406,9 @@ impl BrowserFrame {
                 self.render_device_chooser_card(surface.id, chooser, cx)
             }
             SurfaceFacts::HttpAuth(auth) => self.render_http_auth_card(surface.id, auth, cx),
+            SurfaceFacts::DownloadWarning(warning) => {
+                self.render_download_warning_card(surface.id, warning, cx)
+            }
             SurfaceFacts::Find(find) => self.render_find_card(surface.id, find, cx),
         }
     }
@@ -551,15 +554,7 @@ impl BrowserFrame {
             let button = if index == 0 && action != SurfaceAction::Deny {
                 components::primary_button(button_id, theme, true)
             } else {
-                div()
-                    .id(button_id)
-                    .rounded(theme.radius.sm)
-                    .bg(theme.surface_hover)
-                    .hover(|style| style.bg(theme.surface_active))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                secondary_button(button_id, theme)
             };
             buttons = buttons.child(
                 button.h(px(BUTTON_H)).child(label(action)).on_mouse_down(
@@ -574,8 +569,8 @@ impl BrowserFrame {
         buttons
     }
 
-    /// The card's corner X: [`SurfaceAction::Dismiss`], which every kind
-    /// accepts (no decision recorded).
+    /// The card's corner X: [`SurfaceAction::Dismiss`], which every kind but
+    /// a download warning accepts (no decision recorded).
     fn surface_dismiss(&self, id: SurfaceId, cx: &mut Context<Self>) -> Div {
         let theme = &self.theme;
         div().absolute().top(theme.space.sm).right(theme.space.sm).child(
@@ -1175,15 +1170,7 @@ impl BrowserFrame {
         let sign_in_id = ElementId::Name(format!("surface-{}-SignIn", id.0).into());
         // With a saved credential, its button is the primary answer.
         let sign_in = if saved.is_some() {
-            div()
-                .id(sign_in_id)
-                .rounded(theme.radius.sm)
-                .bg(theme.surface_hover)
-                .hover(|style| style.bg(theme.surface_active))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
+            secondary_button(sign_in_id, theme)
         } else {
             components::primary_button(sign_in_id, theme, true)
         };
@@ -1208,6 +1195,60 @@ impl BrowserFrame {
                 .child(self.surface_buttons(id, &[SurfaceAction::Deny], |_| "Cancel".into(), cx)),
         )
         .child(self.surface_dismiss(id, cx))
+    }
+
+    /// A held download: Chromium's verdict and its own buttons, each choosing
+    /// the command behind it. No corner X: a held download has no "decide
+    /// later" answer, and the card would have no way back.
+    fn render_download_warning_card(
+        &self,
+        id: SurfaceId,
+        warning: &DownloadWarning,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = &self.theme;
+        let mut card = self
+            .surface_card_shell(id, "download-warning")
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme.space.sm)
+                    .child(crate::icons::icon(crate::icons::SHIELD, px(ICON), theme.text_secondary))
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(warning.file_name.clone()),
+                    ),
+            )
+            .child(div().text_color(theme.text_secondary).child(warning.summary.clone()));
+        if let Some(detail) = &warning.detail {
+            card = card.child(
+                div()
+                    .text_size(px(TEXT_SMALL))
+                    .text_color(theme.text_muted)
+                    .child(detail.clone()),
+            );
+        }
+        let mut buttons = div().pt(theme.space.xs).flex().flex_col().gap(theme.space.xs);
+        for action in &warning.actions {
+            let key = action.key;
+            let button_id = ElementId::Name(format!("surface-{}-download-{key}", id.0).into());
+            let button = if action.prominent {
+                components::primary_button(button_id, theme, true)
+            } else {
+                secondary_button(button_id, theme)
+            };
+            buttons = buttons.child(button.h(px(BUTTON_H)).child(action.label.clone()).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.answer_surface(id, SurfaceAction::Choose, vec![key], window);
+                }),
+            ));
+        }
+        card.child(buttons)
     }
 
     /// Chromium decided this request should not interrupt (abusive or
@@ -1261,6 +1302,19 @@ impl BrowserFrame {
 }
 
 /// Web Bluetooth's signal strength: four bars, `level` (0..=4) of them lit.
+/// A card's non-primary button.
+fn secondary_button(id: ElementId, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .rounded(theme.radius.sm)
+        .bg(theme.surface_hover)
+        .hover(|style| style.bg(theme.surface_active))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+}
+
 fn signal_bars(level: u8, theme: &Theme) -> Div {
     let mut bars = div().flex_none().flex().items_end().gap(px(1.5)).h(px(ICON));
     for bar in 0..4u8 {

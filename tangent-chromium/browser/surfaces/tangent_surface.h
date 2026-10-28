@@ -25,7 +25,8 @@ enum class SurfaceAction {
   kAllowOnce,
   kDeny,
   kDismiss,
-  // Picks items by the keys the surface's facts published (device chooser).
+  // Picks items by the keys the surface's facts published (device chooser,
+  // a saved credential, a download warning's button).
   kChoose,
   // Asks the surface's controller to enumerate again (device chooser).
   kRescan,
@@ -227,6 +228,36 @@ struct HttpAuthFacts {
   std::string saved_username;
 };
 
+// Facts of one download held for the user's decision: dangerous, suspicious
+// or insecure. The strings are Chromium's own (DownloadBubbleSecurityViewInfo,
+// the stock bubble's warning page): it alone knows the verdict and words it.
+struct DownloadWarningFacts {
+  DownloadWarningFacts();
+  DownloadWarningFacts(const DownloadWarningFacts&);
+  DownloadWarningFacts& operator=(const DownloadWarningFacts&);
+  DownloadWarningFacts(DownloadWarningFacts&&);
+  DownloadWarningFacts& operator=(DownloadWarningFacts&&);
+  ~DownloadWarningFacts();
+
+  struct Action {
+    // Names one Chromium download command; stable for the warning's life, so
+    // a choice made against buttons that changed since is rejected.
+    uint64_t key = 0;
+    std::string label;
+    bool prominent = false;
+  };
+
+  std::string file_name;
+  // The verdict sentence, and Chromium's optional second line.
+  std::string summary;
+  std::string detail;
+  // Chromium's buttons in its order (primary first). Choosing one's key
+  // (SurfaceAction::kChoose) runs that command.
+  std::vector<Action> actions;
+  // A deep scan is running. Display only.
+  bool scanning = false;
+};
+
 // Facts of a tab's find-in-page session, as Chromium's FindBarController
 // drives its FindBar. The controller and FindTabHelper keep every decision
 // (prepopulation, the global find pasteboard, when the session ends); these
@@ -265,6 +296,7 @@ using SurfaceFacts = std::variant<PermissionPromptFacts,
                                   ExtensionInstallFacts,
                                   DeviceChooserFacts,
                                   HttpAuthFacts,
+                                  DownloadWarningFacts,
                                   FindFacts>;
 
 // One live surface as the window projection sees it.

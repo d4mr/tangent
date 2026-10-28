@@ -10,6 +10,9 @@
 //   - an HTTP auth challenge (LoginHandler::Create, the wired seam) becomes a
 //     surface; typed credentials, a saved credential chosen by key, and a
 //     cancel each reach LoginHandler's own decision path;
+//   - a dangerous download (the profile's watcher, wired where Chromium
+//     creates the DownloadManager) becomes a surface on the tab that started
+//     it; discard removes the download and keep completes it;
 //   - the surface audit reports a widget nobody owns (a check proven by
 //     failing on purpose) and stays quiet for a tolerated one.
 
@@ -32,6 +35,8 @@
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/download/public/common/download_danger_type.h"
+#include "components/download/public/common/download_item.h"
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/permissions/fake_usb_chooser_controller.h"
 #include "components/permissions/permission_request_manager.h"
@@ -41,9 +46,12 @@
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
+#include "content/public/browser/browser_context.h"
+#include "content/public/browser/download_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/referrer.h"
 #include "content/public/test/browser_test.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
@@ -52,10 +60,12 @@
 #include "tangent/browser/surfaces/tangent_tab_surfaces.h"
 #include "tangent/browser/test/tangent_browser_test_base.h"
 #include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
+#include "url/gurl.h"
 
 namespace tangent {
 namespace {
@@ -64,6 +74,7 @@ using permissions::MockPermissionRequest;
 using permissions::RequestType;
 using surfaces::Credentials;
 using surfaces::DeviceChooserFacts;
+using surfaces::DownloadWarningFacts;
 using surfaces::FindFacts;
 using surfaces::HttpAuthFacts;
 using surfaces::PermissionKind;
@@ -312,6 +323,70 @@ IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
       contents(), id,
       SurfaceAnswer(SurfaceAction::kChoose, {facts.saved_key})));
   EXPECT_EQ(title.WaitAndGetTitle(), u"basicuser/secret");
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+// Starts a download of a file type Chromium holds as dangerous without a user
+// gesture, from the active tab, and returns its warning card's facts.
+DownloadWarningFacts AwaitDangerousDownload(content::WebContents* contents,
+                                            const GURL& url) {
+  SurfaceWaiter waiter(contents);
+  contents->GetController().LoadURL(url, content::Referrer(),
+                                    ui::PAGE_TRANSITION_LINK, std::string());
+  const std::vector<Surface> live = waiter.Wait();
+  CHECK_EQ(live.size(), 1u);
+  CHECK(std::holds_alternative<DownloadWarningFacts>(live[0].facts));
+  return std::get<DownloadWarningFacts>(live[0].facts);
+}
+
+std::vector<download::DownloadItem*> Downloads(Profile* profile) {
+  std::vector<raw_ptr<download::DownloadItem, VectorExperimental>> items;
+  profile->GetDownloadManager()->GetAllDownloads(&items);
+  return {items.begin(), items.end()};
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       DangerousDownloadIsASurfaceAndDiscardRemovesIt) {
+  const DownloadWarningFacts facts = AwaitDangerousDownload(
+      contents(),
+      embedded_test_server()->GetURL("/downloads/dangerous/dangerous.sh"));
+  EXPECT_EQ(facts.file_name, "dangerous.sh");
+  EXPECT_FALSE(facts.summary.empty());
+  // A dangerous file type offers discard (primary) and keep.
+  ASSERT_EQ(facts.actions.size(), 2u);
+  ASSERT_EQ(Downloads(browser()->GetProfile()).size(), 1u);
+  EXPECT_EQ(Downloads(browser()->GetProfile())[0]->GetDangerType(),
+            download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE);
+
+  const SurfaceId id = TangentTabSurfaces::SurfacesOf(contents())[0].id;
+  EXPECT_FALSE(TangentTabSurfaces::Dispatch(contents(), id,
+                                            SurfaceAction::kDismiss));
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(
+      contents(), id,
+      SurfaceAnswer(SurfaceAction::kChoose, {facts.actions[0].key})));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return Downloads(browser()->GetProfile()).empty(); }));
+  EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
+}
+
+IN_PROC_BROWSER_TEST_F(TangentOwnedSurfacesTest,
+                       DangerousDownloadKeptCompletesAndEndsItsCard) {
+  const DownloadWarningFacts facts = AwaitDangerousDownload(
+      contents(),
+      embedded_test_server()->GetURL("/downloads/dangerous/dangerous.sh"));
+  ASSERT_EQ(facts.actions.size(), 2u);
+  const SurfaceId id = TangentTabSurfaces::SurfacesOf(contents())[0].id;
+  EXPECT_TRUE(TangentTabSurfaces::Dispatch(
+      contents(), id,
+      SurfaceAnswer(SurfaceAction::kChoose, {facts.actions[1].key})));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    const std::vector<download::DownloadItem*> items =
+        Downloads(browser()->GetProfile());
+    return items.size() == 1u &&
+           items[0]->GetState() == download::DownloadItem::COMPLETE;
+  }));
+  EXPECT_EQ(Downloads(browser()->GetProfile())[0]->GetDangerType(),
+            download::DOWNLOAD_DANGER_TYPE_USER_VALIDATED);
   EXPECT_TRUE(TangentTabSurfaces::SurfacesOf(contents()).empty());
 }
 

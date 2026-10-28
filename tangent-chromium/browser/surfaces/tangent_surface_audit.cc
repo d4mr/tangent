@@ -118,6 +118,20 @@ void SurfaceAudit::OnWidgetShown(views::Widget* widget) {
 }
 
 // static
+void SurfaceAudit::ReportUnowned(std::string_view surface_name) {
+  const std::string name(surface_name);
+  if (g_audit) {
+    ++g_audit->unowned_counts_[name];
+  }
+  LOG(ERROR) << "tangent-unowned-surface: " << name
+             << ": Chromium raised UI Tangent does not draw; see "
+                "docs/owned-surfaces.md";
+  CHECK(!StrictSurfaces()) << "unowned surface under "
+                              "--tangent-strict-surfaces: "
+                           << name;
+}
+
+// static
 const std::map<std::string, int>& SurfaceAudit::UnownedCountsForTesting() {
   static const base::NoDestructor<std::map<std::string, int>> kEmpty;
   return g_audit ? g_audit->unowned_counts_ : *kEmpty;
