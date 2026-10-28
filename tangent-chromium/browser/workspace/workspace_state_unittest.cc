@@ -256,6 +256,51 @@ TEST(WorkspaceStateTest, CreateSpaceAndViewportCommitShareOneRevision) {
   ExpectValid(state);
 }
 
+// The state must refuse whatever the durable parser refuses, or a committed
+// value would make the whole catalog unreadable on the next launch. One rule
+// judges both.
+TEST(WorkspaceStateTest, ACreateTheCatalogCouldNotReadBackIsRefused) {
+  WorkspaceState state;
+  ASSERT_EQ(state.RegisterViewport(Viewport(1)), Status::kOk);
+  const uint64_t before = state.revision();
+  for (SpaceSeed seed :
+       {Seed(1, 1, "Icon namespace", "lucide:briefcase"),
+        Seed(1, 1, std::string(WorkspaceState::kMaxSpaceNameBytes + 1, 'n'),
+             "phosphor:briefcase"),
+        Seed(1, 1, "No icon")}) {
+    EXPECT_EQ(state.CreateSpaceForViewport(seed, /*profile_exists=*/true,
+                                           Viewport(1), std::nullopt),
+              Status::kInvalidArgument)
+        << seed.name;
+  }
+  SpaceSeed upper_case = Seed(1, 1, "Upper-case hex", "phosphor:briefcase");
+  upper_case.theme_colors = {"#ABCDEF"};
+  EXPECT_EQ(state.CreateSpaceForViewport(upper_case, /*profile_exists=*/true,
+                                         Viewport(1), std::nullopt),
+            Status::kInvalidArgument);
+  EXPECT_TRUE(state.Snapshot().spaces.empty());
+  EXPECT_EQ(state.revision(), before);
+  ExpectValid(state);
+}
+
+TEST(WorkspaceStateTest, ARenameTheCatalogCouldNotReadBackIsRefused) {
+  WorkspaceState state;
+  ASSERT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);
+  const uint64_t before = state.revision();
+  const std::string name = state.Snapshot().spaces.front().name;
+  EXPECT_EQ(
+      state.RenameSpace(
+          Space(1), std::string(WorkspaceState::kMaxSpaceNameBytes + 1, 'n')),
+      Status::kInvalidArgument);
+  EXPECT_EQ(state.RenameSpace(Space(1), ""), Status::kInvalidArgument);
+  EXPECT_EQ(state.Snapshot().spaces.front().name, name);
+  EXPECT_EQ(state.revision(), before);
+  EXPECT_EQ(state.RenameSpace(
+                Space(1), std::string(WorkspaceState::kMaxSpaceNameBytes, 'n')),
+            Status::kOk);
+  ExpectValid(state);
+}
+
 TEST(WorkspaceStateTest, HostBindingIsOneToOneAndProfileChecked) {
   WorkspaceState state;
   EXPECT_EQ(state.AddSpaceForTesting(Space(1), Profile(1)), Status::kOk);

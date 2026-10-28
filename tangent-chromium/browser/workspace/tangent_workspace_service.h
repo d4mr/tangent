@@ -275,7 +275,6 @@ public:
   std::string InitialSpaceId() const;
   std::string CommittedSpaceId(const std::string &viewport_id) const;
   std::string PendingTargetSpaceId(const std::string &viewport_id) const;
-  bool HasPendingSelection(const std::string &viewport_id) const;
   Browser *CommittedSpaceBrowser(const std::string &viewport_id) const;
   Browser *SpaceHostBrowser(const std::string &space_id) const;
   ResolvedTabTarget Resolve(const workspace::TabTarget &target) const;

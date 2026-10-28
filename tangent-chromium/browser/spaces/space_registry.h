@@ -200,12 +200,6 @@ class SpaceRegistry : public ProfileManagerObserver {
   const PersistenceReceipt& persistence_receipt() const {
     return persistence_receipt_;
   }
-  // The validated persisted startup hint survives the one-shot hydration
-  // handoff. The production projection sink uses it as the prior durable byte
-  // when its first publication arrives with no focused viewport.
-  const std::string& persisted_startup_active_space_id() const {
-    return startup_active_space_id_;
-  }
   bool has_dirty_snapshot_for_testing() const {
     return pending_snapshot_ != nullptr;
   }

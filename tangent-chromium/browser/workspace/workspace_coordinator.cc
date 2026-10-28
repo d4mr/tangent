@@ -14,25 +14,12 @@
 namespace tangent::workspace {
 namespace {
 
-bool ValidCreateSeed(const SpaceSeed &seed) {
-  const auto unit = [](double value) {
-    return std::isfinite(value) && value >= 0.0 && value <= 1.0;
-  };
-  const auto color = [](const std::string &value) {
-    return value.size() == 7 && value.front() == '#' &&
-           std::ranges::all_of(value.substr(1), [](char digit) {
-             return (digit >= '0' && digit <= '9') ||
-                    (digit >= 'a' && digit <= 'f');
-           });
-  };
-  return !seed.id.value().empty() && !seed.profile_key.value().empty() &&
-         !seed.name.empty() && seed.name.size() <= 256 && !seed.icon.empty() &&
-         seed.icon.size() <= 256 && !seed.theme_colors.empty() &&
-         seed.theme_colors.size() <= 3 &&
-         std::ranges::all_of(seed.theme_colors, color) &&
-         unit(seed.theme_grain) &&
-         (seed.theme_appearance == 0 || seed.theme_appearance == 1) &&
-         unit(seed.theme_translucency);
+// The one identity receipt on a prepared host: it is a host of exactly this
+// space in exactly this profile. Every preparation completion checks it before
+// binding or using the handle.
+bool IsHostOf(const PreparedHost &host, const SpaceId &space_id,
+              const ProfileKey &profile_key) {
+  return host.space_id == space_id && host.profile_key == profile_key;
 }
 
 bool PromotionReceiptMatches(const PeekPromotionReceipt &receipt,
@@ -765,7 +752,7 @@ void WorkspaceCoordinator::ReduceCreateSpaceForViewport(
     CreateSpaceCallback callback) {
   const bool profile_exists = profile_loader_->Exists(seed.profile_key);
   const bool hostile_seed_valid =
-      client_generation != 0 && ValidCreateSeed(seed) &&
+      client_generation != 0 &&
       state_.ValidateCreateSpaceForViewport(seed, profile_exists, viewport_id,
                                             std::nullopt) == Status::kOk;
   const bool viewport_already_submitting =
@@ -1291,8 +1278,7 @@ void WorkspaceCoordinator::OnRebindHostPrepared(
   }
   PendingRebind &request = *pending_rebind_;
   if (!prepared.success || !prepared.host ||
-      prepared.host->space_id != request.space_id ||
-      prepared.host->profile_key != request.new_profile_key) {
+      !IsHostOf(*prepared.host, request.space_id, request.new_profile_key)) {
     if (prepared.host) {
       host_backend_->RetireHost(prepared.host->handle);
     }
@@ -1708,8 +1694,7 @@ void WorkspaceCoordinator::OnEnsureSpaceHostPrepared(
   }
   const SpaceRecord *space = state_.FindSpace(space_id);
   if (!prepared.success || !prepared.host || !space ||
-      prepared.host->space_id != space_id ||
-      prepared.host->profile_key != pending->second.profile_key ||
+      !IsHostOf(*prepared.host, space_id, pending->second.profile_key) ||
       space->profile_key != pending->second.profile_key) {
     if (prepared.host) {
       host_backend_->RetireHost(prepared.host->handle);
@@ -2022,8 +2007,7 @@ void WorkspaceCoordinator::OnHostPrepared(SelectionToken token,
     return;
   }
   if (result.host) {
-    if (result.host->space_id != target->id ||
-        result.host->profile_key != target->profile_key ||
+    if (!IsHostOf(*result.host, target->id, target->profile_key) ||
         state_.BindHost(target->id, target->profile_key, result.host->handle) !=
             Status::kOk) {
       host_backend_->RetireHost(result.host->handle);
@@ -2776,8 +2760,7 @@ FavoriteMutationOutcome WorkspaceCoordinator::PlanFavoriteLiveMove(
                               prior == plans->end();
   if (!prepared.success ||
       (prepared.space_host &&
-       (prepared.space_host->space_id != target_space_id ||
-        prepared.space_host->profile_key != profile_key ||
+       (!IsHostOf(*prepared.space_host, target_space_id, profile_key) ||
         (target->host && target->host != prepared.space_host->handle)))) {
     if (newly_prepared) {
       host_backend_->RetireHost(prepared.space_host->handle);
@@ -3230,8 +3213,7 @@ WorkspaceCoordinator::ResolveOrPrepareSpaceHost(const SpaceRecord &space) {
   const FavoriteTargetPreparation prepared = favorite_backend_->PrepareTargetHost(
       space.id, space.profile_key, /*favorite=*/false);
   if (!prepared.success || !prepared.space_host ||
-      prepared.space_host->space_id != space.id ||
-      prepared.space_host->profile_key != space.profile_key) {
+      !IsHostOf(*prepared.space_host, space.id, space.profile_key)) {
     if (prepared.space_host) {
       host_backend_->RetireHost(prepared.space_host->handle);
     }
@@ -3612,8 +3594,7 @@ void WorkspaceCoordinator::ReducePromotePeek(PeekCommandTarget command,
   }
   if (!prepared.success ||
       (prepared.space_host &&
-       (prepared.space_host->space_id != space->id ||
-        prepared.space_host->profile_key != space->profile_key ||
+       (!IsHostOf(*prepared.space_host, space->id, space->profile_key) ||
         (space->host && space->host != prepared.space_host->handle))) ||
       (!space->host && !prepared.space_host)) {
     if (prepared.space_host && !space->host) {

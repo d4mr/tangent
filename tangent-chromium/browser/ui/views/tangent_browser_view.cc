@@ -846,17 +846,6 @@ ProfileProjectionObserver& GlobalProfileProjectionObserver() {
   return *observer;
 }
 
-bool IsValidThemeColor(std::string_view color) {
-  return color.size() == 7 && color.front() == '#' &&
-         std::ranges::all_of(color.substr(1), [](char value) {
-           return base::IsHexDigit(value);
-         });
-}
-
-bool IsUnitInterval(double value) {
-  return std::isfinite(value) && value >= 0.0 && value <= 1.0;
-}
-
 std::optional<uint64_t> FindGeneration(const base::DictValue& event,
                                        std::string_view key) {
   if (std::optional<int> value = event.FindInt(key); value && *value > 0) {
@@ -2967,16 +2956,20 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
                             base::UTF8ToUTF16(*raw_name), base::TRIM_ALL))
                       : std::string();
 
-  std::vector<std::string> validated_colors;
-  bool colors_valid = colors && !colors->empty() && colors->size() <= 3;
-  if (colors_valid) {
-    validated_colors.reserve(colors->size());
+  // This only parses. Whether a name, icon or theme is valid is the
+  // workspace state's one rule; the
+  // coordinator refuses an invalid seed and the error reaches the draft
+  // through the callback below.
+  std::vector<std::string> color_strings;
+  bool colors_parsed = colors != nullptr;
+  if (colors_parsed) {
+    color_strings.reserve(colors->size());
     for (const base::Value& color : *colors) {
-      if (!color.is_string() || !IsValidThemeColor(color.GetString())) {
-        colors_valid = false;
+      if (!color.is_string()) {
+        colors_parsed = false;
         break;
       }
-      validated_colors.push_back(color.GetString());
+      color_strings.push_back(color.GetString());
     }
   }
   ProfileManager* profile_manager = g_browser_process->profile_manager();
@@ -2988,11 +2981,8 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
           });
   const bool valid = generation && space_draft_generation_ == generation &&
                      !profile_creation_sheet_open_ && !viewport_id_.empty() &&
-                     !name.empty() && name.size() <= 256 && icon &&
-                     !icon->empty() && icon->size() <= 256 && profile_visible &&
-                     colors_valid && grain && IsUnitInterval(*grain) &&
-                     appearance && *appearance >= 0 && *appearance <= 1 &&
-                     translucency && IsUnitInterval(*translucency);
+                     name_utf8_valid && icon && profile_visible &&
+                     colors_parsed && grain && appearance && translucency;
   if (!valid) {
 #if BUILDFLAG(IS_MAC)
     if (generation) {
@@ -3009,7 +2999,7 @@ void TangentBrowserView::OnEventSpaceCreateSubmitted(
       base::Uuid::GenerateRandomV4().AsLowercaseString();
   TangentWorkspaceService::GetInstance()->CreateSpaceForViewport(
       viewport_id_, client_generation, space_id, *profile_key, name, *icon,
-      std::move(validated_colors), *grain, *appearance, *translucency,
+      std::move(color_strings), *grain, *appearance, *translucency,
       base::BindOnce(
           [](base::WeakPtr<TangentBrowserView> view, uint64_t generation,
              workspace::CreateSpaceOutcome outcome) {
@@ -3380,16 +3370,17 @@ void TangentBrowserView::HandleSpaceThemeChanged(const base::DictValue& event) {
   std::optional<double> grain = event.FindDouble("grain");
   std::optional<int> appearance = event.FindInt("appearance");
   std::optional<double> translucency = event.FindDouble("translucency");
-  if (!space_id || !colors || colors->empty() || colors->size() > 3 || !grain ||
-      !IsUnitInterval(*grain) || !appearance ||
-      (*appearance != 0 && *appearance != 1) || !translucency ||
-      !IsUnitInterval(*translucency)) {
+  // Parse only; WorkspaceState::IsValidSpaceTheme judges the values.
+  // The sidebar always sends at least one color; an empty list is a
+  // malformed event, not a theme.
+  if (!space_id || !colors || colors->empty() || !grain || !appearance ||
+      !translucency) {
     return;
   }
   std::vector<std::string> color_strings;
   color_strings.reserve(colors->size());
   for (const base::Value& color : *colors) {
-    if (!color.is_string() || !IsValidThemeColor(color.GetString())) {
+    if (!color.is_string()) {
       return;
     }
     color_strings.push_back(color.GetString());

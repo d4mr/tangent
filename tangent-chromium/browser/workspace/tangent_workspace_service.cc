@@ -3697,14 +3697,6 @@ std::string TangentWorkspaceService::PendingTargetSpaceId(
              : std::string();
 }
 
-bool TangentWorkspaceService::HasPendingSelection(
-    const std::string &viewport_id) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  const ViewportRecord *viewport =
-      coordinator_->state().FindViewport(ViewportId(viewport_id));
-  return viewport && viewport->pending.has_value();
-}
-
 Browser *TangentWorkspaceService::CommittedSpaceBrowser(
     const std::string &viewport_id) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);

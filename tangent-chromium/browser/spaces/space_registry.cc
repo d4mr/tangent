@@ -38,10 +38,7 @@ namespace {
 constexpr size_t kMaxPersistenceAttempts = 4;
 constexpr size_t kMaxCatalogBytes = 4 * 1024 * 1024;
 constexpr size_t kMaxSpaces = 512;
-constexpr size_t kMaxSpaceNameBytes = 1024;
 constexpr size_t kMaxProfileKeyBytes = 255;
-constexpr size_t kMaxThemeColors = 3;
-constexpr size_t kMaxThemeColorBytes = 64;
 constexpr std::array<base::TimeDelta, kMaxPersistenceAttempts - 1>
     kPersistenceRetryDelays = {
         base::Milliseconds(100),
@@ -89,15 +86,6 @@ std::optional<std::array<uint8_t, 16>> UuidFromString(
     return std::nullopt;
   }
   return id;
-}
-
-bool IsCanonicalThemeColor(std::string_view color) {
-  if (color.size() != 7 || color.front() != '#') {
-    return false;
-  }
-  return std::ranges::all_of(color.substr(1), [](char c) {
-    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-  });
 }
 
 std::string ProfileDeletionTarget(
@@ -167,7 +155,7 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     const base::DictValue* theme = dict.FindDict("theme");
     if (dict.size() != 5u || !id_string || !name || !icon || !profile_key ||
         !theme || profile_key->empty() ||
-        name->size() > kMaxSpaceNameBytes ||
+        !workspace::WorkspaceState::IsValidSpaceName(*name) ||
         profile_key->size() > kMaxProfileKeyBytes ||
         icon->size() > workspace::WorkspaceState::kMaxSpaceIconBytes ||
         !workspace::WorkspaceState::IsCanonicalSpaceIcon(*icon)) {
@@ -195,19 +183,14 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     const base::Value* grain = theme->Find("grain");
     const base::Value* appearance = theme->Find("appearance");
     const base::Value* translucency = theme->Find("translucency");
-    if (!colors || colors->size() > kMaxThemeColors || !grain ||
+    if (!colors ||
+        colors->size() > workspace::WorkspaceState::kMaxThemeColors || !grain ||
         !grain->is_double() || !appearance || !appearance->is_int() ||
-        !translucency || !translucency->is_double() ||
-        (appearance->GetInt() != 0 && appearance->GetInt() != 1) ||
-        grain->GetDouble() < 0.0 || grain->GetDouble() > 1.0 ||
-        translucency->GetDouble() < 0.0 ||
-        translucency->GetDouble() > 1.0) {
+        !translucency || !translucency->is_double()) {
       return {};
     }
     for (const base::Value& color : *colors) {
-      if (!color.is_string() ||
-          color.GetString().size() > kMaxThemeColorBytes ||
-          !IsCanonicalThemeColor(color.GetString())) {
+      if (!color.is_string()) {
         return {};
       }
       space.theme_colors.push_back(color.GetString());
@@ -215,6 +198,12 @@ SpaceRegistry::LoadedCatalog ParseCatalog(const std::string& contents,
     space.theme_grain = grain->GetDouble();
     space.theme_appearance = appearance->GetInt();
     space.theme_translucency = translucency->GetDouble();
+    // The state's one theme rule, the same one every write passed.
+    if (!workspace::WorkspaceState::IsValidSpaceTheme(
+            space.theme_colors, space.theme_grain, space.theme_appearance,
+            space.theme_translucency)) {
+      return {};
+    }
     catalog.spaces.push_back(std::move(space));
   }
   if (!catalog.startup_active_space_id.empty() &&

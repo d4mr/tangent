@@ -420,6 +420,26 @@ class WorkspaceState {
   // validation, and a bad icon blocking every later catalog write.
   static bool IsCanonicalSpaceIcon(std::string_view icon);
   static constexpr size_t kMaxSpaceIconBytes = 1024;
+
+  // The same holds for a space's name and theme, and for what a new space must
+  // carry. The create gesture, the coordinator, every state mutation and the
+  // durable parser call these; four copies had drifted. A rename had no length
+  // limit while the parser refused names over 1 KiB, and create never checked
+  // the icon namespace: either committed and persisted bytes that made the
+  // whole catalog unreadable on the next launch. The name limit is the parser's
+  // long-standing 1 KiB, so no catalog that reads today stops reading.
+  static constexpr size_t kMaxSpaceNameBytes = 1024;
+  static constexpr size_t kMaxThemeColors = 3;
+  static bool IsValidSpaceName(std::string_view name);
+  // `#rrggbb`, lower-case hex.
+  static bool IsCanonicalThemeColor(std::string_view color);
+  static bool IsValidSpaceTheme(const std::vector<std::string>& colors,
+                                double grain,
+                                int appearance,
+                                double translucency);
+  // A new durable space: ids, a valid name, a non-empty canonical icon and a
+  // valid theme with at least one color.
+  static bool IsValidNewSpace(const SpaceSeed& seed);
   Status SetSpaceTheme(const SpaceId& space_id,
                        std::vector<std::string> colors,
                        double grain,

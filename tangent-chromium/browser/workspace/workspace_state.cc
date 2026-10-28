@@ -39,21 +39,9 @@ bool IsEmpty(const SavedId& id) {
 }
 
 bool IsValidTheme(const SpaceSeed& seed) {
-  const auto unit = [](double value) {
-    return std::isfinite(value) && value >= 0.0 && value <= 1.0;
-  };
-  const auto color = [](const std::string& value) {
-    return value.size() == 7 && value.front() == '#' &&
-           std::ranges::all_of(value.substr(1), [](char digit) {
-             return (digit >= '0' && digit <= '9') ||
-                    (digit >= 'a' && digit <= 'f');
-           });
-  };
-  return seed.theme_colors.size() <= 3 &&
-         std::ranges::all_of(seed.theme_colors, color) &&
-         unit(seed.theme_grain) &&
-         (seed.theme_appearance == 0 || seed.theme_appearance == 1) &&
-         unit(seed.theme_translucency);
+  return WorkspaceState::IsValidSpaceTheme(seed.theme_colors, seed.theme_grain,
+                                           seed.theme_appearance,
+                                           seed.theme_translucency);
 }
 
 // A viewport that loses its committed space also loses its displayed
@@ -266,8 +254,7 @@ Status WorkspaceState::ValidateCreateSpaceForViewport(
     bool profile_exists,
     const ViewportId& viewport_id,
     std::optional<HostHandle> host) const {
-  if (IsEmpty(seed.id) || IsEmpty(seed.profile_key) || seed.name.empty() ||
-      !profile_exists || !IsValidTheme(seed) || spaces_.contains(seed.id)) {
+  if (!IsValidNewSpace(seed) || !profile_exists || spaces_.contains(seed.id)) {
     return spaces_.contains(seed.id) ? Status::kAlreadyExists
                                     : Status::kInvalidArgument;
   }
@@ -509,7 +496,8 @@ Status WorkspaceState::RenameSpace(const SpaceId& space_id, std::string name) {
   if (it == spaces_.end()) {
     return Status::kNotFound;
   }
-  if (it->second.lifetime == SpaceLifetime::kEphemeral) {
+  if (it->second.lifetime == SpaceLifetime::kEphemeral ||
+      !IsValidSpaceName(name)) {
     return Status::kInvalidArgument;
   }
   if (it->second.name == name) {
@@ -531,6 +519,42 @@ bool WorkspaceState::IsCanonicalSpaceIcon(std::string_view icon) {
   // Unnamespaced values are emoji selections. Any other namespace is an
   // unsupported durable shape, including the deleted lucide form.
   return !icon.contains(':');
+}
+
+// static
+bool WorkspaceState::IsValidSpaceName(std::string_view name) {
+  return !name.empty() && name.size() <= kMaxSpaceNameBytes;
+}
+
+// static
+bool WorkspaceState::IsCanonicalThemeColor(std::string_view color) {
+  return color.size() == 7 && color.front() == '#' &&
+         std::ranges::all_of(color.substr(1), [](char digit) {
+           return (digit >= '0' && digit <= '9') ||
+                  (digit >= 'a' && digit <= 'f');
+         });
+}
+
+// static
+bool WorkspaceState::IsValidSpaceTheme(const std::vector<std::string>& colors,
+                                       double grain,
+                                       int appearance,
+                                       double translucency) {
+  const auto unit = [](double value) {
+    return std::isfinite(value) && value >= 0.0 && value <= 1.0;
+  };
+  return colors.size() <= kMaxThemeColors &&
+         std::ranges::all_of(colors, &IsCanonicalThemeColor) && unit(grain) &&
+         (appearance == 0 || appearance == 1) && unit(translucency);
+}
+
+// static
+bool WorkspaceState::IsValidNewSpace(const SpaceSeed& seed) {
+  return !IsEmpty(seed.id) && !IsEmpty(seed.profile_key) &&
+         IsValidSpaceName(seed.name) && !seed.icon.empty() &&
+         seed.icon.size() <= kMaxSpaceIconBytes &&
+         IsCanonicalSpaceIcon(seed.icon) && !seed.theme_colors.empty() &&
+         IsValidTheme(seed);
 }
 
 Status WorkspaceState::SetSpaceIcon(const SpaceId& space_id, std::string icon) {
