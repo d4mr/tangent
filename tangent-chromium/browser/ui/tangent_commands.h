@@ -5,6 +5,11 @@
 #define TANGENT_BROWSER_UI_TANGENT_COMMANDS_H_
 
 #include "base/functional/callback_forward.h"
+#include "chrome/browser/profiles/profile_metrics.h"
+
+namespace base {
+class FilePath;
+}
 
 class Browser;
 class BrowserWindowInterface;
@@ -61,6 +66,19 @@ bool ShouldKeepEmptyWindowOpen(Browser* browser);
 // events gives crash-restore data-loss semantics, which stock Chromium
 // accepts. Consulted by UnloadController at every unload-decision seam.
 bool ShouldSkipUnloadEventsOnClose(const Browser* browser);
+
+// The profile-deletion gateway, asked first by
+// DeleteProfileHelper::MaybeScheduleProfileForDeletion, the one function
+// every deletion of a live profile goes through: the profile picker,
+// settings' sign-out-and-delete, and the accounts policy. A space bound to
+// the profile moves to a surviving profile, open tabs and saved folder, before
+// Chromium closes the profile's windows. Returns true when Tangent took the
+// deletion over (SpaceRegistry::DivertProfileDeletion re-enters Chromium's
+// deletion once every space moved); false, leaving `callback` untouched, to
+// let it proceed now.
+bool DivertProfileDeletion(const base::FilePath& profile_dir,
+                           base::OnceCallback<void(Profile*)>& callback,
+                           ProfileMetrics::ProfileDelete deletion_source);
 
 // The profile macOS's app-level menus act for while `browser` is the main
 // window: History › Recently Closed lists, and the no-window commands open

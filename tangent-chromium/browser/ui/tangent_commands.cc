@@ -15,6 +15,7 @@
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "components/sessions/core/session_id.h"
 #include "tangent/browser/session/tangent_tab_restore_scope.h"
+#include "tangent/browser/spaces/space_registry.h"
 #include "tangent/browser/tabs/display_context.h"
 #include "tangent/browser/tangent_headless_registry.h"
 #include "tangent/browser/ui/views/tangent_browser_view.h"
@@ -204,6 +205,13 @@ bool ShouldSkipUnloadEventsOnClose(const Browser *browser) {
           << static_cast<int32_t>(
                  GetInternalBrowserRole(browser->GetSessionID().id()));
   return true;
+}
+
+bool DivertProfileDeletion(const base::FilePath &profile_dir,
+                           base::OnceCallback<void(Profile *)> &callback,
+                           ProfileMetrics::ProfileDelete deletion_source) {
+  return SpaceRegistry::GetInstance()->DivertProfileDeletion(
+      profile_dir, callback, deletion_source);
 }
 
 Profile *AppMenuProfileForWindow(BrowserWindowInterface *browser) {

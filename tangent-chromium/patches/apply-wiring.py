@@ -1234,6 +1234,43 @@ EDITS = [
         "  }\n",
         "must never keep the process alive",
     ),
+    # Profile deletion. Chromium's deletion closes every window of the
+    # profile, Tangent's hidden space hosts included, before any observer
+    # hears of it, so a space bound to the profile would move to a surviving
+    # profile without its open tabs. MaybeScheduleProfileForDeletion is the
+    # one function every deletion of a live profile goes through (the profile
+    # picker and settings via webui::DeleteProfileAtPath, and
+    # AccountsPolicyManager directly), so the Tangent gateway is asked first
+    # here, before the directory is marked. It moves the spaces, open tabs
+    # and saved folder, and re-enters this function once every move
+    # committed. A hook here rather than at each caller: the accounts-policy
+    # route calls the helper directly from a policy flow Tangent has no UI to
+    # route, and one choke point cannot miss a future caller.
+    (
+        "chrome/browser/profiles/delete_profile_helper.cc",
+        '#include "chrome/browser/profiles/delete_profile_helper.h"\n',
+        '#include "chrome/browser/profiles/delete_profile_helper.h"\n'
+        '#include "tangent/browser/ui/tangent_commands.h"\n',
+        "tangent/browser/ui/tangent_commands.h",
+    ),
+    (
+        "chrome/browser/profiles/delete_profile_helper.cc",
+        "void DeleteProfileHelper::MaybeScheduleProfileForDeletion(\n"
+        "    const base::FilePath& profile_dir,\n"
+        "    ProfileLoadedCallback callback,\n"
+        "    ProfileMetrics::ProfileDelete deletion_source) {\n",
+        "void DeleteProfileHelper::MaybeScheduleProfileForDeletion(\n"
+        "    const base::FilePath& profile_dir,\n"
+        "    ProfileLoadedCallback callback,\n"
+        "    ProfileMetrics::ProfileDelete deletion_source) {\n"
+        "  // Tangent: spaces bound to this profile move first, open tabs\n"
+        "  // included; the gateway re-enters here once they all moved.\n"
+        "  if (tangent::DivertProfileDeletion(profile_dir, callback,\n"
+        "                                     deletion_source)) {\n"
+        "    return;\n"
+        "  }\n",
+        "spaces bound to this profile move first",
+    ),
     # The per-tab twin of the hunk above: TabStripModel consults these two
     # delegate seams while a window (or CloseAllTabs during shutdown) closes
     # individual tabs. Without the gate a hidden host's tab would still

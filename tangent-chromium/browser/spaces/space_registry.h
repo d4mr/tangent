@@ -15,14 +15,15 @@
 #include <string_view>
 #include <vector>
 
-#include "base/functional/callback.h"
 #include "base/files/file_path.h"
+#include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chrome/browser/profiles/profile_manager_observer.h"
+#include "chrome/browser/profiles/profile_metrics.h"
 #include "tangent/browser/workspace/profile_key.h"
 
 class Profile;
@@ -33,6 +34,7 @@ namespace tangent {
 
 namespace workspace {
 struct DurableCatalogSnapshot;
+struct RebindSpaceProfileResult;
 struct WorkspaceSnapshot;
 }
 
@@ -221,7 +223,38 @@ class SpaceRegistry : public ProfileManagerObserver {
   void OnProfileMarkedForPermanentDeletion(Profile* profile) override;
   void OnProfileManagerDestroying() override;
 
+  // The profile-deletion gateway. Every deletion of a profile reaches Chromium
+  // through DeleteProfileHelper::MaybeScheduleProfileForDeletion, which asks
+  // this first (wired). Chromium's deletion closes the profile's windows, space
+  // hosts included, before any observer hears of it, so a space bound to the
+  // profile must move before the deletion starts.
+  //
+  // Returns false, leaving `callback` untouched, when no space is bound to
+  // the profile: the deletion proceeds. Otherwise it takes the deletion over
+  // and returns true. It moves each bound space to the surviving profile
+  // (creating one, as Chromium would, when none survives) through the rebind
+  // transaction: open tabs and saved folder, with their read-back receipts.
+  // The moves run one at a time. Only after every one committed does it
+  // re-enter Chromium's deletion, which then finds nothing bound. A move that
+  // fails cancels the deletion: that space and the profile stay as they were,
+  // and spaces already moved stay moved (each move is a complete transaction).
+  bool DivertProfileDeletion(const base::FilePath& profile_dir,
+                             base::OnceCallback<void(Profile*)>& callback,
+                             ProfileMetrics::ProfileDelete deletion_source);
+
  private:
+  struct PendingProfileDeletion {
+    PendingProfileDeletion();
+    PendingProfileDeletion(PendingProfileDeletion&&);
+    PendingProfileDeletion& operator=(PendingProfileDeletion&&);
+    ~PendingProfileDeletion();
+
+    base::FilePath profile_dir;
+    base::OnceCallback<void(Profile*)> callback;
+    ProfileMetrics::ProfileDelete deletion_source;
+    std::string target_key;
+  };
+
   SpaceRegistry();
   SpaceRegistry(base::FilePath storage_path, WriteCallback write_callback);
   friend class base::NoDestructor<SpaceRegistry>;
@@ -240,6 +273,14 @@ class SpaceRegistry : public ProfileManagerObserver {
   // run before/without a ProfileManager, e.g. unit tests).
   void UpdateProfileKeepAlives();
 
+  // DivertProfileDeletion's steps: settle the surviving profile, move the
+  // next bound space, and finish (re-enter Chromium) or cancel.
+  void OnProfileDeletionTargetReady(std::string deleted_key, Profile* target);
+  void MoveNextSpaceForDeletion(std::string deleted_key);
+  void OnSpaceMovedForDeletion(std::string deleted_key,
+                               std::string space_id,
+                               workspace::RebindSpaceProfileResult result);
+
   // The startup storage fact. It remains available after the DTO payload is
   // moved into the one-shot hydration hand-off, so the shared save gate cannot
   // drift from the outcome observed by the workspace service.
@@ -255,6 +296,8 @@ class SpaceRegistry : public ProfileManagerObserver {
   uint64_t synchronously_persisted_revision_ = 0;
   base::OneShotTimer persistence_retry_timer_;
   std::unique_ptr<ProfileDeletionRebindQueue> profile_deletion_rebind_queue_;
+  // Deletions DivertProfileDeletion holds, by deleted profile key.
+  std::map<std::string, PendingProfileDeletion> pending_profile_deletions_;
   base::FilePath storage_path_for_testing_;
   WriteCallback write_callback_for_testing_;
 

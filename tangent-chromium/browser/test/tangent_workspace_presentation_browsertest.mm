@@ -40,11 +40,14 @@
 #include "chrome/browser/extensions/browser_extension_window_controller.h"
 #include "chrome/browser/extensions/extension_action_runner.h"
 #include "chrome/browser/extensions/window_controller_list.h"
+#include "chrome/browser/profiles/delete_profile_helper.h"
+#include "chrome/browser/profiles/nuke_profile_directory_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_init_params.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/browser/profiles/profile_window.h"
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
@@ -2827,6 +2830,56 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
   EXPECT_EQ(row->tab_id, tab_uuid);
   EXPECT_FALSE(old_bridge->RowForSavedId(space_uuid, *saved));
   EXPECT_FALSE(old_bridge->SpaceFolderUuid(space_uuid));
+  ExpectSystemInvariants();
+}
+
+// TM-5. Deleting a profile moves its spaces like a profile change does:
+// Chromium closes every window of the profile, space hosts included, before
+// any observer hears of the deletion, so the move has to happen first. Before
+// the gateway, the space re-bound afterwards with its open tab gone.
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       DeletingAProfileMovesItsSpacesOpenTabs) {
+  Profile *doomed = CreateProfile(u"Doomed");
+  ASSERT_NE(doomed, nullptr);
+  const std::string doomed_key = doomed->GetBaseName().AsUTF8Unsafe();
+  const base::FilePath doomed_path = doomed->GetPath();
+  const std::string space_id =
+      base::Uuid::GenerateRandomV4().AsLowercaseString();
+  Browser *old_host = AddBoundSpaceForProfile(space_id, doomed);
+  ASSERT_NE(old_host, nullptr);
+  const std::string tab_id =
+      AddTab(old_host, /*foreground=*/true, GURL("data:text/html,first"));
+  const base::Uuid tab_uuid = base::Uuid::ParseLowercase(tab_id);
+  content::WebContents *old_contents =
+      TangentTabId::FindInModel(old_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(old_contents, nullptr);
+  ASSERT_TRUE(content::WaitForLoadStop(old_contents));
+  ASSERT_TRUE(
+      content::NavigateToURL(old_contents, GURL("data:text/html,second")));
+  SelectSpace(space_id);
+
+  base::test::TestFuture<Profile *> deleted;
+  g_browser_process->profile_manager()
+      ->GetDeleteProfileHelper()
+      .MaybeScheduleProfileForDeletion(
+          doomed_path, deleted.GetCallback(),
+          ProfileMetrics::DELETE_PROFILE_USER_MANAGER);
+  ASSERT_TRUE(deleted.Wait());
+
+  const std::optional<workspace::SpaceRecord> space =
+      service_->FindSpace(space_id);
+  ASSERT_TRUE(space);
+  EXPECT_NE(space->profile_key.value(), doomed_key);
+  Browser *new_host = service_->SpaceHostBrowser(space_id);
+  ASSERT_NE(new_host, nullptr);
+  EXPECT_NE(new_host->GetProfile(), doomed);
+  content::WebContents *carried =
+      TangentTabId::FindInModel(new_host->tab_strip_model(), tab_uuid);
+  ASSERT_NE(carried, nullptr);
+  ASSERT_EQ(carried->GetController().GetEntryCount(), 2);
+  EXPECT_EQ(carried->GetController().GetEntryAtIndex(1)->GetURL(),
+            GURL("data:text/html,second"));
+  EXPECT_TRUE(IsProfileDirectoryMarkedForDeletion(doomed_path));
   ExpectSystemInvariants();
 }
 
