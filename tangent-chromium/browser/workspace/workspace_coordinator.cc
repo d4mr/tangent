@@ -2853,12 +2853,19 @@ FavoriteMutationOutcome WorkspaceCoordinator::RunFavoriteTransaction(
     }
     receipts.push_back(std::move(*receipt));
   }
-  if (!transaction.peeks_to_retire.empty()) {
-    std::vector<PeekPlacementEffect> effects;
-    for (const PeekRecord &peek : transaction.peeks_to_retire) {
+  std::vector<PeekPlacementEffect> effects;
+  for (const PeekRecord &peek : transaction.peeks_to_retire) {
+    // Only a Live Peek can be attached. An Opening Peek has no native placement
+    // yet (attaching is the Live commit's effect), so the candidate erases it
+    // and it retires after the commit with no detach, as an Opening dismissal
+    // does. Building an "old placement" for it made every unfavorite of its
+    // anchor fail validation and roll back.
+    if (peek.phase == PeekPhase::kLive) {
       effects.push_back(PeekPlacementEffect{
           peek.target(), state_.PlacementForPeek(peek.anchor), std::nullopt});
     }
+  }
+  if (!effects.empty()) {
     // ApplyPlacements replays the old placement itself on failure.
     std::optional<std::vector<PeekPlacementEffectReceipt>> applied =
         peek_backend_->ApplyPlacements(effects);
@@ -2881,6 +2888,12 @@ FavoriteMutationOutcome WorkspaceCoordinator::RunFavoriteTransaction(
   PublishIfChanged();
   favorite_backend_->EndProjectionSuppression(profile_key);
   for (const PeekRecord &peek : transaction.peeks_to_retire) {
+    // The user clicked a link to open this Peek; the transaction, not the
+    // user, cancelled it, so the consumed navigation opens as a space tab.
+    // Its URL is read before retirement destroys the Peek's contents.
+    if (peek.phase == PeekPhase::kOpening) {
+      RecoverConsumedPeekNavigation(peek);
+    }
     if (!peek_backend_->Retire(peek)) {
       LOG(ERROR) << "tangent-diag: committed Peek retirement failed";
     }

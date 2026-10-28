@@ -785,6 +785,18 @@ public:
     if (!placement_success) {
       return std::nullopt;
     }
+    // Production's ValidateOldPlacement: an old placement names a presenter
+    // that is attached now, with this target.
+    if (require_attached_old_placement &&
+        std::ranges::any_of(effects, [&](const PeekPlacementEffect &effect) {
+          const auto attached = placements.find(ProfileScopedAnchor{
+              effect.target.profile_key, effect.target.anchor_tab_id});
+          return effect.old_placement &&
+                 (attached == placements.end() ||
+                  attached->second != effect.old_placement);
+        })) {
+      return std::nullopt;
+    }
     std::vector<PeekPlacementEffectReceipt> receipts;
     for (const PeekPlacementEffect &effect : effects) {
       PeekPlacementEffectReceipt receipt;
@@ -873,7 +885,11 @@ public:
     return true;
   }
 
+  GURL PeekRecoveryURL(const PeekRecord &) override { return recovery_url; }
+
   bool navigate_existing_success = true;
+  bool require_attached_old_placement = false;
+  GURL recovery_url;
   std::vector<HostHandle> opened_in_space_host;
   int validate_calls = 0;
   int create_calls = 0;
@@ -1200,6 +1216,46 @@ TEST_F(WorkspaceCoordinatorTest,
   coordinator.NavigatePeek(routed);
   EXPECT_EQ(peek.last_navigation_request->destination_host, HostHandle(1));
   EXPECT_EQ(peek.navigate_existing_calls, 3);
+  ExpectValid();
+}
+
+// Unfavoriting (or a sync deletion of) the anchor of a Peek that is still
+// Opening. Nothing is attached yet, so there is no placement to detach, and the
+// transaction must not build one.
+TEST_F(WorkspaceCoordinatorTest,
+       UnfavoritingTheAnchorOfAnOpeningPeekCommitsAndKeepsTheLink) {
+  Add(Space(1), Profile(1));
+  AddViewport(Viewport(1));
+  presentation.host_tabs[HostHandle(1)] = {Tab(1)};
+  presentation.host_active[HostHandle(1)] = Tab(1);
+  presentation.favorites_tabs[Profile(1)] = {Tab(7)};
+  coordinator.SelectSpace(Viewport(1), Space(1));
+  CompleteSelectionWithHost(HostHandle(1));
+  coordinator.SelectTab(Viewport(1), TabTarget{Profile(1), Tab(7)});
+  coordinator.OpenPeek(EligiblePeekIntent());
+  ASSERT_TRUE(peek.last_creation);
+  const PeekTarget target = peek.last_creation->target();
+  ASSERT_EQ(coordinator.state().FindPeek(target)->phase, PeekPhase::kOpening);
+  peek.require_attached_old_placement = true;
+  peek.recovery_url = GURL("https://clicked.example/");
+  favorites.row_tab_id = Tab(7);
+  favorites.row_favorite = true;
+  favorites.live_favorite = true;
+
+  std::optional<FavoriteMutationOutcome> outcome;
+  coordinator.SetFavorite(
+      Saved(1), Tab(7), /*favorite=*/false,
+      base::BindOnce([](std::optional<FavoriteMutationOutcome> *out,
+                        FavoriteMutationOutcome value) { *out = value; },
+                     &outcome));
+
+  EXPECT_EQ(outcome, FavoriteMutationOutcome::kCommitted);
+  EXPECT_FALSE(favorites.row_favorite);
+  EXPECT_EQ(coordinator.state().FindPeek(target), nullptr);
+  ASSERT_FALSE(peek.retired.empty());
+  EXPECT_EQ(peek.retired.back(), target);
+  // The clicked link is not lost with the cancelled Peek.
+  EXPECT_EQ(peek.opened_in_space_host, std::vector{HostHandle(1)});
   ExpectValid();
 }
 
