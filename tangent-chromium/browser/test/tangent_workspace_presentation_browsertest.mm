@@ -3062,6 +3062,69 @@ IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
 }
 
 IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
+                       IncognitoViewportCreatesAndClosesASplit) {
+  Browser *incognito =
+      BrowserForInterface(CreateIncognitoBrowser(browser()->GetProfile()));
+  ASSERT_NE(incognito, nullptr);
+  ASSERT_TRUE(incognito->GetProfile()->IsOffTheRecord());
+  auto *incognito_view = views::AsViewClass<TangentBrowserView>(
+      BrowserView::GetBrowserViewForBrowser(incognito));
+  ASSERT_NE(incognito_view, nullptr);
+  incognito_view->InitializeWorkspaceViewportForTesting();
+  base::RunLoop().RunUntilIdle();
+  const std::string viewport_id = incognito_view->viewport_id();
+  const std::string space_id = service_->CommittedSpaceId(viewport_id);
+  ASSERT_FALSE(space_id.empty());
+  ASSERT_EQ(service_->SpaceHostBrowser(space_id), incognito);
+
+  // An Incognito space's key is its runtime key, never the base name the
+  // split backend used to compare against; that compare refused every
+  // Incognito split before reaching the tab strip.
+  const workspace::ProfileKey runtime_key(
+      ProfileRuntimeKey(incognito->GetProfile()));
+  ASSERT_NE(runtime_key.value(), profile_key_);
+  const std::string first_tab = AddTab(incognito, /*foreground=*/true);
+  const std::string second_tab = AddTab(incognito, /*foreground=*/false);
+  base::test::TestFuture<TabSelectionOutcome> selected;
+  service_->SelectTab(viewport_id,
+                      workspace::TabTarget{runtime_key, TabId(first_tab)},
+                      selected.GetCallback());
+  ASSERT_EQ(selected.Get(), TabSelectionOutcome::kSelected);
+
+  base::test::TestFuture<TabSelectionOutcome> split;
+  service_->CreateSplit(viewport_id,
+                        workspace::TabTarget{runtime_key, TabId(second_tab)},
+                        split.GetCallback());
+  ASSERT_EQ(split.Get(), TabSelectionOutcome::kSelected);
+  TabStripModel *model = incognito->tab_strip_model();
+  const int first_index = model->GetIndexOfWebContents(
+      service_->DisplayedContents(viewport_id));
+  ASSERT_NE(first_index, TabStripModel::kNoTab);
+  const std::optional<split_tabs::SplitTabId> split_id =
+      model->GetSplitForTab(first_index);
+  ASSERT_TRUE(split_id.has_value());
+  const ViewportRecord *record =
+      service_->state().FindViewport(ViewportId(viewport_id));
+  ASSERT_NE(record, nullptr);
+  ASSERT_TRUE(record->displayed);
+  ASSERT_NE(std::get_if<DisplayedSplit>(&*record->displayed), nullptr);
+
+  base::test::TestFuture<TabSelectionOutcome> closed;
+  service_->CloseSplit(viewport_id,
+                       workspace::TabTarget{runtime_key, TabId(first_tab)},
+                       closed.GetCallback());
+  ASSERT_EQ(closed.Get(), TabSelectionOutcome::kSelected);
+  for (int index = 0; index < model->count(); ++index) {
+    EXPECT_FALSE(model->GetSplitForTab(index).has_value());
+  }
+  record = service_->state().FindViewport(ViewportId(viewport_id));
+  ASSERT_NE(record, nullptr);
+  ASSERT_TRUE(record->displayed);
+  EXPECT_NE(std::get_if<DisplayedTab>(&*record->displayed), nullptr);
+  ExpectSystemInvariants();
+}
+
+IN_PROC_BROWSER_TEST_F(TangentWorkspacePresentationTest,
                        IncognitoWindowUsesTangentChrome) {
   base::RunLoop().RunUntilIdle();
   size_t regular_tabs_before = std::numeric_limits<size_t>::max();

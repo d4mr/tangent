@@ -224,6 +224,18 @@ content::WebContents *ResolveTabInHost(Browser *host, const TabId &tab_id) {
   return IsPresentableContents(contents) ? contents : nullptr;
 }
 
+// The host behind `handle` when its profile owns `profile_key`. The key is a
+// runtime key: an Incognito space's is "<base>#otr@<ptr>", never the base
+// name, so a base-name compare refused every Incognito host.
+Browser *ResolveHostOwnedBy(HostHandle handle, const ProfileKey &profile_key) {
+  Browser *browser =
+      TangentPresenterManager::GetInstance()->ResolveHostBrowser(handle);
+  return browser && ProfileOwnsRuntimeKey(browser->GetProfile(),
+                                          profile_key.value())
+             ? browser
+             : nullptr;
+}
+
 // The host model's presentable tabs, by TabId, in model order.
 std::vector<TabId> HostTabIds(Browser *host) {
   std::vector<TabId> tabs;
@@ -1780,10 +1792,8 @@ public:
               const ProfileKey &profile_key, const TabId &displayed_tab,
               const TabId &other_tab,
               const std::vector<TabId> &excluded_tabs) override {
-    Browser *browser =
-        TangentPresenterManager::GetInstance()->ResolveHostBrowser(host);
-    if (!browser || browser->GetProfile()->GetBaseName().AsUTF8Unsafe() !=
-                        profile_key.value()) {
+    Browser *browser = ResolveHostOwnedBy(host, profile_key);
+    if (!browser) {
       return {};
     }
     TabStripModel *model = browser->tab_strip_model();
@@ -1879,11 +1889,8 @@ public:
              const ProfileKey &profile_key,
              const DisplayedSplit &displayed_split,
              const std::vector<TabId> &excluded_tabs) override {
-    Browser *browser =
-        TangentPresenterManager::GetInstance()->ResolveHostBrowser(host);
+    Browser *browser = ResolveHostOwnedBy(host, profile_key);
     if (!browser ||
-        browser->GetProfile()->GetBaseName().AsUTF8Unsafe() !=
-            profile_key.value() ||
         (displayed_split.active_pane != 0 &&
          displayed_split.active_pane != 1)) {
       return {};
